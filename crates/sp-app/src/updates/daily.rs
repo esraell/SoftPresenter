@@ -84,7 +84,10 @@ pub fn tick(now: i64, live: bool) -> bool {
     let mut daily = DAILY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let daily = daily.get_or_insert_with(|| {
         let last = file().and_then(|file| std::fs::read(file).ok());
-        Daily::at_start(last.and_then(|bytes| serde_json::from_slice(&bytes).ok()), super::fetch::yes_waits())
+        Daily::at_start(
+            last.and_then(|bytes| serde_json::from_slice(&bytes).ok()),
+            super::fetch::yes_waiting().is_some(),
+        )
     });
     daily.tick(now, live)
 }

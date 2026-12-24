@@ -13152,6 +13152,46 @@ fn a_windows_log_off_saves_and_stops_the_app_as_its_own_quit_does() {
     assert_eq!(prefs["columns"], 7, "the last setting is on disk: {prefs}");
 }
 
+/// A version said yes to in an earlier run, and not ready in this one, waits for the next: the
+/// app's own Quit gets as far as putting it in, finds nothing ready, and keeps the yes.
+#[test]
+fn a_quit_keeps_the_yes_to_a_version_that_is_not_ready() {
+    let name = "a_quit_keeps_the_yes_to_a_version_that_is_not_ready";
+    let Some(run) = Run::new(name) else { return };
+    let yes = run.data.join("updates").join("yes.txt");
+    std::fs::create_dir_all(yes.parent().expect("its folder")).expect("the updates folder");
+    std::fs::write(&yes, "99.0.0").expect("the yes");
+    let quitted = run.start(&[]).quit();
+    quitted.assert_clean(&run);
+    assert!(quitted.log.contains(YES_KEPT), "{}", run.context());
+    assert_eq!(std::fs::read_to_string(&yes).ok().as_deref(), Some("99.0.0"), "{}", run.context());
+}
+
+/// What the app's own Quit logs, once it comes to putting a version in.
+const YES_KEPT: &str = "99.0.0 isn't ready as the app quits: its yes is kept";
+
+/// On Windows, a log-off never comes to the part of a Quit that puts a version in, in the pass the
+/// window library makes after it either: Windows ends the helper with everything else.
+#[cfg(windows)]
+#[test]
+fn a_windows_log_off_never_puts_a_version_in() {
+    let name = "a_windows_log_off_never_puts_a_version_in";
+    let Some(run) = Run::new(name) else { return };
+    let yes = run.data.join("updates").join("yes.txt");
+    std::fs::create_dir_all(yes.parent().expect("its folder")).expect("the updates folder");
+    std::fs::write(&yes, "99.0.0").expect("the yes");
+    let log_off = run.file("log off now");
+    let copy = run.start(&[("SOFTPRESENTER_END_SESSION_WHEN", &log_off.to_string_lossy())]);
+    // Nothing is on the screens: that alone would keep a version from going in.
+    copy.ok(&["status"]);
+    std::fs::write(&log_off, "").expect("the file that sends the log-off");
+    let ended = copy.ended_within(Duration::from_secs(40));
+    ended.assert_clean(&run);
+    assert!(ended.log.contains("Windows is ending the session"), "{}", run.context());
+    assert!(!ended.log.contains(YES_KEPT), "the log-off went on to the app's own Quit{}", run.context());
+    assert_eq!(std::fs::read_to_string(&yes).ok().as_deref(), Some("99.0.0"), "{}", run.context());
+}
+
 /// On Windows, the Restart Manager asks a program to close when an installer needs a file it
 /// holds (a driver or NDI update run in the room): the same messages as a log-off, marked
 /// `ENDSESSION_CLOSEAPP`. The session goes on, and the screens may be in use, so the app saves

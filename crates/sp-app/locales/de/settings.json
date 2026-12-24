@@ -477,6 +477,7 @@
   "settings.updates.ask": "Bildschirme leeren und neu starten?",
   "settings.updates.agreed": "SoftPresenter {version} wird beim Beenden installiert.",
   "settings.updates.agreed.under": "Nie, solange etwas auf den Bildschirmen ist.",
+  "settings.updates.why.not_unpacked": "der Download konnte nicht entpackt werden (vielleicht ist der Speicherplatz voll)",
   "settings.updates.why.not_newer": "sie ist nicht neuer als deine Version",
   "settings.updates.why.answered": "der Server antwortete {code}",
   "settings.updates.page_only": "Diese Version lädst du von ihrer Seite herunter.",

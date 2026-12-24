@@ -490,6 +490,7 @@
   "settings.updates.ask": "¿Despejar las pantallas y reiniciar?",
   "settings.updates.agreed": "SoftPresenter {version} se instala al salir.",
   "settings.updates.agreed.under": "Nunca mientras haya algo en las pantallas.",
+  "settings.updates.why.not_unpacked": "no se pudo descomprimir la descarga (puede que el disco esté lleno)",
   "settings.updates.why.not_newer": "no es más reciente que la versión que tienes",
   "settings.updates.why.answered": "el servidor respondió {code}",
   "settings.updates.page_only": "Esta versión se descarga desde su página.",

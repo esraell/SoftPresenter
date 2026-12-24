@@ -1968,8 +1968,17 @@ impl crate::App {
             }
             return;
         }
-        if let Err(why) = fetch::start_install(install::Then::Nothing) {
-            crate::applog::problem("update", &format!("the update could not be started at quit: {why}"));
+        match fetch::start_install(install::Then::Nothing) {
+            Ok(true) => {}
+            // Said yes to in an earlier run, and not fetched and checked in this one.
+            Ok(false) => {
+                if let Some(version) = fetch::yes_waiting().filter(|_| DEV_VERSION.is_none()) {
+                    crate::applog::event("update", &format!("{version} isn't ready as the app quits: its yes is kept"));
+                }
+            }
+            Err(why) => {
+                crate::applog::problem("update", &format!("the update could not be started at quit: {why}"));
+            }
         }
     }
 

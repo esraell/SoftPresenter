@@ -344,7 +344,7 @@ pub fn run() {
         let outcome = match folder() {
             Some(folder) => {
                 let get = |url: &str| get(url, super::local_releases().is_some(), false);
-                let outcome = fetch_and_check(&job, &folder, get, os_check, super::report);
+                let outcome = fetch_and_check(&job, &folder, get, os_check, super::cancel_asked, super::report);
                 fetched(&job, &folder, VERSION, outcome)
             }
             None => Err(Fetch::Failed {
@@ -384,6 +384,10 @@ fn fetched(job: &Job, folder: &Path, own: &str, outcome: Result<PathBuf, Stop>) 
     match outcome {
         Ok(zip) => {
             let agreed = yes_kept(folder, own).as_ref() == Some(&version);
+            // A yes to another version is over: this one is asked about.
+            if !agreed {
+                keep_yes(folder, None);
+            }
             let earlier = if agreed { "; an earlier run was told that it is to go in at quit" } else { "" };
             crate::applog::event("update", &format!("{version} is downloaded and checked{earlier}"));
             Ok(Ready { version, zip, sha256: job.file.sha256.clone(), agreed })
@@ -403,12 +407,14 @@ fn fetched(job: &Job, folder: &Path, own: &str, outcome: Result<PathBuf, Stop>) 
 }
 
 /// The version's file in `folder`, checked: one an earlier run fetched, or one fetched now with
-/// `get`; then the system's own signature on it (`os_check`). How far it is, it says to `say`.
+/// `get`; then the system's own signature on it (`os_check`). How far it is, it says to `say`;
+/// `cancelled` is the row's Cancel, looked at until the version is ready.
 fn fetch_and_check<R: Read>(
     job: &Job,
     folder: &Path,
     get: impl Fn(&str) -> Result<R, Trouble>,
     os_check: impl Fn(&Path, &Path, &str, &str) -> Result<(), Refusal>,
+    cancelled: impl Fn() -> bool,
     mut say: impl FnMut(Fetch),
 ) -> Result<PathBuf, Stop> {
     let other = |e: std::io::Error| Stop::Trouble(Trouble::Other(e.to_string()));
@@ -422,15 +428,26 @@ fn fetch_and_check<R: Read>(
         let part = folder.join(format!("{}.part", job.file.name));
         let from = get(&job.url).map_err(Stop::Trouble)?;
         let total = job.file.size;
-        download(from, total, &job.file.sha256, &part, &super::cancel_asked, &mut |done| {
+        download(from, total, &job.file.sha256, &part, &cancelled, &mut |done| {
             say(Fetch::Downloading { version: job.version.clone(), done, total });
         })?;
         std::fs::rename(&part, &zip).map_err(other)?;
     }
-    if let Err(why) = os_check(&zip, folder, &job.file.sha256, &job.version) {
-        crate::applog::event("update", &format!("{} was refused: {why}", job.version));
+    let checked = os_check(&zip, folder, &job.file.sha256, &job.version);
+    // Pressed while it was unpacked and checked, or with nothing left to download: whatever the
+    // check says.
+    if cancelled() {
         let _ = std::fs::remove_file(&zip);
-        return Err(Stop::Trouble(trouble_of_refusal(&why)));
+        return Err(Stop::Cancelled);
+    }
+    if let Err(why) = checked {
+        crate::applog::event("update", &format!("{} was refused: {why}", job.version));
+        let why = trouble_of_refusal(&why);
+        // The right file, that couldn't be unpacked: there next time.
+        if why.refused() {
+            let _ = std::fs::remove_file(&zip);
+        }
+        return Err(Stop::Trouble(why));
     }
     Ok(zip)
 }
@@ -441,6 +458,13 @@ fn trouble_of_refusal(why: &Refusal) -> Trouble {
     match why {
         Refusal::Unsigned(_) => Trouble::NotSigned,
         Refusal::OtherVersion(_) => Trouble::NotNewer,
+        Refusal::NotUnpacked(_) => Trouble::Other(
+            crate::i18n::t(
+                "settings.updates.why.not_unpacked",
+                "the download couldn\u{2019}t be unpacked (the disk may be full)",
+            )
+            .to_owned(),
+        ),
     }
 }
 
@@ -477,9 +501,9 @@ fn os_check_in(zip: &Path, stage: &Path, _sha256: &str, version: &str) -> Result
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
-        .map_err(|e| Refusal::Unsigned(format!("could not unpack: {e}")))?;
+        .map_err(|e| Refusal::NotUnpacked(format!("could not unpack: {e}")))?;
     if !unpacked.success() {
-        return Err(Refusal::Unsigned("the download could not be unpacked".to_owned()));
+        return Err(Refusal::NotUnpacked("the download could not be unpacked".to_owned()));
     }
     let app = stage.join("SoftPresenter.app");
     if !app.is_dir() {
@@ -526,10 +550,9 @@ pub fn mac_signature(app: &Path, requirement: &str) -> Result<(), String> {
 #[cfg(windows)]
 fn os_check_in(zip: &Path, stage: &Path, sha256: &str, version: &str) -> Result<(), Refusal> {
     let began = std::time::Instant::now();
-    let source = install::open_checked(zip, sha256)
-        .and_then(|zip| install::unpack(zip, stage))
-        .and_then(|()| install::new_folder(stage))
-        .map_err(Refusal::Unsigned)?;
+    let opened = install::open_checked(zip, sha256).map_err(Refusal::Unsigned)?;
+    install::unpack(opened, stage)?;
+    let source = install::new_folder(stage).map_err(Refusal::Unsigned)?;
     let said = |line: &str| crate::applog::event("update", &format!("{version}: {line}"));
     said(&format!("checksum matches and unpacked ({:.2} s)", began.elapsed().as_secs_f64()));
     install::windows_files_checked(&source, version, &mut |line: &str| said(line))
@@ -568,12 +591,15 @@ fn keep_yes(folder: &Path, version: Option<&String>) {
     let kept = folder.join(YES);
     let done = match version {
         Some(version) => std::fs::write(kept, version),
-        None => std::fs::remove_file(kept),
+        // Where it can't be deleted (another program holds it), it is emptied: no version is no yes.
+        None => std::fs::remove_file(&kept).or_else(|why| match why.kind() {
+            std::io::ErrorKind::NotFound => Ok(()),
+            _ => std::fs::write(&kept, ""),
+        }),
     };
-    if let Err(why) = done
-        && why.kind() != std::io::ErrorKind::NotFound
-    {
-        crate::applog::event("update", &format!("the yes to a version couldn't be kept for the next run: {why}"));
+    if let Err(why) = done {
+        let what = if version.is_some() { "kept for the next run" } else { "taken away" };
+        crate::applog::event("update", &format!("the yes to a version couldn't be {what}: {why}"));
     }
 }
 
@@ -587,9 +613,10 @@ fn yes_kept(folder: &Path, own: &str) -> Option<String> {
     newer.then_some(kept)
 }
 
-/// Whether an earlier run left a version to put in: it is looked for without waiting out the day.
-pub fn yes_waits() -> bool {
-    folder().is_some_and(|folder| yes_kept(&folder, VERSION).is_some())
+/// The version said yes to that is still to go in, by what is kept: it is looked for without
+/// waiting out the day.
+pub fn yes_waiting() -> Option<String> {
+    yes_kept(&folder()?, VERSION)
 }
 
 /// The version ready that the operator said yes to, if there is one.
@@ -925,7 +952,7 @@ mod tests {
                 Ok(())
             };
             let job = job(version);
-            fetched(&job, &folder, "1.0.1", fetch_and_check(&job, &folder, get, signed, |_| ()))
+            fetched(&job, &folder, "1.0.1", fetch_and_check(&job, &folder, get, signed, || false, |_| ()))
         };
         let never = |_: &install::Plan, _: &Path, _: Then| -> Result<(), String> { panic!("nobody said yes") };
 
@@ -964,6 +991,7 @@ mod tests {
         let other = fetch("1.0.3").unwrap();
         assert_eq!(other.said(), Fetch::Ready { version: "1.0.3".to_owned() });
         assert_eq!(put_in(&other, &folder, "1.0.1", Then::Nothing, never), Ok(false));
+        assert!(!folder.join(YES).exists(), "over, now that another version is the one to ask about");
         // Nor is anything else in the file.
         for foreign in ["", "yes", "1.0.3\n1.0.3", "../1.0.3", "1.0.3 ", "v1.0.3", &"1.0.3".repeat(100)] {
             std::fs::write(folder.join(YES), foreign).unwrap();
@@ -978,6 +1006,71 @@ mod tests {
         std::fs::write(&changed.zip, b"another file").unwrap();
         assert!(put_in(&changed, &folder, "1.0.1", Then::Nothing, never).is_err());
         assert!(!changed.zip.exists());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// With the download kept from an earlier run nothing is fetched, and the check is all there is.
+    #[test]
+    fn cancel_pressed_while_a_kept_download_is_checked_takes_the_version_and_the_yes_away() {
+        let folder = temp("cancel-late");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = manifest::File { name: "SoftPresenter-1.0.2-mac.zip".to_owned(), size: 3, sha256: sha(b"zip") };
+        let job = Job { version: "1.0.2".to_owned(), file, url: MAC_URL.to_owned() };
+        let zip = folder.join(&job.file.name);
+        for checked in [Ok(()), Err(Refusal::NotUnpacked("no room".to_owned()))] {
+            std::fs::write(&zip, b"zip").unwrap();
+            keep_yes(&folder, Some(&job.version));
+            let pressed = std::cell::Cell::new(false);
+            let get = |_: &str| -> Result<std::io::Empty, Trouble> { panic!("it is there already") };
+            let check = |_: &Path, _: &Path, _: &str, _: &str| {
+                pressed.set(true);
+                checked.clone()
+            };
+            let came = fetch_and_check(&job, &folder, get, check, || pressed.get(), |_| ());
+            assert_eq!(came, Err(Stop::Cancelled));
+            assert_eq!(fetched(&job, &folder, "1.0.1", came), Err(Fetch::Cancelled { version: job.version.clone() }));
+            assert_eq!((zip.exists(), yes_kept(&folder, "1.0.1")), (false, None));
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A full disk is no refusal: the download is the right one, and it and the yes are there for
+    /// the next time.
+    #[test]
+    fn a_download_that_cannot_be_unpacked_keeps_the_yes_and_is_not_called_unsigned() {
+        let folder = temp("no-room");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = manifest::File { name: "SoftPresenter-1.0.2-mac.zip".to_owned(), size: 3, sha256: sha(b"zip") };
+        let job = Job { version: "1.0.2".to_owned(), file, url: MAC_URL.to_owned() };
+        let zip = folder.join(&job.file.name);
+        for (why, stays) in
+            [(Refusal::NotUnpacked("no room".to_owned()), true), (Refusal::Unsigned("no signature".to_owned()), false)]
+        {
+            std::fs::write(&zip, b"zip").unwrap();
+            keep_yes(&folder, Some(&job.version));
+            let get = |_: &str| -> Result<std::io::Empty, Trouble> { panic!("it is there already") };
+            let check = |_: &Path, _: &Path, _: &str, _: &str| Err(why.clone());
+            let came = fetched(&job, &folder, "1.0.1", fetch_and_check(&job, &folder, get, check, || false, |_| ()));
+            let Err(Fetch::Failed { why: said, .. }) = &came else { panic!("{came:?}") };
+            assert_eq!((*said == Trouble::NotSigned, matches!(said, Trouble::Other(_))), (!stays, stays), "{said:?}");
+            assert_eq!((zip.exists(), yes_kept(&folder, "1.0.1").is_some()), (stays, stays), "{why:?}");
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A folder closed to the app: the file in it can be written, not deleted.
+    #[cfg(unix)]
+    #[test]
+    fn a_yes_that_cannot_be_deleted_is_emptied() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = temp("yes-stuck");
+        std::fs::create_dir_all(&folder).unwrap();
+        keep_yes(&folder, Some(&"1.0.2".to_owned()));
+        let rights = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        rights(0o555);
+        keep_yes(&folder, None);
+        rights(0o755);
+        assert_eq!(yes_kept(&folder, "1.0.1"), None);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

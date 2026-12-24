@@ -478,6 +478,7 @@
   "settings.updates.ask": "Очистити екрани й перезапустити?",
   "settings.updates.agreed": "SoftPresenter {version} встановиться під час виходу.",
   "settings.updates.agreed.under": "Ніколи, поки щось іде на екранах.",
+  "settings.updates.why.not_unpacked": "завантаження не вдалося розпакувати (можливо, диск заповнений)",
   "settings.updates.why.not_newer": "вона не новіша за вашу версію",
   "settings.updates.why.answered": "сервер відповів {code}",
   "settings.updates.page_only": "Цю версію треба завантажити з її сторінки.",
