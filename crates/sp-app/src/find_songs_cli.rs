@@ -143,7 +143,7 @@ fn listing(card: &find_songs::Card, ended: Ended) -> (String, serde_json::Value)
             // The card keeps a count with its word; a terminal needs no such space.
             let line = line.replace('\u{a0}', " ");
             text.push_str(&format!("\n  {:>2}  {name}  \u{2014}  {line}  \u{2014}  {}", at + 1, count.to_lowercase()));
-            if let Some(caution) = &source.caution {
+            if let Some(caution) = source.notes() {
                 text.push_str(&format!("\n      {caution}"));
             }
             rows.push(serde_json::json!({
@@ -169,7 +169,7 @@ fn listing(card: &find_songs::Card, ended: Ended) -> (String, serde_json::Value)
                     })
                     .collect::<Vec<_>>(),
                 "why": source.why.as_ref().map(crate::load::Why::words),
-                "caution": source.caution,
+                "caution": source.notes(),
                 "cloud": source.cloud,
                 "ticked": card.ticked.get(at).copied().unwrap_or(false),
             }));

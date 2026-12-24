@@ -487,6 +487,8 @@
   "notices.import.no_words.too_long": "zu lang für ein Lied",
   "notices.import.no_words.letters": "einige seiner Buchstaben sind nicht lesbar",
   "notices.import.no_words.unlisted": "Text, der von einem Lied übrig ist, das nicht mehr in der Liste steht",
+  "notices.import.no_words.damaged": "der Text ist in der Datei beschädigt",
+  "notices.import.said.unsure_letters": "Es ist nicht sicher, in welchem Alphabet die Titel hier geschrieben sind. Einer davon lautet „{example}“: Prüfe, ob das stimmt",
   "notices.import.no_title": "Ein Lied ohne Titel",
   "notices.import.left_more": "und {n} weitere, alle unter Einstellungen › Lieddateien › Suchen",
   "notices.import.left_out": ["{n} Lied wurde ausgelassen: {list}.", "{n} Lieder wurden ausgelassen: {list}."],

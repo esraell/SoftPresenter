@@ -313,6 +313,9 @@ pub struct Source {
     /// importer's own cautions, `load::Caution`), or that more of its song files are in the
     /// cloud.
     pub caution: Option<String>,
+    /// What its reader said of the library as a whole, for its row and the import's report. Never
+    /// for the log: it may name a song.
+    pub said: Vec<sp_model::carried::Said>,
     /// It is only in the cloud (iCloud Drive, OneDrive), not on this computer: never read, which
     /// would download it.
     pub cloud: bool,
@@ -324,6 +327,13 @@ pub struct Source {
 }
 
 impl Source {
+    /// What is said under its row: its caution, and what its reader said of the whole library, in
+    /// the language set.
+    pub fn notes(&self) -> Option<String> {
+        let all: Vec<String> = self.caution.iter().cloned().chain(self.said.iter().map(load::said_words)).collect();
+        (!all.is_empty()).then(|| all.join(". "))
+    }
+
     /// How many of its songs are new to the library.
     pub fn fresh(&self) -> usize {
         self.new.len()
@@ -881,6 +891,7 @@ impl<'a> Walk<'a> {
                     twice: 0,
                     why: Some(not_allowed(&e)),
                     caution: None,
+                    said: Vec::new(),
                     cloud: false,
                     new: Vec::new(),
                     listed: Vec::new(),
@@ -996,6 +1007,7 @@ impl<'a> Walk<'a> {
                 twice: 0,
                 why: None,
                 caution: None,
+                said: Vec::new(),
                 cloud: true,
                 new: Vec::new(),
                 listed: Vec::new(),
@@ -1213,6 +1225,7 @@ fn songbook_sources(path: &Path, place: &Where, known: &Known, until: &dyn Fn() 
         twice: 0,
         why: None,
         caution: None,
+        said: Vec::new(),
         cloud: false,
         new: Vec::new(),
         listed: Vec::new(),
@@ -1300,6 +1313,7 @@ fn database_source(path: &Path, place: &Where, known: &Known, until: &dyn Fn() -
         twice: counted.twice,
         why,
         caution,
+        said: Vec::new(),
         cloud: false,
         listed: counted.by_title(),
         new: counted.new,
@@ -1449,6 +1463,7 @@ fn folder_source(
         twice,
         why: None,
         caution,
+        said: Vec::new(),
         cloud,
         new,
         listed,

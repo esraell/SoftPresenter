@@ -27,6 +27,16 @@ pub enum Carried {
     Look(CarriedLook),
     /// Something of the library as a whole that stays behind: its Bibles, say.
     Left(LeftBehind),
+    /// Something to know about the library as a whole, that is no loss.
+    Said(Said),
+}
+
+/// Something a person should know about a whole library, said in the look before and in the report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Said {
+    /// It isn't certain which alphabet its titles are written in. `example`: one of them, as read
+    /// here (never put in the log).
+    UnsureLetters { example: String },
 }
 
 /// A song, or why it can't come.
