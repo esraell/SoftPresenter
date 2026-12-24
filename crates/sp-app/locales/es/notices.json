@@ -539,7 +539,7 @@
   "notices.import.why.not_songbook": "no es un cancionero de SoftProjector que SoftPresenter pueda leer",
   "notices.import.why.no_songs": "no tiene canciones",
   "notices.import.why.none_read": ["su {n} archivo de canción no tiene nada que SoftPresenter pueda importar", "ninguno de sus {n} archivos de canciones tiene algo que SoftPresenter pueda importar"],
-  "notices.import.why.open_elsewhere": "está abierto en EasyWorship, o lo estaba cuando se copió. Cierra primero EasyWorship y vuelve a intentarlo",
+  "notices.import.why.open_elsewhere": "está abierto en su programa, o lo estaba cuando se copió. Cierra primero ese programa y vuelve a intentarlo",
   "notices.import.why.other_file_missing": "sus canciones están en dos archivos, Songs.db y SongWords.db, y el otro no está a su lado",
   "notices.import.open_elsewhere": "{name} está abierto en EasyWorship, o lo estaba cuando se copió. Cierra primero EasyWorship y vuelve a intentarlo.",
   "notices.import.no_words.missing": "no tiene letra ahí",

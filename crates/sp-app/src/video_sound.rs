@@ -198,6 +198,7 @@ mod tests {
             end_action: sp_model::VideoEnd::Loop,
             in_playlist: false,
             settings: sp_model::VideoSettings::default(),
+            start_past: None,
         };
         let (item, other) = (Uuid::new_v4(), Uuid::new_v4());
         let mut state = HomeState { video_level: 80, video_live: Some(live(false)), ..HomeState::default() };

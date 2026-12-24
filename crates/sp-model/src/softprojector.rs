@@ -219,7 +219,7 @@ impl Bounds {
 
 /// How many parts a song's words may make: one for each line naming a part, and one for words
 /// before the first, as [`from_softprojector`] reads them.
-fn parts_in(text: &str) -> usize {
+pub(crate) fn parts_in(text: &str) -> usize {
     1 + text.split(['\n', '\r']).filter(|line| title_line(line).is_some()).count()
 }
 

@@ -539,7 +539,7 @@
   "notices.import.why.not_songbook": "це не збірник SoftProjector, який SoftPresenter може прочитати",
   "notices.import.why.no_songs": "у ньому немає пісень",
   "notices.import.why.none_read": ["у {n} файлі пісні немає нічого, що SoftPresenter може додати", "у {n} файлах пісень немає нічого, що SoftPresenter може додати", "у {n} файлах пісень немає нічого, що SoftPresenter може додати"],
-  "notices.import.why.open_elsewhere": "файл відкритий у EasyWorship або був відкритий, коли його копіювали. Спершу закрийте EasyWorship, потім спробуйте знову",
+  "notices.import.why.open_elsewhere": "файл відкритий у своїй програмі або був відкритий, коли його копіювали. Спершу закрийте цю програму, потім спробуйте знову",
   "notices.import.why.other_file_missing": "пісні зберігаються у двох файлах, Songs.db і SongWords.db, а другого поруч немає",
   "notices.import.open_elsewhere": "{name}: файл відкритий у EasyWorship або був відкритий, коли його копіювали. Спершу закрийте EasyWorship, потім спробуйте знову.",
   "notices.import.no_words.missing": "слів там немає",

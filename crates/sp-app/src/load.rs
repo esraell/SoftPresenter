@@ -13,9 +13,21 @@ use sp_model::{
 mod reasons;
 mod song_key;
 pub use reasons::{Why, said_words, words as reason_words};
+#[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
+pub mod json_project;
+#[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
+pub mod json_show;
 pub mod library;
+#[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
+mod library_folder;
+#[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
+pub mod marked_library;
+#[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
+pub mod marked_song;
 pub mod openlyrics;
 pub mod pro_library;
+#[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
+pub mod service_database;
 pub mod song_pair;
 pub use song_key::{Bin, Files, import_key};
 pub(crate) use song_key::{Marks, has_words};
@@ -521,15 +533,10 @@ fn songbook_songs<R: std::io::Read + std::io::Seek>(
 }
 
 /// A database copied while the program that keeps it had it open may have changes waiting in
-/// a file beside it (`-wal`, or `-journal` part way through a change). Only the database itself
-/// is read, so the operator is told its latest changes may be missing.
+/// a file beside it ([`song_pair::has_changes_waiting`]). Only the database itself is read, so the
+/// operator is told its latest changes may be missing.
 fn unsaved_changes(path: &Path, name: &str) -> Option<Caution> {
-    let beside = |ending: &str| {
-        let mut other = path.as_os_str().to_owned();
-        other.push(ending);
-        std::fs::metadata(other).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
-    };
-    (beside("-wal") || beside("-journal")).then(|| Caution {
+    song_pair::has_changes_waiting(path).then(|| Caution {
         said: tf(
             "notices.import.songbook_unsaved",
             "{name} was still open in SoftProjector when it was copied, so its latest changes may be missing. Close SoftProjector and import it again to be sure.",
@@ -1591,6 +1598,14 @@ pub(crate) mod tests {
         let all = import_songbook(&dir.0.join("spData.sqlite")).unwrap();
         assert_eq!(all.songs.len(), 224);
         assert!(all.cautions[0].contains("latest changes may be missing"), "{:?}", all.cautions);
+        // It is said as well when the songbook is chosen by a link to it.
+        #[cfg(unix)]
+        {
+            let link = dir.0.join("Link.sqlite");
+            std::os::unix::fs::symlink(dir.0.join("spData.sqlite"), &link).unwrap();
+            let cautions = import_songbook(&link).unwrap().cautions;
+            assert!(cautions[0].contains("latest changes may be missing"), "{cautions:?}");
+        }
         // What isn't a songbook says so, in a sentence.
         let problem = |path: &Path| import_songbook(path).err().unwrap();
         assert!(problem(&dir.write("Notes.sps", b"just some words")).contains("isn't a SoftProjector songbook"));

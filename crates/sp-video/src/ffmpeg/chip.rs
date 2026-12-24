@@ -100,6 +100,8 @@ pub(super) struct ChipRun {
     pub(super) stop: Arc<AtomicBool>,
     pub(super) ended: Arc<AtomicBool>,
     pub(super) ran_out: Arc<AtomicBool>,
+    /// See `Run::none_there`.
+    pub(super) none_there: Arc<AtomicBool>,
     pub(super) clock: Arc<Clock>,
     pub(super) slot: Arc<Mutex<Slot>>,
     pub(super) pace: Arc<crate::pace::Pace>,
@@ -109,6 +111,8 @@ pub(super) struct ChipRun {
     pub(super) from: f64,
     /// It begins later than the video's start (its start point).
     pub(super) later: bool,
+    /// The video has given pictures before, in a run this one goes on from or another player.
+    pub(super) has_played: bool,
     /// How long after its beginning the video's pictures end, where the file says.
     pub(super) left: Option<f64>,
     /// The file's own time of its start (ffprobe's `start_time`).
@@ -354,6 +358,16 @@ impl Pictures {
         }
         let shown = match end {
             End::Stopped => return,
+            // From its start point, or with no picture yet to stand on: a run from its start is to
+            // give one.
+            End::Past
+                if !looping
+                    && self.run.from > 0.0
+                    && (!later || !self.run.has_played && self.run.first.get().is_none()) =>
+            {
+                self.run.none_there.store(true, Ordering::Relaxed);
+                return;
+            }
             // Begun past its last picture, or in it, it is at its end, as if it had played there:
             // what is left of its sound, and its time, go on.
             End::Past if later && !looping => {
@@ -1186,6 +1200,7 @@ mod tests {
                 stop: Arc::default(),
                 ended: Arc::default(),
                 ran_out: Arc::default(),
+                none_there: Arc::default(),
                 clock: Arc::default(),
                 slot: Arc::default(),
                 pace: Arc::default(),
@@ -1194,6 +1209,10 @@ mod tests {
                 sound_drives: true,
                 from,
                 later: from > 0.0,
+                // (Begun past its last picture after it has played, with no picture of this run yet:
+                // it ends there. One that has never played says "none there" and is begun again
+                // from its start, so without `has_played` in that rule this case never ends.)
+                has_played: from > 0.0,
                 left,
                 start: 0.0,
                 limit: None,

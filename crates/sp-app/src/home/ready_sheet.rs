@@ -652,6 +652,7 @@ mod tests {
             end_action: sp_model::VideoEnd::Stop,
             in_playlist: false,
             settings: sp_model::VideoSettings::default(),
+            start_past: None,
         };
         let mut state = HomeState { test_pattern: bars, video_live: Some(video), ..HomeState::default() };
         let output = frame(&ctx, &mut state, 0.9, None);

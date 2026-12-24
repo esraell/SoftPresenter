@@ -118,9 +118,9 @@ pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Car
 }
 
 /// What a file looks like from outside, to tell whether it changed.
-type Look = (u64, Option<std::time::SystemTime>);
+pub(super) type Look = (u64, Option<std::time::SystemTime>);
 
-fn look(path: &Path) -> Result<Look, Why> {
+pub(super) fn look(path: &Path) -> Result<Look, Why> {
     let meta = std::fs::metadata(path).map_err(|e| Why::System(e.to_string()))?;
     Ok((meta.len(), meta.modified().ok()))
 }
@@ -163,21 +163,30 @@ fn read_whole(path: &Path, until: &dyn Fn() -> bool) -> Result<Vec<u8>, Why> {
     Ok(bytes)
 }
 
-/// Whether a database has changes that aren't in it yet: a write-ahead log with anything in it, or
-/// a journal of a change under way (one kept from a change that ended starts with nothing).
-fn has_changes_waiting(database: &Path) -> bool {
+/// Whether an SQLite database has changes that aren't in it yet: a write-ahead log with anything in
+/// it, or a journal of a change under way (one kept from a change that ended starts with nothing).
+/// A database given as a link has them beside the file it leads to, or, where the system opens it by
+/// the link's own name (Windows), beside the link: both places are looked in.
+pub(crate) fn has_changes_waiting(database: &Path) -> bool {
+    let real = std::fs::canonicalize(database).ok().filter(|real| real != database);
+    std::iter::once(database.to_owned()).chain(real).any(|database| has_changes_beside(&database))
+}
+
+fn has_changes_beside(database: &Path) -> bool {
     const JOURNAL: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+    // (Only a file is opened: a pipe of that name would never end.)
     let other = |ending: &str| {
         let mut name = database.as_os_str().to_owned();
         name.push(ending);
-        PathBuf::from(name)
+        Some(PathBuf::from(name))
+            .filter(|name| std::fs::metadata(name).is_ok_and(|meta| meta.is_file() && meta.len() > 0))
     };
-    if std::fs::metadata(other("-wal")).is_ok_and(|meta| meta.is_file() && meta.len() > 0) {
+    if other("-wal").is_some() {
         return true;
     }
     let mut head = Vec::new();
-    std::fs::File::open(other("-journal")).is_ok_and(|file| file.take(8).read_to_end(&mut head).is_ok())
-        && head == JOURNAL
+    let journal = other("-journal").and_then(|journal| std::fs::File::open(journal).ok());
+    journal.is_some_and(|file| file.take(8).read_to_end(&mut head).is_ok()) && head == JOURNAL
 }
 
 /// Why a song has no words to bring, as the end of a sentence or on its own.
