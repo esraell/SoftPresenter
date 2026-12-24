@@ -3084,7 +3084,7 @@ body.dash .vd-handle .lamp.in-lamp.run { background: var(--hot); box-shadow: 0 0
 .in-name { display: none; }
 @media (--phone) {      /* the phone's bar has no line above it that names the input; */
   .in-say:empty { display: none; } .in-name { display: block; flex: 1; min-width: 0; padding: 0 2px; font: 500 12px/1.25 var(--font); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .in-name { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .in-name { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; } .in-say, .in-name { line-height: 1.15; overflow-wrap: anywhere; -webkit-line-clamp: 4; }      /* the bar holds four lines, so a long name is whole there too */
 }
 body.dash .in-deep .in-stat b { font-size: 11.5px; font-weight: 500; color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* the readout's figure keeps one width, so its words start at the same place for a slide, a video and a live input */
@@ -3548,7 +3548,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2[data-ph="media"] .media-h { margin-bottom: 10px; }
   body.ph2[data-ph="media"] .media-h > [data-a="menu:mediaSrc"] { min-height: 48px; justify-content: space-between; padding: 0 16px; border-radius: 12px; }
   body.ph2[data-ph="media"] .bin.rows { gap: 10px; align-content: start; }
-  body.ph2[data-ph="media"] .bin.rows .clip { width: auto; padding: 6px 6px 8px; border-radius: 12px; background: var(--key); box-shadow: 0 2px 0 var(--key-edge, #111); }
+  body.ph2[data-ph="media"] .bin.rows .clip { display: flex; flex-direction: column; justify-content: flex-start; align-items: stretch; width: auto; padding: 6px 6px 8px; border-radius: 12px; background: var(--key); box-shadow: 0 2px 0 var(--key-edge, #111); }
   body.ph2[data-ph="media"] .bin.rows .clip .pic { border-radius: 8px; overflow: hidden; outline: 0; box-shadow: none; }
   body.ph2[data-ph="media"] .bin.rows .clip .nm { font: 600 14px/1.2 var(--font); text-transform: none; letter-spacing: 0; color: var(--ink); margin: 8px 4px 0; white-space: normal; overflow: visible; overflow-wrap: anywhere; }
   body.ph2[data-ph="media"] .bin.rows .clip.on { box-shadow: inset 0 0 0 2px var(--hot); background: color-mix(in srgb, var(--hot) 16%, var(--key)); }
@@ -4274,3 +4274,9 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
   body.ph2.ph-three[data-ph="remote"]:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) #phRemote > .phr-now:has(> .phr-words:not(:empty)) > .cap { display: none; }      /* room for one line: the words, in the frame that says they are on */
 }
 @media (--phone-side) and (max-width: 640px) { body.ph2 .mobilebar > .ph-nav button { font-size: 13px; padding: 0 4px; } }
+/* On a narrow phone the keys at the top stand closer, so that the one that goes back keeps its whole word. */
+@media (max-width: 374px) {
+  body.ph2 .top, body.ph2 .top .top-right, body.ph2 .top .top-mid { gap: 5px; }
+  body.ph2.dash .out, body.ph2.dash .out:hover, body.ph2.dash .out:active { padding: 0 8px; gap: 6px; font: 600 11px var(--font); letter-spacing: .02em; }
+  body.ph2 .ph-back button { padding: 0 8px 0 5px; gap: 2px; } body.ph2 .ph-back button b { font-size: 14px; }
+}
