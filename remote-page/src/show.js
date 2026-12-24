@@ -245,14 +245,17 @@ function songText(s) {
 const NP_STARTS = [['words', 'Words', 'Type or paste them. They are split into slides and parts, as a song’s are', 'Start from words you type or paste.'],
   ['blank', 'Blank slides', 'An empty slide to lay out yourself', 'Start with one empty slide.'],
   ['files', 'Files', 'Pictures, a PDF or a presentation file: each one becomes a slide', 'Start from pictures, a PDF or a presentation file.']];
-const npTemplates = theme => { if (theme === 'blank') return [];      // the Blank theme has no templates to pick: an empty slide is an empty slide
+// On a page connected to the app the sheet has the app's themes, and what the app can be asked for from there: no Blank theme, no
+// template to pick (the theme's first one is taken) and no files (they are chosen at the computer).
+const npLinked = () => typeof REMOTE === 'object' && REMOTE.on;
+const npTemplates = theme => { if (theme === 'blank' || npLinked()) return [];      // the Blank theme has no templates to pick: an empty slide is an empty slide
   const th = themeFor(null, theme || null); return (th ? th.templates : []).filter(t => t.for !== 'bible' && !t.version); };
-const npThemeRow = n => html`<label class="cap" for="npTheme${n}">Theme</label><select class="sel np-theme" id="npTheme${n}" title="The theme the new presentation is drawn with."><option value="blank">Blank</option><hr><option value="" selected>Main Theme</option>${DOC.themes.map(t => html`<option value="${t.id}">${t.name}</option>`)}</select>`;
+const npThemeRow = n => html`<label class="cap" for="npTheme${n}">Theme</label><select class="sel np-theme" id="npTheme${n}" title="The theme the new presentation is drawn with.">${npLinked() ? '' : html`<option value="blank">Blank</option><hr>`}<option value="" selected>Main Theme</option>${(npLinked() ? REMOTE.themes : DOC.themes).map(t => html`<option value="${t.id}">${t.name}</option>`)}</select>`;
 const npTemplateRow = () => { const p = state.newP, tp = npTemplates(p.theme), now = tp.some(t => t.id === p.template) ? p.template : tp[0] && tp[0].id;
   return tp.length < 2 ? '' : html`<span class="cap">Template</span>${tp.length <= 4 ? html`<div class="seg np-seg">${tp.map(t => html`<button class="${t.id === now ? 'on' : ''}" data-a="npTemplate:${t.id}" title="The template the new presentation’s first slide is drawn with.">${t.name}</button>`)}</div>` : html`<select class="sel" id="npTpl">${tp.map(t => html`<option value="${t.id}" ${{ selected: t.id === now }}>${t.name}</option>`)}</select>`}`; };
 A.npTemplate = ([id]) => { state.newP.template = id; put('npTplRow', npTemplateRow()); };
 A.npStart = ([k]) => { const p = state.newP; p.start = k;
-  if (!p.themeSet) { p.theme = k === 'blank' ? 'blank' : ''; for (const o of document.querySelectorAll('#sheet .np-theme')) o.value = p.theme; put('npTplRow', npTemplateRow()); }      // until a theme is picked by hand: Blank for blank slides, Main Theme for words and files
+  if (!p.themeSet) { p.theme = k === 'blank' && !npLinked() ? 'blank' : ''; for (const o of document.querySelectorAll('#sheet .np-theme')) o.value = p.theme; put('npTplRow', npTemplateRow()); }      // until a theme is picked by hand: Blank for blank slides, Main Theme for words and files
   for (const c of document.querySelectorAll('#sheet .np-card')) { const on = c.dataset.a === `npStart:${k}`; c.classList.toggle('on', on); c.setAttribute('aria-pressed', on); }
   for (const e of document.querySelectorAll('#sheet [data-np]')) e.hidden = !e.dataset.np.split(' ').includes(k);
   const create = $('npCreate'); if (create) { create.hidden = k === 'files'; create.disabled = !$('npName').value.trim(); } if (k !== 'files') $('npName').focus(); };
@@ -261,19 +264,12 @@ A.newSong = () => { const taken = n => DOC.songs.some(x => x.title === n); let t
   const p = state.newP = { start: 'words', theme: '', template: null };
   const make = () => {
     const title = $('npName').value.trim(); if (!title || p.start === 'files') return false;
-    const words = p.start === 'words' ? $('npWords').value : '', drafts = parseSongText(words), blank = p.theme === 'blank', theme = blank ? (DOC.themes.find(t => t.builtIn) || {}).id || null : p.theme || null;
-    const tp = npTemplates(p.theme), tpl = tp.some(t => t.id === p.template) ? p.template : tp[0] ? tp[0].id : null;
-    mutate(() => { const s = song(title, []); s.theme = theme; if (blank) s.blankTheme = true;
-      if (p.start === 'blank') { s.slides = [slide('', '', '', { template: tpl, objects: [] })]; s.plain = true; }      // not a song: no words, no parts
-      else { s.slides = drafts.length ? slidesFromDrafts(drafts) : [slide('Verse 1', '', '')]; if (words.trim()) { s.info.author = $('npAuthor').value.trim(); s.info.ccli = $('npCcli').value.trim(); } }
-      DOC.songs.push(s);
-      if (state.src.type === 'lib' && state.src.id !== 'all') byId(DOC.libraries, state.src.id).songs.push(s.id);
-      if (state.src.type === 'pl') { const items = playlist().items, at = state.openItem ? items.indexOf(byId(items, state.openItem)) : -1, it = { id: newId('it'), kind: 'song', song: s.id }; items.splice(at < 0 ? items.length : at + 1, 0, it); state.openItem = it.id; } else state.openSong = s.id; });      // into the playlist listed, right after its open item
+    return newSongMake({ title, start: p.start, theme: p.theme, template: p.template, words: p.start === 'words' ? $('npWords').value : '', author: $('npAuthor').value.trim(), ccli: $('npCcli').value.trim() });
   };
   openSheet({ title: 'New Presentation', cls: 'dk-sheet np-sheet',
     body: html`<div class="np-rows"><label class="cap" for="npName">Name</label><span class="np-names"><input class="field" id="npName" data-np="words blank" value="${title}" title="The new presentation’s name."><input class="field" id="npFile" data-np="files" hidden placeholder="The file’s name, unless you type one here" title="A name for the presentation made from the files; without one it takes the file’s name."></span></div>
       <span class="cap np-sw">Start with</span>
-      <div class="np-cards">${NP_STARTS.map(([k, t, line, hint]) => html`<button class="np-card ${k === 'words' ? 'on' : ''}" data-a="npStart:${k}" aria-pressed="${k === 'words'}" title="${hint}"><b><i class="lamp"></i>${t}</b><span>${line}</span></button>`)}</div>
+      <div class="np-cards ${npLinked() ? 'two' : ''}">${NP_STARTS.filter(([k]) => k !== 'files' || !npLinked()).map(([k, t, line, hint]) => html`<button class="np-card ${k === 'words' ? 'on' : ''}" data-a="npStart:${k}" aria-pressed="${k === 'words'}" title="${hint}"><b><i class="lamp"></i>${t}</b><span>${line}</span></button>`)}</div>
       <div class="np-under">
         <div data-np="words"><textarea class="ui-ta" id="npWords" rows="7" title="The song’s words, if you have them: a blank line starts a new slide." placeholder="[Verse 1]&#10;The first slide's lines&#10;&#10;The next slide&#10;&#10;[Chorus]&#10;…"></textarea>
           <p class="np-note">A line in square brackets starts a group; a blank line starts a new slide; -- before a line starts its translation.</p>
@@ -292,6 +288,17 @@ A.newSong = () => { const taken = n => DOC.songs.some(x => x.title === n); let t
   $('npWords').addEventListener('input', () => { const has = !!$('npWords').value.trim(); for (const e of sh.querySelectorAll('[data-nw]')) e.hidden = !has; });
   for (const th of sh.querySelectorAll('.np-theme')) th.addEventListener('change', () => { p.theme = th.value; p.themeSet = true; for (const o of sh.querySelectorAll('.np-theme')) o.value = th.value; put('npTplRow', npTemplateRow()); });      // one theme, whichever start shows it
   for (const f of sh.querySelectorAll('input, select, textarea')) f.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSheet(); } }); };      // Escape cancels from inside a field too, as in the app
+/* What Create makes, from the sheet's answers; false keeps the sheet open. On a page connected to the app it is the app that makes it (remote.js). */
+function newSongMake({ title, start, theme: picked, template, words, author, ccli }) {
+    const drafts = parseSongText(words), blank = picked === 'blank', theme = blank ? (DOC.themes.find(t => t.builtIn) || {}).id || null : picked || null;
+    const tp = npTemplates(picked), tpl = tp.some(t => t.id === template) ? template : tp[0] ? tp[0].id : null;
+    mutate(() => { const s = song(title, []); s.theme = theme; if (blank) s.blankTheme = true;
+      if (start === 'blank') { s.slides = [slide('', '', '', { template: tpl, objects: [] })]; s.plain = true; }      // not a song: no words, no parts
+      else { s.slides = drafts.length ? slidesFromDrafts(drafts) : [slide('Verse 1', '', '')]; if (words.trim()) { s.info.author = author; s.info.ccli = ccli; } }
+      DOC.songs.push(s);
+      if (state.src.type === 'lib' && state.src.id !== 'all') byId(DOC.libraries, state.src.id).songs.push(s.id);
+      if (state.src.type === 'pl') { const items = playlist().items, at = state.openItem ? items.indexOf(byId(items, state.openItem)) : -1, it = { id: newId('it'), kind: 'song', song: s.id }; items.splice(at < 0 ? items.length : at + 1, 0, it); state.openItem = it.id; } else state.openSong = s.id; });      // into the playlist listed, right after its open item
+}
 A.songInfo = ([id]) => { const s = songById(id), i = s.info; openSheet({ title: `${s.title} · details`,
   body: html`${catInfo(s)}${[['artist', 'Artist'], ['author', 'Author'], ['publisher', 'Publisher'], ['year', 'Year'], ['ccli', 'CCLI Song #']].map(([k, l]) => field(l, html`<input class="field" id="si-${k}" value="${i[k] == null ? '' : i[k]}">`))}<p class="ui-p sub" style="margin-top:10px">${copyrightLine(s) || 'The copyright line is built from these'}</p>`,
   buttons: [{ t: 'Cancel' }, { t: 'Save', primary: true, f: () => mutate(() => { for (const k of Object.keys(i)) i[k] = $('si-' + k).value.trim(); }) }] }); };
@@ -301,6 +308,11 @@ A.songWords = ([id]) => { const d = decks().find(x => x.song && x.song.id === id
 A.songArr = ([id]) => { state.arrOpen[id] = !state.arrOpen[id]; render(); };
 const usualTrans = () => { const t = DOC.settings.transition; return t.kind === 'Cut' ? 'Usual (Cut)' : `Usual (${t.kind}, ${t.time} s)`; };
 const transitionSub = (now, set) => [{ t: usualTrans(), on: !now, f: () => set(null) }, ...TRANSITIONS.map(k => ({ t: k, on: now && now.kind === k, f: () => set({ kind: k, time: k === 'Cut' ? 0 : .7, dir: 'Left' }) }))];
+// The song's own theme and transition, and whether it goes round: lines of its menu
+function songLook(s) { return [
+  { t: 'Theme', sub: [{ t: 'The songs theme', on: !s.theme, f: () => mutate(() => { s.theme = null; }) }, ...DOC.themes.map(t => ({ t: t.name, on: s.theme === t.id, f: () => mutate(() => { s.theme = t.id; }) }))] },
+  { t: 'Transition', sub: transitionSub(s.transition, v => mutate(() => { s.transition = v; })) },
+  { t: 'Loop to First Slide', on: s.loop, f: () => mutate(() => { s.loop = !s.loop; }) }]; }
 // From a playlist's item, the song's menu leaves that playlist out of Add to Playlist (the owner: "there shouldnt be an option
 // to add it to the playlist its already in"); from a library, every playlist is offered.
 M.song = ([id, inPl, itemId]) => { const s = songById(id), pk = itemId && itemSel().includes(itemId) ? itemSel().map(x => (itemById(x) || {}).song).filter(Boolean) : [id]; return [
@@ -315,9 +327,7 @@ M.song = ([id, inPl, itemId]) => { const s = songById(id), pk = itemId && itemSe
     DOC.songs.splice(DOC.songs.indexOf(s) + 1, 0, c); DOC.libraries.forEach(l => { const k = l.songs.indexOf(s.id); if (k >= 0) l.songs.splice(k + 1, 0, c.id); });
     if (itemId) { const L = playlist().items, k = L.findIndex(x => x.id === itemId); if (k >= 0) L.splice(k + 1, 0, { id: newId('it'), kind: 'song', song: c.id }); } }) },
   { t: 'Details…', f: () => A.songInfo([id]) }, { t: 'Words…', f: () => A.songWords([id]) },
-  { t: 'Theme', sub: [{ t: 'The songs theme', on: !s.theme, f: () => mutate(() => { s.theme = null; }) }, ...DOC.themes.map(t => ({ t: t.name, on: s.theme === t.id, f: () => mutate(() => { s.theme = t.id; }) }))] },
-  { t: 'Transition', sub: transitionSub(s.transition, v => mutate(() => { s.transition = v; })) },
-  { t: 'Loop to First Slide', on: s.loop, f: () => mutate(() => { s.loop = !s.loop; }) },
+  ...songLook(s),
   { t: 'Play on Announcements Layer', dim: !s.slides.length, f: () => { if (!s.slides.length) return; state.ann = { song: id, q: 0, left: s.slides[0].advance || 8 }; state.annOffSlides = false; render();  } },
   { sep: true }, { t: 'Export…', f: () => exportSheet(s.title, [id]) },
   !inPl && { t: 'Delete…', f: () => confirmDo(`Delete “${s.title}”?`, 'It leaves every library. Playlists keep its place and show it as missing. This can’t be undone.', 'Delete', () => mutate(() => { DOC.songs.splice(DOC.songs.indexOf(s), 1); DOC.libraries.forEach(l => { l.songs = l.songs.filter(x => x !== id); }); if (state.openSong === id) state.openSong = (DOC.songs[0] || {}).id; })) }]; };

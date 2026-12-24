@@ -772,7 +772,7 @@ for `hello` still applies, and state updates begin after it.
 ### snapshot
 
     {"type": "snapshot", "api": 1, "epoch": "Hk3…", "version": 41, "seq": 120, "now": 1795370000123,
-     "you": {"client": 3, "device": "Safari on an iPad", "role": "control", "room": "Youth Room"},
+     "you": {"client": 3, "device": "Safari on an iPad", "role": "control", "room": "Youth Room", "room_box": false},
      "takes": ["cmd", "dry_run"],
      "parts": {"app": {…}, "live": {…}, "playlist": {…}, "passages": {…}, "playlists": […], "library": {…}, "bin": {…},
                "inputs": {…}, "media": {…}, "audio": {…}, "timers": […], "values": […], "messages": […], "props": […],
@@ -784,7 +784,8 @@ last [event](#events) so far (`0` before any); those after it come as they happe
 server's clock in milliseconds since 1970 when it was sent ([times](#times)).
 `you` is who this page is ([roles](#roles-and-who-you-are)). Its `room` is the room's name as
 the room's screen shows it (`sp settings set room_name=…`, or the computer's name until one is
-set): a room phone's page shows whose screens it runs. `takes` lists what a
+set): a room phone's page shows whose screens it runs. Its `room_box` is true at a Room
+box, where a room phone may [send more](#what-room-may-send) than at an ordinary computer. `takes` lists what a
 [command](#commands-and-replies) may carry that a server from before didn't take: `cmd` (the
 structured form) and `dry_run`. A server from before ignored `dry_run` and carried the command
 out, so send it only to a server whose snapshot lists it.

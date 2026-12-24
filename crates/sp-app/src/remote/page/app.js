@@ -1617,14 +1617,17 @@ function songText(s) {
 const NP_STARTS = [['words', 'Words', 'Type or paste them. They are split into slides and parts, as a song’s are', 'Start from words you type or paste.'],
   ['blank', 'Blank slides', 'An empty slide to lay out yourself', 'Start with one empty slide.'],
   ['files', 'Files', 'Pictures, a PDF or a presentation file: each one becomes a slide', 'Start from pictures, a PDF or a presentation file.']];
-const npTemplates = theme => { if (theme === 'blank') return [];      // the Blank theme has no templates to pick: an empty slide is an empty slide
+// On a page connected to the app the sheet has the app's themes, and what the app can be asked for from there: no Blank theme, no
+// template to pick (the theme's first one is taken) and no files (they are chosen at the computer).
+const npLinked = () => typeof REMOTE === 'object' && REMOTE.on;
+const npTemplates = theme => { if (theme === 'blank' || npLinked()) return [];      // the Blank theme has no templates to pick: an empty slide is an empty slide
   const th = themeFor(null, theme || null); return (th ? th.templates : []).filter(t => t.for !== 'bible' && !t.version); };
-const npThemeRow = n => html`<label class="cap" for="npTheme${n}">Theme</label><select class="sel np-theme" id="npTheme${n}" title="The theme the new presentation is drawn with."><option value="blank">Blank</option><hr><option value="" selected>Main Theme</option>${DOC.themes.map(t => html`<option value="${t.id}">${t.name}</option>`)}</select>`;
+const npThemeRow = n => html`<label class="cap" for="npTheme${n}">Theme</label><select class="sel np-theme" id="npTheme${n}" title="The theme the new presentation is drawn with.">${npLinked() ? '' : html`<option value="blank">Blank</option><hr>`}<option value="" selected>Main Theme</option>${(npLinked() ? REMOTE.themes : DOC.themes).map(t => html`<option value="${t.id}">${t.name}</option>`)}</select>`;
 const npTemplateRow = () => { const p = state.newP, tp = npTemplates(p.theme), now = tp.some(t => t.id === p.template) ? p.template : tp[0] && tp[0].id;
   return tp.length < 2 ? '' : html`<span class="cap">Template</span>${tp.length <= 4 ? html`<div class="seg np-seg">${tp.map(t => html`<button class="${t.id === now ? 'on' : ''}" data-a="npTemplate:${t.id}" title="The template the new presentation’s first slide is drawn with.">${t.name}</button>`)}</div>` : html`<select class="sel" id="npTpl">${tp.map(t => html`<option value="${t.id}" ${{ selected: t.id === now }}>${t.name}</option>`)}</select>`}`; };
 A.npTemplate = ([id]) => { state.newP.template = id; put('npTplRow', npTemplateRow()); };
 A.npStart = ([k]) => { const p = state.newP; p.start = k;
-  if (!p.themeSet) { p.theme = k === 'blank' ? 'blank' : ''; for (const o of document.querySelectorAll('#sheet .np-theme')) o.value = p.theme; put('npTplRow', npTemplateRow()); }      // until a theme is picked by hand: Blank for blank slides, Main Theme for words and files
+  if (!p.themeSet) { p.theme = k === 'blank' && !npLinked() ? 'blank' : ''; for (const o of document.querySelectorAll('#sheet .np-theme')) o.value = p.theme; put('npTplRow', npTemplateRow()); }      // until a theme is picked by hand: Blank for blank slides, Main Theme for words and files
   for (const c of document.querySelectorAll('#sheet .np-card')) { const on = c.dataset.a === `npStart:${k}`; c.classList.toggle('on', on); c.setAttribute('aria-pressed', on); }
   for (const e of document.querySelectorAll('#sheet [data-np]')) e.hidden = !e.dataset.np.split(' ').includes(k);
   const create = $('npCreate'); if (create) { create.hidden = k === 'files'; create.disabled = !$('npName').value.trim(); } if (k !== 'files') $('npName').focus(); };
@@ -1633,19 +1636,12 @@ A.newSong = () => { const taken = n => DOC.songs.some(x => x.title === n); let t
   const p = state.newP = { start: 'words', theme: '', template: null };
   const make = () => {
     const title = $('npName').value.trim(); if (!title || p.start === 'files') return false;
-    const words = p.start === 'words' ? $('npWords').value : '', drafts = parseSongText(words), blank = p.theme === 'blank', theme = blank ? (DOC.themes.find(t => t.builtIn) || {}).id || null : p.theme || null;
-    const tp = npTemplates(p.theme), tpl = tp.some(t => t.id === p.template) ? p.template : tp[0] ? tp[0].id : null;
-    mutate(() => { const s = song(title, []); s.theme = theme; if (blank) s.blankTheme = true;
-      if (p.start === 'blank') { s.slides = [slide('', '', '', { template: tpl, objects: [] })]; s.plain = true; }      // not a song: no words, no parts
-      else { s.slides = drafts.length ? slidesFromDrafts(drafts) : [slide('Verse 1', '', '')]; if (words.trim()) { s.info.author = $('npAuthor').value.trim(); s.info.ccli = $('npCcli').value.trim(); } }
-      DOC.songs.push(s);
-      if (state.src.type === 'lib' && state.src.id !== 'all') byId(DOC.libraries, state.src.id).songs.push(s.id);
-      if (state.src.type === 'pl') { const items = playlist().items, at = state.openItem ? items.indexOf(byId(items, state.openItem)) : -1, it = { id: newId('it'), kind: 'song', song: s.id }; items.splice(at < 0 ? items.length : at + 1, 0, it); state.openItem = it.id; } else state.openSong = s.id; });      // into the playlist listed, right after its open item
+    return newSongMake({ title, start: p.start, theme: p.theme, template: p.template, words: p.start === 'words' ? $('npWords').value : '', author: $('npAuthor').value.trim(), ccli: $('npCcli').value.trim() });
   };
   openSheet({ title: 'New Presentation', cls: 'dk-sheet np-sheet',
     body: html`<div class="np-rows"><label class="cap" for="npName">Name</label><span class="np-names"><input class="field" id="npName" data-np="words blank" value="${title}" title="The new presentation’s name."><input class="field" id="npFile" data-np="files" hidden placeholder="The file’s name, unless you type one here" title="A name for the presentation made from the files; without one it takes the file’s name."></span></div>
       <span class="cap np-sw">Start with</span>
-      <div class="np-cards">${NP_STARTS.map(([k, t, line, hint]) => html`<button class="np-card ${k === 'words' ? 'on' : ''}" data-a="npStart:${k}" aria-pressed="${k === 'words'}" title="${hint}"><b><i class="lamp"></i>${t}</b><span>${line}</span></button>`)}</div>
+      <div class="np-cards ${npLinked() ? 'two' : ''}">${NP_STARTS.filter(([k]) => k !== 'files' || !npLinked()).map(([k, t, line, hint]) => html`<button class="np-card ${k === 'words' ? 'on' : ''}" data-a="npStart:${k}" aria-pressed="${k === 'words'}" title="${hint}"><b><i class="lamp"></i>${t}</b><span>${line}</span></button>`)}</div>
       <div class="np-under">
         <div data-np="words"><textarea class="ui-ta" id="npWords" rows="7" title="The song’s words, if you have them: a blank line starts a new slide." placeholder="[Verse 1]&#10;The first slide's lines&#10;&#10;The next slide&#10;&#10;[Chorus]&#10;…"></textarea>
           <p class="np-note">A line in square brackets starts a group; a blank line starts a new slide; -- before a line starts its translation.</p>
@@ -1664,6 +1660,17 @@ A.newSong = () => { const taken = n => DOC.songs.some(x => x.title === n); let t
   $('npWords').addEventListener('input', () => { const has = !!$('npWords').value.trim(); for (const e of sh.querySelectorAll('[data-nw]')) e.hidden = !has; });
   for (const th of sh.querySelectorAll('.np-theme')) th.addEventListener('change', () => { p.theme = th.value; p.themeSet = true; for (const o of sh.querySelectorAll('.np-theme')) o.value = th.value; put('npTplRow', npTemplateRow()); });      // one theme, whichever start shows it
   for (const f of sh.querySelectorAll('input, select, textarea')) f.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSheet(); } }); };      // Escape cancels from inside a field too, as in the app
+/* What Create makes, from the sheet's answers; false keeps the sheet open. On a page connected to the app it is the app that makes it (remote.js). */
+function newSongMake({ title, start, theme: picked, template, words, author, ccli }) {
+    const drafts = parseSongText(words), blank = picked === 'blank', theme = blank ? (DOC.themes.find(t => t.builtIn) || {}).id || null : picked || null;
+    const tp = npTemplates(picked), tpl = tp.some(t => t.id === template) ? template : tp[0] ? tp[0].id : null;
+    mutate(() => { const s = song(title, []); s.theme = theme; if (blank) s.blankTheme = true;
+      if (start === 'blank') { s.slides = [slide('', '', '', { template: tpl, objects: [] })]; s.plain = true; }      // not a song: no words, no parts
+      else { s.slides = drafts.length ? slidesFromDrafts(drafts) : [slide('Verse 1', '', '')]; if (words.trim()) { s.info.author = author; s.info.ccli = ccli; } }
+      DOC.songs.push(s);
+      if (state.src.type === 'lib' && state.src.id !== 'all') byId(DOC.libraries, state.src.id).songs.push(s.id);
+      if (state.src.type === 'pl') { const items = playlist().items, at = state.openItem ? items.indexOf(byId(items, state.openItem)) : -1, it = { id: newId('it'), kind: 'song', song: s.id }; items.splice(at < 0 ? items.length : at + 1, 0, it); state.openItem = it.id; } else state.openSong = s.id; });      // into the playlist listed, right after its open item
+}
 A.songInfo = ([id]) => { const s = songById(id), i = s.info; openSheet({ title: `${s.title} · details`,
   body: html`${catInfo(s)}${[['artist', 'Artist'], ['author', 'Author'], ['publisher', 'Publisher'], ['year', 'Year'], ['ccli', 'CCLI Song #']].map(([k, l]) => field(l, html`<input class="field" id="si-${k}" value="${i[k] == null ? '' : i[k]}">`))}<p class="ui-p sub" style="margin-top:10px">${copyrightLine(s) || 'The copyright line is built from these'}</p>`,
   buttons: [{ t: 'Cancel' }, { t: 'Save', primary: true, f: () => mutate(() => { for (const k of Object.keys(i)) i[k] = $('si-' + k).value.trim(); }) }] }); };
@@ -1673,6 +1680,11 @@ A.songWords = ([id]) => { const d = decks().find(x => x.song && x.song.id === id
 A.songArr = ([id]) => { state.arrOpen[id] = !state.arrOpen[id]; render(); };
 const usualTrans = () => { const t = DOC.settings.transition; return t.kind === 'Cut' ? 'Usual (Cut)' : `Usual (${t.kind}, ${t.time} s)`; };
 const transitionSub = (now, set) => [{ t: usualTrans(), on: !now, f: () => set(null) }, ...TRANSITIONS.map(k => ({ t: k, on: now && now.kind === k, f: () => set({ kind: k, time: k === 'Cut' ? 0 : .7, dir: 'Left' }) }))];
+// The song's own theme and transition, and whether it goes round: lines of its menu
+function songLook(s) { return [
+  { t: 'Theme', sub: [{ t: 'The songs theme', on: !s.theme, f: () => mutate(() => { s.theme = null; }) }, ...DOC.themes.map(t => ({ t: t.name, on: s.theme === t.id, f: () => mutate(() => { s.theme = t.id; }) }))] },
+  { t: 'Transition', sub: transitionSub(s.transition, v => mutate(() => { s.transition = v; })) },
+  { t: 'Loop to First Slide', on: s.loop, f: () => mutate(() => { s.loop = !s.loop; }) }]; }
 // From a playlist's item, the song's menu leaves that playlist out of Add to Playlist (the owner: "there shouldnt be an option
 // to add it to the playlist its already in"); from a library, every playlist is offered.
 M.song = ([id, inPl, itemId]) => { const s = songById(id), pk = itemId && itemSel().includes(itemId) ? itemSel().map(x => (itemById(x) || {}).song).filter(Boolean) : [id]; return [
@@ -1687,9 +1699,7 @@ M.song = ([id, inPl, itemId]) => { const s = songById(id), pk = itemId && itemSe
     DOC.songs.splice(DOC.songs.indexOf(s) + 1, 0, c); DOC.libraries.forEach(l => { const k = l.songs.indexOf(s.id); if (k >= 0) l.songs.splice(k + 1, 0, c.id); });
     if (itemId) { const L = playlist().items, k = L.findIndex(x => x.id === itemId); if (k >= 0) L.splice(k + 1, 0, { id: newId('it'), kind: 'song', song: c.id }); } }) },
   { t: 'Details…', f: () => A.songInfo([id]) }, { t: 'Words…', f: () => A.songWords([id]) },
-  { t: 'Theme', sub: [{ t: 'The songs theme', on: !s.theme, f: () => mutate(() => { s.theme = null; }) }, ...DOC.themes.map(t => ({ t: t.name, on: s.theme === t.id, f: () => mutate(() => { s.theme = t.id; }) }))] },
-  { t: 'Transition', sub: transitionSub(s.transition, v => mutate(() => { s.transition = v; })) },
-  { t: 'Loop to First Slide', on: s.loop, f: () => mutate(() => { s.loop = !s.loop; }) },
+  ...songLook(s),
   { t: 'Play on Announcements Layer', dim: !s.slides.length, f: () => { if (!s.slides.length) return; state.ann = { song: id, q: 0, left: s.slides[0].advance || 8 }; state.annOffSlides = false; render();  } },
   { sep: true }, { t: 'Export…', f: () => exportSheet(s.title, [id]) },
   !inPl && { t: 'Delete…', f: () => confirmDo(`Delete “${s.title}”?`, 'It leaves every library. Playlists keep its place and show it as missing. This can’t be undone.', 'Delete', () => mutate(() => { DOC.songs.splice(DOC.songs.indexOf(s), 1); DOC.libraries.forEach(l => { l.songs = l.songs.filter(x => x !== id); }); if (state.openSong === id) state.openSong = (DOC.songs[0] || {}).id; })) }]; };
@@ -9359,7 +9369,7 @@ function remoteOnAudience() {
 }
 function remoteTake(m) {
   if (typeof m.now === 'number') { REMOTE.offset = m.now - Date.now(); remoteClock(m.now); }
-  if (m.type === 'snapshot') { if (REMOTE.epoch != null && m.epoch !== REMOTE.epoch) remoteForget(); REMOTE.epoch = m.epoch; REMOTE.version = m.version; REMOTE.parts = m.parts || {}; remoteBack(); REMOTE.you = m.you || null; REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(true);
+  if (m.type === 'snapshot') { if (REMOTE.epoch != null && m.epoch !== REMOTE.epoch) remoteForget(); REMOTE.epoch = m.epoch; REMOTE.version = m.version; REMOTE.parts = m.parts || {}; remoteBack(); REMOTE.you = m.you || null; REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(true); remoteLevel();
     if (state.src.type === 'lib' && !REMOTE.library && state.src.id === 'all') remoteFetchSongs(); else if (state.src.type === 'lib') { const l = byId(DOC.libraries, state.src.id); if (l && !REMOTE.libs[l.name]) remoteFetchLibrary(l.name); } }
   else if (m.type === 'change') { REMOTE.version = m.version; Object.assign(REMOTE.parts, m.parts || {}); remoteBack(); REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(false, Object.keys(m.parts || {})); if (m.parts && m.parts.live) remoteBand(); }
   else if (m.type === 'reply') { const done = REMOTE.waiting.get(m.id); REMOTE.waiting.delete(m.id); if (REMOTE.overdue.delete(m.id)) renderTop(); if (done) done(m.reply || { ok: false }); }
@@ -9698,7 +9708,8 @@ function remoteSliders() { if (remoteSliders.done) return; remoteSliders.done = 
     settle('vseek', () => { if (item && item === state.mediaOn) remoteSend(['video', 'seek', String(to)]); });
   };
   const soundLevel = TYPED.soundLevel;
-  TYPED.soundLevel = (v, el) => { if (!REMOTE.on) return soundLevel(v, el); renderRight(); refuse('The volume videos play at is set at the computer for now.'); };      // the app has no command for it yet; the slider goes back
+  TYPED.soundLevel = (v, el) => { if (!REMOTE.on) return soundLevel(v, el); if (!atBox()) { renderRight(); return refuse('The volume videos play at is set at the computer for now.'); }      // the slider goes back
+    soundLevel(v, el); settle('soundLevel', () => remoteSend(['video', 'level', String(Math.round(+v))]).then(r => { if (!r.ok) remoteLevel(); })); };      // refused: back to the app's
   TYPED.volume = (v, el) => { volume(v, el); if (REMOTE.on) settle('volume', () => remoteSend(['audio', 'volume', String(Math.round(+v))])); };
   C.crossfade = v => REMOTE.on ? remoteSend(['audio', 'crossfade', String(+v)]) : cross(v); }
 
@@ -9807,7 +9818,7 @@ remoteWrap('toast', (orig, ...a) => { if (!REMOTE.refusedNow) return orig(...a);
 // A sheet that could only end in that sentence says it at once, instead of asking for a name first (14 December: the app's
 // test found the import sheet; these are its kin). None of them leads to anything the app is sent. The page's own
 // question, signing out, asks through the real one.
-const remoteConfirm = confirmDo;
+const remoteConfirm = confirmDo, remoteAsk = ask;
 for (const name of ['ask', 'confirmDo', 'pickSong']) remoteWrap(name, () => refuse(AT_THE_COMPUTER));
 remoteWrap('renameInPlace', () => { refuse(AT_THE_COMPUTER); return true; });      // a name is not opened for typing either (true: it was dealt with, so no sheet is asked for)
 remoteWrap('exportSheet', () => refuse('Exporting is done at the computer for now.'));
@@ -9846,7 +9857,54 @@ async function remoteDeleteMedia(m) {
 remoteWrapA('inputPick', (orig, [id]) => { if (state.sheet && state.sheet.inputFor) return orig([id]); closeSheet(); if (okId(id)) remoteSend(['media', 'input', 'add', id]); });
 remoteWrapA('ndiIn', () => refuse(REASON.settings));
 // What makes or changes things opens nothing here: it says at once where it is done (a form filled in vain helps nobody).
-for (const name of ['transSheet', 'messageEdit', 'timerEdit', 'propNew', 'macroNew', 'newSong', 'importSheet', 'audioNew', 'macroStepDel', 'macroAtStart']) remoteWrapA(name, () => refuse(REASON.edit));
+for (const name of ['transSheet', 'messageEdit', 'timerEdit', 'propNew', 'macroNew', 'importSheet', 'macroStepDel', 'macroAtStart']) remoteWrapA(name, () => refuse(REASON.edit));
+/* What a Room box takes from its phone, and from a page signed in with its password, though nobody is at its computer to do it: how loud
+   videos play, a song's theme, transition and loop, a new song and a new audio playlist. The app says which it is (you.room_box) and
+   decides; at an ordinary computer each still says where it is done. */
+const atBox = () => REMOTE.on && !!REMOTE.you && REMOTE.you.room_box === true && pageRole() !== 'buttons';
+// How loud videos play is in the state only while one plays, so it is asked for as the page connects
+function remoteLevel() { if (atBox()) remoteSend(['video', 'level'], true).then(r => { const v = r.ok && r.data && r.data.level; if (typeof v === 'number') { DOC.settings.sound.video.level = v; renderRight(); } }); }
+// The app's themes, by id and name; null, with why, when it doesn't say
+const remoteThemes = () => remoteSend(['themes', '--ids'], true).then(r => { if (!r.ok) { refuse(r.text || 'SoftPresenter said no.'); return null; }
+  return ((r.data && r.data.themes) || []).filter(t => t && okId(t.id) && t.name).map(t => ({ id: t.id, name: String(t.name) })); });
+// A song's theme, transition and loop aren't in the state: the menu opens at once with the three grey, and they are ticked as the app answers
+remoteWrap('songLook', (orig, s) => {
+  const id = s.appId || (s.passage ? null : s.num); if (!atBox() || !id) return orig(s);
+  const theme = { t: 'Theme', dim: true, sub: [] }, trans = { t: 'Transition', dim: true, sub: [] }, loop = { t: 'Loop to First Slide', dim: true }, set = (...a) => remoteSend(['song', a[0], id, ...a.slice(1)]);
+  remoteSend(['song', 'info', id], true).then(async r => {
+    if (!r.ok || !r.data) return refuse(r.text || 'SoftPresenter said no.');
+    const themes = await remoteThemes(), d = r.data, plain = k => String(k).replace(/[\s_]/g, '').toLowerCase(), was = d.transition; if (!themes) return;
+    theme.sub = [{ t: 'The songs theme', on: !themes.some(t => t.name === d.theme) && d.theme !== 'Blank', f: () => set('theme', 'main') }, ...themes.map(t => ({ t: t.name, on: t.name === d.theme, f: () => set('theme', t.id) }))];
+    // The seconds it has are kept when another kind is chosen, and the app keeps its direction
+    const secs = was && was.seconds > 0 ? Math.round(was.seconds * 100) / 100 : .7;
+    trans.sub = transitionSub(was && { kind: TRANSITIONS.find(k => plain(k) === plain(was.kind)) }, v => v ? set('transition', ...v.kind.toLowerCase().split(' '), String(v.kind === 'Cut' ? 0 : secs)) : set('transition', 'none'));
+    trans.sub[0].t = 'Usual';      // which one that is, this page isn't told
+    loop.on = !!d.loops; loop.f = () => set('loop', d.loops ? 'off' : 'on');
+    theme.dim = trans.dim = loop.dim = false;
+    if (state.menu && state.menu.stack.some(list => list.includes(loop))) renderMenu();
+  });
+  return [theme, trans, loop];
+});
+// New Presentation: the sheet with the app's themes. It stays open, with what was typed, until the app has made the song.
+remoteWrapA('newSong', orig => { if (!atBox()) return refuse(REASON.edit); remoteThemes().then(themes => { if (themes) { REMOTE.themes = themes; orig([]); } }); });
+remoteWrap('newSongMake', (orig, a) => {
+  const pl = state.src.type === 'pl' ? playlist() : null, lib = state.src.type === 'lib' && state.src.id !== 'all' ? byId(DOC.libraries, state.src.id) : null, has = a.words.trim();
+  const at = pl ? pl.items.findIndex(i => i.id === state.openItem) : -1, create = $('npCreate'); if (create) create.disabled = true;
+  remoteSend(['song', 'new', a.title, ...(a.start === 'blank' ? ['--blank'] : has ? ['--words', a.words] : []), ...(a.theme ? ['--theme', a.theme] : []),
+    ...(pl ? ['--playlist', pl.name, ...(at < 0 ? [] : ['at', String(at + 2)])] : [])]).then(async r => {      // right after the open item, as at the computer
+    const open = $('npCreate') === create; if (!r.ok) { if (open && create) create.disabled = false; return; }
+    if (open) closeSheet(); if (r.text) toast(r.text);
+    const id = r.data && r.data.id; if (!okId(id)) return;
+    if (has && (a.author || a.ccli)) await remoteSend(['song', 'info', id, ...(a.author ? ['author=' + a.author] : []), ...(a.ccli ? ['ccli=' + a.ccli] : [])]);
+    if (lib) await remoteSend(['library', 'add', id, 'to', lib.name]);
+  });
+  return false;
+});
+// A new audio playlist, by its name. Which one the page's list shows is still chosen at the computer.
+remoteWrapA('audioNew', () => { if (!atBox()) return refuse(REASON.edit);
+  remoteSend(['audio', 'playlists'], true).then(r => { if (!r.ok) return refuse(r.text || 'SoftPresenter said no.');
+    const have = (Array.isArray(r.data) ? r.data : []).map(n => ({ name: String(n).replace(/ \(\d+ tracks\)$/, '') }));
+    remoteAsk('New audio playlist', 'Name', freshName(have, 'Playlist'), name => { remoteSend(['audio', 'playlist', 'new', name]).then(x => { if (x.ok && x.text) toast(x.text); }); }); }); });
 // The backdrop is set at the computer (the app keeps its command from pages: it can name a file on the computer), and a folder is imported there
 for (const name of ['bdSet', 'bdClear', 'bdChoose', 'bdFile', 'bdFit', 'bdKeep']) remoteWrapA(name, () => refuse('The backdrop is set at the computer for now: Settings › Screens.'));
 remoteWrapA('importFolder', () => refuse('Importing a folder of songs is done at the computer for now.'));
@@ -10373,6 +10431,7 @@ function phRemoteDraw() {
   phFree();
   phRoomDraw(); document.body.classList.toggle('role-buttons', pageRole() === 'buttons');
   document.body.classList.toggle('ph-app', typeof REMOTE !== 'undefined' && !!REMOTE.on);      // on the remote page what the app cannot take from a page yet is not shown at all
+  document.body.classList.toggle('rm-box', typeof REMOTE !== 'undefined' && atBox());      // at a Room box a few of those are taken, and show
   if (document.body.classList.contains('ph-set')) phSetMark();
   if (state.phTab === 'bible' && $('phBible') && (phBRemote() || !$('phBible').contains(document.activeElement))) phBibleDraw();
   if (!PH3 || !document.body.classList.contains('ph2')) return;

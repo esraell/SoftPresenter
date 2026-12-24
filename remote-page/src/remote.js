@@ -134,7 +134,7 @@ function remoteOnAudience() {
 }
 function remoteTake(m) {
   if (typeof m.now === 'number') { REMOTE.offset = m.now - Date.now(); remoteClock(m.now); }
-  if (m.type === 'snapshot') { if (REMOTE.epoch != null && m.epoch !== REMOTE.epoch) remoteForget(); REMOTE.epoch = m.epoch; REMOTE.version = m.version; REMOTE.parts = m.parts || {}; remoteBack(); REMOTE.you = m.you || null; REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(true);
+  if (m.type === 'snapshot') { if (REMOTE.epoch != null && m.epoch !== REMOTE.epoch) remoteForget(); REMOTE.epoch = m.epoch; REMOTE.version = m.version; REMOTE.parts = m.parts || {}; remoteBack(); REMOTE.you = m.you || null; REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(true); remoteLevel();
     if (state.src.type === 'lib' && !REMOTE.library && state.src.id === 'all') remoteFetchSongs(); else if (state.src.type === 'lib') { const l = byId(DOC.libraries, state.src.id); if (l && !REMOTE.libs[l.name]) remoteFetchLibrary(l.name); } }
   else if (m.type === 'change') { REMOTE.version = m.version; Object.assign(REMOTE.parts, m.parts || {}); remoteBack(); REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(false, Object.keys(m.parts || {})); if (m.parts && m.parts.live) remoteBand(); }
   else if (m.type === 'reply') { const done = REMOTE.waiting.get(m.id); REMOTE.waiting.delete(m.id); if (REMOTE.overdue.delete(m.id)) renderTop(); if (done) done(m.reply || { ok: false }); }
@@ -473,7 +473,8 @@ function remoteSliders() { if (remoteSliders.done) return; remoteSliders.done = 
     settle('vseek', () => { if (item && item === state.mediaOn) remoteSend(['video', 'seek', String(to)]); });
   };
   const soundLevel = TYPED.soundLevel;
-  TYPED.soundLevel = (v, el) => { if (!REMOTE.on) return soundLevel(v, el); renderRight(); refuse('The volume videos play at is set at the computer for now.'); };      // the app has no command for it yet; the slider goes back
+  TYPED.soundLevel = (v, el) => { if (!REMOTE.on) return soundLevel(v, el); if (!atBox()) { renderRight(); return refuse('The volume videos play at is set at the computer for now.'); }      // the slider goes back
+    soundLevel(v, el); settle('soundLevel', () => remoteSend(['video', 'level', String(Math.round(+v))]).then(r => { if (!r.ok) remoteLevel(); })); };      // refused: back to the app's
   TYPED.volume = (v, el) => { volume(v, el); if (REMOTE.on) settle('volume', () => remoteSend(['audio', 'volume', String(Math.round(+v))])); };
   C.crossfade = v => REMOTE.on ? remoteSend(['audio', 'crossfade', String(+v)]) : cross(v); }
 
@@ -582,7 +583,7 @@ remoteWrap('toast', (orig, ...a) => { if (!REMOTE.refusedNow) return orig(...a);
 // A sheet that could only end in that sentence says it at once, instead of asking for a name first (14 December: the app's
 // test found the import sheet; these are its kin). None of them leads to anything the app is sent. The page's own
 // question, signing out, asks through the real one.
-const remoteConfirm = confirmDo;
+const remoteConfirm = confirmDo, remoteAsk = ask;
 for (const name of ['ask', 'confirmDo', 'pickSong']) remoteWrap(name, () => refuse(AT_THE_COMPUTER));
 remoteWrap('renameInPlace', () => { refuse(AT_THE_COMPUTER); return true; });      // a name is not opened for typing either (true: it was dealt with, so no sheet is asked for)
 remoteWrap('exportSheet', () => refuse('Exporting is done at the computer for now.'));
@@ -621,7 +622,54 @@ async function remoteDeleteMedia(m) {
 remoteWrapA('inputPick', (orig, [id]) => { if (state.sheet && state.sheet.inputFor) return orig([id]); closeSheet(); if (okId(id)) remoteSend(['media', 'input', 'add', id]); });
 remoteWrapA('ndiIn', () => refuse(REASON.settings));
 // What makes or changes things opens nothing here: it says at once where it is done (a form filled in vain helps nobody).
-for (const name of ['transSheet', 'messageEdit', 'timerEdit', 'propNew', 'macroNew', 'newSong', 'importSheet', 'audioNew', 'macroStepDel', 'macroAtStart']) remoteWrapA(name, () => refuse(REASON.edit));
+for (const name of ['transSheet', 'messageEdit', 'timerEdit', 'propNew', 'macroNew', 'importSheet', 'macroStepDel', 'macroAtStart']) remoteWrapA(name, () => refuse(REASON.edit));
+/* What a Room box takes from its phone, and from a page signed in with its password, though nobody is at its computer to do it: how loud
+   videos play, a song's theme, transition and loop, a new song and a new audio playlist. The app says which it is (you.room_box) and
+   decides; at an ordinary computer each still says where it is done. */
+const atBox = () => REMOTE.on && !!REMOTE.you && REMOTE.you.room_box === true && pageRole() !== 'buttons';
+// How loud videos play is in the state only while one plays, so it is asked for as the page connects
+function remoteLevel() { if (atBox()) remoteSend(['video', 'level'], true).then(r => { const v = r.ok && r.data && r.data.level; if (typeof v === 'number') { DOC.settings.sound.video.level = v; renderRight(); } }); }
+// The app's themes, by id and name; null, with why, when it doesn't say
+const remoteThemes = () => remoteSend(['themes', '--ids'], true).then(r => { if (!r.ok) { refuse(r.text || 'SoftPresenter said no.'); return null; }
+  return ((r.data && r.data.themes) || []).filter(t => t && okId(t.id) && t.name).map(t => ({ id: t.id, name: String(t.name) })); });
+// A song's theme, transition and loop aren't in the state: the menu opens at once with the three grey, and they are ticked as the app answers
+remoteWrap('songLook', (orig, s) => {
+  const id = s.appId || (s.passage ? null : s.num); if (!atBox() || !id) return orig(s);
+  const theme = { t: 'Theme', dim: true, sub: [] }, trans = { t: 'Transition', dim: true, sub: [] }, loop = { t: 'Loop to First Slide', dim: true }, set = (...a) => remoteSend(['song', a[0], id, ...a.slice(1)]);
+  remoteSend(['song', 'info', id], true).then(async r => {
+    if (!r.ok || !r.data) return refuse(r.text || 'SoftPresenter said no.');
+    const themes = await remoteThemes(), d = r.data, plain = k => String(k).replace(/[\s_]/g, '').toLowerCase(), was = d.transition; if (!themes) return;
+    theme.sub = [{ t: 'The songs theme', on: !themes.some(t => t.name === d.theme) && d.theme !== 'Blank', f: () => set('theme', 'main') }, ...themes.map(t => ({ t: t.name, on: t.name === d.theme, f: () => set('theme', t.id) }))];
+    // The seconds it has are kept when another kind is chosen, and the app keeps its direction
+    const secs = was && was.seconds > 0 ? Math.round(was.seconds * 100) / 100 : .7;
+    trans.sub = transitionSub(was && { kind: TRANSITIONS.find(k => plain(k) === plain(was.kind)) }, v => v ? set('transition', ...v.kind.toLowerCase().split(' '), String(v.kind === 'Cut' ? 0 : secs)) : set('transition', 'none'));
+    trans.sub[0].t = 'Usual';      // which one that is, this page isn't told
+    loop.on = !!d.loops; loop.f = () => set('loop', d.loops ? 'off' : 'on');
+    theme.dim = trans.dim = loop.dim = false;
+    if (state.menu && state.menu.stack.some(list => list.includes(loop))) renderMenu();
+  });
+  return [theme, trans, loop];
+});
+// New Presentation: the sheet with the app's themes. It stays open, with what was typed, until the app has made the song.
+remoteWrapA('newSong', orig => { if (!atBox()) return refuse(REASON.edit); remoteThemes().then(themes => { if (themes) { REMOTE.themes = themes; orig([]); } }); });
+remoteWrap('newSongMake', (orig, a) => {
+  const pl = state.src.type === 'pl' ? playlist() : null, lib = state.src.type === 'lib' && state.src.id !== 'all' ? byId(DOC.libraries, state.src.id) : null, has = a.words.trim();
+  const at = pl ? pl.items.findIndex(i => i.id === state.openItem) : -1, create = $('npCreate'); if (create) create.disabled = true;
+  remoteSend(['song', 'new', a.title, ...(a.start === 'blank' ? ['--blank'] : has ? ['--words', a.words] : []), ...(a.theme ? ['--theme', a.theme] : []),
+    ...(pl ? ['--playlist', pl.name, ...(at < 0 ? [] : ['at', String(at + 2)])] : [])]).then(async r => {      // right after the open item, as at the computer
+    const open = $('npCreate') === create; if (!r.ok) { if (open && create) create.disabled = false; return; }
+    if (open) closeSheet(); if (r.text) toast(r.text);
+    const id = r.data && r.data.id; if (!okId(id)) return;
+    if (has && (a.author || a.ccli)) await remoteSend(['song', 'info', id, ...(a.author ? ['author=' + a.author] : []), ...(a.ccli ? ['ccli=' + a.ccli] : [])]);
+    if (lib) await remoteSend(['library', 'add', id, 'to', lib.name]);
+  });
+  return false;
+});
+// A new audio playlist, by its name. Which one the page's list shows is still chosen at the computer.
+remoteWrapA('audioNew', () => { if (!atBox()) return refuse(REASON.edit);
+  remoteSend(['audio', 'playlists'], true).then(r => { if (!r.ok) return refuse(r.text || 'SoftPresenter said no.');
+    const have = (Array.isArray(r.data) ? r.data : []).map(n => ({ name: String(n).replace(/ \(\d+ tracks\)$/, '') }));
+    remoteAsk('New audio playlist', 'Name', freshName(have, 'Playlist'), name => { remoteSend(['audio', 'playlist', 'new', name]).then(x => { if (x.ok && x.text) toast(x.text); }); }); }); });
 // The backdrop is set at the computer (the app keeps its command from pages: it can name a file on the computer), and a folder is imported there
 for (const name of ['bdSet', 'bdClear', 'bdChoose', 'bdFile', 'bdFit', 'bdKeep']) remoteWrapA(name, () => refuse('The backdrop is set at the computer for now: Settings › Screens.'));
 remoteWrapA('importFolder', () => refuse('Importing a folder of songs is done at the computer for now.'));
