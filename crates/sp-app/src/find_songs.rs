@@ -1492,6 +1492,11 @@ pub fn row_words(source: &Source) -> (String, String, String) {
             "from SoftProjector \u{b7} {where}",
             &[("where", &source.place.words())],
         ),
+        Kind::Database => tf(
+            "settings.find.from_easyworship_at",
+            "from EasyWorship \u{b7} {where}",
+            &[("where", &source.place.words())],
+        ),
         _ => source.place.words(),
     };
     let (name, line) = match source.kind {
@@ -2100,7 +2105,7 @@ pub(crate) mod tests {
         assert_eq!((source.songs, source.fresh(), source.here, source.twice), (4, 2, 1, 1), "{source:#?}");
         assert_eq!(
             row_words(source).1,
-            "Library \u{b7} Documents \u{203a} Worship Program \u{203a} Default \u{203a} v6.1 \u{203a} Databases \u{203a} Data \u{b7} 4\u{a0}songs"
+            "Library \u{b7} from EasyWorship \u{b7} Documents \u{203a} Worship Program \u{203a} Default \u{203a} v6.1 \u{203a} Databases \u{203a} Data \u{b7} 4\u{a0}songs"
         );
         assert_eq!(source.caution.as_deref(), Some("1 song there can\u{2019}t come in: Choose Songs\u{2026} says why"));
         let listed: Vec<(&str, Is)> = source.listed.iter().map(|song| (song.title.as_str(), song.is)).collect();

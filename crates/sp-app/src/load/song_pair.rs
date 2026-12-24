@@ -1,4 +1,4 @@
-//! A song library another worship program keeps in two databases side by side, `Songs.db` and
+//! A song library EasyWorship (6 and later) keeps in two databases side by side, `Songs.db` and
 //! `SongWords.db` (`sp_model::read_song_database` reads them): telling the pair from any other
 //! file, and reading it without a trace. Both files are opened for reading only and read whole
 //! into memory at once, so nothing of theirs is changed or locked, and no file is left beside
@@ -86,7 +86,7 @@ pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Sto
         let said = match &why {
             Why::OpenElsewhere => tf(
                 "notices.import.open_elsewhere",
-                "{name} is open in the program it belongs to. Close that program first, then try again.",
+                "{name} is open in EasyWorship, or was when it was copied. Close EasyWorship first, then try again.",
                 &[("name", &name)],
             ),
             why => tf(

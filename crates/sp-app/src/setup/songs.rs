@@ -153,7 +153,11 @@ fn already_here(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env
         ui,
         t("setup.songs.here", "Already on this computer"),
         // The line goes once there are results: the rows say what they are.
-        if found { "" } else { t("setup.songs.here.about", "Song libraries, SoftProjector songbooks and song files") },
+        if found {
+            ""
+        } else {
+            t("setup.songs.here.about", "Song libraries, EasyWorship and SoftProjector songs, and song files")
+        },
     );
     // The rows scroll inside the card, above the line that says what comes in.
     let list = |ui: &mut egui::Ui, below: f32| (inside.max.y - ui.cursor().min.y - below).max(60.0);

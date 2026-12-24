@@ -384,12 +384,22 @@ process, and nextest gives each test a process of its own). One test alone:
   the song importer reads SoftProjector's song databases and songbooks, and the Bible importer
   its Bible files (`.spb`), whose layout was learnt from SoftProjector's GPL-3.0 source (table
   and column names, how a song's text is split, the lines of a Bible file); none of its code is
-  used, and SoftProjector may be named where the importer says what it reads. Those are SQLite files, read by SoftPresenter's own reader
+  used, and SoftProjector may be named where the importer says what it reads. SoftProjector's
+  saved schedules (`.spsc`) are allowed as a source on the same terms, and so, agreed by the
+  owner on 23 December 2026, are EasyWorship's song libraries (`Songs.db` and `SongWords.db`):
+  their layout is learnt from public descriptions of the files and from open-source programs that
+  read them, as facts, with none of their code or text. The databases are SQLite files, read by
+  SoftPresenter's own reader
   (`crates/sp-model/src/sqlite_read.rs`), written from SQLite's published description of the
-  file: no SQLite library is linked and no SQLite tool is run, on any system. The owner also
+  file: no SQLite library is linked and no SQLite tool is run, on any system. For people
+  switching over, the app and its help pages may name three programs, EasyWorship, ProPresenter
+  and SoftProjector, only where they say what can be brought across from them (agreed by the owner
+  on 23 December 2026); the README and the changelog say no more than such a fact ("imports songs
+  from EasyWorship"), and no other presentation program is named anywhere. The owner also
   named a key layout after it (26 November 2026): Settings › Keys' Key layout is Standard or
-  Like SoftProjector, for the people coming from it, who look for it by name. The interface
-  may name SoftProjector only for that layout (the switch, the line beside it and Reset to
+  Like SoftProjector, for the people coming from it, who look for it by name. Beyond the songs
+  above, the interface may name SoftProjector only for that layout (the switch, the line beside
+  it and Reset to
   Defaults' hints, in every language), for the line beside Show a slide with's A Double-Click
   under it (the design session's wording, confirmed by the owner on 28 November 2026) and
   where the importers say what they read; the docs and

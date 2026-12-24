@@ -1,4 +1,4 @@
-//! Songs a worship program keeps in two SQLite files side by side: `Songs.db`, whose table `song`
+//! Songs EasyWorship (6 and later) keeps in two SQLite files side by side: `Songs.db`, whose table `song`
 //! has a row for each song (its title, its writers, its copyright line), and `SongWords.db`,
 //! whose table `word` has each song's words as rich text, by the number of the song's row.
 //!

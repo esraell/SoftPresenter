@@ -58,7 +58,8 @@ fn a_pair_is_read_by_either_file_in_any_case_and_nothing_in_its_folder_changes()
 #[test]
 fn a_library_open_in_its_program_is_never_read_in_part() {
     with_language(Language::English, || {
-        let said = "Songs.db is open in the program it belongs to. Close that program first, then try again.";
+        let said =
+            "Songs.db is open in EasyWorship, or was when it was copied. Close EasyWorship first, then try again.";
         let journal = b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7 and what the change is undone with";
         for (beside, bytes) in [
             ("Songs.db-wal", &b"changes"[..]),

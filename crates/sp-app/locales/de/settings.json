@@ -319,6 +319,7 @@
   "settings.find.song.twice": "Doppelt gefunden, kommt einmal dazu",
   "settings.find.from_softprojector": "aus SoftProjector",
   "settings.find.from_softprojector_at": "aus SoftProjector · {where}",
+  "settings.find.from_easyworship_at": "aus EasyWorship · {where}",
   "settings.find.ended.stopped": "Die Suche wurde gestoppt, bevor sie überall gesucht hatte.",
   "settings.find.ended.files": ["Die Suche hörte nach {n} Datei oder Ordner auf (mehr durchsucht sie nicht), bevor sie überall gesucht hatte.", "Die Suche hörte nach {n} Dateien und Ordnern auf (mehr durchsucht sie nicht), bevor sie überall gesucht hatte."],
   "settings.find.ended.time": ["Die Suche hörte nach {n} Sekunde auf (länger sucht sie nicht), bevor sie überall gesucht hatte.", "Die Suche hörte nach {n} Sekunden auf (länger sucht sie nicht), bevor sie überall gesucht hatte."],

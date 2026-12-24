@@ -430,7 +430,7 @@ Presentations), `left.new_song` → `left.new_presentation`, and the sheet's `di
 | `setup.songs.choose` | Choose Song Files… | stays |
 | `setup.songs.free` | Free songbooks | stays |
 | `setup.songs.free.catalog` | From Worship Leader App, kept on this computer apart from your own songs | stays |
-| `setup.songs.here.about` | Song libraries, SoftProjector songbooks and song files | stays |
+| `setup.songs.here.about` | Song libraries, EasyWorship and SoftProjector songs, and song files | stays |
 | `setup.songs.mac_asks` | macOS may ask whether SoftPresenter can look in each folder. Choose OK; it only reads songs. | stays |
 | `setup.songs.none_found` | No song libraries or song files were found in {places}. | stays |
 | `setup.songs.stay_out` | Songs already in your library stay out. | stays |

@@ -82,6 +82,24 @@ anyone else, links no library and runs no other program, and it only reads. The 
 SoftProjector files are the church's to bring across; the songbooks SoftProjector offers for
 download carry their publishers' copyrights, and SoftPresenter does not ship any of them.
 
+## EasyWorship song libraries
+
+SoftPresenter also imports songs from EasyWorship 6 and later, which keeps them in two SQLite
+databases side by side, `Songs.db` and `SongWords.db`, so a church moving from it keeps its songs.
+The owner agreed it on 23 December 2026. The layout was learnt from what other people published
+about the files: the source of an open-source importer (GPL version 3 or later), and the notes and
+source of three smaller open-source projects. From them come the names of the tables and columns,
+that the words are rich text kept by the number of the song's row, that a hidden paragraph names a
+slide's part and a marked empty one starts the next slide, and where the files are kept. Those are
+facts about the format; none of their code or text was copied. How each of those projects learnt
+them was not looked into.
+
+We did not open or study the EasyWorship program, and no database of anyone's is in this
+repository: the tests make their own, with words written for them. The files are read with
+SoftPresenter's own SQLite reader (above). They are only ever read; SoftPresenter never writes the
+format. EasyWorship is a trademark of its owner, which has nothing to do with SoftPresenter; it is
+named only to say which songs can be brought across.
+
 ## Tidying imported songs: Unicode normalisation
 
 Every import, and `sp library tidy`, joins letters written as a letter and a combining mark
