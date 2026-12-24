@@ -707,7 +707,7 @@ impl Engine {
             }
             return Ok(Engine::SystemOpening(opening));
         }
-        Engine::open_with_ffmpeg(path, lend, pace, begin)
+        Engine::open_with_ffmpeg(path, lend, pace, begin, false)
     }
 
     /// The system's player, opening a video, takes its place once the file has been read: made
@@ -781,7 +781,7 @@ impl Engine {
                     Ok(None) => format!("hadn't read its file after {:?}", opening.since.elapsed()),
                 };
                 let begin = Begin { looping: opening.looping, range: opening.range };
-                match Engine::open_with_ffmpeg(&opening.path, lend, pace, begin) {
+                match Engine::open_with_ffmpeg(&opening.path, lend, pace, begin, false) {
                     Ok(engine) => {
                         // FFmpeg already starts at the range's start point.
                         if opening.seek == Some(begin.range.bounds(None).0) {
@@ -809,8 +809,15 @@ impl Engine {
         Some(note)
     }
 
-    fn open_with_ffmpeg(path: &Path, lend: Lend, pace: &Arc<pace::Pace>, begin: Begin) -> Result<Engine, String> {
-        ffmpeg::Player::open(path, lend == Lend::Planes, pace.clone(), begin)
+    /// `played`: FFmpeg goes on with a video another player has given pictures of.
+    fn open_with_ffmpeg(
+        path: &Path,
+        lend: Lend,
+        pace: &Arc<pace::Pace>,
+        begin: Begin,
+        played: bool,
+    ) -> Result<Engine, String> {
+        ffmpeg::Player::open(path, lend == Lend::Planes, pace.clone(), begin, played)
             .map(|player| Engine::Ffmpeg(Box::new(player)))
     }
 
@@ -1149,7 +1156,8 @@ impl Player {
     /// Opens a video with FFmpeg, whatever it is.
     pub fn open_with_ffmpeg(path: &Path, lend: Lend, begin: Begin) -> Result<Player, String> {
         let pace = Arc::default();
-        Engine::open_with_ffmpeg(path, lend, &pace, begin).map(|engine| Player::with(engine, path, lend, pace, begin))
+        Engine::open_with_ffmpeg(path, lend, &pace, begin, false)
+            .map(|engine| Player::with(engine, path, lend, pace, begin))
     }
 
     fn with(engine: Engine, path: &Path, lend: Lend, pace: Arc<pace::Pace>, begin: Begin) -> Player {
@@ -1620,7 +1628,7 @@ impl Player {
         self.round_meanwhile = false;
         if let Some(problem) = next.problem() {
             let begin = Begin { looping: self.looping, range };
-            match Engine::open_with_ffmpeg(&path, self.lend, &self.pace, begin) {
+            match Engine::open_with_ffmpeg(&path, self.lend, &self.pace, begin, false) {
                 Ok(mut ffmpeg) if !matches!(next, Engine::Ffmpeg(_)) => {
                     ffmpeg.set_volume(self.volume);
                     next = ffmpeg;
@@ -1665,11 +1673,15 @@ impl Player {
         // One stopped for giving no picture was playing.
         let plays = self.engine.playing() || self.engine.gave_none();
         let begin = Begin { looping: self.looping, range: self.range };
-        let mut ffmpeg = Engine::open_with_ffmpeg(&self.path, self.lend, &self.pace, begin)?;
+        let mut ffmpeg = Engine::open_with_ffmpeg(&self.path, self.lend, &self.pace, begin, self.reached.is_some())?;
         ffmpeg.set_volume(self.volume);
         drop(self.change_engine(ffmpeg));
         if let Some(reached) = self.reached {
             self.seek(reached);
+        } else {
+            // The time the other's clock came to with no picture is no place of this one's: taken
+            // for it, the video seemed to have gone round, and the file lined up took over at once.
+            self.last_position = self.engine.position();
         }
         if plays {
             self.engine.play();
@@ -1825,7 +1837,7 @@ mod tests {
         /// while `output_runs` is on, counting its waits in `waits`.
         fn player(path: &Path, begin: Begin, output_runs: &Arc<AtomicBool>, waits: &Arc<AtomicUsize>) -> Player {
             let pace: Arc<pace::Pace> = Arc::default();
-            let inner = ffmpeg::Player::open(path, false, pace.clone(), begin).expect("FFmpeg opens the video");
+            let inner = ffmpeg::Player::open(path, false, pace.clone(), begin, false).expect("FFmpeg opens the video");
             let waiting = Waiting {
                 inner,
                 gate: gate::Gate::new(true),
@@ -2029,7 +2041,11 @@ mod tests {
             engine.failed = true;
             player.tick();
             assert!(player.problem().is_some());
+            if reached.is_none() {
+                player.last_position = 6.0;
+            }
             player.go_on_with_ffmpeg().expect("FFmpeg opens it");
+            assert!(reached.is_some() || player.last_position <= 1.0, "it hasn't gone round");
             assert!(player.uses_ffmpeg() && player.problem().is_none());
             let now = player.position();
             match reached {
@@ -2047,6 +2063,42 @@ mod tests {
             let (first, last) = (seen[0], *seen.last().unwrap());
             assert!(first >= now - 0.05 && first < now + 1.0, "from {first:.2} s, not {now:.2}");
             assert_eq!(last - first > 0.4, !paused, "from {first:.2} to {last:.2} s, paused: {paused}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The system's player fails where a film is damaged to its end: with nothing more to give, FFmpeg
+    /// ends it, as it would have on its own. It was refused as one that can't be played, and taken off.
+    #[test]
+    fn a_film_that_failed_with_nothing_after_it_ends() {
+        if ffmpeg::tool("ffmpeg").is_none() {
+            crate::skipped("FFmpeg isn't on this computer: ending after a failure wasn't checked");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("softpresenter-ends-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // On a slow disk its eight damaged seconds take longer to read than a film that never gave a
+        // picture is given.
+        for disk in ["on a fast disk", ffmpeg::tests::ON_A_SLOW_DISK] {
+            let film = dir.join(format!("Film {disk}.mkv"));
+            std::fs::write(&film, include_bytes!("../testdata/film-damaged-to-its-end.mkv")).unwrap();
+            let mut player =
+                Waiting::player(&film, Begin::default(), &Arc::new(AtomicBool::new(true)), &Arc::default());
+            player.play();
+            let (opened, mut seen, mut handed) = (Instant::now(), Vec::new(), None);
+            while !player.gave_picture() && opened.elapsed() < Duration::from_secs(10) {
+                run(&mut player, Duration::from_millis(20), &mut seen, &mut handed);
+            }
+            player.tick();
+            player.seek(3.2);
+            let Engine::Waiting(engine) = &mut player.engine else { panic!("the stand-in") };
+            engine.failed = true;
+            player.go_on_with_ffmpeg().expect("FFmpeg opens it");
+            let changed = Instant::now();
+            while !player.ended() && player.problem().is_none() && changed.elapsed() < Duration::from_secs(25) {
+                std::thread::sleep(player.tick().min(Duration::from_millis(20)));
+            }
+            assert_eq!((player.problem(), player.ended()), (None, true), "{disk}, after {:?}", changed.elapsed());
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
