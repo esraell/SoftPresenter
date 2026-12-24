@@ -17663,14 +17663,13 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
 #[cfg(unix)]
 #[test]
 fn a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_read() {
-    use std::os::unix::fs::PermissionsExt as _;
     const PASSWORD: &str = "a password for this test";
     let name = "a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_read";
     let Some(run) = Run::new(name) else { return };
     let Some(video) = video_of_length(&run, name, "Sent.mkv", 60) else { return };
     let bytes = std::fs::read(&video).expect("the video");
-    // Testing aid: the still is read eight seconds late, so the video plays first.
-    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "8000:Sent")]);
+    // Testing aid: the still is read fifteen seconds late, so the video plays first.
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "15000:Sent")]);
     let set = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
     assert!(set.ok, "{}", set.text);
     let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
@@ -17709,9 +17708,11 @@ fn a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_rea
                 copy.ok(&["media"]).data == serde_json::json!(["Sent.mkv"])
             });
             copy.ok(&show);
-            wait_until(&run, "it playing", Duration::from_secs(6), || place() > 0.2);
-            // Its player has it open; the reader can't open it any more.
-            std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o000)).expect("its permissions");
+            wait_until(&run, "it playing", Duration::from_secs(12), || place() > 0.2);
+            // Its player has the video open; the reader finds a file that is no video.
+            let broken = run.file("Broken.mkv");
+            std::fs::write(&broken, [7u8; 4096]).expect("a broken file");
+            std::fs::rename(&broken, &kept).expect("put in its place");
             sending.join().expect("the page's answer")
         });
         assert!(kept.exists(), "{layer}: the file of the video on screen was deleted{}", run.context());
@@ -17723,7 +17724,6 @@ fn a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_rea
         assert!(place() > before + 1.0, "{layer}: and plays on from {before}{}", run.context());
         assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Sent.mkv"]));
         // Out of the way for the next.
-        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o644)).expect("its permissions");
         copy.ok(&["clear", "all"]);
         copy.ok(&["media", "delete", "Sent.mkv", "--yes"]);
         assert!(!kept.exists(), "a file sent goes with its item once nothing shows it");
