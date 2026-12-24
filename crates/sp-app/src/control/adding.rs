@@ -136,9 +136,10 @@ pub(crate) fn does_more(args: &[String]) -> bool {
         .is_some_and(|parsed| matches!(parsed.spec.id, "macro.run" | "media-playlist.play"))
 }
 
-/// The reply of a command that did more, with what became of its picture after its own words.
+/// The reply of a command that did more: that its picture isn't on the screens comes first, as a
+/// script may look no further, then the command's own words. `media` says it as data.
 fn beside(mut reply: Reply, picture: &str, media: &str) -> Reply {
-    reply.text = format!("{}\n{picture}", reply.text);
+    reply.text = format!("Done, but not all of it is on the screens. {picture}\n{}", reply.text);
     reply.put("media", serde_json::json!(media));
     reply
 }
@@ -287,8 +288,8 @@ mod tests {
             (None, Waited::TooLong, "being_read"),
         ] {
             let done = picture_reply(first(), problem.clone(), waited, true, state());
-            assert!(done.ok && done.text.starts_with("Ran the macro Opening.\n"), "{word}: {}", done.text);
-            assert_eq!(done.text.lines().count(), 2, "{word}: {}", done.text);
+            assert!(done.ok && done.text.starts_with("Done, but not all of it is on the screens. "), "{word}");
+            assert!(done.text.ends_with("\nRan the macro Opening."), "{word}: {}", done.text);
             assert_eq!(done.data, serde_json::json!({"did_nothing": [1], "changed": [2], "media": word, "state": 3}));
             let alone = picture_reply(first(), problem, waited, false, state());
             assert!(!alone.text.contains("Ran the macro") && alone.ok == (word != "not_read"), "{word}");

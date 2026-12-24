@@ -17501,7 +17501,8 @@ fn a_macro_or_media_playlist_is_done_though_its_picture_cant_be_read() {
         copy.ok(&["macro", "add", "Opening", "media", slow[0]]);
         copy.ok(&["macro", "add", "Opening", "show", "message", "Welcome"]);
         let done = copy.ok(&["macro", "run", "Opening"]);
-        assert!(done.text.starts_with("Ran the macro Opening."), "{}{}", done.text, run.context());
+        assert!(done.text.starts_with("Done, but not all of it"), "{}{}", done.text, run.context());
+        assert!(done.text.contains("Ran the macro Opening."), "{}{}", done.text, run.context());
         assert!(done.text.contains("Slow 1.png: could not be opened"), "{}{}", done.text, run.context());
         assert_eq!(done.data["media"], "not_read");
         assert!(!copy.status()["message"].is_null(), "the message is up{}", run.context());
@@ -17511,7 +17512,8 @@ fn a_macro_or_media_playlist_is_done_though_its_picture_cant_be_read() {
         adding(scope, &run, &slow[1..]);
         copy.ok(&["media-playlist", "add", slow[1], "Blue.png", "to", "Loop"]);
         let done = copy.ok(&["media-playlist", "play", "Loop"]);
-        assert!(done.text.starts_with("Playing the media playlist Loop."), "{}{}", done.text, run.context());
+        assert!(done.text.starts_with("Done, but not all of it"), "{}{}", done.text, run.context());
+        assert!(done.text.contains("Playing the media playlist Loop."), "{}{}", done.text, run.context());
         assert!(done.text.contains("Slow 2.png: could not be opened"), "{}{}", done.text, run.context());
         copy.wait_for("the playlist to go on", Duration::from_secs(20), |status| status["media"] == "Blue.png");
     });
