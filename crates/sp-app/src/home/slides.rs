@@ -1879,11 +1879,9 @@ fn draw_slides(
                     pos2(centre + crate::kit::SLIDE_LAMP / 2.0 + crate::kit::SLIDE_LAMP_ROOM + 7.0, rect.max.y - STRIP),
                     pos2(right, rect.max.y),
                 );
-                // A name wider than its place ends in "…" before the tags and the pencil, never
-                // cut through a letter beside them; the whole of it is then in the hover text.
-                let galley =
-                    crate::studio::spaced_within(ui, &name.to_uppercase(), font, ink, 0.5, label.width().max(0.0));
-                let short = galley.elided;
+                // A name wider than its place is cut short before the tags and the pencil, never
+                // through a letter beside them; the whole of it is then in the hover text.
+                let (galley, short) = name_within(ui, &name.to_uppercase(), font, ink, 0.5, label.width().max(0.0));
                 ui.painter().with_clip_rect(label).galley(
                     pos2(label.min.x, middle - galley.size().y / 2.0),
                     galley,
@@ -2044,6 +2042,39 @@ fn draw_slides(
 /// What a slide's strip names it: its group, and its label after a dot when it has one (the
 /// label alone in a group with no name). One of the app's own labels, which a song keeps in
 /// English, is said in the language set, as the Label menus say it.
+/// A slide's name on one line at most `room` wide, and whether it was cut short. A name that
+/// ends in a number keeps the number and gives up the end of its word ("VER… 1"), so two
+/// verses side by side never read the same; any other name ends in "…".
+fn name_within(
+    ui: &egui::Ui,
+    name: &str,
+    font: FontId,
+    ink: Color32,
+    spacing: f32,
+    room: f32,
+) -> (Arc<egui::Galley>, bool) {
+    let whole = crate::studio::spaced(ui, name, font.clone(), ink, spacing);
+    if whole.size().x <= room {
+        return (whole, false);
+    }
+    let numbered = name.rsplit_once(char::is_whitespace).filter(|(word, number)| {
+        !word.trim_end().is_empty() && !number.is_empty() && number.chars().all(char::is_numeric)
+    });
+    if let Some((word, number)) = numbered {
+        let word = word.trim_end();
+        // The longest beginning of the word that leaves the number its room.
+        let ends: Vec<usize> = word.char_indices().map(|(at, letter)| at + letter.len_utf8()).collect();
+        for end in ends.into_iter().rev() {
+            let cut = format!("{}\u{2026} {number}", word[..end].trim_end());
+            let galley = crate::studio::spaced(ui, &cut, font.clone(), ink, spacing);
+            if galley.size().x <= room {
+                return (galley, true);
+            }
+        }
+    }
+    (crate::studio::spaced_within(ui, name, font, ink, spacing, room), true)
+}
+
 pub(super) fn strip_name(group: &sp_model::Group, slide: &Slide) -> String {
     match slide.label.as_deref().filter(|label| !label.is_empty()).map(super::slide_label_words) {
         Some(label) if group.name.is_empty() => label.to_owned(),
@@ -4189,6 +4220,49 @@ mod tests {
         assert!(asked > 0 && asked < 40, "{asked} pictures asked for, of 2000 slides");
         // The second song's slides are under the first's: the playlist is one scroll.
         assert!(rect_of(&state, 1, 0).min.y > rect_of(&state, 0, 49).max.y);
+    }
+
+    /// Two verses cut short never read the same: the number stays and the word gives way, in
+    /// every language's letters; a name without a number ends in "…".
+    #[test]
+    fn a_numbered_slide_name_cut_short_keeps_its_number() {
+        let ctx = crate::studio::tests::styled();
+        let output = crate::studio::tests::drawn(&ctx, Vec::new(), |ui| {
+            let font = crate::studio::fixed_semibold(12.0);
+            let wide = |words: &str| crate::studio::spaced(ui, words, font.clone(), TEXT, 0.5).size().x;
+            for word in [
+                "VERSE",
+                "STROPHE",
+                "\u{41a}\u{423}\u{41f}\u{41b}\u{415}\u{422}",
+                "ESTROFA",
+                "\u{41f}\u{420}\u{418}\u{421}\u{41f}\u{406}\u{412}",
+            ] {
+                let (one, two) = (format!("{word} 1"), format!("{word} 12"));
+                let first = word.chars().next().expect("a letter");
+                // From the room one letter and the number need, up to the whole name's.
+                let least = wide(&format!("{first}\u{2026} 12"));
+                let whole = wide(&two);
+                let mut room = least;
+                while room < whole + 4.0 {
+                    let (a, a_short) = name_within(ui, &one, font.clone(), TEXT, 0.5, room);
+                    let (b, b_short) = name_within(ui, &two, font.clone(), TEXT, 0.5, room);
+                    for (name, galley, short) in [(&one, &a, a_short), (&two, &b, b_short)] {
+                        assert!(galley.size().x <= room + 0.01, "{name} in {room}: {:?}", galley.text());
+                        assert!(!galley.elided, "{name} in {room} lost its end");
+                        let number = name.rsplit(' ').next().expect("a number");
+                        assert!(galley.text().ends_with(number), "{name} in {room}: {:?}", galley.text());
+                        assert_eq!(short, galley.text() != name.as_str(), "{name} in {room}");
+                        assert!(!short || galley.text().contains('\u{2026}'), "{name} in {room}");
+                    }
+                    assert_ne!(a.text(), b.text(), "{word} in {room}");
+                    room += 1.5;
+                }
+                // Without a number: the usual end.
+                let (plain, short) = name_within(ui, word, font.clone(), TEXT, 0.5, wide(word) - 6.0);
+                assert!(short && plain.elided, "{word} alone ends in an ellipsis");
+            }
+        });
+        output.drop_without_applying_deltas();
     }
 
     /// A slide's name that is wider than its place under the picture ends before the pencil,
