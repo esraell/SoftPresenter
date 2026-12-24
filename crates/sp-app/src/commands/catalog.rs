@@ -3427,6 +3427,7 @@ pub const CATALOG: &[Spec] = &[
         .song_as_is()
         .room()
         .params(&[SONG])
+        .undo(Irreversible)
         .says("Save SoftPresenter's version over a file changed outside it.")
         .ex(&["song keep \"Amazing Grace\""]).seen(Seen::Never),
     row("song.export", Import, &["song", "export"], Prepare, Computer)

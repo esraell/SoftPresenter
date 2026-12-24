@@ -580,7 +580,7 @@ its number but not its name, say, or a transition with no direction.
 | `songs find` | `songs find --import 1 2` | Bring in the new songs of those found, each into a library of its name. | Computer | Adds something new |
 | `song reload` | `song reload "Amazing Grace"` | Read a song again from its file, if changed outside the app. | Computer, Control, Room | Something kept |
 | `song reload` | `song reload` | Read every song again from its file, and the songs put in the Songs folder. | Computer | Something kept |
-| `song keep` | `song keep "Amazing Grace"` | Save SoftPresenter's version over a file changed outside it. | Computer, Control, Room | Something kept |
+| `song keep` | `song keep "Amazing Grace"` | Save SoftPresenter's version over a file changed outside it. | Computer, Control, Room | Something kept; nothing takes it back |
 | `song export` | `song export "Amazing Grace" --to grace.sppack` | A song pack of songs, and a playlist, to open on another computer. | Computer | Adds something new |
 | `song import` | `song import grace.sppack --keep-both` | A song pack's songs; ones already here are skipped unless told. | Computer | Adds something new |
 | `job` | `job 1` | How a job is going, or how it went. | Computer, Control, Buttons, Room, Assistants | Nothing |
