@@ -17681,6 +17681,43 @@ fn a_large_picture_shown_half_copied_is_whole_on_the_announcements_layer() {
     a_half_copied_picture_is_whole_on_the_screens(name, 1600, &["announce", "media", "Harbour.jpg"]);
 }
 
+/// A picture larger than its small copy, put on the Announcements layer when its drive has gone, before the
+/// screens have read it: they show the small copy, not the grey box with a cross of a file they can't read.
+#[test]
+fn a_large_picture_announced_when_its_drive_has_gone_is_shown_and_not_a_cross() {
+    let name = "a_large_picture_announced_when_its_drive_has_gone_is_shown_and_not_a_cross";
+    let Some(run) = Run::new(name) else { return };
+    let (drive, away) = (run.file("Stick"), run.file("Unplugged"));
+    std::fs::create_dir_all(&drive).expect("the drive");
+    write_large_png(&drive.join("Red.png"), [200, 40, 30]);
+    let on_screen = run.file("on-screen.png");
+    // Testing aid: SOFTPRESENTER_CAPTURE_OUTPUT saves the first screen's picture 15 s after the screens
+    // first drew.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_CAPTURE_OUTPUT", &on_screen.to_string_lossy()),
+        ("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER", "15"),
+    ]);
+    copy.ok(&["media", "add", &drive.join("Red.png").to_string_lossy()]);
+    // (Time for the media bin to have its small copy.)
+    std::thread::sleep(Duration::from_secs(2));
+    std::fs::rename(&drive, &away).expect("the drive goes");
+    copy.ok(&["announce", "media", "Red.png"]);
+    if let Some(screen) = picture_of_the_screen(&run, name, &on_screen) {
+        // The box's cross goes through its middle and its corners.
+        for (across, down) in [(8, 8), (4, 4), (8, 4), (12, 12), (2, 14), (14, 2)] {
+            let [red, green, blue] = screen.get_pixel(screen.width() * across / 16, screen.height() * down / 16).0;
+            assert!(
+                red > 150 && green < 90 && blue < 90,
+                "{:?} at {across}, {down}{}",
+                [red, green, blue],
+                run.context()
+            );
+        }
+    }
+    assert!(copy.status()["announcements"].to_string().contains("Red.png"), "it is still up{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// Several pictures of the bin whose files are cut short are told of at a start in one notice, though one
 /// of them is read long after the others.
 #[cfg(target_os = "macos")]
