@@ -4,35 +4,6 @@ Traducido de CHANGELOG.md, versión por versión. Aún no lo ha revisado un habl
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native Spanish speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in Spanish when this file has it, and in English otherwise. See docs/translating.md.
 
-## Unreleased
-
-SoftPresenter comprueba ahora cada vídeo al añadirlo y avisa enseguida si este ordenador no puede reproducirlo, y por qué. En un Mac ya se reproducen algunos vídeos MP4 y MOV que se quedaban en negro. Las imágenes muy grandes se rechazan indicando un tamaño que sí funciona.
-
-### Better
-
-- **Los vídeos se comprueban al añadirlos.** Si este ordenador no puede reproducir uno, un aviso lo nombra y dice por qué y qué hacer, y en su miniatura de la mediateca pone “No se reproduce aquí”. El archivo y su sitio en tus listas se conservan, porque quizá otro ordenador pueda reproducirlo. Un vídeo que quizá sea demasiado para el ordenador dice “Quizá a tirones”, y uno cuyo sonido no se puede reproducir, “Sin sonido aquí”. Los dos se pueden mostrar igual.
-- **Un vídeo con el que el ordenador no puede.** Cuando un vídeo va a tirones en las pantallas porque el ordenador es demasiado lento para él, un aviso lo nombra y dice qué hacer, por ejemplo guardarlo a 1080p.
-- **Añadir muchas imágenes a la vez.** Se leen en segundo plano, así que la ventana y Siguiente ya no las esperan.
-- **Sin salida de sonido.** Cuando el ordenador no tiene ninguna, por ejemplo porque el televisor o la mesa de mezclas están apagados, un aviso lo dice. El audio espera donde está y sigue en cuanto haya una.
-
-### Fixed
-
-- **Vídeos que se quedaban en negro en un Mac.** El reproductor del propio Mac no puede descodificar algunos vídeos MP4 y MOV. Las pantallas se quedaban en negro y nada decía por qué. SoftPresenter reproduce ahora esos vídeos con el FFmpeg que trae. En un iMac Intel con macOS 12 eran VP9 y H.264 4:2:2 en un MP4, HEVC en un MP4 marcado como “hev1”, y DNxHR y FFV1 en un MOV.
-- **H.264 de 10 bits en verde en un Mac Intel.** En ese mismo iMac, que tiene un chip gráfico AMD, los vídeos H.264 de 10 bits salían casi del todo verdes. Ahora se ven con sus colores.
-- **Vídeos que se reproducían sin sonido en un Mac.** Los vídeos MP4 con sonido MP3, MP2 o DTS, y los MP4 y MOV con sonido Vorbis, se reproducen ahora con su sonido.
-- **Vídeos en vertical.** Un vídeo grabado en vertical con un teléfono, o cuyos píxeles no son cuadrados, ya no sale deformado cuando lo reproduce FFmpeg, como en Windows y Linux.
-- **Los vídeos vuelven a alcanzar su sonido.** Cuando un ordenador es demasiado lento para un vídeo que reproduce FFmpeg, las imágenes se vuelven a poner a la par del sonido en vez de retrasarse cada vez más hasta el final. Aun así puede ir a tirones y llevar unos segundos de retraso.
-- **Vídeos en los Mac Intel.** Un vídeo de 1080p a 60 imágenes por segundo pierde muchas menos imágenes mientras la ventana de SoftPresenter muestra su vista previa. En un iMac de 2015 antes se perdía más o menos la mitad y ahora alrededor de 1 de cada 100, en un minuto de cada caso.
-- **El sonido sigue la salida del ordenador.** La música, el sonido NDI y los vídeos que reproduce FFmpeg pasan a la nueva salida de sonido cuando la cambias o la enciendes después de abrir SoftPresenter. Sin ninguna salida, esos vídeos siguen reproduciéndose, en silencio.
-- **Sonido NDI tras una pausa de la salida de sonido.** Si la salida de sonido del ordenador se para un momento y sigue sola, el sonido de una fuente NDI vuelve a ir a la par de su imagen.
-- **Imágenes muy grandes.** Una imagen demasiado grande para este ordenador se rechaza, y un aviso dice por qué y qué tamaño funciona.
-- **Una imagen que se muestra recién añadida.** Las pantallas conservan lo que muestran hasta que la imagen se ha leído. Si no se puede leer, o no está lista en 10 segundos, un aviso lo dice. Mientras tanto, Siguiente y Anterior pasan de largo.
-- **Imágenes dañadas en un paquete de canciones.** Un aviso nombra las imágenes que vinieron con las canciones y no se pueden leer. Se quedan en la mediateca, marcadas, con Buscar… para elegir otro archivo.
-- **Cambios hechos fuera de SoftPresenter.** Ahora se detecta una canción o un tema que otro programa cambió justo después de que SoftPresenter lo guardara y que mide lo mismo que antes. Hasta ahora, SoftPresenter podía guardar encima.
-- **Avisos largos.** La lista de avisos abierta crece para un aviso más largo en vez de cortarlo.
-- **`sp reports off` y `sp reports on`.** Ya no responden “try again” (prueba otra vez) cuando la elección se ha guardado. Al desactivar los informes ya no se dice que no se ha enviado nada, porque alguno podía haber salido ya.
-- **Lo que dice un trabajo en segundo plano.** A una página de Control remoto o a un asistente de IA que no inició un trabajo solo se le dice si ha terminado y si ha ido bien. `job N` ya no le da nombres de archivos ni de carpetas.
-
 ## 1.0.1 — 23 December 2026
 
 En Windows, SoftPresenter muestra enseguida que se está abriendo, y los arranques lentos con muchas canciones son mucho más cortos. En el teléfono, Borrar todo ya no está junto a Siguiente, para que nadie lo toque sin querer con el pulgar. Lo que estás escribiendo en Editar letra se conserva, aunque la canción cambie por otra vía o se quite su cancionero. Siguiente ya no se queda atascado en una imagen o un vídeo que falta.
