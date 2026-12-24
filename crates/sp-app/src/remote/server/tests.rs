@@ -3428,23 +3428,69 @@ mod room_link {
         assert!(test.fake.logged.lock().unwrap().iter().any(|line| line.contains("1048577 bytes")));
     }
 
+    /// What a network that stood still delivers at once: the link stays, and the newest state is
+    /// the one on the screens, soon after; also when the main goes straight after sending it.
     #[test]
-    fn more_than_50_states_a_second_are_closed_with_4413() {
+    fn of_more_than_50_states_a_second_the_newest_is_followed() {
         let test = start_test("room-flood");
         let token = attach(&test).token;
         let tee = Tee::new().expect("tee");
         show(&tee, "Again and again");
+        let texts = |seqs: std::ops::RangeInclusive<u64>| -> Vec<String> {
+            seqs.map(|seq| state_text(&tee, "one", seq)).collect()
+        };
+        let (sent, rest) = (texts(1..=120), texts(121..=300));
         test.runtime.block_on(async {
             let mut socket = room_socket(&test, Some(&token)).await.expect("connected");
             socket.send(hello(room_wire::PROTOCOL, "one")).await.expect("sent");
             next_room_message(&mut socket).await;
-            for seq in 1..=60 {
-                if socket.send(tungstenite::Message::text(state_text(&tee, "one", seq))).await.is_err() {
+            for text in sent {
+                socket.send(tungstenite::Message::text(text)).await.expect("sent");
+            }
+            let mut answers = 0;
+            loop {
+                let RoomMsg::Status { applied, .. } = next_room_message(&mut socket).await else { panic!("a status") };
+                answers += 1;
+                if applied.map(|applied| applied.seq) == Some(120) {
                     break;
                 }
             }
-            assert_eq!(closed_with(&mut socket).await, Some(close::TOO_MUCH));
+            assert!(answers < 120, "each applied, whatever their number");
+            for text in rest {
+                socket.send(tungstenite::Message::text(text)).await.expect("sent");
+            }
+            socket.close(None).await.expect("closed");
+            // Read to the end: a socket gone with answers unread would cut off what it sent.
+            let read = async { while let Some(Ok(_)) = socket.next().await {} };
+            tokio::time::timeout(Duration::from_secs(10), read).await.expect("closed in time");
         });
+        wait_for("the last state", || applied_seq(&test) == Some(300));
+        assert_eq!(
+            test.fake.logged.lock().unwrap().iter().filter(|line| line.contains("50 states")).count(),
+            1,
+            "logged once"
+        );
+    }
+
+    /// A message the box refused ends the link for a while, not for good: the main says why, and
+    /// tries again.
+    #[test]
+    fn a_main_whose_message_was_refused_tries_again() {
+        let test = start_test("room-refused");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Before");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee.clone());
+        wait_for("the link", || applied_seq(&test) == Some(1));
+        test.shared.kick_main_link(None, close::TOO_MUCH);
+        wait_for("the main to say why", || {
+            let status = link.status();
+            !status.connected && status.problem.is_some_and(|problem| problem.contains("refused what was sent"))
+        });
+        assert!(!link.status().stopped);
+        show(&tee, "After");
+        wait_for("the link again", || applied_seq(&test) == Some(2));
+        assert!(link.status().connected);
     }
 
     #[test]

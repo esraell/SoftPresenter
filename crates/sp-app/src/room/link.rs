@@ -10,9 +10,10 @@
 //!   theme documents the box may not hold ([`SentDocs`]), then the newest state, at most 25 a
 //!   second; a document the box says it lacks goes again, and the state after it.
 //!   Dropped, it tries again after 0.5 s, doubling to 8 s; told the main is forgotten (4401, 4403),
-//!   the protocol differs (4426) or a message was refused (4413), it stops and says why. Told the
-//!   room's admin disconnected it (4423, or 423 before the link opens), it says so and tries
-//!   again every 15 s, so it follows once the admin turns that back on.
+//!   or the protocol differs (4426), it stops and says why. Told the room's admin disconnected it
+//!   (4423, or 423 before the link opens), it says so and tries again every 15 s, so it follows
+//!   once the admin turns that back on; so it does when a message was refused (4413), as what is
+//!   on screen by then may be taken.
 //! - **Let go** (`sp room release`): the link closes with 4411, so the box knows the main let go
 //!   and a room phone may take over, and isn't made again, even when this computer starts again,
 //!   until "Take control" (`sp room take`).
@@ -67,8 +68,8 @@ const CONNECT_WITHIN: Duration = Duration::from_secs(5);
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 /// How long a write to the box may take before the link is given up and made again.
 const WRITE_WITHIN: Duration = Duration::from_secs(10);
-/// How often a main the room's admin disconnected tries again (half a second in the unit tests,
-/// so they don't wait).
+/// How often a main the room's admin disconnected, or whose message a box refused, tries again
+/// (half a second in the unit tests, so they don't wait).
 const HELD_WAIT: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(15) };
 /// Heartbeats, as the box's own (`remote::server`): a ping every 15 s, given up after 45 s silent.
 const BEAT_EVERY: Duration = Duration::from_secs(15);
@@ -679,6 +680,8 @@ enum Ended {
     Again { problem: String, welcomed: bool },
     /// Don't try again, and say why.
     GiveUp(String),
+    /// The box refused a message: say so, and try again after [`HELD_WAIT`].
+    Refused(String),
     /// The room's admin disconnected this main: say so, and try again after [`HELD_WAIT`].
     AdminOff,
 }
@@ -697,7 +700,7 @@ fn ended_by(code: u16, reason: &str, welcomed: bool) -> Ended {
             &[("reason", reason)],
         )),
         close::MAIN_OFF => Ended::AdminOff,
-        close::TOO_MUCH => Ended::GiveUp(crate::i18n::tf(
+        close::TOO_MUCH => Ended::Refused(crate::i18n::tf(
             "room.link.refused_sent",
             "The box refused what was sent (a fault in SoftPresenter): {reason}",
             &[("reason", reason)],
@@ -1071,6 +1074,8 @@ async fn run(
     status: Arc<Mutex<LinkStatus>>,
 ) {
     let mut wait = FIRST_WAIT;
+    // The refusal logged last: one that comes again each time is logged once.
+    let mut refused = String::new();
     loop {
         if *stop.borrow() != Stop::Run {
             return;
@@ -1095,6 +1100,20 @@ async fn run(
                 let said = status.lock().ok().and_then(|status| status.problem.clone());
                 if said.as_deref() != Some(problem.as_str()) {
                     crate::applog::event("room", &format!("The link to {}: {problem}", room.address));
+                }
+                if let Ok(mut status) = status.lock() {
+                    status.problem = Some(problem);
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(HELD_WAIT) => {}
+                    _ = stop.changed() => {}
+                }
+                wait = FIRST_WAIT;
+            }
+            Ended::Refused(problem) => {
+                if refused != problem {
+                    crate::applog::event("room", &format!("The link to {}: {problem}", room.address));
+                    refused.clone_from(&problem);
                 }
                 if let Ok(mut status) = status.lock() {
                     status.problem = Some(problem);

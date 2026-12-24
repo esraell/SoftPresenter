@@ -148,7 +148,7 @@ pub mod close {
     /// program's). Attach again.
     pub const NOT_MAIN: u16 = 4403;
     /// On `/api/room`: a message over its limit, or one the box can't read. A fault of the main's:
-    /// it doesn't reconnect by itself.
+    /// it waits a while before it tries again (`room::link`).
     pub const TOO_MUCH: u16 = 4413;
     /// On `/api/room`: the main's protocol version isn't this box's. Update one of them.
     pub const PROTOCOL: u16 = 4426;
@@ -2959,6 +2959,11 @@ impl Bucket {
         } else {
             false
         }
+    }
+
+    /// How long until [`Bucket::take`] lets one more in, as of its last look.
+    fn wait(&self) -> Duration {
+        Duration::from_secs_f64((1.0 - self.tokens).max(0.0) / self.rate).saturating_sub(self.at.elapsed())
     }
 }
 
