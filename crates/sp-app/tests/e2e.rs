@@ -873,13 +873,21 @@ fn song_files(data: &Path) -> (usize, Vec<String>) {
     (songs, half)
 }
 
-/// A song file's text, found by its title in the copy's Songs folder.
+/// The songs' own files in a data folder's Songs folder, never a save under way
+/// (`.<file>.saving`), which has the same words for a moment.
+fn own_song_files(data: &Path) -> Vec<PathBuf> {
+    let all = std::fs::read_dir(data.join("Songs")).into_iter().flatten().flatten().map(|entry| entry.path());
+    all.filter(|path| path.extension().is_some_and(|kind| kind == "sppres")).collect()
+}
+
+/// The file of the song with these words in it.
+fn song_file(data: &Path, words: &str) -> Option<PathBuf> {
+    own_song_files(data).into_iter().find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains(words)))
+}
+
+/// A song file's text, found by words in it.
 fn song_file_with(data: &Path, words: &str) -> Option<String> {
-    std::fs::read_dir(data.join("Songs"))
-        .ok()?
-        .flatten()
-        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
-        .find(|text| text.contains(words))
+    own_song_files(data).iter().filter_map(|path| std::fs::read_to_string(path).ok()).find(|text| text.contains(words))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1778,16 +1786,7 @@ fn a_failed_save_is_tried_again_and_kept_in_not_saved_if_it_still_fails_at_quit(
             std::thread::sleep(Duration::from_millis(100));
         }
     };
-    let songs = run.data.join("Songs");
-    let song_path = || {
-        // The song's own file, never its save under way (`.<file>.saving`).
-        std::fs::read_dir(&songs).ok()?.flatten().map(|entry| entry.path()).find(|path| {
-            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            !name.starts_with('.')
-                && name.ends_with(".sppres")
-                && std::fs::read_to_string(path).is_ok_and(|text| text.contains("Lanterns on the water"))
-        })
-    };
+    let song_path = || song_file(&run.data, "Lanterns on the water");
     wait_until("the song's file", Duration::from_secs(10), &|| song_path().is_some());
     let song = song_path().expect("the song's file");
     let saving = song.with_file_name(format!(".{}.saving", song.file_name().unwrap().to_string_lossy()));
@@ -14873,10 +14872,9 @@ fn a_video_a_songs_slide_shows_by_itself_is_as_bright_as_from_the_media_bin() {
     };
     let in_bin = read(&run.data.join("media.json"))["entries"][0]["id"].clone();
     assert!(in_bin.is_string(), "the video is in the media bin's file{}", run.context());
-    let (file, mut song) = std::fs::read_dir(run.data.join("Songs"))
-        .expect("the songs' folder")
-        .flatten()
-        .map(|entry| (entry.path(), read(&entry.path())))
+    let (file, mut song) = own_song_files(&run.data)
+        .into_iter()
+        .map(|path| (path.clone(), read(&path)))
         .find(|(_, song)| song["title"] == "Plain")
         .unwrap_or_else(|| panic!("the song was saved{}", run.context()));
     let slide = &mut song["groups"][1]["slides"][0];
@@ -15267,8 +15265,8 @@ fn an_import_redone_keeps_the_file_of_a_song_read_again_at_once() {
     copy.ok(&["song", "reload", "Ember", "--now"]);
     copy.quit().assert_clean(&run);
     let written = || {
-        let songs = std::fs::read_dir(run.data.join("Songs")).expect("the songs").flatten();
-        let texts: Vec<String> = songs.filter_map(|song| std::fs::read_to_string(song.path()).ok()).collect();
+        let songs = own_song_files(&run.data);
+        let texts: Vec<String> = songs.iter().filter_map(|song| std::fs::read_to_string(song).ok()).collect();
         imported.map(|title| texts.iter().filter(|text| text.contains(&format!("{title} words"))).count())
     };
     assert_eq!(written(), [1; 5], "a file each{}", run.context());
@@ -15596,13 +15594,7 @@ fn a_question_about_a_songs_file_goes_when_the_song_does() {
     copy.ok(&["library", "open", "all"]);
     copy.ok(&["menu", "Import"]);
     copy.wait_for("the song brought in", Duration::from_secs(15), |status| status["selected_song"] == "Harbour");
-    let songs = run.data.join("Songs");
-    let imported = || {
-        std::fs::read_dir(&songs).expect("the Songs folder").flatten().map(|entry| entry.path()).find(|path| {
-            path.extension().is_some_and(|kind| kind == "sppres")
-                && std::fs::read_to_string(path).is_ok_and(|song| song.contains("Harbour words"))
-        })
-    };
+    let imported = || song_file(&run.data, "Harbour words");
     wait_until(&run, "the song's file", Duration::from_secs(10), || imported().is_some());
     let imported = imported().expect("the song's file");
     copy.ok(&["go", "Harbour"]);
@@ -15931,12 +15923,7 @@ fn undo_of_an_import_keeps_words_typed_over_a_song_changed_since() {
         copy.wait_for("the first song picked", Duration::from_secs(15), |status| status["selected_song"] == "Harbour");
         // Read again once, so its file is written.
         copy.ok(&["song", "reload", "Harbour", "--now"]);
-        let file = std::fs::read_dir(run.data.join("Songs"))
-            .expect("the songs")
-            .flatten()
-            .map(|entry| entry.path())
-            .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("Harbour words")))
-            .expect("the song's file");
+        let file = song_file(&run.data, "Harbour words").expect("the song's file");
         copy.ok(&["view", "words", "Harbour"]);
         if left {
             copy.ok(&["view", "words", "Alpha"]);
@@ -16024,8 +16011,8 @@ fn measure_removing_a_big_songbook(listed: bool, pause: bool) {
     }
     if let Some(folder) = std::env::var_os("SOFTPRESENTER_KEEP_SONGBOOK").map(PathBuf::from) {
         std::fs::create_dir_all(&folder).expect("the folder to keep them in");
-        for entry in std::fs::read_dir(run.data.join("Songs")).expect("the Songs folder").flatten() {
-            std::fs::copy(entry.path(), folder.join(entry.file_name())).expect("a song kept");
+        for song in own_song_files(&run.data) {
+            std::fs::copy(&song, folder.join(song.file_name().unwrap())).expect("a song kept");
         }
     }
     let Some(video) = video_for_ffmpeg(&run, name) else { return };
@@ -16328,11 +16315,9 @@ fn a_song_pack_with_a_broken_picture_comes_in_and_names_it() {
     let read =
         |file: &Path| -> Value { serde_json::from_str(&std::fs::read_to_string(file).expect("a file")).expect("JSON") };
     let entries = read(&elsewhere.data.join("media.json"))["entries"].clone();
-    let (file, mut song) = std::fs::read_dir(elsewhere.data.join("Songs"))
-        .expect("the songs' folder")
-        .flatten()
-        .filter(|entry| entry.path().is_file())
-        .map(|entry| (entry.path(), read(&entry.path())))
+    let (file, mut song) = own_song_files(&elsewhere.data)
+        .into_iter()
+        .map(|path| (path.clone(), read(&path)))
         .find(|(_, song)| song["title"] == "Harbour Hymn")
         .expect("the song was saved");
     for at in 0..2 {
@@ -16432,12 +16417,7 @@ fn songs_a_pack_replaces_are_copied_first() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let file = std::fs::read_dir(run.data.join("Songs"))
-            .expect("the songs")
-            .flatten()
-            .map(|entry| entry.path())
-            .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("Harbour")))
-            .expect("Harbour's file");
+        let file = song_file(&run.data, "Harbour").expect("Harbour's file");
         let allow = |mode| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).expect("its mode");
         allow(0o000);
         // (Nothing refuses the administrator.)
@@ -16510,12 +16490,7 @@ fn a_song_whose_save_fails_is_copied_and_waits_when_a_pack_replaces_it() {
     wait_until(&run, "the words saved", Duration::from_secs(20), || {
         song_file_with(&run.data, "Harbour at church").is_some()
     });
-    let song = std::fs::read_dir(run.data.join("Songs"))
-        .expect("the songs")
-        .flatten()
-        .map(|entry| entry.path())
-        .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("Harbour at church")))
-        .expect("Harbour's file");
+    let song = song_file(&run.data, "Harbour at church").expect("Harbour's file");
     // A folder where the save is written fails it on every system.
     let saving = song.with_file_name(format!(".{}.saving", song.file_name().unwrap().to_string_lossy()));
     let words = || copy.ok(&["song", "text", "Harbour"]).text;
@@ -16589,10 +16564,7 @@ fn songs_changed_outside_are_copied_as_the_app_has_them_before_a_pack_replaces_t
     for title in songs {
         copy.ok(&["song", "words", title, &format!("[Verse 1]\n{title} at church")]);
     }
-    let file_of = |words: &str| {
-        let files = std::fs::read_dir(run.data.join("Songs")).into_iter().flatten().flatten();
-        files.map(|entry| entry.path()).find(|path| std::fs::read_to_string(path).is_ok_and(|t| t.contains(words)))
-    };
+    let file_of = |words: &str| song_file(&run.data, words);
     for title in songs {
         wait_until(&run, "the words saved", Duration::from_secs(20), || {
             file_of(&format!("{title} at church")).is_some()
@@ -16730,10 +16702,7 @@ fn a_song_changed_after_it_was_copied_is_not_gone_over_by_a_pack() {
     for title in songs {
         copy.ok(&["song", "words", title, &format!("[Verse 1]\n{title} at church")]);
     }
-    let file_of = |words: &str| {
-        let files = std::fs::read_dir(run.data.join("Songs")).into_iter().flatten().flatten();
-        files.map(|entry| entry.path()).find(|path| std::fs::read_to_string(path).is_ok_and(|t| t.contains(words)))
-    };
+    let file_of = |words: &str| song_file(&run.data, words);
     for title in songs {
         wait_until(&run, "the words saved", Duration::from_secs(30), || {
             file_of(&format!("{title} at church")).is_some()
@@ -16801,7 +16770,7 @@ fn five_hundred_songs_replaced_by_a_pack_timed() {
         std::fs::write(folder.join(format!("{title}.txt")), song_text(&parts)).expect("a song's file");
     }
     copy.ok(&["song", "import", &folder.to_string_lossy()]);
-    let written = || std::fs::read_dir(run.data.join("Songs")).map_or(0, |songs| songs.flatten().count());
+    let written = || own_song_files(&run.data).len();
     wait_until(&run, "the songs saved", Duration::from_secs(120), || written() >= 500);
     let pack = run.file("Hymns.sppack").to_string_lossy().into_owned();
     let mut export = vec!["song", "export"];
@@ -17964,12 +17933,7 @@ fn a_song_read_at_start_is_saved_and_a_change_made_outside_after_it_is_kept() {
     // over it.
     let copy = run.start(&[LOOK_OFF]);
     copy.ok(&["go", "River", "1"]);
-    let file = std::fs::read_dir(run.data.join("Songs"))
-        .expect("the Songs folder")
-        .flatten()
-        .map(|entry| entry.path())
-        .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("The river runs on")))
-        .expect("River's file");
+    let file = song_file(&run.data, "The river runs on").expect("River's file");
     let text = std::fs::read_to_string(&file).expect("River's file");
     std::fs::write(&file, text.replace("The river runs on", "The river turned, outside")).expect("changed outside");
     // Made in the app, so done (with the warning `not_saved`), and said, but not written.
@@ -26839,7 +26803,7 @@ fn five_thousand_songs_come_in_and_clear_is_carried_out_meanwhile() {
     in_short_passes(took);
     assert!(longest < (usual * 10).clamp(Duration::from_millis(1000), Duration::from_secs(3)), "{longest:?}");
     // A quit waits until every song is in its file, which takes a slow disk longer than a quit is given here.
-    let written = || std::fs::read_dir(run.data.join("Songs")).map_or(0, |songs| songs.flatten().count());
+    let written = || own_song_files(&run.data).len();
     wait_until(&run, "every song in its file", Duration::from_secs(300), || written() >= 5000);
     copy.quit().assert_clean(&run);
 }
@@ -27209,12 +27173,7 @@ fn a_pack_kept_beside_again_finds_its_copies_and_puts_them_in_the_library() {
     copy.quit().assert_clean(&run);
 
     // The other's file is one a newer version wrote.
-    let file = std::fs::read_dir(run.data.join("Songs"))
-        .expect("the songs")
-        .flatten()
-        .map(|entry| entry.path())
-        .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains(&copies[0])))
-        .expect("the copy's file");
+    let file = song_file(&run.data, &copies[0]).expect("the copy's file");
     let mut newer: Value = serde_json::from_slice(&std::fs::read(&file).expect("its file")).expect("a song file");
     newer["version"] = Value::from(999);
     std::fs::write(&file, newer.to_string()).expect("the newer file");
@@ -27352,8 +27311,8 @@ fn a_quit_while_songs_come_in_leaves_whole_songs_only() {
         asked.join().expect("its reply")
     });
     assert!(!reply.ok && reply.text.contains("SoftPresenter is quitting"), "{}{}", reply.text, run.context());
-    let songs = std::fs::read_dir(run.data.join("Songs")).expect("the songs").flatten();
-    let texts: Vec<String> = songs.filter_map(|song| std::fs::read_to_string(song.path()).ok()).collect();
+    let songs = own_song_files(&run.data);
+    let texts: Vec<String> = songs.iter().filter_map(|song| std::fs::read_to_string(song).ok()).collect();
     let whole = |text: &&String| text.contains("Lamp ") && serde_json::from_str::<Value>(text).is_ok();
     let written = texts.iter().filter(whole).count();
     assert_eq!(written, texts.iter().filter(|text| text.contains("Hymn ")).count(), "each is whole");
@@ -28629,12 +28588,7 @@ fn a_timelychurch_song_whose_update_couldnt_be_saved_is_fetched_again() {
         let church_at = [("SOFTPRESENTER_TIMELYCHURCH_URL", address.as_str())];
         let mut copy = run.start(&church_at);
         pair_with_the_church(&run, &copy);
-        let file_of_it = || {
-            std::fs::read_dir(run.data.join("Songs")).into_iter().flatten().flatten().map(|e| e.path()).find(|path| {
-                path.extension().is_some_and(|kind| kind == "sppres")
-                    && std::fs::read_to_string(path).is_ok_and(|song| song.contains("Quiet Harbour"))
-            })
-        };
+        let file_of_it = || song_file(&run.data, "Quiet Harbour");
         wait_for(&run, "the song was never written", &|| file_of_it().is_some());
         let file = file_of_it().expect("its file");
         let holds = |words: &str| std::fs::read_to_string(&file).is_ok_and(|song| song.contains(words));
@@ -28832,10 +28786,9 @@ fn a_copy_of_words_left_for_a_timelychurch_song_is_not_the_churchs() {
     copy.ok(&["view", "words", "Own Song"]);
     copy.ok(&["slide", "text", "Quiet Harbour", "1", "Changed here"]);
     copy.quit().assert_clean(&run);
-    let songs: Vec<Value> = std::fs::read_dir(run.data.join("Songs"))
-        .expect("the songs")
-        .flatten()
-        .filter_map(|entry| serde_json::from_slice(&std::fs::read(entry.path()).ok()?).ok())
+    let songs: Vec<Value> = own_song_files(&run.data)
+        .iter()
+        .filter_map(|path| serde_json::from_slice(&std::fs::read(path).ok()?).ok())
         .filter(|song: &Value| song["title"].as_str().is_some_and(|title| title.starts_with("Quiet Harbour")))
         .collect();
     assert_eq!(songs.len(), 2, "the song and its copy{}", run.context());
@@ -28864,12 +28817,7 @@ fn a_song_read_again_keeps_a_change_not_saved_yet() {
     copy.ok(&["song", "reload", "Own Song", "--now"]);
     assert_eq!(objects(), changed, "the change stays{}", run.context());
     // The file changed outside the app: its version, though the app has another.
-    let file = std::fs::read_dir(run.data.join("Songs"))
-        .expect("the songs")
-        .flatten()
-        .map(|entry| entry.path())
-        .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("Words of its own")))
-        .expect("its file");
+    let file = song_file(&run.data, "Words of its own").expect("its file");
     let text = std::fs::read_to_string(&file).expect("its text").replace("Words of its own", "Written outside");
     std::fs::write(&file, text).expect("written outside");
     // And a change made in the app since, which can't go in the file now.
@@ -28908,12 +28856,7 @@ fn a_change_whose_save_failed_is_kept_when_the_file_changes_outside() {
         import_own_song(&run, &copy);
         copy.ok(&["song", "reload", "Own Song", "--now"]);
         let folder = run.data.join("Songs");
-        let file = std::fs::read_dir(&folder)
-            .expect("the songs")
-            .flatten()
-            .map(|entry| entry.path())
-            .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("Words of its own")))
-            .expect("its file");
+        let file = song_file(&run.data, "Words of its own").expect("its file");
         let text = std::fs::read_to_string(&file).expect("its text");
         let outside = if broken { "{".to_owned() } else { text.replace("Words of its own", "Written outside") };
         let may = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).expect("its rights");
@@ -29631,7 +29574,9 @@ fn a_theme_changed_or_added_outside_shows_by_itself() {
     let folder = run.data.join("Themes");
     let find = || {
         let files = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|entry| entry.path());
-        files.into_iter().find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("\"Evening\"")))
+        // (Never a save under way.)
+        let mut files = files.filter(|path| path.extension().is_some_and(|kind| kind == "sptheme"));
+        files.find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("\"Evening\"")))
     };
     wait_until(&run, "the theme's file", COMES_IN, || find().is_some());
     let file = find().expect("the theme's file");
@@ -29668,7 +29613,9 @@ fn a_screens_own_theme_changed_outside_waits_while_anything_is_on_screen() {
     let folder = run.data.join("Themes");
     let find = || {
         let files = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|entry| entry.path());
-        files.into_iter().find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("\"Evening\"")))
+        // (Never a save under way.)
+        let mut files = files.filter(|path| path.extension().is_some_and(|kind| kind == "sptheme"));
+        files.find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("\"Evening\"")))
     };
     wait_until(&run, "the theme's file", COMES_IN, || find().is_some());
     let file = find().expect("the theme's file");
