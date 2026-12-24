@@ -24,6 +24,7 @@
 //! played (not paused) times its pictures a second, so a video that kept up shows about as many
 //! as expected.
 
+use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -93,6 +94,22 @@ impl PaceMinute {
         self.longest_gap = self.longest_gap.max(other.longest_gap);
     }
 }
+
+/// What the screens have done with a video's pictures since it was opened, for whoever compares one
+/// part of its play with another (`Frames::taken_so_far`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Taken {
+    /// The pictures taken.
+    pub shown: u64,
+    /// Those gone by between two taken (**dropped** above).
+    pub skipped: u64,
+    /// Of the skipped ones, those the screens didn't look for in the time they were due. (The others
+    /// they looked for, and the player had none to give.)
+    pub not_looked_for: u64,
+}
+
+/// How long the screens' looks at a video are remembered: as far back as pictures count as skipped.
+const LOOKS_KEPT: Duration = Duration::from_secs(3);
 
 /// How long the video plays between two looks at whether it keeps up.
 const LOOK_EVERY: Duration = Duration::from_secs(10);
@@ -252,6 +269,24 @@ struct Counts {
     /// When the player was last seen playing, to add the time since.
     playing_since: Option<Instant>,
     keeps_up: KeepsUp,
+    so_far: Taken,
+    /// When the screens looked for a picture lately, whether or not they got one.
+    looks: VecDeque<Instant>,
+}
+
+impl Counts {
+    /// How many of the `skipped` pictures before one due at `due` the screens didn't look for while
+    /// they were due, each for the time of one `picture`.
+    fn not_looked_for(&self, skipped: u64, due: Instant, picture: Duration) -> u64 {
+        let mut until = due;
+        let mut count = 0;
+        for _ in 0..skipped {
+            let Some(from) = until.checked_sub(picture) else { break };
+            count += u64::from(!self.looks.iter().any(|look| (from..until).contains(look)));
+            until = from;
+        }
+        count
+    }
 }
 
 impl Pace {
@@ -292,6 +327,24 @@ impl Pace {
         }
     }
 
+    /// The screens look for a picture.
+    pub(crate) fn looked(&self) {
+        self.looked_at(Instant::now());
+    }
+
+    fn looked_at(&self, now: Instant) {
+        let mut counts = self.counts();
+        while counts.looks.front().is_some_and(|look| now.saturating_duration_since(*look) > LOOKS_KEPT) {
+            counts.looks.pop_front();
+        }
+        counts.looks.push_back(now);
+    }
+
+    /// See [`Taken`].
+    pub(crate) fn so_far(&self) -> Taken {
+        self.counts().so_far
+    }
+
     /// The screens have taken a picture: `at` is its time in the video, in seconds, and `due` when
     /// it was due on screen.
     pub(crate) fn taken(&self, at: f64, due: Instant) {
@@ -308,6 +361,7 @@ impl Pace {
             counts.went_round = false;
         }
         counts.keeps_up.shown += 1;
+        counts.so_far.shown += 1;
         // The pictures of one run: as much further on in the video as the time that has passed.
         if let Some((before, taken)) = counts.last
             && at > before
@@ -329,11 +383,14 @@ impl Pace {
             if let Some((before, taken)) = counts.last
                 && (first_of_pass || (at > before && at - before < 2.0))
             {
-                let minute = &mut counts.minute;
                 if !first_of_pass {
-                    let skipped = ((at - before) * fps).round() as u64;
-                    minute.dropped += skipped.saturating_sub(1);
+                    let skipped = (((at - before) * fps).round() as u64).saturating_sub(1);
+                    let not_looked_for = counts.not_looked_for(skipped, due, Duration::from_secs_f64(picture));
+                    counts.minute.dropped += skipped;
+                    counts.so_far.skipped += skipped;
+                    counts.so_far.not_looked_for += not_looked_for;
                 }
+                let minute = &mut counts.minute;
                 let gap = now.saturating_duration_since(taken);
                 minute.longest_gap = minute.longest_gap.max(gap);
                 if gap.as_secs_f64() > 1.5 * picture {
@@ -762,6 +819,30 @@ mod tests {
         pace.taken_now(2.0, at(2000), at(2000));
         let minute = pace.take_at(true, at(2100)).expect("it played");
         assert_eq!((minute.shown, minute.repeated, minute.longest_gap), (1, 0, Duration::ZERO));
+    }
+
+    /// Pictures 40 ms apart, and a thread held up from 45 to 170 ms: the two that were due and
+    /// gone by then were not looked for. One it looked for and wasn't given is told apart.
+    #[test]
+    fn a_picture_gone_by_was_looked_for_or_not() {
+        let pace = pace(25.0);
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        for ms in [2, 42, 45] {
+            pace.looked_at(at(ms));
+        }
+        pace.taken_now(0.0, at(0), at(2));
+        pace.taken_now(0.04, at(40), at(42));
+        pace.looked_at(at(170));
+        pace.taken_now(0.16, at(160), at(170));
+        assert_eq!(pace.so_far(), Taken { shown: 3, skipped: 2, not_looked_for: 2 });
+        pace.looked_at(at(210));
+        pace.looked_at(at(245));
+        pace.taken_now(0.24, at(240), at(245));
+        assert_eq!(pace.so_far(), Taken { shown: 4, skipped: 3, not_looked_for: 2 });
+        assert_eq!(pace.take_at(true, at(300)).map(|minute| minute.dropped), Some(3), "as the minute says");
+        // The minutes begin again, these counts go on.
+        assert_eq!(pace.so_far().shown, 4);
     }
 
     #[test]

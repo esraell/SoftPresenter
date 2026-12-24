@@ -17,6 +17,7 @@ mod decklink;
 mod gpu_memory;
 mod held;
 mod next_picture;
+mod slide_changes;
 use crate::reports::drawing::NotShown;
 #[cfg(target_os = "linux")]
 mod planes;
@@ -3604,6 +3605,8 @@ struct Output {
     /// plane of its own.
     #[cfg(target_os = "linux")]
     video_room: planes::VideoRoom,
+    /// What each new picture over a playing video costs the video, for the log.
+    slide_changes: slide_changes::SlideChanges,
     /// When a video last gave a new picture, or a message last came (so a video just shown is
     /// looked at often from the start).
     video_moved_at: Instant,
@@ -4656,6 +4659,7 @@ impl Output {
             previewed_at: [Instant::now(); 2],
             #[cfg(target_os = "linux")]
             video_room: planes::VideoRoom::default(),
+            slide_changes: slide_changes::SlideChanges::default(),
             video_moved_at: Instant::now(),
             stillness: Stillness::new(Instant::now()),
             video_came_at: None,
@@ -7799,6 +7803,15 @@ impl Output {
         if new_picture {
             self.painter.something_new();
         }
+        if which == Which::All {
+            if let Some(line) = self.slide_changes.follow(self.frame.video.as_ref()) {
+                crate::applog::event("video", &line);
+            }
+            if new_picture {
+                let lasts = Duration::from_secs_f32(self.look.duration().max(0.0));
+                self.slide_changes.changed(self.drawing_asked, lasts);
+            }
+        }
         self.round.begin();
         // Cheap copies: the picture and the slide are shared, not duplicated.
         let frame = self.frame.clone();
@@ -8318,6 +8331,7 @@ impl Output {
             self.video_while_owed();
             return false;
         }
+        let looking = Instant::now();
         let mut new = false;
         // The video behind the slide: its pixels go straight from the player into a texture on
         // the GPU, the same one for every picture, with nothing copied or put in another order
@@ -8424,6 +8438,9 @@ impl Output {
                 self.video_pictures += 1;
                 new |= self.video_picture.is_some();
             }
+        }
+        if let Some(line) = self.slide_changes.looked(looking) {
+            crate::applog::event("video", &line);
         }
         // Each video in a box on the slide: its newest picture stands in for the box's still.
         // Announcements uses the same cache, so the operator's painter can draw either too.
