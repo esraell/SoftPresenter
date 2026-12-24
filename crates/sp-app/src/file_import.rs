@@ -535,7 +535,7 @@ fn studio_open_import(show: &sp_engine::Show, state: &mut HomeState, commands: &
 }
 
 fn pick_library_import(show: &sp_engine::Show, state: &mut HomeState, at: usize) {
-    if !home::TitleFilter::new(&state.filter).matches(&show.presentations()[at].title) {
+    if !crate::song_search::finds(&state.filter, &show.presentations()[at]) {
         state.filter.clear();
     }
     if !state.list_kind.lists(crate::kept::is_song(&show.presentations()[at])) {

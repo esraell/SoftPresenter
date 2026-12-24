@@ -90,7 +90,7 @@
   "quickhelp.language.menu": "Die Sprache der Texte von SoftPresenter selbst: Schaltflächen, Menüs und Meldungen.",
   "quickhelp.language.pick": "Die Texte von SoftPresenter selbst in dieser Sprache.",
   "quickhelp.left.add_to_playlist": "Eine Präsentation, eine Bibelstelle, eine Überschrift, einen Platzhalter oder Medien zu diesem Ablauf hinzufügen.",
-  "quickhelp.left.filter": "Tippe, um nur die Einträge anzuzeigen, deren Namen diese Buchstaben enthalten.",
+  "quickhelp.left.filter": "Tippe eine Nummer oder Wörter aus dem Titel oder Liedtext in beliebiger Reihenfolge. In einem Ablauf werden nur die Titel durchsucht.",
   "quickhelp.left.item": "Diesen Eintrag öffnen. Seine Folien erscheinen in der Mitte; auf den Bildschirmen ändert sich nichts.",
   "quickhelp.left.song": "Diese Präsentation öffnen. Ihre Folien erscheinen in der Mitte; auf den Bildschirmen ändert sich nichts.",
   "quickhelp.left.unreadable": "Die Datei dieser Präsentation kann nicht gelesen werden. Sie bleibt in der Liste, damit sie nicht verloren geht, und ihre Datei wird nie überschrieben.",

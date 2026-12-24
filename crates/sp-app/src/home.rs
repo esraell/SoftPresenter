@@ -17,7 +17,7 @@ use crate::editor::EditDraft;
 use crate::i18n::{t, tf, tk, tn, ts};
 use crate::key_table::KeyAction;
 use crate::screens::{Kind, Output, Screen};
-use crate::song_search::{SongMatch, SongMatches, SongWords};
+use crate::song_search::{ListFinder, SongMatch, SongMatches, SongWords};
 
 use crate::icons::{self, Icon};
 use crate::quick_help::Hint;
@@ -621,6 +621,8 @@ pub struct HomeState {
     /// picked out with the arrow keys.
     pub library_search: Option<(String, usize)>,
     pub song_finder: SongFinder,
+    /// The song list in the left column, through its Filter.
+    pub song_lists: ListFinder,
     pub find_results: FindResults,
     pub find_return: Option<FindReturn>,
     /// The search is open but its box has given the keyboard back (a result was dropped in the
@@ -2674,6 +2676,8 @@ pub enum ThumbOf<'a> {
 
 impl Default for HomeState {
     fn default() -> HomeState {
+        // One copy of the songs' words, for every search of them.
+        let song_words = Arc::<SongWords>::default();
         HomeState {
             slide_view: SlideView::Grid,
             columns: 4,
@@ -2825,7 +2829,8 @@ impl Default for HomeState {
             backdrop_small: None,
             backdrop_texture: None,
             library_search: None,
-            song_finder: SongFinder::default(),
+            song_finder: SongFinder { words: Arc::clone(&song_words), ..SongFinder::default() },
+            song_lists: ListFinder::new(song_words),
             find_results: FindResults::default(),
             find_return: None,
             search_resting: false,
@@ -4366,7 +4371,9 @@ impl HomeState {
             let list = crate::studio::listed_songs(show, self);
             let at = list.shown.iter().position(|song| *song == chosen)?;
             let (above, below) = (&list.shown[..at], &list.shown[at + 1..]);
-            return below.iter().chain(above.iter().rev()).copied().find(|song| !gone.contains(song));
+            // The list may still have songs deleted a moment ago.
+            let stays = |song: &usize| !gone.contains(song) && !self.removed_songs.contains(song);
+            return below.iter().chain(above.iter().rev()).copied().find(stays);
         }
         let songs = slides::playlist_songs(show, self);
         let open = self.services.chosen.filter(|item| songs.get(*item) == Some(&Some(chosen)));
@@ -4905,6 +4912,7 @@ fn home_view(
     // The lists made from the songs are made again only once the songs have changed.
     let hidden = state.hidden_slots();
     state.lists.songs.check(show, &state.song_keys, hidden, &state.removed_songs);
+    state.song_lists.window = Some(ui.ctx().clone());
     // Text boxes are dark wells in the lighter side columns.
     ui.visuals_mut().extreme_bg_color = FIELD;
     let settings_id = egui::Id::unique("settings visible");
@@ -6925,7 +6933,9 @@ fn songs_to_edit(show: &Show, state: &mut HomeState, open: usize) -> Vec<usize> 
         let mut seen = std::collections::HashSet::new();
         slides::playlist_songs(show, state).iter().flatten().copied().filter(|song| seen.insert(*song)).collect()
     } else {
-        crate::studio::listed_songs(show, state).shown.clone()
+        let list = crate::studio::listed_songs(show, state);
+        // The list may still have songs deleted a moment ago.
+        list.shown.iter().copied().filter(|song| !state.removed_songs.contains(song)).collect()
     };
     if !songs.contains(&open) {
         songs.push(open);
@@ -8323,6 +8333,8 @@ impl SongFinder {
     ) -> Result<Option<&[SongMatch]>, crate::find::SearchFailed> {
         if typed.is_empty() {
             self.asker.clear();
+            let left_out = || hidden.into_iter().chain(removed.iter().copied()).collect();
+            self.words.prepare(show.presentations(), left_out);
             return Ok(Some(&[]));
         }
         let same_front = |taken: &Option<(sp_model::Uuid, Vec<String>)>| match (taken, front) {
@@ -25820,6 +25832,33 @@ mod tests {
         reply(None);
         frame_commands(&ctx, &show, &mut state, vec![], 0.2);
         assert_eq!(state.find_results.songs.iter().map(|(at, ..)| *at).collect::<Vec<_>>(), [1, 0, 2]);
+    }
+
+    /// The song list through its Filter comes from a thread of its own too: a press on a song is
+    /// for that song, though the list without it arrives before the button is let go.
+    #[test]
+    fn a_late_song_list_never_moves_the_songs_under_a_press() {
+        let show =
+            Show::new(["Alpha", "Beta", "Gamma"].map(|title| Arc::new(parse_song_text(title, "Words\n"))).to_vec());
+        let ctx = egui::Context::default();
+        let mut state =
+            HomeState { song_keys: ["alpha", "beta", "gamma"].map(str::to_owned).to_vec(), ..HomeState::default() };
+        frame_texts(&ctx, &show, &mut state, vec![], 0.0);
+        let texts = frame_texts(&ctx, &show, &mut state, vec![], 0.1);
+        let beta = texts.iter().find(|(words, at)| words == "Beta" && at.max.x < crate::studio::LEFT_WIDTH + 20.0);
+        let beta = beta.expect("Beta is listed").1.center();
+        let mut answer = state.song_lists.hold_worker();
+        state.filter = "gamma".to_owned();
+        let [moved, down, up, after] = crate::studio::tests::click_frames(beta, egui::PointerButton::Primary);
+        frame_commands(&ctx, &show, &mut state, moved, 0.2);
+        frame_commands(&ctx, &show, &mut state, down, 0.3);
+        assert!(state.song_lists.waiting);
+        answer();
+        frame_commands(&ctx, &show, &mut state, vec![], 0.4);
+        let commands = frame_commands(&ctx, &show, &mut state, up, 0.5);
+        assert!(commands.contains(&Command::Select(1)), "{commands:?}");
+        frame_commands(&ctx, &show, &mut state, after, 0.6);
+        assert_eq!(crate::studio::listed_songs(&show, &mut state).shown, [2], "then the new list");
     }
 
     #[test]

@@ -5,12 +5,17 @@
 //! song, so a letter typed folds nothing again. They are made and read on the searches' own
 //! threads (`find::Asker`), never on the thread that draws the window.
 
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
+use sp_engine::Show;
 use sp_model::Presentation;
 
 use crate::catalog::fold_for_search;
-use crate::home::{NumberPlace, NumberTyped};
+use crate::home::{HomeState, NumberPlace, NumberTyped};
+use crate::kept::{ListKind, SongList, SongOrder, is_song};
+use crate::libraries::Library;
 
 /// How well a song matches what is typed: the best first.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -166,6 +171,11 @@ impl Wanted {
     }
 }
 
+/// Whether a song is found by what is typed (every song is, with nothing typed).
+pub fn finds(typed: &str, song: &Arc<Presentation>) -> bool {
+    Wanted::new(typed).is_none_or(|wanted| wanted.rank(song, &Folded::new(song), false).is_some())
+}
+
 /// A song found: its place, and where to open it: its first slide with no line when it was found
 /// by its title or number, else the slide of the line shown with it.
 pub type SongMatch = (usize, usize, Option<String>);
@@ -177,9 +187,27 @@ pub type SongMatches = Vec<SongMatch>;
 /// again, changed by another program or by sync, put back by Undo), told by the version itself
 /// and not by who changed it; those of a song out of the library are let go.
 #[derive(Default)]
-pub struct SongWords(Mutex<Vec<Option<Folded>>>);
+pub struct SongWords {
+    folded: Mutex<Vec<Option<Folded>>>,
+    /// They have been asked for ahead of the first search.
+    begun: AtomicBool,
+}
 
 impl SongWords {
+    /// Makes the words ready ahead of the first search, once in a run, on a thread of its own: a
+    /// search that comes meanwhile waits for them there, never the window. `left_out` gives the
+    /// songs not in the library.
+    pub fn prepare(self: &Arc<Self>, songs: &[Arc<Presentation>], left_out: impl FnOnce() -> HashSet<usize>) {
+        if cfg!(test) || self.begun.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let (words, songs, left_out) = (Arc::clone(self), songs.to_vec(), left_out());
+        // With no thread to be had, the first search makes them.
+        let _ = std::thread::Builder::new().name("song words".to_owned()).spawn(move || {
+            drop(words.ready(&songs, |at| !left_out.contains(&at)));
+        });
+    }
+
     /// The folded words of these songs, made for those that lack them. `listed` says which are
     /// in the library at all.
     fn ready(
@@ -187,7 +215,7 @@ impl SongWords {
         songs: &[Arc<Presentation>],
         listed: impl Fn(usize) -> bool,
     ) -> MutexGuard<'_, Vec<Option<Folded>>> {
-        let mut ready = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ready = self.folded.lock().unwrap_or_else(PoisonError::into_inner);
         ready.resize_with(songs.len(), || None);
         for (at, (song, folded)) in songs.iter().zip(ready.iter_mut()).enumerate() {
             if !listed(at) {
@@ -243,6 +271,229 @@ impl SongWords {
                 (at, slide, Some(line.to_owned()))
             })
             .collect()
+    }
+}
+
+/// What the left column's song list is made from, as it was when it was last seen to change: the
+/// list is made on a thread of its own, from this.
+pub struct ListFrom {
+    /// Which one this is (never the same twice): the lists asked of it carry it.
+    number: u64,
+    epoch: u64,
+    songs: Vec<Arc<Presentation>>,
+    keys: Arc<Vec<String>>,
+    left_out: HashSet<usize>,
+    libraries: Arc<Vec<Library>>,
+    /// The library listed, by its place; `None` for all the songs.
+    listed: Option<usize>,
+    copies: Vec<(usize, usize)>,
+}
+
+/// `now` as it was kept, or a copy of it when it has changed.
+fn kept_or_copied<T: Clone + PartialEq>(before: Option<&Arc<Vec<T>>>, now: &[T]) -> Arc<Vec<T>> {
+    before.filter(|before| before.as_slice() == now).map_or_else(|| Arc::new(now.to_vec()), Arc::clone)
+}
+
+impl ListFrom {
+    /// From the songs as they are now, the keys and libraries of `before` kept where they are
+    /// the same.
+    pub fn now(show: &Show, state: &HomeState, listed: Option<usize>, before: Option<&ListFrom>) -> ListFrom {
+        ListFrom {
+            number: before.map_or(0, |before| before.number + 1),
+            epoch: state.lists.songs.epoch(),
+            songs: show.presentations().to_vec(),
+            keys: kept_or_copied(before.map(|before| &before.keys), &state.song_keys),
+            left_out: state.hidden_slots().into_iter().chain(state.removed_songs.iter().copied()).collect(),
+            libraries: kept_or_copied(before.map(|before| &before.libraries), &state.libraries),
+            listed,
+            copies: state.copies.clone(),
+        }
+    }
+
+    /// Whether the songs, the library listed, the libraries and the copies are still these.
+    fn is_now(&self, state: &HomeState, listed: Option<usize>) -> bool {
+        self.epoch == state.lists.songs.epoch()
+            && self.listed == listed
+            && self.copies == state.copies
+            && *self.libraries == state.libraries
+    }
+}
+
+/// How the song list is asked for: what is typed in the Filter, the order, and the kind listed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListAsked {
+    filter: String,
+    order: SongOrder,
+    kind: ListKind,
+}
+
+impl ListAsked {
+    pub fn now(state: &HomeState) -> ListAsked {
+        ListAsked { filter: state.filter.clone(), order: state.song_order, kind: state.list_kind }
+    }
+}
+
+/// The songs the left column lists: how many the library (or All Songs) has, and those that what
+/// is typed in the Filter finds, by their place among the songs. The songs found by their number
+/// come first, in number order, then those found by their titles, then those found by their
+/// words, each of the two in the order chosen. A library's own order is the order it lists its
+/// songs in (a songbook's by number), whatever order the songs were loaded in; All Songs' is the
+/// order the songs are in.
+pub fn song_list(from: &ListFrom, words: &SongWords, asked: &ListAsked) -> SongList {
+    let library = from.listed.and_then(|at| from.libraries.get(at));
+    let listed = |at: usize| !from.left_out.contains(&at);
+    // The songs in the library shown, each with its place in it, found once with a map rather
+    // than row by row.
+    let in_library: Option<HashMap<usize, usize>> = library.map(|library| {
+        let mut places = HashMap::with_capacity(library.songs.len());
+        for (place, key) in library.songs.iter().enumerate() {
+            places.entry(key.as_str()).or_insert(place);
+        }
+        from.keys.iter().enumerate().filter_map(|(at, key)| Some((at, *places.get(key.as_str())?))).collect()
+    });
+    let ranks: Option<HashMap<usize, Rank>> = Wanted::new(&asked.filter).map(|wanted| {
+        words.found(&from.songs, listed, |_| false, &wanted).into_iter().map(|(rank, at)| (at, rank)).collect()
+    });
+    let (mut total, mut songs, mut shown) = (0, 0, Vec::new());
+    for (at, song) in from.songs.iter().enumerate() {
+        if listed(at) && in_library.as_ref().is_none_or(|places| places.contains_key(&at)) {
+            total += 1;
+            let is_song = is_song(song);
+            songs += usize::from(is_song);
+            if asked.kind.lists(is_song) && ranks.as_ref().is_none_or(|ranks| ranks.contains_key(&at)) {
+                shown.push(at);
+            }
+        }
+    }
+    if let Some(places) = &in_library {
+        shown.sort_by_key(|at| places.get(at).copied());
+    }
+    asked.order.sort(&from.songs, &mut shown);
+    // In the list's own order, a copy made this run comes just after its original.
+    if asked.order == SongOrder::Listed {
+        for (copy, original) in &from.copies {
+            if let (Some(at), true) = (shown.iter().position(|at| at == copy), shown.contains(original)) {
+                shown.remove(at);
+                let after = shown.iter().position(|at| at == original).map_or(shown.len(), |at| at + 1);
+                shown.insert(after, *copy);
+            }
+        }
+    }
+    let mut by_words = 0;
+    if let Some(ranks) = &ranks {
+        shown.sort_by_cached_key(|at| match ranks.get(at) {
+            Some(Rank::Number(place)) => (0, Some(place.clone())),
+            Some(rank) if rank.by_title() => (1, None),
+            _ => (2, None),
+        });
+        by_words = shown.iter().filter(|at| ranks.get(*at).is_some_and(|rank| !rank.by_title())).count();
+    }
+    // In All Songs, each song's row names the first library it is in.
+    let mut tags = Vec::new();
+    if library.is_none() && !from.libraries.is_empty() {
+        let mut first: HashMap<&str, Arc<str>> = HashMap::new();
+        for library in from.libraries.iter().rev() {
+            let name: Arc<str> = library.name.as_str().into();
+            for key in &library.songs {
+                first.insert(key.as_str(), Arc::clone(&name));
+            }
+        }
+        tags = shown.iter().map(|at| first.get(from.keys.get(*at)?.as_str()).cloned()).collect();
+    }
+    SongList { total, shown, songs, by_words, tags }
+}
+
+/// The left column's song list, made on a thread of its own ([`listed_songs`]).
+pub struct ListFinder {
+    asker: crate::find::Asker<(u64, ListAsked), Arc<SongList>>,
+    words: Arc<SongWords>,
+    from: Option<Arc<ListFrom>>,
+    /// The list shown: the newest there is, kept until the next one comes.
+    shown: Arc<SongList>,
+    /// The operator's window, told when a list comes; `None` where none is drawn.
+    pub window: Option<egui::Context>,
+    /// Where the list was drawn last.
+    pub place: Option<egui::Rect>,
+    /// A newer list than the one shown is on its way.
+    pub waiting: bool,
+    /// The list couldn't be made.
+    pub failed: bool,
+}
+
+impl ListFinder {
+    pub fn new(words: Arc<SongWords>) -> ListFinder {
+        ListFinder {
+            asker: crate::find::Asker::new("list library songs"),
+            words,
+            from: None,
+            shown: Arc::default(),
+            window: None,
+            place: None,
+            waiting: false,
+            failed: false,
+        }
+    }
+}
+
+/// The songs the left column lists for the library chosen (or every song, with none chosen), in
+/// the order chosen and through the Filter ([`song_list`]). A library chosen that has gone is let
+/// go. When any of that changes a new list is made on a thread of its own, and the one shown
+/// stays until it comes: never a list for words typed before the last, and never in the frame of
+/// a press on the list. With no window drawn (a box with screens only) it is made at once.
+pub fn listed_songs(show: &Show, state: &mut HomeState) -> Arc<SongList> {
+    let listed = state.library_shown.and_then(|id| state.libraries.iter().position(|library| library.id == id));
+    if listed.is_none() {
+        state.library_shown = None;
+    }
+    let asked = ListAsked::now(state);
+    let Some(window) = state.song_lists.window.clone() else {
+        return Arc::new(song_list(&ListFrom::now(show, state, listed, None), &state.song_lists.words, &asked));
+    };
+    let from = match state.song_lists.from.take() {
+        Some(from) if from.is_now(state, listed) => from,
+        before => Arc::new(ListFrom::now(show, state, listed, before.as_deref())),
+    };
+    #[cfg(test)]
+    let afresh = ListFrom::now(show, state, listed, None);
+    let finder = &mut state.song_lists;
+    finder.from = Some(Arc::clone(&from));
+    finder.words.prepare(&from.songs, || from.left_out.clone());
+    let picking = finder.waiting && picking(&window, finder.place);
+    let words = &finder.words;
+    let ask = || {
+        let (from, words, wanted) = (Arc::clone(&from), Arc::clone(words), asked.clone());
+        let question = (from.number, asked.clone());
+        (question, Box::new(move || Arc::new(song_list(&from, &words, &wanted))) as crate::find::Work<Arc<SongList>>)
+    };
+    let current = |have: &(u64, ListAsked)| have.0 == from.number && have.1 == asked;
+    match finder.asker.answer(current, ask, &window) {
+        Ok(Some(list)) if !picking => {
+            finder.shown = Arc::clone(list);
+            (finder.waiting, finder.failed) = (false, false);
+            // A list kept too long fails a test rather than showing one that is out of date.
+            #[cfg(test)]
+            assert_eq!(*finder.shown, song_list(&afresh, &finder.words, &asked), "the song list was out of date");
+        }
+        Ok(_) => {
+            (finder.waiting, finder.failed) = (true, false);
+            if picking && !window.input(|input| input.pointer.primary_down()) {
+                window.request_repaint();
+            }
+        }
+        Err(_) => {
+            finder.shown = Arc::default();
+            (finder.waiting, finder.failed) = (false, true);
+        }
+    }
+    Arc::clone(&finder.shown)
+}
+
+#[cfg(test)]
+impl ListFinder {
+    /// The lists wait until the test has them made.
+    pub fn hold_worker(&mut self) -> impl FnMut() + use<> {
+        let mut reply = self.asker.hold_worker();
+        move || reply(None)
     }
 }
 
@@ -335,7 +586,7 @@ mod tests {
         songs.push(Arc::new(sp_model::parse_song_text("Three", "Second again\n")));
         assert_eq!(find(&songs, None, "second"), [1, 2]);
         assert_eq!(find(&songs, Some(1), "second"), [2]);
-        assert!(words.0.lock().unwrap()[1].is_none(), "a deleted song's words are let go");
+        assert!(words.folded.lock().unwrap()[1].is_none(), "a deleted song's words are let go");
         assert_eq!(find(&songs, None, "second"), [1, 2]);
     }
 

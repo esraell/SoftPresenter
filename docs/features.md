@@ -739,7 +739,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   after Е, І and Ї after И, Ñ after N, a letter with an accent with the same letter without),
   **New presentation** and a filter. The filter, the find box and `sp search` compare words folded:
   case, ё and е, accents and punctuation make no difference (jesus finds Jesús, еще finds ещё),
-  while й, ї, є, і and ґ stay letters of their own. **A number typed finds that hymn first**
+  while й, ї, є, і and ґ stay letters of their own. The filter of a library and the find box look for
+  every word typed, in any order, in a song's title and its words, over the end of a line too;
+  the filter lists those found by their titles first, then those found by their words, whose line shows
+  with the pointer on them. In a playlist the filter looks at the items' titles only. **A number typed finds that hymn first**
   (only digits, with a "." or ")" after them allowed): a song's number is the one its title
   starts with ("105. The first Noel", "105 The first Noel": digits, then ".", ")", "-", ":" or a
   space; never its CCLI number). The filter, the find box, a placeholder's Fill from the
