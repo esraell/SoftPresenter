@@ -2079,7 +2079,7 @@ mod tests {
         // A PNG's start and one byte of its pixels: 60000 by 50000, one byte a pixel.
         let start =
             b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\xea\x60\0\0\xc3\x50\x08\0\0\0\0\xfb\xe6\x51\x7c\0\0\0\x01IDAT\x78";
-        let path = temp("huge.png");
+        let path = temp("huge-other.png");
         std::fs::write(&path, start).unwrap();
         let said = decode_here(&path, SMALL_SIDE).unwrap_err();
         assert!(said.contains("too large") && said.contains("60000 × 50000"), "{said}");
