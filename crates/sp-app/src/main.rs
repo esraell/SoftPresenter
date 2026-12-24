@@ -1933,7 +1933,10 @@ fn in_songs_folder(path: &std::path::Path) -> bool {
 
 /// What is said, in the notices and the log, of the pictures and videos a song from a file by
 /// itself names that aren't on this computer ([`pack::hold_song_files`]), if there are any.
-fn song_files_left_out(title: &str, names: &[String]) -> Option<String> {
+fn song_files_left_out(title: &str, left_out: &[pack::LeftOut]) -> Option<String> {
+    let mut seen = std::collections::HashSet::new();
+    let names = left_out.iter().map(|out| &out.name).filter(|name| seen.insert(*name));
+    let names: Vec<String> = names.cloned().collect();
     if names.is_empty() {
         return None;
     }
@@ -1941,13 +1944,16 @@ fn song_files_left_out(title: &str, names: &[String]) -> Option<String> {
     Some(crate::i18n::tf(
         "notices.pro.missing",
         "{title}: not on this computer: {list}.",
-        &[("title", title), ("list", &pro_media::named(names))],
+        &[("title", title), ("list", &pro_media::named(&names))],
     ))
 }
 
 /// What an import did.
 #[derive(Default)]
 struct Imported {
+    /// What the bin and the songs showed as the first song that needed it was held
+    /// ([`App::hold_song_files`]).
+    known: Option<pack::Known>,
     /// The titles of the songs imported.
     titles: Vec<String>,
     as_written: Vec<load::WrittenVersion>,
@@ -4198,7 +4204,7 @@ struct App {
     unreadable_songs: Vec<load::Unreadable>,
     /// The song files opened with the app, by title, and the pictures and videos each names that
     /// aren't on this computer, told in the notices once the window is made.
-    songs_left_out: Vec<(String, Vec<String>)>,
+    songs_left_out: Vec<(String, Vec<pack::LeftOut>)>,
     /// A look for the media bin's missing files under way, on a thread of its own, and when the
     /// last began (`tick_missing_media`).
     missing_look: Option<std::sync::mpsc::Receiver<Vec<Uuid>>>,
@@ -11428,15 +11434,7 @@ impl App {
         })?;
         // (Before the two are compared: the mark alone is no change to keep.)
         let own = self.keep_as_the_churchs_own(index, &mut song);
-        // One opened from outside the library is held as when it was opened.
-        if !in_songs_folder(&target) {
-            let left_out = self.hold_song_files(&mut song);
-            if let Some(told) = song_files_left_out(&song.title, &left_out)
-                && let Some(running) = self.running.as_mut()
-            {
-                running.home_state.notices.trouble(told);
-            }
-        }
+        let left_out = self.hold_opened_song(index, &target, &mut song);
         let mine = self.show.presentations().get(index).filter(|mine| ***mine != song);
         let kept = match mine.filter(|_| self.holds_changes(index, &target)) {
             Some(mine) => {
@@ -11456,6 +11454,7 @@ impl App {
         self.retries.done(&target);
         self.stamps.note_as(&target, found);
         let title = self.take_version(index, Arc::new(song), target);
+        self.tell_left_out(&title, &left_out);
         if own {
             self.unsaved.push(index);
             self.unsaved_since.get_or_insert_with(Instant::now);
@@ -13243,7 +13242,7 @@ impl App {
         }
         // A file that brings no pictures or videos with it shows only those of this computer.
         let left_out = match from {
-            None | Some(Bring::AsWritten(_)) => self.hold_song_files(&mut song),
+            None | Some(Bring::AsWritten(_)) => self.hold_song_files(&mut song, &mut done.known),
             Some(Bring::Bundle(..) | Bring::Document(_)) => Vec::new(),
         };
         // The pictures and videos it shows come into the library, and its slides show them.
@@ -13258,7 +13257,7 @@ impl App {
             }
             Some(Bring::AsWritten(written)) => {
                 let mut written = load::as_imported(*written, path);
-                self.hold_song_files(&mut written);
+                self.hold_song_files(&mut written, &mut done.known);
                 Some(written)
             }
             None => None,
@@ -13302,12 +13301,49 @@ impl App {
     }
 
     /// Holds a song from a file by itself to the pictures and videos of this computer
-    /// ([`pack::hold_song_files`]). Returns the names of the others.
-    fn hold_song_files(&self, song: &mut sp_model::Presentation) -> Vec<String> {
+    /// ([`pack::hold_song_files`]). Returns the others. `known`, gathered once if it is needed, is
+    /// kept for an import's other songs.
+    fn hold_song_files(
+        &self,
+        song: &mut sp_model::Presentation,
+        known: &mut Option<pack::Known>,
+    ) -> Vec<pack::LeftOut> {
         pack::hold_song_files(song, |file| {
-            self.show.media().iter().any(|item| images::names(file, &item.path))
-                || pack::shown_in(self.show.presentations().iter().map(|song| &**song), file)
+            let gather = || {
+                let bin = self.show.media().iter().map(|item| item.path.clone());
+                pack::Known::of(bin, self.show.presentations().iter().map(|song| &**song))
+            };
+            known.get_or_insert_with(gather).has(file)
         })
+    }
+
+    /// Holds a song read again from its file (`path`) as when it was opened, if it was opened from
+    /// outside the library. Returns what is left out that the app's version (at `index`) hasn't
+    /// left out already, to be told once the song is taken ([`App::tell_left_out`]).
+    fn hold_opened_song(
+        &self,
+        index: usize,
+        path: &std::path::Path,
+        song: &mut sp_model::Presentation,
+    ) -> Vec<pack::LeftOut> {
+        if in_songs_folder(path) {
+            return Vec::new();
+        }
+        let mut left_out = self.hold_song_files(song, &mut None);
+        if let Some(have) = self.show.presentations().get(index).filter(|_| !left_out.is_empty()) {
+            let told: std::collections::HashSet<&str> = pack::files_shown(have).collect();
+            left_out.retain(|out| !told.contains(out.file.as_str()));
+        }
+        left_out
+    }
+
+    /// Tells in the notices what was left out of a song opened from outside the library.
+    fn tell_left_out(&mut self, title: &str, left_out: &[pack::LeftOut]) {
+        if let Some(told) = song_files_left_out(title, left_out)
+            && let Some(running) = self.running.as_mut()
+        {
+            running.home_state.notices.trouble(told);
+        }
     }
 
     /// Brings the pictures and videos a song imported from a bundle shows (`read`, as read from
@@ -18251,8 +18287,8 @@ impl ApplicationHandler<AppEvent> for App {
                 if let Some(told) = load::unreadable_told(&running.home_state.unreadable_songs) {
                     running.home_state.notices.trouble(told);
                 }
-                for (title, names) in std::mem::take(&mut self.songs_left_out) {
-                    if let Some(told) = song_files_left_out(&title, &names) {
+                for (title, left_out) in std::mem::take(&mut self.songs_left_out) {
+                    if let Some(told) = song_files_left_out(&title, &left_out) {
                         running.home_state.notices.trouble(told);
                     }
                 }
@@ -20127,14 +20163,14 @@ fn main() -> ExitCode {
     // computer, as an imported one does; seen to before anything of it is drawn.
     let mut songs_left_out = Vec::new();
     if sources[..named].iter().any(Option::is_some) {
-        let in_bin = media::listed();
+        let mut known = None;
         let (opened, library) = songs.split_at_mut(named);
         for (song, source) in opened.iter_mut().zip(&sources) {
             if source.as_ref().is_none_or(|path| in_songs_folder(path)) {
                 continue;
             }
             let left_out = pack::hold_song_files(song, |file| {
-                in_bin.iter().any(|path| images::names(file, path)) || pack::shown_in(&*library, file)
+                known.get_or_insert_with(|| pack::Known::of(media::listed(), &*library)).has(file)
             });
             songs_left_out.push((song.title.clone(), left_out));
         }

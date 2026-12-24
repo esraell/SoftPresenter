@@ -10831,31 +10831,52 @@ fn a_song_file_shows_only_the_pictures_and_videos_of_this_computer() {
     let notes = reply.data["notes"].to_string();
     assert!(notes.contains("Harbour Lights: not on this computer: Sky.png, Walk-in.mp4."), "{notes}");
     copy.quit().assert_clean(&run);
-    let assert_held = |file: &Path| {
+    let assert_held = |file: &Path, more: &[&str]| {
         let saved = std::fs::read_to_string(file).expect("the song's file");
         let saved = sp_model::from_json(&saved).expect("a song");
         let objects = saved.slides().flat_map(|(_, slide)| &slide.objects);
+        // A missing one by its own name, any other by its file.
         let shown = objects.filter_map(|object| match &object.kind {
-            sp_model::ObjectKind::Image { file, .. } => Some(file.as_str()),
+            sp_model::ObjectKind::Image { file, file_name, .. } => {
+                assert!(!file.contains("server.invalid"), "{}: {file}", saved.title);
+                Some(file_name.as_ref().unwrap_or(file).as_str())
+            }
             _ => None,
         });
         let shown: Vec<&str> = shown.collect();
-        assert_eq!(shown, ["Media/Sky.png", "Media/Walk-in.mp4", "Media/Kept.mp4", here.as_str()], "{}", saved.title);
+        let kept = ["Sky.png", "Walk-in.mp4", "Media/Kept.mp4", here.as_str()];
+        assert_eq!(shown, [&kept[..], more].concat(), "{}", saved.title);
     };
-    assert_held(&run.data.join("Songs").join(format!("{id}.sppres")));
+    assert_held(&run.data.join("Songs").join(format!("{id}.sppres")), &[]);
 
-    // Opened with the app, it stays in its own place, and is held as well, read again too. The
-    // change saved to its file shows what the app has.
+    // Opened with the app, it stays in its own place, and is held as well.
     let (opened, _) = song("Morning Star");
-    let (child, err) = run.spawn_with(&[&opened.to_string_lossy()], &[]);
+    let (child, err) = run.spawn_with(&[&opened.to_string_lossy()], &[LOOK_OFTEN]);
     let mut copy = Copy { run: &run, child, exit: None, err };
     copy.wait_until_it_answers();
-    let told = copy.ok(&["notices"]).data.to_string();
-    assert!(told.contains("Morning Star: not on this computer: Sky.png, Walk-in.mp4."), "{told}");
+    let told = || copy.ok(&["notices"]).data.to_string();
+    let first = "Morning Star: not on this computer: Sky.png, Walk-in.mp4.";
+    assert!(told().contains(first), "{}", told());
+    // Its file written again by another program: read again by itself, and held too. What is
+    // newly missing is said, once.
+    let mut written = sp_model::from_json(&std::fs::read_to_string(&opened).unwrap()).expect("the song file");
+    let rain = sp_model::Object::image("//server.invalid/share/Rain.png".to_owned(), "Box".to_owned(), 16, 9);
+    written.groups[0].slides[0].objects.push(rain);
+    for (times, label) in [(1, "Morning"), (2, "Later")] {
+        written.groups[0].slides[0].label = Some(label.to_owned());
+        std::fs::write(&opened, sp_model::to_json(&written)).expect("the song file, changed");
+        wait_until(&run, "the changed file to be read", Duration::from_secs(20), || {
+            run.log().matches("read Morning Star again").count() == times
+        });
+        let told = told();
+        assert_eq!(told.matches("Morning Star: not on this computer: Rain.png.").count(), 1, "{told}");
+        assert_eq!(told.matches("Sky.png").count(), 1, "{told}");
+    }
+    // Read again when asked, too. The change saved to its file shows what the app has.
     copy.ok(&["song", "reload", "Morning Star", "--now"]);
     copy.ok(&["song", "rename", "Morning Star", "to", "Evening Star"]);
     copy.quit().assert_clean(&run);
-    assert_held(&opened);
+    assert_held(&opened, &["Rain.png"]);
 }
 
 #[test]

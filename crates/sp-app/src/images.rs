@@ -30,11 +30,6 @@ pub fn resolve(file: &str) -> Option<PathBuf> {
     }
 }
 
-/// Whether a picture object's `file` names the file at `path`, whole or in the app's folders.
-pub fn names(file: &str, path: &Path) -> bool {
-    Path::new(file) == path || resolve(file).is_some_and(|named| named == path)
-}
-
 /// Reads the picture a picture object names, for the renderer, as large as the screens need.
 pub fn load(file: &str) -> Option<sp_render::Picture> {
     resolve(file)
