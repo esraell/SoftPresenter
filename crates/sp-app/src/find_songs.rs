@@ -2947,7 +2947,7 @@ pub(crate) mod tests {
 
     /// A folder library of two: Main, with a song of its own and one that is in the old copy too,
     /// and the old copy, with that one, one here already and one of its own that a playlist names.
-    fn two_libraries() -> Card {
+    pub(crate) fn two_libraries() -> Card {
         let song =
             |title: &str, library: &str, is| Listed { title: title.to_owned(), is, library: Some(library.into()) };
         let list = sp_model::carried::CarriedPlaylist { name: "Sunday".to_owned(), ..Default::default() };

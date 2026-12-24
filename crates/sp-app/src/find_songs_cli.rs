@@ -17,6 +17,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use crate::coming_in::{Known, Pace};
+use crate::commands::codes::Code;
 use crate::control::Reply;
 use crate::find_songs::{self, Ask, Brought, Ended, Found, Phase, Pick, Source};
 use crate::i18n::{t, tf};
@@ -141,6 +142,8 @@ struct Importing {
     /// song is in. And how many there were.
     lists: VecDeque<(usize, playlists_in::Found)>,
     all_lists: usize,
+    /// The libraries that come, by name, of a source with others left out: for `sp`.
+    only: Vec<String>,
     /// Where the songs are in the library, those here before too, by their source and key there.
     landed: HashMap<(usize, String), usize>,
 }
@@ -163,6 +166,15 @@ fn quit_words(came: usize, all_songs: bool, (made, lists): (usize, usize)) -> St
     let rest = if all_songs { "" } else { ", and the rest didn't" };
     let lists = if lists > 0 { format!("; {made} of {lists} playlists were made") } else { String::new() };
     format!("SoftPresenter is quitting: {came} songs came in{rest}{lists}.")
+}
+
+/// The libraries of a source that come, by name, when others of it are left out.
+fn libraries_taken(source: &Source) -> Vec<String> {
+    if source.libraries.out.is_empty() {
+        return Vec::new();
+    }
+    let come = source.library_counts().into_iter().filter(|(name, _)| !source.is_out(Some(name)));
+    come.map(|(name, _)| name.to_string()).collect()
 }
 
 /// The sources as `sp` lists them, in English: a line for each, numbered, as the window shows
@@ -528,6 +540,7 @@ impl crate::App {
             began: Instant::now(),
             gathered: self.gather_import(&sources),
             all_lists: lists.len(),
+            only: sources.iter().flat_map(libraries_taken).collect(),
             lists,
             landed: HashMap::new(),
         });
@@ -798,6 +811,9 @@ impl crate::App {
         }
         let english = crate::i18n::with_language(crate::i18n::Language::English, || {
             let mut said = find_songs::brought_words(&brought).concat();
+            if !importing.only.is_empty() {
+                said.push_str(&format!(" Libraries taken: {}.", importing.only.join(", ")));
+            }
             for (title, why) in &brought.out {
                 said.push_str(&format!("\n  {title}  \u{2014}  {}", crate::load::song_pair::no_words(*why)));
             }
@@ -900,7 +916,7 @@ impl crate::App {
         let mut folders = Vec::new();
         let mut picked: Option<Vec<String>> = None;
         let mut with_lists = false;
-        let mut libraries: Vec<String> = Vec::new();
+        let mut libraries: Vec<Vec<String>> = Vec::new();
         let mut words = args.iter().skip(2).peekable();
         while let Some(word) = words.next() {
             match word.as_str() {
@@ -916,13 +932,14 @@ impl crate::App {
                     picked = Some(named);
                 }
                 "--library" if picked.is_some() => {
-                    let before = libraries.len();
+                    let mut named = Vec::new();
                     while let Some(next) = words.next_if(|next| !next.starts_with("--")) {
-                        libraries.push(next.clone());
+                        named.push(next.clone());
                     }
-                    if libraries.len() == before {
+                    if named.is_empty() {
                         return Err(USAGE.to_owned());
                     }
+                    libraries.push(named);
                 }
                 "--playlists" if picked.is_some() => with_lists = true,
                 _ => return Err(USAGE.to_owned()),
@@ -936,18 +953,23 @@ impl crate::App {
                 return Err("--import picks from the last search's list: run sp songs find --in FOLDER first, then sp songs find --import N.".to_owned());
             }
             let chosen = self.pick_found(&picked, with_lists)?;
-            let before = self.take_only_libraries(&chosen, &libraries)?;
+            let took = self.take_only_libraries(&chosen, &libraries)?;
             let job = self.start_job();
             match self.start_import(chosen, Some(job)) {
-                Ok(bringing) => Ok(Reply::with(
-                    format!("Bringing in {bringing} new songs\u{2026}"),
-                    serde_json::json!({ "wait": true, "new": bringing }),
-                )),
+                Ok(bringing) => {
+                    let mut data = serde_json::json!({ "wait": true, "new": bringing });
+                    let mut from = String::new();
+                    if let Some((_, names, _)) = &took {
+                        from = format!(" from {}", names.join(", "));
+                        data["libraries"] = serde_json::json!(names);
+                    }
+                    Ok(Reply::with(format!("Bringing in {bringing} new songs{from}\u{2026}"), data))
+                }
                 Err(problem) => {
                     self.jobs.retain(|(have, _)| *have != job);
                     self.last_job = None;
                     // The window's ticks are as they were.
-                    if let (Some(running), Some((at, before))) = (self.running.as_mut(), before) {
+                    if let (Some(running), Some((at, _, before))) = (self.running.as_mut(), took) {
                         running.home_state.find_songs.leave_only(at, &before);
                     }
                     Err(problem)
@@ -1049,7 +1071,7 @@ impl crate::App {
             if let Some(why) = &source.why {
                 return Err(format!("{} couldn't be read: {}", names[*at], why.english()));
             }
-            if source.fresh() == 0 && !(with_lists && !source.playlists.is_empty()) {
+            if !source.can_import() && !(with_lists && !source.playlists.is_empty()) {
                 return Err(format!("{}: everything here is already in your library.", names[*at]));
             }
         }
@@ -1060,12 +1082,12 @@ impl crate::App {
     }
 
     /// Of the one source picked, only the libraries named come (all with none named). Gives the
-    /// source and the libraries of it that were left out before, for an import that can't start.
+    /// source, those libraries' names, and the ones left out before, for an import that can't start.
     fn take_only_libraries(
         &mut self,
         chosen: &[Pick],
-        named: &[String],
-    ) -> Result<Option<(usize, HashSet<Arc<str>>)>, String> {
+        named: &[Vec<String>],
+    ) -> Result<Option<(usize, Vec<String>, HashSet<Arc<str>>)>, String> {
         if named.is_empty() {
             return Ok(None);
         }
@@ -1073,24 +1095,99 @@ impl crate::App {
             return Err("--library names libraries in one source: give one number to --import.".to_owned());
         };
         let card = &mut self.running.as_mut().ok_or("The window isn't open yet.")?.home_state.find_songs;
-        let source = &card.sources[*at];
-        let names: Vec<String> = source.library_counts().iter().map(|(name, _)| name.to_string()).collect();
-        if names.is_empty() {
-            return Err(format!("{} is one library: leave --library out.", source.name));
+        take_only(card, *at, named).map(|(names, before)| Some((*at, names, before)))
+    }
+}
+
+/// Leaves out every library of a source but those `named`, the words after one `--library` or more.
+/// Gives the names of those that come, and the ones left out before.
+fn take_only(
+    card: &mut find_songs::Card,
+    at: usize,
+    named: &[Vec<String>],
+) -> Result<(Vec<String>, HashSet<Arc<str>>), String> {
+    let source = &card.sources[at];
+    let names: Vec<Arc<str>> = source.library_counts().into_iter().map(|(name, _)| name).collect();
+    if names.is_empty() {
+        return Err(format!("{} is one library: leave --library out.", source.name));
+    }
+    let mut come = HashSet::new();
+    for words in named {
+        come.extend(libraries_called(&names, words)?);
+    }
+    let before = source.libraries.out.clone();
+    let (come, out): (Vec<_>, Vec<_>) = names.into_iter().enumerate().partition(|(n, _)| come.contains(n));
+    card.leave_only(at, &out.into_iter().map(|(_, name)| name).collect());
+    Ok((come.into_iter().map(|(_, name)| name.to_string()).collect(), before))
+}
+
+/// The libraries these words name: one by all of them together, or else one by each. By whole names
+/// only, whatever their capitals: a part of a name would bring an old copy in beside the library asked
+/// for.
+fn libraries_called(names: &[Arc<str>], words: &[String]) -> Result<Vec<usize>, String> {
+    let called = |typed: &str| -> Vec<usize> {
+        let typed = typed.trim();
+        // As it is written first: two may differ only in their capitals.
+        if let Some(one) = names.iter().position(|name| name.trim() == typed) {
+            return vec![one];
         }
-        let kept: HashSet<usize> =
-            named.iter().map(|name| crate::control::find("library", &names, name)).collect::<Result<_, _>>()?;
-        let out = names.iter().enumerate().filter(|(n, _)| !kept.contains(n));
-        let out: HashSet<Arc<str>> = out.map(|(_, name)| Arc::from(name.as_str())).collect();
-        let before = source.libraries.out.clone();
-        card.leave_only(*at, &out);
-        Ok(Some((*at, before)))
+        let typed = typed.to_lowercase();
+        (0..names.len()).filter(|n| names[*n].trim().to_lowercase() == typed).collect()
+    };
+    let one = |typed: &str| -> Result<usize, String> {
+        let (code, text) = match called(typed).as_slice() {
+            [one] => return Ok(*one),
+            [] => (Code::NotFound, format!("There is no library called \u{201c}{typed}\u{201d} there.")),
+            _ => (
+                Code::Ambiguous,
+                format!("Several libraries there are called \u{201c}{typed}\u{201d}: type one's capitals as they are."),
+            ),
+        };
+        let text = format!("{text} There are: {}.", names.join(", "));
+        crate::control::note_refusal(&text, code, serde_json::json!({ "param": "library" }));
+        Err(text)
+    };
+    let together = words.join(" ");
+    if words.len() > 1 && called(&together).is_empty() {
+        words.iter().map(|word| one(word)).collect()
+    } else {
+        Ok(vec![one(&together)?])
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::quit_words;
+    use super::{libraries_taken, quit_words, take_only};
+    use crate::find_songs::tests::two_libraries;
+
+    #[test]
+    fn a_library_is_named_whole_and_never_brings_another_with_it() {
+        let named = |words: &[&str]| vec![words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>()];
+        let take = |words: &[&str]| {
+            let mut card = two_libraries();
+            let took = take_only(&mut card, 0, &named(words)).map(|(names, _)| names);
+            // The reply names what the import takes; a name refused changes no tick.
+            let left = libraries_taken(&card.sources[0]);
+            assert!(took.as_ref().map_or(left.is_empty(), |names| names.len() == 2 || *names == left), "{took:?}");
+            took
+        };
+        assert_eq!(take(&["main"]).unwrap(), ["Main"]);
+        assert_eq!(take(&["Old copy"]).unwrap(), ["Old copy"]);
+        // Two words without quotes are one name first, then a name each.
+        assert_eq!(take(&["old", "copy"]).unwrap(), ["Old copy"]);
+        assert_eq!(take(&["Old copy", "Main"]).unwrap(), ["Main", "Old copy"]);
+        for wrong in [&["Old"][..], &["Mai"], &["Youth"], &["Main", "old", "copy"], &[" "]] {
+            let why = take(wrong).unwrap_err();
+            assert!(why.ends_with("There are: Main, Old copy."), "{wrong:?}: {why}");
+        }
+        // Alike but for the capitals: only as it is written.
+        let mut card = two_libraries();
+        card.sources[0].listed.iter_mut().filter(|song| song.library.as_deref() == Some("Old copy")).for_each(|song| {
+            song.library = Some("MAIN".into());
+        });
+        assert!(take_only(&mut card, 0, &named(&["main"])).unwrap_err().starts_with("Several libraries"));
+        assert_eq!(take_only(&mut card, 0, &named(&["MAIN"])).unwrap().0, ["MAIN"]);
+    }
 
     #[test]
     fn a_quit_says_what_of_an_import_is_missing() {
