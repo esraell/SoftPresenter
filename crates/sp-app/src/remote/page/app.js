@@ -10480,10 +10480,11 @@ remoteWrap('songLook', (orig, s) => {
   return [theme, trans, loop];
 });
 // New Presentation: the sheet with the app's themes. It stays open, with what was typed, until the app has made the song.
-remoteWrapA('newSong', orig => { if (!atBox()) return refuse(REASON.edit); remoteThemes().then(themes => { if (themes) { REMOTE.themes = themes; orig([]); } }); });
+remoteWrapA('newSong', orig => { if (!atBox()) return refuse(REASON.edit); const into = { ...state.src }; remoteThemes().then(themes => { if (themes) { REMOTE.themes = themes; REMOTE.newInto = into; orig([]); } }); });      // into the list that is open as the key is pressed, whatever is in front by the time it is made
 remoteWrap('newSongMake', (orig, a) => {
-  const pl = state.src.type === 'pl' ? playlist() : null, lib = state.src.type === 'lib' && state.src.id !== 'all' ? byId(DOC.libraries, state.src.id) : null, has = a.words.trim();
-  const at = pl ? pl.items.findIndex(i => i.id === state.openItem) : -1, create = $('npCreate'); if (create) create.disabled = true;
+  const src = REMOTE.newInto || state.src, pl = src.type === 'pl' ? byId(DOC.playlists, src.id) : null, lib = src.type === 'lib' && src.id !== 'all' ? byId(DOC.libraries, src.id) : null, has = a.words.trim();
+  if (src.id !== 'all' && !pl && !lib) { refuse(CHANGED_SINCE); return false; }      // that list has gone
+  const at = pl && pl.front ? pl.items.findIndex(i => i.id === state.openItem) : -1, create = $('npCreate'); if (create) create.disabled = true;
   remoteChangeSaid(['song', 'new', a.title, ...(a.start === 'blank' ? ['--blank'] : has ? ['--words', a.words] : []), ...(a.theme ? ['--theme', a.theme] : []),
     ...(pl ? ['--playlist', remoteList(pl.id).name, ...(at < 0 ? [] : ['at', String(at + 2)])] : [])], pl ? ['playlist', 'playlists'] : null).then(async r => {      // right after the open item, as at the computer
     const open = $('npCreate') === create; if (!r.ok) { if (open && create) create.disabled = false; return; }
