@@ -195,6 +195,18 @@ impl Default for MixerView {
     }
 }
 
+/// Why a deck that is on couldn't be opened. Never another program: Linux opens a deck's device
+/// file for several at once, and one that has it is named by `DeckRow::used_by`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotOpened {
+    /// The system doesn't let this account open it: no udev rule gives it the deck.
+    NotAllowed,
+    /// A model SoftPresenter doesn't speak to.
+    NotSpoken,
+    /// Anything else the system said.
+    Failed,
+}
+
 /// A deck found on this computer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeckRow {
@@ -204,8 +216,8 @@ pub struct DeckRow {
     pub on: bool,
     /// The page it shows and how many there are, while it is open.
     pub page: Option<(usize, usize)>,
-    /// On, but it couldn't be opened (another program has it, or the system refused).
-    pub not_opened: bool,
+    /// On, but it couldn't be opened, and why.
+    pub not_opened: Option<NotOpened>,
     /// On, but this other program has it open.
     pub used_by: Option<String>,
 }
@@ -603,7 +615,7 @@ pub fn staged(word: &str) -> Option<View> {
             serial: "CL12K1A00042".to_owned(),
             on: word != "streamdeck-off",
             page: (word != "streamdeck-off").then_some((1, 2)),
-            not_opened: false,
+            not_opened: None,
             used_by: None,
         }],
         automatic: true,

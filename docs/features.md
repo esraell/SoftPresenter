@@ -4425,7 +4425,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   other commands while it is "on", and what makes it "on": a prop on the screens or the
   playlist's item on screen; `"role": "control"` there lets keys do what a page with editing
   may, but never set up the outputs). The first-generation decks (the first Stream Deck, the Mini) are not spoken to. An
-  account that isn't root needs the udev rule in `packaging/linux/udev/`. A test copy and a
+  account that isn't root needs the udev rule in `packaging/linux/udev/`, which the Linux package
+  installs. A test copy and a
   quiet run open no real deck. `sp deck` lists the decks and sets a key, the page and the
   brightness ([cli.md](cli.md#a-stream-deck)); Settings shows the decks and their keys, with
   the brightness, a switch for each deck and Reset. Not yet: a page editor in the
