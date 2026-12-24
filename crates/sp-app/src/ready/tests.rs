@@ -56,6 +56,7 @@ fn file(name: &str, kind: FileKind, known: Known) -> FileUse {
         name: name.to_owned(),
         kind,
         known,
+        looked: None,
         goto: Goto::Item(0, None),
         list: None,
     }
@@ -578,6 +579,33 @@ fn real_files_are_opened_and_a_bad_one_is_known() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// What the media bin found of a video holds for the file it looked at. Another saved under the same name
+/// hasn't been looked at, whatever was said of the first, and the bin is to look again.
+#[test]
+fn a_video_saved_again_under_its_name_is_not_known_to_play() {
+    let path = std::env::temp_dir().join(format!("sp-ready-{}.mp4", Uuid::new_v4()));
+    std::fs::write(&path, b"the first").unwrap();
+    let looked = Stamp::of(&path);
+    assert!(looked.is_some());
+    let check = |plays: Plays| {
+        let video = FileUse { path: path.clone(), looked, ..file("a.mp4", FileKind::Video, Known::Video(plays)) };
+        let mut checks = Checks::default();
+        let (woke, wakes) = std::sync::mpsc::channel();
+        let facts = Facts { files: vec![video], ..seen() };
+        checks.begin(here(), facts, well(), vec![Asker::Window], move || woke.send(()).unwrap());
+        wakes.recv_timeout(Duration::from_secs(60)).unwrap();
+        let Ok((report, running)) = checks.take(Instant::now()) else { panic!("done") };
+        let again = lock(&running.shared).saved_again.clone();
+        (codes(&report), report.unchecked, again)
+    };
+    assert_eq!(check(Plays::Yes), (vec![], vec![], vec![]));
+    std::fs::write(&path, b"another, and longer").unwrap();
+    for plays in [Plays::Yes, Plays::Poorly("slow".to_owned()), Plays::No("no".to_owned())] {
+        assert_eq!(check(plays), (vec![], vec![Unchecked::Videos { count: 1 }], vec![path.clone()]));
+    }
+    std::fs::remove_file(&path).unwrap();
+}
+
 /// Of a file that can't be shown, the check says what the media bin says when it is asked for, in every
 /// language: they differ only in what to do.
 #[test]
@@ -755,6 +783,7 @@ fn a_playlist_of_200_items_takes_a_few_seconds_at_most() {
                     name: at.to_string(),
                     kind: FileKind::Picture,
                     known: Known::Nothing,
+                    looked: None,
                     goto: Goto::Item(at, None),
                     list: None,
                 }

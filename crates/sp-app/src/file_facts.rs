@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::media::{Unavailable, is_video};
-use crate::media_check::{Cant, Marks};
+use crate::media_check::{Cant, Marks, Stamp};
 
 #[derive(Default)]
 struct Facts {
@@ -24,6 +24,8 @@ struct Facts {
     picture: Option<Unavailable>,
     /// What its check found, once it has answered: no marks for a good one.
     check: Option<Marks>,
+    /// The file as it was when that was found.
+    looked: Option<Stamp>,
     /// Its check had a picture of the video: it plays here, whether or not its tile has a still.
     plays: bool,
     /// It is still being copied, as its check says.
@@ -90,6 +92,16 @@ impl FileFacts {
         self.put(path, |facts| &mut facts.check, Some(marks));
         self.put(path, |facts| &mut facts.copying, false);
         refused
+    }
+
+    /// Which file its check looked at: another may be saved under its name since.
+    pub fn looked_at(&mut self, path: &Path, stamp: Stamp) {
+        self.of.entry(path.to_owned()).or_default().looked = Some(stamp);
+    }
+
+    /// The file as it was when its check answered.
+    pub fn looked(&self, path: &Path) -> Option<Stamp> {
+        self.of.get(path)?.looked
     }
 
     /// A video's file is still being copied, as its check says: what was said of the file as it was is over.

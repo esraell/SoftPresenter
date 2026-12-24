@@ -166,7 +166,8 @@ impl<'a> Gather<'a> {
             }
         };
         let kind = if video { FileKind::Video } else { FileKind::Picture };
-        self.facts.files.push(FileUse { path, name, kind, known, goto, list: None });
+        let looked = files.looked(&path);
+        self.facts.files.push(FileUse { path, name, kind, known, looked, goto, list: None });
     }
 
     /// A media bin item: its file, or the input it shows.
@@ -573,8 +574,11 @@ impl Gather<'_> {
         // why it mayn't.
         let (mut going_out, mut said) = (false, false);
         let mut only_windows = Vec::new();
-        // One that somebody is sure to see, and those switched off or sent nowhere.
-        let (mut seen_out, mut put_off) = (false, Vec::new());
+        // One the congregation surely has before it, and those switched off or sent nowhere.
+        let (mut in_the_room, mut put_off) = (false, Vec::new());
+        // The room's own screen: the first for the audience that isn't a key, as everywhere in the app.
+        let room = state.screens.iter().find(|one| one.kind == Kind::Audience && one.look.key_of.is_none());
+        let room = room.map(|one| one.id);
         for (at, screen) in state.screens.iter().enumerate() {
             let name = screen.name.clone();
             let audience = screen.kind == Kind::Audience;
@@ -630,8 +634,10 @@ impl Gather<'_> {
                             continue;
                         }
                     };
-                    going_out |= audience && screen.look.slides && screen.output != Output::Window;
-                    seen_out |= going_out;
+                    let shows = audience && screen.look.slides && screen.output != Output::Window;
+                    going_out |= shows;
+                    // (Who receives a stream may be anywhere.)
+                    in_the_room |= shows && !matches!(screen.output, Output::Ndi(_));
                     // Meant so, as on a wall that takes one corner of a signal; said, for one that isn't.
                     let seen = match part {
                         Some(part) => {
@@ -666,7 +672,7 @@ impl Gather<'_> {
                         self.found(Fault::Screen { name, reason: "display_disconnected" }, settings);
                     }
                 }
-                (_, "switched_off" | "no_output" | "sending_black") => put_off.push((name, reason)),
+                (_, "switched_off" | "no_output" | "sending_black") => put_off.push((name, reason, screen)),
                 _ => {
                     let fault = Fault::Screen { name, reason };
                     said |= audience && fault.level() == super::Level::Fix;
@@ -675,9 +681,16 @@ impl Gather<'_> {
             }
             self.screen_theme(screen);
         }
-        // Switched off while the congregation has another: as somebody set it, and no fault each week.
-        for (name, reason) in put_off {
-            if seen_out {
+        // Switched off while the congregation has another: as somebody set it, and no fault each week. The
+        // room's own never is, nor is a display or a card's output while only a stream goes out.
+        for (name, reason, screen) in put_off {
+            let meant = match (screen.kind, &screen.output) {
+                (Kind::Stage, _) => going_out,
+                (Kind::Audience, _) if room == Some(screen.id) => false,
+                (Kind::Audience, Output::Ndi(_)) => going_out,
+                (Kind::Audience, _) => in_the_room,
+            };
+            if meant {
                 let words = tf("ready.seen.off", "{screen} is switched off", &[("screen", &quoted(&name))]);
                 self.facts.report.checked.push((Area::Screens, words));
             } else {
@@ -806,6 +819,7 @@ impl Gather<'_> {
             name: track.name.clone(),
             kind: if list.is_some() { FileKind::OtherSound } else { FileKind::Sound },
             known: Known::Nothing,
+            looked: None,
             goto: Goto::Audio,
             list: list.map(str::to_owned),
         };

@@ -291,23 +291,84 @@ fn an_ndi_screen_is_good_only_when_somebody_receives_it() {
     }
 }
 
-/// A screen switched off is a fault only while the congregation has no other.
+/// What is said of these screens, each on or switched off: of an NDI one that is on, somebody receives it.
+fn said_of(screens: &[(&Screen, bool)]) -> Facts {
+    let show = Show::new(Vec::new());
+    let all = screens.iter().map(|(screen, on)| Screen { on: *on, ..(*screen).clone() }).collect();
+    let state = HomeState { screens: all, ..HomeState::default() };
+    let health: Vec<_> = (state.screens.iter())
+        .map(|one| match (one.on, one.sends_while_off()) {
+            (true, _) => good(one),
+            (false, true) => (one.id, Health::off("sending_black")),
+            (false, false) => (one.id, Health::off("switched_off")),
+        })
+        .collect();
+    part(&show, &state, |gather| {
+        gather.receivers = state.screens.iter().map(|one| (one.id, Receivers::Some)).collect();
+        gather.screens(&health, crate::on_screen::OnScreen::NOTHING);
+    })
+}
+
+fn display(name: &str) -> Screen {
+    Screen::new(name.to_owned(), Output::Display(name.to_owned()))
+}
+
+/// A screen left off on purpose is no fault while the room's own shows, or another in the room beside it.
 #[test]
 fn a_screen_switched_off_beside_one_that_shows_is_no_fault() {
+    let (main, lobby) = (display("Main"), display("Lobby"));
+    let stream = Screen::new("Stream".to_owned(), Output::Ndi("Stream".to_owned()));
+    let mut stage = display("Stage");
+    stage.kind = Kind::Stage;
+    for (screens, off) in [
+        (vec![(&main, true), (&lobby, false)], "Lobby"),
+        (vec![(&main, true), (&lobby, false), (&stream, true)], "Lobby"),
+        (vec![(&main, true), (&stream, false)], "Stream"),
+        (vec![(&main, true), (&stage, false)], "Stage"),
+        (vec![(&stage, false), (&main, true)], "Stage"),
+    ] {
+        let facts = said_of(&screens);
+        assert_eq!(codes(&facts), [""; 0], "{off}");
+        let words = format!("“{off}” is switched off");
+        assert!(facts.report.checked.iter().any(|(_, seen)| *seen == words), "{off}");
+        assert_eq!(facts.report.verdict(Area::Screens), super::super::Verdict::Good, "{off}");
+    }
     let show = Show::new(Vec::new());
-    let main = Screen::new("Main".to_owned(), Output::Display("Projector".to_owned()));
-    let side = Screen::new("Side".to_owned(), Output::Off);
-    let off = (side.id, Health { state: HealthState::Off, reason: Some("switched_off") });
-    let said = |screens: Vec<Screen>, health: &[(Uuid, Health)]| {
-        let state = HomeState { screens, ..HomeState::default() };
-        part(&show, &state, |gather| gather.screens(health, crate::on_screen::OnScreen::NOTHING))
-    };
-    let facts = said(vec![side.clone(), main.clone()], &[off, good(&main)]);
-    assert_eq!(codes(&facts), [""; 0]);
-    assert!(facts.report.checked.iter().any(|(_, words)| words == "“Side” is switched off"));
+    let state = HomeState { screens: vec![main.clone(), lobby.clone()], ..HomeState::default() };
     let far = (main.id, Health { state: HealthState::Trouble, reason: Some("display_disconnected") });
-    let facts = said(vec![side, main], &[off, far]);
+    let health = [far, (lobby.id, Health::off("switched_off"))];
+    let facts = part(&show, &state, |gather| gather.screens(&health, crate::on_screen::OnScreen::NOTHING));
     assert_eq!(codes(&facts), ["screen", "screen"], "with nothing going out it is said");
+}
+
+/// The projector switched off last week and forgotten is always said, whatever else goes out: who receives
+/// a stream may be anywhere, and a screen in the lobby isn't before the congregation.
+#[test]
+fn the_rooms_own_screen_switched_off_is_never_good() {
+    let (main, side) = (display("Main"), display("Side"));
+    let stream = Screen::new("Stream".to_owned(), Output::Ndi("Stream".to_owned()));
+    let second = Screen::new("Second".to_owned(), Output::Ndi("Second".to_owned()));
+    for screens in [
+        vec![(&main, false), (&stream, true)],
+        vec![(&main, false), (&side, true)],
+        vec![(&stream, false), (&second, true)],
+        // Not the first, and yet a display with only a stream beside it.
+        vec![(&stream, true), (&main, false)],
+    ] {
+        let facts = said_of(&screens);
+        let off = screens.iter().find(|(_, on)| !on).map(|(screen, _)| screen.name.as_str()).unwrap();
+        assert_eq!(codes(&facts), ["screen"], "{off}");
+        never_good(&facts, Area::Screens, off);
+        let ticked = facts.report.checked.iter().any(|(_, words)| words.contains("switched off"));
+        assert!(!ticked, "{off} is never ticked");
+    }
+    // Two streams, the first of them going out: no display is dark.
+    assert_eq!(codes(&said_of(&[(&stream, true), (&second, false)])), [""; 0]);
+    // A key is the other half of its fill, wherever it is in the list: never the room's own screen.
+    let mut key = display("Key");
+    key.look.key_of = Some(main.id);
+    assert_eq!(codes(&said_of(&[(&key, false), (&main, true)])), [""; 0]);
+    assert_eq!(codes(&said_of(&[(&key, true), (&main, false)])), ["screen"]);
 }
 
 #[test]

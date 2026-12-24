@@ -437,6 +437,8 @@ pub struct FileUse {
     pub name: String,
     pub kind: FileKind,
     pub known: Known,
+    /// The file as it was when the media bin found what is `known` of it, for one it has looked at.
+    pub looked: Option<Stamp>,
     pub goto: Goto,
     /// The audio playlist it is in, of one that isn't shown.
     pub list: Option<String>,
@@ -609,6 +611,8 @@ struct Progress {
     left: Vec<Area>,
     /// The file being looked at.
     file: Option<String>,
+    /// Videos that are other files now than those the media bin looked at, for it to look again.
+    saved_again: Vec<PathBuf>,
     done: bool,
 }
 
@@ -962,6 +966,7 @@ fn look_at_files(look: &mut Look, tools: &Tools, files: &[FileUse]) {
         let ending = path.extension().map(|ext| ext.to_string_lossy().to_lowercase()).unwrap_or_default();
         *needs_ffmpeg.entry(ending).or_insert_with(|| (tools.needs_ffmpeg)(path))
     };
+    let not_looked_at = Known::Video(Plays::Unknown);
     // Those that change while they are looked at, and how the others were before.
     let (mut copying, mut stamps) = (Vec::new(), Vec::new());
     for file in files {
@@ -990,7 +995,12 @@ fn look_at_files(look: &mut Look, tools: &Tools, files: &[FileUse]) {
         }
         stamps.push((file, stamp));
         let video = file.kind == FileKind::Video;
-        let fault = match (state, &file.known) {
+        // Saved again under its name since the media bin looked: what it found was of another file.
+        let again = video && file.looked.is_some() && stamp.is_some() && file.looked != stamp;
+        if again {
+            lock(&look.shared).saved_again.push(file.path.clone());
+        }
+        let fault = match (state, if again { &not_looked_at } else { &file.known }) {
             (FileState::Missing | FileState::Broken | FileState::InCloud, _) if file.kind == FileKind::OtherSound => {
                 Some(Fault::OtherMusic { name, list: file.list.clone().unwrap_or_default() })
             }
@@ -1483,7 +1493,11 @@ impl crate::App {
             // (A command's check, with the window's own report still watched.)
             Err(Some(again)) => return self.watch_ready(Instant::now()).into_iter().chain([again]).min(),
             Err(None) => {}
-            Ok((report, Running { place: at, basis, askers, .. })) => {
+            Ok((report, Running { place: at, basis, askers, shared, .. })) => {
+                let saved_again = std::mem::take(&mut lock(&shared).saved_again);
+                for video in saved_again {
+                    self.media_check.again(&video);
+                }
                 let (found, unchecked) = (report.findings.len(), report.not_checked().len());
                 crate::applog::event(
                     "ready",
