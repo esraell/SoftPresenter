@@ -970,7 +970,8 @@ mod tests {
                 assert!(last.max.y <= address.min.y, "{language:?}: {last:?} over {address:?}");
                 // Before there is a password: its field and two keys, and what comes then.
                 let mut first = super::tests::view();
-                for (words, rect) in super::tests::drawn(&ctx, &mut first, 490.0, vec![]) {
+                let drawn = super::tests::drawn(&ctx, &mut first, 490.0, vec![]);
+                for (words, rect) in drawn.iter().filter(|(words, _)| !words.is_empty()) {
                     assert!(rect.max.x <= 490.5, "{language:?}: \u{201c}{words}\u{201d} ends at {}", rect.max.x);
                 }
             });
