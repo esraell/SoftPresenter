@@ -627,3 +627,83 @@ fn every_row_is_what_the_systems_sqlite_reads() {
         );
     }
 }
+
+/// A row of the list of tables: a table called `t` that this statement made.
+fn listed(sql: &str, make: Make) -> Vec<u8> {
+    record(&[word("table"), word("t"), word("t"), Value::Integer(2), word(sql)], make)
+}
+
+/// A file whose list of tables is on these pages (2 and up), below its first page.
+fn list_on_pages(make: Make, pages: &[Vec<u8>]) -> Vec<u8> {
+    let last = pages.len() as u32 + 1;
+    let below: Vec<Vec<u8>> = (2..last).map(|number| child_cell(number, i64::from(number))).collect();
+    let mut file = first_page(make, &[]);
+    let tree = page(make, 1, &below, Some(last));
+    file[100..].copy_from_slice(&tree[100..]);
+    file.extend(pages.concat());
+    file
+}
+
+#[test]
+fn a_page_that_names_one_row_thousands_of_times_is_refused() {
+    let make = Make { page_size: 65536, ..PLAIN };
+    // One table of 2,000 columns in the list, named 5,000 times: 64 KB that would be ten
+    // million columns.
+    let sql = format!("CREATE TABLE t ({})", vec!["a"; 2000].join(","));
+    let mut file = first_page(make, &[("t", 2, &sql)]);
+    file.extend(page(make, 2, &[], None));
+    assert_eq!(open(&file).unwrap().column_names("t").unwrap().len(), 2000);
+    let place = [file[108], file[109]];
+    file[103..105].copy_from_slice(&5000_u16.to_be_bytes());
+    for at in 0..5000 {
+        file[108 + 2 * at..110 + 2 * at].copy_from_slice(&place);
+    }
+    assert!(open(&file).err().unwrap().contains("page 1 lists more rows than fit"));
+    // The same in a table of songs, and rows that share only some of their bytes.
+    let rows = vec![vec![word("one"), Value::Null], vec![word("two"), Value::Null]];
+    let good = one_table(PLAIN, &rows);
+    assert_eq!(read(&good).unwrap().len(), 2);
+    let first = be16(&good, 512 + 8).unwrap() as u16;
+    for place in [first, first + 1] {
+        let mut file = good.clone();
+        file[512 + 10..512 + 12].copy_from_slice(&place.to_be_bytes());
+        assert!(refused(&file).contains("page 2 lists more rows than fit"));
+    }
+    // And a page of pages that names one page below in two places that overlap.
+    let mut file = first_page(PLAIN, &[("t", 2, "CREATE TABLE t (a, b)")]);
+    let mut above = page(PLAIN, 2, &[child_cell(3, 1), child_cell(4, 2)], Some(5));
+    above.copy_within(12..14, 14);
+    file.extend(above);
+    file.extend(vec![0; 3 * 512]);
+    assert!(refused(&file).contains("page 2 lists more rows than fit"));
+}
+
+#[test]
+fn the_list_of_tables_has_small_limits_of_its_own() {
+    let make = Make { page_size: 65536, ..PLAIN };
+    let sql = "CREATE TABLE t (a, b)";
+    let row = listed(sql, make);
+    let rows = |many: usize| -> Vec<u8> {
+        let cells: Vec<Vec<u8>> = (0..many).map(|at| row_cell(at as i64 + 1, &row, make, 0)).collect();
+        page(make, 2, &cells, None)
+    };
+    let pages = |last: usize| list_on_pages(make, &[vec![rows(1000); 9], vec![rows(last)]].concat());
+    assert_eq!(open(&pages(1000)).unwrap().table_names().len(), 10_000);
+    assert!(open(&pages(1001)).is_err());
+    // Few rows, each long; and one statement of 5 MB, over many pages.
+    let long = listed(&format!("CREATE TABLE t ({})", "a,".repeat(30_000)), make);
+    let long = page(make, 2, &[row_cell(1, &long, make, 0)], None);
+    assert!(open(&list_on_pages(make, &vec![long; 80])).err().unwrap().contains("more than any songbook"));
+    let huge = listed(&format!("CREATE TABLE t ({}a)", "a,".repeat(2_500_000)), make);
+    let start = page(make, 2, &[row_cell(1, &huge, make, 4)], None);
+    let mut file = list_on_pages(make, &[start, rows(0)]);
+    file.extend(overflow_pages(&huge, make, 4).concat());
+    assert!(open(&file).err().unwrap().contains("more than any songbook"));
+    // The songs' own rows are not held to the list's limits.
+    let songs: Vec<Vec<u8>> = (0..11).map(|_| rows(1000)).collect();
+    let mut file = first_page(make, &[("t", 2, sql)]);
+    let below: Vec<Vec<u8>> = (3..13).map(|number| child_cell(number, i64::from(number))).collect();
+    file.extend(page(make, 2, &below, Some(13)));
+    file.extend(songs.concat());
+    assert_eq!(read(&file).unwrap().len(), 11_000);
+}

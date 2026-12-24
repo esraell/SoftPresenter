@@ -18,8 +18,9 @@
 //!
 //! The file is not trusted. Every place in it is checked before it is read, a page is never
 //! visited twice in one walk (so a tree or a chain of overflow pages that loops, or shares
-//! pages, is refused), a tree is at most [`DEEPEST`] levels, and the pages visited, the rows and
-//! the bytes kept are bounded by [`Limits`]. Nothing here panics whatever the file holds; every
+//! pages, is refused), rows that share bytes are refused, a tree is at most [`DEEPEST`] levels,
+//! and the pages visited, the rows and the bytes kept are bounded by [`Limits`] (the list of
+//! tables by smaller limits of its own). Nothing here panics whatever the file holds; every
 //! error is a [`Reason`], which the app says in the language set and the log in English.
 
 use std::collections::HashSet;
@@ -33,6 +34,11 @@ const MAGIC: &[u8; 16] = b"SQLite format 3\0";
 const DEEPEST: usize = 20;
 /// The most columns a table may declare (SQLite's own usual limit).
 const MOST_COLUMNS: usize = 2000;
+/// The most rows the file's own list of tables may have, and the most bytes of them: far past any
+/// songbook, and little enough that working out every table's columns stays small. The rows of a
+/// song table have [`Limits`] of their own.
+const LIST_ROWS: usize = 10_000;
+const LIST_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Whether the bytes start as an SQLite database does.
 pub fn is_database(head: &[u8]) -> bool {
@@ -149,6 +155,32 @@ struct Frame {
     leaf: bool,
 }
 
+impl Frame {
+    /// Whether two of the page's cells share bytes. SQLite never makes such a page; one made on
+    /// purpose could name the same row thousands of times, and so give far more than the file
+    /// holds. A cell that can't be made out is passed over here: the walk refuses it.
+    fn cells_overlap(&self, usable: usize) -> bool {
+        let list = self.header + if self.leaf { 8 } else { 12 };
+        let extent = |at: usize| -> Option<(usize, usize)> {
+            let page = self.page.get(..usable)?;
+            let place = be16(page, list + 2 * at).filter(|place| *place >= self.cells_end)?;
+            if !self.leaf {
+                // The page below, and the key.
+                return Some((place, varint(page, place + 4)?.1));
+            }
+            let (length, after) = varint(page, place)?;
+            let (_, after) = varint(page, after)?;
+            let here = on_its_page(length, usable as u64);
+            let pointer = if length > here as u64 { 4 } else { 0 };
+            let end = after.checked_add(here)?.checked_add(pointer)?;
+            (end <= usable).then_some((place, end))
+        };
+        let mut extents: Vec<(usize, usize)> = (0..self.cells).filter_map(extent).collect();
+        extents.sort_unstable();
+        extents.windows(2).any(|pair| matches!(pair, [(_, end), (start, _)] if end > start))
+    }
+}
+
 /// One row as it lies in the file: the part of it on its page, and where the rest is.
 struct Cell {
     rowid: i64,
@@ -204,7 +236,11 @@ impl<R: Read + Seek> Walk<'_, R> {
         if cells_end > usable {
             return Err(Reason::Damaged(Damage::TooManyCells(number)));
         }
-        self.stack.push(Frame { page, header, cells_end, cells, next: 0, leaf });
+        let frame = Frame { page, header, cells_end, cells, next: 0, leaf };
+        if frame.cells_overlap(usable) {
+            return Err(Reason::Damaged(Damage::TooManyCells(number)));
+        }
+        self.stack.push(frame);
         Ok(())
     }
 
@@ -502,7 +538,12 @@ impl<R: Read + Seek> Database<R> {
         if self.pages == 0 {
             return Err(Reason::EndsInFirstPage);
         }
-        let listed = self.walk(1, &[(0, false), (1, false), (3, false), (4, false)])?;
+        // Every row of this list is kept, so it is held to limits of its own.
+        let limits = self.limits;
+        self.limits = Limits { rows: limits.rows.min(LIST_ROWS), bytes: limits.bytes.min(LIST_BYTES), ..limits };
+        let listed = self.walk(1, &[(0, false), (1, false), (3, false), (4, false)]);
+        self.limits = limits;
+        let listed = listed?;
         let pages = self.pages;
         Ok(listed
             .into_iter()
