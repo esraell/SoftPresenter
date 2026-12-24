@@ -567,14 +567,16 @@ impl crate::App {
                 let muted = self.mixer_reply_due.take().filter(|_| answer.ok && reply.waits_for_audio());
                 let picture = self.picture_reply_due.take().filter(|_| answer.ok);
                 let picture = picture.map(|id| (id, self.did_besides(&args, id)));
-                if audio.is_some() || capture.is_some() || muted.is_some() || picture.is_some() {
-                    // Its reply waits for the track, camera, sound desk or picture while the window goes on.
+                // Songs being read, or a camera's permission being asked for.
+                let brought = self.bringing.reply_due.take().filter(|due| answer.ok && due.page_waits);
+                if audio.is_some() || capture.is_some() || muted.is_some() || picture.is_some() || brought.is_some() {
+                    // Its reply waits for the track, camera, sound desk, picture or songs while the window goes on.
                     let logged = kind != policy::Kind::Reads;
                     let (call, args) = (call.clone(), request.args.clone());
                     // Carried out now, for the timing a tester may ask for (`cli_timing`).
                     let mut reply = reply;
                     let wait = reply.waits_for_audio();
-                    if wait || capture.is_some() || picture.is_some() {
+                    if wait || capture.is_some() || picture.is_some() || brought.is_some() {
                         reply.held_from(std::time::Instant::now());
                     }
                     let send = move |answer: Reply| {
@@ -587,6 +589,8 @@ impl crate::App {
                     };
                     if let Some((picture, besides)) = picture {
                         self.hold_picture_reply(picture, answer, besides, false, send);
+                    } else if let Some(due) = brought {
+                        self.bringing.hold(due, false, send);
                     } else if let Some(track) = audio {
                         self.send_audio_reply(track, answer, wait, send);
                     } else if let Some(capture) = capture {
