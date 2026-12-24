@@ -21,7 +21,8 @@ Who may send each:
   there, it may send many more than this column shows: [mcp.md](mcp.md) says which it never may.
 
 "Some shapes" means the role may send some of the command's shapes and not others: a playlist by
-its number but not its name, say, or a transition with no direction.
+its number but not its name, say, or a transition with no direction. "At a Room box" means it is the
+computer's alone anywhere else.
 
 ## Show
 
@@ -461,7 +462,7 @@ its number but not its name, say, or a transition with no direction.
 | `front` | `front` | Bring the window to the front, restored if it was minimised. | Computer | The app or the computer |
 | `notices` | `notices` | The notices: information, trouble and questions, each with its answers. | Computer, Control, Buttons, Room, Read | Nothing |
 | `notices answer` | `notices answer 1 outside:reload` | Answer a question, as its button does. | Computer, Control, Room | Something kept |
-| `notices answer` | `notices answer 1 mirror:allow` | Let a device show its screen, or not, as the question's button does. | Computer, Control, Room | A setting |
+| `notices answer` | `notices answer 1 mirror:allow` | Let a device show its screen, or not, as the question's button does. | Computer, Control (at a Room box), Room (at a Room box) | A setting |
 | `notices answer` | `notices answer 1 keychain:try-again` | Read the saved sign-ins macOS kept from SoftPresenter again, as the entry's Try Again does. | Computer | The app or the computer |
 | `notices answer` | `notices answer 1 reports:on` | Send anonymous reports, or not, as the question's button does. | Computer | A setting |
 | `notices answer` | `notices answer 1 agent:allow` | Allow an AI assistant's command that waits on a yes in the window, or not, as the question's button does. | Computer | A setting |

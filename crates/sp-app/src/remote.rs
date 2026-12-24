@@ -2441,7 +2441,8 @@ impl crate::App {
     /// elsewhere its role may send it: what the box's admin keeps
     /// (`policy::refusal_at_a_room_box`), and changing a theme one of the audience screens draws
     /// with as its own, which is that screen's setup ([`App::edits_a_screens_own_theme`]; a room
-    /// phone's anywhere). With its reply's code; `None` when it may.
+    /// phone's anywhere). And on an ordinary computer, to every page and device, what is only a Room
+    /// box's to leave to them (`Opens::only_at_a_box`). With its reply's code; `None` when it may.
     pub(crate) fn refused_at_a_room_box(
         &self,
         role: policy::Role,
@@ -2449,8 +2450,13 @@ impl crate::App {
         args: &[String],
     ) -> Option<(Code, String)> {
         let room_box = self.remote.shared().is_some_and(|shared| shared.is_room_box());
+        let parsed = crate::commands::resolve::resolve(args);
+        if let Some(parsed) = parsed.as_ref().filter(|parsed| parsed.spec.opens.only_at_a_box && !room_box) {
+            let refused = crate::commands::policy::computers_alone(parsed.spec, &parsed.words);
+            return Some((refused.code, refused.words()));
+        }
         if role == Role::Room
-            && let Some(parsed) = crate::commands::resolve::resolve(args)
+            && let Some(parsed) = parsed
         {
             if parsed.spec.opens.room_at_a_box && !room_box {
                 let refused = crate::commands::policy::Refusal {

@@ -178,6 +178,7 @@
   "remote.at_computer.samples": "Die Beispielhintergründe fügst du am Computer hinzu, nicht über die Fernsteuerung.",
   "remote.at_computer.backdrop": "Das Grundbild wird am Computer geändert, nicht auf der Fernsteuerungsseite.",
   "remote.at_computer.prop_design": "Das Aussehen der Requisiten wird am Computer geändert, nicht auf der Fernsteuerungsseite.",
+  "remote.at_computer.mirror": "Ob ein Handy, iPad oder Mac seinen Bildschirm zeigen darf, entscheidest du am Computer, nicht über die Fernsteuerung.",
   "remote.at_computer.reports": "Anonyme Berichte schaltest du am Computer ein oder aus, nicht über die Fernsteuerung.",
   "remote.at_computer.keychain": "Die gespeicherten Anmeldungen liest du am Computer erneut, wo macOS nachfragen kann, nicht über die Fernsteuerung.",
   "remote.at_computer.language": "Die Sprache der App wählst du am Computer, nicht über die Fernsteuerung.",

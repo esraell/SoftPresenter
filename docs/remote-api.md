@@ -1018,7 +1018,8 @@ Refused before they reach the app, with words saying so (read as the app would r
   their list never says where an output sends;
 - **AirPlay**: `mirror …` (switching it on or off, its name, whether each device is asked about).
   The answer to "may this device show its screen?" (`notices answer N mirror:allow|mirror:deny`)
-  is open to a page with Control, and to a room phone at a Room box only;
+  is open at a Room box only, to a page with Control and to a room phone; at any other computer
+  it is decided there (`refused_here`). `inputs.airplay.let_in` says which;
 - **the app's language**: `settings set language=…`;
 - **starting with the computer**: `settings set start_at_login=…` (Settings › About › Start when
   this computer starts, the computer's own sign-in items);

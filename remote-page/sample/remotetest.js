@@ -273,10 +273,12 @@
       change({ inputs: air({ device: 'Anna’s <b>iPhone</b>' }) }); ok('and then whose screen it is, as plain text', /Anna’s <b>iPhone<\/b>/.test(text()) && !tile('b') && !tile('.ap-how') && !tile().classList.contains('ndi-off'));
       i = REMOTE.sent.length; click('media:airtile'); ok('a click shows it, like any other input', sentSince(i).some(x => /^media show /.test(x)));
       change({ notices: [{ id: 31, kind: 'ask', text: 'Anna’s iPhone wants to show its screen.', actions: [{ id: 'mirror:allow', label: 'Allow' }, { id: 'mirror:deny', label: 'Don’t Allow' }] }] });
-      ok('a device that asks can be answered from here', remoteAsks().length === 1 && remoteAsks()[0].actions.map(x => x[0]).join('|') === 'Allow|Don’t Allow');
-      const warns = () => { const box = document.createElement('div'); put(box, html`${remoteAsks()[0].html || remoteAsks()[0].text}`); return /will show at once/.test(box.textContent); };
+      const asked = () => { const box = document.createElement('div'); put(box, html`${remoteAsks()[0].html || remoteAsks()[0].text}`); return box.textContent; };
+      ok('at an ordinary computer a device that asks is let in there, and no button says otherwise', remoteAsks().length === 1 && !remoteAsks()[0].actions.length && /decided at the computer/.test(asked()));
+      change({ inputs: air({ let_in: true }) }); ok('at a room’s own box a device that asks can be answered from here', remoteAsks().length === 1 && remoteAsks()[0].actions.map(x => x[0]).join('|') === 'Allow|Don’t Allow');
+      const warns = () => /will show at once/.test(asked());
       ok('with nothing up that would show it, nothing more is said', !warns());
-      change({ inputs: air({ at_once: true }) }); ok('with an AirPlay box on the screens it says before the tap that the picture shows at once', warns());
+      change({ inputs: air({ let_in: true, at_once: true }) }); ok('with an AirPlay box on the screens it says before the tap that the picture shows at once', warns());
       i = REMOTE.sent.length; A.remoteAnswer(['31', 'mirror:allow']); ok('and the answer goes to the app', sentSince(i).join('|') === 'notices answer 31 mirror:allow');
     } finally { change({ bin: wasBin, inputs: wasInputs || { ndi: 'looking', sources: [] }, notices: wasAsks || [] }); if (state.sheet) closeSheet(); }
   });

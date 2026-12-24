@@ -23405,8 +23405,9 @@ fn a_new_phone_may_take_the_room_once_the_main_lets_go_or_quits() {
 
 /// At a room's box, its phones run AirPlay as they run any video input: they add the tile, let
 /// a device in or turn it away, and show it. The switch stays the computer's: once off there, a
-/// phone can't bring it back by taking the tile away and adding it. On an ordinary computer a
-/// room phone lets nobody in.
+/// phone can't bring it back by taking the tile away and adding it. The box's admin may let a
+/// device in from a page too. On an ordinary computer somebody sits at it: no page and no device
+/// lets anybody in there, whatever its role.
 #[test]
 #[cfg(unix)]
 fn a_room_phone_lets_a_screen_in_at_the_rooms_own_box_only() {
@@ -23435,7 +23436,12 @@ fn a_room_phone_lets_a_screen_in_at_the_rooms_own_box_only() {
         });
         id
     };
-    // One is turned away, the next let in: nothing is on the screens until the phone shows it.
+    // The box's admin answers from a page signed in with the password.
+    mirror.says(&serde_json::json!({"event": "asks", "id": 7, "name": "A visitor"}));
+    let asked = question("A visitor");
+    let mut admin = signed_in_page(&page);
+    ok(&mut admin, 1, &["notices", "answer", &asked, "mirror:deny"]);
+    // By a phone, one is turned away, the next let in: nothing is on the screens until it is shown.
     mirror.says(&serde_json::json!({"event": "asks", "id": 1, "name": "A stranger"}));
     let asked = question("A stranger");
     ok(&mut phone, 2, &["notices", "answer", &asked, "mirror:deny"]);
@@ -23443,7 +23449,7 @@ fn a_room_phone_lets_a_screen_in_at_the_rooms_own_box_only() {
     let asked = question("Anna's iPhone");
     ok(&mut phone, 3, &["notices", "answer", &asked, "mirror:allow"]);
     wait_until(&run, "both answers at the helper", Duration::from_secs(20), || {
-        mirror.heard().contains(r#"{"deny":1}"#) && mirror.heard().contains(r#"{"allow":2}"#)
+        [r#"{"deny":7}"#, r#"{"deny":1}"#, r#"{"allow":2}"#].iter().all(|said| mirror.heard().contains(said))
     });
     mirror.says(&serde_json::json!({"event": "connected", "id": 2, "name": "Anna's iPhone"}));
     mirror.sends(2);
@@ -23463,7 +23469,7 @@ fn a_room_phone_lets_a_screen_in_at_the_rooms_own_box_only() {
     assert_eq!(boxed.ok(&["mirror"]).data["on"], false, "switched off at the computer stays off");
     boxed.quit().assert_clean(&run);
 
-    // An ordinary computer, with a window: the question is not a room phone's to answer.
+    // An ordinary computer, with a window: the question is answered there.
     let other = run.beside();
     let copy = other.start_with(&[], &[("SOFTPRESENTER_MIRROR_HELPER", &program)]);
     let (page, mut phone) = joined_room_phone(&other, &copy);
@@ -23476,10 +23482,43 @@ fn a_room_phone_lets_a_screen_in_at_the_rooms_own_box_only() {
         .as_array()
         .and_then(|all| all.iter().find(|one| one["text"].as_str().is_some_and(|text| text.contains("Tom's iPad"))));
     let asked = asked.expect("the question")["id"].to_string();
-    let refused = page.command(&mut phone, 1, &["notices", "answer", &asked, "mirror:allow"]);
-    assert_eq!((refused["ok"].as_bool(), refused["code"].as_str()), (Some(false), Some("refused_role")), "{refused}");
-    assert!(!mirror.heard().contains(r#"{"allow":9}"#));
+    let mut admin = signed_in_page(&page);
+    let editing = copy.ok(&["remote", "pair", "--editing"]);
+    let token = page.pair(editing.data["code"].as_str().expect("the code"), "A program that edits");
+    let mut program = page.socket(&token);
+    page.send(&mut program, serde_json::json!({"type": "hello"}));
+    assert_eq!(page.receive_type(&mut program, "snapshot")["you"]["role"], "control");
+    for (who, socket) in [("a room phone", &mut phone), ("the admin's page", &mut admin), ("a program", &mut program)] {
+        for (id, answer) in [(11, "mirror:allow"), (12, "mirror:deny")] {
+            let refused = page.command(socket, id, &["notices", "answer", &asked, answer]);
+            assert_eq!(refused["code"], "refused_here", "{who}, {answer}: {refused}");
+        }
+    }
+    assert!(!mirror.heard().contains(r#""allow":9"#) && !mirror.heard().contains(r#""deny":9"#), "{}", mirror.heard());
+    copy.ok(&["notices", "answer", &asked, "mirror:allow"]);
+    wait_until(&other, "the computer's own answer", Duration::from_secs(20), || {
+        mirror.heard().contains(r#"{"allow":9}"#)
+    });
     copy.quit().assert_clean(&other);
+}
+
+/// A page signed in with the password [`joined_room_phone`] sets.
+#[cfg(unix)]
+fn signed_in_page(page: &remote::Page) -> remote::Socket {
+    let origin = page.origin();
+    let headers = [("Origin", origin.as_str()), ("Content-Type", "application/json")];
+    let signed = page.http("POST", "/api/login", &headers, r#"{"password":"a password for this test"}"#);
+    assert_eq!(signed.status, 200, "{}", signed.body);
+    let token = signed
+        .header("set-cookie")
+        .and_then(|cookie| cookie.strip_prefix(&format!("{}=", remote::COOKIE)))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token")
+        .to_owned();
+    let mut socket = page.socket(&token);
+    page.send(&mut socket, serde_json::json!({"type": "hello"}));
+    assert_eq!(page.receive_type(&mut socket, "snapshot")["you"]["role"], "control");
+    socket
 }
 
 /// The remote page switched on in a copy, and a phone let in with the room's code.

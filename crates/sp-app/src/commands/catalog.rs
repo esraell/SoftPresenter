@@ -138,6 +138,9 @@ pub struct Opens {
     /// A room phone may send it to a Room box, never to an ordinary computer room phones have
     /// joined (`App::refused_at_a_room_box`): the media there is the church's own.
     pub room_at_a_box: bool,
+    /// Whichever pages and devices may send it, they may to a Room box alone, where nobody sits at
+    /// the computer; anywhere else it is the computer's (`App::refused_at_a_room_box`).
+    pub only_at_a_box: bool,
     /// A program paired to read may send it: it only reads, asks nothing of the internet, starts
     /// no job and reads none of the computer's folders.
     pub read: bool,
@@ -502,7 +505,14 @@ const fn row(id: &'static str, area: Area, words: &'static [&'static str], acces
         since: SINCE,
         logs: None,
         logged: false,
-        opens: Opens { room: false, room_at_a_box: false, read: false, password: false, by_number: false },
+        opens: Opens {
+            room: false,
+            room_at_a_box: false,
+            only_at_a_box: false,
+            read: false,
+            password: false,
+            by_number: false,
+        },
         run: None,
         song_as_is: false,
         at_a_box: AtABox::Nothing,
@@ -568,6 +578,11 @@ impl Spec {
     /// Open to room phones at a Room box alone (see [`Opens::room_at_a_box`]).
     const fn room_at_a_box(self) -> Self {
         Spec { opens: Opens { room: true, room_at_a_box: true, ..self.opens }, ..self }
+    }
+
+    /// The computer's own but at a Room box (see [`Opens::only_at_a_box`]).
+    const fn only_at_a_box(self) -> Self {
+        Spec { opens: Opens { only_at_a_box: true, ..self.opens }, ..self }
     }
 
     /// Open to room phones (see [`Opens::room`]).
@@ -4047,10 +4062,11 @@ pub const CATALOG: &[Spec] = &[
         .params(&[Param::Name { key: "notice", of: Kind::Notice }, Param::Words { key: "answer", most: 1 }])
         .says("Answer a question, as its button does.")
         .ex(&["notices answer 1 outside:reload", "notices answer 1 drop:add"]).seen(Seen::Always),
-    // Letting a device show its screen: at the computer, from a page with Control, and at a Room
-    // box from its phones, as nobody sits at it. With an AirPlay box on the screens the picture
-    // is seen at once.
+    // Letting a device show its screen is decided at the computer; at a Room box, where nobody
+    // sits, by its pages. With an AirPlay box on the screens the picture is seen at once.
+    // (Without `.room_at_a_box()` it is the box's admin's alone, not all its phones'.)
     row("notices.answer-mirror", Settings, &["notices", "answer"], Configure, NotButtons)
+        .only_at_a_box()
         .room_at_a_box()
         .params(&[Param::Name { key: "notice", of: Kind::Notice }, Param::Words { key: "answer", most: 1 }])
         .says("Let a device show its screen, or not, as the question's button does.")
