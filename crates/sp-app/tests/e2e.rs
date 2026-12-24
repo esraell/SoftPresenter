@@ -12501,6 +12501,59 @@ fn songs_a_pack_replaces_are_copied_first() {
     copy.quit().assert_clean(&run);
 }
 
+/// A song whose last save failed, and is being tried again, is copied before a pack replaces it
+/// both as its file is and as the app has it: the change isn't in the file yet.
+#[test]
+fn a_song_whose_save_fails_is_copied_as_the_app_has_it_before_a_pack_replaces_it() {
+    let name = "a_song_whose_save_fails_is_copied_as_the_app_has_it_before_a_pack_replaces_it";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[]);
+    let file = run.file("Harbour.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "Harbour from home")])).expect("the song's file");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    let pack = run.file("Home.sppack").to_string_lossy().into_owned();
+    copy.ok(&["song", "export", "Harbour", "--to", &pack]);
+    copy.ok(&["song", "words", "Harbour", "[Verse 1]\nHarbour at church"]);
+    wait_until(&run, "the words saved", Duration::from_secs(20), || {
+        song_file_with(&run.data, "Harbour at church").is_some()
+    });
+    // A folder where the save is written fails it on every system.
+    let song = std::fs::read_dir(run.data.join("Songs"))
+        .expect("the songs")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("Harbour at church")))
+        .expect("Harbour's file");
+    let saving = song.with_file_name(format!(".{}.saving", song.file_name().unwrap().to_string_lossy()));
+    std::fs::create_dir_all(&saving).expect("a folder where the save is written");
+    copy.ok(&["song", "words", "Harbour", "[Verse 1]\nHarbour this morning"]);
+    wait_until(&run, "the failure said", Duration::from_secs(15), || {
+        copy.ok(&["notices"]).data.to_string().contains("SoftPresenter tries again in a moment")
+    });
+    copy.ok(&["song", "import", &pack, "--replace"]);
+    let backup = std::fs::read_dir(&run.data)
+        .expect("the data folder")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.to_string_lossy().contains("Backup before replacing "))
+        .expect("the copies");
+    let kept: Vec<String> = std::fs::read_dir(&backup)
+        .expect("the copies")
+        .flatten()
+        .map(|entry| std::fs::read_to_string(entry.path()).expect("a copy"))
+        .collect();
+    assert_eq!(kept.len(), 2, "the file, and the app's own{}", run.context());
+    for words in ["Harbour at church", "Harbour this morning"] {
+        assert!(kept.iter().any(|text| text.contains(words)), "{words}: {kept:?}");
+    }
+    // Once saves can be written again, the pack's version gets there.
+    std::fs::remove_dir(&saving).expect("the folder taken away");
+    wait_until(&run, "the pack's version written", Duration::from_secs(20), || {
+        song_file_with(&run.data, "Harbour from home").is_some()
+    });
+    copy.quit().assert_clean(&run);
+}
+
 /// More than thirty songs imported with a playlist listed wait for the operator's word, as a
 /// drop's do: the notices ask, they are in the library meanwhile, and Add puts them in.
 #[test]

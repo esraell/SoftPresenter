@@ -12364,8 +12364,9 @@ impl App {
         self.finish_saves();
         let songs_to_keep = files.into_iter().map(|(at, file)| {
             let file = file.filter(|file| file.is_file());
-            // The app's version too, while it isn't the file's.
-            let own = file.is_none() || self.unsaved.contains(&at) || self.held_songs.contains(&at);
+            // The app's version too, while it isn't the file's (one whose save failed and is tried
+            // again included).
+            let own = file.as_ref().is_none_or(|file| self.holds_changes(at, file));
             (file, self.show.presentations().get(at).filter(|_| own).cloned())
         });
         let copied = copy_songs_into(&folder, songs_to_keep);
