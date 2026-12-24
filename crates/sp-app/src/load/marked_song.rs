@@ -35,25 +35,27 @@ pub fn is_one(path: &Path) -> bool {
     if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() <= LARGEST) {
         return false;
     }
+    head_of(path, FIRST_READ).is_some_and(|head| sp_model::begins_as_marked_song(&head))
+}
+
+/// The text of a file's first `length` bytes; `None` when it can't be read.
+pub(super) fn head_of(path: &Path, length: u64) -> Option<String> {
     let mut head = Vec::new();
-    let read = std::fs::File::open(path).and_then(|file| file.take(FIRST_READ).read_to_end(&mut head));
-    if read.is_err() {
-        return false;
-    }
+    std::fs::File::open(path).ok()?.take(length).read_to_end(&mut head).ok()?;
     // A letter cut in two at the end isn't a sign of an older encoding.
     if let Err(cut) = std::str::from_utf8(&head)
         && cut.error_len().is_none()
     {
         head.truncate(cut.valid_up_to());
     }
-    sp_model::begins_as_marked_song(&sp_model::decode_text(&head))
+    Some(sp_model::decode_text(&head))
 }
 
 /// The song in the file, handed to `each`, unless `until` says to stop.
 pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Carried)) -> Result<(), Refused> {
     let name = file_name(path);
     let refused = |why: Why| Refused { said: unreadable(&name, &why.words()), why };
-    let Some(bytes) = read_whole(path, until).map_err(refused)? else { return Ok(()) };
+    let Some(bytes) = read_whole(path, LARGEST, until).map_err(refused)? else { return Ok(()) };
     let text = sp_model::decode_text(&bytes);
     let title = if has_ending(path) { title_from_name(path) } else { name.clone() };
     let mut song = sp_model::read_marked_song(&text, &name, &title, &openlyrics::part_name)
@@ -67,8 +69,9 @@ pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Car
     Ok(())
 }
 
-/// The file's bytes, a piece at a time; `None` once `until` says to stop.
-fn read_whole(path: &Path, until: &dyn Fn() -> bool) -> Result<Option<Vec<u8>>, Why> {
+/// The file's bytes, a piece at a time and no more than `largest`; `None` once `until` says to
+/// stop.
+pub(super) fn read_whole(path: &Path, largest: u64, until: &dyn Fn() -> bool) -> Result<Option<Vec<u8>>, Why> {
     const PIECE: u64 = 1024 * 1024;
     let system = |error: std::io::Error| Why::System(error.to_string());
     let mut file = std::fs::File::open(path).map_err(system)?;
@@ -80,7 +83,7 @@ fn read_whole(path: &Path, until: &dyn Fn() -> bool) -> Result<Option<Vec<u8>>, 
         if file.by_ref().take(PIECE).read_to_end(&mut bytes).map_err(system)? == 0 {
             return Ok(Some(bytes));
         }
-        if bytes.len() as u64 > LARGEST {
+        if bytes.len() as u64 > largest {
             return Err(Why::Reader(Reason::DocumentTooLarge));
         }
     }

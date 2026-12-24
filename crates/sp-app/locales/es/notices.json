@@ -520,6 +520,7 @@
   "notices.import.reason.song_too_long": "una de sus canciones es demasiado larga",
   "notices.import.reason.document_too_large": "el archivo es demasiado grande para ser una canción",
   "notices.import.reason.document_damaged": "el archivo está dañado o no es un documento de canción",
+  "notices.import.reason.unknown_form": "está guardado en una forma que SoftPresenter no conoce",
   "notices.import.reason.not_openlyrics": "el archivo está dañado o no es un archivo de canción OpenLyrics",
   "notices.import.reason.no_slides": "no tiene diapositivas, o no es un documento de canción",
   "notices.import.reason.no_words_or_pictures": "no tiene letra ni imágenes, o no es un documento de canción",

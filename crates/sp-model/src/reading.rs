@@ -11,6 +11,9 @@ pub type PartNames<'a> = &'a dyn Fn(&'static str, Option<u32>) -> String;
 
 /// The most slides one song gives.
 pub(crate) const MOST_SLIDES: usize = 2_000;
+/// The most text one song gives, in bytes. A slide can be used by many parts, so it is added up
+/// before the slides are made.
+pub(crate) const MOST_TEXT: usize = 4 * 1024 * 1024;
 /// The most parts an order of singing has.
 pub(crate) const MOST_IN_ORDER: usize = 2_000;
 

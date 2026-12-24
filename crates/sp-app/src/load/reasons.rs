@@ -170,6 +170,9 @@ pub fn words(reason: &Reason) -> String {
         Reason::DocumentDamaged => {
             fixed(t("notices.import.reason.document_damaged", "the file is damaged or isn't a song document"))
         }
+        Reason::UnknownForm => {
+            fixed(t("notices.import.reason.unknown_form", "it is saved in a form SoftPresenter doesn't know"))
+        }
         Reason::NoSlides => {
             fixed(t("notices.import.reason.no_slides", "it has no slides in it, or isn't a song document"))
         }
