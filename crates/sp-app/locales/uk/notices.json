@@ -403,7 +403,7 @@
   "notices.outside.reloaded": "{name} перечитано з файлу.",
   "notices.outside.kept": "Збережено версію SoftPresenter для {name}.",
   "notices.words.in_a_copy": "{name} змінено деінде. Введені вами слова збережено в {copy}.",
-  "notices.words.left_out": "{name}: слайди об’єднуються в один. Від наступного не лишається: {things}. «Скасувати» поверне це.",
+  "notices.words.left_out": "{name}: слайди об’єднуються в один. Від наступного не лишається: {things}. «Відмінити» поверне це.",
   "notices.words.left_out.picture": "картинка",
   "notices.words.left_out.boxes": "текстові поля й фігури",
   "notices.words.left_out.look": "вигляд",
