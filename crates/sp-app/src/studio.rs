@@ -13090,6 +13090,7 @@ pub mod tests {
                     "Scaling",
                     "Use as Backdrop",
                     file_window::label(),
+                    "Copy into the Library",
                     "Move Earlier",
                     "Move Later",
                     "Delete\u{2026}",
@@ -14611,7 +14612,8 @@ pub mod tests {
             for n in 0..30 {
                 last = toolbar_when(&ctx, &show, state, f64::from(n) * 0.1, 1280.0, sunday.time());
             }
-            (last.1.iter().any(|words| words.contains("Doors")), last.0)
+            // (The bar writes a timer's name in capitals.)
+            (last.1.iter().any(|words| words.contains("DOORS")), last.0)
         };
         let (there, again) = drawn(&mut state);
         assert!(!there);

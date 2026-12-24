@@ -1058,6 +1058,7 @@ mod tests {
             ("notices.answer-camera", SETTING),
             ("notices.answer-reports", SETTING),
             ("notices.answer-agent", "an assistant's question is the person's to answer"),
+            ("notices.answer-copies", "as `media copy`: a room phone adds media, but doesn't fill the computer's disk"),
         ];
         let rights =
             |spec: &Spec| (spec.reach, spec.opens.room, spec.opens.room_at_a_box, spec.opens.read, spec.opens.password);

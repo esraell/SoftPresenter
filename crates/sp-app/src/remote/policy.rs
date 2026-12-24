@@ -2215,6 +2215,7 @@ mod tests {
         "ready",
         "show-picked",
         "stage.layout-delete",
+        "media.copy",
         "timer.delete",
         "value.list",
         "value.set",

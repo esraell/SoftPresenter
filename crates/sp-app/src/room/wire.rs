@@ -721,14 +721,17 @@ pub(crate) mod tests {
         assert_eq!(rebuilt.media_fit, frame.media_fit);
         assert!(received.frame.left_out.is_empty());
 
-        let restored_overlay = received.overlay.into_overlay();
+        let mut restored_overlay = received.overlay.into_overlay();
         // Slice 1 sends a timer's settings, not its running time: on the main it has run on five
         // seconds later; on the box it shows what a stopped timer shows, then as now.
         let later = now + std::time::Duration::from_secs(5);
         assert_ne!(overlay.timers[0].value(later, 0), overlay.timers[0].value(now, 0), "the main's timer runs");
         assert_eq!(restored_overlay.timers[0].value(later, 0), restored_overlay.timers[0].value(now, 0));
+        // (Both set back: that somebody set one back isn't sent either, and only the main asks it, of a
+        // timer that counts by itself on its days.)
         let mut expected = overlay;
         expected.timers[0].reset(0);
+        restored_overlay.timers[0].reset(0);
         assert_eq!(restored_overlay, expected);
 
         // The same theme, read back, makes the same document; the same Arc isn't made again.
