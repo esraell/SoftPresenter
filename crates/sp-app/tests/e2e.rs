@@ -10879,6 +10879,44 @@ fn a_song_file_shows_only_the_pictures_and_videos_of_this_computer() {
     assert_held(&opened, &["Rain.png"]);
 }
 
+/// One opened with the app and on the screens, its file changed by another program: nothing on the
+/// screens moves by itself. Read again when asked, the slide on them is still the same one, wherever it
+/// now is, and what the file names elsewhere is left out as at the opening.
+#[test]
+fn a_song_file_on_screen_changed_outside_waits_and_is_held_when_read_again() {
+    let name = "a_song_file_on_screen_changed_outside_waits_and_is_held_when_read_again";
+    let Some(run) = Run::new(name) else { return };
+    let mut song = sp_model::parse_song_text("Morning Star", "[Verse 1]\nFirst\n\n[Verse 2]\nSecond");
+    let file = run.file("Morning Star.sppres");
+    std::fs::write(&file, sp_model::to_json(&song)).expect("the song file");
+    let (child, err) = run.spawn_with(&[&file.to_string_lossy()], &[LOOK_OFTEN]);
+    let mut copy = Copy { run: &run, child, exit: None, err };
+    copy.wait_until_it_answers();
+    copy.ok(&["go", "Morning Star", "2"]);
+    copy.assert_live("Morning Star", 2);
+    // A verse before the others, and a picture from a server on the slide that is on the screens.
+    let sky = sp_model::Object::image("//server.invalid/share/Sky.png".to_owned(), "Box".to_owned(), 16, 9);
+    song.groups[1].slides[0].objects.push(sky);
+    let before = sp_model::parse_song_text("Before", "[Intro]\nBefore the first").groups;
+    song.groups.splice(0..0, before);
+    std::fs::write(&file, sp_model::to_json(&song)).expect("changed outside");
+    wait_until(&run, "the question", COMES_IN, || asked_about_files(&copy) == 1);
+    another_comes_in(&run, &copy, "Beta");
+    copy.assert_live("Morning Star", 2);
+    let told = || copy.ok(&["notices"]).data.to_string();
+    let missing = "Morning Star: not on this computer: Sky.png.";
+    assert!(!told().contains(missing), "told of a version not taken: {}", told());
+    copy.ok(&["song", "reload", "Morning Star", "--now"]);
+    copy.assert_live("Morning Star", 3);
+    assert!(told().contains(missing) && asked_about_files(&copy) == 0, "{}", told());
+    copy.ok(&["song", "rename", "Morning Star", "to", "Evening Star"]);
+    copy.assert_live("Evening Star", 3);
+    copy.quit().assert_clean(&run);
+    let saved = std::fs::read_to_string(&file).expect("the song's file");
+    assert!(saved.contains("Evening Star") && saved.contains("Sky.png"), "{saved}");
+    assert!(!saved.contains("server.invalid"), "{saved}");
+}
+
 #[test]
 fn import_files_land_after_the_open_item_or_at_the_end_and_undo_together() {
     let Some(run) = Run::new("import_files_land_after_the_open_item_or_at_the_end_and_undo_together") else { return };
