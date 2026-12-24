@@ -255,7 +255,9 @@ impl Desk<'_> {
     fn steps_follow_history(&mut self) {
         let Some(state) = self.state.as_mut() else { return };
         for (steps, redo) in [(&mut state.edit_steps, false), (&mut state.edit_redo, true)] {
-            steps.retain(|step| !matches!(step, EditStep::Song(taken) if !self.history.has_song_step(redo, *taken)));
+            steps.retain(
+                |step| !matches!(step, EditStep::Song { step, .. } if !self.history.has_song_step(redo, *step)),
+            );
         }
     }
 }
@@ -297,8 +299,10 @@ fn put_in(desk: &mut Desk, change: &Change, who: Who) -> Result<Landed, String> 
     let rules = kind.rules();
     let editing = desk.state.as_ref().is_some_and(|state| state.editing.is_some());
     // What it runs on from is the last thing done: with the editor open, by the editor's order.
-    let last =
-        desk.state.as_ref().is_none_or(|state| !editing || matches!(state.edit_steps.last(), Some(EditStep::Song(_))));
+    let last = desk
+        .state
+        .as_ref()
+        .is_none_or(|state| !editing || matches!(state.edit_steps.last(), Some(EditStep::Song { .. })));
     let runs_on = last && desk.history.peek_own() == Some(at);
     match rules.undo {
         // The draft keeps its own steps. Those of the Service view from before the editor opened
@@ -306,9 +310,9 @@ fn put_in(desk: &mut Desk, change: &Change, who: Who) -> Result<Landed, String> 
         Undo::Draft if editing => desk.history.forget_before(at, desk.edit_mark),
         Undo::RunsOn if runs_on => {}
         Undo::Step | Undo::Draft | Undo::RunsOn => {
-            let taken = desk.history.remember(at, was.clone());
+            let step = desk.history.remember(at, was.clone());
             if let Some(state) = desk.state.as_mut().filter(|_| editing) {
-                state.edit_steps.push(EditStep::Song(taken));
+                state.edit_steps.push(EditStep::Song { song: at, step });
                 state.edit_redo.clear();
             }
         }

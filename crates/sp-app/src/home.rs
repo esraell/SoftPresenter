@@ -388,18 +388,20 @@ pub struct HomeState {
     pub playlist_scroll_to: Option<usize>,
     /// The Edit view's undo order, newest last: each step a change to the slide being edited
     /// (undone by the draft) or to the song's slides (moved, pasted, deleted; undone by the
-    /// app); and the steps undone, to redo. The draft the slide's steps belong to.
+    /// app); and the steps undone, to redo.
     pub edit_steps: Vec<EditStep>,
     pub edit_redo: Vec<EditStep>,
-    pub edit_steps_draft: u64,
+    /// The draft the slide's steps belong to (its serial), and its song's place.
+    pub edit_steps_of: Option<(u64, usize)>,
     /// Whether the app's one history (the Service view's) has a step to undo, and one to redo: set
     /// by the app before each frame and after its work, so Undo and Redo are greyed when there is
     /// nothing to take back (see [`HomeState::can_undo`]).
     pub show_history: (bool, bool),
     /// Asked of the app: undo (false) or redo (true) the song's last change of its slides.
     pub song_undo: Option<bool>,
-    /// Asked of the app: this song's changes can no longer be undone safely; drop them.
-    pub forget_song_history: Option<usize>,
+    /// Asked of the app: this song's steps before this number can no longer be undone safely; drop
+    /// them (`drop_slide_steps`).
+    pub forget_song_history: Option<(usize, u64)>,
     /// Asked of the app: drop what the song's history could redo, as a change was made.
     pub clear_song_redo: bool,
     /// A change to a slide asked for from its menu.
@@ -2805,7 +2807,7 @@ impl Default for HomeState {
             playlist_scroll_to: None,
             edit_steps: Vec::new(),
             edit_redo: Vec::new(),
-            edit_steps_draft: 0,
+            edit_steps_of: None,
             show_history: (false, false),
             song_undo: None,
             forget_song_history: None,
@@ -3722,7 +3724,7 @@ impl HomeState {
         }
         let Some(draft) = self.editing.as_ref() else { return false };
         let steps = if redo { &self.edit_redo } else { &self.edit_steps };
-        matches!(steps.last(), Some(EditStep::Song(_) | EditStep::Deleted | EditStep::ThemePicture))
+        matches!(steps.last(), Some(EditStep::Song { .. } | EditStep::Deleted | EditStep::ThemePicture))
             || if redo { draft.can_redo() } else { draft.can_undo() }
     }
 
@@ -5440,13 +5442,15 @@ fn edit_view(
     let theme = stage_theme.as_ref().unwrap_or(theme);
     // Another slide opened (or the same one again): the old draft's own steps went with it.
     if let Some(draft) = state.editing.as_ref()
-        && draft.serial != state.edit_steps_draft
+        && state.edit_steps_of.is_none_or(|(serial, _)| serial != draft.serial)
     {
-        if drop_slide_steps(&mut state.edit_steps) {
-            state.forget_song_history = Some(draft.at.presentation);
+        // The song left, which the new draft may not be of (Add Slide on another song).
+        let left = state.edit_steps_of.map_or(draft.at.presentation, |(_, song)| song);
+        if let Some(before) = drop_slide_steps(&mut state.edit_steps, left) {
+            state.forget_song_history = Some((left, before));
         }
         state.edit_redo.clear();
-        state.edit_steps_draft = draft.serial;
+        state.edit_steps_of = Some((draft.serial, draft.at.presentation));
         if let Some(edit) = state.theme_edit.as_mut() {
             edit.picture_undo.clear();
             edit.picture_redo.clear();
@@ -5736,7 +5740,7 @@ fn edit_view(
         // deleted), or something deleted from the list (a template, prop, layout or version).
         // `HomeState::can_undo` says the same, for the buttons that are greyed without one.
         let apps = |step: Option<&EditStep>| {
-            step.copied().filter(|step| matches!(step, EditStep::Song(_) | EditStep::Deleted))
+            step.copied().filter(|step| matches!(step, EditStep::Song { .. } | EditStep::Deleted))
         };
         if undo && (!keys_taken || undo_new_box || typing_on_slide) {
             if state.edit_steps.last() == Some(&EditStep::ThemePicture)
@@ -7736,30 +7740,36 @@ pub enum EditStep {
     Slide,
     /// The background picture behind all of a theme's templates.
     ThemePicture,
-    /// A change to a song (its slides moved, pasted, deleted), which the app undoes: the number its
-    /// history has the step by (`ShowHistory::remember`).
-    Song(u64),
+    /// A change to a song (its slides moved, pasted, deleted), which the app undoes: the
+    /// song's place, and the number the history has the step by (`ShowHistory::remember`).
+    Song { song: usize, step: u64 },
     /// Something deleted from one of the Edit view's lists (a template, a prop, a stage layout,
     /// a theme's version), which the app puts back from its one history (see `removed`).
     Deleted,
 }
 
 /// When the slide being edited is left (another opened, or the editor closed), its own steps
-/// go with it. The song's steps stay, unless the slide was changed after one of them: undoing
-/// that step would bring the song back as it was before, losing the change, so they go too.
-/// What was deleted from a list always stays. True when the song's steps went, and the app
-/// should drop them.
-pub fn drop_slide_steps(steps: &mut Vec<EditStep>) -> bool {
-    let changed_after = steps
-        .iter()
-        .rposition(|step| matches!(step, EditStep::Song(_)))
-        .is_some_and(|last| steps[last + 1..].contains(&EditStep::Slide));
-    if changed_after {
-        steps.retain(|step| *step == EditStep::Deleted);
-    } else {
-        steps.retain(|step| !matches!(step, EditStep::Slide | EditStep::ThemePicture));
-    }
-    changed_after
+/// go with it. So do the steps of its song (at `left`) from before its last change: undoing one of
+/// them would bring the song back as it was then, losing the change. The song's later steps have
+/// the change in them and stay, as do another song's and what was deleted from a list. Returns the
+/// number after the last of the song's steps that went, before which the app should let go of the
+/// song's steps too (`ShowHistory::forget_before`).
+pub fn drop_slide_steps(steps: &mut Vec<EditStep>, left: usize) -> Option<u64> {
+    let last_change = steps.iter().rposition(|step| *step == EditStep::Slide).unwrap_or(0);
+    let (mut place, mut before) = (0, None);
+    steps.retain(|step| {
+        let earlier = place < last_change;
+        place += 1;
+        match step {
+            EditStep::Slide | EditStep::ThemePicture => false,
+            EditStep::Song { song, step } if *song == left && earlier => {
+                before = before.max(Some(*step + 1));
+                false
+            }
+            EditStep::Song { .. } | EditStep::Deleted => true,
+        }
+    });
+    before
 }
 
 /// A change to one slide asked for from its right-click menu. The app makes it.
@@ -14730,16 +14740,44 @@ mod tests {
 
     #[test]
     fn leaving_a_slide_drops_the_songs_steps_only_when_the_slide_changed_after_them() {
-        use EditStep::Slide as S;
-        const G: EditStep = EditStep::Song(1);
-        // Moved, then the slide edited: undoing the move would lose the edit, so all go.
-        let mut steps = vec![S, G, S];
-        assert!(drop_slide_steps(&mut steps));
-        assert!(steps.is_empty());
-        // Edited, then moved: the move's copy of the song has the edit; it stays.
-        let mut steps = vec![S, G];
-        assert!(!drop_slide_steps(&mut steps));
-        assert_eq!(steps, [G]);
+        use EditStep::{Deleted as D, Slide as S};
+        let its = |step| EditStep::Song { song: 0, step };
+        let other = EditStep::Song { song: 1, step: 9 };
+        for (steps, before, stay) in [
+            // Moved, then the slide edited: undoing the move would lose the edit.
+            (vec![S, its(0), S], Some(1), vec![]),
+            // Edited, then moved: the move's copy of the song has the edit; it stays.
+            (vec![S, its(0)], None, vec![its(0)]),
+            // Moved, edited, then another slide deleted: only the move goes.
+            (vec![its(0), S, its(1), D], Some(1), vec![its(1), D]),
+            (vec![its(0), its(1), S, its(2), S, its(3)], Some(3), vec![its(3)]),
+            // Another song's steps stay, before the edit or after it, and say nothing of this one's.
+            (vec![its(0), S, other], Some(1), vec![other]),
+            (vec![other, S, its(0)], None, vec![other, its(0)]),
+            (vec![other, S], None, vec![other]),
+        ] {
+            let mut left = steps.clone();
+            assert_eq!((drop_slide_steps(&mut left, 0), left), (before, stay), "{steps:?}");
+        }
+    }
+
+    /// A slide of one song moved, its words typed in, then Add Slide on another song, whose new slide
+    /// opens: Undo then has the other song's step and none of the first's, so the words typed stay.
+    /// (The first song's step stayed, and Undo pressed twice took them back with it.)
+    #[test]
+    fn add_slide_on_another_song_leaves_no_step_that_would_take_back_words_typed() {
+        let (mut show, mut state) = song_open(&[("Verse 1", 2)], 0);
+        let lantern = show.add_presentation(Arc::new(parse_song_text("Lantern", "Light\n")));
+        let ctx = egui::Context::default();
+        frame_events(&ctx, &show, &mut state, Vec::new(), 0.0);
+        let moved = EditStep::Song { song: 0, step: 0 };
+        let added = EditStep::Song { song: lantern, step: 1 };
+        // As `App::handle_songs` leaves it: the slide's step kept, the other song's slide open.
+        state.edit_steps = vec![moved, EditStep::Slide, added];
+        state.editing = EditDraft::of(&show, SlideRef { presentation: lantern, slide: 0 });
+        frame_events(&ctx, &show, &mut state, Vec::new(), 0.1);
+        assert_eq!(state.forget_song_history, Some((0, 1)), "the song left, not the one opened");
+        assert_eq!(state.edit_steps, [added]);
     }
 
     #[test]
@@ -15164,11 +15202,11 @@ mod tests {
         };
         run(&mut state, Vec::new());
         // A move, as the app notes it.
-        state.edit_steps.push(EditStep::Song(0));
+        state.edit_steps.push(EditStep::Song { song: 0, step: 0 });
         let z = |modifiers| Event::Key { key: Key::Z, physical_key: None, pressed: true, repeat: false, modifiers };
         run(&mut state, vec![z(Modifiers::COMMAND)]);
         assert_eq!(state.song_undo, Some(false), "the app is asked to undo the move");
-        assert_eq!(state.edit_redo, [EditStep::Song(0)]);
+        assert_eq!(state.edit_redo, [EditStep::Song { song: 0, step: 0 }]);
         state.song_undo = None;
         run(&mut state, vec![z(Modifiers::COMMAND | Modifiers::SHIFT)]);
         assert_eq!(state.song_undo, Some(true), "and to redo it");
@@ -20242,7 +20280,7 @@ mod tests {
         let (_, mut state) = song_open(&[("Verse 1", 2)], 0);
         // The Edit view: the open draft's own steps.
         assert!(!state.can_undo(false) && !state.can_undo(true));
-        state.edit_steps.push(EditStep::Song(0));
+        state.edit_steps.push(EditStep::Song { song: 0, step: 0 });
         assert!(state.can_undo(false) && !state.can_undo(true));
         state.edit_steps.clear();
         state.edit_redo.push(EditStep::Deleted);
@@ -22877,12 +22915,12 @@ mod tests {
         let names: Vec<&str> = changed.groups.iter().map(|group| group.name.as_str()).collect();
         assert_eq!(names, ["Verse 1", "Bridge", "Chorus"]);
         assert_eq!(changed.slide(1).map(|(_, slide)| slide.id), song.slide(1).map(|(_, slide)| slide.id));
-        state.edit_steps.push(EditStep::Song(0));
+        state.edit_steps.push(EditStep::Song { song: 0, step: 0 });
         // Undo in the editor takes that step back before any earlier change to the slide.
         time += 0.1;
         frame_events(&ctx, &show, &mut state, pressed(Key::Z, Modifiers::COMMAND), time);
         assert_eq!(state.song_undo, Some(false), "Undo asks the app to put the song's groups back");
-        assert_eq!(state.edit_redo, [EditStep::Song(0)], "and Redo can change the group again");
+        assert_eq!(state.edit_redo, [EditStep::Song { song: 0, step: 0 }], "and Redo can change the group again");
     }
 
     /// The controls that took a click in the frame `ctx` drew last, on the line of `caption`
