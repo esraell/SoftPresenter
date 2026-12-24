@@ -69,27 +69,30 @@ function brDraw() {
   if (state.mode !== 'bible' || !REMOTE.on) return;
   const m = phBR();
   if (!$('brBody')) {
-    put('slides', html`<div class="bn-top"><div class="reader-h bi-head bn-head br-head"><div class="bi-look"><input class="field" id="bRef" placeholder="John 3:16-18 · Пс 22 · or words to search" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="A book, chapter and verse"></div><span id="brKeys" class="br-keys"></span></div><div id="brSays"></div></div><div id="brBody"></div>`);
-    new ResizeObserver(([e]) => $('slides').style.setProperty('--bi-top', e.target.offsetHeight + 'px')).observe($('slides').querySelector('.bn-top'));      // the title stays under the keys, on one line or two
+    put('slides', html`<div class="bn-top"><div class="reader-h bi-head bn-head br-head"><div class="bi-look"><input class="field" id="bRef" placeholder="John 3:16 · Пс 22 · or words" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="A book, chapter and verse"></div><span id="brKeys" class="br-keys"></span></div><div id="brHead"></div><div id="brSays"></div></div><div id="brBody"></div>`);
     brNow.drawn = null; $('bRef').value = m.typed || (m.found ? m.found.passage : ''); $('bRef').addEventListener('input', () => { phBSet($('bRef').value); brDraw(); }); }
   phBMind(m); brRead();
   const f = m.found, looking = !!m.want, ready = phBReady(), pl = frontPl(), nx = phBNext(), other = !!f && phBTyped() !== f.passage;
-  phBPart('brKeys', [looking && phBTyped() === m.want.ref, looking, B().lists, B().view, ready && f.passage, pl && pl.id], () => html`<button class="btn" data-a="phBLook" ${{ disabled: looking && phBTyped() === m.want.ref }}>${looking ? 'Looking…' : 'Look Up'}</button>
+  phBPart('brKeys', [looking && phBTyped() === m.want.ref, looking, B().lists, B().view, ready, pl && pl.id], () => html`<button class="btn" data-a="phBLook" ${{ disabled: looking && phBTyped() === m.want.ref }}>${looking ? 'Looking…' : 'Look Up'}</button>
       ${B().lists ? '' : html`<button class="btn" data-a="bibleLists">Books</button>`}${seg([['page', 'Page'], ['slides', 'Slides']], B().view, 'bibleView')}<span class="sp"></span>
-      <button class="btn bn-addb" data-a="brAdd" data-m="brAdd" title="Right-click for another playlist" ${{ disabled: !ready }}>${I.plus} <span>Add to Playlist</span></button>
-      <button class="btn primary br-show" data-a="phBShow" ${{ disabled: !ready }}><b>Show</b>${ready ? html` <span class="rm-content">${f.passage}</span>` : ''}</button>`);
-  phBPart('brSays', [m.why, nx], () => [m.why ? html`<p class="note" role="status">${m.why}</p>` : '', nx ? html`<p class="note br-next">${phBNextSays(nx)}</p>` : '']);
-  brBody(m, f, other); brLeft();
+      <button class="btn bn-addb" data-a="brAdd" data-m="brAdd" title="Right-click for another playlist" ${{ disabled: !ready }}>${I.plus} <span>Add to Playlist</span></button>`);
+  brHead(m, f, other, ready);
+  phBPart('brSays', [m.why, nx], () => [m.why ? html`<p class="br-say" role="status">${m.why}</p>` : '', nx ? html`<p class="br-say br-next">${phBNextSays(nx)}</p>` : '']);
+  brBody(m, f); brLeft();
 }
-function brBody(m, f, other) {
-  const again = other || m.hits ? html`<span class="sp"></span><button class="btn" data-a="phBAgain">Open Again</button>` : '';
-  if (m.hits) { const mixed = m.hits.verses.some(v => v.bible !== m.hits.verses[0].bible), n = m.hits.verses.length;
-    return phBPart('brBody', ['hits', m.hits, !!f], () => { brNow.drawn = null; return html`<h1 class="bi-title"><span class="rm-content">“${m.hits.words}”</span><span class="pill">${`${n} ${n === 1 ? 'verse' : 'verses'}`}</span>${f ? again : ''}</h1>
-      ${m.hits.verses.map((v, k) => html`<div class="bi-hit"><button class="verse" data-a="phBHit:${k}"><span class="v">${v.verse}${mixed ? html` ${v.bible}` : ''}</span><span class="t">${v.words}</span></button></div>`)}`; }); }
-  if (!f) return phBPart('brBody', ['none'], () => html`<p class="note">Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.</p>`);
+// What is open, and Show beside it: nothing here changes with what is on screen, so Show stays the same key under a finger
+function brHead(m, f, other, ready) {
+  const again = f && (other || m.hits) ? html`<button class="btn" data-a="phBAgain">Open Again</button>` : '', n = m.hits ? m.hits.verses.length : 0;
+  phBPart('brHead', m.hits ? ['hits', m.hits.words, n, !!f] : f ? [f.passage, f.bibles, other, ready] : [], () => m.hits
+    ? html`<h1 class="bi-title"><span class="rm-content">“${m.hits.words}”</span><span class="pill">${`${n} ${n === 1 ? 'verse' : 'verses'}`}</span><span class="sp"></span>${again}</h1>`
+    : f ? html`<h1 class="bi-title"><span class="rm-content">${f.passage}</span><span class="pill rm-content">${f.bibles.map(b => String(b).toUpperCase()).join(' + ')}</span><span class="sp"></span>${again}<button class="btn primary br-show" data-a="phBShow" ${{ disabled: !ready }}><b>Show</b>${ready ? html` <span class="rm-content">${f.passage}</span>` : ''}</button></h1>` : '');
+}
+function brBody(m, f) {
+  if (m.hits) { const mixed = m.hits.verses.some(v => v.bible !== m.hits.verses[0].bible);
+    return phBPart('brBody', ['hits', m.hits], () => { brNow.drawn = null; return html`${m.hits.verses.map((v, k) => html`<div class="bi-hit"><button class="verse" data-a="phBHit:${k}"><span class="v">${v.verse}${mixed ? html` ${v.bible}` : ''}</span><span class="t">${v.words}</span></button></div>`)}`; }); }
+  if (!f) return phBPart('brBody', ['none'], () => html`<p class="br-say">Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.</p>`);
   const rows = brRows(), up = phBUp(), live = sl => !!up && brSame({ group: '', words: up }, { group: '', words: sl.words }), slides = B().view === 'slides';
-  phBPart('brBody', [f.passage, f.bibles, rows, up, slides, other], () => html`<h1 class="bi-title"><span class="rm-content">${f.passage}</span><span class="pill rm-content">${f.bibles.map(b => String(b).toUpperCase()).join(' + ')}</span>${again}</h1>
-    ${slides ? html`<div class="grid">${rows.flatMap((row, at) => row.slides.map(sl => html`<button class="slide ${live(sl) ? 'live' : ''} ${row.on ? 'inrange' : ''}" data-a="brVerse:${at}">${thumb(wordsSlideFrom({ words: sl.words, group: sl.group }), { kind: 'songs' })}<div class="strip"><span class="n">${row.label}</span><i class="dot"></i><span class="lbl rm-content">${sl.group}</span></div></button>`))}</div>`
+  phBPart('brBody', [f.passage, rows, up, slides], () => html`${slides ? html`<div class="grid">${rows.flatMap((row, at) => row.slides.map(sl => html`<button class="slide ${live(sl) ? 'live' : ''} ${row.on ? 'inrange' : ''}" data-a="brVerse:${at}">${thumb(wordsSlideFrom({ words: sl.words, group: sl.group }), { kind: 'songs' })}<div class="strip"><span class="n">${row.label}</span><i class="dot"></i><span class="lbl rm-content">${sl.group}</span></div></button>`))}</div>`
       : rows.map((row, at) => { const lines = row.slides.map(sl => brWords(sl.words)), many = Math.max(...lines.map(l => l.length));
         return html`<button class="verse ${row.slides.some(live) ? 'live' : ''} ${row.on ? 'inrange' : ''}" data-a="brVerse:${at}" aria-pressed="${row.on}"><span class="v">${row.label}</span><span class="t">${Array.from({ length: many }, (_, n) => { const says = lines.map(l => l[n] || '').filter(Boolean).join(' '); return n ? html`<i>${says}</i>` : says; })}</span></button>`; })}`);
   if (slides) fitAll($('brBody'));
@@ -160,6 +163,6 @@ A.brAdd = async ([id]) => {
 M.brAdd = () => phBReady() ? DOC.playlists.filter(p => p.front || Number.isSafeInteger(p.num)).map(p => ({ t: `Add to Playlist “${p.name}”`, f: () => A.brAdd([p.id]) })) : [];
 
 /* ───────── which page the Bible opens on ───────── */
-// A narrow window and a phone have the phone's Bible page, a wide one this one; a window made narrow goes on in the other with the same passage (PH_NARROW, in main.js, draws the page again).
+// A narrow window and a phone have the phone's Bible page, a wide one this one; a window made narrow or wide goes on in the other with the same passage and back (PH_NARROW, in main.js).
 remoteWrapA('mode', (orig, [m]) => m === 'bible' && phApp() ? A.phBible() : orig([m]));
 remoteWrap('render', orig => { const phone = state.mode === 'bible' && phApp(); if (phone) state.mode = 'show'; orig(); if (phone) A.phBible(); });

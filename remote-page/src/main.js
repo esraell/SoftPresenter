@@ -443,7 +443,7 @@ A.phView = ([v]) => phView(v);
       if (l.top >= b.top && l.bottom <= b.bottom && by > 0) box.scrollTop += by; } };
   addEventListener('DOMContentLoaded', () => { new MutationObserver(() => { if (!due) { due = true; requestAnimationFrame(mark); } }).observe($('slides'), { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] }); mark(); }); if (document.readyState !== 'loading') dispatchEvent(new Event('DOMContentLoaded')); }
 // A tap on the phone's small picture of what is on screen makes it wide.
-const PH_NARROW = matchMedia(PH_QUERY); PH_NARROW.addEventListener('change', () => { if (phBRemote() && state.mode === 'bible') render(); });
+const PH_NARROW = matchMedia(PH_QUERY); PH_NARROW.addEventListener('change', () => { if (!phBRemote()) return; if (state.mode === 'bible') render(); else if (!phApp() && document.body.dataset.ph === 'bible') A.mode(['bible']); });      // the Bible stays open as the window goes from one page to the other
 { let from = null;      // a press and a release in one spot, not a click: a phone sends no click for a picture
   document.addEventListener('pointerdown', e => { from = PH_NARROW.matches && document.body.classList.contains('ph2') && e.target.closest('#program .monitor') ? [e.clientX, e.clientY] : null; });
   document.addEventListener('pointerup', e => { if (from && Math.hypot(e.clientX - from[0], e.clientY - from[1]) < 12 && e.target.closest('#program .monitor')) document.body.classList.toggle('ph-wide'); from = null; }); }

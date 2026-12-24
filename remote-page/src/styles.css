@@ -2178,8 +2178,12 @@ body.login { display: grid; grid-template: 1fr / 1fr; place-items: center; heigh
 .bn-moreb.btn { gap: 6px; } .bn-addb { white-space: nowrap; }
 /* The same page with the app behind it (bible-remote.js): Look Up and Show beside the prototype's own keys; on a narrow window they take a second line */
 .br-head { flex-wrap: wrap; } .br-keys { display: contents; } .br-keys > .btn, .br-keys > .seg { flex: none; white-space: nowrap; }
-.br-show { max-width: 260px; } .br-show > span { overflow: hidden; text-overflow: ellipsis; } .reader #brSays .note { padding: 0 12px 8px; }
-.br-next b { color: var(--ink); } .br-next em { display: block; font-style: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.br-head .field::placeholder { text-overflow: ellipsis; } .br-head .field:placeholder-shown { text-overflow: ellipsis; }
+.br-keys > .btn[disabled], .bi-title > .btn[disabled] { opacity: .4; cursor: default; pointer-events: none; }
+.bn-top .bi-title { position: static; flex-wrap: wrap; row-gap: 6px; } .bi-title > .btn { letter-spacing: 0; white-space: nowrap; }
+.br-show { max-width: 260px; } .br-show > span { overflow: hidden; text-overflow: ellipsis; }
+.br-say { margin: 0; padding: 4px 12px 8px; max-width: 780px; color: var(--dim); font-size: 13px; line-height: 1.45; } .br-next { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.br-next b { margin: 0 4px; color: var(--ink); } .br-next em { font-style: normal; color: var(--faint); } #brBody { padding-top: 14px; } #brBody .verse, #brBody .slide { scroll-margin-top: 170px; }
 .bi-title .bn-bibs { vertical-align: middle; margin-left: 12px; font-size: 13px; letter-spacing: 0; font-weight: 400; }
 /* Bibles window, the list's side touched up (the owner, 26 November): one rounded panel; its heading belongs to it */
 .bb-list { background: var(--well); border-radius: 12px; padding: 0 14px 8px; }
