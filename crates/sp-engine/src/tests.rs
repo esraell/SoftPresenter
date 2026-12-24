@@ -507,6 +507,9 @@ fn a_new_airplay_tile_is_shown_whole_until_a_person_chooses() {
     s.set_media_ndi_source(unset, airplay.to_owned(), "AirPlay".to_owned());
     s.set_media_ndi_source(camera, "PC (Camera 2)".to_owned(), "Camera 2".to_owned());
     assert_eq!([camera, unset].map(|at| s.media()[at].fit), [Fill, Fit]);
+    // An AirPlay tile that becomes a camera's stays as it was shown.
+    s.set_media_ndi_source(unset, "PC (Camera 3)".to_owned(), "Camera 3".to_owned());
+    assert_eq!(s.media()[unset].fit, Fit);
 }
 
 #[test]
