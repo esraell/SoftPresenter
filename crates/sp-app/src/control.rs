@@ -2129,6 +2129,31 @@ fn job_reply(job: u64, kept: Option<&Option<Result<String, String>>>, run: &str)
     }
 }
 
+/// Who outside the window a command came from. A job is remembered with it (`App::start_job`), since
+/// only its own kind is told what came of it (`App::ctl_job`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outside {
+    /// A page of Remote Control, or a device signed in to it.
+    Page,
+    /// An AI assistant (`sp mcp`).
+    Assistant,
+}
+
+/// A job's reply for a page or an assistant that didn't start it: whether it is done, and well or
+/// not, without its words. Those may name files and folders of the computer (`songs find`, a song
+/// pack, a Bible's file), which are never read from outside.
+fn without_words(job: u64, reply: Reply) -> Reply {
+    if reply.data["done"] != serde_json::json!(true) {
+        return reply;
+    }
+    let text = if reply.ok {
+        format!("Job {job} is done.")
+    } else {
+        format!("Job {job} didn't finish. It was started elsewhere: SoftPresenter's window says why.")
+    };
+    Reply { text, ..reply }
+}
+
 /// The media bin item a command names: by its id (what the remote page sends, since the item's
 /// number changes whenever the bin is put in another order, and the page's list can be a moment
 /// behind), else by its number or name as [`find`] takes them.
@@ -2645,6 +2670,12 @@ impl crate::App {
         Ok(Reply::done(said))
     }
 
+    /// Who outside the window sent the command being carried out; `None` for the window and for `sp`
+    /// at the computer.
+    pub(crate) fn asked_from_outside(&self) -> Option<Outside> {
+        if self.mcp_call { Some(Outside::Assistant) } else { self.remote_call.then_some(Outside::Page) }
+    }
+
     /// `job N`: how a song pack written or opened in the background went, or that it is still
     /// going.
     fn ctl_job(&self, args: &[String]) -> Result<Reply, String> {
@@ -2654,6 +2685,12 @@ impl crate::App {
             .ok_or("job N (the number a background song pack job was given)")?;
         let kept = self.jobs.iter().find(|(have, _)| *have == job).map(|(_, how)| how);
         let mut reply = job_reply(job, kept, &self.run_word);
+        // From outside, only a job its own kind started says more than whether it is done.
+        if let Some(asked) = self.asked_from_outside()
+            && !self.jobs_from_outside.contains(&(job, asked))
+        {
+            return Ok(without_words(job, reply));
+        }
         // A search for songs (`songs find`) gives what it found as data too.
         if let (Some(more), serde_json::Value::Object(map)) = (self.finding.job_data(job), &mut reply.data)
             && let serde_json::Value::Object(more) = more
@@ -3984,7 +4021,11 @@ impl crate::App {
             Status::Reading => "Canva Sync: reading its sign-in…".to_owned(),
             Status::NotConnected => "Canva Sync: not signed in (Settings › Integrations › Canva Sync).".to_owned(),
             Status::Connected => {
-                format!("Canva Sync: signed in (integration {}).", canva.client_hint().unwrap_or_default())
+                // An assistant has no use for the integration's id.
+                match canva.client_hint().filter(|_| !self.mcp_call) {
+                    Some(hint) => format!("Canva Sync: signed in (integration {hint})."),
+                    None => "Canva Sync: signed in.".to_owned(),
+                }
             }
             Status::Doubtful(why) | Status::Refused(why) => format!("Canva Sync: {why}"),
         }];
@@ -5822,6 +5863,15 @@ mod tests {
         assert_eq!(done.data["done"], true);
         let failed = super::job_reply(3, Some(&Some(Err("It stopped.".to_owned()))), "run-a");
         assert_eq!((failed.ok, failed.data["done"].clone()), (false, serde_json::json!(true)));
+        // One it didn't start says no more than that, to a page or an assistant.
+        for (reply, said) in [
+            (&going, going.text.as_str()),
+            (&done, "Job 3 is done."),
+            (&failed, "Job 3 didn't finish. It was started elsewhere: SoftPresenter's window says why."),
+        ] {
+            let told = super::without_words(3, reply.clone());
+            assert_eq!((told.ok, told.text.as_str(), &told.data), (reply.ok, said, &reply.data));
+        }
         let none = super::job_reply(9, None, "run-a");
         assert_eq!((none.ok, none.text.as_str()), (false, "There is no job 9."));
         assert_eq!(none.data, serde_json::json!({"job": 9, "run": "run-a"}));

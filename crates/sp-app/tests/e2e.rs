@@ -13084,6 +13084,30 @@ fn a_page_is_asked_before_deleting_a_song_and_nothing_changes() {
     );
 }
 
+/// What a job started at the computer said may name the computer's folders: a page is told only that
+/// it is done.
+#[test]
+fn a_page_is_told_no_folders_of_a_job_started_at_the_computer() {
+    let Some(run) = Run::new("a_page_is_told_no_folders_of_a_job_started_at_the_computer") else { return };
+    let home = run.file("Home");
+    let folder = run.file("Private folder");
+    for made in [&home, &folder] {
+        std::fs::create_dir_all(made).expect("the folder");
+    }
+    std::fs::write(folder.join("River.txt"), "The river flows").expect("a song file");
+    let copy = run.start(&[LOOK_OFF, ("SOFTPRESENTER_FIND_SONGS_HOME", &home.to_string_lossy())]);
+    let found = copy.ok(&["songs", "find", "--in", &folder.to_string_lossy()]);
+    let job = found.data["job"].as_u64().unwrap_or(1).to_string();
+    let here = copy.ok(&["job", &job]);
+    assert!(here.data.to_string().contains("Private folder"), "the computer is told: {} {}", here.text, here.data);
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    let told = page.command(&mut socket, 1, &["job", &job]);
+    assert_eq!((&told["ok"], &told["data"]["done"]), (&Value::Bool(true), &Value::Bool(true)), "{told}");
+    assert_eq!(told["text"], format!("Job {job} is done."), "{told}");
+    assert!(!told.to_string().contains("Private folder") && told["data"]["sources"].is_null(), "{told}");
+    copy.quit().assert_clean(&run);
+}
+
 #[test]
 fn page_ask_binds_device_and_song() {
     let Some(run) = Run::new("page_ask_binds_device_and_song") else { return };
