@@ -552,7 +552,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   per page. Pictures selected together become one presentation at the place of the first picture
   selected, one slide per picture in selection order. A legacy presentation format (`.key`,
   `.odp`, `.ppt` or `.pps`) comes in as picture slides when a compatible app can open it.
-  `sp song import FILE --as slides|pictures` can specify the presentation format to use.
+  `sp song import FILE --as slides|pictures` can specify the presentation format to use. At most
+  300 slides, pages or pictures come in from one file, folder or selection; when there are more,
+  the notice says so ("The first 300 of 412 slides of “Sermons” came in. Split the file into
+  smaller ones to bring in the rest."), and so does the import's job for `sp` (`sp job N`, or
+  `--wait` on the import).
   - **As Slides** maps each slide's text boxes (the font, size, bold, italic, underline, colour,
     alignment, line spacing and bullets most of a box's letters have), pictures (cropped as the
     slide crops them), solid, gradient and picture backgrounds, rectangles, rounded rectangles,

@@ -18,6 +18,7 @@ If the graphics chip drops out during a service, SoftPresenter goes on by itself
 ### Fixed
 
 - **Presentation files.** A .pptx file that is far too large is refused with a notice, instead of keeping the computer busy for a long time.
+- **Presentations with more than 300 slides.** A presentation file, a PDF or a folder of pictures with more than 300 came in without its last slides and nothing said so; the notice now says how many came in, of how many.
 - **The end of a video.** Skipping or dragging to the very end of a video that isn't set to loop no longer says that it can't be played and takes it off the screens: it goes to its last picture, and what you chose for its end is done.
 - **Moving the end point of a video that has ended.** The video no longer plays its last moment again, and what is to happen at its end isn't done a second time.
 - **A video on a busy computer.** When the computer can't start FFmpeg for a moment as you skip in a video, the video tries once more instead of being taken off the screens.

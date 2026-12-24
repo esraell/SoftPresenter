@@ -516,12 +516,19 @@ impl PacksAsked {
             .collect::<Vec<_>>()
             .join("\n");
         if self.jobs.is_empty() {
+            // Slides still being made (`with_deck_jobs`), beside packs that are in.
+            if let Some(told) = reply.data.get_mut("so_far") {
+                *told = serde_json::json!({ "ok": ok, "text": so_far });
+            }
             return;
         }
         let numbers = self.jobs.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
         reply.text.push_str(&format!("\n(jobs {numbers}; sp job N says how each went)"));
         if let serde_json::Value::Object(map) = &mut reply.data {
-            map.insert("jobs".to_owned(), serde_json::json!(self.jobs));
+            let slides = map.get("jobs").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+            let jobs: Vec<serde_json::Value> =
+                slides.into_iter().chain(self.jobs.iter().map(|&job| job.into())).collect();
+            map.insert("jobs".to_owned(), serde_json::json!(jobs));
             map.insert("so_far".to_owned(), serde_json::json!({ "ok": ok, "text": so_far }));
             map.insert("wait".to_owned(), serde_json::json!(true));
         }
@@ -6810,7 +6817,7 @@ impl crate::App {
                 if let Some(placed) = &placed {
                     text.push_str(&format!("\n{placed}"));
                 }
-                return Ok(Reply::with(text, data));
+                return Ok(self.with_deck_jobs(text, data, &done.deck_jobs));
             }
             return Err(if problems.is_empty() {
                 "Nothing was imported.".to_owned()
@@ -6860,7 +6867,25 @@ impl crate::App {
         if let Some(said) = done.first.and_then(|first| self.said_not_opened(first)) {
             text.push_str(&format!("\n{said}"));
         }
-        Ok(Reply::with(text, data))
+        Ok(self.with_deck_jobs(text, data, &done.deck_jobs))
+    }
+
+    /// An import's reply, with the jobs of the slides still being made: `sp job N` says how each
+    /// went, and with `--wait` `sp` waits for all of them.
+    fn with_deck_jobs(&self, mut text: String, mut data: serde_json::Value, jobs: &[u64]) -> Reply {
+        if !jobs.is_empty() {
+            data["jobs"] = serde_json::json!(jobs);
+            data["run"] = serde_json::json!(self.run_word);
+            data["so_far"] = serde_json::json!({ "ok": true, "text": text });
+            text.push_str(&match jobs {
+                [job] => format!(" (job {job}; sp job {job} says how it went)"),
+                many => {
+                    let numbers = many.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
+                    format!(" (jobs {numbers}; sp job N says how each went)")
+                }
+            });
+        }
+        Reply::with(text, data)
     }
 
     pub(crate) fn song_editing(&self) -> bool {

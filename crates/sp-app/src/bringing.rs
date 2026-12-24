@@ -35,6 +35,9 @@ pub(crate) const SONGS_AT_QUIT: &str = "SoftPresenter is quitting, so its songs 
 /// Told of a picture still being copied as the app quits.
 const PICTURE_AT_QUIT: &str = "SoftPresenter is quitting, so the picture didn't go in.";
 
+/// Told of slides still being made as the app quits.
+const SLIDES_AT_QUIT: &str = "SoftPresenter is quitting, so its slides didn't come in.";
+
 /// How long a file may take before the window says that it is still being copied.
 const LONG: Duration = Duration::from_secs(5);
 
@@ -348,6 +351,9 @@ impl App {
         }
         for number in std::mem::take(&mut self.bringing.late_copies).into_values() {
             self.finish_job(Some(number), Err(PICTURE_AT_QUIT.to_owned()));
+        }
+        for number in std::mem::take(&mut self.decks_jobs).into_values() {
+            self.finish_job(Some(number), Err(SLIDES_AT_QUIT.to_owned()));
         }
         lost.extend(self.stop_coming_in());
         lost.extend(self.stop_file_imports());

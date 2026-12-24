@@ -28,7 +28,7 @@ pub fn pdf_sizes(
     _max_width: u32,
     _max_height: u32,
     _most_pages: usize,
-) -> Result<Vec<(u32, u32)>, String> {
+) -> Result<(Vec<(u32, u32)>, usize), String> {
     Err(NO_PDF.to_owned())
 }
 

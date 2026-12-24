@@ -150,6 +150,8 @@ const SINGLE: f64 = 1.2;
 pub struct Read {
     /// The slides, in order.
     pub slides: Vec<Slide>,
+    /// How many slides the deck has: more than came, when it has more than are read.
+    pub all: usize,
     /// The slides to check, by number (from 1), and why.
     pub check: Vec<(usize, Vec<String>)>,
 }
@@ -1702,14 +1704,15 @@ fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read
     let default_style = presentation.descendants().find(|n| is(*n, "defaultTextStyle"));
     let mut result = Read::default();
     let list = presentation.descendants().find(|n| is(*n, "sldIdLst"));
-    let slide_paths: Vec<&str> = list
+    let mut slide_paths: Vec<&str> = list
         .map(|l| {
             children(l, "sldId")
                 .filter_map(|s| presentation_rels.get(r_attr(s, "id")?).map(|(_, p)| p.as_str()))
-                .take(most)
                 .collect()
         })
         .unwrap_or_default();
+    result.all = slide_paths.len();
+    slide_paths.truncate(most);
     let mut themes: HashMap<String, Rc<Theme>> = HashMap::new();
     for (at, path) in slide_paths.into_iter().enumerate() {
         if !reader.counts.goes_on() {
@@ -2112,7 +2115,7 @@ mod tests {
         let why: HashMap<usize, String> = read.check.iter().map(|(n, w)| (*n, w.join("; "))).collect();
         assert!(why[&3].contains("a chart came in as its picture"), "{why:?}");
         assert!(why[&4].contains("a chart couldn't come in"), "{why:?}");
-        let note = crate::deck::came_in_note("Sample", read.slides.len(), &read.check);
+        let note = crate::deck::came_in_note("Sample", read.slides.len(), None, &read.check);
         assert!(note.starts_with("\u{201c}Sample\u{201d} came in as 5 slides. Check slides 3 and 4: "), "{note}");
         assert!(note.contains("a chart came in as its picture; a chart couldn't come in"), "{note}");
     }
@@ -2395,6 +2398,18 @@ mod tests {
         // The same deck where fewer shapes are allowed: refused whole, not cut short.
         let (refused, _) = read_counted(&many, Amounts { shapes: held.shapes - 1, ..MOST }, &on);
         assert_eq!(refused.unwrap_err(), TOO_MUCH);
+    }
+
+    #[test]
+    fn a_deck_says_how_many_slides_it_has_when_not_all_are_read() {
+        let once = one_slide("");
+        for all in [300, 301] {
+            let ids: String = (0..all).map(|n| format!("<p:sldId id=\"{}\" r:id=\"rId2\"/>", 256 + n)).collect();
+            let body = format!("<p:presentation {NS}><p:sldIdLst>{ids}</p:sldIdLst></p:presentation>");
+            let deck = with_part(&once, "ppt/presentation.xml", &body);
+            let read = read(&deck, "Year.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            assert_eq!((read.slides.len(), read.all), (300, all));
+        }
     }
 
     #[test]
