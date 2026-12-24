@@ -13952,11 +13952,11 @@ fn thirty_large_pictures_at_once_leave_the_window_free_and_keep_their_order() {
     }
 }
 
-/// A PNG's start and one byte of its pixels, saying it is 40000 by 30000: a tiny file that would
-/// unpack to a gigabyte.
+/// A PNG's start and one byte of its pixels, saying it is 60000 by 50000: a tiny file that would
+/// unpack to three gigabytes.
 fn huge_png() -> Vec<u8> {
-    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x9c\x40\0\0\x75\x30\x08\0\0\0\0".to_vec();
-    png.extend(b"\xe9\x7d\xbf\xdc\0\0\0\x01IDAT\x78");
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\xea\x60\0\0\xc3\x50\x08\0\0\0\0".to_vec();
+    png.extend(b"\xfb\xe6\x51\x7c\0\0\0\x01IDAT\x78");
     png
 }
 
@@ -13971,7 +13971,8 @@ fn pictures_added_are_read_away_from_the_window_and_refused_with_a_reason() {
     std::fs::write(&cut, b"\xff\xd8\xff\xe0 not much of a photo").expect("a damaged photo");
     let copy = run.start(&[]);
     let paths = [&good, &huge, &cut].map(|file| file.to_string_lossy().into_owned());
-    let refused = copy.refused(&["media", "add", &paths[1]], "Huge.png: too large to open (40000 × 30000 pixels)");
+    let refused = copy
+        .refused(&["media", "add", &paths[1]], "Huge.png: too large to open on this computer (60000 × 50000 pixels)");
     assert!(!refused.ok);
     let added = copy.ok(&["media", "add", &paths[0], &paths[1], &paths[2]]);
     assert_eq!(added.data["added"], serde_json::json!(["Good.png"]), "{}", added.text);

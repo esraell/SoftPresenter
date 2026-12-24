@@ -12,12 +12,16 @@
 //! 3. a large one waits for its turn, so several sent together never add up;
 //! 4. a large PNG is shrunk row by row as it is unpacked, so it is never held whole.
 //!
+//! What is refused is therefore what a picture costs, not how many pixels it has: a PNG of 800
+//! million takes a hundred megabytes, a JPEG that has to be held whole takes gigabytes. A Mac's
+//! own reader shrinks both as it unpacks them ([`system_need`]).
+//!
 //! Animated pictures are shown as their first picture alone, so their other pictures cost
 //! nothing. A decoder that panics is a file that can't be read, on whatever thread it ran.
 
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat};
@@ -25,12 +29,16 @@ use sp_render::Picture;
 
 use crate::i18n::{t, tf};
 
-/// The most pixels a picture may have: phones make 200 million, and a banner three metres by one
-/// scanned at 300 dots an inch is 420 million.
-pub const MOST_PIXELS: u64 = 500_000_000;
+/// The most pixels a picture may have, however little memory it takes: a bound on the time a
+/// file made to be slow can take. A banner three metres by one scanned at 600 dots an inch is
+/// 1,670 million; phones make 200 million.
+pub const MOST_PIXELS: u64 = 2_000_000_000;
 
-/// The most memory unpacking one picture may take, whatever the computer has.
+/// The most memory unpacking one picture may take, where the computer's own isn't known.
 const MOST_MEMORY: u64 = 2 * 1024 * 1024 * 1024;
+
+/// The longest side a picture is reckoned for before the screens' size is known.
+const SCREEN: u32 = 3840;
 
 /// A picture that takes more than this to unpack waits until no other such picture is being
 /// unpacked. A photo of 12 megapixels and a 4K background take less.
@@ -60,17 +68,43 @@ pub struct Bounds {
 
 impl Default for Bounds {
     fn default() -> Bounds {
-        Bounds { pixels: MOST_PIXELS, side: u32::MAX, memory: MOST_MEMORY, free: memory_free }
+        static MEMORY: OnceLock<u64> = OnceLock::new();
+        let memory = *MEMORY.get_or_init(|| memory_in_all().map_or(MOST_MEMORY, share));
+        Bounds { pixels: MOST_PIXELS, side: u32::MAX, memory, free: memory_free }
+    }
+}
+
+/// What one picture may take of a computer's memory: a third, so that a phone's 200 megapixels
+/// are read with 2 GB, and the rest of the computer keeps going.
+fn share(memory: u64) -> u64 {
+    (memory / 3).clamp(768 * 1024 * 1024, 4 * 1024 * 1024 * 1024)
+}
+
+/// The memory this computer has, where it says.
+fn memory_in_all() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(sp_video::memory_in_all())
+    }
+    #[cfg(windows)]
+    {
+        sp_winapi::process_stats()?.total_bytes
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        line_of(&std::fs::read_to_string("/proc/meminfo").ok()?, "MemTotal:")
     }
 }
 
 /// Why a picture isn't read. The words are [`Refused::said`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
-    /// More pixels than allowed, or more memory than any picture may take.
-    TooLarge { width: u32, height: u32 },
-    /// It could be read, but not with the memory free on this computer now: the bytes it needs.
-    NoMemory { needs: u64 },
+    /// More pixels than allowed, or more memory than a picture may take on this computer; and the
+    /// size of a copy that would do.
+    TooLarge { width: u32, height: u32, fits: (u32, u32) },
+    /// It could be read, but not with the memory free on this computer now: the bytes it needs,
+    /// and the size of a copy that would do.
+    NoMemory { needs: u64, fits: (u32, u32) },
     /// No pixels.
     Empty,
     /// Not a kind of picture read here.
@@ -88,15 +122,26 @@ impl Refused {
             tf("media.not_opened", "{name}: could not be opened ({error}).", &[("name", name), ("error", error)])
         };
         match self {
-            Refused::TooLarge { width, height } => tf(
+            Refused::TooLarge { width, height, fits } => tf(
                 "media.too_large",
-                "{name}: too large to open ({width} × {height} pixels). Save a smaller copy and add that.",
-                &[("name", name), ("width", &width.to_string()), ("height", &height.to_string())],
+                "{name}: too large to open on this computer ({width} × {height} pixels). Save a copy of at most {fit_width} × {fit_height} pixels and add that.",
+                &[
+                    ("name", name),
+                    ("width", &width.to_string()),
+                    ("height", &height.to_string()),
+                    ("fit_width", &fits.0.to_string()),
+                    ("fit_height", &fits.1.to_string()),
+                ],
             ),
-            Refused::NoMemory { needs } => tf(
+            Refused::NoMemory { needs, fits } => tf(
                 "media.no_memory",
-                "{name}: this computer hasn't enough free memory to open it (it takes {size}). Save a smaller copy and add that.",
-                &[("name", name), ("size", &crate::pack::size_words(*needs))],
+                "{name}: this computer hasn't enough free memory to open it (it takes {size}). Save a copy of at most {fit_width} × {fit_height} pixels and add that.",
+                &[
+                    ("name", name),
+                    ("size", &crate::pack::size_words(*needs)),
+                    ("fit_width", &fits.0.to_string()),
+                    ("fit_height", &fits.1.to_string()),
+                ],
             ),
             Refused::Empty => because(t("media.empty_inside", "the picture is empty")),
             Refused::Unknown => because(t("media.unknown_inside", "it isn't a picture SoftPresenter can read")),
@@ -106,28 +151,63 @@ impl Refused {
     }
 }
 
-/// Refuses a picture of a size that no picture may have. For one another reader measures (a
-/// Mac's own).
-pub fn check_size(width: u32, height: u32, bounds: &Bounds) -> Result<(), Refused> {
+/// Refuses a picture of a size that no picture may have.
+fn check_size(width: u32, height: u32, bounds: &Bounds) -> Result<(), Refused> {
     if width == 0 || height == 0 {
         return Err(Refused::Empty);
     }
-    let past = u64::from(width) * u64::from(height) > bounds.pixels || width.max(height) > bounds.side;
-    if past { Err(Refused::TooLarge { width, height }) } else { Ok(()) }
+    if u64::from(width) * u64::from(height) > bounds.pixels || width.max(height) > bounds.side {
+        return Err(Refused::TooLarge { width, height, fits: smaller(width, height, |_, _| true) });
+    }
+    Ok(())
+}
+
+/// The size to say a copy may have: the largest of a few that `opens`, in the picture's shape.
+/// The last opens on any computer.
+fn smaller(width: u32, height: u32, opens: impl Fn(u32, u32) -> bool) -> (u32, u32) {
+    let sizes = [8000, 6000, 4096, 1920].map(|side| fitted(width, height, side));
+    sizes.into_iter().find(|&(width, height)| opens(width, height)).unwrap_or(sizes[3])
+}
+
+/// What a Mac's own reader takes at most for a picture of a size it says itself (one not read
+/// here: a photo of an iPhone, a TIFF), which it holds whole; or why it may not be asked.
+pub fn system_need_for(width: u32, height: u32, bounds: &Bounds) -> Result<u64, Refused> {
+    check_size(width, height, bounds)?;
+    let need = |width: u32, height: u32| u64::from(width) * u64::from(height) * 4;
+    if need(width, height) > bounds.memory {
+        let fits = smaller(width, height, |width, height| need(width, height) <= bounds.memory);
+        return Err(Refused::TooLarge { width, height, fits });
+    }
+    Ok(need(width, height))
+}
+
+/// What a Mac's own reader takes at most for a file whose size is read here, or why it may not
+/// be asked for it.
+pub fn system_need(path: &Path, bounds: &Bounds) -> Result<u64, Refused> {
+    let mut source = open(path)?;
+    caught(|| {
+        let header = header(&mut source)?;
+        check_size(header.width, header.height, bounds)?;
+        header.within(Header::system_need, bounds.memory)
+    })
 }
 
 /// One large picture's turn to be unpacked.
 static LARGE_ONE: Mutex<()> = Mutex::new(());
 
 /// Waits for a picture that takes `needs` bytes to have its turn; nothing to wait for unless it
-/// is large. Refused if the computer hasn't that much free once its turn has come. Never called
-/// on the app's main thread, nor on the one that draws the screens.
-pub fn turn(needs: u64, bounds: &Bounds) -> Result<Option<MutexGuard<'static, ()>>, Refused> {
+/// is large. If the computer hasn't that much free once its turn has come, an error: the bytes it
+/// may take now. Never called on the app's main thread, nor on the one that draws the screens.
+pub fn turn(needs: u64, bounds: &Bounds) -> Result<Option<MutexGuard<'static, ()>>, u64> {
     if needs <= LARGE {
         return Ok(None);
     }
     let turn = LARGE_ONE.lock().unwrap_or_else(PoisonError::into_inner);
-    let short = (bounds.free)().is_some_and(|free| needs.saturating_add(KEEP_FREE) > free);
+    if let Some(room) = (bounds.free)().map(|free| free.saturating_sub(KEEP_FREE))
+        && needs > room
+    {
+        return Err(room);
+    }
     // Windows says no when it can't back what is asked of it: asked for this way, a no is an
     // answer and not the end of the app. (Not elsewhere: they always say yes, and a Mac then
     // uses more memory than without the asking.)
@@ -138,7 +218,7 @@ pub fn turn(needs: u64, bounds: &Bounds) -> Result<Option<MutexGuard<'static, ()
         drop(std::hint::black_box(room));
         given
     };
-    if short || !given { Err(Refused::NoMemory { needs }) } else { Ok(Some(turn)) }
+    if given { Ok(Some(turn)) } else { Err(needs / 2) }
 }
 
 /// The memory free for programs on Linux, as the system reckons it; not known elsewhere, where
@@ -147,11 +227,12 @@ fn memory_free() -> Option<u64> {
     if !cfg!(target_os = "linux") {
         return None;
     }
-    available_in(&std::fs::read_to_string("/proc/meminfo").ok()?)
+    line_of(&std::fs::read_to_string("/proc/meminfo").ok()?, "MemAvailable:")
 }
 
-fn available_in(meminfo: &str) -> Option<u64> {
-    let line = meminfo.lines().find_map(|line| line.strip_prefix("MemAvailable:"))?;
+/// A line of what Linux says of its memory, in bytes.
+fn line_of(meminfo: &str, name: &str) -> Option<u64> {
+    let line = meminfo.lines().find_map(|line| line.strip_prefix(name))?;
     line.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()?.checked_mul(1024)
 }
 
@@ -166,7 +247,8 @@ struct Header {
     unpacked: u64,
     /// Bytes the decoder keeps beside those while it works.
     beside: u64,
-    /// A PNG kept in rows from top to bottom, which can be shrunk as it is unpacked.
+    /// Kept in rows from top to bottom, so a reader can shrink it as it is unpacked: a PNG that
+    /// isn't interlaced (here too), a JPEG sent in one pass (a Mac's reader alone).
     in_rows: bool,
 }
 
@@ -192,10 +274,43 @@ impl Header {
             return self.unpacked + self.beside.max(scaling);
         }
         let reduced = across * down * 4;
-        if self.in_rows {
+        if self.shrunk_by_rows() {
             return width * 16 + reduced + scaling;
         }
         (self.unpacked + self.beside.max(reduced)).max(reduced + scaling)
+    }
+
+    fn shrunk_by_rows(&self) -> bool {
+        self.in_rows && self.format == ImageFormat::Png
+    }
+
+    /// Bytes of memory that a Mac's own reader takes at most: it shrinks what is kept in rows as
+    /// it reads it, and holds the rest whole.
+    fn system_need(&self) -> u64 {
+        let pixels = u64::from(self.width) * u64::from(self.height);
+        if self.in_rows { u64::from(self.width) * 16 + pixels / 8 } else { self.unpacked.max(pixels * 4) }
+    }
+
+    /// What it takes by `need`, if that is within `room`; refused with a size that is, if not.
+    fn within(&self, need: impl Fn(&Header) -> u64, room: u64) -> Result<u64, Refused> {
+        let needs = need(self);
+        if needs <= room {
+            return Ok(needs);
+        }
+        Err(Refused::TooLarge { width: self.width, height: self.height, fits: self.smaller(need, room) })
+    }
+
+    /// The size of a copy of the same kind that takes no more than `room` by `need`.
+    fn smaller(&self, need: impl Fn(&Header) -> u64, room: u64) -> (u32, u32) {
+        let pixels = u128::from(self.width) * u128::from(self.height);
+        smaller(self.width, self.height, |width, height| {
+            let part = |bytes: u64| {
+                let part = u128::from(bytes) * u128::from(width) * u128::from(height) / pixels.max(1);
+                u64::try_from(part).unwrap_or(u64::MAX)
+            };
+            let (unpacked, beside) = (part(self.unpacked), part(self.beside));
+            need(&Header { width, height, unpacked, beside, ..self.clone() }) <= room
+        })
     }
 }
 
@@ -225,12 +340,19 @@ pub fn decode_file(path: &Path, max_side: u32, bounds: &Bounds) -> Result<Pictur
 }
 
 /// How big a picture's file says it is, the way up its camera held it, if it is one that would
-/// be read. Only the file's start is read.
+/// be read: here, or by a Mac's own reader. Only the file's start is read.
 pub fn size_of_file(path: &Path, bounds: &Bounds) -> Result<(u32, u32), Refused> {
     let mut source = open(path)?;
     caught(|| {
         let header = header(&mut source)?;
         check_size(header.width, header.height, bounds)?;
+        header.within(
+            |header| {
+                let here = header.need(SCREEN);
+                if cfg!(target_os = "macos") { here.min(header.system_need()) } else { here }
+            },
+            bounds.memory,
+        )?;
         Ok(header.shown())
     })
 }
@@ -244,14 +366,13 @@ pub fn decode<R: BufRead + Seek>(mut source: R, max_side: u32, bounds: &Bounds) 
     caught(|| {
         let header = header(&mut source)?;
         check_size(header.width, header.height, bounds)?;
-        let needs = header.need(max_side);
-        if needs > bounds.memory {
-            return Err(Refused::TooLarge { width: header.width, height: header.height });
-        }
-        let _turn = turn(needs, bounds)?;
+        let need = |header: &Header| header.need(max_side);
+        let needs = header.within(need, bounds.memory)?;
+        let _turn =
+            turn(needs, bounds).map_err(|room| Refused::NoMemory { needs, fits: header.smaller(need, room) })?;
         source.seek(SeekFrom::Start(0)).map_err(unread)?;
         let step = step(header.width, header.height, max_side);
-        let picture = if header.in_rows && step > 1 {
+        let picture = if header.shrunk_by_rows() && step > 1 {
             reduced_png(&mut source, &header, step)?
         } else {
             let whole = unpacked(&mut source, &header)?;
@@ -311,7 +432,8 @@ fn header<R: BufRead + Seek>(source: &mut R) -> Result<Header, Refused> {
     let too_large = || {
         let side = |at: usize| start.get(at..at + 4).and_then(|b| b.try_into().ok()).map_or(0, u32::from_be_bytes);
         if format == ImageFormat::Png {
-            Refused::TooLarge { width: side(16), height: side(20) }
+            let (width, height) = (side(16), side(20));
+            Refused::TooLarge { width, height, fits: smaller(width, height, |_, _| true) }
         } else {
             Refused::Damaged
         }
@@ -422,7 +544,7 @@ fn jpeg_header<R: BufRead + Seek>(source: &mut R) -> Option<Header> {
                     orientation,
                     unpacked: pixels * if parts.len() == 1 { 1 } else { 3 },
                     beside: length.saturating_add(kept),
-                    in_rows: false,
+                    in_rows: bytes == 0,
                 });
             }
             0xD9 => return None,
@@ -436,7 +558,7 @@ fn jpeg_header<R: BufRead + Seek>(source: &mut R) -> Option<Header> {
 fn unpacked<R: BufRead + Seek>(source: R, header: &Header) -> Result<DynamicImage, Refused> {
     let (width, height) = (header.width, header.height);
     let failed = |e: image::ImageError| match e {
-        image::ImageError::Limits(_) => Refused::TooLarge { width, height },
+        image::ImageError::Limits(_) => Refused::TooLarge { width, height, fits: smaller(width, height, |_, _| true) },
         e => unread(e),
     };
     let decoder = decoder_for(source, header.format, header.beside.max(HEADER_MEMORY)).map_err(failed)?;

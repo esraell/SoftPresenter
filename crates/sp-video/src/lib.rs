@@ -76,8 +76,8 @@ pub mod sound;
 
 #[cfg(target_os = "macos")]
 pub use mac::{
-    DisplayWatch, DragOffer, GpuImport, GpuNext, cover_display, display_names, drag_offer, home_folder, on_main_queue,
-    pdf_draw, pdf_sizes, picture, picture_size, reduce_motion, terminate_app,
+    DisplayWatch, DragOffer, GpuImport, GpuNext, cover_display, display_names, drag_offer, home_folder, memory_in_all,
+    on_main_queue, pdf_draw, pdf_sizes, picture, picture_size, reduce_motion, terminate_app,
 };
 
 #[cfg(not(target_os = "macos"))]

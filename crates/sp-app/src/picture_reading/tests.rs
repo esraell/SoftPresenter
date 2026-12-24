@@ -88,7 +88,9 @@ const READ_HERE: [ImageFormat; 5] =
 #[test]
 fn a_file_that_says_it_is_huge_is_refused_for_its_size() {
     let huge = [
-        ("PNG", png_start(30_000, 30_000, 8, 6, 0)),
+        ("PNG", png_start(50_000, 50_000, 8, 6, 0)),
+        ("PNG that can't be shrunk as it comes", png_start(30_000, 30_000, 8, 6, 1)),
+        ("PNG of one long row", png_start(1_000_000_000, 1, 8, 6, 0)),
         ("PNG, one bit a pixel", png_start(1_000_000, 1_000_000, 1, 0, 0)),
         ("PNG as large as one can say", png_start(0x7FFF_FFFF, 0x7FFF_FFFF, 16, 6, 0)),
         ("JPEG", jpeg_start(0xC0, 65_535, 65_535, &[0x22, 0x11, 0x11], 3)),
@@ -104,6 +106,70 @@ fn a_file_that_says_it_is_huge_is_refused_for_its_size() {
     }
 }
 
+/// What is refused is what a picture costs. A PNG of 800 megapixels is shrunk as it comes and
+/// is read on any computer; a JPEG as large, which is held whole here, only where a third of the
+/// memory is enough; a Mac's own reader shrinks both, and holds one sent in passes whole.
+#[test]
+fn a_picture_is_refused_for_what_it_costs() {
+    let gb = 1024 * MB;
+    assert_eq!(share(4 * gb) / MB, 1365);
+    assert_eq!((share(2 * gb), share(64 * gb)), (768 * MB, 4 * gb));
+    let png = png_start(32_000, 25_000, 8, 2, 0);
+    let jpeg = jpeg_start(0xC0, 32_000, 25_000, &[0x22, 0x11, 0x11], 3);
+    let passes = jpeg_start(0xC2, 32_000, 25_000, &[0x22, 0x11, 0x11], 3);
+    let asked = |bytes: &[u8], need: fn(&Header) -> u64, memory: u64| {
+        let header = header(&mut Cursor::new(bytes)).unwrap();
+        check_size(header.width, header.height, &bounds(MOST_PIXELS, memory)).unwrap();
+        header.within(need, memory)
+    };
+    let here: fn(&Header) -> u64 = |header| header.need(3840);
+    for side in [640, 2560, 3840] {
+        let need = header(&mut Cursor::new(&png)).unwrap().need(side);
+        assert!(need < 768 * MB, "{} MB at {side}", need / MB);
+    }
+    asked(&png, here, share(2 * gb)).unwrap();
+    asked(&jpeg, here, share(16 * gb)).unwrap();
+    let refused = asked(&jpeg, here, share(4 * gb)).unwrap_err();
+    assert_eq!(
+        refused.said("Banner.jpg"),
+        "Banner.jpg: too large to open on this computer (32000 × 25000 pixels). Save a copy of at most 8000 × 6250 \
+         pixels and add that."
+    );
+    for bytes in [&png, &jpeg] {
+        assert!(asked(bytes, Header::system_need, share(2 * gb)).unwrap() < 128 * MB);
+    }
+    assert!(asked(&passes, Header::system_need, share(4 * gb)).is_err());
+}
+
+/// The size a refusal names is one that opens, whatever the picture and however little room.
+#[test]
+fn the_size_a_refusal_names_opens() {
+    type Start = fn(u16, u16) -> Vec<u8>;
+    let kinds: [Start; 4] = [
+        |width, height| png_start(width.into(), height.into(), 16, 6, 1),
+        |width, height| jpeg_start(0xC0, width, height, &[0x11, 0x11, 0x11], 3),
+        |width, height| jpeg_start(0xC2, width, height, &[0x11, 0x11, 0x11], 3),
+        gif_start,
+    ];
+    let need = |header: &Header| header.need(3840);
+    for (width, height) in [(32_000, 25_000), (9000, 65_000), (20_000, 20_000), (65_000, 300)] {
+        for start in kinds {
+            for room in [150, 300, 700, 1300].map(|mb| mb * MB) {
+                let large = header(&mut Cursor::new(start(width, height))).unwrap();
+                let Err(refused) = large.within(need, room) else { continue };
+                let Refused::TooLarge { fits: (w, h), .. } = refused else { panic!("{refused:?}") };
+                assert!(w.max(h) >= 1920, "{w} × {h} is smaller than a screen");
+                let copy = header(&mut Cursor::new(start(w as u16, h as u16))).unwrap();
+                assert!(need(&copy) <= room, "{w} × {h} takes {} of {} MB", need(&copy) / MB, room / MB);
+            }
+        }
+    }
+    let Err(Refused::TooLarge { fits, .. }) = system_need_for(40_000, 40_000, &bounds(MOST_PIXELS, 700 * MB)) else {
+        panic!("a Mac's reader would hold it whole");
+    };
+    assert_eq!(fits, (8000, 8000));
+}
+
 /// One with few enough pixels, but which takes more memory than any may, is refused too.
 #[test]
 fn a_picture_that_takes_too_much_memory_is_refused() {
@@ -115,13 +181,13 @@ fn a_picture_that_takes_too_much_memory_is_refused() {
     assert!((1_200_000_000..MOST_MEMORY).contains(&need(&plain, 3840)), "{}", need(&plain, 3840));
     assert!(need(&passes, 3840) > 3_600_000_000, "{}", need(&passes, 3840));
     let refused = decode(Cursor::new(&passes), 3840, &bounds(MOST_PIXELS, MOST_MEMORY)).unwrap_err();
-    assert_eq!(refused, Refused::TooLarge { width: 20_000, height: 20_000 });
+    assert!(matches!(refused, Refused::TooLarge { width: 20_000, height: 20_000, .. }), "{refused:?}");
     for format in READ_HERE {
         let bytes = sample(400, 300, format);
         let refused = decode(Cursor::new(&bytes), 0, &bounds(MOST_PIXELS, 300_000)).unwrap_err();
-        assert_eq!(refused, Refused::TooLarge { width: 400, height: 300 }, "{format:?}");
+        assert!(matches!(refused, Refused::TooLarge { width: 400, height: 300, .. }), "{format:?}: {refused:?}");
         let refused = decode(Cursor::new(&bytes), 0, &bounds(119_999, MOST_MEMORY)).unwrap_err();
-        assert_eq!(refused, Refused::TooLarge { width: 400, height: 300 }, "{format:?}");
+        assert!(matches!(refused, Refused::TooLarge { width: 400, height: 300, .. }), "{format:?}: {refused:?}");
     }
 }
 
@@ -150,13 +216,14 @@ fn real_large_pictures_are_within_the_bounds() {
 /// One that would fit within the bounds, but not in the memory free now, says that instead.
 #[test]
 fn a_picture_too_large_for_the_memory_free_now_is_refused_for_that() {
-    let little = Bounds { free: || Some(400 * 1024 * 1024), ..Bounds::default() };
+    let little = Bounds { free: || Some(400 * 1024 * 1024), ..bounds(MOST_PIXELS, MOST_MEMORY) };
     let bytes = png_start(12_000, 12_000, 8, 6, 1);
     let refused = decode(Cursor::new(&bytes), 0, &little).unwrap_err();
-    assert!(matches!(refused, Refused::NoMemory { needs } if needs >= 576_000_000), "{refused:?}");
-    assert!(refused.said("photo.png").contains("enough free memory"), "{}", refused.said("photo.png"));
+    assert!(matches!(refused, Refused::NoMemory { needs, .. } if needs >= 576_000_000), "{refused:?}");
+    let said = refused.said("photo.png");
+    assert!(said.contains("enough free memory") && said.contains("at most 4096 × 4096 pixels"), "{said}");
     // A small one is read however little is free: that is not where the memory went.
-    let nothing = Bounds { free: || Some(0), ..Bounds::default() };
+    let nothing = Bounds { free: || Some(0), ..bounds(MOST_PIXELS, MOST_MEMORY) };
     assert!(decode(Cursor::new(sample(400, 300, ImageFormat::Png)), 0, &nothing).is_ok());
 }
 
@@ -311,9 +378,10 @@ fn files_changed_at_random_are_read_or_refused() {
 #[test]
 fn the_memory_free_is_read_as_linux_says_it() {
     let said = "MemTotal:        3884000 kB\nMemFree:          200000 kB\nMemAvailable:    1500000 kB\nBuffers: 1 kB\n";
-    assert_eq!(available_in(said), Some(1_500_000 * 1024));
-    assert_eq!(available_in("MemTotal: 1 kB\n"), None);
-    assert_eq!(available_in("MemAvailable: a lot\n"), None);
+    assert_eq!(line_of(said, "MemAvailable:"), Some(1_500_000 * 1024));
+    assert_eq!(line_of(said, "MemTotal:"), Some(3_884_000 * 1024));
+    assert_eq!(line_of("MemTotal: 1 kB\n", "MemAvailable:"), None);
+    assert_eq!(line_of("MemAvailable: a lot\n", "MemAvailable:"), None);
 }
 
 /// Reads the file SP_MEASURE_PICTURE names as the app does and says how long it took. Its peak

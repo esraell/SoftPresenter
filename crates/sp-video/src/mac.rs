@@ -1424,6 +1424,11 @@ pub fn reduce_motion() -> Option<bool> {
     Some(objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion())
 }
 
+/// The memory this Mac has, in bytes.
+pub fn memory_in_all() -> u64 {
+    objc2_foundation::NSProcessInfo::processInfo().physicalMemory()
+}
+
 /// The names macOS gives the connected displays ("HP 27f", "3DTV"), as System Settings shows
 /// them, each with its display id. Only the main thread may ask; elsewhere there are none.
 pub fn display_names() -> Vec<(u32, String)> {

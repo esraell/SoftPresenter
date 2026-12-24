@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::i18n::{t, tf};
-use crate::picture_reading::{self, Bounds, Refused, check_size, turn};
+use crate::picture_reading::{self, Bounds, Refused};
 use sp_model::Uuid;
 use sp_render::Picture;
 
@@ -943,15 +943,14 @@ pub fn load_picture_at(path: &Path, max_side: u32) -> Result<Picture, String> {
         return Err(not_media(path));
     }
     // The Mac's system first; the decoders here are the way on other systems, and the way left
-    // when the system can't read a file. Its size is asked first: the system unpacks it all, too.
+    // when the system can't read a file. What it will take is reckoned first.
     if cfg!(target_os = "macos") {
         let bounds = Bounds::default();
-        let size = sp_video::picture_size(path).and_then(|(width, height)| {
-            check_size(width, height, &bounds)
-                .and_then(|()| turn(u64::from(width) * u64::from(height) * 4, &bounds))
-                .map_err(|refused| refused.said(&name))
+        let read = system_need(path, &bounds).and_then(|needs| {
+            // (A Mac makes room for it: nothing is refused for what is free now.)
+            let _turn = picture_reading::turn(needs, &bounds);
+            from_system(sp_video::picture(path, max_side))
         });
-        let read = size.and_then(|_turn| from_system(sp_video::picture(path, max_side)));
         if system || read.is_ok() {
             return read;
         }
@@ -995,6 +994,19 @@ fn decode_here(path: &Path, max_side: u32) -> Result<Picture, String> {
     picture_reading::decode_file(path, max_side, &Bounds::default()).map_err(|refused| refused.said(&shown_name(path)))
 }
 
+/// What a Mac's own reader will take for a picture, or why it may not be asked for it.
+fn system_need(path: &Path, bounds: &Bounds) -> Result<u64, String> {
+    let need = match picture_reading::system_need(path, bounds) {
+        // Another kind than those read here: the system says how large it is.
+        Err(Refused::Unknown | Refused::Damaged) => {
+            let (width, height) = sp_video::picture_size(path)?;
+            picture_reading::system_need_for(width, height, bounds)
+        }
+        need => need,
+    };
+    need.map_err(|refused| refused.said(&shown_name(path)))
+}
+
 /// How big a picture is on screen, in pixels, the way up the camera held it: read from the
 /// file's start, by the decoders here or, on a Mac, the system. One too large to be shown is an
 /// error, which says so.
@@ -1012,7 +1024,7 @@ pub fn picture_size(path: &Path) -> Result<(u32, u32), String> {
         });
     }
     let (width, height) = sp_video::picture_size(path)?;
-    check_size(width, height, &bounds).map_err(|refused| refused.said(&name))?;
+    picture_reading::system_need_for(width, height, &bounds).map_err(|refused| refused.said(&name))?;
     Ok((width, height))
 }
 
@@ -2000,13 +2012,13 @@ mod tests {
     /// by the way every picture comes in, and when it is measured; nothing of it is unpacked.
     #[test]
     fn a_tiny_file_of_a_huge_picture_is_refused_for_its_size() {
-        // A PNG's start and one byte of its pixels: 40000 by 30000, one byte a pixel.
+        // A PNG's start and one byte of its pixels: 60000 by 50000, one byte a pixel.
         let start =
-            b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x9c\x40\0\0\x75\x30\x08\0\0\0\0\xe9\x7d\xbf\xdc\0\0\0\x01IDAT\x78";
+            b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\xea\x60\0\0\xc3\x50\x08\0\0\0\0\xfb\xe6\x51\x7c\0\0\0\x01IDAT\x78";
         let path = temp("huge.png");
         std::fs::write(&path, start).unwrap();
         let said = decode_here(&path, SMALL_SIDE).unwrap_err();
-        assert!(said.contains("too large") && said.contains("40000 × 30000"), "{said}");
+        assert!(said.contains("too large") && said.contains("60000 × 50000"), "{said}");
         for said in [load_small(&path).map(|_| ()).unwrap_err(), picture_size(&path).map(|_| ()).unwrap_err()] {
             assert!(said.contains("too large"), "{said}");
         }
