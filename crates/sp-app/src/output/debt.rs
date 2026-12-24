@@ -45,6 +45,9 @@ pub(super) enum Why {
     /// Its window was given no picture to draw into: its surface isn't set up, or the system
     /// gave up. The picture itself is painted.
     NoPicture,
+    /// Its window's next picture is late. The picture itself is painted, and is shown when that
+    /// comes, which the window's own thread says (`output/next_picture.rs`).
+    Late,
     /// There is too much to draw.
     TooMuch,
     /// The renderer could not draw it, for a reason the log has.
@@ -66,12 +69,12 @@ impl Why {
         }
     }
 
-    /// Why a window that wasn't given its picture owes it. `None` for one that is covered (its
-    /// `Uncovered` has it drawn again) and one whose next picture is late (its own thread says
-    /// when it comes, and it is shown then: `output/next_picture.rs`): neither is tried in a loop.
+    /// Why a window that wasn't given its picture owes it. `None` for one that is covered: its
+    /// `Uncovered` has it drawn again.
     pub(super) fn not_shown(why: NotShown) -> Option<Why> {
         match why {
-            NotShown::Late | NotShown::Covered => None,
+            NotShown::Covered => None,
+            NotShown::Late => Some(Why::Late),
             NotShown::TimedOut | NotShown::SetUp => Some(Why::NoPicture),
         }
     }
@@ -83,7 +86,7 @@ impl Why {
 
     /// Whether the picture must be painted again: for the others the screen's texture has it.
     fn unpainted(self) -> bool {
-        !matches!(self, Why::NoPicture | Why::Uncovered)
+        !matches!(self, Why::NoPicture | Why::Late | Why::Uncovered)
     }
 
     /// What the operator is told once it is not coming for now.
@@ -110,8 +113,8 @@ pub(super) struct Debt {
     why: Option<Why>,
     /// How many times one after another its picture has been tried in vain.
     tries: u8,
-    /// When it is drawn again. `None` while nothing is owed, for a picture no try will help, and
-    /// while it is being drawn.
+    /// When it is drawn again. `None` while nothing is owed, for a picture no try will help, for
+    /// a late one, and while it is being drawn.
     again_at: Option<Instant>,
     /// What the operator is told. It holds until the screen shows a picture.
     told: Option<Undrawn>,
@@ -125,10 +128,24 @@ impl Debt {
             // A step is drawn from what the fade keeps, which may be older than the change.
             (Ok(()), Pace::Step) if self.changed() => {}
             (Ok(()), Pace::Step) => *self = Debt::default(),
+            (Err(Why::Late), _) => self.wait_for_its_window(pace),
             // Tried again by the next step; should there be none, once the fade has ended.
             (Err(why), Pace::Step) => self.owe(why, now),
             (Err(why), Pace::Whole) => self.not_shown(why, now),
         }
+    }
+
+    /// It is painted, and its window's next picture is still to come: no time is set, as the
+    /// window's thread says when it has. The tries stay counted, and what the operator was told
+    /// holds: a window that is late each time and then given nothing would otherwise be tried
+    /// anew for ever, and nobody told.
+    fn wait_for_its_window(&mut self, pace: Pace) {
+        // (A step is drawn from what the fade keeps, which may be older than the change.)
+        if pace == Pace::Step && self.changed() {
+            return;
+        }
+        self.why = Some(Why::Late);
+        self.again_at = None;
     }
 
     /// Its picture could not be shown. A few quick tries, then the operator is told, and it is
@@ -310,9 +327,9 @@ mod tests {
     }
 
     #[test]
-    fn a_covered_window_and_a_late_one_owe_nothing_and_are_not_tried_in_a_loop() {
+    fn a_covered_window_owes_nothing_until_it_is_uncovered() {
         assert_eq!(Why::not_shown(NotShown::Covered), None);
-        assert_eq!(Why::not_shown(NotShown::Late), None);
+        assert_eq!(Why::not_shown(NotShown::Late), Some(Why::Late));
         assert_eq!(Why::not_shown(NotShown::SetUp), Some(Why::NoPicture));
         assert_eq!(Why::not_shown(NotShown::TimedOut), Some(Why::NoPicture));
         // Uncovered, it is owed what it has: nothing is painted, unless that was owed before.
@@ -323,6 +340,33 @@ mod tests {
         whole(&mut debt, Err(Why::Slow), now);
         debt.owe(Why::Uncovered, now + LONG);
         assert!(debt.unpainted());
+    }
+
+    /// Late alone it waits for its window's thread, with no time set. Late before each time the
+    /// system gives up, it still counts its tries, and the operator is told.
+    #[test]
+    fn a_late_window_waits_for_its_thread_and_keeps_its_tries() {
+        let now = Instant::now();
+        let mut debt = Debt::default();
+        whole(&mut debt, Err(Why::Late), now);
+        assert!(debt.owes() && !debt.unpainted());
+        assert_eq!((debt.again_at(), debt.told()), (None, None));
+        for _ in 0..DRAW_AGAIN_TRIES {
+            whole(&mut debt, Err(Why::NoPicture), now);
+            assert_eq!((debt.again_at(), debt.told()), (Some(now + DRAW_AGAIN_AFTER), None));
+            whole(&mut debt, Err(Why::Late), now);
+            assert_eq!(debt.again_at(), None);
+        }
+        whole(&mut debt, Err(Why::NoPicture), now);
+        assert_eq!((debt.again_at(), debt.told()), (Some(now + GIVEN_UP_AGAIN_AFTER), Some(Undrawn::NotInTime)));
+        whole(&mut debt, Err(Why::Late), now);
+        assert_eq!(debt.told(), Some(Undrawn::NotInTime));
+        whole(&mut debt, Ok(()), now);
+        assert_eq!(debt, Debt::default());
+        // A late step doesn't make a changed picture less owed.
+        debt.owe(Why::Changed, now);
+        debt.hear(Err(Why::Late), Pace::Step, now);
+        assert!(debt.changed() && debt.again_at() == Some(now));
     }
 
     /// A time taken by a drawing that then draws nothing for the screen is not due again: the

@@ -2761,9 +2761,9 @@ enum Onto {
     /// With no window system: on the display hardware's own planes (`output/planes.rs`).
     #[cfg(target_os = "linux")]
     Planes(Box<planes::OnPlanes>),
-    /// For the tests: a display that refuses the next pictures, for these reasons.
+    /// For the tests: what becomes of the next pictures handed to it. Any after those is shown.
     #[cfg(test)]
-    Aid(std::collections::VecDeque<Why>),
+    Aid(std::collections::VecDeque<Handed>),
 }
 
 impl Onto {
@@ -6591,6 +6591,9 @@ impl Output {
         }
         self.finish_ndi();
         if self.ndi.is_empty() && self.decklink.is_empty() {
+            // (Nor is anything owed to a source that has gone, or told of it.)
+            self.ndi_debt = Debt::default();
+            self.ndi_lost = Lost::default();
             return;
         }
         // The slides kept over a video are good for as long as the slide stays as it is.
@@ -9493,9 +9496,9 @@ impl Output {
         if let Some(target) = self.targets.get_mut(index) {
             target.debt.hear(shown, pace, Instant::now());
         }
-        // A window given no picture to draw into owes one, but has it painted: what the next fade
-        // starts from is in its texture.
-        if shown == Err(Why::NoPicture) { Ok(()) } else { shown }
+        // A window given no picture to draw into, or not yet, owes one but has it painted: what
+        // the next fade starts from is in its texture.
+        if matches!(shown, Err(Why::NoPicture | Why::Late)) { Ok(()) } else { shown }
     }
 
     /// `present_draw`'s work: whether the screen shows the picture now, or why it owes it.
@@ -9720,6 +9723,8 @@ impl Output {
     /// window uncovered during a fade is owed it too (see `uncovered`).
     fn show_windows_again(&mut self) {
         self.close_again_at = None;
+        // While other screens fade, one not shown now is owed once the fade has ended.
+        let pace = if self.fading.is_some() { Pace::Step } else { Pace::Whole };
         let until = self.windows_until();
         for index in 0..self.targets.len() {
             let target = &self.targets[index];
@@ -9742,13 +9747,14 @@ impl Output {
             let picture = source.texture.create_view(&wgpu::TextureViewDescriptor::default());
             let Output { device, queue, targets, held, close_again_at, .. } = self;
             let target = &mut targets[index];
-            // (One still waiting for its next picture costs no try: it is shown when that comes.)
             let shown = show_in_window(device, queue, target, &picture, solid, held, until);
-            if shown == Handed::Shown {
-                if !target.debt.unpainted() {
-                    target.debt = Debt::default();
-                }
-            } else if close_due && target.passed_over.is_none() {
+            // What the window has to show is painted, so this settles what it owes, or doesn't: a
+            // window whose late picture the system gave up on is tried again like any other.
+            if !target.debt.unpainted() {
+                target.debt.hear(shown.owed(), pace, Instant::now());
+            }
+            // (One still waiting for its next picture costs the X no try: it is shown when that comes.)
+            if close_due && shown != Handed::Shown && target.passed_over.is_none() {
                 target.close_tries += 1;
                 if target.close_tries < CLOSE_TRIES {
                     *close_again_at = Some(Instant::now() + CLOSE_AGAIN_AFTER);
@@ -9904,10 +9910,9 @@ fn see_through_content(content: Content, stands_in: bool, mut plain: impl FnMut(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Handed {
     Shown,
-    /// Its window keeps the picture it has for now, and nothing is to be tried again: it is
-    /// covered, or its next picture is late and is shown when it comes.
-    Kept,
-    /// It is to be tried again.
+    /// Its window is covered: it keeps the picture it has, and is drawn again once uncovered.
+    Covered,
+    /// It isn't shown, and still owed.
     Not(Why),
 }
 
@@ -9915,7 +9920,7 @@ impl Handed {
     /// Why the screen owes the picture still, if it does.
     fn owed(self) -> Result<(), Why> {
         match self {
-            Handed::Shown | Handed::Kept => Ok(()),
+            Handed::Shown | Handed::Covered => Ok(()),
             Handed::Not(why) => Err(why),
         }
     }
@@ -9936,7 +9941,7 @@ fn show_in_window(
 ) -> Handed {
     #[cfg(test)]
     if let Onto::Aid(display) = &mut target.onto {
-        return display.pop_front().map_or(Handed::Shown, Handed::Not);
+        return display.pop_front().unwrap_or(Handed::Shown);
     }
     #[cfg(target_os = "linux")]
     if matches!(target.onto, Onto::Planes(_)) {
@@ -9956,7 +9961,7 @@ fn show_in_window(
         Ok(()) => Handed::Shown,
         Err(why) => {
             crate::reports::stats::bump(why.count());
-            Why::not_shown(why).map_or(Handed::Kept, Handed::Not)
+            Why::not_shown(why).map_or(Handed::Covered, Handed::Not)
         }
     }
 }
@@ -11734,7 +11739,7 @@ mod tests {
         Target {
             id: Uuid::new_v4(),
             name: name.to_owned(),
-            onto: Onto::Aid(refuses.into_iter().collect()),
+            onto: Onto::Aid(refuses.into_iter().map(Handed::Not).collect()),
             config: wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 format: wgpu::TextureFormat::Rgba8Unorm,
@@ -11806,7 +11811,7 @@ mod tests {
         fade_to_its_end(&mut output);
         assert!(output.targets[0].debt.owes() && !output.targets[1].debt.owes());
         // Were the other drawn too, its display would take this refusal off its list.
-        output.targets[1].onto = Onto::Aid([Why::Busy].into());
+        output.targets[1].onto = Onto::Aid([Handed::Not(Why::Busy)].into());
         assert_eq!(pay(&mut output, Duration::from_secs(5)), 1);
         assert!(output.targets[0].shown.is_some());
         assert_eq!(refusals_left(&output, 1), 1, "only the screen that owed was drawn");
@@ -11820,7 +11825,7 @@ mod tests {
         const MANY: usize = 100_000;
         output.targets = vec![screen_that_refuses(&device, "Refuses", vec![Why::Refused; MANY])];
         output.targets[0].shown = Some(vello::Scene::new());
-        output.look = sp_model::Transition { seconds: 0.2, ..sp_model::Transition::default() };
+        output.look = sp_model::Transition { seconds: 1.0, ..sp_model::Transition::default() };
         output.draw(true);
         assert!(output.targets[0].fade.as_ref().is_some_and(|fade| fade.cache.is_none()), "painted from here on");
         fade_to_its_end(&mut output);
@@ -11828,7 +11833,7 @@ mod tests {
         let owed = output.targets[0].debt;
         assert_eq!(owed.told(), None);
         assert!(owed.again_at().is_some_and(|at| at <= Instant::now() + debt::DRAW_AGAIN_AFTER));
-        output.targets[0].onto = Onto::Aid([Why::Busy].into());
+        output.targets[0].onto = Onto::Aid([Handed::Not(Why::Busy)].into());
         assert_eq!(pay(&mut output, Duration::from_secs(5)), 2);
     }
 
@@ -11876,6 +11881,116 @@ mod tests {
         assert!(output.targets[0].debt.owes(), "drawn before the picture was read");
         assert!(!output.targets[1].debt.owes(), "its last step has the picture");
         assert_eq!(pay(&mut output, Duration::from_secs(5)), 1);
+    }
+
+    /// A window whose next picture is late, and which the system then gives none: what its
+    /// thread says has the window looked at again, and it is tried until it shows its picture.
+    #[test]
+    fn a_late_picture_the_system_gives_up_on_is_tried_again() {
+        let Some((mut output, device)) = with_no_screens("a_late_picture_the_system_gives_up_on") else { return };
+        output.targets = vec![screen_that_refuses(&device, "Late", [Why::Late, Why::NoPicture])];
+        output.draw(true);
+        assert!(output.targets[0].shown.is_some(), "it is painted");
+        assert!(!output.targets[0].up_to_date() && !output.draw_again_if_due(), "it waits for its window's thread");
+        // `OutputMsg::NextPictureCame`, with nothing in it.
+        output.show_windows_again();
+        assert!(output.targets[0].debt.again_at().is_some());
+        assert_eq!(pay(&mut output, Duration::from_secs(5)), 1);
+        assert!(output.targets[0].up_to_date());
+        // The late picture comes after all: shown, with nothing painted.
+        output.targets[0].onto = Onto::Aid([Handed::Not(Why::Late)].into());
+        output.draw(true);
+        output.show_windows_again();
+        assert!(output.targets[0].up_to_date());
+    }
+
+    /// The same window, never given a picture again: the operator is told, and it is tried now
+    /// and then, not for ever at the pace of the first tries.
+    #[test]
+    fn a_window_never_given_a_picture_is_told_of() {
+        let Some((mut output, device)) = with_no_screens("a_window_never_given_a_picture_is_told_of") else { return };
+        let never = (0..100).map(|at| if at % 2 == 0 { Why::Late } else { Why::NoPicture });
+        output.targets = vec![screen_that_refuses(&device, "Never", never)];
+        output.draw(true);
+        let began = Instant::now();
+        while output.targets[0].debt.told().is_none() {
+            if output.targets[0].debt.again_at().is_none() {
+                output.show_windows_again();
+            }
+            output.draw_again_if_due();
+            assert!(began.elapsed() < Duration::from_secs(20), "the operator is told");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(output.targets[0].debt.told(), Some(Undrawn::NotInTime));
+        let again = output.targets[0].debt.again_at().expect("tried now and then");
+        assert!(again > Instant::now() + Duration::from_secs(4));
+    }
+
+    /// A covered window owes nothing. Uncovered while another screen fades, and not given its
+    /// picture then, it is drawn once the fade has ended.
+    #[test]
+    fn a_window_uncovered_in_a_fade_is_shown_its_picture_after_it() {
+        let test = "a_window_uncovered_in_a_fade_is_shown_its_picture_after_it";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        output.targets = vec![screen_that_refuses(&device, "Covered", []), screen_that_refuses(&device, "Fades", [])];
+        output.targets[0].onto = Onto::Aid([Handed::Covered, Handed::Not(Why::NoPicture)].into());
+        output.targets[1].shown = Some(vello::Scene::new());
+        output.look = sp_model::Transition { seconds: 1.0, ..sp_model::Transition::default() };
+        output.draw(true);
+        assert!(output.fading.is_some() && !output.targets[0].debt.owes(), "covered, it owes nothing");
+        output.uncovered();
+        assert_eq!(refusals_left(&output, 0), 0, "it was shown again at once");
+        assert!(output.fading.is_some() && output.targets[0].debt.owes());
+        fade_to_its_end(&mut output);
+        assert_eq!(pay(&mut output, Duration::from_secs(5)), 1);
+        assert!(output.targets[0].up_to_date());
+    }
+
+    /// After a picture the GPU was too slow with, the screens drawn next in that drawing aren't
+    /// asked for and owe theirs.
+    #[test]
+    fn the_screens_after_one_the_gpu_was_slow_with_owe_their_pictures() {
+        let test = "the_screens_after_one_the_gpu_was_slow_with_owe_their_pictures";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        output.targets = vec![screen_that_refuses(&device, "One", []), screen_that_refuses(&device, "Two", [])];
+        output.round.slow = true;
+        for index in 0..2 {
+            assert_eq!(output.present(index, &vello::Scene::new(), Pace::Whole), Err(Why::Slow));
+            assert!(output.targets[index].debt.unpainted());
+        }
+        assert_eq!(pay(&mut output, Duration::from_secs(5)), 1, "both in one drawing");
+        assert!(output.targets.iter().all(Target::up_to_date));
+    }
+
+    /// A key's window that wasn't given its picture owes it itself, though its fill shows its own.
+    #[test]
+    fn a_key_owes_its_own_picture() {
+        let Some((mut output, device)) = with_no_screens("a_key_owes_its_own_picture") else { return };
+        output.targets =
+            vec![screen_that_refuses(&device, "Fill", []), screen_that_refuses(&device, "Key", [Why::NoPicture])];
+        let (fill, key) = (output.targets[0].id, output.targets[1].id);
+        output.looks = vec![(key, crate::screens::Look { key_of: Some(fill), ..crate::screens::Look::default() })];
+        output.draw(true);
+        assert!(!output.targets[0].debt.owes() && output.targets[1].debt.owes());
+        assert_eq!(pay(&mut output, Duration::from_secs(5)), 1);
+        assert_eq!(refusals_left(&output, 1), 0);
+    }
+
+    /// A preview's own debt is paid. One of NDI pictures goes with the last source, and what was
+    /// told of it.
+    #[test]
+    fn a_previews_debt_is_paid_and_ndi_owes_nothing_with_no_source() {
+        let test = "a_previews_debt_is_paid_and_ndi_owes_nothing_with_no_source";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        output.preview_targets = (0..4).map(|_| sp_render::target_texture(&device, 64, 36)).collect();
+        output.draw(true);
+        let now = Instant::now();
+        output.preview_debts[0].hear(Err(Why::Slow), Pace::Whole, now);
+        output.ndi_debt.hear(Err(Why::TooMuch), Pace::Whole, now);
+        std::thread::sleep(debt::DRAW_AGAIN_AFTER);
+        assert!(output.draw_again_if_due());
+        assert!(!output.preview_debts[0].owes());
+        assert!(!output.ndi_debt.owes() && output.ndi_debt.told().is_none());
     }
 
     fn seen(wanted: bool, alone: bool) -> NdiSeen {
