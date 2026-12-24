@@ -1989,8 +1989,9 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
         }
         // A reply may ask to be waited for without --wait: a Bible file installed from the
         // command line answers with what came in, as it did before it was read in the
-        // background.
-        Some(job) if waits && reply.ok => all_of_job(job, &mut waiting),
+        // background. The slides an import leaves being made are waited for only with --wait.
+        Some(job) if wait && reply.ok => all_of_job(job, &mut waiting),
+        Some(job) if waits && reply.ok => job_done(job, &mut waiting),
         _ => reply,
     };
     // A command that did what it was asked always says so.
