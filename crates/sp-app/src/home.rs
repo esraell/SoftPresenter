@@ -17,6 +17,7 @@ use crate::editor::EditDraft;
 use crate::i18n::{t, tf, tk, tn, ts};
 use crate::key_table::KeyAction;
 use crate::screens::{Kind, Output, Screen};
+use crate::song_search::{SongMatch, SongMatches, SongWords};
 
 use crate::icons::{self, Icon};
 use crate::quick_help::Hint;
@@ -8244,76 +8245,6 @@ fn reflow_editor(ui: &mut egui::Ui, title: &str, state: &mut HomeState) {
     }
 }
 
-/// The songs a library search finds, best first: titles that hold the words, then songs whose
-/// lyrics do, with the line that matched. Songs not listed in the library are left out. Titles
-/// and words are compared folded (`catalog::fold_for_search`: case, ё and е, accents and
-/// punctuation make no difference); what folds to nothing (only punctuation) is looked for as
-/// it was typed. A number typed lists first the songs it finds by their number
-/// ([`NumberTyped`]; `in_front` says which songs are in the library in front), each once.
-fn search_songs(
-    songs: &[Arc<sp_model::Presentation>],
-    listed: impl Fn(usize) -> bool,
-    in_front: impl Fn(usize) -> bool,
-    query: &str,
-) -> SongMatches {
-    let typed = query.trim().to_lowercase();
-    if typed.is_empty() {
-        return Vec::new();
-    }
-    let folded = crate::catalog::fold_for_search(&typed);
-    let holds = |text: &str| {
-        if folded.is_empty() {
-            text.to_lowercase().contains(&typed)
-        } else {
-            crate::catalog::fold_for_search(text).contains(&folded)
-        }
-    };
-    let number = NumberTyped::new(&typed);
-    let mut by_number = Vec::new();
-    let mut by_title = Vec::new();
-    let mut by_words = Vec::new();
-    for (index, song) in songs.iter().enumerate() {
-        #[cfg(test)]
-        SONGS_EXAMINED.with(|examined| examined.set(examined.get() + 1));
-        if !listed(index) {
-            continue;
-        }
-        // Found by its number: the song once, at its first slide.
-        if let Some(place) = number.as_ref().and_then(|number| number.place(&song.title, in_front(index))) {
-            by_number.push((place, index));
-            continue;
-        }
-        // A title found: the song once, at its first slide.
-        if holds(&song.title) {
-            by_title.push((index, 0, None));
-            continue;
-        }
-        // Words found: each slide that has them, with the line.
-        for (slide, (_, one)) in song.slides().enumerate() {
-            let line =
-                one.objects.iter().filter_map(sp_model::Object::as_text).flat_map(str::lines).find(|line| holds(line));
-            if let Some(line) = line {
-                by_words.push((index, slide, Some(line.to_owned())));
-            }
-        }
-    }
-    // By their places; songs with the same place in the order the songs are in.
-    by_number.sort();
-    let mut found: SongMatches = by_number.into_iter().map(|(_, index)| (index, 0, None)).collect();
-    found.extend(by_title);
-    found.extend(by_words);
-    found
-}
-
-#[cfg(test)]
-thread_local! {
-    static SONGS_EXAMINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// The place of each song and slide found, with the original line when it matched by its words.
-type SongMatch = (usize, usize, Option<String>);
-type SongMatches = Vec<SongMatch>;
-
 /// The rows last shown, which can stay on screen while the next song search runs.
 #[derive(Default)]
 pub struct FindResults {
@@ -8351,11 +8282,18 @@ pub struct SongFinder {
     library: Option<Snapshot>,
     /// How many snapshots have been taken.
     snapshots: u64,
+    /// The songs' words, kept ready from one search to the next.
+    words: Arc<SongWords>,
 }
 
 impl Default for SongFinder {
     fn default() -> Self {
-        Self { asker: crate::find::Asker::new("find library songs"), library: None, snapshots: 0 }
+        Self {
+            asker: crate::find::Asker::new("find library songs"),
+            library: None,
+            snapshots: 0,
+            words: Arc::default(),
+        }
     }
 }
 
@@ -8399,13 +8337,12 @@ impl SongFinder {
         let Snapshot { number, library, .. } = self.library.as_ref().expect("the library snapshot was made");
         let current = |asked: &(u64, String)| asked.0 == *number && asked.1 == typed;
         let ask = || {
-            let library = Arc::clone(library);
+            let (library, words) = (Arc::clone(library), Arc::clone(&self.words));
             let query = typed.to_owned();
             let work = move || {
                 let listed = |index| !library.excluded.contains(&index);
-                let mut found = search_songs(&library.songs, listed, |index| library.front.contains(&index), &query);
-                found.truncate(SONGS_LISTED);
-                found
+                let in_front = |index| library.front.contains(&index);
+                words.search(&library.songs, listed, in_front, &query, SONGS_LISTED)
             };
             ((*number, typed.to_owned()), Box::new(work) as crate::find::Work<SongMatches>)
         };
@@ -8424,7 +8361,7 @@ enum FindAction {
 /// The row highlighted when a key was pressed, even if its place changes.
 #[derive(PartialEq, Eq)]
 enum FindTarget {
-    Song(String, usize),
+    Song(String),
     Bible(String, String, sp_bible::Numbering),
     Catalog(String),
 }
@@ -8680,8 +8617,8 @@ pub fn pointer_drag(step: u32, from: egui::Pos2, to: egui::Pos2, drop: bool) -> 
 }
 
 /// What the find box in the top bar finds for the words typed in it, listed under it: a Bible
-/// passage first, when the words are a reference; then songs (titles first, then lines of their
-/// words); then songs of the song catalog's songbooks on this computer, as a group of their own
+/// passage first, when the words are a reference; then songs (each once, the best match first:
+/// see `song_search`); then songs of the song catalog's songbooks on this computer, as a group of their own
 /// (see `catalog_songs`); then Bible verses that hold the words. Return, or a click, opens the
 /// one picked: a song in the Service view (a catalog song from a place of its own, not in the
 /// library), a passage or verse in the Bible view. Nothing goes on the screens. With Command
@@ -8831,7 +8768,7 @@ fn library_search(
         verses.get(place - catalog_rows.len()).map(Pick::Bible)
     };
     let identity = |pick| match pick {
-        Pick::Song(index, slide, _) => state.song_keys.get(index).map(|key| FindTarget::Song(key.clone(), slide)),
+        Pick::Song(index, ..) => state.song_keys.get(index).map(|key| FindTarget::Song(key.clone())),
         Pick::Bible(row) => Some(FindTarget::Bible(row.lookup.clone(), row.kept.clone(), row.numbering)),
         Pick::Catalog(row) => Some(FindTarget::Catalog(row.hit.key.clone())),
     };
@@ -8887,14 +8824,6 @@ fn library_search(
                     let Some(pick) = at(place) else { return false };
                     current(pick)
                         && pending.target.as_ref().is_none_or(|target| identity(pick).as_ref() == Some(target))
-                });
-                // The same song may now match on a different slide.
-                let place = place.or_else(|| {
-                    let Some(FindTarget::Song(key, _)) = &pending.target else { return None };
-                    songs
-                        .iter()
-                        .position(|(index, _, _)| state.song_keys.get(*index) == Some(key))
-                        .map(|place| passage.len() + place)
                 });
                 action = Some(pending.action);
                 requested_place = place;
@@ -9018,8 +8947,8 @@ fn library_search(
                     let faint = faint(Found::Bible(found.lookup.clone()));
                     row(ui, place, FoundKind::Bible, &found.title, &found.tag, Some(&found.line), faint);
                 }
-                // A song found by its title, or each slide found by its words: its group at the
-                // right ("SONG · CHORUS"), the line found under.
+                // A song found by its title, or by its words: then the group of the slide the line
+                // found is on at the right ("SONG · CHORUS"), the line under.
                 for (place, (index, slide, line)) in songs.iter().enumerate() {
                     let Some(song) = show.presentations().get(*index) else { continue };
                     // A song says so; any other presentation (pictures, a PDF's pages) is slides.
@@ -13034,6 +12963,7 @@ mod tests {
     use sp_model::parse_song_text;
 
     use super::*;
+    use crate::song_search::{SONGS_EXAMINED, search_songs};
 
     #[test]
     fn removing_a_bible_no_row_shows_keeps_every_translations_boxes() {
@@ -25554,16 +25484,13 @@ mod tests {
             found.iter().map(|(at, _, line)| (*at, line.as_deref())).collect::<Vec<_>>(),
             [(1, Some("Всё, что ещё будет"))]
         );
-        // Words found on two slides of a song: each slide, by its place, with its line.
+        // Words found on two slides of a song: the song once, on the first of them, with its line.
         let show = Show::new(vec![std::sync::Arc::new(sp_model::parse_song_text(
             "Lanterns",
             "[Verse 1]\nA lamp in the window\n\n[Chorus]\nThe lamp is lit\n\n[Verse 2]\nNothing here\n",
         ))]);
         let found = search_songs(show.presentations(), |_| true, |_| false, "lamp");
-        assert_eq!(
-            found,
-            vec![(0, 0, Some("A lamp in the window".to_owned())), (0, 1, Some("The lamp is lit".to_owned()))]
-        );
+        assert_eq!(found, [(0, 0, Some("A lamp in the window".to_owned()))]);
     }
 
     #[test]
@@ -25741,10 +25668,7 @@ mod tests {
         let mut finder = SongFinder::default();
         let hidden = [4; 7];
         let mut rows = |query| finder.rows(query, 1, &show, hidden, &[5], None, &[], &ctx).unwrap().unwrap().to_vec();
-        assert_eq!(
-            rows("LIGHT"),
-            [(1, 0, None), (0, 0, Some("First light at dawn".to_owned())), (0, 1, Some("Light at dusk".to_owned()))]
-        );
+        assert_eq!(rows("LIGHT"), [(1, 0, None), (0, 0, Some("First light at dawn".to_owned()))]);
         assert_eq!(rows("jesus"), [(2, 0, None)]);
         assert_eq!(rows("cancion de la manana"), [(2, 0, Some("Canción de la mañana!".to_owned()))]);
         assert_eq!(rows("елка"), [(3, 0, None)]);
@@ -25856,7 +25780,7 @@ mod tests {
     #[test]
     fn parked_return_follows_the_highlighted_song_or_leaves_the_list_open() {
         let show = Show::new(vec![
-            Arc::new(parse_song_text("Beta", "al ax\n")),
+            Arc::new(parse_song_text("Amber", "al ax\n")),
             Arc::new(parse_song_text("Alpha", "Words\n")),
             Arc::new(parse_song_text("Extra", "ax\n")),
         ]);
@@ -25864,7 +25788,7 @@ mod tests {
             let ctx = egui::Context::default();
             let mut state = HomeState {
                 library_search: Some(("a".to_owned(), 0)),
-                song_keys: ["beta", "alpha", "extra"].map(str::to_owned).to_vec(),
+                song_keys: ["amber", "alpha", "extra"].map(str::to_owned).to_vec(),
                 ..HomeState::default()
             };
             frame_commands(&ctx, &show, &mut state, vec![], 0.0);
@@ -26216,31 +26140,29 @@ mod tests {
     }
 
     #[test]
-    fn parked_return_prefers_the_same_slide_then_the_same_song() {
+    fn parked_return_opens_the_same_song_at_the_slide_the_new_words_are_on() {
+        let ctx = egui::Context::default();
         let show = Show::new(vec![Arc::new(parse_song_text(
             "Alpha",
             "A lamp in the window\n\nA steady lamp\n\nAnother steady lamp\n",
         ))]);
-        for (picked, expected) in [(0, 1), (2, 2)] {
-            let ctx = egui::Context::default();
-            let mut state = HomeState {
-                library_search: Some(("lamp".to_owned(), picked)),
-                song_keys: vec!["alpha".to_owned()],
-                ..HomeState::default()
-            };
-            frame_commands(&ctx, &show, &mut state, vec![], 0.0);
-            assert_eq!(state.find_results.songs[picked].1, picked);
-            let mut reply = state.song_finder.asker.hold_worker();
-            state.library_search = Some(("steady lamp".to_owned(), picked));
-            let commands = frame_commands(&ctx, &show, &mut state, pressed(Key::Enter, Modifiers::NONE), 0.1);
-            assert!(commands.is_empty() && state.find_return.is_some());
+        let mut state = HomeState {
+            library_search: Some(("lamp".to_owned(), 0)),
+            song_keys: vec!["alpha".to_owned()],
+            ..HomeState::default()
+        };
+        frame_commands(&ctx, &show, &mut state, vec![], 0.0);
+        assert_eq!(state.find_results.songs, [(0, 0, Some("A lamp in the window".to_owned()))]);
+        let mut reply = state.song_finder.asker.hold_worker();
+        state.library_search = Some(("steady lamp".to_owned(), 0));
+        let commands = frame_commands(&ctx, &show, &mut state, pressed(Key::Enter, Modifiers::NONE), 0.1);
+        assert!(commands.is_empty() && state.find_return.is_some());
 
-            reply(None);
-            let commands = frame_commands(&ctx, &show, &mut state, vec![], 0.2);
-            assert_eq!(commands, [Command::Select(0)]);
-            assert!(!state.enter_after && state.library_search.is_none());
-            assert_eq!(state.spotlight.map(|(at, _)| at), Some(SlideRef { presentation: 0, slide: expected }));
-        }
+        reply(None);
+        let commands = frame_commands(&ctx, &show, &mut state, vec![], 0.2);
+        assert_eq!(commands, [Command::Select(0)]);
+        assert!(!state.enter_after && state.library_search.is_none());
+        assert_eq!(state.spotlight.map(|(at, _)| at), Some(SlideRef { presentation: 0, slide: 1 }));
     }
 
     #[test]

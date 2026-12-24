@@ -140,6 +140,7 @@ mod slide_cli;
 mod song_ids;
 mod song_pack;
 mod song_report;
+mod song_search;
 mod songbooks;
 mod sources;
 mod stage;

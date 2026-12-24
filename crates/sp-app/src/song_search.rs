@@ -1,0 +1,335 @@
+//! The one search for the library's songs: every word typed must be in the song, in any order
+//! and over any line's or slide's end, and the best match comes first ([`Rank`]).
+//!
+//! Each song's title and words are kept folded ([`SongWords`]), made once for each version of the
+//! song, so a letter typed folds nothing again. They are made and read on the searches' own
+//! threads (`find::Asker`), never on the thread that draws the window.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+
+use sp_model::Presentation;
+
+use crate::catalog::fold_for_search;
+use crate::home::{NumberPlace, NumberTyped};
+
+/// How well a song matches what is typed: the best first.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Rank {
+    /// Its number is the one typed, or begins with it.
+    Number(NumberPlace),
+    /// Its title is what is typed.
+    Exact,
+    /// Its title starts with it.
+    Starts,
+    /// Every word typed is in its title.
+    Title,
+    /// Its words have what is typed as it is typed, over a line's end too.
+    Together,
+    /// Every word typed is somewhere in its title or its words.
+    Words,
+}
+
+impl Rank {
+    /// Whether the song is found by its title (or its number), not by its words.
+    pub fn by_title(&self) -> bool {
+        !matches!(self, Rank::Together | Rank::Words)
+    }
+}
+
+/// Every line of a song's words as written, each with its slide.
+fn lines(song: &Presentation) -> impl Iterator<Item = (usize, &str)> {
+    song.slides().enumerate().flat_map(|(at, (_, slide))| {
+        slide.objects.iter().filter_map(sp_model::Object::as_text).flat_map(str::lines).map(move |line| (at, line))
+    })
+}
+
+/// A song's title and words folded as searches compare them ([`fold_for_search`]).
+struct Folded {
+    /// The version of the song they are from. The weak pointer keeps that version's place in
+    /// memory taken, so a song at the same address is the same version.
+    of: Weak<Presentation>,
+    title: Box<str>,
+    /// All its lines, one space between two, so words run on over a line's end.
+    words: Box<str>,
+}
+
+impl Folded {
+    fn new(song: &Arc<Presentation>) -> Folded {
+        let mut words = String::new();
+        for (_, line) in lines(song) {
+            let line = fold_for_search(line);
+            if !line.is_empty() {
+                if !words.is_empty() {
+                    words.push(' ');
+                }
+                words.push_str(&line);
+            }
+        }
+        Folded { of: Arc::downgrade(song), title: fold_for_search(&song.title).into(), words: words.into() }
+    }
+
+    fn is_of(&self, song: &Arc<Presentation>) -> bool {
+        std::ptr::eq(self.of.as_ptr(), Arc::as_ptr(song))
+    }
+}
+
+/// What is typed to find songs by, made ready once for every song it is tried on.
+pub struct Wanted {
+    typed: String,
+    folded: String,
+    number: Option<NumberTyped>,
+}
+
+impl Wanted {
+    /// `None` when nothing is typed.
+    pub fn new(typed: &str) -> Option<Wanted> {
+        let typed = typed.trim().to_lowercase();
+        (!typed.is_empty()).then(|| Wanted { folded: fold_for_search(&typed), number: NumberTyped::new(&typed), typed })
+    }
+
+    fn words(&self) -> impl Iterator<Item = &str> {
+        self.folded.split(' ')
+    }
+
+    /// How well a song matches, if it does. What folds to nothing (only punctuation) is looked
+    /// for as it was typed. `in_front`: the song is in the library in front, whose songs come
+    /// first of those with the same number.
+    fn rank(&self, song: &Presentation, folded: &Folded, in_front: bool) -> Option<Rank> {
+        if let Some(place) = self.number.as_ref().and_then(|number| number.place(&song.title, in_front)) {
+            return Some(Rank::Number(place));
+        }
+        if self.folded.is_empty() {
+            let holds = |text: &str| text.to_lowercase().contains(&self.typed);
+            return if holds(&song.title) {
+                Some(Rank::Title)
+            } else {
+                lines(song).any(|(_, line)| holds(line)).then_some(Rank::Together)
+            };
+        }
+        let (title, words) = (&*folded.title, &*folded.words);
+        if title == self.folded {
+            Some(Rank::Exact)
+        } else if title.starts_with(&self.folded) {
+            Some(Rank::Starts)
+        } else if self.words().all(|word| title.contains(word)) {
+            Some(Rank::Title)
+        } else if !self.words().all(|word| words.contains(word) || title.contains(word)) {
+            None
+        } else if words.contains(&self.folded) {
+            Some(Rank::Together)
+        } else {
+            Some(Rank::Words)
+        }
+    }
+
+    /// The line of a song's words, as written, that has the most of what is typed (the first of
+    /// those with as many), and its slide.
+    pub fn line<'a>(&self, song: &'a Presentation) -> Option<(usize, &'a str)> {
+        let mut best = None;
+        let mut most = 0;
+        for (slide, line) in lines(song) {
+            let has = if self.folded.is_empty() {
+                usize::from(line.to_lowercase().contains(&self.typed))
+            } else {
+                let folded = fold_for_search(line);
+                if folded.contains(&self.folded) {
+                    usize::MAX
+                } else {
+                    self.words().filter(|word| folded.contains(*word)).count()
+                }
+            };
+            if has > most {
+                (best, most) = (Some((slide, line)), has);
+            }
+        }
+        best
+    }
+}
+
+/// A song found: its place, and where to open it: its first slide with no line when it was found
+/// by its title or number, else the slide of the line shown with it.
+pub type SongMatch = (usize, usize, Option<String>);
+pub type SongMatches = Vec<SongMatch>;
+
+/// The songs' folded titles and words, by the songs' places, shared by every search of them.
+///
+/// A song's are made again when the song at its place is another version (edited, brought in
+/// again, changed by another program or by sync, put back by Undo), told by the version itself
+/// and not by who changed it; those of a song out of the library are let go.
+#[derive(Default)]
+pub struct SongWords(Mutex<Vec<Option<Folded>>>);
+
+impl SongWords {
+    /// The folded words of these songs, made for those that lack them. `listed` says which are
+    /// in the library at all.
+    fn ready(
+        &self,
+        songs: &[Arc<Presentation>],
+        listed: impl Fn(usize) -> bool,
+    ) -> MutexGuard<'_, Vec<Option<Folded>>> {
+        let mut ready = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        ready.resize_with(songs.len(), || None);
+        for (at, (song, folded)) in songs.iter().zip(ready.iter_mut()).enumerate() {
+            if !listed(at) {
+                *folded = None;
+            } else if folded.as_ref().is_none_or(|folded| !folded.is_of(song)) {
+                *folded = Some(Folded::new(song));
+            }
+        }
+        ready
+    }
+
+    /// Every song listed that matches, with how well, in the order the songs are in.
+    fn found(
+        &self,
+        songs: &[Arc<Presentation>],
+        listed: impl Fn(usize) -> bool,
+        in_front: impl Fn(usize) -> bool,
+        wanted: &Wanted,
+    ) -> Vec<(Rank, usize)> {
+        let ready = self.ready(songs, listed);
+        let mut found = Vec::new();
+        for (at, (song, folded)) in songs.iter().zip(ready.iter()).enumerate() {
+            #[cfg(test)]
+            SONGS_EXAMINED.with(|examined| examined.set(examined.get() + 1));
+            if let Some(rank) = folded.as_ref().and_then(|folded| wanted.rank(song, folded, in_front(at))) {
+                found.push((rank, at));
+            }
+        }
+        found
+    }
+
+    /// The songs a search finds, the best first and each once, at most `limit`: songs that match
+    /// as well as each other in the order the songs are in.
+    pub fn search(
+        &self,
+        songs: &[Arc<Presentation>],
+        listed: impl Fn(usize) -> bool,
+        in_front: impl Fn(usize) -> bool,
+        typed: &str,
+        limit: usize,
+    ) -> SongMatches {
+        let Some(wanted) = Wanted::new(typed) else { return Vec::new() };
+        let mut found = self.found(songs, listed, in_front, &wanted);
+        found.sort();
+        found.truncate(limit);
+        found
+            .into_iter()
+            .map(|(rank, at)| {
+                if rank.by_title() {
+                    return (at, 0, None);
+                }
+                let (slide, line) = wanted.line(&songs[at]).unwrap_or_default();
+                (at, slide, Some(line.to_owned()))
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many songs this thread's searches have looked at.
+    pub static SONGS_EXAMINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One search of these songs, with nothing kept from another.
+#[cfg(test)]
+pub fn search_songs(
+    songs: &[Arc<Presentation>],
+    listed: impl Fn(usize) -> bool,
+    in_front: impl Fn(usize) -> bool,
+    typed: &str,
+) -> SongMatches {
+    SongWords::default().search(songs, listed, in_front, typed, usize::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn songs<const N: usize>(songs: [(&str, &str); N]) -> Vec<Arc<Presentation>> {
+        songs.map(|(title, words)| Arc::new(sp_model::parse_song_text(title, words))).to_vec()
+    }
+
+    fn places(songs: &[Arc<Presentation>], typed: &str) -> Vec<usize> {
+        search_songs(songs, |_| true, |_| false, typed).into_iter().map(|(at, ..)| at).collect()
+    }
+
+    #[test]
+    fn words_are_found_in_any_order_and_over_a_lines_end() {
+        let songs = songs([
+            ("Evening", "The lamp is low\nand still it burns\n\nUntil the morning\n"),
+            ("Morning", "A lamp at dawn\n"),
+            ("Свет", "Ещё горит\nсвеча в окне\n"),
+        ]);
+        // Out of order, with words left out.
+        assert_eq!(places(&songs, "burns lamp"), [0]);
+        // Over a line's end, and over a slide's.
+        assert_eq!(places(&songs, "low and still"), [0]);
+        assert_eq!(places(&songs, "burns until"), [0]);
+        assert_eq!(places(&songs, "еще горит, СВЕЧА"), [2]);
+        // Every word typed must be there: one in the title and one in the words will do.
+        assert_eq!(places(&songs, "lamp dawn morning"), [1]);
+        assert!(places(&songs, "lamp noon").is_empty());
+    }
+
+    #[test]
+    fn the_best_match_comes_first_and_each_song_once() {
+        let songs = songs([
+            ("Apart", "Hill of the light\n"),
+            ("Together", "Over the\nlight hill again\n\nLight hill\n"),
+            ("The hill of light", "Words\n"),
+            ("Light hill in spring", "Words\n"),
+            ("Light, hill!", "Words\n"),
+        ]);
+        assert_eq!(places(&songs, "light hill"), [4, 3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn a_song_found_by_its_words_shows_the_line_that_has_the_most_of_them() {
+        let songs = songs([("Evening", "The lamp\n\nA river runs\nby the old lamp\n\nThe old river lamp\n")]);
+        let found = |typed: &str| search_songs(&songs, |_| true, |_| false, typed);
+        assert_eq!(found("lamp"), [(0, 0, Some("The lamp".to_owned()))]);
+        assert_eq!(found("lamp old"), [(0, 1, Some("by the old lamp".to_owned()))]);
+        assert_eq!(found("river lamp"), [(0, 2, Some("The old river lamp".to_owned()))]);
+        assert_eq!(found("evening"), [(0, 0, None)]);
+    }
+
+    #[test]
+    fn the_words_kept_follow_every_change_to_the_songs() {
+        let words = SongWords::default();
+        let mut songs = songs([("One", "First\n"), ("Two", "Second\n")]);
+        let find = |songs: &[Arc<Presentation>], out: Option<usize>, typed: &str| -> Vec<usize> {
+            let found = words.search(songs, |at| Some(at) != out, |_| false, typed, 9);
+            found.into_iter().map(|(at, ..)| at).collect()
+        };
+        assert_eq!(find(&songs, None, "second"), [1]);
+        // Edited (or changed by another program, or by sync): another version at its place.
+        let before = std::mem::replace(&mut songs[1], Arc::new(sp_model::parse_song_text("Two", "Altered\n")));
+        assert!(find(&songs, None, "second").is_empty());
+        assert_eq!(find(&songs, None, "altered"), [1]);
+        // Undone: the version there was.
+        songs[1] = before;
+        assert_eq!(find(&songs, None, "second"), [1]);
+        // Brought in, deleted, put back.
+        songs.push(Arc::new(sp_model::parse_song_text("Three", "Second again\n")));
+        assert_eq!(find(&songs, None, "second"), [1, 2]);
+        assert_eq!(find(&songs, Some(1), "second"), [2]);
+        assert!(words.0.lock().unwrap()[1].is_none(), "a deleted song's words are let go");
+        assert_eq!(find(&songs, None, "second"), [1, 2]);
+    }
+
+    #[test]
+    fn words_are_folded_once_for_each_version_of_a_song() {
+        let words = SongWords::default();
+        let mut songs = songs([("One", "First\n"), ("Two", "Second\n")]);
+        let kept = |songs: &[Arc<Presentation>]| -> Vec<*const u8> {
+            let ready = words.ready(songs, |_| true);
+            ready.iter().map(|folded| folded.as_ref().expect("listed").words.as_ptr()).collect()
+        };
+        let first = kept(&songs);
+        assert_eq!(kept(&songs), first, "nothing is made again");
+        songs[0] = Arc::new(sp_model::parse_song_text("One", "Altered\n"));
+        assert_eq!(kept(&songs)[1], first[1], "a song edited leaves the others' words");
+    }
+}
