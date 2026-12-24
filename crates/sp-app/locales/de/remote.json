@@ -158,6 +158,7 @@
   "remote.item.media_playlist": "{title} (Medienliste)",
   "remote.item.media_playlist_missing": "{title} (Medienliste fehlt)",
   "remote.item.placeholder": "{title} (Platzhalter)",
+  "remote.refused.passage_changed": "Die Bibelseite am Computer hat sich geändert, deshalb wurde nichts angezeigt. Prüfe die Stelle und zeige sie dann noch einmal.",
   "remote.refused.passage_editing": "Am Computer ist gerade eine Bibelfolie im Editor geöffnet. Versuche es noch einmal, sobald der Editor geschlossen ist.",
   "remote.refused.undo_editing": "Am Computer wird gerade ein Lied bearbeitet. Mach die Änderung dort rückgängig oder warte, bis der Editor geschlossen ist."
 }

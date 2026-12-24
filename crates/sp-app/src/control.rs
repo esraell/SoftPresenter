@@ -88,6 +88,9 @@ const REFUSED_LOOK_EVERY: Duration = Duration::from_millis(5);
 /// The reply when the app doesn't answer in time, or too many connections are open at once.
 const NO_ANSWER: &str = "SoftPresenter did not answer in time.";
 
+/// How `bible`'s `--expect` is used, for one without its mark or without `--show`.
+const EXPECT_USAGE: &str = "bible REFERENCE --show --expect MARK   (the mark bible text --json gives)";
+
 /// One request: the words typed after `ctl`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Request {
@@ -1854,6 +1857,8 @@ Layers and controls
                                version | keep yours
   timelychurch disconnect --yes    forget the connection on this computer
   bible REFERENCE [--show]     look a passage up (and put its first verse on screen)
+  bible REFERENCE --show --expect MARK
+                               the same, only while it is read as bible text --json read it
   bible REFERENCE --add [to PLAYLIST]
                                look it up and put it in a playlist, with the page's rows
                                and options, as Add to does
@@ -4717,7 +4722,18 @@ impl crate::App {
         if let Some(result) = self.ctl_bible_more(args) {
             return result;
         }
+        // `--expect MARK` (with `--show`): the mark `bible text` gave when the passage was looked up.
+        let mut args = args.to_vec();
+        let expected = match args.iter().position(|w| w == "--expect") {
+            Some(at) if at + 1 < args.len() => args.drain(at..=at + 1).next_back(),
+            Some(_) => return Err(EXPECT_USAGE.to_owned()),
+            None => None,
+        };
+        let args = args.as_slice();
         let show_it = args.iter().any(|w| w == "--show");
+        if expected.is_some() && !show_it {
+            return Err(EXPECT_USAGE.to_owned());
+        }
         // `--add [to PLAYLIST]`: the passage goes into a playlist, as Add to puts it there.
         let (args, add_to) = match args.iter().position(|w| w == "--add") {
             Some(at) => {
@@ -4739,6 +4755,19 @@ impl crate::App {
             args.get(1..).unwrap_or_default().iter().filter(|w| *w != "--show").cloned().collect::<Vec<_>>().join(" ");
         if reference.trim().is_empty() {
             return Err("Which passage? For example: bible John 3:16-18".to_owned());
+        }
+        // Asked before anything else, a verse that isn't there included: whatever has come of the
+        // words since they were looked up, what was found then is not what they say now.
+        if let Some(expected) = expected {
+            let remote = self.remote_call;
+            let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+            if state.bible.mark(&reference).as_ref() != Ok(&expected) {
+                return Ok(Reply {
+                    ok: false,
+                    text: crate::home::the_passage_reads_otherwise(remote),
+                    data: serde_json::json!({"changed": true}),
+                });
+            }
         }
         if let Some(problem) = self.bible_reference_problem(&reference) {
             return Err(problem);

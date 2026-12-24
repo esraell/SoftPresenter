@@ -4068,7 +4068,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **The Bible on a phone.** On a phone, Service has a **Bible** key. A reference typed there, in any
   of the app's languages, is looked up with `bible text`, which leaves the Bible page at the
   computer as it is, and its verses are listed in the translations chosen at the computer. Nothing
-  goes on screen before **Show** (`bible REFERENCE --show`). Show is there only for the passage the
+  goes on screen before **Show** (`bible REFERENCE --show --expect MARK`). Show puts up the passage
+  that was read there, never another the same words have come to name since (another language typed
+  at the computer, whose Bible numbers the Psalms differently, or other translations chosen): then
+  nothing goes on screen, the page says so and looks the passage up again. Show is there only for the passage the
   field names, and not while another is looked up. A look-up with no answer after 6 seconds says so,
   and one that fails leaves the passage open. The verse on screen is marked, and a line above Show
   says what Next does: it goes on through the chapter and names the verse it brings, brings

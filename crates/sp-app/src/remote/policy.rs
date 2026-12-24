@@ -367,9 +367,13 @@ fn buttons_refusal(args: &[String]) -> Option<String> {
         return refuse(2);
     }
     match (first.as_str(), second.as_str()) {
-        // `--add [to PLAYLIST]` keeps the passage in a playlist: of the options, only `--show`.
+        // `--add [to PLAYLIST]` keeps the passage in a playlist: of the options, only `--show`, and
+        // with it `--expect MARK`, which can only refuse. The word after `--expect` is weighed as
+        // any other, so no option hides there.
         ("bible", _) => {
-            args.iter().skip(1).position(|w| w.starts_with("--") && w != "--show").and_then(|at| refuse(at + 2))
+            let shows = args.iter().any(|w| w == "--show");
+            let open = |w: &String| w == "--show" || (shows && w == "--expect");
+            args.iter().skip(1).position(|w| w.starts_with("--") && !open(w)).and_then(|at| refuse(at + 2))
         }
         // `message show --text WORDS` keeps the words, as the message "Quick message".
         ("message", "show") => args.iter().skip(2).position(|w| w.starts_with("--")).and_then(|at| refuse(at + 3)),
@@ -725,6 +729,7 @@ mod tests {
         "prop new Banner",
         "bible install ASV",
         "bible John 3:16 --show",
+        "bible John 3:16 --show --expect PSA.22.1-22.6/syn:synodal,kjv:english/breaks,verse",
         "media-playlist follow Loop off",
         "slide web Amazing 2 off",
         "screen add audience Front on display Projector",
@@ -1068,6 +1073,7 @@ mod tests {
         "clear all",
         "clear media",
         "bible John 3:16 --show",
+        "bible John 3:16 --show --expect PSA.22.1-22.6/syn:synodal,kjv:english/breaks,verse",
         "media show 2",
         "media next",
         "video pause",
@@ -1167,6 +1173,10 @@ mod tests {
         "song --library Hymns delete X --yes",
         "bible John 3:16 --add",
         "bible John 3:16 --show --add to Sunday",
+        "bible John 3:16 --expect PSA.22.1-22.6/syn:synodal,kjv:english/breaks,verse",
+        "bible John 3:16 --show --expect PSA.22.1-22.6/syn:synodal,kjv:english/breaks,verse --add",
+        "bible John 3:16 --show --expect --add",
+        "bible John 3:16 --show --expect --add to Sunday",
         "bible John 3:16 --ADD",
         "bible view slides",
         "bible language en",
