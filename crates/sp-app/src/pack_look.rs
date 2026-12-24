@@ -1898,7 +1898,7 @@ mod tests {
         let named = "\u{201c}River Song\u{201d}, \u{201c}Hill Song\u{201d}, \u{201c}Bay Song\u{201d} and 1 more";
         assert_eq!(in_english(|| titles(&export.airplay_left_out)), named);
         // In the window before it is made, and not as a picture that is missing.
-        let holds = in_english(|| export.holds());
+        let holds = in_english(|| export.what_stays()).unwrap_or_default();
         assert!(holds.contains(&format!("AirPlay was left out of {named}: ")), "{holds}");
         assert_eq!(export.missing, 0, "{holds}");
         let opened = reopened(&dir.0, &export);
