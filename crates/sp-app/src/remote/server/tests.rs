@@ -1192,6 +1192,53 @@ fn a_clear_is_taken_whatever_else_of_the_page_waits() {
     });
 }
 
+/// Nor is a Clear refused for how much was sent before it, by its page or by all of them
+/// together, in words or by its id; Next is, straight after. Clears have a limit of their own.
+#[test]
+fn a_clear_is_taken_whatever_was_sent_before_it() {
+    let test = start_test("clear-limits");
+    let token = test.token();
+    test.runtime.block_on(async {
+        let clears = [
+            serde_json::json!({"args": ["clear", "all"]}),
+            serde_json::json!({"args": ["prop", "hide"]}),
+            serde_json::json!({"cmd": "message.hide"}),
+            serde_json::json!({"cmd": "stage.message-clear"}),
+        ];
+        let next = serde_json::json!({"args": ["next"]});
+        for (which, shared) in [("the page's own limit", false), ("every page's together", true)] {
+            let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+            if shared {
+                *test.shared.commands.lock().unwrap() = Bucket::new(0.0, 0.0);
+            } else {
+                for _ in 0..60 {
+                    page.send(tungstenite::Message::text(r#"{"type":"preview","on":false}"#)).await.expect("sent");
+                }
+            }
+            // (Of two Nexts the first may still get the last place.)
+            for (id, command) in [&next, &next].into_iter().chain(&clears).enumerate() {
+                let mut command = command.clone();
+                command["type"] = "command".into();
+                command["id"] = id.into();
+                page.send(tungstenite::Message::text(command.to_string())).await.expect("sent");
+                let reply = next_json(&mut page).await;
+                assert_eq!(reply["id"], id);
+                if id > 0 {
+                    assert_eq!(reply["reply"]["ok"], id > 1, "{which}: {reply}");
+                }
+            }
+            // Without end they aren't let in either.
+            let mut refused = 0;
+            for id in 0..200 {
+                let command = serde_json::json!({"type": "command", "id": id, "args": ["clear"]});
+                page.send(tungstenite::Message::text(command.to_string())).await.expect("sent");
+                refused += u32::from(next_json(&mut page).await["reply"]["ok"] == false);
+            }
+            assert!(refused > 0, "{which}");
+        }
+    });
+}
+
 /// The computer's clock set forward by an hour makes a page's next press look an hour old. The
 /// refusal says what the clock says now, so the press after it is right.
 #[test]

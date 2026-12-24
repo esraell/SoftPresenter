@@ -1031,7 +1031,9 @@ second (forty in a burst) from one page, past which a command is refused with it
 anything else is not answered; at most four commands from a page waiting for the app at once
 (and four more that take something off the screens: `clear`, `message hide`, `prop hide` and
 `stage message clear`);
-forty commands a second (eighty in a burst) from every page together; a device connects at most
+forty commands a second (eighty in a burst) from every page together. What takes something off
+the screens (the same four) counts against neither, only against a limit of its own for each page,
+as large as the page's other one, so it is let in whatever else is sent. A device connects at most
 twelve pages a minute (ten at once). Each page may send up to ten commands with `expect` in
 any one-second period. Further commands with `expect` get the usual “Too many commands at once;
 slow down.” reply.
