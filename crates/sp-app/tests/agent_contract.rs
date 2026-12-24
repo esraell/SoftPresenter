@@ -4606,6 +4606,41 @@ fn song_source(pack: std::sync::Arc<std::sync::Mutex<Vec<u8>>>) -> String {
     address
 }
 
+/// The stream's theme deleted, and a screen for the stream added again in the same run: the theme
+/// is brought back and its file is there, not refused as one changed outside the app, and the next
+/// start has it. (Its id, and so its file's name, is always the same.)
+#[test]
+fn the_streams_theme_deleted_and_brought_back_is_saved_again() {
+    let Some(run) = Run::new("the_streams_theme_deleted_and_brought_back_is_saved_again") else { return };
+    let theme = "Over the camera";
+    let saved = || {
+        let files = std::fs::read_dir(run.data.join("Themes")).into_iter().flatten().flatten();
+        files.map(|entry| entry.path()).any(|path| {
+            path.extension().is_some_and(|ending| ending == "sptheme")
+                && std::fs::read_to_string(&path).is_ok_and(|text| text.contains(theme))
+        })
+    };
+    let until = |there: bool, when: &str| {
+        let by = Instant::now() + Duration::from_secs(20);
+        while saved() != there {
+            assert!(Instant::now() < by, "{when}: the theme's file is {}", if there { "not there" } else { "there" });
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let copy = run.start();
+    copy.ok(&["screen", "add", "stream"]);
+    until(true, "added");
+    copy.ok(&["theme", "delete", theme, "--yes"]);
+    until(false, "deleted");
+    copy.ok(&["screen", "add", "stream"]);
+    until(true, "added again");
+    copy.quit();
+    let copy = run.start();
+    let themes = copy.ok(&["themes"]);
+    assert!(themes.text().contains(theme), "{themes:?}");
+    copy.quit();
+}
+
 /// Waits until `words` answers with `said` in it.
 fn until_said(copy: &Copy<'_>, words: &[&str], said: &str) {
     let until = Instant::now() + Duration::from_secs(20);
