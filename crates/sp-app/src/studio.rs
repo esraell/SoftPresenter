@@ -7150,6 +7150,7 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
             );
             if playing_line(
                 ui,
+                state,
                 rest,
                 t("right.playing.wall", "Wall test picture:"),
                 &on,
