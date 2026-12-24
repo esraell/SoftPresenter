@@ -367,6 +367,9 @@ pub fn video_done(others: bool, ended: bool, timed: bool, wont_play: bool, dwelt
     others && (ended || timed || (wont_play && dwelt))
 }
 
+/// Files, each as it was when it was looked at (none: it wasn't there).
+type Stamped = Vec<(PathBuf, Option<crate::outside::Stamp>)>;
+
 /// The videos a media playlist going round on a layer has gone on from, one after the other, as they
 /// wouldn't play. A whole round of them stops it, on the last of them. Where the layer keeps the
 /// playlist then (the Announcements), it goes on again once the playlist or one of its files has
@@ -376,8 +379,8 @@ pub struct FailedRound {
     in_a_row: usize,
     stopped: bool,
     /// Its files, each as it was when last looked at.
-    files: Vec<(PathBuf, Option<crate::outside::Stamp>)>,
-    look: Option<std::sync::mpsc::Receiver<Vec<(PathBuf, Option<crate::outside::Stamp>)>>>,
+    files: Stamped,
+    look: Option<std::sync::mpsc::Receiver<Stamped>>,
     looked: Option<Instant>,
 }
 
@@ -450,7 +453,7 @@ impl FailedRound {
     }
 
     /// The files as a look found them: counted anew when they aren't as they were.
-    fn found(&mut self, files: Vec<(PathBuf, Option<crate::outside::Stamp>)>) {
+    fn found(&mut self, files: Stamped) {
         if !self.files.is_empty() && self.files != files {
             (self.in_a_row, self.stopped) = (0, false);
         }
