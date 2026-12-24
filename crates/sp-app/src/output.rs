@@ -16,6 +16,7 @@ mod decklink;
 mod gpu_memory;
 mod held;
 mod next_picture;
+use crate::reports::drawing::NotShown;
 #[cfg(target_os = "linux")]
 mod planes;
 use held::{For, Happened, Held, Part, Totals};
@@ -503,6 +504,26 @@ impl Backdrop {
     }
 }
 
+/// The display a screen's window is on, kept up to date by the operator's window's thread for
+/// the window's own, which paces its pictures to it.
+#[derive(Clone, Default)]
+pub struct OnDisplay(Arc<Mutex<Option<winit::monitor::MonitorHandle>>>);
+
+impl OnDisplay {
+    /// Notes the display the window is on now. One that isn't known leaves the last.
+    pub fn note(&self, window: &winit::window::Window) -> Option<winit::monitor::MonitorHandle> {
+        let now = window.current_monitor();
+        if now.is_some() {
+            self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone_from(&now);
+        }
+        now
+    }
+
+    fn now(&self) -> Option<winit::monitor::MonitorHandle> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+}
+
 pub enum OutputMsg {
     Show(Frame),
     /// The latest displayed text of all live values.
@@ -518,6 +539,8 @@ pub enum OutputMsg {
         surface: wgpu::Surface<'static>,
         /// The window, asked how often the display it is on refreshes (see `next_picture`).
         window: std::sync::Weak<winit::window::Window>,
+        /// The display the window is on, as the operator's window's thread last found it.
+        on: OnDisplay,
         format: wgpu::TextureFormat,
         w: u32,
         h: u32,
@@ -3371,6 +3394,45 @@ pub(crate) fn said_again(said: &mut Vec<(String, u32, Instant)>, message: &str, 
     }
 }
 
+/// How long the screens stand still before the texture their pictures are drawn from is made
+/// small again, if it has grown (`Output::rest_pictures`). Longer than the pauses inside a song,
+/// a reading or a round of announcement pictures, so it is left alone while those go on.
+const PICTURES_KEPT: Duration = Duration::from_secs(30);
+
+/// Since when the screens have stood still, told from how many pictures the painter has been
+/// asked for, whoever asked: a new slide, a step of a fade, a video's picture, a message.
+struct Stillness {
+    /// How many it had been asked for when this last looked.
+    paints: u64,
+    since: Instant,
+    /// The pictures' texture was made small since they last changed. Once is enough: should the
+    /// stage screens' clock alone need the larger one, it would be made anew every second.
+    rested: bool,
+}
+
+impl Stillness {
+    fn new(now: Instant) -> Stillness {
+        Stillness { paints: 0, since: now, rested: false }
+    }
+
+    /// How long until the pictures' texture may be made small (nothing once it may), or `None`
+    /// when it has been already since the screens last changed.
+    fn due_in(&mut self, now: Instant, paints: u64) -> Option<Duration> {
+        if paints != self.paints {
+            *self = Stillness { paints, since: now, rested: false };
+        }
+        (!self.rested).then(|| PICTURES_KEPT.saturating_sub(now.saturating_duration_since(self.since)))
+    }
+
+    /// The stage screens were drawn for the time alone, which is not a change. Anything drawn
+    /// before that and not looked at yet still is one.
+    fn clock_drawn(&mut self, before: u64, after: u64) {
+        if self.paints == before {
+            self.paints = after;
+        }
+    }
+}
+
 struct Output {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -3616,6 +3678,8 @@ struct Output {
     /// When a video last gave a new picture, or a message last came (so a video just shown is
     /// looked at often from the start).
     video_moved_at: Instant,
+    /// Since when nothing but the stage screens' clock has been drawn (see `rest_pictures`).
+    stillness: Stillness,
     /// When a video (or a box's video or NDI picture) last gave a new picture.
     video_came_at: Option<Instant>,
     ndi_pictures: NdiPictures,
@@ -4648,7 +4712,9 @@ impl Output {
             timing: crate::applog::Timing::new("screen drawings"),
             video_pictures: 0,
             ticked_second: 0,
-            held: Held::new(Instant::now()),
+            // A tester's switch: SOFTPRESENTER_HELD_PASSES=<ms> has shorter passes written too.
+            held: Held::new(Instant::now())
+                .writing_from(held::written_from_asked(std::env::var("SOFTPRESENTER_HELD_PASSES").ok().as_deref())),
             drawing_asked: Instant::now(),
             fine_timer: sp_winapi::FineTimer::new(),
             fine_timer_said: false,
@@ -4663,6 +4729,7 @@ impl Output {
             #[cfg(target_os = "linux")]
             video_room: planes::VideoRoom::default(),
             video_moved_at: Instant::now(),
+            stillness: Stillness::new(Instant::now()),
             video_came_at: None,
             ndi_pictures: NdiPictures::default(),
             input_delay: InputDelay::default(),
@@ -4808,7 +4875,14 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     if output.audience_ticks() {
                         output.draw(false);
                     } else {
+                        let before = output.painter.paints();
                         output.draw_stage();
+                        output.stillness.clock_drawn(before, output.painter.paints());
+                        // Only the stage screens' clock moves: the audience's screens may have
+                        // stood still long enough for the pictures' texture to be made small.
+                        if !output.plays_video() && !output.ndi_waiting() {
+                            output.rest_pictures();
+                        }
                     }
                     continue;
                 }
@@ -4831,9 +4905,10 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             // That never waits here; while the GPU still holds some of it, or a picture it was
             // too slow with is to be drawn again, the thread comes back in a moment to look.
             let resting = Instant::now();
+            let pictures_due = output.rest_pictures();
             let rested = output.painter.rest(&output.device, &output.queue);
             output.held.since(Part::Rest, For::Nothing, resting);
-            match output.look_again_in(rested) {
+            match output.look_again_in(rested).into_iter().chain(pictures_due).min() {
                 None => match output.rest(rx) {
                     Ok(msg) => Some(msg),
                     Err(_) => return,
@@ -4928,10 +5003,10 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     (show_came, show_by) = (true, None);
                     new_picture |= output.told_show(frame);
                 }
-                OutputMsg::AddSurface { id, name, adapter, surface, window, format, w, h } => {
+                OutputMsg::AddSurface { id, name, adapter, surface, window, on, format, w, h } => {
                     let setting_up = Instant::now();
                     output.adapter = Some(adapter);
-                    output.add_surface(id, name, surface, window, format, (w, h));
+                    output.add_surface(id, name, surface, (window, on), format, (w, h));
                     output.held.since(Part::Setup, For::Window(id), setting_up);
                 }
                 #[cfg(target_os = "linux")]
@@ -5494,8 +5569,12 @@ impl Output {
         }
         crate::applog::event("output", &line);
         // Whether the graphics library took a block of GPU memory meanwhile, which holds every
-        // thread that draws (see `output/gpu_memory.rs`).
-        self.look_at_gpu_memory();
+        // thread that draws (see `output/gpu_memory.rs`). Not after a shorter pass a tester
+        // asked to have written (SOFTPRESENTER_HELD_PASSES): the look takes the library's lock,
+        // and would be made many times a minute.
+        if took >= held::HELD {
+            self.look_at_gpu_memory();
+        }
     }
 
     /// Looks at the graphics library's blocks of GPU memory, and says in the log when they are
@@ -5623,7 +5702,7 @@ impl Output {
         id: Uuid,
         name: String,
         surface: wgpu::Surface<'static>,
-        window: std::sync::Weak<winit::window::Window>,
+        (window, on): (std::sync::Weak<winit::window::Window>, OnDisplay),
         format: wgpu::TextureFormat,
         (w, h): (u32, u32),
     ) {
@@ -5634,12 +5713,16 @@ impl Output {
             format,
             width: w.max(1),
             height: h.max(1),
-            present_mode: crate::surface_setup::present_mode(&offered.unwrap_or_default()),
+            present_mode: crate::surface_setup::present_mode(offered.as_deref().unwrap_or_default()),
             color_space: wgpu::SurfaceColorSpace::Auto,
             desired_maximum_frame_latency: 2,
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: vec![],
         };
+        if let Some(offered) = &offered {
+            use crate::reports::drawing;
+            drawing::present_mode(drawing::Whose::Screen, config.present_mode, offered);
+        }
         let configured = configure(&self.device, &surface, &config);
         // Testing aid: SOFTPRESENTER_SLOW_PRESENT (see `slow_present`).
         let slow = crate::testing_aids::var("SOFTPRESENTER_SLOW_PRESENT").and_then(|asked| slow_present(&asked, &name));
@@ -5658,11 +5741,20 @@ impl Output {
         let came = move || {
             let _ = tell.send(OutputMsg::NextPictureCame);
         };
-        // A surface that never waits for its display is paced by its window's thread, to the
-        // refresh of the display the window is on, asked of the window as it goes: a Wayland
-        // desktop says which display that is only once the window is up.
-        let refresh = (config.present_mode == wgpu::PresentMode::Mailbox)
-            .then_some(move || window.upgrade()?.current_monitor()?.refresh_rate_millihertz());
+        // A surface that doesn't wait for its display is paced by its window's thread, to the
+        // refresh of the display the window is on, asked as it goes: a Wayland desktop says
+        // which display that is only once the window is up. An Intel Mac's surface gives pictures
+        // faster than its display refreshes, for all that it is asked to keep to it (up to 234
+        // a second seen in a fade on a 60 Hz iMac; an Apple silicon one kept to its display).
+        // There the operator's window's thread says which display it is: asked of the window
+        // here, the answer would wait for that thread.
+        let mailbox = config.present_mode == wgpu::PresentMode::Mailbox;
+        let asked = crate::testing_aids::var("SOFTPRESENTER_SCREEN_PACE");
+        let here = next_picture::paced_here(config.present_mode, crate::surface_setup::INTEL_MAC, asked.as_deref());
+        let refresh = here.then_some(move || {
+            let display = if mailbox { window.upgrade()?.current_monitor() } else { on.now() };
+            display?.refresh_rate_millihertz()
+        });
         let next = NextPicture::new(Arc::new(surface), slow, refresh, &name, came);
         let (blitter, close_mark) = self.window_tools(format);
         // A screen has one window: a new one takes the old one's place.
@@ -5932,6 +6024,8 @@ impl Output {
             };
             if self.present_modes_said[at].1.told(Instant::now()).is_some() {
                 let offered = next.surface().get_capabilities(adapter).present_modes;
+                let given = target.config.present_mode;
+                crate::reports::drawing::present_mode(crate::reports::drawing::Whose::Screen, given, &offered);
                 let whose = format!("the window of \"{}\"", target.name);
                 crate::applog::event("output", &crate::surface_setup::present_modes_words(&whose, &offered, (w, h)));
             }
@@ -7763,6 +7857,10 @@ impl Output {
         if which == Which::All {
             self.panic_aid(PanicPlace::Draw);
         }
+        // The pictures shown until now make room for the new one's in the renderer's texture.
+        if new_picture {
+            self.painter.something_new();
+        }
         // A drawing of the screens a video changes says nothing of the others.
         if which == Which::All {
             self.round.begin();
@@ -8549,6 +8647,12 @@ impl Output {
         if changed.is_empty() {
             return None;
         }
+        // Another picture came with them: the ones shown until now make room for it in the
+        // renderer's texture, as for a new slide. (Not for each change: a number can change many
+        // times a second.)
+        if !self.overlay.live_values.picture_keys().is_subset(&previous.picture_keys()) {
+            self.painter.something_new();
+        }
         self.live_values_after = Some(Instant::now() + LIVE_VALUE_FRAME);
         Some(changed)
     }
@@ -9318,6 +9422,57 @@ impl Output {
         }
     }
 
+    /// Makes the renderer's texture of pictures small again when it has outgrown its ordinary
+    /// size and the screens have stood still for [`PICTURES_KEPT`]. Called only from the places
+    /// `serve` waits with nothing fading, building, scrolling or playing. Gives how long until
+    /// that is due, or `None` when there is nothing to wait for.
+    ///
+    /// What is on the screens stays there: their windows have their pictures already, and the
+    /// next fade starts from those (`cache_sides`). The next picture is sent as it always is.
+    ///
+    /// While a picture is up that the small texture has no room for beside another of its size
+    /// (a 4K screen's), the texture stays as it is: the operator's preview draws both sides of
+    /// the next fade itself, and would have it grow again, with both pictures sent anew, at
+    /// every change. It is given back once words or smaller pictures alone have been up.
+    fn rest_pictures(&mut self) -> Option<Duration> {
+        let now = Instant::now();
+        let due = self.stillness.due_in(now, self.painter.paints())?;
+        if !self.painter.pictures_outgrown() {
+            return None;
+        }
+        // A picture is to be drawn again, or a fade was left standing: that comes first.
+        if self.draw_again_in().is_some()
+            || self.fading.is_some()
+            || self.targets.iter().any(|target| target.fade.is_some())
+        {
+            return Some(PICTURES_KEPT);
+        }
+        if !due.is_zero() {
+            return Some(due);
+        }
+        self.stillness.rested = true;
+        let windows = self.targets.iter().filter_map(|target| target.shown.as_ref());
+        let shown = windows.chain(self.ndi_shown.iter().map(|(_, scene)| scene)).chain(&self.preview_shown);
+        if !Painter::may_shrink_pictures(shown) {
+            return None;
+        }
+        let was = self.painter.pictures_texture_side();
+        let said = match self.painter.shrink_pictures(&self.device, &self.queue) {
+            Ok(_) => {
+                let side = self.painter.pictures_texture_side();
+                format!(
+                    "The screens have stood still for {} s or more: the texture their pictures are drawn from went from {was} \
+                     to {side} pixels a side, in {:.1} ms",
+                    PICTURES_KEPT.as_secs(),
+                    now.elapsed().as_secs_f64() * 1000.0
+                )
+            }
+            Err(e) => format!("The texture the screens' pictures are drawn from could not be made smaller: {e}"),
+        };
+        crate::applog::event("output", &said);
+        None
+    }
+
     /// How long the thread may sleep with nothing to draw before it must look again: not at
     /// all (`None`) unless the GPU still holds memory the painter gave back (`rested` is
     /// false), a picture the GPU was too slow with is waiting to be drawn again, or a window's
@@ -9804,8 +9959,11 @@ fn show_in_window(
     until: Option<Instant>,
 ) -> bool {
     let shown = show_in_window_timed(device, queue, target, picture, solid, held, until);
-    held.window_shown(shown);
-    shown
+    held.window_shown(shown.is_ok());
+    if let Err(why) = shown {
+        crate::reports::stats::bump(why.count());
+    }
+    shown.is_ok()
 }
 
 /// [`show_in_window`]'s work, each step timed for the log.
@@ -9817,14 +9975,15 @@ fn show_in_window_timed(
     solid: Option<Solid>,
     held: &mut Held,
     until: Option<Instant>,
-) -> bool {
+) -> Result<(), NotShown> {
     let window = For::Window(target.id);
     #[cfg(target_os = "linux")]
     if matches!(target.onto, Onto::Planes(_)) {
-        return planes::show_texture(device, queue, target, picture, solid, held);
+        let shown = planes::show_texture(device, queue, target, picture, solid, held);
+        return if shown { Ok(()) } else { Err(NotShown::SetUp) };
     }
     let Some(InWindow { next: asked, blitter, close_mark }) = target.onto.window() else {
-        return false;
+        return Err(NotShown::SetUp);
     };
     // A window whose surface isn't set up is set up first, or skipped this frame. One resized
     // while its next picture was still to come is set up once that has come: the picture is
@@ -9835,7 +9994,7 @@ fn show_in_window_timed(
             let came = asked.take(next_picture::wait_for(true, until, acquiring));
             held.since(Part::Acquire, window, acquiring);
             if matches!(came, Next::NotYet) {
-                return false;
+                return Err(NotShown::Late);
             }
         }
         let setting_up = Instant::now();
@@ -9844,7 +10003,7 @@ fn show_in_window_timed(
         if !target.configured {
             std::thread::sleep(Duration::from_millis(8));
             held.since(Part::Pause, window, pausing);
-            return false;
+            return Err(NotShown::SetUp);
         }
     }
     if let Some(shown) = solid
@@ -9897,7 +10056,7 @@ fn show_in_window_timed(
                         ),
                     );
                 }
-                return false;
+                return Err(NotShown::Late);
             }
         };
         let given =
@@ -9914,7 +10073,7 @@ fn show_in_window_timed(
         }
         let Some(next) = next else {
             target.configured = false;
-            return false;
+            return Err(NotShown::SetUp);
         };
         match next {
             wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
@@ -9944,24 +10103,25 @@ fn show_in_window_timed(
                     );
                 }
                 target.close_shown = target.close;
-                return true;
+                return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost if attempt == 0 => {
                 target.configured = configure(device, asked.surface(), &target.config);
                 held.since(Part::Setup, window, after);
                 if !target.configured {
-                    return false;
+                    return Err(NotShown::SetUp);
                 }
             }
             // A hidden window shows nothing; wait a moment so a fade does not spin.
-            _ => {
+            nothing => {
+                let why = NotShown::of(&nothing);
                 std::thread::sleep(Duration::from_millis(8));
                 held.since(Part::Pause, window, after);
-                return false;
+                return Err(why);
             }
         }
     }
-    false
+    Err(NotShown::SetUp)
 }
 
 /// How a see-through picture of this alpha is shown in a window: solid, its colours straight
@@ -10352,6 +10512,36 @@ mod tests {
     }
 
     #[test]
+    fn the_screens_stand_still_only_while_nothing_but_the_stage_clock_is_drawn() {
+        let start = Instant::now();
+        let due = |s: &mut Stillness, second, paints| {
+            s.due_in(start + Duration::from_secs(second), paints).map(|due| due.as_secs())
+        };
+        let kept = PICTURES_KEPT.as_secs();
+        let mut screens = Stillness::new(start);
+        // A slide goes on: counted from when it was drawn, and again from the next one.
+        assert_eq!(due(&mut screens, 5, 2), Some(kept));
+        assert_eq!(due(&mut screens, 25, 2), Some(kept - 20));
+        assert_eq!(due(&mut screens, 26, 3), Some(kept));
+        // The stage screens' clock goes on being drawn, and the screens still stand still.
+        for second in 1..=kept {
+            let paints = second + 2;
+            screens.clock_drawn(paints, paints + 1);
+            assert_eq!(due(&mut screens, 26 + second, paints + 1), Some(kept - second));
+        }
+        // Made small once: not again for the clock, only after another change.
+        screens.rested = true;
+        let paints = kept + 3;
+        screens.clock_drawn(paints, paints + 1);
+        assert_eq!(due(&mut screens, 100, paints + 1), None);
+        assert_eq!(due(&mut screens, 101, paints + 2), Some(kept));
+        // A slide drawn just before the clock, and not looked at yet, is a change all the same.
+        screens.clock_drawn(paints + 3, paints + 4);
+        assert_eq!(due(&mut screens, 120, paints + 4), Some(kept));
+        assert!(PICTURES_KEPT > Duration::from_secs(8), "longer than an announcement picture is shown");
+    }
+
+    #[test]
     fn windows_timer_is_raised_only_for_waits_shorter_than_its_tick() {
         let ms = Duration::from_millis;
         // The looks at a playing video and at NDI pictures on their way back.
@@ -10632,6 +10822,47 @@ mod tests {
         let draw = Which::Values { screens: &affected, audience: true, stage: false };
         assert!(draw.takes_screen(screen, false, false));
         assert!(!draw.takes_screen(Uuid::new_v4(), true, true));
+    }
+
+    /// A prop that shows a value's picture, the value given another twenty times with no new slide:
+    /// the renderer's texture of pictures keeps its ordinary size, the old ones making room.
+    #[test]
+    fn pictures_from_live_values_make_room_for_each_other() {
+        let mut cx = sp_render::vello::util::RenderContext::new();
+        let Some(id) = pollster::block_on(cx.device(None)) else {
+            println!("SKIPPED: pictures_from_live_values_make_room_for_each_other: no GPU here");
+            return;
+        };
+        let (device, queue) = (cx.devices[id].device.clone(), cx.devices[id].queue.clone());
+        let painter = Painter::new(&device).expect("a painter");
+        let (tell, _told) = std::sync::mpsc::channel();
+        let theme = Arc::new(Theme::builtin());
+        let preview = Arc::<LivePreview>::default();
+        let mut output = Output::new(device.clone(), queue, painter, theme, tell, Default::default(), preview, None);
+        if output.painter.paints_on_processor() {
+            println!("SKIPPED: pictures_from_live_values_make_room_for_each_other: painted on the processor here");
+            return;
+        }
+        output.preview_targets = (0..2).map(|_| sp_render::target_texture(&device, 640, 360)).collect();
+        let mut photo = sp_model::Object::image("none.png".to_owned(), "Photo".to_owned(), 1920, 1920);
+        photo.frame = Some(sp_model::SlideRect { x: 0.0, y: 0.0, w: 1080.0, h: 1080.0 });
+        photo.value_links = Some(Box::new(sp_model::ValueLinks {
+            picture: Some("photo".to_owned()),
+            ..sp_model::ValueLinks::default()
+        }));
+        output.overlay.props = vec![Slide::new(vec![photo])];
+        let side = 1920;
+        for at in 0..20_u8 {
+            let pixels = [at * 12, 90, 200, 255].repeat((side * side) as usize);
+            let picture = sp_render::Picture::from_rgba(side, side, pixels).expect("a picture");
+            let address = format!("https://example.org/{at}.png");
+            output.next_live_values = Some(crate::live_values::tests::showing_picture("photo", &address, picture));
+            output.live_values_after = None;
+            let paints = output.painter.paints();
+            assert!(output.draw_live_value_changes(), "picture {at} is drawn");
+            assert!(output.painter.paints() > paints, "picture {at} is painted");
+        }
+        assert!(!output.painter.pictures_outgrown(), "{} pixels a side", output.painter.pictures_texture_side());
     }
 
     #[test]

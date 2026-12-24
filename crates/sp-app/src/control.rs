@@ -42,6 +42,9 @@ pub(crate) mod dry;
 pub(crate) mod revs;
 pub(crate) mod until;
 
+// The reply of `media add`, held until its pictures have been read.
+pub(crate) mod adding;
+
 /// Changes when requests or replies change shape, so an older command line is told so. 2: a
 /// request may carry `mcp` (it comes from an AI assistant); an app from before refuses it, rather
 /// than carrying it out unchecked, as it would if it only ignored the field. 3: a request may
@@ -1010,6 +1013,12 @@ fn waits_for_audio(args: &[String]) -> bool {
     )
 }
 
+/// `media add`: its reply waits until its pictures have been read.
+fn adds_media(args: &[String]) -> bool {
+    args.first().is_some_and(|word| word.eq_ignore_ascii_case("media"))
+        && args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("add"))
+}
+
 fn shows_media(args: &[String]) -> bool {
     args.first().is_some_and(|word| word.eq_ignore_ascii_case("media"))
         && args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("show"))
@@ -1159,7 +1168,7 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
                 }
                 // With room, a thread waits for the result. Audio also has an immediate reply
                 // when there is no room to wait.
-                _ if waits_for_audio(&request.args) || shows_media(&request.args) => {
+                _ if waits_for_audio(&request.args) || shows_media(&request.args) || adds_media(&request.args) => {
                     let audio = waits_for_audio(&request.args);
                     let (count, limit) =
                         if audio { (&waiting.audio, MOST_WAITING_FOR_AUDIO) } else { (&waiting.media, MOST_WAITING) };
@@ -3456,6 +3465,7 @@ impl crate::App {
         self.mixer_reply_due = None;
         self.source_test_due = None;
         self.output_test_due = None;
+        self.adding_reply_due = None;
         forget_noted();
         let word = args.first().map(|w| w.to_lowercase()).unwrap_or_default();
         // A row carried out by plan and apply goes to `App::perform`, whoever sent it, once the
@@ -5569,8 +5579,11 @@ impl crate::App {
                 // One missing, or that can't be read, isn't shown: said, and the screens stay.
                 let item = &self.show.media()[at];
                 let capture = item.ndi_source().filter(|source| crate::ndi_in::is_capture(source));
-                if let Some(why) = self.running.as_ref().and_then(|r| r.home_state.media_unavailable.get(&item.id)) {
-                    return Err(why.refusal(&item.name));
+                if let Some(why) = self.running.as_ref().and_then(|r| r.home_state.media_refusal(item)) {
+                    if self.running.as_ref().is_some_and(|r| r.home_state.video_to_look_at(item)) {
+                        self.media_check.now(&item.path);
+                    }
+                    return Err(why);
                 }
                 // An NDI source asked for while the app makes NDI ready by itself is kept, and
                 // shown once NDI is ready, with no second Show (`without_unavailable_media`). The
@@ -5616,15 +5629,15 @@ impl crate::App {
                     }
                 }
                 // Pictures and videos only: songs are imported with song import. Each file not
-                // added says why.
-                let mut added = Vec::new();
-                let mut problems = Vec::new();
+                // added says why. A picture is read while the window goes on, and the reply waits
+                // for it (`hold_media_add`): only then is it known that it could be.
+                let mut done = adding::Added::default();
                 for file in &files {
                     let name = file
                         .file_name()
                         .map_or_else(|| file.display().to_string(), |n| n.to_string_lossy().into_owned());
                     if !crate::media::is_media(file) {
-                        problems.push(if crate::audio::is_audio(file) {
+                        done.problem(if crate::audio::is_audio(file) {
                             format!("{name} is a sound: sounds go in an audio playlist (sp audio add {name}).")
                         } else {
                             format!("{name} isn't a picture or video (songs come in with song import).")
@@ -5632,24 +5645,14 @@ impl crate::App {
                         continue;
                     }
                     match self.add_media_file(file) {
-                        Ok(true) => added.push(name),
-                        Ok(false) => problems.push(format!("{name} is already in the media bin.")),
-                        Err(problem) if problem.starts_with(&format!("{name}: ")) => problems.push(problem),
-                        Err(problem) => problems.push(format!("{name}: {problem}")),
+                        Ok(true) => done.file(name, self.picture_being_added(file)),
+                        Ok(false) => done.problem(format!("{name} is already in the media bin.")),
+                        Err(problem) => done.problem(adding::named(&name, &problem)),
                     }
                 }
-                let data = serde_json::json!({"added": added, "problems": problems});
-                if added.is_empty() {
-                    return Err(problems.join("\n"));
-                }
-                let mut text = match added.as_slice() {
-                    [one] => format!("Added {one} to the media bin."),
-                    many => format!("Added {} to the media bin: {}.", many.len(), many.join(", ")),
-                };
-                for problem in &problems {
-                    text.push_str(&format!("\n{problem}"));
-                }
-                Ok(Reply::with(text, data))
+                let reply = done.reply(&[])?;
+                self.adding_reply_due = Some(done).filter(adding::Added::being_read);
+                Ok(reply)
             }
             Some("samples") => {
                 self.only_at_the_computer(crate::remote::policy::AtComputer::Samples)?;
@@ -5700,7 +5703,17 @@ impl crate::App {
             }
             _ => {
                 let names = self.media_names();
-                Ok(Reply::with(numbered(&names), serde_json::json!(names)))
+                // Beside a name, what is wrong with that video on this computer.
+                let checks = self.running.as_ref().map(|running| &running.home_state.video_checks);
+                let said: Vec<String> = names
+                    .iter()
+                    .zip(self.show.media())
+                    .map(|(name, item)| match checks.and_then(|checks| checks.get(&item.path)) {
+                        Some(marks) => format!("{name} ({})", marks.word()),
+                        None => name.clone(),
+                    })
+                    .collect();
+                Ok(Reply::with(numbered(&said), serde_json::json!(names)))
             }
         }
     }

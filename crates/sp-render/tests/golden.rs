@@ -3599,6 +3599,253 @@ fn say_step(
     );
 }
 
+/// What two screens show of a slide over a picture: a wide screen and a smaller one of another
+/// shape.
+fn on_two_screens(picture: &sp_render::Picture) -> [(sp_render::vello::Scene, u32, u32); 2] {
+    let (theme, slide) = (outlined_theme(), slide("Words over a picture", None));
+    [(1920, 1080), (1024, 768)].map(|(w, h)| {
+        let mut fonts = Fonts::bundled_only();
+        (sp_render::build_layers(&mut fonts, &layers_of(picture, &slide), &theme, w, h).scene, w, h)
+    })
+}
+
+/// A large picture unlike any other number's, so one drawn in place of another is seen.
+fn numbered_picture(number: u8) -> sp_render::Picture {
+    let (w, h) = (2560_u32, 1440_u32);
+    let size = 60 + u32::from(number) * 30;
+    let rgba = (0..w * h)
+        .flat_map(|at| {
+            let odd = (at % w / size + at / w / size) % 2 == 0;
+            if odd { [40 + number * 40, 60, 200 - number * 40, 255] } else { [90, 200 - number * 30, 30, 255] }
+        })
+        .collect();
+    sp_render::Picture::from_rgba(w, h, rgba).expect("picture")
+}
+
+/// Passes when two drawings are the same picture but for the last digits: where a picture sits in
+/// the renderer's texture of pictures changes how the scaling rounds.
+fn assert_same_but_for_rounding(name: &str, drawn: &[u8], right: &[u8]) {
+    assert_eq!(drawn.len(), right.len(), "{name}");
+    let most = drawn.iter().zip(right).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+    assert!(most <= 3, "{name}: a colour is {most} steps from what it should be");
+}
+
+/// What each picture looks like on both screens, drawn by a painter that draws nothing else.
+fn drawn_alone(easel: &Easel, pictures: &[sp_render::Picture]) -> Vec<[Vec<u8>; 2]> {
+    pictures
+        .iter()
+        .map(|picture| {
+            let mut alone = Easel::sharing_the_device_of(easel);
+            on_two_screens(picture).map(|(scene, w, h)| alone.paint(&scene, w, h).expect("drawn alone"))
+        })
+        .collect()
+}
+
+/// Large pictures one after another, each a change, leave the renderer's texture of pictures at its
+/// ordinary size, where it used to grow to 256 MB at the third and stay (as it does here when it
+/// is not told of the changes). Each is drawn as a painter that draws nothing else draws it, one
+/// that comes back too: on one screen, and on two.
+#[test]
+fn large_pictures_one_after_another_do_not_outgrow_the_texture_and_are_drawn_right() {
+    let pictures: Vec<_> = (0..4).map(numbered_picture).collect();
+    let right = drawn_alone(&Easel::new(), &pictures);
+    for (screens, told, side) in [(1, true, 4096), (2, true, 4096), (1, false, 8192)] {
+        let mut easel = Easel::new();
+        for at in [0, 1, 2, 3, 0, 3, 1, 2] {
+            if told {
+                easel.painter.something_new();
+            }
+            for (screen, (scene, w, h)) in on_two_screens(&pictures[at]).into_iter().take(screens).enumerate() {
+                let drawn = easel.paint(&scene, w, h).expect("drawn");
+                let name = format!("picture {at} at {w} x {h}, {screens} screens, told {told}");
+                assert_same_but_for_rounding(&name, &drawn, &right[at][screen]);
+            }
+        }
+        assert_eq!(easel.painter.pictures_texture_side(), side, "{screens} screens, told of the changes: {told}");
+        assert_eq!(easel.painter.pictures_outgrown(), !told);
+    }
+}
+
+/// Pictures that are on a screen together get the room they need: three large ones on one slide.
+/// Once nothing moves that room is given back, and everything after is drawn right: what was on
+/// the screens, a new picture, words alone, and the three together again.
+#[test]
+fn the_texture_of_pictures_is_made_small_while_nothing_moves_and_what_comes_next_is_drawn_right() {
+    let mut easel = Easel::new();
+    let (w, h) = (1920, 1080);
+    let pictures: Vec<_> = (0..4).map(numbered_picture).collect();
+    let right = drawn_alone(&easel, &pictures);
+    let mut together = sp_render::vello::Scene::new();
+    for (at, picture) in pictures[..3].iter().enumerate() {
+        let place = sp_render::vello::kurbo::Affine::translate((at as f64 * 640.0, 0.0));
+        together.append(&media_scene(picture, 640, 1080), Some(place));
+    }
+    let three = Easel::sharing_the_device_of(&easel).paint(&together, w, h).expect("drawn alone");
+    let words = sp_render::build_scene(
+        &mut Fonts::bundled_only(),
+        Some(&slide("Words with no picture", None)),
+        &outlined_theme(),
+        w,
+        h,
+    )
+    .scene;
+    let words_right = Easel::sharing_the_device_of(&easel).paint(&words, w, h).expect("drawn alone");
+    let shrink = |easel: &mut Easel| easel.painter.shrink_pictures(&easel.device, &easel.queue).expect("asked");
+    // Nothing to give back before anything is drawn.
+    assert!(!shrink(&mut easel));
+    for round in 0..2 {
+        easel.painter.something_new();
+        let drawn = easel.paint(&together, w, h).expect("drawn");
+        assert_same_but_for_rounding(&format!("three together, round {round}"), &drawn, &three);
+        assert_eq!(easel.painter.pictures_texture_side(), 8192);
+        assert!(easel.painter.pictures_outgrown());
+        assert!(shrink(&mut easel));
+        assert_eq!(easel.painter.pictures_texture_side(), 4096);
+        assert!(!easel.painter.rest(&easel.device, &easel.queue), "the GPU is still to let the old one go");
+        easel.rest();
+        assert!(!shrink(&mut easel), "small already");
+        // What was on the screens is drawn again (a window uncovered, a message over it), then
+        // something new, then words alone, then the first again.
+        for (at, new) in [(2, false), (3, true), (2, true)] {
+            if new {
+                easel.painter.something_new();
+            }
+            for (screen, (scene, w, h)) in on_two_screens(&pictures[at]).into_iter().enumerate() {
+                let drawn = easel.paint(&scene, w, h).expect("drawn");
+                let name = format!("picture {at} at {w} x {h} after a rest, round {round}");
+                assert_same_but_for_rounding(&name, &drawn, &right[at][screen]);
+            }
+        }
+        assert_eq!(easel.painter.pictures_texture_side(), 4096);
+        let drawn = easel.paint(&words, w, h).expect("drawn");
+        assert_same_but_for_rounding("words alone", &drawn, &words_right);
+    }
+}
+
+/// Pictures as the app reads them for a 4K screen, two of which the small texture has no room for:
+/// the operator's preview draws both sides of a fade between them, so the texture grows. It then
+/// stays, however long the screens stand still, until words alone or smaller pictures are up. Made
+/// small meanwhile, it grew again at every change, with both pictures sent anew.
+#[test]
+fn the_texture_of_pictures_is_kept_for_a_4k_screens_pictures_and_given_back_for_words() {
+    let mut easel = Easel::new();
+    let (w, h) = (1280, 720);
+    let picture = |number: u8, w: u32, h: u32| {
+        let rgba = (0..w * h).flat_map(|at| [number * 60, (at % 251) as u8, 90, 255]).collect();
+        media_scene(&sp_render::Picture::from_rgba(w, h, rgba).expect("picture"), 1280, 720)
+    };
+    let large: Vec<_> = (0..3).map(|number| picture(number, 3840, 2160)).collect();
+    let (small, tall) = (picture(3, 2560, 1440), picture(3, 1440, 2560));
+    let words = slide("Words with no picture", None);
+    let words = sp_render::build_scene(&mut Fonts::bundled_only(), Some(&words), &outlined_theme(), w, h).scene;
+    // What the app does once the screens have stood still with `shown` up.
+    let stood_still = |easel: &mut Easel, shown: &sp_render::vello::Scene| {
+        if Painter::may_shrink_pictures([shown]) {
+            easel.painter.shrink_pictures(&easel.device, &easel.queue).expect("asked");
+        }
+        easel.rest();
+    };
+    easel.paint(&large[0], w, h).expect("drawn");
+    let mut sides = Vec::new();
+    for change in [1, 2, 0] {
+        let before = &large[(change + 2) % 3];
+        easel.painter.something_new();
+        // The screen's window draws the new picture, and the preview both sides of its fade.
+        for scene in [&large[change], before, &large[change]] {
+            sides.push(easel.painter.pictures_texture_side());
+            easel.paint(scene, w, h).expect("drawn");
+        }
+        stood_still(&mut easel, &large[change]);
+    }
+    let grew = sides.windows(2).filter(|pair| pair[1] > pair[0]).count();
+    assert!(grew <= 1, "it grew {grew} times: {sides:?}");
+    assert_eq!(easel.painter.pictures_texture_side(), 8192, "kept while such a picture is up");
+    easel.painter.something_new();
+    easel.paint(&words, w, h).expect("drawn");
+    stood_still(&mut easel, &words);
+    assert_eq!(easel.painter.pictures_texture_side(), 4096, "given back for words");
+    // Two of these have room side by side, whichever way they lie.
+    assert!(Painter::may_shrink_pictures([&small, &tall, &words]));
+    assert!(!Painter::may_shrink_pictures([&words, &large[0]]), "one of several screens is enough");
+}
+
+/// Not a check: what each change costs the thread that draws the screens, with 2560 x 1440
+/// pictures on a 1920 x 1080 screen, as it was (nothing said of a change) and as it is; and what
+/// making the texture small costs, and the first change after it. Run it by name, in a release build:
+/// `cargo test --release -p sp-render --test golden picture_changes_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "a timing, not a check: run with --ignored --nocapture"]
+fn picture_changes_cost() {
+    use std::time::Instant;
+    let (w, h) = (1920, 1080);
+    let (device, queue) = gpu();
+    let mut fonts = Fonts::bundled_only();
+    let (theme, words) = (outlined_theme(), slide("Glory to God in the highest", Some("Слава Богу в вышних")));
+    let texture = target_texture(device, w, h);
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    for round in 0..3 {
+        for (way, says) in [("as it was", false), ("as it is", true)] {
+            eprintln!("Round {round}, {way}:");
+            let mut painter = Painter::new(device).expect("painter");
+            painter.prepare_video(device, queue, 1920, 1080).expect("readied");
+            let pictures: Vec<_> = (0..8).map(|_| busy_picture(2560, 1440)).collect();
+            let mut change = |painter: &mut Painter, name: &str, at: usize| {
+                let scene = sp_render::build_layers(&mut fonts, &layers_of(&pictures[at], &words), &theme, w, h).scene;
+                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                let (began, before, waited) = (Instant::now(), painter.work(), painter.gpu_waited());
+                if says {
+                    painter.something_new();
+                }
+                painter.paint(device, queue, &scene, &view, w, h).expect("paint");
+                say_step(&format!("{name} {at}"), painter, began, before, waited);
+                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                eprintln!("      until the GPU had finished it: {:.2} ms", began.elapsed().as_secs_f64() * 1000.0);
+            };
+            for at in 0..6 {
+                change(&mut painter, "picture", at);
+            }
+            change(&mut painter, "back to picture", 0);
+            if says {
+                // Grown as three pictures on one slide would have it, to be made small.
+                let mut together = sp_render::vello::Scene::new();
+                pictures[..3].iter().for_each(|picture| together.append(&media_scene(picture, w, h), None));
+                painter.paint(device, queue, &together, &view, w, h).expect("paint");
+                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                let began = Instant::now();
+                assert!(painter.shrink_pictures(device, queue).expect("made small"));
+                eprintln!("  making the texture small: {:.2} ms", began.elapsed().as_secs_f64() * 1000.0);
+                while !painter.rest(device, queue) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+            change(&mut painter, "after a rest, picture", 6);
+            change(&mut painter, "then picture", 7);
+            // A transition that moves its pictures draws the old one again with the new: the first
+            // step sends both after a rest, and otherwise only the new.
+            if says {
+                let mut together = sp_render::vello::Scene::new();
+                pictures[..3].iter().for_each(|picture| together.append(&media_scene(picture, w, h), None));
+                painter.paint(device, queue, &together, &view, w, h).expect("paint");
+                assert!(painter.shrink_pictures(device, queue).expect("made small"));
+                while !painter.rest(device, queue) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                painter.something_new();
+            }
+            let (old, new) = (media_scene(&pictures[7], w, h), media_scene(&pictures[0], w, h));
+            let (push, side) = (sp_model::TransitionKind::Push, sp_model::Direction::FromLeft);
+            for step in [0.1_f32, 0.2, 0.3] {
+                let scene = sp_render::transition(push, side, &old, &new, step, w, h);
+                let (began, before, waited) = (Instant::now(), painter.work(), painter.gpu_waited());
+                painter.paint(device, queue, &scene, &view, w, h).expect("paint");
+                say_step(&format!("a push, at {step}"), &painter, began, before, waited);
+                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                eprintln!("      until the GPU had finished it: {:.2} ms", began.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+    }
+}
+
 /// Not a check: what the first drawing of a big picture costs the thread that draws it, part by
 /// part, at 3840 by 2160 with a 3840 by 2160 picture behind words, from the state the screens'
 /// painter is in when the app has started (readied for a 1080p video). Then the same slide again

@@ -278,6 +278,12 @@ impl Deck {
     fn fill(&mut self) {
         self.obey();
         self.block = [[0.0; 2]; BLOCK];
+        if sp_video::sound::unheard() {
+            // No sound output just now: the tracks wait where they are, and come in from
+            // silence once there is one.
+            self.unpaused = 0.0;
+            return;
+        }
         let paused = self.controls.paused();
         if paused && self.unpaused <= 0.0 {
             // Paused: silence, and the tracks wait where they are.
@@ -571,6 +577,34 @@ mod tests {
         rig.controls.set_paused(false);
         let out = take(&mut rig.deck, 4800);
         assert!(out[declick + BLOCK..].iter().all(|frame| (frame[0] - 0.5).abs() < 1e-6));
+    }
+
+    /// With no sound output to play through, a track stays where it is, orders are still taken,
+    /// and it goes on from the very next frame, coming in from silence, once there is one.
+    #[test]
+    fn a_track_waits_where_it_is_while_there_is_no_sound_output() {
+        let (orders, orders_in) = std::sync::mpsc::sync_channel(8);
+        let (returned_out, _returned) = std::sync::mpsc::sync_channel(8);
+        let mut deck = Deck::new(48_000, orders_in, returned_out, Arc::new(Controls::default()));
+        let stream = Arc::new(Shared::new(Duration::ZERO, 48_000));
+        let frames: Vec<Frame> = (1..=BLOCK * 8).map(|at| [at as f32, 1.0]).collect();
+        assert_eq!(stream.ring.put(&frames), frames.len());
+        stream.mark_decoded();
+        orders.try_send(Order::Play { stream: stream.clone(), fade: Duration::ZERO }).unwrap();
+        let mut take = || -> Vec<Frame> { (0..BLOCK).map(|_| [deck.next().unwrap(), deck.next().unwrap()]).collect() };
+        let silent = |block: &[Frame]| block.iter().all(|frame| *frame == [0.0; 2]);
+        assert!(silent(&sp_video::sound::while_unheard(&mut take)));
+        assert!(!stream.began.load(Ordering::Acquire), "asked for with no output, it hasn't begun");
+        for _ in 0..4 {
+            take();
+        }
+        let played = stream.played.load(Ordering::Relaxed);
+        assert_eq!(played, BLOCK as u64 * 4);
+        assert!((0..50).all(|_| silent(&sp_video::sound::while_unheard(&mut take))));
+        assert_eq!(stream.played.load(Ordering::Relaxed), played, "it waited");
+        let on = take();
+        assert!(on[0][1] < 0.01 && on.windows(2).all(|two| (two[1][1] - two[0][1]).abs() < 0.01), "no click");
+        assert_eq!((on[9][0] / on[9][1]).round() as u64, played + 10, "from the frame it stopped at");
     }
 
     /// A deck made paused (a track asked for while the sound output was waited for, and paused

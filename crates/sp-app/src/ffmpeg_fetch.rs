@@ -708,7 +708,7 @@ impl crate::App {
     /// begins if it may, and the words are the app's own, saying so; otherwise the player's.
     pub(crate) fn video_problem(&self, path: &Path, problem: String) -> String {
         if !crate::media::needs_missing_ffmpeg(path) {
-            return problem;
+            return crate::media::player_problem(problem);
         }
         self.fetch_missing_ffmpeg(Why::Played);
         let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());

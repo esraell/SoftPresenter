@@ -63,13 +63,16 @@ impl Library {
         let paths: Vec<PathBuf> = listed.into_iter().map(|file| file.path).collect();
         let (songs, unreadable) = load_library(&paths);
         let told = |songs: &[Loaded]| -> Vec<_> {
-            songs.iter().map(|s| (s.path.clone(), to_json(&s.song), s.stamp, s.repaired_lyrics)).collect()
+            songs.iter().map(|s| (s.path.clone(), to_json(&s.song), s.repaired_lyrics)).collect()
         };
         let (got, wanted) = (told(&start.songs), told(&songs));
         for (got, wanted) in got.iter().zip(&wanted) {
             assert!(got == wanted, "{}: not as its file is", wanted.0.display());
         }
         assert_eq!(got.len(), wanted.len());
+        for (got, wanted) in start.songs.iter().zip(&songs) {
+            assert!(crate::outside::same(got.stamp, wanted.stamp), "{}: another stamp", wanted.path.display());
+        }
         assert_eq!(start.unreadable, unreadable);
         (packed, start.next)
     }

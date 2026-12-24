@@ -90,9 +90,58 @@ impl Gate {
     }
 }
 
+/// Counts how long the system's player has played a video without giving one picture of it: a
+/// file it says it can play and reports no failure of. Only time its own clock ran on counts, so
+/// waiting for a slow disk or for the sound's output, or paused, never does.
+#[derive(Default)]
+pub(crate) struct NoPicture {
+    /// When it was last looked at, and where the video was.
+    last: Option<(Instant, f64)>,
+    played: Duration,
+}
+
+impl NoPicture {
+    /// The most one look adds: a window held up for a while hasn't watched the video meanwhile.
+    const MOST: Duration = Duration::from_millis(500);
+
+    /// Looks at `now` at a video that `plays` with no picture yet, `position` seconds in: whether
+    /// it has played as long as `limit` so.
+    pub(crate) fn look(&mut self, plays: bool, position: f64, now: Instant, limit: Duration) -> bool {
+        let before = self.last.replace((now, position));
+        if let Some((then, was)) = before
+            && plays
+            && position != was
+        {
+            self.played += now.saturating_duration_since(then).min(NoPicture::MOST);
+        }
+        self.played >= limit
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A video whose clock runs with no picture is given up on once it has played for the limit;
+    /// one that waits (a slow disk, the sound's output: its clock stands), is paused, or wasn't
+    /// looked at for a while isn't.
+    #[test]
+    fn only_a_video_that_played_on_with_no_picture_is_given_up_on() {
+        const LIMIT: Duration = Duration::from_secs(10);
+        let step = Duration::from_millis(100);
+        let run = |plays: bool, moves: bool, step: Duration, steps: u32| {
+            let (mut none, began) = (NoPicture::default(), Instant::now());
+            (0..=steps).any(|at| {
+                let position = if moves { f64::from(at) * 0.1 } else { 0.0 };
+                none.look(plays, position, began + step * at, LIMIT)
+            })
+        };
+        assert!(run(true, true, step, 100), "ten seconds played with no picture");
+        assert!(!run(true, true, step, 99), "not quite ten");
+        assert!(!run(true, false, step, 1000), "its clock stood still");
+        assert!(!run(false, true, step, 1000), "paused");
+        assert!(!run(true, true, Duration::from_secs(60), 5), "a window held up for minutes");
+    }
 
     const MOMENT: Duration = Duration::from_millis(100);
 

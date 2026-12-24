@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::i18n::{t, tf};
+use crate::picture_reading::{self, Bounds, Refused};
 use sp_model::Uuid;
 use sp_render::Picture;
 
@@ -868,6 +869,17 @@ pub fn unavailable_told(count: usize) -> Option<String> {
     })
 }
 
+/// The notice for pictures that came with songs and can't be read, by their names.
+pub fn unread_with_songs_told(names: &[String]) -> String {
+    crate::i18n::tn(
+        "notices.media.unread_with_songs",
+        names.len() as u64,
+        "Can't be read: {list}. It came with the songs and stays in the media bin, marked, with Locate… to choose another file for it.",
+        "Can't be read: {list}. They came with the songs and stay in the media bin, marked, with Locate… to choose other files for them.",
+        &[("list", &crate::pro_media::named(names))],
+    )
+}
+
 /// The media playlists' files with one file's path changed to where it is now (an item located):
 /// each playlist that names the old path names the new one instead, once, in the same place.
 pub fn relocated_in_playlists(playlists: &mut [Playlist], old: &Path, new: &Path) -> bool {
@@ -898,6 +910,15 @@ pub fn needs_missing_ffmpeg(path: &Path) -> bool {
     is_video(path) && !system && !sp_video::ffmpeg_found()
 }
 
+/// What a player says is wrong with a video, in the operator's language where the app has the words:
+/// the check's own, so that a video told of by both is told of once.
+pub(crate) fn player_problem(problem: String) -> String {
+    match problem.strip_suffix(sp_video::NO_AV1).and_then(|start| start.strip_suffix(": ")) {
+        Some(name) => crate::media_check::Cant::NoDecoder("AV1".to_owned()).said(name),
+        None => problem,
+    }
+}
+
 /// How to get FFmpeg on this system, for the end of a sentence about a video that needs it;
 /// while the app is fetching its own (Windows, `ffmpeg_fetch`), that it is.
 pub fn ffmpeg_advice() -> String {
@@ -908,7 +929,7 @@ pub fn ffmpeg_advice() -> String {
             &[("size", &crate::ffmpeg_fetch::planned_size())],
         )
     } else if cfg!(target_os = "macos") {
-        t("media.ffmpeg.mac", "MP4 and MOV videos play without it.").to_owned()
+        t("media.ffmpeg.mac", "Most MP4 and MOV videos play without it.").to_owned()
     } else if cfg!(windows) {
         t("media.ffmpeg.windows", "Put ffmpeg.exe in the same folder as the program.").to_owned()
     } else {
@@ -929,13 +950,38 @@ pub fn ffmpeg_advice_kept() -> String {
 /// Reads and decodes a picture file for the screens (no larger than [`screen_side`]); for a
 /// video, a still from it. The error is a plain sentence for the operator.
 pub fn load_picture(path: &Path) -> Result<Picture, String> {
-    load_picture_at(path, screen_side())
+    read_for_screens(path).map_err(|unread| unread.said)
+}
+
+/// Why a picture wasn't read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unread {
+    /// The sentence for the operator.
+    pub said: String,
+    /// Nothing is wrong with it: this computer hadn't the memory just then. It is tried again.
+    pub passing: bool,
+}
+
+impl From<String> for Unread {
+    fn from(said: String) -> Unread {
+        Unread { said, passing: false }
+    }
+}
+
+/// How long after a picture couldn't be read for want of memory it is tried again.
+pub const SHORT_LOOK_EVERY: Duration = Duration::from_secs(10);
+
+/// Reads a picture as [`load_picture`] does, before those that aren't for the screens.
+pub fn read_for_screens(path: &Path) -> Result<Picture, Unread> {
+    read_picture(path, screen_side(), true)
 }
 
 /// Reads a picture file no larger than `max_side` on its longer side, turned the way the camera
 /// held it; for a video, a still from it. On a Mac the picture is decoded straight to that size
-/// (a 6000 pixel photo is never held whole), and a smaller one is never enlarged.
-pub fn load_picture_at(path: &Path, max_side: u32) -> Result<Picture, String> {
+/// (a 6000 pixel photo is never held whole), and a smaller one is never enlarged. A large one
+/// waits for its turn, `first` before those that aren't (`picture_reading::turn`).
+pub fn read_picture(path: &Path, max_side: u32, first: bool) -> Result<Picture, Unread> {
+    let bounds = Bounds { first, ..Bounds::default() };
     let name = shown_name(path);
     let ext = extension(path);
     let from_system = |frame: Result<sp_video::Frame, String>| {
@@ -944,51 +990,64 @@ pub fn load_picture_at(path: &Path, max_side: u32) -> Result<Picture, String> {
             .ok_or_else(|| tf("media.picture_empty", "{name}: the picture is empty.", &[("name", &name)]))
     };
     if VIDEOS.contains(&ext.as_str()) {
-        return from_system(sp_video::still(path, max_side.min(VIDEO_STILL_SIDE)));
+        return from_system(sp_video::still(path, max_side.min(VIDEO_STILL_SIDE))).map_err(Unread::from);
     }
-    if SYSTEM_PICTURES.contains(&ext.as_str()) {
-        return from_system(sp_video::picture(path, max_side));
-    }
-    if !OWN_PICTURES.contains(&ext.as_str()) {
-        return Err(tf(
-            "media.not_media",
-            "{name}: not a picture or video SoftPresenter can open (such as PNG, JPEG, HEIC, TIFF, MP4 or MOV).",
-            &[("name", &name)],
-        ));
+    let system = SYSTEM_PICTURES.contains(&ext.as_str());
+    if !system && !OWN_PICTURES.contains(&ext.as_str()) {
+        return Err(not_media(path).into());
     }
     // The Mac's system first; the decoders here are the way on other systems, and the way left
-    // when the system can't read a file.
-    #[cfg(target_os = "macos")]
-    if let Ok(picture) = from_system(sp_video::picture(path, max_side)) {
-        return Ok(picture);
+    // when the system can't read a file. What it will take is reckoned first.
+    if cfg!(target_os = "macos") {
+        let read = system_need(path, &bounds).and_then(|needs| {
+            // (A Mac makes room for it: nothing is refused for what is free now.)
+            let _turn = picture_reading::turn(needs, &bounds);
+            from_system(sp_video::picture(path, max_side))
+        });
+        if system || read.is_ok() {
+            return read.map_err(Unread::from);
+        }
+    } else if system {
+        return Err(only_on_a_mac(&name).into());
     }
-    decode_here(path, max_side).map_err(|e| {
-        tf("media.not_opened", "{name}: could not be opened ({error}).", &[("name", &name), ("error", &e)])
-    })
+    decode_here(path, max_side, &bounds)
+}
+
+/// An iPhone's own kind of photo and others the computer's system reads, on one where none does.
+fn only_on_a_mac(name: &str) -> String {
+    tf(
+        "media.mac_only",
+        "{name}: this kind of picture opens on a Mac only, for now. Save it as a JPEG or PNG and add that.",
+        &[("name", name)],
+    )
+}
+
+/// What is said of a file that is neither a picture nor a video, by its name.
+pub fn not_media(path: &Path) -> String {
+    tf(
+        "media.not_media",
+        "{name}: not a picture or video SoftPresenter can open (such as PNG, JPEG, HEIC, TIFF, MP4 or MOV).",
+        &[("name", &shown_name(path))],
+    )
+}
+
+/// Whether a picture that comes with a song may go in the bin: its start says that it is one, and
+/// not too large. Quick: it is unpacked later, by the bin's readers.
+pub fn picture_opens_here(path: &Path) -> bool {
+    picture_size(path).is_ok()
 }
 
 fn shown_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-/// Decodes a picture with the `image` crate, scaled to no more than `max_side` the moment it is
-/// whole (so the full-size pixels are let go before anything else is made from them), and turned
-/// as its metadata says.
-fn decode_here(path: &Path, max_side: u32) -> Result<Picture, String> {
-    use image::ImageDecoder as _;
-    let mut decoder = image::ImageReader::open(path)
-        .and_then(image::ImageReader::with_guessed_format)
-        .map_err(|e| e.to_string())?
-        .into_decoder()
-        .map_err(|e| e.to_string())?;
-    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
-    let decoded = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
-    let mut small = shrink(decoded, max_side);
-    small.apply_orientation(orientation);
-    let rgba = small.into_rgba8();
-    let (width, height) = rgba.dimensions();
-    Picture::from_rgba(width, height, rgba.into_raw())
-        .ok_or_else(|| t("media.empty_inside", "the picture is empty").to_owned())
+/// Reads a picture with the decoders here (`picture_reading`), scaled to no more than `max_side`
+/// and turned as its metadata says.
+fn decode_here(path: &Path, max_side: u32, bounds: &Bounds) -> Result<Picture, Unread> {
+    picture_reading::decode_file(path, max_side, bounds).map_err(|refused| Unread {
+        said: refused.said(&shown_name(path)),
+        passing: matches!(refused, Refused::NoMemory { .. }),
+    })
 }
 
 /// A picture scaled to no more than `max_side` on its longer side; one that is not larger is
@@ -1002,29 +1061,46 @@ pub(crate) fn shrink(picture: image::DynamicImage, max_side: u32) -> image::Dyna
     }
 }
 
-/// How big a picture is on screen, in pixels, the way up the camera held it. Reads only the
-/// file's start when the `image` crate knows the format; otherwise the system decodes a copy.
+/// What a Mac's own reader will take for a picture, or why it may not be asked for it.
+fn system_need(path: &Path, bounds: &Bounds) -> Result<u64, String> {
+    let need = match picture_reading::system_need(path, bounds) {
+        // Another kind than those read here: the system says how large it is.
+        Err(Refused::Unknown | Refused::Damaged) => {
+            let (width, height) = sp_video::picture_size(path)?;
+            picture_reading::system_need_for(width, height, bounds)
+        }
+        need => need,
+    };
+    need.map_err(|refused| refused.said(&shown_name(path)))
+}
+
+/// How big a picture is on screen, in pixels, the way up the camera held it: read from the
+/// file's start, by the decoders here or, on a Mac, the system. One too large to be shown is an
+/// error, which says so.
 pub fn picture_size(path: &Path) -> Result<(u32, u32), String> {
-    use image::ImageDecoder as _;
-    use image::metadata::Orientation::{Rotate90, Rotate90FlipH, Rotate270, Rotate270FlipH};
-    let known =
-        image::ImageReader::open(path).and_then(image::ImageReader::with_guessed_format).ok().and_then(|reader| {
-            let mut decoder = reader.into_decoder().ok()?;
-            let (width, height) = decoder.dimensions();
-            let turned = matches!(decoder.orientation(), Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH));
-            Some(if turned { (height, width) } else { (width, height) })
+    let name = shown_name(path);
+    let bounds = Bounds::default();
+    let refused = match picture_reading::size_of_file(path, &bounds) {
+        Ok(size) => return Ok(size),
+        Err(refused) => refused,
+    };
+    if matches!(refused, Refused::TooLarge { .. }) || !cfg!(target_os = "macos") {
+        return Err(match refused {
+            Refused::Unknown if SYSTEM_PICTURES.contains(&extension(path).as_str()) => only_on_a_mac(&name),
+            refused => refused.said(&name),
         });
-    match known {
-        Some(size) => Ok(size),
-        None => load_picture(path).map(|picture| (picture.width(), picture.height())),
     }
+    let (width, height) = sp_video::picture_size(path)?;
+    picture_reading::system_need_for(width, height, &bounds).map_err(|refused| refused.said(&name))?;
+    Ok((width, height))
 }
 
 /// Reads a picture file, or a video's still, as the small copy the media bin keeps. True with
 /// it when the copy is the whole picture (it was no larger), or a video's still (shown on the
 /// screens only until the video's first picture comes), so the screens can show it as it is.
-pub fn load_small(path: &Path) -> Result<(Picture, bool), String> {
-    let picture = load_picture_at(path, SMALL_SIDE)?;
+/// One asked for on the screens takes its turn `first`.
+pub fn read_small(path: &Path, first: bool) -> Result<(Picture, bool), Unread> {
+    let picture = read_picture(path, SMALL_SIDE, first)?;
     // A video's still is shown on the screens only until its first picture comes, so it counts
     // as whole; a picture smaller than the copy asked for is whole too.
     let whole = is_video(path) || picture.width().max(picture.height()) < SMALL_SIDE;
@@ -1947,7 +2023,7 @@ mod tests {
             let (big, small) = (temp(&format!("ask.{ending}")), temp(&format!("ask-small.{ending}")));
             image::RgbImage::from_pixel(3000, 1000, image::Rgb([10, 200, 30])).save(&big).unwrap();
             image::RgbImage::from_pixel(64, 36, image::Rgb([10, 200, 30])).save(&small).unwrap();
-            for load in [load_picture_at, decode_here_as_load] {
+            for load in [load_picture_at, decode_here] {
                 let picture = load(&big, 800).unwrap();
                 assert_eq!((picture.width(), picture.height()), (800, 267), "{ending}: scaled to the side asked for");
                 let picture = load(&small, 2560).unwrap();
@@ -1956,8 +2032,16 @@ mod tests {
         }
     }
 
-    fn decode_here_as_load(path: &Path, side: u32) -> Result<Picture, String> {
-        decode_here(path, side)
+    fn load_picture_at(path: &Path, side: u32) -> Result<Picture, String> {
+        read_picture(path, side, false).map_err(|unread| unread.said)
+    }
+
+    fn load_small(path: &Path) -> Result<(Picture, bool), String> {
+        read_small(path, false).map_err(|unread| unread.said)
+    }
+
+    fn decode_here(path: &Path, side: u32) -> Result<Picture, String> {
+        super::decode_here(path, side, &Bounds::default()).map_err(|unread| unread.said)
     }
 
     #[test]
@@ -2015,6 +2099,33 @@ mod tests {
         assert!(load_picture(Path::new("/x/notes.txt")).unwrap_err().contains("not a picture"));
         assert!(load_picture(Path::new("/x/no-extension")).unwrap_err().contains("not a picture"));
         assert!(is_video(Path::new("a/Clip.MOV")) && !is_video(Path::new("a/photo.heic")));
+    }
+
+    /// A tiny file that says it holds a gigapixel is refused for its size, by the decoders here,
+    /// by the way every picture comes in, and when it is measured; nothing of it is unpacked.
+    #[test]
+    fn a_tiny_file_of_a_huge_picture_is_refused_for_its_size() {
+        // A PNG's start and one byte of its pixels: 60000 by 50000, one byte a pixel.
+        let start =
+            b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\xea\x60\0\0\xc3\x50\x08\0\0\0\0\xfb\xe6\x51\x7c\0\0\0\x01IDAT\x78";
+        let path = temp("huge.png");
+        std::fs::write(&path, start).unwrap();
+        let said = decode_here(&path, SMALL_SIDE).unwrap_err();
+        assert!(said.contains("too large") && said.contains("60000 × 50000"), "{said}");
+        for said in [load_small(&path).map(|_| ()).unwrap_err(), picture_size(&path).map(|_| ()).unwrap_err()] {
+            assert!(said.contains("too large"), "{said}");
+        }
+    }
+
+    /// A photo in a kind only a Mac reads is refused elsewhere saying what to do.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_phones_own_kind_of_photo_says_it_needs_a_mac() {
+        let path = temp("photo.heic");
+        std::fs::write(&path, b"\0\0\0\x18ftypheic\0\0\0\0heicmif1").unwrap();
+        for said in [load_small(&path).map(|_| ()).unwrap_err(), picture_size(&path).map(|_| ()).unwrap_err()] {
+            assert!(said.contains("JPEG or PNG"), "{said}");
+        }
     }
 
     #[cfg(target_os = "macos")]

@@ -143,6 +143,33 @@ pub fn web_page_going_on(has_picture: bool, now: Instant, limit: Duration) -> Op
     (!has_picture).then(|| FirstPicture::new(now, limit))
 }
 
+/// What the operator is told of a video the screens steadily fall behind on, and the copy of it
+/// that would play.
+pub fn behind(name: &str, easier: sp_video::Easier) -> String {
+    use crate::i18n::tf;
+    let name = &[("name", name)];
+    match easier {
+        sp_video::Easier::At1080p => tf(
+            "notices.media.video_behind_large",
+            "{name}: this computer can\u{2019}t keep up with this video, so it stutters on the screens. Save it \
+             at 1080p and add it again.",
+            name,
+        ),
+        sp_video::Easier::AsH264 => tf(
+            "notices.media.video_behind_format",
+            "{name}: this computer can\u{2019}t keep up with this video, so it stutters on the screens. Save it \
+             as H.264 (.mp4) and add it again.",
+            name,
+        ),
+        sp_video::Easier::Smaller => tf(
+            "notices.media.video_behind_smaller",
+            "{name}: this computer can\u{2019}t keep up with this video, so it stutters on the screens. Close \
+             other programs, or use a smaller video.",
+            name,
+        ),
+    }
+}
+
 /// What the operator is told, naming the video, when its first picture hasn't come within
 /// `limit`: the screens went on without it. On a Mac it says too that macOS may be asking
 /// whether the app can open its folder: a file in a folder SoftPresenter hasn't been allowed

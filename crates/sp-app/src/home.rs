@@ -459,6 +459,13 @@ pub struct HomeState {
     /// The media bin's items that can't be shown now (missing, or can't be read), by id: their
     /// tiles say so, with Locate…. Worked out at each start, never saved.
     pub media_unavailable: std::collections::HashMap<sp_model::Uuid, crate::media::Unavailable>,
+    /// The videos something is wrong with on this computer, by their files (`media_check`).
+    pub video_checks: std::collections::HashMap<std::path::PathBuf, crate::media_check::Marks>,
+    /// The videos that check has answered for, good ones too: until then nobody can say that one whose
+    /// picture couldn't be read can't be.
+    pub videos_checked: std::collections::HashSet<std::path::PathBuf>,
+    /// One that someone just tried to show and that is to be looked at for it (`video_to_look_at`).
+    pub video_wanted: Option<std::path::PathBuf>,
     /// NDI items whose tiles can be seen in the strip.
     pub ndi_media_tiles: Vec<sp_model::Uuid>,
     /// The window that chooses a video input, while it is open.
@@ -2762,6 +2769,9 @@ impl Default for HomeState {
             media_lengths: std::collections::HashMap::new(),
             unreadable_songs: Vec::new(),
             media_unavailable: std::collections::HashMap::new(),
+            video_checks: std::collections::HashMap::new(),
+            videos_checked: std::collections::HashSet::new(),
+            video_wanted: None,
             ndi_media_tiles: Vec::new(),
             choosing_input: None,
             move_offer: None,
@@ -2980,6 +2990,45 @@ impl Default for HomeState {
 }
 
 impl HomeState {
+    /// Whether this is a video whose picture couldn't be read, and whose check hasn't said yet what is
+    /// the matter with it, if anything.
+    pub fn video_unchecked(&self, item: &sp_model::MediaItem) -> bool {
+        self.media_unavailable.get(&item.id) == Some(&crate::media::Unavailable::Unreadable)
+            && crate::media::is_video(&item.path)
+            && !self.videos_checked.contains(&item.path)
+    }
+
+    /// Whether trying to show this video is to have it looked at again: its picture couldn't be read
+    /// and its check hasn't said why, the app wasn't allowed to open its file and may be by now, or the file
+    /// was damaged, as one is whose copy stood still, and may be whole by now (for one that hasn't changed,
+    /// the check says the same again and does nothing).
+    pub fn video_to_look_at(&self, item: &sp_model::MediaItem) -> bool {
+        use crate::media_check::Cant;
+        let cant = self.video_checks.get(&item.path).and_then(|marks| marks.cant.as_ref());
+        self.media_unavailable.get(&item.id) == Some(&crate::media::Unavailable::Unreadable)
+            && crate::media::is_video(&item.path)
+            && matches!(cant, None | Some(Cant::NotAllowed { .. } | Cant::Unreadable | Cant::OnlySound))
+    }
+
+    /// Why a picture or video of the media bin can't be shown now, in words: missing, or it can't
+    /// be read (for a video, with why, once it has been checked). `None` when it can.
+    pub fn media_refusal(&self, item: &sp_model::MediaItem) -> Option<String> {
+        use crate::media::Unavailable;
+        let why = self.media_unavailable.get(&item.id)?;
+        if self.video_unchecked(item) {
+            return Some(crate::i18n::tf(
+                "notices.video.checking",
+                "{name} is still being checked, so it can't be shown yet.",
+                &[("name", &crate::i18n::quoted(&item.name))],
+            ));
+        }
+        let cant = self.video_checks.get(&item.path).and_then(|marks| marks.cant.as_ref());
+        Some(match cant.filter(|_| *why == Unavailable::Unreadable) {
+            Some(cant) => cant.said(&item.name),
+            None => why.refusal(&item.name),
+        })
+    }
+
     /// What the theme at `at` (in the order of `theme_names`) is called in the window: the
     /// built-in theme in the language set while it keeps the app's name for it
     /// ([`crate::theme_store::theme_name`]). `theme_names` keeps the names as saved, for the
@@ -17750,6 +17799,54 @@ mod tests {
         let locate: Vec<Rect> = drawn("Locate\u{2026}").into_iter().map(|(_, _, rect)| *rect).collect();
         assert_eq!(locate.len(), 2, "a Locate… key on each of the two");
         assert!(locate.iter().all(|key| !state.media_tiles[2].intersects(*key)), "none on the tile that is fine");
+    }
+
+    /// A video whose picture couldn't be read is only said to be so once its check has answered; till
+    /// then its tile says that it is being checked. None of a tile's words reach its "..." key.
+    #[test]
+    fn a_video_not_checked_yet_says_so_and_no_tiles_words_reach_its_menu_key() {
+        use crate::media::Unavailable;
+        fn walk(shape: &egui::Shape, texts: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => texts.push((text.galley.text().to_owned(), text.visual_bounding_rect())),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, texts)),
+                _ => {}
+            }
+        }
+        let mut show = show(3);
+        for name in ["gone.png", "broken.png", "waits.mp4", "answered.mp4"] {
+            show.add_media(sp_model::MediaItem::new(name.into(), name.into()));
+        }
+        let items = show.media().to_vec();
+        let mut state = HomeState::default();
+        state.media_unavailable.insert(items[0].id, Unavailable::Missing);
+        for item in &items[1..] {
+            state.media_unavailable.insert(item.id, Unavailable::Unreadable);
+        }
+        state.videos_checked.insert(items[3].path.clone());
+        for language in crate::i18n::Language::ALL {
+            crate::i18n::with_language(language, || {
+                let ctx = egui::Context::default();
+                let output = ctx.run_ui(input(None), |ui| {
+                    home_ui(ui, &show, &mut state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+                });
+                let mut texts = Vec::new();
+                output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut texts));
+                output.drop_without_applying_deltas();
+                let (missing, unread) = (Unavailable::Missing.word(), Unavailable::Unreadable.word());
+                let expected = [missing, unread, crate::media_check::checking(), unread];
+                assert_eq!(state.media_tiles.len(), expected.len());
+                for (tile, words) in state.media_tiles.iter().zip(expected) {
+                    let found = texts.iter().find(|(text, rect)| text == words && tile.contains(rect.center()));
+                    let Some((_, rect)) = found else { panic!("{language:?}: {words:?} isn't on its tile") };
+                    let corner = pos2(tile.max.x, tile.min.y);
+                    let key = Rect::from_two_pos(corner, corner + vec2(-32.0, 32.0));
+                    assert!(tile.contains_rect(*rect) && !rect.intersects(key), "{language:?}: {words:?} {rect:?}");
+                }
+            });
+        }
+        let said = crate::i18n::with_language(crate::i18n::Language::English, || state.media_refusal(&items[2]));
+        assert!(said.as_ref().is_some_and(|said| said.contains("still being checked")), "{said:?}");
     }
 
     #[test]

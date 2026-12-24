@@ -73,6 +73,8 @@ pub enum Timer {
     OutputStarting,
     /// The window isn't being shown: its surface is asked for a picture again.
     NotShown,
+    /// Its last drawing is less than a refresh of its display old (`surface_setup::Paced`).
+    Refresh,
 }
 
 impl Timer {
@@ -85,6 +87,7 @@ impl Timer {
             Timer::Readout => "a timer, preview clock or overlay's time limit",
             Timer::OutputStarting => "an output starting",
             Timer::NotShown => "a window not shown asking for a picture again",
+            Timer::Refresh => "the display's next refresh",
         }
     }
 }

@@ -1376,6 +1376,18 @@ pub mod tests {
         store.refresh(Instant::now(), 1, Language::English).shown.unwrap()
     }
 
+    /// The same with a picture, come from `address`.
+    pub fn showing_picture(name: &str, address: &str, drawn: Picture) -> Shown {
+        let picture = PictureRef::parse(address).unwrap();
+        let value = Showing {
+            key: name_key(name),
+            format: NumberFormat::default(),
+            now: Some(Now::Data(Datum::Picture(picture.clone()))),
+            pictures: vec![ShownPicture { picture, drawn }],
+        };
+        Arc::new(Snapshot { language: Some(Language::English), values: vec![value] })
+    }
+
     fn defined(definitions: &[(&str, &[&str])]) -> LiveValues {
         let mut store = LiveValues::default();
         for (name, settings) in definitions {

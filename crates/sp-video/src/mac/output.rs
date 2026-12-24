@@ -193,7 +193,7 @@ impl Drop for Wait {
 }
 
 /// The output macOS sends sound to now.
-fn default_output() -> Result<ObjectId, String> {
+pub(super) fn default_output() -> Result<ObjectId, String> {
     let address = Address { selector: DEFAULT_OUTPUT, scope: GLOBAL, element: 0 };
     let mut device: ObjectId = 0;
     let mut size = size_of::<ObjectId>() as u32;

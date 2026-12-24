@@ -2500,6 +2500,11 @@ impl crate::App {
             .map(|at| bin[at].name.clone())
     }
 
+    /// Whether a page sent this item, and hasn't been told yet if it could be read.
+    pub(crate) fn upload_waits(&self, id: sp_model::Uuid) -> bool {
+        self.remote.uploads_reading.iter().any(|upload| upload.id == id)
+    }
+
     /// An item just added was read, or not (`problem`): each page that sent it is answered.
     pub(crate) fn upload_read(&mut self, id: sp_model::Uuid, problem: Option<&str>) {
         let (read, waiting): (Vec<_>, Vec<_>) =

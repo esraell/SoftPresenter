@@ -554,7 +554,15 @@ impl crate::App {
                 Ok(())
             }
             Err(said) => {
+                let asked = match (what, from) {
+                    (Announce::Media(id), _) | (Announce::MediaPlaylist(_), Some(id)) => Some(id),
+                    _ => None,
+                };
+                let item = self.show.media().iter().find(|item| Some(item.id) == asked);
                 if let Some(running) = self.running.as_mut() {
+                    if let Some(item) = item.filter(|item| running.home_state.video_to_look_at(item)) {
+                        running.home_state.video_wanted = Some(item.path.clone());
+                    }
                     running.home_state.notices.refuse(said.clone());
                     running.home_window.request_redraw();
                 }
@@ -571,9 +579,9 @@ impl crate::App {
         {
             // One missing, or that can't be read, is refused: another of the playlist is not what
             // was asked for.
-            let unavailable = self.running.as_ref().and_then(|r| r.home_state.media_unavailable.get(&from));
-            if let Some(why) = unavailable {
-                return Err(why.refusal(&self.show.media()[index].name));
+            let item = &self.show.media()[index];
+            if let Some(why) = self.running.as_ref().and_then(|r| r.home_state.media_refusal(item)) {
+                return Err(why);
             }
             let (items, all) =
                 (self.announcement_playlist_media(id, false), self.announcement_playlist_media(id, true));
@@ -599,10 +607,8 @@ impl crate::App {
                 Some(index) => {
                     let item = &self.show.media()[index];
                     // One missing, or that can't be read, isn't shown: said, as a click on it is.
-                    let unavailable =
-                        self.running.as_ref().and_then(|running| running.home_state.media_unavailable.get(&id));
-                    match unavailable {
-                        Some(why) => why.refusal(&item.name),
+                    match self.running.as_ref().and_then(|running| running.home_state.media_refusal(item)) {
+                        Some(why) => why,
                         None if item.ndi.is_some() => tf(
                             "tools.announce.input",
                             "{name} is a video input; it can\u{2019}t play on the Announcements layer.",
@@ -1015,8 +1021,15 @@ impl crate::App {
         if let Some(note) = player.take_note() {
             crate::applog::event("announcements", &note);
         }
+        let behind = player.take_behind().map(|pace| (player.path().to_owned(), pace, player.easier_copy()));
+        if player.take_kept_up() {
+            self.media_check.played(player.path(), false);
+        }
         let handed = player.take_handed_over();
-        let problem = player.problem();
+        let problem = player.problem().map(crate::media::player_problem);
+        if let Some((path, pace, easier)) = behind {
+            self.say_video_behind(&path, pace, easier);
+        }
         match handed {
             Some(Ok(path)) => {
                 crate::applog::event(

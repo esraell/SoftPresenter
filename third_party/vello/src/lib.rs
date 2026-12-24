@@ -1083,6 +1083,75 @@ impl Renderer {
         }
     }
 
+    /// SoftPresenter: call before the first drawing of something new. The pictures already in the
+    /// atlas count as old from here on: they stay, and are drawn from it as before, but one that
+    /// is not drawn again makes room for a new one when the atlas is full. Upstream keeps what
+    /// the last two frames drew whatever comes, so with one frame a change, a third large
+    /// picture found no room and the atlas grew (for pictures 2560 pixels wide from 64 MB to
+    /// 256), for good.
+    ///
+    /// Nothing is let go here, and nothing is sent. A picture that made room is sent again if it
+    /// comes back. The atlas still grows for frames that need the room themselves.
+    pub fn age_pictures(&mut self) {
+        // The resolver counts frames, and says a picture is old after two that did not draw it.
+        // A frame of nothing at all is counted, and touches nothing else it keeps.
+        let nothing = vello_encoding::Encoding::new();
+        let mut packed = Vec::new();
+        for _ in 0..2 {
+            let _ = self.resolver.resolve(&nothing, &mut packed);
+        }
+    }
+
+    /// SoftPresenter: call when nothing more will be drawn for a while. If the atlas is larger
+    /// than `side` pixels (a power of two), it is let go and an empty one of `side` is made in
+    /// its place at once, so the next picture finds a texture ready and only has itself to send.
+    /// Pictures still shown are sent again when they are next drawn, and the atlas grows again if
+    /// they need it. Returns whether it did this.
+    ///
+    /// The GPU frees the old texture once the last frame that used it has left it: call
+    /// [`Renderer::rest`] after this, which says when that is done.
+    pub fn shrink_pictures(&mut self, device: &Device, queue: &Queue, side: u32) -> Result<bool> {
+        debug_assert!(side.is_power_of_two() && side >= 2048);
+        let Some(old) = self.image_atlas.filter(|atlas| atlas.width > side) else {
+            return Ok(false);
+        };
+        // The resolver picks its own size, for the pictures it is given: one row of clear pixels
+        // too wide for half of `side` has it start at `side`. It is old when room is needed.
+        let wide = side / 2 + 1;
+        let row = ImageData {
+            data: peniko::Blob::new(std::sync::Arc::new(vec![0_u8; wide as usize * 4])),
+            format: peniko::ImageFormat::Rgba8,
+            alpha_type: peniko::ImageAlphaType::Alpha,
+            width: wide,
+            height: 1,
+        };
+        let mut scene = Scene::new();
+        scene.draw_image(&row, kurbo::Affine::IDENTITY);
+        self.resolver = Resolver::new();
+        self.image_atlas = None;
+        let mut packed = Vec::new();
+        let (_, _, images) = self.resolver.resolve(scene.encoding(), &mut packed);
+        debug_assert_eq!((images.width, images.height), (side, side));
+        let atlas = recording::ImageProxy::new(images.width, images.height, recording::ImageFormat::Rgba8);
+        let mut recording = Recording::default();
+        recording.free_image(old);
+        for (image, x, y) in images.images {
+            recording.write_image(atlas, *x, *y, image.clone());
+        }
+        self.image_atlas = Some(atlas);
+        let made = self.engine.run_recording(
+            device,
+            queue,
+            &recording,
+            &[],
+            "render_to_texture pictures rested",
+            #[cfg(feature = "wgpu-profiler")]
+            &mut self.profiler,
+        );
+        self.engine.note_destroyed();
+        made.map(|()| true)
+    }
+
     /// SoftPresenter: reads the counters the coarse stages of this frame kept, once the GPU
     /// has finished them, or gives up at `give_up_at`.
     ///

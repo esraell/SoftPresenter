@@ -432,6 +432,8 @@ impl Pictures {
         let half = 0.5 / run.fps.max(1.0);
         let mut shown: u64 = 0;
         let mut decoded = false;
+        // The time of the last picture the decoder gave, in milliseconds.
+        let mut last = None;
         let mut second = Second::default();
         let feed = run.slot.lock().map_or(0, |slot| slot.feed);
         loop {
@@ -465,7 +467,12 @@ impl Pictures {
                     }
                     continue;
                 }
-                Ok(None) if decoder.ended() => return End::Stream(shown),
+                Ok(None) if decoder.ended() => {
+                    return match feeder.stopped_short(last) {
+                        Some(why) if shown > 0 => End::Failed(shown, why),
+                        _ => End::Stream(shown),
+                    };
+                }
                 Ok(None) if !decoded && feeder.first_fed.is_some_and(|fed| fed.elapsed() > FIRST_PICTURE_WITHIN) => {
                     return End::Failed(shown, format!("no picture came in {} s", FIRST_PICTURE_WITHIN.as_secs()));
                 }
@@ -480,6 +487,7 @@ impl Pictures {
                 Err(e) => return End::Failed(shown, e.to_string()),
             };
             decoded = true;
+            last = Some(picture.micros / 1000);
             second.came += 1;
             // Its place in the video, and how long after the run's start it is due.
             let place = picture.micros as f64 / 1e6 - OFFSET - run.start;
@@ -638,6 +646,8 @@ struct Feeder {
     changes: bool,
     /// Which units the decoder is not given, while its pictures come after their times.
     keeps_up: KeepsUp,
+    /// The latest time of the units the decoder took, in milliseconds.
+    latest_fed: Option<i64>,
 }
 
 /// Pictures this far behind their times, in a stream with no unit that can be left out by
@@ -817,7 +827,17 @@ impl Feeder {
             sequence: None,
             changes: false,
             keeps_up: KeepsUp::default(),
+            latest_fed: None,
         }
+    }
+
+    /// Why a decoder that has ended, its last picture of the time `last`, stopped in the middle
+    /// of what it was given: its pictures end a second or more before the units it took do.
+    /// `None` where they end together, as for a file cut short, which has only ended.
+    fn stopped_short(&self, last: Option<i64>) -> Option<String> {
+        let (last, fed) = (last? as f64 / 1000.0, self.latest_fed? as f64 / 1000.0);
+        super::stopped_in_the_middle(last, Some(fed))
+            .then(|| format!("it gave no pictures of the last {:.1} s it was handed", fed - last))
     }
 
     /// How the run ends after `feed` failed, saying `why`.
@@ -899,6 +919,7 @@ impl Feeder {
             match decoder.feed(&unit.bytes, unit.millis * 1000) {
                 Ok(true) => {
                     self.first_fed.get_or_insert_with(Instant::now);
+                    self.latest_fed = self.latest_fed.max(Some(unit.millis));
                 }
                 Ok(false) => {
                     self.pending = Some(unit);

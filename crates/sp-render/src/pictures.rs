@@ -29,6 +29,9 @@ pub type Loader = fn(&str) -> Option<Picture>;
 /// can't.
 pub type SmallLoader = fn(&str, u32) -> Option<Picture>;
 
+/// How long after a file couldn't be read just then ([`read_it_later`]) it is read again.
+const READ_AGAIN: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(10) };
+
 /// How many bytes of pixels are kept at most: room for about sixty full-screen 1080p pictures.
 const KEEP_BYTES: usize = 512 * 1024 * 1024;
 
@@ -72,6 +75,10 @@ enum ReadKind {
 }
 
 impl ReadKind {
+    fn queue(self) -> &'static PictureQueue {
+        if matches!(self, Self::Screen) { &SCREEN_QUEUE } else { &WINDOW_QUEUE }
+    }
+
     fn pending_key(self, file: &str) -> String {
         match self {
             Self::Screen => file.to_owned(),
@@ -124,6 +131,15 @@ thread_local! {
     /// How long this thread has waited, in all, for the locks every thread that draws shares
     /// (the pictures kept, the font files read).
     static LOCK_WAITS: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    /// Whether the file this thread reads could be read later ([`read_it_later`]).
+    static LATER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Said by a [`Loader`] or [`SmallLoader`] before it gives nothing for a file with nothing wrong
+/// with it, that this computer hadn't the memory for just then: it isn't kept as missing but
+/// stays on its way, and is read again.
+pub fn read_it_later() {
+    LATER.with(|later| later.set(true));
 }
 
 /// Takes one of the locks every thread that draws shares, adding the time it waited for it to
@@ -245,8 +261,7 @@ fn queue_read(kept: &mut Kept, file: &str, kind: ReadKind) -> bool {
     }
     kept.read_stamp += 1;
     let stamp = kept.read_stamp;
-    let queue = if matches!(kind, ReadKind::Screen) { &SCREEN_QUEUE } else { &WINDOW_QUEUE };
-    if !queue.push(PictureWork::Read { file: file.to_owned(), kind, stamp }) {
+    if !kind.queue().push(PictureWork::Read { file: file.to_owned(), kind, stamp }) {
         return false;
     }
     kept.reading.insert(key, stamp);
@@ -275,6 +290,10 @@ fn read_into_kept(file: &str, kind: ReadKind, stamp: u64) {
             }
         })
         .unwrap_or_default();
+        if LATER.with(Cell::take) {
+            read_again(file, kind, stamp);
+            return;
+        }
         let copy = if small { None } else { read.as_ref().map(|full| full.shrunk(SMALL_SIDE)) };
         if let Ok(mut kept) = timed_lock(kept)
             && kept.reading.get(&key) == Some(&stamp)
@@ -302,6 +321,21 @@ fn read_into_kept(file: &str, kind: ReadKind, stamp: u64) {
     }
     if let Some(wake) = WINDOW_LOADED.get() {
         wake(file);
+    }
+}
+
+/// Puts a file in its line again a while later, unless it is no longer wanted then (its stamp).
+fn read_again(file: &str, kind: ReadKind, stamp: u64) {
+    let work = PictureWork::Read { file: file.to_owned(), kind, stamp };
+    let waits = std::thread::Builder::new().name("a picture for later".to_owned()).spawn(move || {
+        std::thread::sleep(READ_AGAIN);
+        kind.queue().push(work);
+    });
+    // (Asked for by the next drawing instead.)
+    if waits.is_err()
+        && let Some(Ok(mut kept)) = KEPT.get().map(timed_lock)
+    {
+        kept.reading.remove(&kind.pending_key(file));
     }
 }
 
@@ -346,7 +380,9 @@ pub(crate) fn picture(file: &str) -> Option<Picture> {
     }
     // Read without holding the lock, so another screen isn't kept waiting.
     let read = LOADER.get().and_then(|load| load(file));
-    if let Ok(mut kept) = timed_lock(kept) {
+    if !LATER.with(Cell::take)
+        && let Ok(mut kept) = timed_lock(kept)
+    {
         kept.insert(file, read.clone());
     }
     read
@@ -388,7 +424,9 @@ pub(crate) fn picture_at(file: &str, drawn_side: f64) -> Option<Picture> {
         }
     }
     let read = read_small(file);
-    if let Ok(mut kept) = timed_lock(kept) {
+    if !LATER.with(Cell::take)
+        && let Ok(mut kept) = timed_lock(kept)
+    {
         kept.insert(&small, read.clone());
     }
     read
@@ -656,7 +694,40 @@ mod tests {
             read.started.send(std::thread::current().id()).unwrap();
             read.finish.recv_timeout(Duration::from_secs(5)).expect("the test released the read");
         }
+        if file.starts_with("wide-short") && SHORT.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            read_it_later();
+            return None;
+        }
         file.starts_with("wide").then(|| Picture::from_rgba(1280, 720, vec![255; 1280 * 720 * 4])).flatten()
+    }
+
+    static SHORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+    /// A file this computer hadn't the memory for just then isn't kept as missing: it is on its way
+    /// until it has been read, with nobody asking again.
+    #[test]
+    fn a_file_there_was_no_memory_for_is_read_again() {
+        let _screen = SCREEN_TEST.lock().unwrap();
+        set_picture_loader(wide_picture);
+        const FILE: &str = "wide-short";
+        let began = Instant::now();
+        std::thread::spawn(move || {
+            draw_kept_only(|| {});
+            assert!(picture(FILE).is_none());
+            while SHORT.load(std::sync::atomic::Ordering::SeqCst) {
+                assert!(began.elapsed() < Duration::from_secs(5), "never read");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let kept = || KEPT.get().and_then(|kept| timed_lock(kept).ok()?.get(FILE));
+            while kept().is_none() {
+                assert!(coming(FILE) || kept().is_some(), "on its way until it has been read");
+                assert!(began.elapsed() < Duration::from_secs(5), "never read again");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(kept().flatten().map(|picture| picture.width()), Some(1280), "read, and not kept as missing");
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

@@ -862,8 +862,32 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   items can't be shown, and is changed or taken back as that changes. A missing file is looked
   for every five seconds, on a thread of its own, and the item comes back by itself once the
   file is there again (a drive plugged back in); one that can't be read is read again when
-  FFmpeg is ready. A video added this run whose picture can't be read still leaves the bin,
-  saying so, as such a file was never let in.
+  FFmpeg is ready. A picture added this run that can't be read, or a video whose file is gone,
+  leaves the bin, saying so; a video that is there and can't be played stays, marked.
+- **Videos are checked as they are added** (`media_check.rs`, with `sp_video::check`), whichever
+  way they come in: the bin, a followed folder, a song pack or bundle, `sp media add`, or a box
+  on a slide, theme, prop or stage layout. A thread of its own decodes a first picture, and the
+  start of the sound, the way the video would be played. One that can't be played on this
+  computer is told of at once in the notices, by name and with why, and its tile says **Can't
+  play here** (or **Needs FFmpeg**, **No picture in it**, or **Not allowed** for a file the app may
+  not open, which is looked at again when it is shown) with Locate… in its ⋯ menu; its file and its place in the bin are
+  kept, as another computer may play it. One whose sound can't be
+  played here says **No sound here**, with a notice. While nothing is on the screens it is also
+  measured how fast the video decodes, with the decoder playing would use: only when two readings
+  half a minute apart are both slower than it plays, with the computer otherwise calm, does its
+  tile say **May stutter**, and no notice is given. On Windows, which doesn't say how busy it is,
+  nothing is said of speed. A video that did fall behind while it was shown is marked **May stutter** too,
+  until it is shown again and keeps up. Both can still be shown. A file that is away or still being
+  copied is never told of as one that can't play; it is looked at again. Nor is one that FFmpeg says
+  nothing against: a check that failed or took too long is made once more later, and at the next
+  start. A video that plays for a while loses the mark of one that can't. While a video plays on the
+  screens or an NDI source is up, videos just added wait to be checked, all but one that someone
+  tries to show, and a playing video isn't said to fall behind for the time others are checked. The library's own videos
+  are checked a few seconds after the start, one at a time, with rests, and only while nothing is
+  on the screens; several bad ones make one notice with how many. What was found is kept on this
+  computer only (`video-checks.json`, beside the log on a Mac), never with the library, and is
+  found anew after the app, its FFmpeg or the graphics change; the same thing is never told twice
+  of the same file. `sp media` says it beside the name.
 - While the left column lists a playlist, the middle shows **the whole playlist as one scroll**,
   item after item, each under a bar with its name that stays at the top while its slides
   scroll under it. Under the last item there is room, as tall as the view less that item, so
@@ -1014,10 +1038,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   systems the full-size pixels are let go the moment the smaller copy is made. Photos are turned
   the way the camera held them. Videos play with their sound and loop: MP4, MOV and M4V
   (including HEVC and ProRes) through macOS's own player, and everything else (MKV, WebM, AVI,
-  WMV, FLV, MPEG, TS and others, or an MP4 the Mac's player can't decode) through FFmpeg,
+  WMV, FLV, MPEG, TS and others, or an MP4 or MOV whose pictures or sound the Mac's player can't decode) through FFmpeg,
   played as it is, never converted first. FFmpeg comes inside the app (an LGPL build of FFmpeg
   9.0.2, with its licence and source in the app's Resources), so nothing needs installing; AV1
-  plays on Macs whose video hardware decodes it (M3 and later; no Intel Mac). On Windows every video plays
+  plays on Macs whose video hardware decodes it (M3 and later; no Intel Mac). A video nothing on the
+  computer can decode says so in the notices, and one the screens steadily fall behind on (for
+  twenty seconds, fewer than two thirds of its pictures, or of 30 a second) is named there once, with what to do. On Windows every video plays
   through FFmpeg, whose LGPL build (`ffmpeg.exe`, `ffprobe.exe`) sits beside the program in the
   zip `scripts/windows-package.sh` makes. Its home, though, is the user's own
   `%LOCALAPPDATA%\SoftPresenter\ffmpeg`, so it never matters where `SoftPresenter.exe` is (a
@@ -1088,7 +1114,33 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   back at the pass after, still in step. A sound twice as long as the pictures or more, or less
   than half as long, goes round by itself. Silence played after
   a video's sound has started because FFmpeg's sound hadn't come is made up for: as much of what
-  comes after is skipped, so the sound is back in step with the pictures. A sound decoded from
+  comes after is skipped, so the sound is back in step with the pictures.
+  The app never holds, slows or stretches the sound for the pictures. A picture that comes
+  after its time has wholly passed is not shown, though one is still shown five times a
+  second. Pictures that stay behind for a second are started again where the sound will be
+  two seconds on, by a second FFmpeg that runs beside the first and takes over when its
+  first picture is ready. Until then the screens show the first FFmpeg's pictures, five a
+  second and up to a second behind the sound. If the pictures came no faster than they
+  play, the decoder can't keep up, and the second FFmpeg skips the pictures no other
+  picture is made from. A computer too slow for a video then shows fewer of its pictures,
+  each at its time. Skipping more than that was tried and taken out: FFmpeg then gave
+  pictures in bursts, and a looping video fell half a second behind its sound every time
+  round. On a 2014 Mac mini a 4K HEVC video's pictures were 13 s behind its sound after
+  40 s. Now, the first time such a video plays on a computer, the screens show five
+  pictures a second, up to a second behind, for two to three seconds near the start, and
+  from three to six seconds in the pictures are within a tenth of a second of the sound.
+  The app then writes that kind of video (the decoder, the codec, the size, and whether
+  it has more than 30 pictures a second) to `video-decoding.txt` beside its log (on Windows,
+  in the local app data folder), a place of this computer's own that a synced library or
+  a network account doesn't carry to another computer. The
+  next video of the kind is decoded lighter from its first picture. Played again on that
+  Mac, the same video's pictures were within 0.06 s of the sound from its first second,
+  and the longest the screens stood was 0.19 s. A computer that decodes a kind whole in
+  time gets no line for it. A video decoded lighter whose pictures have all come early
+  for ten seconds is tried whole again by a second FFmpeg beside the first. If that one
+  gives pictures at least 1.5 times as fast as they play, it takes over, and the line is
+  taken out. A 1080p video given such a line by hand went back to full decoding 12 s in
+  on that Mac. The log says each change. A sound decoded from
   its file's start keeps its first packet: in Matroska and WebM files, AAC and Opus sound came
   20 to 23 ms ahead of the pictures, its first packet (timed before 0) dropped. Its time goes
   round where its pictures do. The last picture's stand while such a pass is started counts as
@@ -1121,7 +1173,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   both go by starts with that picture put out for the screens, so the pictures after it each wait
   for their time instead of going out together, most of them never shown. FFmpeg decodes
   the sound at the sound output's own sample rate, so it keeps in step with the pictures
-  on computers whose sound output runs at 44.1 kHz or another rate. Until the first
+  on computers whose sound output runs at 44.1 kHz or another rate. What plays through the app's
+  own sound output (audio, live NDI sound, and the videos FFmpeg plays) follows the computer's:
+  when another is chosen, or the one in use goes away, the sound goes on through the present one
+  (`Keeper` in `sound.rs`), a video's still with its pictures. Until the first
   picture of a video behind the words
   has come, the screens keep what they showed, the video that played before still playing; then
   they go to the new one by the media's transition. They keep it for ten seconds at most: a
@@ -1660,6 +1715,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   A jump is heard within about 50 ms. Each minute something plays, the log says how many 5 ms
   blocks went short because decoding fell behind (0 is right) and the least sound that was
   ready ahead (`[audio] last minute: …`).
+  While the computer has no sound output at all (the TV or the mixer is off), a track waits where
+  it is, a notice says so after two seconds, and once there is one the track goes on from there
+  and the notice goes. The log's `[sound]` lines name each output as it is opened.
 - **Stage**: Edit layouts… sits at the right of the heading. With more than one stage screen,
   the chooser starts on All stage screens and can be set to one screen. Layouts are shown two
   across, each with its name, a lamp and a picture of what the stage would show now. The layout

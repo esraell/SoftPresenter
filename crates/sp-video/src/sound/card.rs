@@ -144,7 +144,7 @@ pub struct SoundWay {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) use linux::{Card, note_open, route, told};
+pub(super) use linux::{Card, Playing, note_open, route, told};
 #[cfg(target_os = "linux")]
 pub use linux::{follow_display, sound_way};
 
@@ -155,7 +155,8 @@ mod linux {
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::Duration;
 
-    use super::super::{BROKEN_TOLD, Broken};
+    use super::super::Broken;
+    use super::super::shared::BROKEN_TOLD;
     use super::{Route, SoundWay, card_ids, named_by};
 
     /// The way the app last said, and what is open.

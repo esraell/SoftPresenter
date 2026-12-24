@@ -10,6 +10,11 @@ use crate::picture::{clear_pixels, rows_hold};
 use crate::yuv::ToColours;
 use crate::{Picture, PixelOrder, YuvChroma, YuvColours, YuvMatrix, YuvPlanes};
 
+/// The side of the renderer's texture of pictures while nothing moves, in pixels: 64 MB, with room
+/// for two 16:9 pictures of 2560 pixels a side, the largest the app reads for screens up to that
+/// size, or for one of 3840, read for a 4K screen. The next size up is 256 MB.
+const PICTURES_AT_REST: u32 = 4096;
+
 /// Paints scenes into GPU textures. One per thread that draws.
 pub struct Painter {
     renderer: Renderer,
@@ -1364,6 +1369,42 @@ impl Painter {
         }
         self.forget_unused_moving_pictures(&Scene::new(), false);
         self.renderer.rest(device, queue)
+    }
+
+    /// Call before drawing something new (another slide, another picture behind it): pictures
+    /// drawn before and not drawn again now make room for new ones, so the renderer's texture of
+    /// pictures (see [`Painter::pictures_texture_side`]) does not grow for good because three
+    /// large ones came one after another. Sends nothing and lets nothing go.
+    pub fn something_new(&mut self) {
+        self.renderer.age_pictures();
+    }
+
+    /// Whether the renderer's texture of pictures has grown larger than ordinary slides need, so
+    /// that [`Painter::shrink_pictures`] would give some of it back.
+    pub fn pictures_outgrown(&self) -> bool {
+        self.pictures_texture_side() > PICTURES_AT_REST
+    }
+
+    /// Whether the texture may be made small ([`Painter::shrink_pictures`]) while the screens show
+    /// these: not while one has a picture so large that the small texture has no room for another
+    /// like it. A fade to the next would need both, and have it grow again at each change.
+    pub fn may_shrink_pictures<'a>(shown: impl IntoIterator<Item = &'a Scene>) -> bool {
+        let two_fit = |w: u32, h: u32| {
+            let fit = |w: u32, h: u32| w <= PICTURES_AT_REST / 2 && h <= PICTURES_AT_REST;
+            fit(w, h) || fit(h, w)
+        };
+        !shown.into_iter().any(|scene| {
+            let mut patches = scene.encoding().resources.patches.iter();
+            patches.any(|patch| matches!(patch, Patch::Image { image, .. } if !two_fit(image.width, image.height)))
+        })
+    }
+
+    /// Gives back what the renderer's texture of pictures has grown by, if it has outgrown its
+    /// ordinary size: a new one of that size takes its place at once, empty and ready. Call only
+    /// while nothing moves: a picture on screen is sent to the GPU again when it is next drawn.
+    /// Says whether it did; the GPU lets the old one go later, as [`Painter::rest`] says.
+    pub fn shrink_pictures(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<bool, PaintError> {
+        self.renderer.shrink_pictures(device, queue, PICTURES_AT_REST).map_err(PaintError::from)
     }
 
     /// How many pictures the painter has been asked for.

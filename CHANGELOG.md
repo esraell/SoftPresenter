@@ -5,7 +5,12 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 ## Unreleased
 
-Nothing yet.
+On a Mac, some MP4 and MOV videos that stayed black now play.
+
+### Fixed
+
+- **Videos that stayed black on a Mac.** The Mac's own player can't decode some MP4 and MOV videos. The screens stayed black, and nothing said why. SoftPresenter now plays these videos with the FFmpeg it comes with. On an Intel iMac with macOS 12, they were VP9 and 4:2:2 H.264 in an MP4, HEVC in an MP4 marked "hev1", and DNxHR and FFV1 in a MOV.
+- **Green 10-bit H.264 on an Intel Mac.** On the same iMac, which has an AMD graphics chip, 10-bit H.264 videos came out mostly green. They now show in their right colours.
 
 ## 1.0.1 — 23 December 2026
 
@@ -29,7 +34,7 @@ On Windows, SoftPresenter shows at once that it is starting, and slow starts wit
 - **A Bible passage shown from a phone.** Showing a passage from a phone, a button, an assistant or `sp` no longer changes the view, the playlist, the passage on the Bible page, what is typed there or an open editor at the computer. Next and Previous go through the passage verse by verse. In the Service view, at the end of the passage or once it is cleared, Next starts the item open in the playlist. On 1.0.0 it stayed in a passage that isn't in the playlist, and went on to the item after one that is. A button that should stay in the reading can send the verse it wants, such as `bible John 3:17 --show`.
 - **The window stays where you are.** When a phone, a button, an assistant or `sp` puts a song or a playlist's Bible passage on screen, itself or with a macro, the window keeps your playlist, open item, song, Bible page and editor. Next goes on from what is on screen. At the end of a song that isn't in the playlist, Next starts the item you have open, also with Continuous off. If you open another item meanwhile, a slide that goes on by itself doesn't take you off it. A macro you start in the window still opens its song. `menu EditView`, `menu NewSlide` and the other window commands therefore work on the song open in the window, not on the one `go` put on screen: a script or button that edits a song runs `select SONG` first.
 - **Next finishes what a phone started.** With another item open at the computer, Next there used to start that item in the middle of a song or passage a phone had put on screen from the playlist. It now goes on to the next slide, also after the phone pressed Next or Previous in that song.
-- **Next from a phone that is behind.** Pressing Next or Previous on a phone that is a moment behind (a slow connection, two phones at once, a connection just lost) goes on from what is on screen instead of starting the song just left again. With the screens clear, Next on a phone starts the same item as at the computer.
+- **Next from a phone that is behind.** Pressing Next or Previous on a phone that is a moment behind (a slow connection, two phones at once, a connection just lost) goes on from what is on screen instead of starting the song just left again. When the page is opened on a phone with the screens clear, its first Next starts the same item as at the computer; after that, Next goes on from the item open on the phone.
 - **Late taps from a phone.** When a phone's Wi-Fi goes silent, a tap can reach the computer up to a minute later. SoftPresenter now refuses one that is more than three seconds old, Clear too, and the page says that it came too late. After six seconds without an answer the page says that it is waiting and sends nothing more but Clear. If the page was open on a phone during this update, reload it once.
 - **Disconnecting a phone on bad Wi-Fi.** A phone you disconnect at the computer while its network is silent now stays disconnected when it comes back within an hour. It used to connect again by itself. Loading the page again or Connect Again still connects it.
 - **Next goes on from a picture.** With a picture, video or media playlist of the playlist opened and already on screen, Next and Previous put it on again at every press. Now the first Next puts it on, and the next one goes on: in the words on screen, or with none, to the next song or Bible passage when Continuous is on. If you clear or hide a song's words while the picture is up, for an instrumental, Next goes on in that song, also once a video has ended.

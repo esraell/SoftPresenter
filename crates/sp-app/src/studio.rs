@@ -8123,6 +8123,18 @@ fn backdrop_tag(ui: &egui::Ui, picture: Rect, item: sp_model::Uuid, raised: bool
         .hint(t("quickhelp.backdrop.tag", "The screens show this picture where they would be black."));
 }
 
+/// What is wrong on this computer with a video that plays (it may stutter, or has no sound here),
+/// at the left of its tile's picture over the plates in the lower corners, in the amber of what
+/// needs a look. Under the pointer it says it in full.
+fn check_tag(ui: &egui::Ui, picture: Rect, item: &sp_model::MediaItem, marks: &crate::media_check::Marks) {
+    let galley = spaced_within(ui, marks.word(), fixed_semibold(10.0), CARE, 0.0, picture.width() - 22.0);
+    let size = galley.size() + vec2(10.0, 4.0);
+    let plate = Rect::from_min_size(pos2(picture.min.x + 6.0, picture.max.y - 26.0 - size.y), size);
+    ui.painter().rect_filled(plate, 4.0, Color32::from_black_alpha(199));
+    ui.painter().galley(plate.min + vec2(5.0, 2.0), galley, CARE);
+    ui.interact(plate, ui.scope_id().with(("check tag", item.id)), Sense::hover()).hint(marks.said(&item.name));
+}
+
 fn playlist_marks(
     painter: &egui::Painter,
     picture: Rect,
@@ -8171,8 +8183,11 @@ pub fn show_media_item(show: &Show, state: &mut HomeState, index: usize, command
     let Some(item) = show.media().get(index) else { return };
     // One missing, or that can't be read, goes nowhere (the media layer or the announcements):
     // a cue says why, and the screens stay as they are.
-    if let Some(why) = state.media_unavailable.get(&item.id) {
-        state.notices.refuse(why.refusal(&item.name));
+    if let Some(why) = state.media_refusal(item) {
+        if state.video_to_look_at(item) {
+            state.video_wanted = Some(item.path.clone());
+        }
+        state.notices.refuse(why);
         return;
     }
     // A video input with no input chosen has nothing to show: the click opens the window that
@@ -8410,14 +8425,31 @@ pub fn media_strip(
                             let texture = if unavailable.is_none() && !dark { thumb(ThumbOf::Media(index)) } else { None };
                             let capture = item.ndi_source().filter(|source| crate::ndi_in::is_capture(source));
                             match (unavailable, texture) {
+                                // Its file is there and can't be played: the words have the
+                                // tile, and Locate… is in its menu.
+                                (Some(crate::media::Unavailable::Unreadable), _)
+                                    if state.video_checks.get(&item.path).is_some_and(|on| on.cant.is_some()) =>
+                                {
+                                    let words = state.video_checks[&item.path].word().to_owned();
+                                    let font = FontId::proportional(12.0);
+                                    let mut job = egui::text::LayoutJob::simple(words, font, CARE, image.width() - 16.0);
+                                    job.halign = egui::Align::Center;
+                                    let galley = ui.painter().layout_job(job);
+                                    let at = pos2(image.center().x, image.center().y + 7.0 - galley.size().y / 2.0);
+                                    ui.painter().galley(at, galley, CARE);
+                                }
+                                (Some(_), _) if state.video_unchecked(item) => {
+                                    let words = crate::media_check::checking();
+                                    let at = pos2(image.center().x, image.center().y + 7.0);
+                                    let font = FontId::proportional(12.0);
+                                    ui.painter().text(at, Align2::CENTER_CENTER, words, font, TEXT_DIM);
+                                }
                                 (Some(why), _) => {
-                                    ui.painter().text(
-                                        pos2(image.center().x, image.min.y + 22.0),
-                                        Align2::CENTER_CENTER,
-                                        why.word(),
-                                        FontId::proportional(12.0),
-                                        CARE,
-                                    );
+                                    // Beside the tile's "..." key, not under it.
+                                    let room = image.width() - 6.0 - 34.0;
+                                    let words = spaced_within(ui, why.word(), FontId::proportional(12.0), CARE, 0.0, room);
+                                    let at = pos2(image.min.x + 6.0 + room / 2.0, image.min.y + 22.0) - words.size() / 2.0;
+                                    ui.painter().galley(at, words, CARE);
                                     let key = Rect::from_center_size(
                                         pos2(image.center().x, image.max.y - 19.0),
                                         vec2(image.width() - 28.0, 24.0),
@@ -8485,6 +8517,12 @@ pub fn media_strip(
                             if state.backdrop.as_ref().is_some_and(|backdrop| backdrop.is_item(item.id)) {
                                 let off = shown.as_ref().is_some_and(|playlist| playlist.is_off(&item.path));
                                 backdrop_tag(ui, image, item.id, off);
+                            }
+                            // A video that plays with something wrong on this computer says what.
+                            if unavailable.is_none()
+                                && let Some(marks) = state.video_checks.get(&item.path)
+                            {
+                                check_tag(ui, image, item, marks);
                             }
                             if let Some((seconds, due)) = countdown {
                                 let words = crate::audio::clock(Duration::from_secs(seconds));
@@ -8556,8 +8594,8 @@ pub fn media_strip(
                             let response = response.full_name_and_hint(hint, cut.then_some(item.name.as_str()));
                             // Why it can't be shown, always, on one that can't: an input with no
                             // picture says that it comes back by itself.
-                            let response = if let Some(why) = unavailable {
-                                response.greyed(why.refusal(&item.name))
+                            let response = if let Some(why) = state.media_refusal(item) {
+                                response.greyed(why)
                             } else if let Some(why) = crate::video_inputs::dark_hint(&state.ndi, item).filter(|_| chosen) {
                                 response.greyed(why)
                             } else {

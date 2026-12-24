@@ -78,6 +78,7 @@ mod macros;
 mod make_cli;
 mod mcp;
 mod media;
+mod media_check;
 mod media_readout;
 mod media_row;
 mod menubar;
@@ -102,6 +103,7 @@ mod outputs;
 mod outside;
 mod outside_changes;
 mod pack;
+mod picture_reading;
 mod pictures;
 #[cfg(target_os = "linux")]
 mod planes;
@@ -186,7 +188,7 @@ use sp_render::Layers;
 use sp_render::vello::util::RenderContext;
 use sp_render::wgpu;
 use sp_video::web::host as web_host;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -2932,17 +2934,18 @@ fn log_keys() -> bool {
 /// that many milliseconds longer, as on a computer whose graphics are worked out by the processor
 /// (GitHub's Windows runners take half a second to a second and a half for one), so that what must
 /// not wait for the window's drawing (a change sent to the phone pages) can be tried on any
-/// computer. Each drawing held back says so in the log. Only for a copy with its own data folder;
-/// read once.
-fn slow_drawing_testing_aid() {
-    static SLOW: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
+/// computer. SOFTPRESENTER_SLOW_DRAWING=acquire:<ms> spends them where the drawing waits for the
+/// window's next picture (`acquiring`), as a slow graphics card does. Each drawing held back says
+/// so in the log. Only for a copy with its own data folder; read once.
+fn slow_drawing_testing_aid(acquiring: bool) {
+    static SLOW: std::sync::OnceLock<Option<(bool, Duration)>> = std::sync::OnceLock::new();
     let slow = SLOW.get_or_init(|| {
-        testing_aids::var("SOFTPRESENTER_SLOW_DRAWING")
-            .and_then(|ms| ms.trim().parse::<u64>().ok())
-            .filter(|ms| *ms > 0)
-            .map(|ms| Duration::from_millis(ms.min(10_000)))
+        let asked = testing_aids::var("SOFTPRESENTER_SLOW_DRAWING")?;
+        let (acquiring, ms) = asked.trim().strip_prefix("acquire:").map_or((false, asked.trim()), |ms| (true, ms));
+        let ms = ms.parse::<u64>().ok().filter(|ms| *ms > 0)?;
+        Some((acquiring, Duration::from_millis(ms.min(10_000))))
     });
-    if let Some(slow) = *slow {
+    if let Some((_, slow)) = slow.filter(|(there, _)| *there == acquiring) {
         std::thread::sleep(slow);
         applog::event("window", &format!("Testing aid: a drawing of the window held back {} ms", slow.as_millis()));
     }
@@ -2977,7 +2980,11 @@ fn surface_format(
     size: (u32, u32),
 ) -> Result<wgpu::TextureFormat, String> {
     let offered = surface.get_capabilities(adapter);
-    applog::event(area, &surface_setup::present_modes_words(whose, &offered.present_modes, size));
+    let words = match area {
+        "gpu" => surface_setup::operator_modes_words(&offered.present_modes, size),
+        _ => surface_setup::present_modes_words(whose, &offered.present_modes, size),
+    };
+    applog::event(area, &words);
     offered
         .formats
         .into_iter()
@@ -3335,7 +3342,7 @@ fn add_surface(
     context: &RenderContext,
     device_id: usize,
     screen: &screens::Screen,
-    window: &Arc<Window>,
+    (window, on): (&Arc<Window>, &output::OnDisplay),
     notices: &mut notices::Notices,
 ) -> bool {
     let surface = match context.instance.create_surface(window.clone()) {
@@ -3350,6 +3357,7 @@ fn add_surface(
         }
     };
     let size = window.inner_size();
+    on.note(window);
     let adapter = context.devices[device_id].adapter();
     // Named as the screens' other lines in the log name a window.
     let whose = format!("the window of \"{}\"", screen.name);
@@ -3366,6 +3374,7 @@ fn add_surface(
         name: screen.name.clone(),
         surface,
         window: Arc::downgrade(window),
+        on: on.clone(),
         format,
         w: size.width,
         h: size.height,
@@ -3647,6 +3656,7 @@ fn paint_ui(
     };
     lap(&mut times.upload);
     let next = ask.then(|| {
+        slow_drawing_testing_aid(true);
         // Testing aid: SOFTPRESENTER_WINDOW_NOT_SHOWN (see `surface_setup::not_shown_aid`).
         if surface_setup::not_shown_aid() {
             Some(wgpu::CurrentSurfaceTexture::Timeout)
@@ -3755,6 +3765,8 @@ struct Running {
     /// The operator's window's surface and what the interface toolkit keeps of it: none where
     /// there is no window.
     home_parts: Option<HomeParts>,
+    /// Holds the operator's window to its display's pace where its pictures don't wait for it.
+    home_paced: surface_setup::Paced,
     /// A new size for the home window while its edge is being dragged, and when it last changed.
     /// Setting a window's drawing surface to a new size waits for everything the GPU is doing,
     /// the screens' pictures included, so it is done once the size has settled, never on each
@@ -4071,7 +4083,7 @@ fn media_refusal(state: &HomeState, item: &MediaItem) -> Option<String> {
     if state.ndi.keeps_show_of(item) {
         return None;
     }
-    let unavailable = state.media_unavailable.get(&item.id).map(|why| why.refusal(&item.name));
+    let unavailable = state.media_refusal(item);
     unavailable.or_else(|| state.ndi.media_reason(item).map(str::to_owned))
 }
 
@@ -4106,6 +4118,8 @@ struct ScreenWindow {
     window: Arc<Window>,
     placed: Placed,
     name: String,
+    /// The display it is on, told to the thread that paces its pictures.
+    on: output::OnDisplay,
     /// When the window was last put on its display.
     placed_at: Instant,
     /// Hidden (macOS keeps a hidden window to show again), with its picture let go.
@@ -4234,6 +4248,10 @@ struct App {
     /// How each screen is doing, by id, as last worked out (`screens::health`): the `outputs`
     /// part pages read, and what a `screen.health` event is said against.
     screen_health: Vec<(Uuid, screens::Health)>,
+    /// Replies to `media add` held until its pictures have been read (`answer_adding`).
+    held_adding: Vec<control::adding::Held>,
+    /// Set while a `media add` runs whose pictures are being read, for `run_control` to hold it.
+    adding_reply_due: Option<control::adding::Added>,
     /// AirPlay: the program that receives an iPhone's, iPad's or Mac's screen, while
     /// switched on.
     mirror: mirror::Mirror,
@@ -4314,6 +4332,8 @@ struct App {
     /// When the bin's small copies started being read at the start, and how many there are,
     /// until they all have been (for the log).
     bin_started: Option<(Instant, usize)>,
+    /// Whether the library's videos can be played on this computer, looked at as they come in.
+    media_check: media_check::Checks,
     /// Pictures and videos named on the command line, put in the media bin once the start has
     /// opened the window (`fill_media_bin`).
     media_named: Vec<PathBuf>,
@@ -4418,6 +4438,11 @@ struct App {
     /// ready (`show_kept_ndi`), unless the item changes or goes, or something else is shown on
     /// the Media layer, or it is cleared, meanwhile.
     ndi_show_kept: Option<(Uuid, sp_model::NdiMedia)>,
+    /// A picture of the media bin asked for while it was still being read
+    /// (`without_unavailable_media`): shown once it has been (`show_kept_picture`).
+    picture_show_kept: Option<KeptPicture>,
+    /// That picture, for the reply to the command that asked for it.
+    picture_reply_due: Option<Uuid>,
     ndi_network: ndi_network::Check,
     ndi_media_thumbnails: std::collections::HashMap<Uuid, sp_render::Picture>,
     /// The live pictures of the cards in the window that chooses a video input, by source:
@@ -4476,6 +4501,9 @@ struct App {
     /// The video on the media layer that FFmpeg (or the system) said can't play, by its media
     /// bin item: a playing media playlist goes on from it.
     video_refused: Option<Uuid>,
+    /// The videos the operator was told this computer doesn't keep up with: once each while the app
+    /// runs.
+    videos_behind: std::collections::HashSet<std::path::PathBuf>,
     /// What the operator was told of videos a playing media playlist went on from because no
     /// picture came in time, by their media bin item: taken back once that item plays.
     skipped_videos: HashMap<Uuid, String>,
@@ -4496,6 +4524,10 @@ struct App {
     missing_looked: Instant,
     /// The notice said of the media bin's items that can't be shown now, to take back or change.
     unavailable_said: Option<String>,
+    /// The pictures brought into the media bin with songs this run, and the names of those that
+    /// couldn't be read since the last notice of them (`say_unread_with_songs`).
+    came_with_songs: HashSet<Uuid>,
+    unread_with_songs: Vec<String>,
     /// The small settings files' saves, handed to the library's writer at most every
     /// `writer::PACE` each, so the window never waits for the disk.
     paced: writer::Paced,
@@ -4921,6 +4953,8 @@ impl App {
             });
         }
         reports::gpu_chosen(&chosen);
+        reports::drawing::adapters_listed(&context.listed);
+        self.media_check.graphics.clone_from(&chosen.name);
         // On Linux, FFmpeg decodes videos with the decoder of the graphics that draw, where it pays
         // (`sp_video::set_drawing_gpu`): the log says which, and for which videos.
         let drawing = sp_video::DrawingGpu {
@@ -4994,7 +5028,7 @@ impl App {
                     format: home_format,
                     width: size.width.max(1),
                     height: size.height.max(1),
-                    present_mode: surface_setup::present_mode(
+                    present_mode: surface_setup::operator_present_mode(
                         &surface.get_capabilities(handle.adapter()).present_modes,
                     ),
                     color_space: wgpu::SurfaceColorSpace::Auto,
@@ -5002,6 +5036,12 @@ impl App {
                     alpha_mode: wgpu::CompositeAlphaMode::Auto,
                     view_formats: vec![],
                 };
+                // The anonymous reports say the mode the window is really given.
+                reports::drawing::present_mode(
+                    reports::drawing::Whose::Operator,
+                    home_config.present_mode,
+                    &surface.get_capabilities(handle.adapter()).present_modes,
+                );
                 let longest_side = gpu.device.limits().max_texture_dimension_2d;
                 let set_up = surface_setup::SetUp::new(home_config, longest_side, Instant::now(), |config| {
                     surface_setup::set_up(&gpu.device, &surface, config)
@@ -5074,6 +5114,7 @@ impl App {
             home_window: home_window.map_or_else(repaints::HomeWindow::none, repaints::HomeWindow::new),
             home_occluded: false,
             home_parts,
+            home_paced: surface_setup::Paced::default(),
             home_resize: None,
             home_resize_held_back: false,
             screen_windows: Vec::new(),
@@ -5542,7 +5583,9 @@ impl App {
             .into_iter()
             .filter(|at| {
                 self.show.media().get(*at).is_none_or(|item| {
-                    !state.media_unavailable.contains_key(&item.id) && state.ndi.media_reason(item).is_none()
+                    !state.media_unavailable.contains_key(&item.id)
+                        && self.bin_pictures.short(item.id).is_none()
+                        && state.ndi.media_reason(item).is_none()
                 })
             })
             .collect()
@@ -5594,18 +5637,25 @@ impl App {
     ///
     /// An NDI source asked for while the app makes NDI ready by itself is kept instead, and shown
     /// once NDI is ready (`ndi_show_kept`); a later Show on the Media layer, or a clear of it, lets
-    /// it go.
+    /// it go. So is a picture still being read (`picture_show_kept`), which is read next: the
+    /// screens keep what they show until it is there, and if it can't be read.
     fn without_unavailable_media(&mut self, commands: Vec<Command>) -> Vec<Command> {
         let Some(running) = self.running.as_mut() else { return commands };
         let state = &running.home_state;
         let mut refused = None;
+        let mut look_at = None;
         let mut ndi_kept = self.ndi_show_kept.take();
         let mut keeping = None;
+        let live = self.show.live_media();
+        let mut picture_kept = self.picture_show_kept.take();
+        let mut waits_for = None;
         let kept = commands
             .into_iter()
             .filter(|command| {
-                if lets_kept_ndi_go(command) {
+                let clear_after = picture_kept.as_ref().is_some_and(|kept| kept.clear_after);
+                if lets_kept_go(command) {
                     ndi_kept = None;
+                    picture_kept = None;
                 }
                 let Command::ShowMedia(at) = command else { return true };
                 let Some(item) = self.show.media().get(*at) else { return true };
@@ -5614,15 +5664,26 @@ impl App {
                     keeping = Some(item.name.clone());
                     return false;
                 }
-                match media_refusal(state, item) {
-                    Some(why) => {
-                        refused = Some(why);
-                        false
-                    }
-                    None => true,
+                if let Some(why) = media_refusal(state, item) {
+                    refused = Some(why);
+                    look_at = state.video_to_look_at(item).then(|| item.path.clone());
+                    return false;
                 }
+                let unread = item.ndi.is_none()
+                    && !media::is_video(&item.path)
+                    && self.bin_pictures.small(item.id).is_none()
+                    && (self.bin_pictures.reading(item.id) || self.bin_pictures.short(item.id).is_some());
+                if unread && live != Some(*at) {
+                    picture_kept = Some(KeptPicture { id: item.id, clear_after });
+                    waits_for = Some((item.id, item.name.clone(), item.path.clone()));
+                    return false;
+                }
+                true
             })
             .collect();
+        if look_at.is_some() {
+            running.home_state.video_wanted = look_at;
+        }
         if let Some(why) = refused {
             running.home_state.notices.refuse(why);
             running.home_window.request_redraw();
@@ -5634,6 +5695,17 @@ impl App {
             running.home_window.request_redraw();
         }
         self.ndi_show_kept = ndi_kept;
+        let waits_for = waits_for.filter(|(id, ..)| picture_kept.as_ref().is_some_and(|kept| kept.id == *id));
+        if let Some((id, name, path)) = waits_for {
+            applog::event("media", &format!("{name} is shown once it has been read"));
+            // One there was no memory for is tried again now.
+            if !self.bin_pictures.reading(id) {
+                self.bin_pictures.read_first(id, &path);
+            }
+            self.bin_pictures.hurry(id);
+            self.picture_reply_due = Some(id);
+        }
+        self.picture_show_kept = picture_kept;
         // Other media asked for: a media playlist going round stops, as it does once that is up.
         if keeping.is_some() {
             self.stop_media_playlist();
@@ -5641,11 +5713,54 @@ impl App {
         kept
     }
 
+    /// Shows the picture asked for while it was still being read, now that it has been. One that
+    /// couldn't be, or that has left the bin, leaves the screens as they are.
+    fn show_kept_picture(&mut self) {
+        let Some(id) = self.picture_show_kept.as_ref().map(|kept| kept.id) else { return };
+        let read = self.bin_pictures.small(id).is_some();
+        if !read && self.bin_pictures.reading(id) {
+            return;
+        }
+        let clear_after = self.picture_show_kept.take().is_some_and(|kept| kept.clear_after);
+        if let Some(at) = self.show.media().iter().position(|item| item.id == id) {
+            if read {
+                self.apply(vec![Command::ShowMedia(at)]);
+                // In a media playlist its time counts from now.
+                if let Some(cycle) = self.media_cycle.as_mut().filter(|cycle| cycle.shown == at) {
+                    cycle.since = Instant::now();
+                }
+                self.read_ahead_in_cycle();
+                return;
+            }
+            if let Some(running) = self.running.as_mut() {
+                let short = self.bin_pictures.short(id).map(str::to_owned);
+                if let Some(why) = short.or_else(|| media_refusal(&running.home_state, &self.show.media()[at])) {
+                    running.home_state.notices.refuse(why);
+                    running.home_window.request_redraw();
+                }
+            }
+        }
+        applog::event("media", "the picture asked for couldn't be read: the screens stay as they are");
+        // The video that ended meanwhile was to be taken off.
+        if clear_after {
+            self.apply(vec![Command::Clear(sp_engine::Layer::Media)]);
+        }
+    }
+
     /// Says in the notices how many of the media bin's items can't be shown now (one entry,
     /// kept up to date; none when every item can be).
     fn say_unavailable_media(&mut self) {
         let Some(running) = self.running.as_mut() else { return };
-        let told = media::unavailable_told(running.home_state.media_unavailable.len());
+        // A video that is there and can't be read is told of by its check (`media_check`), by name
+        // and with why; a picture that came with a song, by name (`say_unread_with_songs`).
+        let state = &running.home_state;
+        let count = self.show.media().iter().filter(|item| match state.media_unavailable.get(&item.id) {
+            Some(media::Unavailable::Unreadable) => {
+                !media::is_video(&item.path) && !self.came_with_songs.contains(&item.id)
+            }
+            why => why.is_some(),
+        });
+        let told = media::unavailable_told(count.count());
         if told == self.unavailable_said {
             return;
         }
@@ -5656,6 +5771,19 @@ impl App {
             running.home_state.notices.lasting_trouble(new.clone());
         }
         self.unavailable_said = told;
+        running.home_window.request_redraw();
+    }
+
+    /// Names the pictures that came with songs and couldn't be read, in one notice, once none of
+    /// those that came is still being read. Their items stay in the bin, marked, and the slides
+    /// keep them.
+    fn say_unread_with_songs(&mut self) {
+        if self.unread_with_songs.is_empty() || self.came_with_songs.iter().any(|id| self.bin_pictures.reading(*id)) {
+            return;
+        }
+        let names = std::mem::take(&mut self.unread_with_songs);
+        let Some(running) = self.running.as_mut() else { return };
+        running.home_state.notices.trouble(media::unread_with_songs_told(&names));
         running.home_window.request_redraw();
     }
 
@@ -5717,6 +5845,26 @@ impl App {
             Err(e) => applog::event("media", &format!("could not look for the media bin's missing files: {e}")),
         }
         Some(self.missing_looked + media::MISSING_LOOK_EVERY)
+    }
+
+    /// Has the pictures this computer hadn't the memory for read again, a while later: the bin's, the
+    /// one on the screens and the backdrop's. Says when to look again.
+    fn tick_short_pictures(&mut self) -> Option<Instant> {
+        let now = Instant::now();
+        for id in self.bin_pictures.short_due(now) {
+            if let Some(item) = self.show.media().iter().find(|item| item.id == id) {
+                self.bin_pictures.read(id, &item.path);
+            } else {
+                self.bin_pictures.forget(id);
+            }
+        }
+        if self.bin_pictures.full_due(now) {
+            self.refresh_output();
+        }
+        if self.backdrop_reader.again().is_some_and(|at| at <= now) {
+            self.sync_backdrop();
+        }
+        self.bin_pictures.next_short().into_iter().chain(self.backdrop_reader.again()).min()
     }
 
     /// Has the bin's items that couldn't be read read again (FFmpeg has just come, so a video
@@ -5862,6 +6010,11 @@ impl App {
     fn tick_media_cycle(&mut self) -> Option<Instant> {
         let cycle = self.media_cycle.as_ref()?;
         let (id, at, since, shown) = (cycle.playlist, cycle.at, cycle.since, cycle.shown);
+        // A picture asked for (its own next, or another) is still being read: it goes on, or
+        // stops, once that is there.
+        if self.picture_show_kept.is_some() {
+            return Some(Instant::now() + Duration::from_millis(500));
+        }
         if self.show.live_media() != Some(shown) {
             self.stop_media_playlist();
             return None;
@@ -6167,6 +6320,12 @@ impl App {
     fn video_finished(&mut self, layer: sp_engine::Layer, end: sp_model::VideoEnd, id: Uuid) {
         use sp_model::VideoEnd;
         match (end, layer) {
+            // A picture asked for is still being read: it takes the video's place.
+            (VideoEnd::Clear, sp_engine::Layer::Media) if self.picture_show_kept.is_some() => {
+                if let Some(kept) = self.picture_show_kept.as_mut() {
+                    kept.clear_after = true;
+                }
+            }
             (VideoEnd::Clear, _) => self.apply(vec![Command::Clear(layer)]),
             // Behind the gate of a box that follows a main computer, the show isn't stepped by
             // itself (`tick_advance`): the video only goes off.
@@ -6180,7 +6339,7 @@ impl App {
                 let still_on =
                     self.show.live_media().and_then(|at| self.show.media().get(at)).is_some_and(|m| m.id == id);
                 if still_on {
-                    self.apply(vec![Command::Clear(layer)]);
+                    self.video_finished(layer, VideoEnd::Clear, id);
                 }
             }
             _ => {}
@@ -7599,6 +7758,26 @@ impl App {
         change
     }
 
+    /// Tells the operator, once for each file while the app runs, that this computer doesn't keep up
+    /// with a video on the screens.
+    fn say_video_behind(&mut self, path: &std::path::Path, (shown, fps): (f64, f64), easier: sp_video::Easier) {
+        self.media_check.played(path, true);
+        if !self.videos_behind.insert(path.to_owned()) {
+            return;
+        }
+        let name = file_name(path);
+        applog::event(
+            "video",
+            &format!(
+                "{name}: the screens fell behind it for 20 s: {shown:.1} pictures shown a second, {fps:.1} expected"
+            ),
+        );
+        let text = video_wait::behind(&name, easier);
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.notices.trouble(text);
+        }
+    }
+
     /// Keeps the video on screen going (a looping one starts again at its end) and the
     /// operator's view of it up to date. Says when to look again.
     fn tick_video(&mut self) -> Option<Instant> {
@@ -7632,8 +7811,15 @@ impl App {
         while let Some(note) = player.take_note() {
             applog::event("video", &note);
         }
+        let behind = player.take_behind().map(|pace| (player.path().to_owned(), pace, player.easier_copy()));
+        if player.take_kept_up() {
+            self.media_check.played(player.path(), false);
+        }
         let handed = player.take_handed_over();
         let id = *id;
+        if let Some((path, pace, easier)) = behind {
+            self.say_video_behind(&path, pace, easier);
+        }
         match handed {
             Some(Ok(path)) => {
                 applog::event("video", &format!("{} took over at the end of the pass", file_name(&path)));
@@ -7658,7 +7844,7 @@ impl App {
         let in_playlist = self.playlist_shows_live_media();
         let (_, player) = self.video.as_mut()?;
         let running = self.running.as_mut()?;
-        if let Some(problem) = player.problem() {
+        if let Some(problem) = player.problem().map(media::player_problem) {
             applog::event("video", &problem);
             // The system's player couldn't play it (an AV1 video on a Mac without AV1 hardware,
             // say): FFmpeg plays it instead, from where it was.
@@ -7687,8 +7873,16 @@ impl App {
                         self.refresh_output();
                     }
                     Err(problem) => {
-                        running.home_state.notices.trouble(problem);
+                        // Refused, as one FFmpeg can't play is: not opened again while it stays up,
+                        // and a playing media playlist goes on from it (`tick_media_cycle`), which
+                        // comes back to it every round: said once.
+                        self.video_refused = Some(id);
                         running.home_state.video_live = None;
+                        if in_playlist {
+                            running.home_state.notices.lasting_trouble(problem);
+                        } else {
+                            running.home_state.notices.trouble(problem);
+                        }
                     }
                 }
                 return Some(Instant::now() + Duration::from_millis(100));
@@ -7923,6 +8117,8 @@ impl App {
                         state.notices.trouble(problem);
                     }
                 }
+                audio::Event::NoOutput { problem } => state.notices.lasting_trouble(problem),
+                audio::Event::OutputBack { problem } => state.notices.withdraw(&problem),
             }
         }
         // What follows the track heard.
@@ -8654,6 +8850,7 @@ impl App {
         let page = self.remote_call;
         let mut published = false;
         self.history.by = by;
+        self.picture_reply_due = None;
         let mut reply = self.command_from_outside(el, args);
         // What it deleted goes in the history now, before any later change.
         self.keep_removed();
@@ -8673,7 +8870,26 @@ impl App {
         let attaching = self.room_attach_due.take();
         let test = self.source_test_due.take();
         let output_test = self.output_test_due.take();
-        if let Some(attaching) = attaching {
+        // (A reply held for its pictures tells the state as it is once they have been read.)
+        let stated = changed && wants_state;
+        let mut picture = self.picture_reply_due.take().filter(|_| reply.ok);
+        // A page isn't kept waiting: its next command (Next) comes after this reply.
+        if from.is_some() && picture.take().is_some() {
+            reply = control::adding::still_read(reply);
+        }
+        if let Some(picture) = picture {
+            let (args, from) = (args.to_vec(), from.map(str::to_owned));
+            self.hold_picture_reply(picture, reply, stated, move |reply: control::Reply| {
+                log_command(&args, from.as_deref(), reply.ok);
+                send(reply);
+            });
+        } else if let Some(adding) = self.adding_reply_due.take() {
+            let (args, from) = (args.to_vec(), from.map(str::to_owned));
+            self.hold_media_add(adding, reply, stated, move |reply: control::Reply| {
+                log_command(&args, from.as_deref(), reply.ok);
+                send(reply);
+            });
+        } else if let Some(attaching) = attaching {
             let (args, from) = (args.to_vec(), from.map(str::to_owned));
             self.hold_room_attach(attaching, move |reply: control::Reply| {
                 log_command(&args, from.as_deref(), reply.ok);
@@ -9755,21 +9971,30 @@ impl App {
             self.followed_items.remove(&id);
         }
         let already = already.is_some();
-        let started = Instant::now();
         // A video that can't play here says so at once, in words for this system. The reply
         // carries no file name (the caller has it); the notice below names it.
         let no_ffmpeg = !already && media::needs_missing_ffmpeg(path);
-        // A video's picture is read by the bin's readers, never here: its still comes from FFmpeg
-        // (on Windows a program of its own, which the computer's virus checker may look over
-        // first), which can take seconds, and the window must not stand still meanwhile (a tester
-        // on Windows saw it freeze when a .mov was dropped on the bin). The tile shows its name
-        // until its picture comes; one that can't be read leaves the bin with a notice.
-        if !already && !no_ffmpeg && media::is_video(path) {
-            let name = path.file_name().map_or_else(|| "Video".to_owned(), |n| n.to_string_lossy().into_owned());
+        // Its picture is read by the bin's readers, never here: a large photo takes a second or
+        // more on a small computer, and a video's still comes from FFmpeg (on Windows a program of
+        // its own, which the computer's virus checker may look over first), which can take
+        // seconds; the window must not stand still meanwhile, nor Next wait (a tester on Windows
+        // saw it freeze when a .mov was dropped on the bin). The tile shows its name until its
+        // picture comes; one that can't be read leaves the bin with a notice.
+        if !already && !no_ffmpeg && media::is_media(path) {
+            let video = media::is_video(path);
+            let name = path.file_name().map_or_else(
+                || if video { "Video" } else { "Picture" }.to_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            );
             let item = MediaItem::new(name, path.to_owned());
             let id = item.id;
-            self.bin_pictures.read(id, path);
-            self.bin_pictures.read_length(id, path);
+            if video {
+                self.bin_pictures.read(id, path);
+                self.bin_pictures.read_length(id, path);
+            } else {
+                // Someone is waiting for it: before whatever else is still to be read.
+                self.bin_pictures.read_first(id, path);
+            }
             self.show.add_media(item);
             self.added_by_hand.insert(id);
             applog::event("media", &format!("added {} (its picture is read on a reader)", path.display()));
@@ -9789,68 +10014,106 @@ impl App {
         // On Windows the app fetches FFmpeg (`ffmpeg_fetch`), and the video is added once it
         // is ready.
         let kept = no_ffmpeg && self.ffmpeg_for_added(path);
-        // Only the small copy is kept; the full-size picture is read when it goes on screen.
-        let result = if already {
-            Ok(None)
-        } else if no_ffmpeg {
-            let advice = if kept { media::ffmpeg_advice_kept() } else { media::ffmpeg_advice() };
-            Err(crate::i18n::tf(
-                "notices.media.needs_ffmpeg",
-                "This video needs FFmpeg to play, and FFmpeg isn't on this computer. {advice}",
-                &[("advice", &advice)],
-            ))
-        } else {
-            media::load_small(path).map(Some)
-        };
         let Some(running) = self.running.as_mut() else {
             return Err("The window isn't open.".to_owned());
         };
         running.home_state.drop_hover = false;
-        let outcome = match &result {
-            Ok(loaded) => Ok(loaded.is_some()),
-            Err(problem) => Err(problem.clone()),
+        let outcome = if already {
+            running
+                .home_state
+                .notices
+                .refuse(crate::i18n::t("notices.media.already_in_bin", "That file is already in the media bin."));
+            // Added while a media playlist is shown, it goes into that playlist, so it shows.
+            let state = &mut running.home_state;
+            if let Some(playlist) = playlist.and_then(|id| state.media_playlists.iter_mut().find(|p| p.id == id))
+                && !playlist.has(path)
+            {
+                playlist.toggle(path);
+            }
+            self.save_media_list();
+            Ok(false)
+        } else if no_ffmpeg {
+            let advice = if kept { media::ffmpeg_advice_kept() } else { media::ffmpeg_advice() };
+            let message = crate::i18n::tf(
+                "notices.media.needs_ffmpeg",
+                "This video needs FFmpeg to play, and FFmpeg isn't on this computer. {advice}",
+                &[("advice", &advice)],
+            );
+            applog::event("media", &format!("could not add {}: {message}", path.display()));
+            let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            running.home_state.notices.trouble(format!("{name}: {message}"));
+            Err(message)
+        } else {
+            // Neither a picture nor a video, by its name.
+            let message = media::not_media(path);
+            let kind = applog::file_kind::of(path);
+            let logged = applog::file_kind::noted(&message, kind.as_deref());
+            applog::event("media", &format!("could not add {}: {logged}", path.display()));
+            running.home_state.notices.trouble(message.clone());
+            Err(message)
         };
-        match result {
-            Ok(loaded) => {
-                if let Some((picture, whole)) = loaded {
-                    let name =
-                        path.file_name().map_or_else(|| "Picture".to_owned(), |n| n.to_string_lossy().into_owned());
-                    let item = MediaItem::new(name, path.to_owned());
-                    self.bin_pictures.set_small(item.id, picture, whole);
-                    self.bin_pictures.read_length(item.id, path);
-                    self.show.add_media(item);
-                    applog::event("media", &format!("added {} in {:?}", path.display(), started.elapsed()));
-                } else {
-                    running.home_state.notices.refuse(crate::i18n::t(
-                        "notices.media.already_in_bin",
-                        "That file is already in the media bin.",
-                    ));
-                }
-                // Added while a media playlist is shown, it goes into that playlist, so it shows.
-                let state = &mut running.home_state;
-                if let Some(playlist) = playlist.and_then(|id| state.media_playlists.iter_mut().find(|p| p.id == id))
-                    && !playlist.has(path)
-                {
-                    playlist.toggle(path);
-                }
-                self.save_media_list();
-            }
-            Err(message) => {
-                let kind = if no_ffmpeg { None } else { applog::file_kind::of(path) };
-                let logged = applog::file_kind::noted(&message, kind.as_deref());
-                applog::event("media", &format!("could not add {}: {logged}", path.display()));
-                if no_ffmpeg {
-                    let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                    running.home_state.notices.trouble(format!("{name}: {message}"));
-                } else {
-                    running.home_state.notices.trouble(message);
-                }
-            }
-        }
         if let Some(running) = self.running.as_mut() {
             running.home_window.request_redraw();
         }
         outcome
+    }
+
+    /// The bin's item of a picture just added by hand, while it is still being read: it leaves
+    /// the bin again if it can't be.
+    pub(crate) fn picture_being_added(&self, path: &std::path::Path) -> Option<Uuid> {
+        let id = self.show.media().iter().find(|item| item.path == path)?.id;
+        let waiting = !media::is_video(path) && self.added_by_hand.contains(&id) && self.bin_pictures.reading(id);
+        waiting.then_some(id)
+    }
+
+    /// Files added by hand that couldn't be read leave the playlists they were put in while they
+    /// were being read: they were never let into the bin.
+    fn turn_away_from_playlists(&mut self, turned_away: &[(Uuid, std::path::PathBuf)]) {
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
+        for (id, path) in turned_away {
+            for playlist in &mut state.media_playlists {
+                if playlist.folder.is_none() && playlist.has(path) {
+                    playlist.toggle(path);
+                }
+            }
+            for at in 0..state.services.list.len() {
+                let places: Vec<usize> = (state.services.list[at].items.iter().enumerate())
+                    .filter(|(_, item)| matches!(item, service::Item::Media { id: media, .. } if media == id))
+                    .map(|(place, _)| place)
+                    .collect();
+                if !places.is_empty() {
+                    state.services.remove_items(at, &places);
+                    if at == state.services.current {
+                        state.item_picks = home::ItemPicks::default();
+                        state.items_moved(|place| service::place_after_taking_out(place, &places));
+                    }
+                }
+            }
+        }
+        self.save_media_list();
+    }
+
+    /// Which of these are files added by hand that couldn't be read, with where each is. Their
+    /// reasons are kept for the replies waiting for them (`answer_adding`).
+    fn turned_away(&mut self, arrived: &[bin_pictures::Arrived]) -> Vec<(Uuid, std::path::PathBuf)> {
+        let mut turned_away = Vec::new();
+        for arrived in arrived {
+            let bin_pictures::Arrived::Refused(id, problem, gone) = arrived else { continue };
+            for held in &mut self.held_adding {
+                held.refused(*id, problem);
+            }
+            if self.added_by_hand.contains(id)
+                && self.bin_pictures.small(*id).is_none()
+                && let Some(item) = self.show.media().iter().find(|item| item.id == *id)
+                // (A video that is there stays in the bin, marked, and so in its playlists.)
+                // (Not one a page sent, which is refused: see `take_media_read`.)
+                && (*gone || !media::is_video(&item.path) || self.upload_waits(*id))
+            {
+                turned_away.push((*id, item.path.clone()));
+            }
+        }
+        turned_away
     }
 
     /// Takes in the media bin pictures read on their threads since the last look. The item on
@@ -9864,6 +10127,11 @@ impl App {
         }
         let live = self.show.live_media().and_then(|index| self.show.media().get(index)).map(|item| item.id);
         let (mut refresh, mut preview, mut added) = (false, false, false);
+        // (Out of the playlists first: a file a page sent goes only once nothing uses it.)
+        let turned_away = self.turned_away(&arrived);
+        if !turned_away.is_empty() {
+            self.turn_away_from_playlists(&turned_away);
+        }
         for arrived in arrived {
             // A file new to the bin from a followed folder goes in once it has been read; one
             // that can't be read is noted, and tried again only once it changes.
@@ -9873,13 +10141,32 @@ impl App {
             };
             if let Some((id, (path, changed))) = from_folder {
                 // (The reader logged why it was refused.)
-                if matches!(arrived, Arrived::Refused(..)) {
+                if self.bin_pictures.short(id).is_some() {
+                    // Nothing is wrong with it: the next look at the folder finds it new again.
                     self.bin_pictures.forget(id);
-                    self.folder_notes.refused.insert(path, changed);
+                } else if matches!(arrived, Arrived::Refused(..)) {
+                    // A video that is there goes in all the same, marked, so that whoever put it
+                    // in the folder is told why it can't be shown (`media_check`).
+                    let there = matches!(arrived, Arrived::Refused(_, _, false));
+                    if there && media::is_video(&path) && self.add_from_folder(id, path.clone(), changed) {
+                        added = true;
+                        if let Some(running) = self.running.as_mut() {
+                            running.home_state.media_unavailable.insert(id, media::Unavailable::Unreadable);
+                        }
+                    } else {
+                        self.bin_pictures.forget(id);
+                        self.folder_notes.refused.insert(path, changed);
+                    }
                 } else {
                     added |= self.add_from_folder(id, path, changed);
                 }
                 continue;
+            }
+            // Its file was read anew, so it may be another than the one that was checked.
+            if let Arrived::Small(id) | Arrived::Refused(id, ..) = &arrived
+                && let Some(item) = self.show.media().iter().find(|item| item.id == *id)
+            {
+                self.media_check.again(&item.path);
             }
             match arrived {
                 Arrived::Full(id) => {
@@ -9912,10 +10199,15 @@ impl App {
                     let Some(index) = self.show.media().iter().position(|item| item.id == id) else { continue };
                     // A media playlist that was to start with it starts with the next instead.
                     let playing = self.media_cycle.as_ref().filter(|cycle| cycle.shown == index).map(|c| c.playlist);
-                    // One added by hand this run whose picture can't be read says so as it leaves
-                    // the bin (its file with it, if a page sent it): such a file was never let in.
-                    // The page that sent it is told why.
-                    if self.added_by_hand.remove(&id) {
+                    // One added by hand this run that isn't there to read says so as it leaves the
+                    // bin, as does a picture that can't be read. A video that is there stays, marked:
+                    // another computer may play it, and its check tells why this one can't
+                    // (`media_check`). Not one a page sent, whose file is the bin's own and would
+                    // stay where nobody can play it: it goes, its file with it, and the page is
+                    // told why.
+                    let by_hand = self.added_by_hand.remove(&id);
+                    let checked = self.show.media().get(index).is_some_and(|item| media::is_video(&item.path));
+                    if by_hand && (gone || !never_read || !checked || self.upload_waits(id)) {
                         if never_read {
                             if let Some(running) = self.running.as_mut() {
                                 running.home_state.notices.trouble(problem.clone());
@@ -9929,6 +10221,14 @@ impl App {
                         self.upload_read(id, never_read.then_some(problem.as_str()));
                         continue;
                     }
+                    // This computer hadn't the memory for it just then: it isn't marked, and is
+                    // tried again (`tick_short_pictures`).
+                    if self.bin_pictures.short(id).is_some() {
+                        if let Some(playlist) = playing.filter(|_| never_read) {
+                            let _ = self.play_media_playlist(playlist);
+                        }
+                        continue;
+                    }
                     // One the bin had when the app last closed is never taken out: its file may be
                     // on a drive not plugged in, a share not reachable or a cloud file not on this
                     // computer, and comes back when it is there (`tick_missing_media`). Its tile
@@ -9940,6 +10240,12 @@ impl App {
                         applog::event("media", &format!("{problem}: kept in the bin, marked {why:?}"));
                         if let Some(running) = self.running.as_mut() {
                             running.home_state.media_unavailable.insert(id, why);
+                        }
+                        if !gone
+                            && self.came_with_songs.contains(&id)
+                            && let Some(item) = self.show.media().get(index)
+                        {
+                            self.unread_with_songs.push(item.name.clone());
                         }
                         // On screen already (asked for before its file was found to be missing,
                         // at the start): taken off, as the item leaving the bin took it off.
@@ -9965,6 +10271,8 @@ impl App {
         if self.bin_started.is_none() {
             self.say_unavailable_media();
         }
+        self.say_unread_with_songs();
+        self.show_kept_picture();
         if added {
             self.save_media_list();
         }
@@ -10119,6 +10427,9 @@ impl App {
         if self.bin_started.is_none() {
             self.say_unavailable_media();
         }
+        // Nor is one that was still being read waited for.
+        self.came_with_songs.remove(&id);
+        self.say_unread_with_songs();
         changed
     }
 
@@ -11224,6 +11535,7 @@ impl App {
                 }
                 writer::Done::ChangedOutside { path, seq } => {
                     self.stamps.written(&path, seq, None);
+                    self.stamps.found_other(&path, outside::stamp(&path));
                     self.retries.done(&path);
                     applog::event("outside", &format!("did not save over {}: it changed outside", file_name(&path)));
                     let removed = self.running.as_ref().map(|r| r.home_state.removed_songs.clone()).unwrap_or_default();
@@ -11362,8 +11674,10 @@ impl App {
     /// Testing aid: SOFTPRESENTER_NOTICES fills the notices for each look of the NOTICES key,
     /// a few frames after the start, in a quiet run as in a capture: `new` (information only),
     /// `trouble`, `warn` (a warning), `update` (a version ready), `ask` (the song shown changed
-    /// outside SoftPresenter), `list` (all of them, with the list open), `refuse` (a key refused,
-    /// again every two seconds so a picture finds its cue). Nothing else is changed: no file is
+    /// outside SoftPresenter), `list` (all of them, with the list open), `open` (the list open, with
+    /// only what the run itself brings), `refuse` (a key refused, again every two seconds so a
+    /// picture finds its cue), `video`, `videos` or `videos-many` (what the check of videos tells,
+    /// [`media_check::made_up`]). Nothing else is changed: no file is
     /// read or written for it.
     fn notices_testing_aid(&mut self) {
         static LAST_REFUSAL: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
@@ -11383,7 +11697,12 @@ impl App {
             return;
         }
         let selected = self.show.selected();
+        let videos = self.show.media().iter().filter(|item| media::is_video(&item.path)).map(|item| item.path.clone());
+        let videos: Vec<PathBuf> = videos.collect();
         let Some(running) = self.running.as_mut() else { return };
+        if matches!(look.as_str(), "video" | "videos" | "videos-many") {
+            media_check::made_up(&look, videos, &mut running.home_state);
+        }
         let notices = &mut running.home_state.notices;
         if matches!(look.as_str(), "new" | "list") {
             notices.info("\u{201c}Harbour Lights\u{201d} added to Wednesday Evening");
@@ -11400,7 +11719,7 @@ impl App {
         if matches!(look.as_str(), "update" | "list") {
             notices.update("Version 0.9.1 is ready.");
         }
-        if matches!(look.as_str(), "list") {
+        if matches!(look.as_str(), "list" | "open" | "videos" | "videos-many") {
             egui::Popup::open_id(&running.egui_ctx, notices::list_id());
         }
         running.home_window.request_redraw();
@@ -11500,7 +11819,7 @@ impl App {
             ));
         }
         let (mut loaded, problems) = load::load_songs(std::slice::from_ref(&target));
-        let mut song = loaded.pop().map(|loaded| loaded.song).ok_or_else(|| {
+        let (mut song, found) = loaded.pop().map(|loaded| (loaded.song, loaded.stamp)).ok_or_else(|| {
             let why = problems.join(" ").replace(&target.display().to_string(), &file_name(&target));
             crate::i18n::tf(
                 "notices.reload.unreadable",
@@ -11527,7 +11846,7 @@ impl App {
         // Only now: while the file can't be read, the app has the only version, and goes on
         // trying to save it.
         self.retries.done(&target);
-        self.stamps.note(&target);
+        self.stamps.note_as(&target, found);
         let title = self.take_version(index, Arc::new(song), target);
         if own {
             self.unsaved.push(index);
@@ -11634,7 +11953,7 @@ impl App {
         self.finish_saves();
         self.retries.done(&file);
         let theme = self.themes.get(index).ok_or(crate::i18n::t("notices.theme_gone", "That theme is gone."))?;
-        let text = std::fs::read_to_string(&file).map_err(|e| {
+        let (text, found) = outside::read_text(&file).map_err(|e| {
             crate::i18n::tf(
                 "notices.theme.unreadable",
                 "The theme {name} could not be read: {error}",
@@ -11655,8 +11974,7 @@ impl App {
                 &[("name", &theme_store::shown_theme_name(theme))],
             ));
         }
-        let now = outside::stamp(&file);
-        Ok(self.take_theme(index, read, &file, now))
+        Ok(self.take_theme(index, read, &file, found))
     }
 
     /// Puts a theme as its file (`file`, now `found`) has it in place of the app's. Returns its
@@ -11698,10 +12016,7 @@ impl App {
             if let Some(running) = self.running.as_mut() {
                 running.home_state.notices.settle(what);
                 if !reload {
-                    running
-                        .home_state
-                        .notices
-                        .info(crate::i18n::t("reports.turned_off", "Anonymous reports are off. Nothing was sent."));
+                    running.home_state.notices.info(reports::ui::turned_off_words());
                 }
                 running.home_window.request_redraw();
             }
@@ -11905,14 +12220,13 @@ impl App {
         new_files.sort();
         for path in new_files {
             let (mut loaded, problems) = load::load_songs(std::slice::from_ref(&path));
-            let Some(song) = loaded.pop().map(|loaded| loaded.song) else {
+            let Some((song, found)) = loaded.pop().map(|loaded| (loaded.song, loaded.stamp)) else {
                 let shown = path.display().to_string();
                 done.problems.extend(problems.into_iter().map(|problem| problem.replace(&shown, &file_name(&path))));
                 continue;
             };
             done.added.push(song.title.clone());
-            let now = outside::stamp(&path);
-            self.add_song_file(path, song, now);
+            self.add_song_file(path, song, found);
         }
         // Themes, with the Theme editor closed.
         if self.running.as_ref().is_some_and(|r| r.home_state.theme_edit.is_none()) {
@@ -12322,14 +12636,21 @@ impl App {
             if let Some(have) = self.show.media().iter().find(|item| item.path == path) {
                 return Some(have.id);
             }
-            let (picture, whole) = media::load_small(&path).ok()?;
+            // Read by the bin's readers, as for one added by hand. A video that can't be played here
+            // comes in all the same, marked, and is told of.
+            if !media::is_video(&path) && !media::picture_opens_here(&path) {
+                return None;
+            }
             let mut name = entry.name.clone();
             name.retain(|c| !c.is_control());
             let mut item = MediaItem::new(name, path);
             item.fit = entry.fit;
             item.looping = entry.looping;
             let new = item.id;
-            self.bin_pictures.set_small(new, picture, whole);
+            if !media::is_video(&item.path) {
+                self.came_with_songs.insert(new);
+            }
+            self.bin_pictures.read(new, &item.path);
             self.bin_pictures.read_length(new, &item.path);
             self.show.add_media(item);
             seen.added += 1;
@@ -13385,23 +13706,27 @@ impl App {
             brought.copy_left = Some(self.copy_left);
             // Items added to the bin, pictures and videos.
             let mut added = (0, 0);
-            let (show, pictures) = (&mut self.show, &mut self.bin_pictures);
+            let (show, pictures, came) = (&mut self.show, &mut self.bin_pictures, &mut self.came_with_songs);
             let (opened, placed) = (bringing.opened, &mut bringing.placed);
             let failed = bundle::bring(song, &read.slides, opened, placed, &dir, &mut brought, |path, staged| {
                 if let Some(have) = show.media().iter().find(|item| item.path == path) {
                     return Some(have.id);
                 }
-                let (picture, whole) = media::load_small(path).ok()?;
+                // As for a song pack's: a video that can't be played here comes in, marked.
+                if !media::is_video(path) && !media::picture_opens_here(path) {
+                    return None;
+                }
                 let mut item = MediaItem::new(staged.name.clone(), path.to_owned());
                 item.looping = staged.looping;
                 let id = item.id;
-                pictures.set_small(id, picture, whole);
+                pictures.read(id, path);
                 pictures.read_length(id, path);
                 show.add_media(item);
                 if staged.video {
                     added.1 += 1;
                 } else {
                     added.0 += 1;
+                    came.insert(id);
                 }
                 Some(id)
             });
@@ -13494,7 +13819,10 @@ impl App {
                     in_bin.insert(path, id);
                     match (found.there, found.video) {
                         (false, _) => {}
-                        (true, false) => added.0 += 1,
+                        (true, false) => {
+                            added.0 += 1;
+                            self.came_with_songs.insert(id);
+                        }
                         (true, true) => added.1 += 1,
                     }
                     id
@@ -14934,7 +15262,7 @@ impl App {
             .map(|have| window_plan::Seen {
                 screen: have.screen,
                 shown: !have.hidden,
-                on: have.window.current_monitor().map(|monitor| monitor_rect(&monitor)),
+                on: have.on.note(&have.window).map(|monitor| monitor_rect(&monitor)),
                 put_on: have.put_on,
                 tries: have.tries,
                 settled: have.placed_at.elapsed() >= Duration::from_secs(2),
@@ -15057,7 +15385,7 @@ impl App {
                                     context,
                                     *device_id,
                                     screen,
-                                    &kept.window,
+                                    (&kept.window, &kept.on),
                                     &mut home_state.notices,
                                 );
                             }
@@ -15143,7 +15471,8 @@ impl App {
             }
             log_placement(&screen.name, place, &window, &displays);
             window.set_cursor_visible(pointer_shown(place));
-            if !add_surface(output, context, *device_id, screen, &window, &mut home_state.notices) {
+            let on = output::OnDisplay::default();
+            if !add_surface(output, context, *device_id, screen, (&window, &on), &mut home_state.notices) {
                 window.set_visible(false);
                 continue;
             }
@@ -15157,6 +15486,7 @@ impl App {
                 window,
                 placed: place.clone(),
                 name: screen.name.clone(),
+                on,
                 placed_at: Instant::now(),
                 hidden: false,
                 put_on,
@@ -15738,8 +16068,9 @@ impl App {
         self.remote_preview_source();
     }
 
-    /// Draws one frame of the home window and returns what the operator asked for.
-    fn draw_home(&mut self) -> Vec<Command> {
+    /// Draws one frame of the home window and returns what the operator asked for. Where its time
+    /// went is put in `steps`, for the anonymous reports to say of a slow one.
+    fn draw_home(&mut self, steps: &mut reports::drawing::Steps) -> Vec<Command> {
         let _stall = stall::inside(stall::Doing::Drawing);
         self.refresh_playlist_song_titles();
         let settling = self.follow_interface_size();
@@ -15841,6 +16172,7 @@ impl App {
                     } else if configuring.elapsed() > LIVE_RESIZE_WAIT {
                         *home_resize_held_back = true;
                     }
+                    steps.set_up = configuring.elapsed();
                     *home_resize = None;
                 }
             } else {
@@ -16019,7 +16351,8 @@ impl App {
                 commands.push(Command::ClearAll);
             }
         });
-        repaints::laid_out(egui_ctx, laying_out.elapsed());
+        steps.layout = laying_out.elapsed();
+        repaints::laid_out(egui_ctx, steps.layout);
         egui_state.handle_platform_output(window, std::mem::take(&mut full.platform_output));
 
         let delay = full.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
@@ -16084,6 +16417,7 @@ impl App {
                 output.send(OutputMsg::PreviewScreen(running.preview_from_screens));
             }
         }
+        steps.paint = times;
         repaints::painted(times);
 
         // Testing aid: show a slide, let the thumbnails fill in, then save what was drawn.
@@ -18144,6 +18478,7 @@ impl App {
         if let Some(feeding) = self.outputs_feeding.take() {
             feeding.stop_and_wait();
         }
+        self.media_check.quit();
         // Whether anything is on the screens as the quit begins, before they close: a newer
         // version goes in at quit only if not.
         self.updates_at_quit_begin();
@@ -18352,6 +18687,7 @@ impl App {
         self.answer_mixer(true);
         self.answer_untils(true);
         self.tick_rooms(true);
+        self.answer_adding(true);
         // Every file handed to the library's writer is written before the app goes (a big import
         // on a slow disk can take minutes), here in the event loop, so the window still answers.
         // Said once, after a moment. A settings change since the quit began is handed over too.
@@ -18642,7 +18978,8 @@ impl App {
             running.home_window.request_redraw_for(|| repaints::Why::Timer(repaints::timer()));
         }
         if running.home_window.take_pass(Instant::now(), FRAME) {
-            let commands = self.draw_home();
+            // (No window is drawn, so its steps are told to no one.)
+            let commands = self.draw_home(&mut reports::drawing::Steps::default());
             self.work_pass(el, commands);
         }
     }
@@ -19526,6 +19863,7 @@ impl App {
             )
         {
             let drawing = Instant::now();
+            running.home_paced.at_once();
             self.window_event(el, id, WindowEvent::RedrawRequested);
             waited = Some(drawing.elapsed());
         }
@@ -19597,6 +19935,7 @@ impl App {
                 // stretches the old one until it has it, so the frame is drawn here, within the
                 // event, rather than at the next redraw. (Only when the drag is taken on live.)
                 if !running.home_resize_held_back && size.width > 0 && size.height > 0 {
+                    running.home_paced.at_once();
                     self.window_event(el, id, WindowEvent::RedrawRequested);
                 }
             }
@@ -19612,17 +19951,31 @@ impl App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                // A window whose pictures don't wait for the display is held to its pace here,
+                // whatever asked for the drawing: too soon, it is asked for again when due.
+                let unsynced = running
+                    .home_parts
+                    .as_ref()
+                    .is_some_and(|parts| parts.set_up.config().present_mode == sp_render::wgpu::PresentMode::Immediate);
+                if let Some(window) = running.home_window.window().filter(|_| unsynced) {
+                    let rate = || window.current_monitor()?.refresh_rate_millihertz();
+                    if let Some(due) = running.home_paced.wait(Instant::now(), rate) {
+                        repaints::wake_at(&mut running.next_repaint, due, repaints::Timer::Refresh);
+                        return;
+                    }
+                }
                 self.notices_testing_aid();
                 let drawing = Instant::now();
                 // Testing aid: SOFTPRESENTER_SLOW_DRAWING (see `slow_drawing_testing_aid`).
-                slow_drawing_testing_aid();
-                let commands = self.draw_home();
+                slow_drawing_testing_aid(false);
+                let mut steps = reports::drawing::Steps::default();
+                let commands = self.draw_home(&mut steps);
                 self.home_timing.add(drawing.elapsed());
                 repaints::drawn(drawing.elapsed());
                 if log_keys() && drawing.elapsed() >= Duration::from_millis(40) {
                     applog::event("keys", &format!("the window took {} ms to draw", drawing.elapsed().as_millis()));
                 }
-                reports::stats::ui_frame(drawing.elapsed());
+                reports::stats::ui_frame(drawing.elapsed(), &steps);
                 reports::stats::phase(reports::stats::Who::Ui, reports::stats::UI_DRAWN);
                 self.resize_testing_aid();
                 // A command chosen from a right-click menu in the window, done as the menu bar's.
@@ -19830,6 +20183,10 @@ impl App {
         let keep_awake_at = self.tick_keep_awake();
         // The media bin's missing files, looked for now and then until they are back.
         let missing_at = self.tick_missing_media();
+        // The pictures there was no memory for, tried again now and then.
+        let short_at = self.tick_short_pictures();
+        // Videos new to the library, looked at whether they can be played here.
+        let checked_at = self.tick_media_check();
         // Songs and themes changed outside the app, as they are found.
         let outside_at = self.tick_outside();
         // A Theme Editor left with the window not being drawn (minimised, covered), where the
@@ -19866,6 +20223,7 @@ impl App {
         // SoftPresenter Room boxes this computer drives: linked once the screens are there, and
         // `room attach` replies sent once each attach has its answer.
         let rooms_at = self.tick_rooms(false);
+        let adding_replies_at = self.answer_adding(false);
         // Remote Control: what Settings asked, the state for pages (when something has happened,
         // at most twenty times a second, only while one is connected) and the slides they asked
         // to see.
@@ -19931,6 +20289,7 @@ impl App {
             (capture_replies_at, "camera replies"),
             (mixer_replies_at, "mixer replies"),
             (rooms_at, "room attaches"),
+            (adding_replies_at, "replies about pictures being read"),
             (remote_at, "Remote Control"),
             (room_at, "the room's waiting screen"),
             (streamdeck_at, "a Stream Deck's keys"),
@@ -19940,6 +20299,8 @@ impl App {
             (end_session_at, "a testing aid's log-off"),
             (keep_awake_at, "keeping the display awake"),
             (missing_at, "the media bin's missing files"),
+            (short_at, "the pictures there was no memory for"),
+            (checked_at, "videos to check"),
             (outside_at, "changes made outside"),
         ];
         let soonest = wake.into_iter().filter_map(|(at, name)| at.map(|at| (at, name))).min_by_key(|(at, _)| *at);
@@ -20428,6 +20789,7 @@ fn main() -> ExitCode {
     let to_documents = if options.list_displays { Vec::new() } else { library_folder::move_to_documents() };
     start_steps::mark("library moved");
     applog::start();
+    sp_video::sound::log_with(|line| applog::event("sound", line));
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     sp_video::web::log_rule_failures_with(|message| applog::problem("web", message));
     #[cfg(windows)]
@@ -20888,6 +21250,8 @@ fn main() -> ExitCode {
         outputs: None,
         outputs_feeding: None,
         screen_health: Vec::new(),
+        held_adding: Vec::new(),
+        adding_reply_due: None,
         mirror: mirror::Mirror::open(quiet_run),
         keep_awake: keep_awake::KeepAwake::for_this_run(quiet_run),
         remote,
@@ -20924,6 +21288,7 @@ fn main() -> ExitCode {
         backdrop_sent: None,
         room_screen: room_screen::Kept::default(),
         bin_started: None,
+        media_check: media_check::Checks::default(),
         added_by_hand: std::collections::HashSet::new(),
         unsaved: Vec::new(),
         history: ShowHistory::default(),
@@ -20957,6 +21322,8 @@ fn main() -> ExitCode {
         ndi: ndi_in::Inputs::default(),
         ndi_wanted: false,
         ndi_show_kept: None,
+        picture_show_kept: None,
+        picture_reply_due: None,
         ndi_network: ndi_network::Check::default(),
         ndi_media_thumbnails: std::collections::HashMap::new(),
         ndi_card_pictures: std::collections::HashMap::new(),
@@ -20979,6 +21346,8 @@ fn main() -> ExitCode {
         missing_look: None,
         missing_looked: Instant::now(),
         unavailable_said: None,
+        came_with_songs: HashSet::new(),
+        unread_with_songs: Vec::new(),
         paced: writer::Paced::default(),
         announcing: None,
         announcement_not_started: None,
@@ -21005,6 +21374,7 @@ fn main() -> ExitCode {
         following: Default::default(),
         lined_up_wait: Default::default(),
         video_refused: None,
+        videos_behind: std::collections::HashSet::new(),
         skipped_videos: HashMap::new(),
         cycle_failed: 0,
         unsaved_since: None,
@@ -21122,9 +21492,18 @@ fn chooses_ndi_source(kind: &sp_model::ObjectKind) -> bool {
     matches!(kind, sp_model::ObjectKind::Ndi { source, .. } if source.is_empty() || !ndi_in::is_capture(source))
 }
 
-/// Whether a command lets go of a Show kept until NDI is ready (`App::ndi_show_kept`): another
-/// Show on the Media layer (whatever it shows, or whether it can), or a clear of that layer.
-fn lets_kept_ndi_go(command: &Command) -> bool {
+/// A picture asked for while it was still being read (`App::picture_show_kept`).
+struct KeptPicture {
+    id: Uuid,
+    /// The video on the screens has come to its end since, and was to be taken off then: it is,
+    /// if this picture can't be read.
+    clear_after: bool,
+}
+
+/// Whether a command lets go of a Show kept until NDI is ready (`App::ndi_show_kept`) or until its
+/// picture has been read (`App::picture_show_kept`): another Show on the Media layer (whatever it
+/// shows, or whether it can), or a clear of that layer.
+fn lets_kept_go(command: &Command) -> bool {
     matches!(command, Command::ShowMedia(_) | Command::ClearAll | Command::Clear(sp_engine::Layer::Media))
 }
 
@@ -21245,7 +21624,7 @@ mod tests {
 
     #[test]
     fn a_show_kept_until_ndi_is_ready_goes_when_its_item_changes_or_the_media_layer_does() {
-        use super::{Command, kept_ndi_at, lets_kept_ndi_go};
+        use super::{Command, kept_ndi_at, lets_kept_go};
         use sp_engine::Layer;
         use sp_model::{MediaItem, NdiMedia, Uuid};
 
@@ -21265,11 +21644,11 @@ mod tests {
         }
         // Another Show on the Media layer, or a clear of it, lets it go; the rest don't.
         for command in [Command::ShowMedia(0), Command::ClearAll, Command::Clear(Layer::Media)] {
-            assert!(lets_kept_ndi_go(&command), "{command:?}");
+            assert!(lets_kept_go(&command), "{command:?}");
         }
         for command in [Command::Next, Command::Clear(Layer::Slides), Command::Clear(Layer::Audio), Command::HideWords]
         {
-            assert!(!lets_kept_ndi_go(&command), "{command:?}");
+            assert!(!lets_kept_go(&command), "{command:?}");
         }
     }
 
