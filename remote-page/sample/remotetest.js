@@ -844,6 +844,16 @@
     find.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await wait(80);
     ok('Enter opens the Bible page and looks it up, and shows nothing', state.mode === 'bible' && sentSince(i)[0] === 'bible text Romans 8:28' && shown(i).length === 0 && find.value === '');
   }));
+  await run('A search result clicked with a mouse', async () => {
+    const find = q('#find'), was = { item: state.openItem, tab: document.body.dataset.ph }; A.src(['pl', DOC.playlists.find(p => p.front).id]); if (phApp()) click('phTab:remote'); await wait();
+    try { find.focus(); find.value = 'harbour'; find.dispatchEvent(new Event('input', { bubbles: true })); await wait(); state.openItem = null;
+      const row = q('#found [data-a^="findSong:"]'), say = type => row.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerType: 'mouse' }));
+      say('pointerdown'); find.blur(); await wait(120); ok('the row stays under the mouse while it is pressed', row.isConnected && !q('#found').hidden);
+      say('pointerup'); if (row.isConnected) click(row); await wait(60); ok('and opens the song', state.openItem === HK() && q('#found').hidden && find.value === '');
+      find.focus(); find.value = 'harbour'; find.dispatchEvent(new Event('input', { bubbles: true })); const r2 = q('#found [data-a^="findSong:"]'); r2.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); find.blur(); await wait(60); document.body.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); await wait(60);
+      ok('let go elsewhere, the list is drawn again as before', q('#found').classList.contains('resting') && !r2.isConnected);
+    } finally { find.value = ''; renderFind(); find.blur(); state.openItem = was.item; state.cue = null; if (phApp()) click('phTab:' + was.tab); render(); await wait(); }
+  });
   await run('A long list of songs', async () => {
     const box = document.createElement('div'), row = (title, tag) => { const b = document.createElement('button'), t = document.createElement('span'), tt = document.createElement('span'); b.className = 'rowbtn'; t.className = 't'; tt.className = 'tt'; tt.textContent = title; t.append(tt); if (tag) { const g = document.createElement('i'); g.className = 'sh-slot'; g.textContent = tag; t.append(g); } b.append(t); return b; };
     const long = 'A song with a title far too long for the two lines a row of this list has for it, however wide the list may be drawn here, and so it is cut';

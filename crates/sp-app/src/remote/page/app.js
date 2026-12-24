@@ -12251,8 +12251,16 @@ A.keysSheet = () => {
 // number is a song's.
 const FIND_REF = /^\s*(?:[1-5]\s*\.?\s*)?\p{L}[\p{L}\p{M}\s.’'-]*\d+(?:(\s*[:.,]\s*|\s+)\d+[\d\s:.,;–-]*)?\s*$/u;
 A.phBFind = () => { const f = $('find'), ref = f.value.trim(); f.value = ''; renderFind(); f.blur(); if (!ref) return; A.mode(['bible']); phBAsk(ref); };
+// A result pressed with a mouse takes the keyboard from the box, which draws the list again: that waits until the mouse is let go (or the drag
+// is over), or the row would be gone from under it and the click would do nothing. The same for an answer that comes meanwhile.
+const foundPress = { on: false, drag: false, late: false };
+document.addEventListener('pointerdown', e => { foundPress.on = !!(e.target.closest && e.target.closest('#found')); foundPress.drag = false; }, true);
+document.addEventListener('dragstart', () => { foundPress.drag = true; }, true);
+for (const over of ['pointerup', 'pointercancel', 'dragend']) document.addEventListener(over, () => { if (over === 'pointercancel' && foundPress.drag) return;      // the mouse's, as its drag begins
+  setTimeout(() => { foundPress.on = false; if (foundPress.late) { foundPress.late = false; renderFind(); } }, 0); }, true);      // the click comes first
 function renderFind() {
   const box = $('found'), text = $('find').value, want = text.trim().toLowerCase(), ref = parseRef(text);
+  if (want && foundPress.on) { foundPress.late = true; return; }
   box.hidden = !want; if (!want) return;
   // each result says what kind it is at a glance: a note in the library tint for a song, an open book in the scripture tint for the Bible
   const row = (a, title, tag, line) => { const kind = a.startsWith('bible') ? 'bible' : 'song', drag = kind === 'bible' ? 'passage,' + a.slice(10) : 'song,' + a.slice(9).split(',')[0];
