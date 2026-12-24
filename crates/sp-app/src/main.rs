@@ -1109,8 +1109,8 @@ enum AppEvent {
     LivePreview,
     /// The background check of the interfaces NDI could use has finished.
     NdiNetwork,
-    /// The look at whether the cameras may be used has its answer (`camera_access`).
-    CameraLooked,
+    /// The person has answered the system's question about the cameras (`camera_access`).
+    CameraAnswered,
     /// (Boxed: a request is the largest of the events by far.)
     Control(Box<control::Incoming>),
     /// Something Remote Control's server asks of the main thread: a command from a page (carried
@@ -1197,7 +1197,7 @@ impl AppEvent {
             AppEvent::Menu(_) => "Menu",
             AppEvent::LivePreview => "LivePreview",
             AppEvent::NdiNetwork => "NdiNetwork",
-            AppEvent::CameraLooked => "CameraLooked",
+            AppEvent::CameraAnswered => "CameraAnswered",
             AppEvent::Control(_) => "Control",
             AppEvent::Remote(_) => "Remote",
             AppEvent::Mirror => "Mirror",
@@ -9151,15 +9151,11 @@ impl App {
                 log_command(&args, from.as_deref(), reply.ok);
                 send(reply);
             });
-        } else if let Some(job) = self.bringing.reply_due.take().filter(|_| reply.ok) {
+        } else if let Some(due) =
+            self.bringing.reply_due.take().filter(|due| reply.ok && (from.is_none() || due.page_waits))
+        {
             let (args, from) = (args.to_vec(), from.map(str::to_owned));
-            if from.is_some() {
-                // A page isn't kept waiting: its next command (Next) comes after this reply.
-                log_command(&args, from.as_deref(), reply.ok);
-                send(reply);
-                return;
-            }
-            self.bringing.hold(job, stated, move |reply: control::Reply| {
+            self.bringing.hold(due, stated, move |reply: control::Reply| {
                 log_command(&args, from.as_deref(), reply.ok);
                 send(reply);
             });
@@ -19830,7 +19826,11 @@ impl App {
                 return;
             }
             AppEvent::LivePreview => String::new(),
-            AppEvent::NdiNetwork | AppEvent::CameraLooked => return,
+            AppEvent::NdiNetwork => return,
+            AppEvent::CameraAnswered => {
+                self.look_at_camera(false, false);
+                return;
+            }
             AppEvent::DeckDone => {
                 self.handle_decks();
                 return;
@@ -21604,7 +21604,17 @@ fn main() -> ExitCode {
             }
         })
     };
-    // So does a file brought into the library. What copies cut short left there goes first.
+    // The person's answer to the system's question about the cameras is looked at as it comes: the
+    // window may not be told that it came to the front again.
+    {
+        let proxy = std::sync::Mutex::new(waker.clone());
+        sp_capture::when_answered(move || {
+            if let Ok(proxy) = proxy.lock() {
+                let _ = proxy.send_event(AppEvent::CameraAnswered);
+            }
+        });
+    }
+    // A file brought into the library wakes it too. What copies cut short left there goes first.
     let bringing = {
         let proxy = std::sync::Mutex::new(event_loop.create_proxy());
         let mut bringing = bringing::Bringing::new(move || {

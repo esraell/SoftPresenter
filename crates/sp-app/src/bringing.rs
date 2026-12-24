@@ -47,6 +47,8 @@ struct Job {
 /// A command's reply, held until its work is ready, and until when at the latest.
 struct Held {
     until: Instant,
+    /// What it is then.
+    late: Reply,
     /// Whether it tells the state after the change (`data.state`).
     stated: bool,
     send: Box<dyn FnOnce(Reply)>,
@@ -63,7 +65,24 @@ pub(crate) struct Bringing {
     /// Videos of the media bin that go where they were asked for once their still has been read.
     pub(crate) stills: Vec<crate::placing::AwaitsStill>,
     /// The work the command being carried out waits for.
-    pub(crate) reply_due: Option<u64>,
+    pub(crate) reply_due: Option<Due>,
+}
+
+/// The work a command's reply waits for.
+pub(crate) struct Due {
+    pub(crate) job: u64,
+    /// A page or an assistant waits for it too. (Else it is answered at once: its next command,
+    /// Next, comes after this reply.)
+    pub(crate) page_waits: bool,
+    /// The reply when it isn't waited for any longer.
+    pub(crate) late: Reply,
+}
+
+impl Due {
+    /// A file being copied.
+    pub(crate) fn copy(job: u64) -> Due {
+        Due { job, page_waits: false, late: being_copied() }
+    }
 }
 
 impl Bringing {
@@ -121,8 +140,9 @@ impl Bringing {
     }
 
     /// Holds a command's reply until its work is ready ([`App::answer_brought`]).
-    pub(crate) fn hold(&mut self, id: u64, stated: bool, send: impl FnOnce(Reply) + 'static) {
-        self.replies.insert(id, Held { until: Instant::now() + COMMAND_WAITS, stated, send: Box::new(send) });
+    pub(crate) fn hold(&mut self, due: Due, stated: bool, send: impl FnOnce(Reply) + 'static) {
+        let (until, late) = (Instant::now() + COMMAND_WAITS, due.late);
+        self.replies.insert(due.job, Held { until, late, stated, send: Box::new(send) });
     }
 
     /// The replies that have waited as long as they may.
@@ -226,9 +246,10 @@ impl App {
     /// taking long. Gives when to look again.
     pub(crate) fn tick_bringing(&mut self) -> Option<Instant> {
         let now = Instant::now();
-        let late: Vec<u64> = self.bringing.replies_due(now);
-        for id in late {
-            self.answer_brought(id, Ok(being_copied()));
+        for id in self.bringing.replies_due(now) {
+            if let Some(late) = self.bringing.replies.get(&id).map(|held| held.late.clone()) {
+                self.answer_brought(id, Ok(late));
+            }
         }
         for words in self.bringing.taking_long(now) {
             if let Some(running) = self.running.as_mut() {
@@ -385,7 +406,7 @@ mod tests {
         // The app quits with a copy made and not yet put anywhere: it is said, and the copy goes.
         let made = Made(copy.clone());
         let job = bringing.start(vec!["Red.png".to_owned()], move || Ok(made), |_, _, _| {});
-        bringing.hold(job, false, send(&said));
+        bringing.hold(Due::copy(job), false, send(&said));
         assert_eq!(bringing.done_rx.recv_timeout(Duration::from_secs(10)), Ok(job));
         assert!(copy.is_file());
         assert!(bringing.replies_due(Instant::now()).is_empty());
@@ -406,7 +427,7 @@ mod tests {
         assert!(bringing.look_again().is_none(), "nobody waits for it");
         let asked = bringing.start(vec!["Red.png".to_owned()], nothing, |_, _, _| {});
         let by_command = bringing.start(vec!["Blue.png".to_owned()], nothing, |_, _, _| {});
-        bringing.hold(by_command, false, |_| {});
+        bringing.hold(Due::copy(by_command), false, |_| {});
         assert_eq!(bringing.look_again(), Some(bringing.waiting[&asked].since + LONG));
         assert!(bringing.taking_long(Instant::now()).is_empty());
         let later = Instant::now() + LONG;

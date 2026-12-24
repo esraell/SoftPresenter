@@ -654,7 +654,7 @@ impl crate::App {
                 };
                 // Copied while the window goes on: the reply waits for it.
                 if coming.is_some() {
-                    self.bringing.reply_due = coming;
+                    self.bringing.reply_due = coming.map(crate::bringing::Due::copy);
                     return Ok(crate::bringing::being_copied());
                 }
                 let state = &mut self.running.as_mut().ok_or("SoftPresenter is still starting.")?.home_state;

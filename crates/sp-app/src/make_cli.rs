@@ -415,7 +415,7 @@ impl crate::App {
                 app.answer_brought(job, made);
             },
         );
-        self.bringing.reply_due = Some(job);
+        self.bringing.reply_due = Some(crate::bringing::Due::copy(job));
         Ok(crate::bringing::being_copied())
     }
 
