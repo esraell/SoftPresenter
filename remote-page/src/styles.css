@@ -3377,6 +3377,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 .find { -webkit-appearance: none; appearance: none; min-width: 0; width: 100%; height: 44px; margin: 0; padding: 0 14px; border-radius: 12px; font-size: 16px; box-shadow: inset 0 0 0 1px var(--line); }      /* 16 px: a phone does not zoom the page when the box is tapped */
   body.ph2 .find-k, body.ph2 .fd-foot { display: none; }      /* the keys named there are a keyboard's */
   body.ph2 .found { overflow-y: auto; }
+  body.ph2 .found .fd-row { min-height: 44px; }
   body.ph2 .found { position: fixed; left: 10px; right: 10px; top: 62px; width: auto; max-height: calc(100dvh - var(--ph-bar) - 86px); }
   body.ph2:not(.ph-big) #pgHead { display: none; }
   html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }

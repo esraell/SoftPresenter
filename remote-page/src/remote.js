@@ -183,7 +183,7 @@ function remoteClock(now) {
 }
 // The app started again: what was read from the one before is dropped and read again. Its slides' pictures have new addresses,
 // so a slide kept from before would show a picture that is no longer there (the app's test, 14 December).
-function remoteForget() { REMOTE.slides.clear(); REMOTE.queue.length = 0; REMOTE.loading.clear(); REMOTE.libs = {}; REMOTE.library = null; REMOTE.lists = {}; REMOTE.tracks = null; REMOTE.tracksAsked = false; }
+function remoteForget() { REMOTE.slides.clear(); REMOTE.queue.length = 0; REMOTE.loading.clear(); REMOTE.libs = {}; REMOTE.library = null; REMOTE.found = null; REMOTE.find = null; REMOTE.lists = {}; REMOTE.tracks = null; REMOTE.tracksAsked = false; }
 // The live preview: the first byte says what the picture is (1: what the audience sees), a JPEG after it.
 function remotePicture(blob) {
   blob.slice(0, 1).arrayBuffer().then(head => {
@@ -562,9 +562,41 @@ function remoteFetchSongs() {
 const libKey = id => { const rev = (REMOTE.parts.library || {}).rev; return `sg${id}r${okId(rev) ? rev : 'x'}`; };
 function remoteLibrarySongs() {      // every song in a list open here, once each
   const seen = new Map();
-  for (const list of [REMOTE.library, ...Object.values(REMOTE.libs)]) for (const x of (list && list.songs) || []) if (!seen.has(x.id)) seen.set(x.id, songObject(libKey(x.id), x.title, { appId: x.id, num: x.num }));
+  for (const list of [REMOTE.library, ...Object.values(REMOTE.libs), REMOTE.found]) for (const x of (list && list.songs) || []) if (!seen.has(x.id)) seen.set(x.id, songObject(libKey(x.id), x.title, { appId: x.id, num: x.num }));
   return [...seen.values()];
 }
+// The find box: the app looks through the whole library, titles and words, as this page has only the songs it has opened. It is asked once
+// typing rests, one question at a time, and an answer counts only for what is typed now. Titles come first, FIND_ROOM songs in all.
+// Returns what is known for these words: { songs, wait } (wait: the app hasn't answered yet).
+const FIND_AFTER = 300, FIND_ROOM = 6;
+function remoteFind(want) {
+  if (!REMOTE.on || (want.length < 2 && !/^\d$/.test(want))) return null;      // one letter is in every song
+  const rev = (REMOTE.parts.library || {}).rev, f = REMOTE.find;
+  if (f && f.want === want && f.rev === rev) return f;
+  REMOTE.find = { want, rev, songs: [], wait: true };
+  clearTimeout(REMOTE.findSoon); REMOTE.findSoon = setTimeout(remoteFindAsk, FIND_AFTER);
+  return REMOTE.find;
+}
+function remoteFindAsk() {
+  const f = REMOTE.find; if (!f || !f.wait || REMOTE.finding || $('find').value.trim() !== f.want) return;
+  const asked = REMOTE.finding = remoteSend(['search', f.want], true); asked.then(r => {
+    REMOTE.finding = null;
+    if (REMOTE.find !== f) return remoteFindAsk();      // something else is typed by now: its turn
+    if (r.busy || r.code === 'rate_limited' || r.text === 'Not connected to SoftPresenter.') { REMOTE.findSoon = setTimeout(remoteFindAsk, 1000); return; }      // not asked, so nothing is known
+    const all = r.ok && Array.isArray(r.data) ? r.data.filter(x => x && okId(x.id) && typeof x.song === 'string') : [];
+    f.songs = [...all.filter(x => x.title), ...all.filter(x => !x.title)].slice(0, FIND_ROOM).map(x => ({ id: x.id, num: x.number, title: x.song, at: Array.isArray(x.slides) && x.slides[0] > 0 ? x.slides[0] - 1 : 0 }));
+    f.wait = false; if ($('find').value.trim() === f.want) renderFind();
+  });
+}
+// A song found there opens as one found on the page does: nothing goes on screen. One that is an item of the open playlist opens there.
+A.findLib = ([id, at]) => {
+  const x = ((REMOTE.find || {}).songs || []).find(s => s.id === id); if (!x) return;
+  const here = state.src.type === 'pl' && DOC.songs.find(s => s.notInLibrary && s.appId === id);
+  if (here) return A.findSong([here.id, at]);
+  REMOTE.found = { songs: [x] }; remotePlaylists(); fixState(); state.src = { type: 'lib', id: 'all' }; A.findSong([libKey(id), at]);
+  if (!REMOTE.library) remoteFetchSongs();      // All Songs is beside it now, with every song
+};
+A.findAll = () => { const f = $('find'); f.value = ''; renderFind(); f.blur(); if (state.mode !== 'show') A.mode(['show']); if (phApp()) phGo('playlist'); A.src(['lib', 'all']); };
 // A library of its own: its songs, each with its id (a song that can't be found has none, and isn't listed)
 function remoteFetchLibrary(name) {
   const rev = (REMOTE.parts.library || {}).rev;

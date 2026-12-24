@@ -856,6 +856,41 @@
       fitTitles(box); ok('fitted again it stays the same', two.title === long && tag.querySelectorAll('.sh-slot').length === 1);
     } finally { box.remove(); }
   });
+  await run('The search box finds songs of the whole library', async () => {
+    const find = q('#find'), orig = window.remoteSend, asked = [], was = { src: { ...state.src }, item: state.openItem, song: state.openSong, tab: document.body.dataset.ph }, onPhone = phApp();
+    const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`, hit = (n, song, title, slides = []) => ({ id: id(n), number: n, song, title, slides }), none = { ok: false, code: 'refused', text: 'No song has that in its title or words.' };
+    window.remoteSend = (args, ...more) => { if (args[0] !== 'search') return args[0] === 'songs' && many ? Promise.resolve(many) : orig(args, ...more); REMOTE.sent.push(args); return new Promise(done => asked.push({ words: args[1], done })); };
+    const type = t => { find.focus(); find.value = t; find.dispatchEvent(new Event('input', { bubbles: true })); }, last = () => asked[asked.length - 1], libs = () => all('#found [data-a^="findLib:"]'), says = () => q('#found').textContent;
+    let many = null; const harbour = DOC.songs.find(s => s.title === 'Harbour Lights' && s.notInLibrary);
+    try {
+      if (state.mode !== 'show') A.mode(['show']); REMOTE.library = REMOTE.found = null; A.src(['pl', DOC.playlists.find(p => p.front).id]); if (onPhone) click('phTab:remote'); await wait();
+      for (const t of ['w', 'wo', 'won', 'wond']) { type(t); await wait(40); }
+      ok('until the app has looked it doesn’t say that nothing was found', !/Nothing found/.test(says()) && !!q('#found .none') && !asked.length);
+      ok('the app is asked once, when typing rests', await until(() => asked.length === 1) && last().words === 'wond');
+      type('wonder'); await wait(500); ok('one question at a time', asked.length === 1);
+      asked[0].done({ ok: true, data: [hit(1, 'Old Answer', true)] }); ok('then what is typed now is asked', await until(() => asked.length === 2) && last().words === 'wonder');
+      ok('and a late answer to what was typed before isn’t shown', !/Old Answer/.test(says()));
+      last().done({ ok: true, data: [hit(2, 'Second by Its Words', false, [3, 4]), hit(3, 'Wonder of the Morning', true), ...Array.from({ length: 6000 }, (_, n) => hit(10 + n, `Song ${n}`, false, [1])), { id: 'a,b', song: 'Bad', title: true, slides: [] }] }); await wait(60);
+      ok('its songs are listed, those with it in the title first, and only a few of 6,000', libs().length === 6 && /Wonder of the Morning/.test(libs()[0].textContent) && /Second by Its Words/.test(libs()[1].textContent) && !/Bad/.test(says()));
+      many = { ok: true, data: Array.from({ length: 6000 }, (_, n) => ({ id: id(n + 1), number: n + 1, title: n === 2 ? 'Wonder of the Morning' : `Song number ${n + 1}` })) };
+      const i = REMOTE.sent.length, up = REMOTE.parts.live; if (libs()[0]) click(libs()[0]); await wait(200);
+      const open = () => songById(state.openSong) || {};
+      ok('one opens in All Songs, with the whole list beside it', state.src.type === 'lib' && state.src.id === 'all' && open().title === 'Wonder of the Morning' && await until(() => librarySongs().length >= 6000) && open().title === 'Wonder of the Morning' && find.value === '' && q('#found').hidden);
+      ok('and nothing is put on the screens', REMOTE.parts.live === up && sentSince(i).every(x => /^(slides|songs)\b/.test(x)) && (!onPhone || document.body.dataset.ph === 'slides'));
+      A.src(['pl', DOC.playlists.find(p => p.front).id]); many = null; REMOTE.library = REMOTE.found = null; await wait();
+      if (harbour && harbour.appId) { type('zq'); await until(() => last().words === 'zq'); last().done({ ok: true, data: [{ ...hit(1, 'Harbour Lights', true), id: harbour.appId }] }); await wait(60); if (libs()[0]) click(libs()[0]); await wait(80);
+        ok('a song of the service opens there', state.src.type === 'pl' && state.openItem === HK()); }
+      type('zzz'); await until(() => last().words === 'zzz'); last().done({ ok: false, busy: true, text: 'x' }); await wait(60); const n = asked.length;
+      ok('not asked for being busy, it is asked again, and nothing is said to be missing', !/Nothing found/.test(says()) && await until(() => asked.length === n + 1, 2000) && last().words === 'zzz');
+      last().done(none); await wait(60); const k = q('#found [data-a="findAll"]');
+      ok('found nowhere: it says so, with All Songs under it', /Nothing found/.test(says()) && !!k && /All Songs/.test(k.textContent) && k.offsetHeight >= (onPhone ? 44 : 20) && k.scrollWidth <= k.clientWidth + 1);
+      { const keys = DOC.settings.keyDoes, i = REMOTE.sent.length, press = key => find.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true })); DOC.settings.keyDoes = { ...keys, F5: 'showSelected' };
+        try { press('F5'); press('Enter'); await wait(80); ok('neither Enter nor Show Selected takes that key for a result', state.src.type === 'pl' && !q('#found').hidden && !sentSince(i).some(x => /^(go|songs)\b/.test(x))); } finally { DOC.settings.keyDoes = keys; } }
+      const j = REMOTE.sent.length; if (k) click(k); await wait(150);
+      ok('which opens All Songs and shows nothing', state.src.type === 'lib' && state.src.id === 'all' && find.value === '' && q('#found').hidden && (!onPhone || document.body.dataset.ph === 'playlist') && sentSince(j).every(x => /^(slides|songs)\b/.test(x)));
+      const m = asked.length; type('John 3:16'); await wait(450); ok('a Bible verse is not looked for among the songs, nor is one letter', asked.length === m && (type('a'), await wait(450), asked.length === m));
+    } finally { window.remoteSend = orig; for (const a of asked) a.done(none); find.value = ''; renderFind(); find.blur(); REMOTE.found = REMOTE.library = null; A.src([was.src.type, was.src.id]); state.openItem = was.item; state.openSong = was.song; if (onPhone) click('phTab:' + was.tab); render(); await wait(60); }
+  });
   await run('The app’s values are checked where they come in', async () => {
     const v = REMOTE.version;
     remoteTake({ type: 'change', version: v + 1, parts: { timers: [{ id: 'a,b', name: 'Bad', kind: { type: 'countdown', seconds: 60 }, running: false, counted_ms: 0, started_at: null }, ...REMOTE.parts.timers],
