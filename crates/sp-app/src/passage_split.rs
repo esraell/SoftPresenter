@@ -946,8 +946,10 @@ mod tests {
         let rows = rows(&["kjv", "syn"]);
         let options = BibleOptions::default();
         let mut slides = |readable: f32| {
-            let mut asking =
-                Asking { from: Source::Here(&mut fonts, Box::new(measured(&theme, readable))), missed: false };
+            let mut asking = Asking {
+                from: Source::Here { fonts: &mut fonts, theme: Box::new(measured(&theme, readable)), go_on: None },
+                missed: false,
+            };
             let deck = build_passage("Esther 8:7-10", &rows, &options, Some(BIBLE_TEMPLATE), &mut asking).unwrap();
             deck.slide_count()
         };
