@@ -1850,8 +1850,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   shown. As space runs out, the count goes first, and the
   minus sign stays visible on a timer that has run over. Point at the timer with Quick Help on,
   or when the readout is cut short, to see every running timer and its time. Beside it is the
-  clock in a black window (12- or 24-hour as the computer is set, with no AM or PM), the
-  NOTICES key, the AUDIENCE and STAGE keys (each a lamp, the name and ON or OFF: on, the lamp
+  clock in a black window (hours and minutes, 12- or 24-hour as the computer is set, with no
+  AM or PM), the NOTICES key, the AUDIENCE and STAGE keys (each a lamp, the name and ON or OFF: on, the lamp
   and ON are green and the key's face has a green tint), a `?` (Quick Help, the lighter grey
   while it is on; its own hint says how to switch it on, or, while it is on, off) and Settings.
   Every piece of the bar is 32 points tall on one line: the views are a slider whose chosen
@@ -3431,8 +3431,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   frame in a fifth to a quarter of the time it took, and one scaled to a card's other size
   (720p, a 4K mode) in about a third.
 - **The operator's window is drawn only when what it shows changes.** With nothing moving it is
-  drawn once a second, as the clock turns; the displays are looked at again a second after the
-  window last looked, without drawing it, and it is drawn then only if they changed. A playing
+  drawn once a minute, as the clock in the top bar turns, and once a second while a timer
+  runs; the displays are looked at every second (on a Mac, which says itself when they change,
+  every five) without drawing it, and it is drawn then only if they changed. A playing
   video's new pictures draw it for the Program preview, but not in the Edit view, which has no
   preview.
 - **How smoothly a video plays is in the log.** As a video behind the words opens, the log says

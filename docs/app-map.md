@@ -39,7 +39,7 @@ sources) drawn by their own thread.
 | Running timer | Just before the clock while a timer runs: its name and time, in green. It takes only room nothing else uses, so nothing moves when it starts or stops. While several run, a small 2/3 before it says which it is, and a click shows the next one running, round to the first (`studio::top_bar_timer`, `HomeState::top_timer`) | `timers` |
 | Canva Sync line | In the same room while no timer runs: what a sync is doing (exporting with the time so far, downloading with how far; a click opens Canva Sync's page). How it ended goes in the notices (the video put in place, or why it failed) | `canva` |
 | Remote Control line | In the same room while no timer runs and Canva Sync has nothing to say, while Remote Control is on: REMOTE ON, and how many pages are connected (pointing at it shows the address to open; a click opens Settings › Remote Control) | `remote` |
-| Clock | The time of day, on a 12-hour or a 24-hour clock as the computer is set, figures only, no AM or PM (`clock.rs`) | |
+| Clock | The time of day in hours and minutes, on a 12-hour or a 24-hour clock as the computer is set, figures only, no AM or PM (`clock.rs`) | |
 | Audience ON/OFF | The audience screens on or off (Shift-Command-1; Ctrl+Shift+1 on other computers) | `audience on\|off` |
 | Stage ON/OFF | The stage screens on or off (Shift-Command-2) | `stage on\|off` |
 | ? | Quick Help on or off, lit while on (off on a new install, kept with the preferences): on, everything says what it does under the pointer; off, only greyed controls' reasons, cut-short names and this key's own hint show. Every hover goes through `quick_help.rs` (`Hint` on a `Response`). The list of every key is the `?` key on the keyboard (`keys.rs`) | |

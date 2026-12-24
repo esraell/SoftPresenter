@@ -264,6 +264,11 @@ impl Asks {
         });
     }
 
+    /// When the first of the open questions runs out of time: the loop wakes for it then.
+    pub fn next_end(&self) -> Option<Instant> {
+        self.list.iter().filter_map(|ask| ask.at.checked_add(ask.lasts)).min()
+    }
+
     /// The questions whose notices are to come out of the window's list now, each once.
     pub fn take_ended(&mut self, now: Instant) -> Vec<u64> {
         self.forget_expired(now);
@@ -272,6 +277,21 @@ impl Asks {
         ended.dedup();
         ended
     }
+}
+
+/// Takes out of the window's list the notices of assistants' questions that were answered, ended
+/// or ran out of time by `now`, and those that said an assistant has full control, once it is
+/// over. Gives when the next question runs out. The one place that does it: the loop calls it at
+/// every pass and wakes for the time it gives, whether the window is drawn or not, and a command
+/// that ends a question calls it so that its reply already finds the list right.
+pub(crate) fn settle_notices(state: &mut crate::home::HomeState, now: Instant) -> Option<Instant> {
+    for number in state.mcp.take_ended_asks(now) {
+        state.notices.settle(crate::outside::Waiting::Agent(number));
+    }
+    for words in state.mcp.take_withdrawn() {
+        state.notices.withdraw_warning(&words);
+    }
+    state.mcp.next_ask_end()
 }
 
 /// How long a question is good for: two minutes, one for Live lock's; in a test copy, the
@@ -590,9 +610,7 @@ impl crate::App {
         };
         let state = &mut running.home_state;
         let met = state.mcp.meet_ask(&who.id, &words, &seal, &question, why, call.confirm.as_deref(), now);
-        for number in state.mcp.take_ended_asks(now) {
-            state.notices.settle(crate::outside::Waiting::Agent(number));
-        }
+        settle_notices(state, now);
         match met.map_err(Reply::failed)? {
             Met::Allowed if why == Why::Irreversible => {
                 let mut words = words;
@@ -643,9 +661,7 @@ impl crate::App {
         let state = &mut running.home_state;
         let now = Instant::now();
         let open = state.mcp.answer_ask(number, yes, now);
-        for number in state.mcp.take_ended_asks(now) {
-            state.notices.settle(crate::outside::Waiting::Agent(number));
-        }
+        settle_notices(state, now);
         running.home_window.request_redraw();
         let said = match (open, yes) {
             (true, true) => "allowed in the window",
@@ -834,6 +850,35 @@ mod tests {
         asks.end_session("s1");
         assert_eq!(asks.take_ended(now), [6]);
         assert_eq!(asks.list.len(), 1);
+    }
+
+    /// A question nobody answers leaves the window's list when its time is up, with nothing
+    /// drawn: the loop is told when that is, wakes for it, and takes the notice out.
+    #[test]
+    fn a_question_out_of_time_leaves_the_list_with_no_drawing() {
+        let mut state = crate::home::HomeState::default();
+        let now = Instant::now();
+        let ask = |state: &mut crate::home::HomeState, line: &str, why, at| {
+            let met = state.mcp.meet_ask("s1", &words(line), "seal", "q", why, None, at).unwrap();
+            let Met::Ask { new: Some(number), question, .. } = met else { panic!("nothing asked for {line}") };
+            state.notices.ask_for_agent(number, question);
+            crate::outside::Waiting::Agent(number)
+        };
+        assert_eq!(settle_notices(&mut state, now), None, "nothing asked: nothing to wake for");
+        let delete = ask(&mut state, "song delete River", Why::Irreversible, now);
+        let next = ask(&mut state, "next", Why::LiveLock, now);
+        let first = settle_notices(&mut state, now).expect("a time to wake at");
+        assert_eq!(first, now + lifetime(Why::LiveLock), "the one that ends first");
+        assert!(state.notices.asks_about(next) && state.notices.asks_about(delete));
+        let shown = state.notices.shown();
+        // The loop's pass at that time: one goes, the window has something new to show, and the
+        // other's time is given.
+        let second = settle_notices(&mut state, first).expect("the other's time");
+        assert!(!state.notices.asks_about(next) && state.notices.asks_about(delete));
+        assert_ne!(state.notices.shown(), shown, "the window is drawn for it");
+        assert_eq!(second, now + lifetime(Why::Irreversible));
+        assert_eq!(settle_notices(&mut state, second), None);
+        assert!(!state.notices.asks_about(delete));
     }
 
     /// A session has at most a few questions open: a new one takes its oldest's place.

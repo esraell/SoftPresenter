@@ -1304,8 +1304,11 @@ impl crate::App {
     /// too: it may be another file by now, and its check may have marked the one that failed. True when
     /// there was a failure.
     pub(crate) fn let_failure_go(&mut self, path: &Path) -> bool {
-        let failed = self.running.as_mut().is_some_and(|running| running.home_state.files.forget_failure(path));
+        let Some(running) = self.running.as_mut() else { return false };
+        let failed = running.home_state.files.forget_failure(path);
         if failed {
+            // (Its tile loses the mark.)
+            running.home_window.request_redraw();
             self.media_check.now(path);
         }
         failed

@@ -5823,11 +5823,11 @@ impl Output {
     /// Everything that can fail is done before anything is moved over, so a panic in here
     /// leaves the windows and the sources where they were, for `hold` to keep.
     fn start_again(&mut self, take_off: bool, cuts_only: bool) -> bool {
-        self.panic_aid(PanicPlace::Restart);
         if self.panic_due(PanicPlace::SlowRestart) {
             crate::applog::event("output", "Testing aid: starting the screens over waits three seconds");
             std::thread::sleep(Duration::from_secs(3));
         }
+        self.panic_aid(PanicPlace::Restart);
         let Some(painter) = screens_painter(&self.device, &self.queue) else { return false };
         let mut fresh = Output::new(
             self.device.clone(),

@@ -12,7 +12,7 @@
 //! was told that the toolkit draws again for (the pointer moving, a key), or a time the window
 //! set itself to be drawn at and why. For a time the toolkit asked for, the places in the
 //! interface's code that asked for the soonest one stand in for it, as the toolkit names them
-//! (the clock asks for a drawing a second ahead on every drawing, so it is named only when it was
+//! (the clock asks for one at the next minute on every drawing, so it is named only when it was
 //! the soonest). Requests that come before one drawing are one drawing, so a drawing is counted
 //! once for each different thing that asked for it; one nothing asked for is the window system's
 //! own.
@@ -290,6 +290,20 @@ pub fn watch(ctx: &egui::Context) {
     if on() {
         ctx.set_repaint_observer(|info| book().delays.push(info.delay));
     }
+}
+
+/// Has the toolkit wake the app's loop (`wake`) for a drawing asked of it on another thread: a
+/// download that ended, an answer found. (Nothing else would: the loop looks at what the toolkit
+/// was asked only as it draws the window.) What the window's own thread asks, as it lays the
+/// window out, is taken from that drawing (`draw_home`) and wakes nothing here. Called on the
+/// window's thread. `wake` is called with the toolkit's context locked: it only sends.
+pub fn wake_from_other_threads(ctx: &egui::Context, wake: impl Fn() + Send + Sync + 'static) {
+    let own = std::thread::current().id();
+    ctx.set_request_repaint_callback(move |_| {
+        if std::thread::current().id() != own {
+            wake();
+        }
+    });
 }
 
 /// Sets the time the window is next drawn at, `due`, unless one already set is sooner, noting
@@ -671,6 +685,28 @@ mod tests {
         assert!(finished, "the window's thread and the asking thread were left waiting on each other");
         noter.join().unwrap();
         asker.join().unwrap();
+    }
+
+    /// A drawing asked for on another thread wakes the loop, also with another asked for later
+    /// already; one the window asks for as it is laid out doesn't.
+    #[test]
+    fn a_drawing_asked_from_another_thread_wakes_the_loop() {
+        let ctx = egui::Context::default();
+        let (woken, wakes) = std::sync::mpsc::channel();
+        let woken = Mutex::new(woken);
+        wake_from_other_threads(&ctx, move || {
+            let _ = woken.lock().unwrap().send(());
+        });
+        for _ in 0..3 {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.ctx().request_repaint_after(Duration::from_secs(60));
+            })
+            .drop_without_applying_deltas();
+        }
+        assert!(wakes.try_recv().is_err(), "the window's own asking wakes nothing");
+        let asker = ctx.clone();
+        std::thread::spawn(move || asker.request_repaint()).join().unwrap();
+        assert!(wakes.try_recv().is_ok(), "the other thread's does");
     }
 
     #[test]

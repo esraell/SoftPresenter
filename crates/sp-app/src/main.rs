@@ -429,6 +429,47 @@ impl Reloaded {
 /// 60 Hz screen.
 const FRAME: Duration = Duration::from_micros(16_667);
 
+/// How often the window is drawn, or the loop looks, for a testing aid that waits for its turn.
+const AID_LOOKS_EVERY: Duration = Duration::from_millis(250);
+
+/// How many drawings of the window the testing aids switched on wait for, the first thing they
+/// do being done some drawings after the start (`draw_home`, `work_pass`): none in a copy
+/// without them.
+fn frames_awaited() -> u32 {
+    static FRAMES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *FRAMES.get_or_init(|| {
+        let set = |name: &str, frames: u32| if testing_aids::set(name) { frames } else { 0 };
+        let capture_set = |name: &str, frames: u32| if testing_aids::capture_set(name) { frames } else { 0 };
+        // Testing aids: SOFTPRESENTER_MENU chooses its first item at the sixth drawing, then one
+        // every four; the others wait as many drawings as said here.
+        let menu = testing_aids::var("SOFTPRESENTER_MENU").map_or(0, |ids| {
+            let items = u32::try_from(ids.split(',').count()).unwrap_or(0);
+            items.saturating_mul(4).saturating_add(6)
+        });
+        [
+            menu,
+            set("SOFTPRESENTER_HOVER", 2),
+            set("SOFTPRESENTER_OPEN_DIALOG", 5),
+            set("SOFTPRESENTER_NOTICES", 5),
+            set("SOFTPRESENTER_EDIT", 8),
+            set("SOFTPRESENTER_DROP", 12),
+            capture_set("SOFTPRESENTER_PREVIEW", 5),
+            capture_set("SOFTPRESENTER_CAPTURE_MEDIA_PLAYLIST", 5),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0)
+    })
+}
+
+/// Testing aid: how many seconds after the start SOFTPRESENTER_TERMINATE_AFTER has macOS
+/// terminate the app (`App::pass`).
+#[cfg(target_os = "macos")]
+fn terminate_after() -> Option<f32> {
+    static AFTER: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *AFTER.get_or_init(|| testing_aids::var("SOFTPRESENTER_TERMINATE_AFTER").and_then(|s| s.trim().parse::<f32>().ok()))
+}
+
 /// The id of the sample song the app starts with.
 const SAMPLE_SONG_ID: Uuid = Uuid::from_u128(0x7361_6d70_6c65_5f73_6f6e_6700_0000_0001);
 
@@ -1167,6 +1208,9 @@ enum AppEvent {
     /// ended on its thread: the window's next drawing takes it in, and `finish_bible_jobs`, after
     /// it, ends its job.
     BibleDownloaded,
+    /// A thread asked the toolkit to draw the window again: what it was doing is done, and the
+    /// window's next drawing takes it in (`repaints::wake_from_other_threads`).
+    DrawAgain,
     /// A search for songs on the computer found something, or its import read some songs (see
     /// `find_songs_cli`).
     FindSongs,
@@ -1231,6 +1275,7 @@ impl AppEvent {
             AppEvent::CatalogDone => "CatalogDone",
             AppEvent::SongbookDone => "SongbookDone",
             AppEvent::BibleDownloaded => "BibleDownloaded",
+            AppEvent::DrawAgain => "DrawAgain",
             AppEvent::FindSongs => "FindSongs",
             AppEvent::OutsideFound => "OutsideFound",
             AppEvent::Saved => "Saved",
@@ -3415,10 +3460,10 @@ impl DisplaysSeen {
     /// at `seen_at` without asking: no later than `planned`, and no later than the look that
     /// comes every `every` (`DISPLAYS_LOOK_EVERY`) would be had it been made then. Where the
     /// system says when the displays change (a Mac, five seconds), a list used again within
-    /// those seconds asks for no look sooner: the operator's window draws its clock once a
-    /// second, and each drawing brought the next look to a second after the last one, so the
-    /// displays were asked about every second though the backstop is five. Elsewhere `every` is
-    /// as long as the list is kept, and nothing changes.
+    /// those seconds asks for no look sooner: a drawing of the operator's window brought the
+    /// next look to a second after the last one, so while it was drawn each second (as it is
+    /// for a running timer) the displays were asked about every second though the backstop is
+    /// five. Elsewhere `every` is as long as the list is kept, and nothing changes.
     fn look_again_at(planned: Instant, seen_at: Instant, every: Duration) -> Instant {
         planned.min(seen_at + Self::KEPT_FOR.max(every))
     }
@@ -3845,6 +3890,8 @@ struct Running {
     preview: Option<egui::TextureId>,
     /// When it was last looked whether NDI is installed.
     ndi_checked: Option<Instant>,
+    /// At that look, whether a runtime counts was still being found out: looked again soon.
+    ndi_unsure: bool,
     /// The displays as last asked of the system (see `sync_screens`).
     displays_seen: Option<DisplaysSeen>,
     /// The times the system said the displays changed, as the log was told of them.
@@ -3893,6 +3940,8 @@ struct Running {
     /// The library version the playlists last took their song titles from.
     playlist_song_version: u64,
     next_repaint: Option<Instant>,
+    /// The notices as the window last showed them, or was last asked to (see `pass`).
+    notices_shown: notices::Shown,
     /// The Edit view's picture of the slide being edited, and the words it was drawn from.
     canvas: Option<egui::TextureId>,
     canvas_for: Option<(sp_engine::SlideRef, Slide)>,
@@ -5036,6 +5085,13 @@ impl App {
         let egui_ctx = egui::Context::default();
         studio::apply_style(&egui_ctx);
         repaints::watch(&egui_ctx);
+        if let Some(waker) = self.waker.clone().map(std::sync::Mutex::new) {
+            repaints::wake_from_other_threads(&egui_ctx, move || {
+                if let Ok(waker) = waker.lock() {
+                    let _ = waker.send_event(AppEvent::DrawAgain);
+                }
+            });
+        }
         // The window's surface, set up, and what the interface toolkit keeps of the window (its
         // input, its clipboard): none for a screens-only copy.
         let home_parts = match (home_surface, &home_window) {
@@ -5176,6 +5232,7 @@ impl App {
             zoom_watch: interface_size::Watch::default(),
             picture_scale: 1.0,
             ndi_checked: None,
+            ndi_unsure: false,
             displays_seen: None,
             displays_said: applog::Sparing::new(displays::CHANGES_SAID_EVERY),
             display_facts: Vec::new(),
@@ -5240,6 +5297,7 @@ impl App {
             },
             playlist_song_version: self.show.version(),
             next_repaint: None,
+            notices_shown: notices::Shown::default(),
             canvas: None,
             canvas_for: None,
             canvas_look: None,
@@ -5460,6 +5518,21 @@ impl App {
         studio::carry_out_item_ask(&self.show, &mut running.home_state, &mut commands, studio::ItemAsk::Open(item));
         self.apply(commands);
         let _ = std::fs::remove_file(&file);
+    }
+
+    /// When the loop looks again for the testing aids that act by themselves at a time, or once a
+    /// file is there; nothing in a copy without one.
+    fn testing_aids_look_again(&self) -> Option<Instant> {
+        // Testing aid: SOFTPRESENTER_OPEN_ITEM_WHEN (`open_item_asked_by_a_test`).
+        let file = testing_aids::set("SOFTPRESENTER_OPEN_ITEM_WHEN").then(|| Instant::now() + AID_LOOKS_EVERY);
+        #[cfg(target_os = "macos")]
+        let terminate = terminate_after()
+            .filter(|_| !self.terminate_asked)
+            .and_then(|after| Duration::try_from_secs_f32(after).ok())
+            .and_then(|after| self.started.checked_add(after));
+        #[cfg(not(target_os = "macos"))]
+        let terminate: Option<Instant> = None;
+        file.into_iter().chain(terminate).min()
     }
 
     /// Goes on to the next slide when the one on screen has been there as long as it asks.
@@ -6915,8 +6988,11 @@ impl App {
         let on_layers = on_layers.map(|item| item.path.clone());
         let boxes = self.box_videos_up();
         let up: Vec<_> = on_layers.chain(boxes.iter().filter_map(|(file, _)| images::resolve(file))).collect();
-        if let Some(running) = self.running.as_mut() {
-            running.home_state.files.forget_failures_but(&up);
+        // (Their tiles lose the mark, whoever asked.)
+        if let Some(running) = self.running.as_mut()
+            && running.home_state.files.forget_failures_but(&up)
+        {
+            running.home_window.request_redraw();
         }
     }
 
@@ -12204,10 +12280,14 @@ impl App {
         if look == "refuse" {
             let Ok(mut last) = LAST_REFUSAL.lock() else { return };
             let due = frames >= 5 && last.is_none_or(|at| at.elapsed() >= Duration::from_secs(2));
-            if due && let Some(running) = self.running.as_mut() {
+            let Some(running) = self.running.as_mut() else { return };
+            if due {
                 *last = Some(Instant::now());
                 running.home_state.notices.refuse("Press Enter to put the picked verse on screen.");
                 running.home_window.request_redraw();
+            }
+            if let Some(again) = last.map(|at| at + Duration::from_secs(2)) {
+                repaints::wake_at(&mut running.next_repaint, again, repaints::Timer::Toolkit);
             }
             return;
         }
@@ -15612,10 +15692,10 @@ impl App {
         // Whether NDI is installed, looked at again every few seconds (a few file checks), so
         // installing it while the app runs is noticed; soon while a runtime's check is being
         // found out (on a Mac every runtime's signature is), so NDI found at the start is not late.
-        let again =
-            if ndi_download::trust::finding_out() { Duration::from_millis(250) } else { Duration::from_secs(3) };
+        let again = if running.ndi_unsure { Duration::from_millis(250) } else { Duration::from_secs(3) };
         if running.ndi_checked.is_none_or(|at| at.elapsed() >= again) {
             let found = sp_ndi::installed();
+            running.ndi_unsure = ndi_download::trust::finding_out();
             if running.ndi_checked.is_none() || found != running.home_state.ndi_available {
                 applog::event("ndi", if found { "the NDI runtime was found" } else { "the NDI runtime was not found" });
             }
@@ -15625,8 +15705,16 @@ impl App {
             }
             // (A made-up state shown for a picture says for itself whether NDI is here.)
             let found = running.home_state.ndi_download.demo_found().unwrap_or(found);
+            // Found or gone at a look the loop made (`look_at_displays`), with no drawing: shown.
+            if running.home_state.ndi_available != found {
+                running.home_window.request_redraw();
+            }
             running.home_state.ndi_available = found;
             running.ndi_checked = Some(Instant::now());
+        }
+        // While a runtime is being found out, the loop looks again soon by itself.
+        if running.ndi_unsure {
+            running.displays_look_at = running.displays_look_at.min(Instant::now() + Duration::from_millis(250));
         }
         // On a Mac before macOS 13 (which NDI 6 doesn't run on), NDI wanted here and not found
         // is fetched and installed by itself: wanted for a screen sent over NDI, a source on
@@ -16574,6 +16662,11 @@ impl App {
         let width = from + (to - from) * fraction;
         let size = winit::dpi::LogicalSize::new(width, 700.0);
         let _ = window.request_inner_size(size);
+        // The next step comes by itself: a size the window has already, or isn't given (a display
+        // too narrow for it), brings no event, and nothing else has the window drawn soon.
+        if let Some(next) = aid.at.checked_add(Duration::from_millis(50)) {
+            repaints::wake_at(&mut running.next_repaint, next, repaints::Timer::Toolkit);
+        }
     }
 
     /// Sets the home window's interface size from the setting and the window's size in points,
@@ -16787,10 +16880,6 @@ impl App {
         thumbs.begin_frame();
         thumbs.set_timers(&running.home_state.timers);
         running.home_state.bible.keep_read_ahead();
-        // The output gone (not taken away for quitting) is trouble, said once.
-        if running.output.as_ref().is_some_and(OutputHandle::is_finished) {
-            running.home_state.output_has_stopped();
-        }
         let mut commands = take_off_commands(&mut running.home_state, running.output.as_ref());
         // How far the preview's fade has got: the same time and easing as the output's.
         let seconds = running.home_state.dissolve_seconds();
@@ -16852,6 +16941,7 @@ impl App {
         let canvas = running.canvas;
         let home_state = &mut running.home_state;
         home_state.preview_painted = false;
+        let notices_before = home_state.notices.shown();
         repaints::laying_out();
         let laying_out = Instant::now();
         let mut full = egui_ctx.run_ui(raw_input, |ui| {
@@ -16939,6 +17029,7 @@ impl App {
         });
         steps.layout = laying_out.elapsed();
         repaints::laid_out(egui_ctx, steps.layout);
+        running.notices_shown = notices_before.drawn(running.home_state.notices.shown());
         egui_state.handle_platform_output(window, std::mem::take(&mut full.platform_output));
 
         let delay = full.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
@@ -17008,6 +17099,12 @@ impl App {
 
         // Testing aid: show a slide, let the thumbnails fill in, then save what was drawn.
         running.frames += 1;
+        // Testing aids that act some drawings after the start: the window is drawn until then,
+        // though nothing on it changes.
+        if running.frames < frames_awaited() {
+            let again = Instant::now() + AID_LOOKS_EVERY;
+            repaints::wake_at(&mut running.next_repaint, again, repaints::Timer::Toolkit);
+        }
         // Testing aid: SOFTPRESENTER_OPEN_DIALOG=add-media opens the media bin's Add window a few
         // frames in, as a click on Add does, to see that the app goes on while it is open.
         if running.frames == 5
@@ -18187,8 +18284,13 @@ impl App {
             .props_live
             .iter()
             .filter_map(|(prop, since)| prop.auto_clear.map(|after| *since + Duration::from_secs(u64::from(after))));
-        let timer_tick = state.timers.iter().filter_map(|timer| timer.next_tick(now));
-        if let Some(at) = timer_tick.chain(message_end).chain(props_end).min() {
+        let timer_tick = state
+            .timers
+            .iter()
+            .any(timers::Timer::running)
+            .then(|| timers::next_change(&state.timers, now, when::into_day(when::now().time())))
+            .flatten();
+        if let Some(at) = timer_tick.into_iter().chain(message_end).chain(props_end).min() {
             repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Readout);
         }
         // The screen the output thread draws the preview for, as that screen draws it: the
@@ -19625,7 +19727,7 @@ impl App {
                 self.unread.extend(unread);
                 running.home_state.bible.history = history;
                 // The language a session of the Bible view starts in, read once on a thread.
-                running.home_state.bible.system_language.start();
+                running.home_state.bible.system_language.start(&running.egui_ctx);
                 // The Bibles in use, read on a thread of their own, not as the Bible view opens.
                 running.home_state.bible.read_ahead();
                 self.bible_page_saved = running.home_state.bible.choices();
@@ -20052,7 +20154,7 @@ impl App {
                 self.tick_free_songbooks();
                 return;
             }
-            AppEvent::BibleDownloaded => {
+            AppEvent::BibleDownloaded | AppEvent::DrawAgain => {
                 if let Some(running) = &self.running {
                     running.home_window.request_redraw();
                 }
@@ -20664,16 +20766,10 @@ impl App {
         // Testing aid: SOFTPRESENTER_TERMINATE_AFTER=<seconds> has macOS terminate the app that
         // many seconds after it started, the way the Dock's Quit, a log-out, a restart and a
         // shut-down do (never through the app's own Quit), so that what the app does then can
-        // be tried without a pointer. On a Mac only; read once, and looked at each time the loop
-        // waits (once a second at least).
+        // be tried without a pointer. On a Mac only; read once, and the loop wakes for it
+        // (`testing_aids_look_again`).
         #[cfg(target_os = "macos")]
-        if !self.terminate_asked && {
-            static AFTER: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-            *AFTER.get_or_init(|| {
-                testing_aids::var("SOFTPRESENTER_TERMINATE_AFTER").and_then(|s| s.trim().parse::<f32>().ok())
-            })
-        }
-        .is_some_and(|after| self.started.elapsed().as_secs_f32() >= after)
+        if !self.terminate_asked && terminate_after().is_some_and(|after| self.started.elapsed().as_secs_f32() >= after)
         {
             self.terminate_asked = true;
             applog::event("quit", "Testing aid: asking macOS to terminate the app, as the Dock's Quit does");
@@ -20728,7 +20824,7 @@ impl App {
         // Whether anything is on the screens, for the updater; Update and Restart; the daily check.
         self.updates_tick(el);
         // Whether the cameras may be used: its one notice, and what its keys asked.
-        self.tick_camera(el);
+        let camera_at = self.tick_camera(el);
         // What the library's writer has written since (its stamps), and what it couldn't; once it
         // is idle, Windows is no longer told the app is saving.
         self.finish_saves();
@@ -20741,6 +20837,12 @@ impl App {
         self.windowless_pass(el);
         // A take-off wakes the loop even when the operator's window isn't drawing.
         if let Some(running) = self.running.as_mut() {
+            // Nor does the output's end (its thread wakes the loop as it gives up: `hold`): gone,
+            // and not taken away for quitting, it is trouble, said once. The window is drawn for
+            // the notice below, whatever it shows.
+            if running.output.as_ref().is_some_and(OutputHandle::is_finished) {
+                running.home_state.output_has_stopped();
+            }
             let commands = take_off_commands(&mut running.home_state, running.output.as_ref());
             if !commands.is_empty() {
                 self.apply(commands);
@@ -20866,9 +20968,22 @@ impl App {
         // AirPlay: what Settings asked, what the receiving program said, and a still
         // screen's picture kept from fading.
         let mirror_at = self.tick_mirror();
+        let testing_at = self.testing_aids_look_again();
         let Some(running) = self.running.as_mut() else {
             return;
         };
+        // An assistant's question answered, ended or out of time leaves the notices, and so does
+        // what said an assistant has full control, once it is over: here, whether or not the
+        // window is drawn.
+        let asks_at = mcp::confirm::settle_notices(&mut running.home_state, Instant::now());
+        // A notice raised, taken back or seen since the window last showed them, by whatever this
+        // pass or an event did: drawn once for each change. (Noted as it is asked for, not as it
+        // is drawn, so a window that isn't drawn, minimised or covered, isn't asked at each pass.)
+        let notices_now = running.home_state.notices.shown();
+        if running.notices_shown != notices_now {
+            running.notices_shown = notices_now;
+            running.home_window.request_redraw();
+        }
         // The interface asks to be drawn again after a delay (animations); otherwise sleep
         // until then, or until a save is due.
         if running.next_repaint.is_some_and(|at| at <= Instant::now()) {
@@ -20929,6 +21044,9 @@ impl App {
             (sent_at, "a file sent from a page to be deleted"),
             (checked_at, "videos to check"),
             (outside_at, "changes made outside"),
+            (camera_at, "the camera's question"),
+            (asks_at, "assistants' questions"),
+            (testing_at, "a testing aid"),
         ];
         let soonest = wake.into_iter().filter_map(|(at, name)| at.map(|at| (at, name))).min_by_key(|(at, _)| *at);
         let now = Instant::now();
@@ -22139,7 +22257,7 @@ fn kept_ndi_at(media: &[MediaItem], (id, kept): &(Uuid, sp_model::NdiMedia)) -> 
 #[cfg(test)]
 mod tests {
     /// A pass that uses the list of displays it already has (every drawing of the operator's
-    /// window does, and its clock draws it once a second) asks for no look at the displays
+    /// window does, one each second while a timer runs) asks for no look at the displays
     /// sooner than the loop's own looks come: on a Mac, where the system says when they change
     /// and the loop looks every five seconds, each such pass brought the next look to a second
     /// after the last, so the loop woke for the displays every second. Where the loop looks
