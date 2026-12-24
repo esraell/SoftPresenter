@@ -456,6 +456,49 @@ pub struct Reply {
     pub retry_after_ms: Option<u32>,
 }
 
+/// What came of the song packs in a command that names several files, for its reply.
+#[derive(Default)]
+pub(crate) struct PacksAsked {
+    /// What was said of the packs brought in (or refused) at once, and whether any came in.
+    done: Vec<String>,
+    ok: bool,
+    /// What was said of those still being brought in, and their jobs, which `sp` waits for by
+    /// itself.
+    going: Vec<String>,
+    jobs: Vec<u64>,
+    /// The command named nothing but packs.
+    alone: bool,
+}
+
+impl PacksAsked {
+    fn add_to(self, reply: &mut Reply) {
+        if self.done.is_empty() && self.going.is_empty() {
+            return;
+        }
+        let ok = self.ok || (reply.ok && !self.alone);
+        let said = self.done.iter().chain([&reply.text]).filter(|text| !text.is_empty());
+        let so_far = said.cloned().collect::<Vec<_>>().join("\n");
+        reply.ok = ok || !self.jobs.is_empty();
+        reply.code = if reply.ok { None } else { reply.code.take().or_else(|| Some(Code::Failed.word().into())) };
+        reply.text = [so_far.as_str()]
+            .into_iter()
+            .chain(self.going.iter().map(String::as_str))
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if self.jobs.is_empty() {
+            return;
+        }
+        let numbers = self.jobs.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
+        reply.text.push_str(&format!("\n(jobs {numbers}; sp job N says how each went)"));
+        if let serde_json::Value::Object(map) = &mut reply.data {
+            map.insert("jobs".to_owned(), serde_json::json!(self.jobs));
+            map.insert("so_far".to_owned(), serde_json::json!({ "ok": ok, "text": so_far }));
+            map.insert("wait".to_owned(), serde_json::json!(true));
+        }
+    }
+}
+
 /// One of a reply's warnings.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Warned {
@@ -1844,27 +1887,20 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
     };
     // `--wait`: a job the app does in the background (a song pack with videos) is waited for, and
     // its own reply printed.
+    let waits = wait || reply.data.get("wait").and_then(serde_json::Value::as_bool) == Some(true);
+    let jobs: Vec<u64> = reply
+        .data
+        .get("jobs")
+        .and_then(serde_json::Value::as_array)
+        .map(|jobs| jobs.iter().filter_map(serde_json::Value::as_u64).collect())
+        .unwrap_or_default();
     let reply = match reply.data.get("job").and_then(serde_json::Value::as_u64) {
+        // Several song packs in one command: every one is waited for.
+        _ if waits && !jobs.is_empty() => all_done(&reply, jobs.into_iter().map(|job| (job, job_done(job))).collect()),
         // A reply may ask to be waited for without --wait: a Bible file installed from the
         // command line answers with what came in, as it did before it was read in the
         // background.
-        Some(job)
-            if (wait || reply.data.get("wait").and_then(serde_json::Value::as_bool) == Some(true)) && reply.ok =>
-        {
-            // One request the app answers when the job is done (`until job N`), asked again
-            // while it goes on. An app from before `until` answers with no job in its reply, and
-            // is asked about the job as before, less and less often.
-            let until = format!("until job {job} --timeout {}", until::MOST);
-            let until: Vec<String> = until.split(' ').map(str::to_owned).collect();
-            loop {
-                match send(&until) {
-                    Ok(now) if now.data.get("job").is_none() => break poll_job(job),
-                    Ok(now) if now.code.as_deref() == Some(Code::Timeout.word()) => {}
-                    Ok(now) => break now,
-                    Err(problem) => break unsent(problem),
-                }
-            }
-        }
+        Some(job) if waits && reply.ok => job_done(job),
         _ => reply,
     };
     // A command that did what it was asked always says so.
@@ -1904,6 +1940,39 @@ pub(crate) fn unsent(problem: String) -> Reply {
         Code::Failed
     };
     Reply::refused(code, problem)
+}
+
+/// Waits until the app's job is done, and gives how it went.
+fn job_done(job: u64) -> Reply {
+    // One request the app answers when the job is done (`until job N`), asked again while it goes
+    // on. An app from before `until` answers with no job in its reply, and is asked about the job
+    // as before, less and less often.
+    let until = format!("until job {job} --timeout {}", until::MOST);
+    let until: Vec<String> = until.split(' ').map(str::to_owned).collect();
+    loop {
+        match send(&until) {
+            Ok(now) if now.data.get("job").is_none() => break poll_job(job),
+            Ok(now) if now.code.as_deref() == Some(Code::Timeout.word()) => {}
+            Ok(now) => break now,
+            Err(problem) => break unsent(problem),
+        }
+    }
+}
+
+/// One reply for a command that started several jobs, all of them done: what it had done at once
+/// (`data.so_far`), then how each went. Done if anything was, as with one that does all at once.
+fn all_done(asked: &Reply, jobs: Vec<(u64, Reply)>) -> Reply {
+    let so_far = asked.data.get("so_far");
+    let at_once = so_far.and_then(|said| said.get("text")).and_then(serde_json::Value::as_str).unwrap_or_default();
+    let ok = so_far.and_then(|said| said.get("ok")) == Some(&serde_json::Value::Bool(true))
+        || jobs.iter().any(|(_, reply)| reply.ok);
+    let code = jobs.iter().rev().find_map(|(_, reply)| reply.code.clone()).or_else(|| asked.code.clone());
+    let numbers: Vec<u64> = jobs.iter().map(|(job, _)| *job).collect();
+    let texts = std::iter::once(at_once).chain(jobs.iter().map(|(_, reply)| reply.text.as_str()));
+    let text = texts.filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n");
+    let data = serde_json::json!({ "jobs": numbers, "run": asked.data.get("run"), "done": true });
+    let code = if ok { None } else { code.or_else(|| Some(Code::Failed.word().into())) };
+    Reply { ok, text, code, data, ..Reply::default() }
 }
 
 /// Asks the app about its job until it is done, as `--wait` did before `until`: for an app from
@@ -3479,6 +3548,7 @@ impl crate::App {
         self.refresh_playlist_song_titles();
         let held_before = self.held_songs.clone();
         self.last_job = None;
+        self.packs_asked = PacksAsked::default();
         self.audio_reply_due = None;
         self.capture_reply_due = None;
         self.mixer_reply_due = None;
@@ -3679,8 +3749,11 @@ impl crate::App {
                 }
                 data => *data = serde_json::json!({"job": job, "run": self.run_word}),
             }
-            reply.text.push_str(&format!(" (job {job}; sp job {job} says how it went)"));
+            if self.packs_asked.jobs.is_empty() {
+                reply.text.push_str(&format!(" (job {job}; sp job {job} says how it went)"));
+            }
         }
+        std::mem::take(&mut self.packs_asked).add_to(&mut reply);
         for at in self.held_songs.iter().filter(|at| !held_before.contains(at)) {
             // The change is made in the app but not saved: a script must be able to tell, and
             // must not make it again (`data.applied`).
@@ -6231,23 +6304,41 @@ impl crate::App {
                 // Packs are opened here, and what came in is said; the rest import as songs.
                 let packs: Vec<std::path::PathBuf> = paths.iter().filter(|path| crate::pack::is_pack(path)).cloned().collect();
                 paths.retain(|path| !crate::pack::is_pack(path));
-                let mut said_packs = Vec::new();
+                let several = packs.len() + paths.len() > 1;
+                let mut asked = PacksAsked::default();
                 let mut any_in = false;
                 for path in packs {
                     if !path.is_file() {
                         return Err(format!("There is no file {}.", path.display()));
                     }
-                    match self.open_pack(path, Some(same), library, false) {
-                        Ok(said) => {
-                            any_in = true;
-                            said_packs.push(said);
+                    let before = self.last_job.take();
+                    let said = self.open_pack(path, Some(same), library, false).said();
+                    let came_in = said.is_ok();
+                    any_in |= came_in;
+                    let said = said.unwrap_or_else(|problem| problem);
+                    // Its copies being made, or a large one being read: nothing is in yet.
+                    match self.last_job {
+                        Some(job) => {
+                            asked.jobs.push(job);
+                            asked.going.push(said);
                         }
-                        Err(problem) => said_packs.push(problem),
+                        None => {
+                            self.last_job = before;
+                            asked.ok |= came_in;
+                            asked.done.push(said);
+                        }
                     }
                 }
+                if !several && let Some(text) = asked.done.pop().or_else(|| asked.going.pop()) {
+                    let going = !asked.jobs.is_empty();
+                    let data = if going { serde_json::json!({ "wait": true }) } else { serde_json::Value::Null };
+                    return if any_in { Ok(Reply::with(text, data)) } else { Err(text) };
+                }
+                // Said with the reply (`PacksAsked::add_to`).
+                asked.alone = paths.is_empty();
+                self.packs_asked = asked;
                 if paths.is_empty() {
-                    let text = said_packs.join("\n");
-                    return if any_in { Ok(Reply::done(text)) } else { Err(text) };
+                    return Ok(Reply::done(""));
                 }
                 let to = crate::SongsTo { deck_as, text_mode, by_command: true, ..crate::SongsTo::default() };
                 let (done, placed) = if options.any() {

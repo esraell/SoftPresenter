@@ -310,12 +310,21 @@ impl Export {
         self.videos_left_out.append(&mut self.videos);
     }
 
-    /// Writes the pack to `to` (beside it first, then moved into place), and says what is in it.
+    /// Writes the pack to `to` (beside it first, flushed to the disk, then moved into place), and
+    /// says what is in it: once it says Saved, the stick can be taken out.
     pub fn write(&self, to: &Path) -> Result<String, String> {
         let partial = to.with_extension(format!("{ENDING}.part"));
         let result = self.write_to(&partial);
-        match result.and_then(|()| std::fs::rename(&partial, to).map_err(|e| e.to_string())) {
-            Ok(()) => Ok(self.summary(to)),
+        let moved = result.and_then(|()| {
+            crate::whole_file::rename_into_place(&partial, to).map_err(|e| crate::notices::write_problem(&e))
+        });
+        match moved {
+            Ok(()) => {
+                if let Some(folder) = to.parent() {
+                    crate::whole_file::flush_folder(folder);
+                }
+                Ok(self.summary(to))
+            }
             Err(e) => {
                 let _ = std::fs::remove_file(&partial);
                 Err(tf("notices.pack.not_written", "The song pack could not be written: {error}", &[("error", &e)]))
@@ -366,7 +375,8 @@ impl Export {
                 std::io::copy(&mut from, &mut zip).map_err(|e| e.to_string())?;
             }
         }
-        zip.finish().map_err(|e| e.to_string())?.flush().map_err(|e| e.to_string())
+        let file = zip.finish().map_err(|e| e.to_string())?.into_inner().map_err(|e| e.to_string())?;
+        crate::whole_file::flush(&file).map_err(|e| crate::notices::write_problem(&e))
     }
 
     /// What the pack holds, in words.
@@ -514,6 +524,17 @@ pub struct Opened {
     pub staging: PathBuf,
 }
 
+/// Whether a file starts as a pack written here does: a zip whose first entry is the manifest, or
+/// what is left of one (nothing at all, or the room made for a copy that was never filled in).
+fn starts_as_a_pack(file: &mut (impl Read + std::io::Seek)) -> bool {
+    let mut head = Vec::new();
+    let read = file.by_ref().take(43).read_to_end(&mut head).and_then(|_| file.rewind());
+    let name = b"manifest.json";
+    let magic = head.get(..4).unwrap_or(&head);
+    let zipped = b"PK\x03\x04".starts_with(magic) && head.get(30..).is_none_or(|have| name.starts_with(have));
+    read.is_ok() && (zipped || head.iter().all(|byte| *byte == 0))
+}
+
 /// Reads a pack into `staging` (a new folder of the app's), checking everything as the module's
 /// notes say. The error is a sentence for the operator.
 pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
@@ -526,7 +547,18 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
             &[("name", &name), ("error", &e.to_string())],
         )
     })?;
-    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|_| not_a_pack())?;
+    let mut from = std::io::BufReader::new(file);
+    // A pack's list of what it holds is at its end, so one that starts as a pack and has no list
+    // was cut short on its way here.
+    let cut_short = starts_as_a_pack(&mut from);
+    let not_whole = || {
+        tf(
+            "notices.pack.cut_short",
+            "{name} is not complete: only part of it was copied or downloaded. Copy it here again.",
+            &[("name", &name)],
+        )
+    };
+    let mut zip = zip::ZipArchive::new(from).map_err(|_| if cut_short { not_whole() } else { not_a_pack() })?;
     if zip.len() > MOST_ENTRIES {
         return Err(tf(
             "notices.pack.too_many_files",
@@ -1184,6 +1216,47 @@ mod tests {
                 && dir.join("library").join("Media").join(&files[1][MEDIA_PREFIX.len()..]).is_file()
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pack_copied_in_part_is_told_as_that_and_another_file_as_no_pack() {
+        use crate::i18n::{Language, with_language};
+        let folder = crate::whole_file::tests::TestDir::new("pack-cut");
+        let dir = &folder.0;
+        let export = Export {
+            songs: vec![sp_model::parse_song_text("River Song", "Light rises\n\nEvening falls\n")],
+            themes: Vec::new(),
+            pictures: Vec::new(),
+            videos: Vec::new(),
+            videos_left_out: Vec::new(),
+            voxlive_left_out: 0,
+            playlist: None,
+            media_items: Vec::new(),
+            media_playlists: Vec::new(),
+            missing: 0,
+        };
+        let pack = dir.join("Sunday.sppack");
+        export.write(&pack).unwrap();
+        assert!(!dir.join("Sunday.sppack.part").exists());
+        let whole = std::fs::read(&pack).unwrap();
+        let said = |bytes: &[u8]| {
+            let file = dir.join("Copied.sppack");
+            std::fs::write(&file, bytes).unwrap();
+            with_language(Language::English, || open(&file, &dir.join("staging"))).map(|_| ()).unwrap_err()
+        };
+        let part = "Copied.sppack is not complete: only part of it was copied or downloaded. Copy it here again.";
+        for end in [0, 3, 20, 35, 200, whole.len() / 2, whole.len() - 30] {
+            assert_eq!(said(&whole[..end]), part, "the first {end} bytes");
+        }
+        // The room for it made, and only its start filled in, or nothing.
+        let mut half = whole.clone();
+        half[whole.len() / 2..].fill(0);
+        assert_eq!(said(&half), part);
+        assert_eq!(said(&vec![0; whole.len()]), part);
+        let none = "Copied.sppack isn't a SoftPresenter song pack.";
+        assert_eq!(said(b"a letter somebody named so"), none);
+        assert_eq!(said(b"PK\x03\x04 and then the start of another zip altogether"), none);
+        assert!(open(&pack, &dir.join("staging")).is_ok());
     }
 
     #[test]
