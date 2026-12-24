@@ -1316,8 +1316,8 @@ impl<C: Computer> Keeper<C> {
         } else if self.open.as_ref().is_none_or(|open| self.default.is_some() && open.default != self.default) {
             self.reopen("");
         } else {
-            if self.open.as_ref().is_some_and(|open| open.idle >= GONE_LOOKS) {
-                self.kept.stands_still();
+            if let Some(open) = self.open.as_ref().filter(|open| open.idle >= GONE_LOOKS) {
+                self.kept.stands_still(open.chunks);
             }
             self.computer.stays();
         }
@@ -1492,7 +1492,8 @@ struct Turn {
     next: AtomicU64,
     /// The one that has it is to fade out and give it up.
     leaves: AtomicBool,
-    /// How many chunks have been taken by readers.
+    /// Grows with each chunk a reader takes, and as one takes its turn or finds its stream had
+    /// stopped: a stream that has just gone on isn't one that takes nothing.
     chunks: AtomicU64,
     /// The latest reader whose stream has begun to take sound, silent until its turn, and when it
     /// plays the next frame it asks for: in nanoseconds after `epoch`, as `offered_at` is.
@@ -1688,9 +1689,14 @@ impl Kept {
     }
 
     /// The stream takes no sound at all just now: the keeper stands in for it until it does, so
-    /// however long that is, nothing piles up.
-    fn stands_still(&self) {
+    /// however long that is, nothing piles up. Not if it has taken some since `chunks` of them had
+    /// been: it has just gone on, and would be cut off.
+    fn stands_still(&self, chunks: u64) {
         let mut played = self.lock();
+        // It takes sound holding the lock.
+        if self.turn.chunks.load(Ordering::Relaxed) != chunks {
+            return;
+        }
         let id = self.turn.reader.swap(0, Ordering::AcqRel);
         if id != 0 {
             played.level = 0.0;
@@ -1886,6 +1892,7 @@ impl Reader {
         // Taken back since, or not.
         let Some(late) = late() else { return false };
         turn.offered.store(0, Ordering::Relaxed);
+        turn.chunks.fetch_add(1, Ordering::Relaxed);
         turn.reader.store(self.id, Ordering::Release);
         let stopped = late >= DUE_WITHIN;
         if !stopped {
@@ -1930,6 +1937,7 @@ impl Iterator for Reader {
                 // Nothing was heard for as long as it stopped, so it comes in from silence.
                 played.level = 0.0;
                 self.stopped = true;
+                turn.chunks.fetch_add(1, Ordering::Relaxed);
             }
             let gives_up = self.stopped && !turn.away.load(Ordering::Acquire);
             if gives_up || turn.leaves.load(Ordering::Relaxed) {
@@ -2614,7 +2622,8 @@ pub(crate) mod tests {
     /// An output that rests and plays, again and again, longer than the keeper waits before it stands
     /// in: each time it plays it has its turn back at once, and for as long as it plays. A track
     /// misses nothing and has nothing twice; a video's sound is with its clock. A keeper held up as
-    /// a rest ends gives it back that much later, and nothing else is lost.
+    /// a rest ends gives it back that much later, and nothing else is lost. No two rests are as
+    /// long, so that the keeper's looks fall at other places in what plays after each.
     #[test]
     fn an_output_that_rests_and_plays_again_and_again_has_its_turn_back_once_each_time() {
         let _plays = plays_into_the_mix();
@@ -2626,9 +2635,9 @@ pub(crate) mod tests {
             let (frame, began) = (sound.frame.clone(), sound.began.clone());
             time.mixer.add(sound);
             time.pass(Duration::from_millis(400), false);
-            for _ in 0..20 {
+            for at in 0..20 {
                 fake.outputs().stopped = true;
-                time.pass(Duration::from_millis(570), false);
+                time.pass(Duration::from_millis(570 + 16 * at), false);
                 time.pass(Duration::from_millis(30), held > 0);
                 fake.outputs().stopped = false;
                 time.pass(Duration::from_millis(held), true);
@@ -2655,6 +2664,50 @@ pub(crate) mod tests {
                 assert!(rest.iter().all(|(_, frame, _)| frame[1] > 0.0), "play {at} is silent again part way");
             }
         }
+    }
+
+    /// The keeper looks just as an output has gone on after a rest, part way into a chunk: it isn't
+    /// taken for still resting, and plays on with no click.
+    #[test]
+    fn an_output_that_has_just_gone_on_is_not_cut_off_by_the_keepers_look() {
+        let _plays = plays_into_the_mix();
+        let fake = Fake::default();
+        fake.change(Some(1), None);
+        let mut time = InOwnTime::new(&fake);
+        time.mixer.add(Counted::new(false));
+        time.pass(Duration::from_millis(400), false);
+        fake.outputs().stopped = true;
+        time.pass(Duration::from_millis(700), false);
+        let kept = time.keeper.kept.clone();
+        let has_turn = || kept.turn.reader.load(Ordering::Relaxed) != 0;
+        assert!(!has_turn(), "the keeper stands in for it");
+        // The turn is offered for a moment still to come, and the chunk is part way there.
+        let ahead = || {
+            let offered_at = kept.turn.epoch + Duration::from_nanos(kept.turn.offered_at.load(Ordering::Relaxed));
+            offered_at.saturating_duration_since(now())
+        };
+        for _ in 0..40 {
+            if ahead() < Duration::from_millis(10) {
+                time.pass(Duration::from_millis(1), false);
+            }
+        }
+        assert!(ahead() >= Duration::from_millis(10), "it is offered {:?} ahead", ahead());
+        while kept.lock().tap.at != 200 {
+            kept.lock().tap.next();
+        }
+        fake.outputs().stopped = false;
+        for _ in 0..30 {
+            if !has_turn() {
+                pass(Duration::from_millis(1));
+                fake.outputs().play();
+            }
+        }
+        assert!(has_turn(), "it goes on");
+        assert!(kept.lock().tap.at > 200, "in the same chunk");
+        time.keeper.look();
+        assert!(has_turn(), "cut off just as it went on");
+        time.pass(Duration::from_millis(100), false);
+        frames_heard(&fake, 1);
     }
 
     /// A video that starts as an output is opened is heard from its first frame, however soon or
@@ -2713,7 +2766,7 @@ pub(crate) mod tests {
             let mut played = kept.lock();
             played.at = played.at.checked_sub(stopped).expect("the clock goes back that far");
         }
-        kept.stands_still();
+        kept.stands_still(kept.turn.chunks.load(Ordering::Relaxed));
         for _ in 0..6 {
             kept.stand_in();
         }
