@@ -1039,7 +1039,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   played as it is, never converted first. FFmpeg comes inside the app (an LGPL build of FFmpeg
   9.0.2, with its licence and source in the app's Resources), so nothing needs installing; AV1
   is decoded by the video hardware where it can (Macs from M3 on), and otherwise on the processor
-  by dav1d, which is built into the app's FFmpeg on the Mac and Windows. A video nothing on the
+  by dav1d, which is built into the app's FFmpeg on every system. A video nothing on the
   computer can decode says so in the notices, and one the screens steadily fall behind on (for
   twenty seconds, fewer than two thirds of its pictures, or of 30 a second) is named there once, with what to do. On Windows every video plays
   through FFmpeg, whose LGPL build (`ffmpeg.exe`, `ffprobe.exe`) sits beside the program in the
@@ -1065,8 +1065,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   place of any FFmpeg the system has. FFmpeg decodes on the graphics chip where the codec
   allows: the Mac's video hardware, or Direct3D 11's video decoder on Windows. On Linux it uses
   the decoder of the graphics that draw the app (NVIDIA's through CUDA; Intel's and AMD's
-  through VA-API, on that chip's own render node) for videos larger than 1080p, and for AV1,
-  which it can't decode on the processor; 1080p and smaller, and stills, are decoded on the
+  through VA-API, on that chip's own render node) for videos larger than 1080p, and for AV1; 1080p and smaller, and stills, are decoded on the
   processor, which on the Linux test PC costs less there; software graphics and other makers'
   chips decode everything on the processor; the log says at start which was chosen. A video
   it can't decode that way (no graphics driver, say) plays with FFmpeg's own decoder on the
