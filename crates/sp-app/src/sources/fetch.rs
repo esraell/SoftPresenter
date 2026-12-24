@@ -39,7 +39,7 @@ pub fn run(mut ctx: Ctx) {
 /// document was read and mapped, so one that couldn't be is fetched whole again.
 fn step(agent: &net::Agents, ctx: &mut Ctx, validators: &mut Validators) -> Result<(), Trouble> {
     match get(agent, &ctx.config, ctx.limits, validators)? {
-        Got::NotModified => ctx.not_modified(),
+        Got::NotModified => ctx.same_document(),
         Got::Body { bytes, next } => {
             let document = mapping::read(ctx.config.format, &bytes)?;
             let picked = mapping::apply(ctx.config.target(), &ctx.config.map, &document, None);

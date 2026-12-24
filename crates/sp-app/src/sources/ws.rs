@@ -86,7 +86,7 @@ fn session(ctx: &mut Ctx) -> (Trouble, bool) {
                 if now.duration_since(last_heard) >= ctx.limits.idle {
                     return (Trouble::Idle, heard);
                 }
-                ctx.open_still();
+                ctx.quiet();
                 if now.duration_since(last_heard) >= ctx.limits.ping && now.duration_since(last_ping) >= ctx.limits.ping
                 {
                     last_ping = now;
@@ -105,10 +105,9 @@ fn take(ctx: &mut Ctx, bytes: &[u8]) {
     match mapping::read(ctx.config.format, bytes) {
         Ok(document) => {
             let picked = mapping::apply(ctx.config.target(), &ctx.config.map, &document, None);
-            ctx.values(picked.batch);
-            ctx.live(None);
+            ctx.message(picked);
         }
-        Err(trouble) => ctx.live(Some(trouble)),
+        Err(trouble) => ctx.unreadable(trouble),
     }
 }
 

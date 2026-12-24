@@ -1716,8 +1716,9 @@ computer's 12- or 24-hour format.
       "count": 2, "current": 1, "value": {"text": "Healing for Sam"}}]
 
 `kind` is `text`, `number`, `picture`, `record` or `list`. `shown` is what a field naming only
-the value shows, in the app's number format, or `null`. `set_at` is when it was last set, in
-Unix milliseconds, or `null` for a value never set. `value` is what it holds as JSON, or `null`
+the value shows, in the app's number format, or `null`. `set_at` is when it was set to
+what it holds, in Unix milliseconds (its source saying the same again doesn't move it), or `null`
+for a value never set. `value` is what it holds as JSON, or `null`
 for a value never set; for a list, only its current item, with `count` and `current` (from 1)
 beside it. A list never set has neither `count` nor `current`. An empty list has `count: 0`,
 `current: null` and `value: null`. A stale value may still show its last data or a text of the

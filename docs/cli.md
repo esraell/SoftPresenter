@@ -901,7 +901,7 @@ change at once, and at most 30 times a second while changes keep coming, the lat
 What a value is set to is left out of SoftPresenter's log.
 
 `values --json` and `status --json` give each value's `name`, `kind`, `shown`, `stale`,
-`set_at` (milliseconds since 1970, or `null`) and `value` (what it holds, as JSON). A list adds
+`set_at` (when it was set to what it holds, in milliseconds since 1970, or `null`) and `value` (what it holds, as JSON). A list adds
 `count` and `current` (from 1); `status` gives only its current item as `value`, `values` the
 whole list. `value set-many` answers with the paths that changed, and `value next`, `prev` and
 `current` with the item now current and how many there are.

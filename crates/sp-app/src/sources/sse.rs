@@ -67,7 +67,7 @@ fn session(agent: &net::Agents, ctx: &mut Ctx, resume: &mut Resume) -> (Trouble,
             Ok(Err(trouble)) => return (trouble, heard),
             // Quiet, but not for the idle time yet: the thread reading it says so then.
             Err(RecvTimeoutError::Timeout) => {
-                ctx.open_still();
+                ctx.quiet();
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => return (Trouble::Closed, heard),
@@ -82,12 +82,8 @@ fn session(agent: &net::Agents, ctx: &mut Ctx, resume: &mut Resume) -> (Trouble,
         if let Some(event) = event {
             heard = true;
             match picked(&ctx.config, &event) {
-                Ok(picked) => {
-                    ctx.values(picked.batch);
-                    ctx.live(None);
-                }
-                // The connection is fine; this one event couldn't be read.
-                Err(trouble) => ctx.live(Some(trouble)),
+                Ok(picked) => ctx.message(picked),
+                Err(trouble) => ctx.unreadable(trouble),
             }
         }
     }
