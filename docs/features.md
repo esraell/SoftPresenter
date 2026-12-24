@@ -4070,7 +4070,20 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   full-screen window on a 27-inch iMac (2560 × 1440) at 125% (160% in proportion was too much),
   so the library, the preview, the layer keys and the tabs grow instead of thin columns round a
   huge middle;
-  at 1440 × 900 or smaller nothing changes. Or a fixed **100%**, **125%**, **150%** or **175%**,
+  from 1440 × 900 down to 1100 × 700 nothing changes. **A window smaller than 1100 × 700 points**
+  (the layout's least size; a laptop of 1366 × 768 opens at 1302 × 632, one of 1920 × 1080 at 150%
+  at 1232 × 600) is drawn smaller under Automatic, in the same steps, down to 90%: 90% on both of
+  those laptops, 95% on a 1440 × 900 MacBook. A size chosen here is never made smaller for it.
+  The names on the layer keys, the tool tabs' keys and the top bar's keys stay 10 points or more
+  on the screen. Where the layout is still lower than 700 points, the preview gives way before
+  any key: its picture gets smaller, then the empty room under its readout goes (a video's two
+  rows stand in the readout's place there while one is on, so no key moves when it starts), and
+  only in a very low window are the layer keys and Clear All lower and closer. The tools under
+  Clear All keep their room. The window itself is never smaller than 950 × 540 points under
+  Automatic (1056 × 600 with 100% or more chosen) where the display has room for that, as it
+  opens, when its edge is dragged and after it is moved to another display; on a display that
+  hasn't (1920 × 1080 at 175% or 200%) it is as large as the display holds, and every key stays
+  whole. Or a fixed **100%**, **125%**, **150%** or **175%**,
   never more than keeps the window's layout at its least size (1100 × 700 points): the row says
   what it draws at now ("Now 110%, as large as the main window has room for"). Or a smaller
   **80%** or **90%**, for a window where everything looks too big (full screen on a 1080p

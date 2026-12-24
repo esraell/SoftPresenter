@@ -98,7 +98,31 @@ impl Places {
             + APART
             + self.view
     }
+
+    /// These places in a row `wide`: whole where they fit; else without Undo and Redo, and the
+    /// name key narrower, down to its least. In a row narrower than that too (long words in a
+    /// window under its least size) the three other keys give up the rest in equal shares,
+    /// the room round their words first ([`word_key`]), so no key ever stands on another.
+    fn within(self, wide: f32) -> Self {
+        if self.needs() <= wide {
+            return self;
+        }
+        let without = Self { undo: false, ..self };
+        let over = (without.needs() - wide).max(0.0);
+        let narrow = Self { picker: (without.picker - over).max(menu_key_wide(30.0)), ..without };
+        let each = (narrow.needs() - wide).max(0.0) / 3.0;
+        Self {
+            fold: (narrow.fold - each).max(0.0),
+            transitions: (narrow.transitions - each).max(0.0),
+            view: (narrow.view - each).max(0.0),
+            ..narrow
+        }
+    }
 }
+
+/// How much of the room round its words a key gives up, at most, when it is narrower than
+/// its words want: 4 before them and 4 after.
+const TIGHTER: f32 = 8.0;
 
 /// A menu key's width for words `words` wide: 10 before, then 6, the chevron's 13 and 7.
 fn menu_key_wide(words: f32) -> f32 {
@@ -126,13 +150,7 @@ pub(crate) fn places(ui: &egui::Ui, state: &HomeState, wide: f32) -> Places {
     let fold = 20.0 + widest(ui, &[t("mediarow.hide", "Hide"), t("mediarow.show", "Show")], &font);
     let transitions = menu_key_wide(widest(ui, &[t("mediarow.transitions", "Transitions")], &font));
     let view = menu_key_wide(widest(ui, &[t("mediarow.view", "View")], &font));
-    let full = Places { picker: menu_key_wide(name), fold, undo: true, transitions, view };
-    if full.needs() <= wide {
-        return full;
-    }
-    let without = Places { undo: false, ..full };
-    let over = (without.needs() - wide).max(0.0);
-    Places { picker: (without.picker - over).max(menu_key_wide(30.0)), ..without }
+    Places { picker: menu_key_wide(name), fold, undo: true, transitions, view }.within(wide)
 }
 
 /// A key of the row with words on it, and a chevron at its right when it opens a menu. The
@@ -148,13 +166,19 @@ fn word_key(
     centred: bool,
 ) -> (egui::Response, bool) {
     let (response, face) = kit::key(ui, rect, id, &kit::Key::small().corner(7.0));
-    let room = face.width() - if chevron { 36.0 } else { 20.0 };
+    // A key narrower than its words want (`Places::within`) keeps them whole as long as it
+    // can, with less room round them; only then are they cut short.
+    let usual = face.width() - if chevron { 36.0 } else { 20.0 };
+    let wanted = widest(ui, &[words], &key_font());
+    let tighter = (wanted - usual).clamp(0.0, TIGHTER);
+    let (room, before) = (usual + tighter, 10.0 - tighter / 2.0);
     let line = spaced_within(ui, words, key_font(), TEXT, 0.0, room);
     let cut = line.elided;
-    let left = if centred || !chevron { face.min.x + 10.0 + (room - line.size().x) / 2.0 } else { face.min.x + 10.0 };
+    let left =
+        if centred || !chevron { face.min.x + before + (room - line.size().x) / 2.0 } else { face.min.x + before };
     ui.painter().galley(pos2(left, face.center().y - line.size().y / 2.0), line, TEXT);
     if chevron {
-        let mark = Rect::from_center_size(pos2(face.max.x - 13.5, face.center().y), vec2(13.0, 13.0));
+        let mark = Rect::from_center_size(pos2(face.max.x - 13.5 + tighter / 2.0, face.center().y), vec2(13.0, 13.0));
         icons::paint(ui.painter(), Icon::ChevronDown, mark, TEXT_DIM);
     }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, words));
@@ -1032,6 +1056,29 @@ fn in_playlist_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The row's keys never stand on one another, however narrow the row: Undo and Redo go
+    /// first, then the name key narrows to its least, then the other three share what is
+    /// still missing. A row with room for everything is left as it is.
+    #[test]
+    fn the_rows_keys_fit_a_row_of_any_width() {
+        let full = Places { picker: 120.0, fold: 80.0, undo: true, transitions: 110.0, view: 90.0 };
+        assert_eq!(full.within(full.needs()), full);
+        let without = Places { undo: false, ..full };
+        assert_eq!(full.within(full.needs() - 1.0), without, "Undo and Redo go first");
+        let least = menu_key_wide(30.0);
+        for wide in [460.0, 400.0, 370.0, 340.0, 300.0, 200.0] {
+            let at = full.within(wide);
+            assert!(at.needs() <= wide + 0.01, "{wide}: {at:?} needs {}", at.needs());
+            assert!(at.picker >= least - 0.01, "{wide}: {at:?}");
+            // The other keys give way only once the name key is at its least, and alike.
+            if at.fold < full.fold {
+                assert!((at.picker - least).abs() < 0.01, "{wide}: {at:?}");
+                assert!((full.fold - at.fold - (full.view - at.view)).abs() < 0.01, "{wide}: {at:?}");
+                assert!((full.fold - at.fold - (full.transitions - at.transitions)).abs() < 0.01, "{wide}: {at:?}");
+            }
+        }
+    }
 
     /// One frame of an item's menu, with these events: the words it drew, each with its place.
     fn menu_frame(

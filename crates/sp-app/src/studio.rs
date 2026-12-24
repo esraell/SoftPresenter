@@ -21,6 +21,7 @@ use crate::i18n::{t, tf, tk, tn, ts};
 use crate::icons::{self, Icon};
 use crate::kit;
 use crate::quick_help::Hint;
+use crate::small_window::RIGHT_INSET;
 pub use crate::song_search::listed_songs;
 use crate::timers::Timer;
 
@@ -91,15 +92,24 @@ pub const SCREEN_DIM: Color32 = Color32::from_rgb(0xa3, 0xa3, 0x9c);
 fn layer_name(ui: &egui::Ui, key: &'static str, english: &'static str, room: f32) -> (String, f32) {
     let fits = |words: &str| {
         let wide_at = |size: f32| spaced(ui, words, fixed_bold(size), TEXT, 0.6).size().x;
-        kit::fitting_size(wide_at, LAYER_NAME, LAYER_NAME_LEAST, room)
+        // In a window drawn smaller the name is set larger, to read as it does at 100%.
+        let (usual, least) = layer_name_sizes(ui);
+        kit::fitting_size(wide_at, usual, least, room)
     };
     let usual = t(key, english).to_uppercase();
     if let Some(size) = fits(&usual) {
         return (usual, size);
     }
     let short = ts(key, english).to_uppercase();
-    let size = fits(&short).unwrap_or(LAYER_NAME_LEAST);
+    let size = fits(&short).unwrap_or(layer_name_sizes(ui).1);
     (short, size)
+}
+
+/// The size a layer key's name is usually set at, and the least: as large on the screen in a
+/// window drawn smaller as they are at 100% (`small_window::key_text`).
+fn layer_name_sizes(ui: &egui::Ui) -> (f32, f32) {
+    let set = |size: f32| crate::small_window::key_text(ui.ctx(), size);
+    (set(LAYER_NAME), set(LAYER_NAME_LEAST))
 }
 
 /// How Clear All is drawn, by how lit it is (1 while anything shows): its face and the edge it
@@ -1326,7 +1336,7 @@ fn screens_key(ui: &egui::Ui, bar: Rect, right: f32, id: &str, name: &str, on: b
     const LAMP: f32 = 7.0;
     const BETWEEN: f32 = 8.0;
     const RIGHT: f32 = 12.0;
-    let font = fixed_bold(11.0);
+    let font = fixed_bold(crate::small_window::key_text(ui.ctx(), 11.0));
     let name = name.to_uppercase();
     let name_wide = spaced(ui, &name, font.clone(), TEXT, 0.66).size().x;
     let (on_word, off_word) =
@@ -6444,17 +6454,8 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
         carry_out_item_ask(show, state, commands, ask);
     }
 }
-/// The least room kept for what is under Clear All (the tool tabs and the open one's
-/// contents). In a window too short for it the preview's picture gives up height, down to
-/// [`LEAST_PICTURE`], so the keys under it move up; this depends only on the window's height,
-/// never on what is on screen. Two rows of tab keys, their spacing and the gap before the page
-/// take 77 points, leaving 101 for the page; the room kept for the video's rows
-/// ([`VIDEO_ROOM_ADDED`]) then comes out of the page, never out of the picture.
-const LEAST_BODY: f32 = 178.0;
 /// Room for the tab keys and the top of the open tab while the video controls are open.
 const LEAST_BODY_WITH_VIDEO_CONTROLS: f32 = 150.0;
-/// The least height of the preview's picture in a short window (it is 180 in a tall one).
-const LEAST_PICTURE: f32 = 112.0;
 /// The height kept under the preview's readout for its last line (see [`next_line`]), always, so
 /// nothing moves when it says nothing.
 const NEXT_LINE: f32 = 16.0;
@@ -6463,13 +6464,9 @@ const READOUT_LINE: f32 = 17.0;
 /// How wide the readout's figure is kept, whatever it says: a slide's place, a video's time
 /// left, a video input's time on screen.
 const READOUT_FIGURE: f32 = 64.0;
-/// A window less tall than this is a short one: the right column's keys are less tall in it.
-pub const SHORT_WINDOW: f32 = 780.0;
 /// The size of a layer key's name, and the least it is set at to fit its key.
 const LAYER_NAME: f32 = 11.0;
 const LAYER_NAME_LEAST: f32 = 8.5;
-/// How far in from the right column's panel what is in it stands, on every side.
-const RIGHT_INSET: f32 = 10.0;
 
 /// Whether anything is on the audience screens: one of the five layers they show (a slide, held
 /// even with its words hidden; media; props; a message; an announcement). The sixth layer, the
@@ -6507,16 +6504,13 @@ pub fn right_column(
     let shown = right_panel().show(ui, |ui| {
         let viewport = ui.max_rect();
         let fold = video_fold_room(state);
-        // In a short window the keys are less tall and the picture gives up some height.
-        // Base this on the closed layout so opening the fold moves the keys by its full height.
-        let short = ui.ctx().content_rect().height() < SHORT_WINDOW;
-        let (key_tall, clear_tall, above_tabs) = if short { (36.0, 40.0, 12.0) } else { (44.0, 50.0, 18.0) };
-        let fixed_height =
-            10.0 + PREVIEW_HEIGHT + NEXT_LINE + 12.0 + key_tall + 10.0 + key_tall + 13.0 + clear_tall + above_tabs;
-        let body_room = viewport.height() - RIGHT_INSET - fixed_height;
-        // The picture gives up the height it would without the video's rows: their room comes
-        // out of the page under the tab keys.
-        let short_by = (LEAST_BODY - (body_room + VIDEO_ROOM_ADDED)).clamp(0.0, 180.0 - LEAST_PICTURE);
+        // In a short window the keys are less tall and the picture gives up some height, by the
+        // window's height alone (`small_window`). It is worked out with the fold closed, so
+        // opening the fold moves the keys by its full height.
+        let window_tall = ui.ctx().content_rect().height();
+        let form = crate::small_window::right_column(window_tall, viewport.height(), PREVIEW_HEIGHT + NEXT_LINE);
+        let (key_tall, clear_tall, above_tabs) = (form.key, form.clear, form.over_tabs);
+        let short_by = form.picture_less;
         let contents = |ui: &mut egui::Ui, column: Rect| {
             ui.allocate_rect(column, Sense::hover());
             const SIDE: f32 = RIGHT_INSET;
@@ -6524,7 +6518,7 @@ pub fn right_column(
             let width = column.width() - 2.0 * SIDE;
             let block = Rect::from_min_size(
                 pos2(left, column.min.y + 10.0),
-                vec2(width, PREVIEW_HEIGHT + NEXT_LINE - short_by),
+                vec2(width, PREVIEW_HEIGHT + NEXT_LINE - short_by - form.rows_less),
             );
             // What shows, layer by layer. The screens show five of the layers; the sixth is heard.
             // A slide whose words are hidden (Hide the Words) is still held, to show again: its
@@ -6541,12 +6535,13 @@ pub fn right_column(
             // go, and its lamp with it (at once with a cut, never slower than two seconds).
             let with_slides = kit::Pace::screens(crate::slide_transition(show, state.transition).duration());
             let with_media = kit::Pace::screens(state.media_transition.duration());
-            preview_block(ui, show, state, preview, block, on_screen, with_slides);
+            let room = PreviewRoom { block, rows_less: form.rows_less };
+            preview_block(ui, show, state, preview, room, on_screen, with_slides);
 
             // The six layer keys: each is lit while its layer shows, and clears that layer alone. They
             // stand in the order the screens stack the layers, from the back: the media, the slide,
             // the announcements, the props, the message on top; then the audio, which is heard.
-            let keys_top = block.max.y + fold + 12.0;
+            let keys_top = block.max.y + fold + form.over_keys;
             let each = (width - 2.0 * 7.0) / 3.0;
             // Each key's hint names the keys that clear its layer now, as Settings › Keys has them.
             let table = state.keys.clone();
@@ -6605,7 +6600,7 @@ pub fn right_column(
             for (place, ((name_key, name_english), layer, held, hint)) in layers.into_iter().enumerate() {
                 // Lit while its layer shows; a layer with something on it has something to clear.
                 let lit = if layer == Layer::Slides { slide_lit } else { held };
-                let row = keys_top + (key_tall + 10.0) * (place / 3) as f32;
+                let row = keys_top + (key_tall + form.between_keys) * (place / 3) as f32;
                 let rect =
                     Rect::from_min_size(pos2(left + (each + 7.0) * (place % 3) as f32, row), vec2(each, key_tall));
                 let id = egui::Id::unique(("layer key", place));
@@ -6651,8 +6646,10 @@ pub fn right_column(
             // does, always in its place. Pressed, what is left of its edge keeps its own colour:
             // grey when it is grey, dark orange when it is orange.
             let any_live = on_screen || audio || state.stage_message_live;
-            let rect =
-                Rect::from_min_size(pos2(left, keys_top + 2.0 * key_tall + 10.0 + 13.0), vec2(width, clear_tall));
+            let rect = Rect::from_min_size(
+                pos2(left, keys_top + 2.0 * key_tall + form.between_keys + form.over_clear),
+                vec2(width, clear_tall),
+            );
             let id = egui::Id::unique("clear all");
             let amount = kit::lit_amount(ui.ctx(), id, any_live, with_slides);
             let (response, face) = kit::key(ui, rect, id, &clear_all_look(amount));
@@ -6671,7 +6668,7 @@ pub fn right_column(
                 Rect::from_min_max(pos2(left, rect.max.y + above_tabs), pos2(left + width, column.max.y - SIDE));
             column_body(ui, under, state, body);
         };
-        let overflow = LEAST_BODY_WITH_VIDEO_CONTROLS - (body_room + short_by - fold);
+        let overflow = LEAST_BODY_WITH_VIDEO_CONTROLS - (form.body - fold);
         if fold > 0.0 && overflow > 0.0 {
             // Scroll the whole column only when the open controls leave too little room for
             // the tools. The scroll offset shifts the preview and the layer keys together.
@@ -6733,21 +6730,44 @@ fn next_line(ui: &egui::Ui, state: &mut HomeState, room: Rect, rect: Rect, words
     }
 }
 
-/// The preview block, in `block` (`anything_shows` says whether any layer the screens show has
+/// Where the preview block stands, and how much of the room for a video's two rows it is given
+/// without (none but in a low window).
+#[derive(Clone, Copy)]
+struct PreviewRoom {
+    block: Rect,
+    rows_less: f32,
+}
+
+impl PreviewRoom {
+    /// The block with all its room, as in any window high enough.
+    #[cfg(test)]
+    fn whole(block: Rect) -> Self {
+        Self { block, rows_less: 0.0 }
+    }
+}
+
+/// The preview block, in `room.block` (`anything_shows` says whether any layer the screens show has
 /// something on it): black, with a head (the on-screen light, the switch between
 /// the audience's picture and the stage's, and ON SCREEN or CLEAR), the picture, the readout
 /// (the slide's number large, and beside it its group and song, or the announcements playing,
 /// with the line saying what Next will put on screen under them, [`next_line`]), and the fixed
 /// room for the video transport and its handle.
+///
+/// In a low window the block is given without some or all of that last room (`rows_less`,
+/// see `small_window::right_column`). It is empty but while a video, a video input, a test
+/// pattern or Identify is on; then its two rows stand at the block's foot all the same, in the
+/// readout's place, and the readout is not drawn for as long: the picture, and every key under
+/// the block, stay where they are when a video starts and when it ends.
 fn preview_block(
     ui: &mut egui::Ui,
     show: &Show,
     state: &mut HomeState,
     preview: crate::home::Preview,
-    block: Rect,
+    room: PreviewRoom,
     anything_shows: bool,
     pace: kit::Pace,
 ) {
+    let PreviewRoom { block, rows_less } = room;
     let on = show.output_enabled();
     let on_screen = anything_shows && on;
     let fold = video_fold_room(state);
@@ -6761,6 +6781,12 @@ fn preview_block(
     let light = pos2(inner.min.x + 6.5, head);
     let lamp_id = egui::Id::unique("preview lamp");
     let lit = kit::lamp(ui, light, 7.0, lamp_id, on_screen.then_some(TALLY), pace);
+    // The switch's words are as large on the screen in a window drawn smaller as at 100%
+    // (`small_window::key_text`), as ON SCREEN across from it is.
+    let switch_look = SwitchLook {
+        font: fixed_semibold(crate::small_window::key_text(ui.ctx(), 10.0)),
+        ..SwitchLook::small_capitals()
+    };
     let (switch, picked) = pill_switch(
         ui,
         "preview of",
@@ -6771,7 +6797,7 @@ fn preview_block(
             t("right.preview.stage.hint", "Show what the stage screens show"),
         ],
         Some(usize::from(state.preview_stage)),
-        &SwitchLook::small_capitals(),
+        &switch_look,
     );
     // Audience or Stage goes back to what all of them see.
     if let Some(picked) = picked {
@@ -6801,12 +6827,13 @@ fn preview_block(
         (true, false) => (t("right.preview.clear", "Clear"), SCREEN_DIM),
     };
     let words = words.to_uppercase();
-    paint_spaced(ui, pos2(inner.max.x - 3.0, head), Align2::RIGHT_CENTER, &words, fixed_semibold(11.0), ink, 0.9);
+    let size = crate::small_window::key_text(ui.ctx(), 11.0);
+    paint_spaced(ui, pos2(inner.max.x - 3.0, head), Align2::RIGHT_CENTER, &words, fixed_semibold(size), ink, 0.9);
 
     // The picture: as wide as the block allows, 16 to 9, in the middle of its room.
     let room = Rect::from_min_max(
         pos2(inner.min.x, block.min.y + 46.0),
-        pos2(inner.max.x, block.max.y - (90.0 + VIDEO_ROOM_ADDED) - NEXT_LINE),
+        pos2(inner.max.x, block.max.y - (90.0 + VIDEO_ROOM_ADDED - rows_less) - NEXT_LINE),
     );
     let tall = room.height().min(room.width() * 9.0 / 16.0);
     let picture = Rect::from_center_size(room.center(), vec2((tall * 16.0 / 9.0).round(), tall));
@@ -6859,6 +6886,13 @@ fn preview_block(
         Rect::from_min_max(pos2(inner.min.x + 3.0, room.max.y + 10.0), pos2(inner.max.x - 3.0, room.max.y + 44.0));
     // A key refused is said under the readout (see `notices::paint_cue`).
     state.notices.readout = Some(readout);
+    // In a low window, with the rows in use: they stand at the foot, where the readout would be.
+    if rows_less > 0.0 && rows_in_use(show, state) {
+        let top = block.max.y - 10.0 - VIDEO_ROOM;
+        let row = Rect::from_min_max(pos2(inner.min.x + 2.0, top), pos2(inner.max.x - 2.0, top + VIDEO_ROW));
+        preview_rows(ui, show, state, row, fold);
+        return;
+    }
     let at = show.live();
     let song = at.and_then(|at| show.presentations().get(at.presentation));
     // The place in the song's play order, which an arrangement can make longer.
@@ -7011,6 +7045,22 @@ fn preview_block(
         pos2(inner.min.x + 2.0, readout.max.y + NEXT_LINE + 6.0),
         pos2(inner.max.x - 2.0, readout.max.y + NEXT_LINE + 6.0 + VIDEO_ROW),
     );
+    preview_rows(ui, show, state, row, fold);
+}
+
+/// Whether the preview block's two rows under its readout have anything in them: Identify, a
+/// video or a video input and their handle, a test pattern's line, or an input's SOUND key.
+fn rows_in_use(show: &Show, state: &HomeState) -> bool {
+    state.identify
+        || row_video(state).is_some()
+        || state.input_live.is_some()
+        || state.test_pattern.is_some()
+        || show.live_media().and_then(|at| show.media().get(at)).is_some_and(|item| item.ndi.is_some())
+}
+
+/// The preview block's two rows: what plays in `row`, its handle under it, and the fold that
+/// hangs from the handle, `fold` tall, when it is open.
+fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect, fold: f32) {
     // Identify first: it covers every screen the room sees, so it can be stopped from here
     // whatever else plays, however it was started.
     if state.identify {
@@ -7175,9 +7225,9 @@ fn playing_line(ui: &egui::Ui, row: Rect, what: &str, name: &str, key: &str, hin
 const VIDEO_ROW: f32 = 32.0;
 const VIDEO_GAP: f32 = 7.0;
 const VIDEO_HANDLE: f32 = 26.0;
-const VIDEO_ROOM: f32 = VIDEO_ROW + VIDEO_GAP + VIDEO_HANDLE;
+pub(crate) const VIDEO_ROOM: f32 = VIDEO_ROW + VIDEO_GAP + VIDEO_HANDLE;
 /// How much more the video's rows take than the one 30-point row before them.
-const VIDEO_ROOM_ADDED: f32 = VIDEO_ROOM - 30.0;
+pub(crate) const VIDEO_ROOM_ADDED: f32 = VIDEO_ROOM - 30.0;
 const PREVIEW_HEIGHT: f32 = 316.0 + VIDEO_ROOM_ADDED;
 /// The room inside the box's edge, and between its rows, as the design has them.
 const VIDEO_FOLD_PADDING: f32 = 9.0;
@@ -9054,6 +9104,9 @@ fn add_media_place(
     (painter, if hot { TEXT } else { TEXT_DIM })
 }
 
+/// The least room on each side of the words of a key beside the empty media bin's place.
+const SIDE_KEY_PAD: f32 = 12.0;
+
 /// The empty media bin: a big place to click for the file picker (or to drop files on), and beside
 /// it a key that adds an NDI source and, while the sample backgrounds are not in it, one that adds
 /// them.
@@ -9066,7 +9119,14 @@ fn empty_media_place(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, add_
     let ndi_words = t("inputs.add_tile", "Add Video Input");
     let word_width = |label: &str| ui.painter().layout_no_wrap(label.to_owned(), semibold(13.0), TEXT).size().x;
     let samples_width = if samples { word_width(words) } else { 0.0 };
-    let beside = word_width(ndi_words).max(samples_width) + 2.0 * pad + apart;
+    // The keys beside it are as wide as their words want, but leave the place to click more than
+    // half of a narrow strip (a small window), so its words are never cut off: the sample
+    // backgrounds' words wrap then. Never narrower than the video input's key needs, nor than
+    // the longest single word of the sample backgrounds' key, so no word is broken in two.
+    let wanted = word_width(ndi_words).max(samples_width) + 2.0 * pad + apart;
+    let longest_word = if samples { words.split_whitespace().map(word_width).fold(0.0, f32::max) } else { 0.0 };
+    let least = word_width(ndi_words).max(longest_word + 1.0) + 2.0 * SIDE_KEY_PAD + apart;
+    let beside = wanted.min((whole.width() * 0.45).max(least));
     let place = Rect::from_min_max(whole.min, pos2((whole.max.x - beside).max(whole.min.x), whole.max.y));
     let response = ui.interact(place, ui.scope_id().with("add media place"), Sense::click());
     let (painter, ink) =
@@ -9129,7 +9189,12 @@ fn empty_media_place(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, add_
     let painter = ui.painter();
     painter.rect_filled(button, RADIUS_CARD, if hot { CARD } else { PANEL });
     dashed_rect(painter, button.shrink(1.0), RADIUS_CARD - 1.0, Stroke::new(1.5, if hot { TEXT_DIM } else { LINE }));
-    painter.text(button.center(), Align2::CENTER_CENTER, words, semibold(13.0), if hot { TEXT } else { TEXT_DIM });
+    let ink = if hot { TEXT } else { TEXT_DIM };
+    let mut job =
+        egui::text::LayoutJob::simple(words.to_owned(), semibold(13.0), ink, button.width() - 2.0 * SIDE_KEY_PAD);
+    job.halign = Align::Center;
+    let line = painter.layout_job(job);
+    painter.galley(pos2(button.center().x, button.center().y - line.size().y / 2.0), line, ink);
     if response
         .hint(t(
             "media.samples.hint",
@@ -11268,7 +11333,7 @@ pub mod tests {
             let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
             let output = ctx.run_ui(input, |ui| {
                 crate::quick_help::set_on(ui.ctx(), state.quick_help);
-                preview_block(ui, show, state, preview, block, true, kit::Pace::Lamp)
+                preview_block(ui, show, state, preview, PreviewRoom::whole(block), true, kit::Pace::Lamp)
             });
             drawn.clear();
             output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut drawn));
@@ -11297,7 +11362,9 @@ pub mod tests {
             ..RawInput::default()
         };
         let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
-        let output = ctx.run_ui(input, |ui| preview_block(ui, show, state, preview, block, true, kit::Pace::Lamp));
+        let output = ctx.run_ui(input, |ui| {
+            preview_block(ui, show, state, preview, PreviewRoom::whole(block), true, kit::Pace::Lamp)
+        });
         let mut drawn = Vec::new();
         output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut drawn));
         output.drop_without_applying_deltas();
@@ -13809,6 +13876,37 @@ pub mod tests {
         // 101 points, less the room kept for the video's rows, which the page gives up.
         assert!((page - (101.0 - VIDEO_ROOM_ADDED)).abs() <= 1.0, "room for the open tab: {page}");
         assert_eq!(tall_preview, Some(PREVIEW_HEIGHT + NEXT_LINE));
+        // A window lower than the least layout (`small_window`): 1920 × 1080 at 150% and 1280 ×
+        // 720 as they are laid out at 90%, and 1920 × 1080 at 175%. The picture is smaller, and
+        // in the lowest the keys are lower and closer; every key is whole, in order, none over
+        // another.
+        for low in [vec2(1369.0, 667.0), vec2(1351.0, 649.0), vec2(1171.0, 558.0)] {
+            let (low_layers, low_clear, low_tabs, low_preview, _) = places(low);
+            assert!(low_layers[0].height() <= layers[0].height() && low_clear.height() <= clear.height(), "{low:?}");
+            if low.y < 560.0 {
+                assert!(low_layers[0].height() < layers[0].height() && low_clear.height() < clear.height(), "{low:?}");
+            }
+            assert!(low_layers[0].height() >= LEAST_CLICK, "{low:?}");
+            assert!((low_layers[0].width() - layers[0].width()).abs() < 0.01, "{low:?}");
+            assert!(low_layers[3].min.y >= low_layers[0].max.y, "{low:?}: {low_layers:?}");
+            assert!(low_clear.min.y >= low_layers[5].max.y && low_tabs[0].min.y >= low_clear.max.y, "{low:?}");
+            let foot = low_tabs.iter().map(|tab| tab.max.y).fold(0.0, f32::max);
+            assert!(foot <= low.y - GAP, "{low:?}: the tab keys end at {foot}");
+            assert!((low_tabs[0].size() - usual_tabs[0].size()).length() < 0.01, "{low:?}");
+            // The picture has given up height, and keeps its least.
+            let block = low_preview.expect("the preview block");
+            let least = PREVIEW_HEIGHT + NEXT_LINE
+                - (crate::small_window::PICTURE - crate::small_window::LEAST_PICTURE)
+                - VIDEO_ROOM;
+            assert!(block < PREVIEW_HEIGHT + NEXT_LINE && block >= least - 0.01, "{low:?}: {block}");
+        }
+        // 1920 × 1080 at 200%, laid out 476 points high: the tab keys are still whole. Lower
+        // than any display gives, Clear All and the layer keys are the last to go.
+        let (_, low_clear, low_tabs, _, _) = places(vec2(1022.0, 476.0));
+        let foot = low_tabs.iter().map(|tab| tab.max.y).fold(0.0, f32::max);
+        assert!(low_tabs[0].min.y >= low_clear.max.y && foot <= 476.0 - GAP, "the tab keys end at {foot}");
+        let (low_layers, low_clear, _, _, _) = places(vec2(1022.0, 420.0));
+        assert!(low_clear.max.y <= 420.0 - GAP && low_clear.min.y >= low_layers[5].max.y, "{low_clear:?}");
     }
 
     #[test]
@@ -13822,7 +13920,15 @@ pub mod tests {
         };
         let block = Rect::from_min_size(pos2(10.0, 10.0), vec2(320.0, 316.0 + NEXT_LINE));
         let output = ctx.run_ui(RawInput::default(), |ui| {
-            preview_block(ui, &show, &mut state, crate::home::Preview::default(), block, false, kit::Pace::Lamp);
+            preview_block(
+                ui,
+                &show,
+                &mut state,
+                crate::home::Preview::default(),
+                PreviewRoom::whole(block),
+                false,
+                kit::Pace::Lamp,
+            );
             let arrow = ctx.read_response(ui.scope_id().with("look at one screen")).expect("preview arrow");
             assert_eq!(arrow.rect.size() - vec2(0.0, kit::Key::small().depth), vec2(26.0, 24.0));
             assert_eq!(arrow.rect.min.y, block.min.y + 24.0 - 13.0);
