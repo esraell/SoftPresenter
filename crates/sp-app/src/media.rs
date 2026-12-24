@@ -75,9 +75,10 @@ pub struct Entry {
     pub path: PathBuf,
     #[serde(default = "filled")]
     pub fit: sp_model::ImageFit,
-    /// A new video whose size wasn't known yet (`MediaItem::fit_by_shape`). Missing from every other.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub fit_by_shape: bool,
+    /// A video's `MediaItem::fit_by_shape`: whether it is new and its size wasn't known yet. Missing
+    /// from a picture, and from a video saved by 1.0.1 or before (see [`from_before`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit_by_shape: Option<bool>,
     #[serde(default = "yes")]
     pub looping: bool,
     #[serde(flatten)]
@@ -688,7 +689,7 @@ impl List {
                     id: item.id,
                     path: item.path.clone(),
                     fit: item.fit,
-                    fit_by_shape: item.fit_by_shape && is_video(&item.path),
+                    fit_by_shape: is_video(&item.path).then_some(item.fit_by_shape),
                     looping: item.looping,
                     video: item.video,
                     followed: followed.contains(&item.id),
@@ -709,7 +710,7 @@ impl List {
                     id: sp_model::Uuid::new_v4(),
                     path,
                     fit: filled(),
-                    fit_by_shape: false,
+                    fit_by_shape: None,
                     looping: true,
                     video: Default::default(),
                     followed: false,
@@ -748,6 +749,48 @@ fn list_to_save_at(path: PathBuf, list: &List) -> crate::writer::Save {
         });
     save.make_folder = true;
     save
+}
+
+/// Whether 1.0.1 and before drew a video at the size it is stored in here, whatever its file says of
+/// turning it: one filmed upright lay squashed on the screen, all of it, whichever scaling it had.
+/// (A Mac's own player turned it, and cropped it to fill the screen.)
+pub const SQUASHED_BEFORE: bool = cfg!(not(target_os = "macos"));
+
+/// Whether an item was last saved by 1.0.1 or before with the scaling every item had, and hasn't had
+/// one decided or chosen since (`settled`: 1.0.1 leaves out what it doesn't know as it saves).
+pub fn from_before(entry: &Entry, settled: &HashSet<sp_model::Uuid>) -> bool {
+    entry.fit_by_shape.is_none() && entry.fit == filled() && is_video(&entry.path) && !settled.contains(&entry.id)
+}
+
+/// Whether a video is upright as it is shown and was squashed by 1.0.1, where [`SQUASHED_BEFORE`].
+/// One stored upright too was cropped there as here, and could be fitted: it keeps what it has.
+pub fn squashed_upright(shown: (u32, u32), stored: Option<(u32, u32)>) -> bool {
+    shown.1 > shown.0 && stored.is_some_and(|(width, height)| width >= height)
+}
+
+/// The videos whose scaling was decided or chosen, by id. In a file of its own, which 1.0.1 leaves
+/// alone, so that going back to it and forward again changes none of them.
+fn settled_file() -> Option<PathBuf> {
+    crate::bible_store::data_dir().map(|dir| dir.join("media-scaling.json"))
+}
+
+pub fn load_settled() -> HashSet<sp_model::Uuid> {
+    let text = settled_file().and_then(|path| std::fs::read_to_string(path).ok());
+    text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+/// The ids for that file: every video in the list but those still undecided.
+pub fn settled_in(list: &List) -> HashSet<sp_model::Uuid> {
+    list.entries.iter().filter(|entry| entry.fit_by_shape == Some(false)).map(|entry| entry.id).collect()
+}
+
+pub fn settled_to_save(settled: &HashSet<sp_model::Uuid>) -> Option<crate::writer::Save> {
+    let text = serde_json::to_string(settled).ok()?;
+    let kind = crate::writer::Kind::MediaList;
+    let mut save =
+        crate::writer::Save::new(settled_file()?, kind, crate::writer::Guard::Any, move || text.into_bytes());
+    save.make_folder = true;
+    Some(save)
 }
 
 /// What the window says when the media bin couldn't be written.
@@ -1640,7 +1683,7 @@ mod tests {
             id: sp_model::Uuid::new_v4(),
             path: "/media/Sky.png".into(),
             fit: sp_model::ImageFit::Fill,
-            fit_by_shape: false,
+            fit_by_shape: None,
             looping: true,
             video: Default::default(),
             followed: false,
@@ -1761,7 +1804,7 @@ mod tests {
                     id: sp_model::Uuid::new_v4(),
                     path: "/a/sky.png".into(),
                     fit: sp_model::ImageFit::Fit,
-                    fit_by_shape: false,
+                    fit_by_shape: None,
                     looping: false,
                     video: Default::default(),
                     followed: false,
@@ -1771,7 +1814,7 @@ mod tests {
                     id: sp_model::Uuid::new_v4(),
                     path: "/notices/week.png".into(),
                     fit: sp_model::ImageFit::Fill,
-                    fit_by_shape: false,
+                    fit_by_shape: None,
                     looping: true,
                     video: Default::default(),
                     followed: true,
@@ -1806,10 +1849,48 @@ mod tests {
         let text = serde_json::to_string(&list).unwrap();
         let back = List::from_json(&text).unwrap();
         assert_eq!(back, list);
-        assert_eq!(back.entries.iter().map(|entry| entry.fit_by_shape).collect::<Vec<_>>(), [true, false, false]);
-        assert_eq!(text.matches("fit_by_shape").count(), 1);
+        assert_eq!(
+            back.entries.iter().map(|entry| entry.fit_by_shape).collect::<Vec<_>>(),
+            [Some(true), Some(false), None]
+        );
         let old = List::from_json(r#"{"entries":[{"path":"Old.mp4"}]}"#).unwrap();
-        assert_eq!((old.entries[0].fit, old.entries[0].fit_by_shape), (sp_model::ImageFit::Fill, false));
+        assert_eq!((old.entries[0].fit, old.entries[0].fit_by_shape), (sp_model::ImageFit::Fill, None));
+    }
+
+    /// Only a video 1.0.1 left with the usual scaling is looked at again, once: not one whose scaling was
+    /// chosen or decided since, also when 1.0.1 has saved the list again and left that out.
+    #[test]
+    fn a_video_from_before_is_known_from_one_whose_scaling_was_chosen_since() {
+        let saved = |text: &str| List::from_json(text).unwrap();
+        let old = saved(
+            r#"{"entries":[{"path":"Old.mp4","fit":"fill"},{"path":"Fitted.mp4","fit":"fit"},
+                {"path":"Stretched.mp4","fit":"stretch"},{"path":"Sky.png","fit":"fill"}]}"#,
+        );
+        let before = |list: &List, settled: &HashSet<_>| -> Vec<bool> {
+            list.entries.iter().map(|entry| from_before(entry, settled)).collect()
+        };
+        assert_eq!(before(&old, &HashSet::new()), [true, false, false, false]);
+        let mut show = sp_engine::Show::new(Vec::new());
+        for file in ["Chosen.mp4", "New.mp4"] {
+            show.add_media(sp_model::MediaItem::new(file.into(), file.into()));
+        }
+        show.set_media_look(0, Some(sp_model::ImageFit::Fill), true);
+        let list = List::from_bin(show.media(), Vec::new(), &HashSet::new());
+        let settled = settled_in(&list);
+        assert_eq!(settled, HashSet::from([show.media()[0].id]));
+        assert_eq!(before(&list, &HashSet::new()), [false, false], "the list says so itself");
+        // As 1.0.1 saves it.
+        let mut again = list;
+        again.entries.iter_mut().for_each(|entry| entry.fit_by_shape = None);
+        assert_eq!(before(&again, &settled), [false, true]);
+    }
+
+    #[test]
+    fn only_an_upright_video_that_was_squashed_changes() {
+        assert!(squashed_upright((1080, 1920), Some((1920, 1080))), "filmed upright on a phone");
+        assert!(!squashed_upright((1080, 1920), Some((1080, 1920))), "stored upright: cropped before too");
+        assert!(!squashed_upright((1920, 1080), Some((1080, 1920))), "lying");
+        assert!(!squashed_upright((1080, 1920), None), "not known");
     }
 
     #[test]
@@ -1821,7 +1902,7 @@ mod tests {
             id: sp_model::Uuid::new_v4(),
             path: "/media/Chapel.jpg".into(),
             fit: sp_model::ImageFit::Fill,
-            fit_by_shape: false,
+            fit_by_shape: None,
             looping: true,
             video: Default::default(),
             followed: false,

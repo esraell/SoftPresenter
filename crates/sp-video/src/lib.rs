@@ -250,6 +250,12 @@ pub fn length(path: &Path) -> Option<f64> {
     ffmpeg::probe_remembered(path).ok()?.0.duration.filter(|seconds| seconds.is_finite() && *seconds > 0.0)
 }
 
+/// The size a video's pictures are stored in, before they are turned or their pixels made square, as
+/// FFmpeg says. It reads the file, unless it was just asked, so it is for a thread that may wait.
+pub fn stored_size(path: &Path) -> Option<(u32, u32)> {
+    Some(ffmpeg::probe_remembered(path).ok()?.0.stored)
+}
+
 /// True for a picture that is nearly all black: a video's opening before its first scene.
 fn dark(frame: &Frame) -> bool {
     let pixels = frame.rgba.as_chunks::<4>().0;
@@ -1178,6 +1184,12 @@ impl Player {
     /// time it is [`Player::ready`], unless it can't play; `None` until then. Nothing waits for it.
     pub fn shown_size(&self) -> Option<(u32, u32)> {
         self.engine.shown_size()
+    }
+
+    /// The size its pictures are stored in, before they are turned or their pixels made square, once
+    /// that is known (see [`stored_size`]).
+    pub fn stored_size(&self) -> Option<(u32, u32)> {
+        self.engine.coded().map(|(width, height, _)| (width, height))
     }
 
     /// Whether the video has given its first picture, whether or not a screen has taken it. The

@@ -76,6 +76,9 @@ struct Read {
     gone: bool,
     /// For a small copy, the file as it was before it was read.
     file: Option<Stamp>,
+    /// For a video's small copy, the size its pictures are stored in, where that matters
+    /// (`media::SQUASHED_BEFORE`).
+    stored: Option<(u32, u32)>,
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -244,7 +247,10 @@ fn read_all(queue: &Mutex<(VecDeque<Job>, usize)>, first: bool, done: &Sender<Re
         // Whether a small copy refused is a file that isn't there at all (a drive not plugged
         // in, a cloud file not on this computer): asked here, as it can take a while.
         let gone = job.want == Want::Small && result.is_err() && !matches!(job.path.try_exists(), Ok(true));
-        let read = Read { id: job.id, want: job.want, stamp: job.stamp.at, result, length, gone, file };
+        let stored = (crate::media::SQUASHED_BEFORE && job.want == Want::Small && result.is_ok())
+            .then(|| crate::media::is_video(&job.path).then(|| sp_video::stored_size(&job.path)).flatten())
+            .flatten();
+        let read = Read { id: job.id, want: job.want, stamp: job.stamp.at, result, length, gone, file, stored };
         if together_for_a_test(&job.path, read).into_iter().any(|read| done.send(read).is_err()) {
             if let Ok(mut queue) = queue.lock() {
                 queue.1 -= 1;
@@ -294,6 +300,8 @@ pub struct BinPictures {
     last_stamp: u64,
     /// Each item's file as it was when its small copy was last read, or refused.
     files: HashMap<Uuid, Stamp>,
+    /// The size each video's pictures are stored in (see [`Read::stored`]).
+    stored: HashMap<Uuid, (u32, u32)>,
     small_coming: HashSet<Uuid>,
     full: Vec<Kept>,
     full_coming: HashSet<Uuid>,
@@ -332,6 +340,7 @@ impl BinPictures {
             stamps: HashMap::new(),
             last_stamp: 0,
             files: HashMap::new(),
+            stored: HashMap::new(),
             small_coming: HashSet::new(),
             full: Vec::new(),
             full_coming: HashSet::new(),
@@ -354,6 +363,11 @@ impl BinPictures {
     /// An item's small copy, once it is there.
     pub fn small(&self, id: Uuid) -> Option<&Picture> {
         self.small.get(&id)
+    }
+
+    /// The size a video's pictures are stored in, once its small copy is there.
+    pub fn stored(&self, id: Uuid) -> Option<(u32, u32)> {
+        self.stored.get(&id).copied()
     }
 
     /// True while any small copy is being read.
@@ -506,6 +520,7 @@ impl BinPictures {
             stamp.wanted.let_go();
         }
         self.files.remove(&id);
+        self.stored.remove(&id);
         self.small.remove(&id);
         self.whole.remove(&id);
         self.small_coming.remove(&id);
@@ -651,6 +666,7 @@ impl BinPictures {
             Want::Small => {
                 self.small_coming.remove(&id);
                 self.files.extend(read.file.map(|file| (id, file)));
+                self.stored.extend(read.stored.map(|size| (id, size)));
                 match read.result {
                     Ok((picture, whole)) => {
                         self.short.remove(&id);
@@ -739,6 +755,7 @@ mod tests {
             result: Ok((picture(side), false)),
             length: None,
             gone: false,
+            stored: None,
             file: None,
         }
     }
@@ -845,6 +862,7 @@ mod tests {
             result: Err("half written".to_owned().into()),
             length: None,
             gone: false,
+            stored: None,
             file: None,
         };
         assert!(matches!(pictures.arrived(refused), Some(Arrived::Refused(..))));
@@ -859,6 +877,7 @@ mod tests {
             result: Ok((picture(9), false)),
             length: None,
             gone: false,
+            stored: None,
             file: None,
         };
         assert_eq!(pictures.arrived(new), Some(Arrived::Small(id)));
@@ -876,6 +895,7 @@ mod tests {
             result: Ok((picture(16), false)),
             length: None,
             gone: false,
+            stored: None,
             file: None,
         });
         pictures.arrived(Read {
@@ -885,6 +905,7 @@ mod tests {
             result: Ok((picture(8), false)),
             length: None,
             gone: false,
+            stored: None,
             file: None,
         });
         assert!(pictures.full_kept().contains(&other));
@@ -971,6 +992,7 @@ mod tests {
             result: Err(Unread { said: "none.png: not enough".to_owned(), passing: true }),
             length: None,
             gone: false,
+            stored: None,
             file: None,
         };
         pictures.read(id, path);
@@ -1034,6 +1056,7 @@ mod tests {
             result,
             length: None,
             gone: false,
+            stored: None,
             file: None,
         };
         let short = || Err(Unread { said: "none.png: not enough".to_owned(), passing: true });

@@ -516,6 +516,9 @@ impl crate::App {
         self.save_media_list();
         let item = &self.show.media()[at];
         let scaling = match item.fit {
+            _ if video && item.fit_by_shape && self.fits_before.contains(&item.id) => {
+                "filling the screen, or whole if it is an upright one 1.0.1 squashed (its size isn't known yet)"
+            }
             _ if video && item.fit_by_shape => {
                 "shown whole if it is taller than it is wide, else filling the screen (its size isn't known yet)"
             }

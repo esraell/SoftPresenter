@@ -431,6 +431,7 @@ of this one copies it to Documents, checks the copy, and keeps the old folder as
 | `services.json` | Playlists; a song in them is named by its id |
 | `libraries.json` | Libraries, each a list of song ids |
 | `media.json` | The media bin and media playlists |
+| `media-scaling.json` | On Windows and Linux, the ids of the videos whose scaling was decided or chosen by 1.0.2 or later. 1.0.1 leaves this out of `media.json` as it saves it, and doesn't touch this file, so going back to it and forward again changes no scaling |
 | `timers.json`, `messages.json`, `macros.json` | Timers, messages and macros |
 | `canva-sync.json` | Canva Sync's presentation, divider page, last video and the videos it made (nothing secret: the integration's secret and the sign-in are in the computer's store for secrets (the Keychain, Credential Manager on Windows, the keyring on Linux), under SoftPresenter Canva Sync) |
 | `.canva-sync.lock` | The lock two copies of the app take to refresh or keep the Canva sign-in |

@@ -4144,6 +4144,10 @@ struct App {
     look_again: bool,
     /// The media bin items a followed folder brought in (not added by hand).
     followed_items: std::collections::HashSet<Uuid>,
+    /// The videos from before 1.0.2 whose scaling is still to be looked at (`media::from_before`), and
+    /// those whose scaling was decided or chosen, as last saved.
+    fits_before: std::collections::HashSet<Uuid>,
+    fits_settled: std::collections::HashSet<Uuid>,
     /// What the media layer, and the Announcements layer, playing from a followed folder
     /// remember between looks (see `followed`).
     following: [followed::Following; 2],
@@ -9791,10 +9795,18 @@ impl App {
             }
         }
         // A video's still has the shape the video is shown in. (One from a followed folder is in the bin now.)
+        let mut settled = false;
         for id in read {
-            if let Some(size) = self.bin_pictures.small(id).map(|still| (still.width(), still.height())) {
-                refresh |= self.fit_new_video(id, size);
+            if let Some(size) = self.bin_pictures.small(id).map(|still| (still.width(), still.height()))
+                && let Some(changed) = self.fit_new_video(id, size, self.bin_pictures.stored(id))
+            {
+                refresh |= changed;
+                settled = true;
             }
+        }
+        if settled {
+            self.save_media_list();
+            self.remote_bin_changed();
         }
         if let Some(playlist) = start_again {
             // Not over a picture the operator has asked for since, still being read: the playlist stops,
@@ -9837,19 +9849,24 @@ impl App {
     }
 
     /// A new video's size is known, from its still or its player, whichever says it first: its fit is
-    /// chosen (`Show::fit_media_by_shape`). True when that changes what is on the Media layer.
-    fn fit_new_video(&mut self, id: Uuid, size: (u32, u32)) -> bool {
-        if !self.show.media().iter().any(|item| item.id == id && item.fit_by_shape && media::is_video(&item.path)) {
-            return false;
-        }
-        let Some(changes) = self.show.fit_media_by_shape(id, size) else { return false };
-        if let Some(item) = self.show.media().iter().find(|item| item.id == id && item.fit == sp_model::ImageFit::Fit) {
+    /// chosen (`Show::fit_media_by_shape`). One from before 1.0.2 (`fits_before`) keeps what it has,
+    /// unless it was squashed there. Whether that changes what is on the Media layer; `None` when its fit
+    /// was chosen already. The caller saves the list.
+    fn fit_new_video(&mut self, id: Uuid, size: (u32, u32), stored: Option<(u32, u32)>) -> Option<bool> {
+        let waits = |item: &MediaItem| item.id == id && item.fit_by_shape && media::is_video(&item.path);
+        let index = self.show.media().iter().position(waits)?;
+        let (fit, looping) = (self.show.media()[index].fit, self.show.media()[index].looping);
+        let changes = if self.fits_before.remove(&id) && !media::squashed_upright(size, stored) {
+            self.show.set_media_look(index, Some(fit), looping)
+        } else {
+            self.show.fit_media_by_shape(id, size)?
+        };
+        let item = &self.show.media()[index];
+        if item.fit != fit {
             applog::event("media", &format!("{} is taller than it is wide: shown whole", file_name(&item.path)));
+            self.forget_thumbs_showing(id);
         }
-        self.forget_thumbs_showing(id);
-        self.save_media_list();
-        self.remote_bin_changed();
-        changes.media
+        Some(changes.media)
     }
 
     /// The same for the video playing on the Media layer, which says its size before its first picture is
@@ -9860,8 +9877,11 @@ impl App {
         if !live.is_some_and(|item| item.id == *id && item.fit_by_shape) {
             return false;
         }
-        let (id, size) = (*id, player.shown_size());
-        size.is_some_and(|size| self.fit_new_video(id, size))
+        let (id, size, stored) = (*id, player.shown_size(), player.stored_size());
+        let Some(changed) = size.and_then(|size| self.fit_new_video(id, size, stored)) else { return false };
+        self.save_media_list();
+        self.remote_bin_changed();
+        changed
     }
 
     /// Tells the window how long a media bin item is (`None` for a picture, or a video whose
@@ -9961,6 +9981,7 @@ impl App {
         match self.media_list_save() {
             Ok(save) => {
                 self.writer.write(save);
+                self.save_settled_fits();
             }
             Err(problem) => {
                 if let Some(running) = self.running.as_mut() {
@@ -9973,7 +9994,33 @@ impl App {
     /// The media bin's file and what goes in it now, for the library's writer.
     fn media_list_save(&self) -> Result<writer::Save, String> {
         let playlists = self.running.as_ref().map(|r| r.home_state.media_playlists.clone()).unwrap_or_default();
-        media::list_to_save(&media::List::from_bin(self.show.media(), playlists, &self.followed_items))
+        media::list_to_save(&self.media_list(playlists))
+    }
+
+    /// The media bin as its file has it. A video from before 1.0.2 whose size isn't known yet stays one.
+    fn media_list(&self, playlists: Vec<media::Playlist>) -> media::List {
+        let mut list = media::List::from_bin(self.show.media(), playlists, &self.followed_items);
+        for entry in &mut list.entries {
+            if entry.fit_by_shape == Some(true) && self.fits_before.contains(&entry.id) {
+                entry.fit_by_shape = None;
+            }
+        }
+        list
+    }
+
+    /// Keeps which videos' scaling was decided or chosen, when that has changed, where a later start
+    /// goes by it.
+    fn save_settled_fits(&mut self) {
+        if !media::SQUASHED_BEFORE {
+            return;
+        }
+        let settled = media::settled_in(&self.media_list(Vec::new()));
+        if settled != self.fits_settled
+            && let Some(save) = media::settled_to_save(&settled)
+        {
+            self.writer.write(save);
+            self.fits_settled = settled;
+        }
     }
 
     /// Keeps a song as it is now, so the change about to be made to it can be undone.
@@ -17413,13 +17460,18 @@ impl App {
                     id: Uuid::new_v4(),
                     path,
                     fit: sp_model::ImageFit::Fill,
-                    fit_by_shape: true,
+                    fit_by_shape: Some(true),
                     looping: true,
                     video: Default::default(),
                     followed: false,
                     sample: None,
                 });
             }
+        }
+        if media::SQUASHED_BEFORE {
+            self.fits_settled = media::load_settled();
+            let before = pictures_to_load.iter().filter(|entry| media::from_before(entry, &self.fits_settled));
+            self.fits_before = before.map(|entry| entry.id).collect();
         }
         let mut seen = std::collections::HashSet::new();
         for entry in &pictures_to_load {
@@ -17433,7 +17485,7 @@ impl App {
             self.show.add_media(MediaItem {
                 id: entry.id,
                 fit: entry.fit,
-                fit_by_shape: entry.fit_by_shape,
+                fit_by_shape: entry.fit_by_shape == Some(true) || self.fits_before.contains(&entry.id),
                 looping: entry.looping,
                 video: entry.video,
                 sample: entry.sample.clone(),
@@ -20315,6 +20367,8 @@ fn main() -> ExitCode {
         folder_look: None,
         look_again: false,
         followed_items: std::collections::HashSet::new(),
+        fits_before: std::collections::HashSet::new(),
+        fits_settled: std::collections::HashSet::new(),
         following: Default::default(),
         lined_up_wait: Default::default(),
         video_refused: None,
