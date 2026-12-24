@@ -2688,7 +2688,9 @@ fn item_bar(
                     state.lists.missing_fonts.keep((epoch, at, theme.clone(), state.fonts.clone()), missing)
                 }
             };
-            if !missing.is_empty() {
+            // The line is cut short to the room there is; with no room for a word, it is not
+            // drawn at all.
+            if !missing.is_empty() && right - x > 48.0 {
                 let room = Rect::from_min_max(pos2(x, bar.min.y), pos2(right, bar.max.y));
                 let layout = Layout::left_to_right(Align::Center);
                 let used = ui

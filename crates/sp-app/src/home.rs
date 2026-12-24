@@ -10030,7 +10030,10 @@ fn missing_font_notice(ui: &mut egui::Ui, missing: &[String]) {
         tf("dialogs.font.missing_many", "{n} missing fonts", &[("n", &crate::i18n::count(missing.len() as u64))])
     };
     let warning = Color32::from_rgb(240, 190, 40);
-    let notice = ui.menu_button(egui::RichText::new(label).size(12.0).color(warning), |ui| {
+    // In a narrow column the line ends in "…" inside the room it has, never past the column's
+    // edge; the menu still names each font.
+    let line = egui::Button::new(egui::RichText::new(label).size(12.0).color(warning)).truncate();
+    let (notice, _) = egui::containers::menu::MenuButton::from_button(line).ui(ui, |ui| {
         ui.set_max_width(320.0);
         ui.label(t(
             "dialogs.font.about",
@@ -10052,7 +10055,7 @@ fn missing_font_notice(ui: &mut egui::Ui, missing: &[String]) {
         let restart = t("dialogs.font.restart", "After installing a font, restart SoftPresenter.");
         ui.label(egui::RichText::new(restart).size(11.5).color(DIM));
     });
-    notice.response.hint(t(
+    notice.hint(t(
         "quickhelp.slides.missing_font",
         "This presentation uses a font this computer doesn\u{2019}t have: where to find it.",
     ));
