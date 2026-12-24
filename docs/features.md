@@ -4654,7 +4654,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Enter or **Look Up**; a book's name alone opens its first chapter, and other words are searched for
   (`bible search`), each verse found opening on a click. The passage is picked out in its whole
   chapter, as a page or as slides. A click on a verse, or on its key at the left, looks that verse up, Shift-click the
-  verses up to it, and neither puts anything on screen: **Show** does, and the key set to Show Selected. The left column has the books,
+  verses up to it, and neither puts anything on screen: **Show** does, and the key set to Show Selected.
+  With nothing on screen, Space and Page Down show the passage open too, with its mark; the arrows, Previous and the Next key
+  on the page put nothing up, and no key starts the item open in Service. A phone's Bible page has the same rules. The left column has the books,
   chapters and verses as keys or lists, named in the language of the passage, or the history
   (`bible history`). **Add to Playlist** puts the passage in the playlist in front, a right-click in
   another; the words are looked up once more first, and if they name another passage by then, nothing
