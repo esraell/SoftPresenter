@@ -4,7 +4,8 @@
 //! as long as the window's own thread stands: on a Windows PC, whose window's thread stood in
 //! its graphics driver, the screens' thread stood in this call for 21.7 seconds, and with it the
 //! audience's screens, their video and NDI. So the screens' thread only says that a wake is
-//! wanted, and the thread here makes the call. If that stands, it stands alone.
+//! wanted, and the thread here makes the call. If that stands, it stands alone. The word that the
+//! graphics device is lost goes the same way (`graphics_lost`): any thread that draws may find out.
 
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
@@ -19,7 +20,7 @@ const LONG: Duration = Duration::from_millis(100);
 /// once after each time it is asked. Asked again before that call begins, one call serves for
 /// both, so at most one more waits behind one under way. The thread ends once the waker and its
 /// copies are let go and the last call asked for is made; nobody waits for it.
-pub(super) fn on_its_own_thread(post: Waker) -> Waker {
+pub(crate) fn on_its_own_thread(post: Waker) -> Waker {
     // Room for one: a full channel means that a call is still to begin.
     let (wanted, asked) = sync_channel::<()>(1);
     let theirs = post.clone();

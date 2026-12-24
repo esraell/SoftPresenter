@@ -402,6 +402,39 @@ impl NativeSwapchain {
     }
 }
 
+/// SoftPresenter: what the wait for the fence of `image`, just acquired or still to come, means
+/// for whoever asked. One whose wait ran out is ours and not ready yet: it is kept in `acquired`.
+/// The published crate takes that for a fault of the device, which wgpu-core then counts as lost,
+/// with everything drawn with it, for one picture that came late.
+fn taken(
+    waited: Result<(), vk::Result>,
+    image: (u32, bool),
+    acquired: &mut Option<(u32, bool)>,
+) -> Result<(), crate::SurfaceError> {
+    match waited {
+        Ok(()) => {
+            *acquired = None;
+            Ok(())
+        }
+        Err(vk::Result::TIMEOUT) => {
+            *acquired = Some(image);
+            Err(crate::SurfaceError::Timeout)
+        }
+        Err(other) => Err(map_host_device_oom_and_lost_err(other).into()),
+    }
+}
+
+/// SoftPresenter: whether, after this wait for it, nothing of the image in `acquired` is in use any
+/// more, so that what it was made with may be destroyed. Until then it stays in `acquired`, and
+/// nothing is (see `Drop`). A lost device has nothing in use.
+fn let_go(waited: Result<(), vk::Result>, acquired: &mut Option<(u32, bool)>) -> bool {
+    let done = matches!(waited, Ok(()) | Err(vk::Result::ERROR_DEVICE_LOST));
+    if done {
+        *acquired = None;
+    }
+    done
+}
+
 impl Drop for NativeSwapchain {
     fn drop(&mut self) {
         // SoftPresenter: the window system still has the picture taken, and with it the fence, the
@@ -424,14 +457,11 @@ impl Swapchain for NativeSwapchain {
         let Some(fence) = self.fence.filter(|_| self.acquired.is_some()) else {
             return true;
         };
-        // A lost device has nothing in use any more.
-        if !matches!(
-            self.wait_for_picture(fence, most),
-            Ok(()) | Err(vk::Result::ERROR_DEVICE_LOST)
-        ) {
+        let waited = self.wait_for_picture(fence, most);
+        if !let_go(waited, &mut self.acquired) {
             return false;
         }
-        (self.acquired, self.late) = (None, None);
+        self.late = None;
         true
     }
 
@@ -588,17 +618,9 @@ impl Swapchain for NativeSwapchain {
             if self.acquired.is_none() {
                 self.late = crate::patience::late_picture();
             }
-            match self.wait_for_picture(fence, Duration::from_nanos(timeout_ns)) {
-                Ok(()) => (self.acquired, self.late) = (None, None),
-                // SoftPresenter: the image is ours and not ready yet. The published crate
-                // takes this for a fault of the device, which wgpu-core then counts as lost,
-                // with everything drawn with it, for one picture that came late.
-                Err(vk::Result::TIMEOUT) => {
-                    self.acquired = Some((index, suboptimal));
-                    return Err(crate::SurfaceError::Timeout);
-                }
-                Err(other) => return Err(map_host_device_oom_and_lost_err(other).into()),
-            }
+            let waited = self.wait_for_picture(fence, Duration::from_nanos(timeout_ns));
+            taken(waited, (index, suboptimal), &mut self.acquired)?;
+            self.late = None;
 
             unsafe {
                 self.device
@@ -1029,5 +1051,52 @@ impl<'a> SwapchainSubmissionSemaphoreGuard for NativeSwapchainSubmissionSemaphor
         self.present_semaphores_guard
             .get_submit_signal_semaphore(device)
             .map(SemaphoreType::Binary)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SoftPresenter: wgpu-core counts the device as lost at any error of the device, so a wait
+    /// that ran out must not be one, and the image waited for must stay ours.
+    #[test]
+    fn a_late_picture_is_not_a_lost_device() {
+        use crate::{DeviceError, SurfaceError};
+        let image = (2, true);
+        let mut acquired = None;
+        for _ in 0..2 {
+            let waited = taken(Err(vk::Result::TIMEOUT), image, &mut acquired);
+            assert_eq!(waited, Err(SurfaceError::Timeout));
+            assert_eq!(acquired, Some(image), "the next asking waits for it on");
+        }
+        assert_eq!(taken(Ok(()), image, &mut acquired), Ok(()));
+        assert_eq!(acquired, None);
+        let lost = taken(Err(vk::Result::ERROR_DEVICE_LOST), image, &mut acquired);
+        assert_eq!(lost, Err(SurfaceError::Device(DeviceError::Lost)));
+        let full = taken(
+            Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY),
+            image,
+            &mut acquired,
+        );
+        assert_eq!(full, Err(SurfaceError::Device(DeviceError::OutOfMemory)));
+    }
+
+    /// SoftPresenter: `release_resources` and `Drop` destroy nothing while `acquired` holds an image.
+    #[test]
+    fn a_picture_still_to_come_is_let_go_only_once_it_came_or_the_device_is_lost() {
+        let image = Some((1, false));
+        let mut acquired = image;
+        assert!(!let_go(Err(vk::Result::TIMEOUT), &mut acquired));
+        assert!(!let_go(
+            Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY),
+            &mut acquired
+        ));
+        assert_eq!(acquired, image, "still in use");
+        assert!(let_go(Ok(()), &mut acquired));
+        assert_eq!(acquired, None);
+        acquired = image;
+        assert!(let_go(Err(vk::Result::ERROR_DEVICE_LOST), &mut acquired));
+        assert_eq!(acquired, None);
     }
 }
