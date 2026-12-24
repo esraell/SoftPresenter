@@ -531,6 +531,8 @@ pub struct FolderNotes {
     pub refused: HashMap<PathBuf, SystemTime>,
     /// Files new to the bin being read, by the id they will have, with when each last changed.
     pub coming: HashMap<Uuid, (PathBuf, SystemTime)>,
+    /// Those of them this computer hadn't the memory for yet, which the operator was told.
+    pub short: HashSet<Uuid>,
 }
 
 impl FolderNotes {

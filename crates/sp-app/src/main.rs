@@ -5394,7 +5394,15 @@ impl App {
         for id in self.bin_pictures.short_due(now) {
             if let Some(item) = self.show.media().iter().find(|item| item.id == id) {
                 self.bin_pictures.read(id, &item.path);
+                continue;
+            }
+            // One that waits to go in from a followed folder, as long as a playlist lists it.
+            let coming = self.folder_notes.coming.get(&id).map(|(path, _)| path.clone());
+            if let Some(path) = coming.filter(|path| self.listed_by_a_folder(path)) {
+                self.bin_pictures.read(id, &path);
             } else {
+                self.folder_notes.coming.remove(&id);
+                self.folder_notes.short.remove(&id);
                 self.bin_pictures.forget(id);
             }
         }
@@ -5774,14 +5782,18 @@ impl App {
         }
     }
 
+    /// Whether a playlist that follows a folder lists a file.
+    fn listed_by_a_folder(&self, path: &std::path::Path) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|running| running.home_state.media_playlists.iter().any(|p| p.folder.is_some() && p.has(path)))
+    }
+
     /// A file new to the bin from a followed folder has been read: it goes in, as an item the
     /// folder brought, if a followed playlist still lists it and it isn't in the bin already.
     /// True when it went in.
     fn add_from_folder(&mut self, id: Uuid, path: std::path::PathBuf, changed: std::time::SystemTime) -> bool {
-        let listed = self.running.as_ref().is_some_and(|running| {
-            running.home_state.media_playlists.iter().any(|p| p.folder.is_some() && p.has(&path))
-        });
-        if !listed || self.show.media().iter().any(|item| item.path == path) {
+        if !self.listed_by_a_folder(&path) || self.show.media().iter().any(|item| item.path == path) {
             self.bin_pictures.forget(id);
             return false;
         }
@@ -9438,9 +9450,20 @@ impl App {
             if let Some((id, (path, changed))) = from_folder {
                 // (The reader logged why it was refused.)
                 if self.bin_pictures.short(id).is_some() {
-                    // Nothing is wrong with it: the next look at the folder finds it new again.
-                    self.bin_pictures.forget(id);
-                } else if matches!(arrived, Arrived::Refused(..)) {
+                    // Nothing is wrong with it: it goes on coming, and is tried again
+                    // (`tick_short_pictures`). Whoever put it in the folder is told once.
+                    self.folder_notes.coming.insert(id, (path, changed));
+                    if self.folder_notes.short.insert(id)
+                        && let Arrived::Refused(_, why, _) = arrived
+                        && let Some(running) = self.running.as_mut()
+                    {
+                        running.home_state.notices.refuse(why);
+                        running.home_window.request_redraw();
+                    }
+                    continue;
+                }
+                self.folder_notes.short.remove(&id);
+                if matches!(arrived, Arrived::Refused(..)) {
                     // A video that is there goes in all the same, marked, so that whoever put it
                     // in the folder is told why it can't be shown (`media_check`).
                     let there = matches!(arrived, Arrived::Refused(_, _, false));
