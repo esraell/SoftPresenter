@@ -60,6 +60,30 @@ struct Shown {
     varied: bool,
 }
 
+/// Why SoftPresenter would not take a message with this header, if it would not: the rules of its
+/// `mirror::Header::read`. It stops the program for such a one, and the screen is gone.
+fn refused(header: &[u8; 32]) -> Option<&'static str> {
+    let number = |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().unwrap());
+    let (kind, in_parts) = (number(4) & !(1 << 31), number(4) & (1 << 31) != 0);
+    let (width, height, len) = (number(8), number(12), number(20));
+    let (sides, pixels) = (16..=4096, u64::from(width) * u64::from(height));
+    if &header[..4] != b"SPM2" {
+        return Some("not a message");
+    }
+    match kind {
+        _ if u64::from(len) > 4096 * 2304 * 4 => Some("too long"),
+        1..=3 if !sides.contains(&width) || !sides.contains(&height) => Some("a picture of no size it takes"),
+        1 if u64::from(len) != pixels * 4 => Some("a picture whose length is not its size's"),
+        2 if u64::from(len) != pixels * 3 / 2 => Some("a picture whose length is not its size's"),
+        1..=3 => None,
+        _ if in_parts => Some("something in parts that is no picture"),
+        16 if (8_000..=192_000).contains(&width) && height == 2 && len <= 44_100 * 8 && len % 8 == 0 => None,
+        16 => Some("sound of no shape it takes"),
+        32 => None,
+        _ => Some("a kind it does not know"),
+    }
+}
+
 /// The program, started as SoftPresenter starts it.
 struct Helper {
     child: Child,
@@ -125,6 +149,9 @@ impl Helper {
                 let mut header = [0_u8; 32];
                 if stdout.read_exact(&mut header).is_err() {
                     break;
+                }
+                if let Some(why) = refused(&header) {
+                    panic!("SoftPresenter would stop the program: {why} ({header:?})");
                 }
                 if header[7] & 0x80 != 0 {
                     header[7] &= 0x7f;

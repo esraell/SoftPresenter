@@ -231,12 +231,15 @@ struct Slot {
     closed: bool,
 }
 
+/// Whether a message (its header, then its bytes) is of this kind.
+fn is_of(message: &[u8], kind: Kind) -> bool {
+    message.get(4..8).is_some_and(|word| word == (kind as u32).to_le_bytes())
+}
+
 impl Slot {
     /// The first sound that waits, past anything else.
     fn sound(&mut self) -> Option<(Vec<u8>, Instant)> {
-        let at = self.queued.iter().position(|(_, message, _)| {
-            message.get(4..8).is_some_and(|kind| kind == (Kind::Sound as u32).to_le_bytes())
-        })?;
+        let at = self.queued.iter().position(|(_, message, _)| is_of(message, Kind::Sound))?;
         let (_, message, since) = self.queued.remove(at)?;
         self.queued_bytes -= message.len();
         Some((message, since))
@@ -339,8 +342,11 @@ impl Pictures {
             };
             let written = match &next {
                 Next::Message(session, message, _) => match message.split_first_chunk::<HEADER_LEN>() {
-                    // (Only a picture still coded is ever so long.)
-                    Some((head, bytes)) if bytes.len() > PART => self.write_parts(&mut out, *session, *head, bytes),
+                    // A picture still coded may come in parts, as a decoded one does. Sound never
+                    // does, however long: SoftPresenter takes parts of a picture only.
+                    Some((head, bytes)) if bytes.len() > PART && is_of(message, Kind::H264) => {
+                        self.write_parts(&mut out, *session, *head, bytes)
+                    }
                     _ => out.write_all(message).and_then(|()| out.flush()),
                 },
                 Next::Picture(picture) => {
@@ -858,6 +864,21 @@ mod tests {
             wire.iter().filter(|(kind, ..)| *kind == part).flat_map(|(.., bytes)| bytes.clone()).collect();
         assert_eq!(whole, vec![9; len]);
         assert_eq!(pictures.slot.lock().unwrap().queued_bytes, 0);
+    }
+
+    #[test]
+    fn only_a_picture_is_ever_sent_in_parts_and_sound_is_whole_however_long() {
+        let (pictures, mut wire) = (Pictures::default(), Vec::new());
+        let len = PART + 8;
+        for kind in [Kind::Sound, Kind::H264] {
+            pictures.queue(7, [&header(kind, 7, (44_100, 2), len as u32, 1)[..], vec![6; len].as_slice()].concat());
+        }
+        pictures.queue(7, vec![0]);
+        pictures.write_to(At { wire: &mut wire, parts: 0, does: |_| {} });
+        let kinds: Vec<(u32, usize)> =
+            messages(&wire[..wire.len() - 1]).iter().map(|(kind, len, _)| (*kind, *len)).collect();
+        let part = Kind::Part as u32;
+        assert_eq!(kinds, [(Kind::Sound as u32, len), (Kind::H264 as u32 | IN_PARTS, len), (part, PART), (part, 8)]);
     }
 
     #[test]

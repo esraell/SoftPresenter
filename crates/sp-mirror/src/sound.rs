@@ -57,6 +57,9 @@ const HEAD: usize = 12;
 /// The longest silence put in for lost packets, in samples. Past it the sender itself paused or
 /// jumped, and the next piece is only given its own time.
 const MOST_FILLED: i32 = (RATE / 5) as i32;
+/// The most of it in one piece, in samples: well under what SoftPresenter takes in one message, and
+/// under [`decode::PART`].
+const SILENCE: usize = 4096;
 /// How long the edge of a gap takes to fade, in samples: two milliseconds, enough for no click.
 const EDGE: usize = 96;
 /// The least time between two requests for lost packets, and how many of them one gap gets.
@@ -428,12 +431,17 @@ impl Join {
     fn block(&mut self, rtp: u32, samples: &mut [f32], mut give: impl FnMut(u32, &[f32])) {
         let gap = self.expected.map(|expected| rtp.wrapping_sub(expected) as i32);
         if let (Some(gap @ 1..=MOST_FILLED), Some(expected)) = (gap, self.expected) {
-            let mut fill = vec![0.0; gap as usize * 2];
-            for (n, pair) in fill.as_chunks_mut::<2>().0.iter_mut().take(EDGE).enumerate() {
-                let level = 1.0 - (n + 1) as f32 / EDGE as f32;
-                (pair[0], pair[1]) = (self.last[0] * level, self.last[1] * level);
+            let gap = gap as usize;
+            for start in (0..gap).step_by(SILENCE) {
+                let mut fill = vec![0.0; (gap - start).min(SILENCE) * 2];
+                // Only where the sound breaks off is there anything to fade.
+                let edge = if start == 0 { EDGE } else { 0 };
+                for (n, pair) in fill.as_chunks_mut::<2>().0.iter_mut().take(edge).enumerate() {
+                    let level = 1.0 - (n + 1) as f32 / EDGE as f32;
+                    (pair[0], pair[1]) = (self.last[0] * level, self.last[1] * level);
+                }
+                give(expected.wrapping_add(start as u32), &fill);
             }
-            give(expected, &fill);
         }
         if gap != Some(0) {
             for (n, pair) in samples.as_chunks_mut::<2>().0.iter_mut().take(EDGE).enumerate() {
@@ -907,6 +915,43 @@ mod tests {
         let joined: Vec<f32> = out[1..4].iter().flat_map(|(_, piece)| piece.iter().step_by(2).copied()).collect();
         assert!(joined.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.01));
         assert!(out[2].1[2 * EDGE..].iter().all(|sample| *sample == 0.0));
+    }
+
+    #[test]
+    fn a_long_gap_is_silence_in_pieces_each_with_its_own_time_and_a_longer_one_is_not_filled() {
+        for format in [Format::AacEld, Format::Alac, Format::AacLc] {
+            let samples = format.samples() as u32;
+            // Near where the sender's count goes round. A fifth of a second lost is filled, as
+            // near to it as whole packets come and to the sample; a second and ten are not.
+            let whole = MOST_FILLED as u32 / samples * samples;
+            for (lost, filled) in [(whole, true), (MOST_FILLED as u32, true), (RATE, false), (10 * RATE, false)] {
+                let mut join = Join::default();
+                let mut out: Vec<(u32, Vec<f32>)> = Vec::new();
+                let first = u32::MAX - 5000;
+                let after = first.wrapping_add(samples + lost);
+                for rtp in [first, after, after.wrapping_add(samples)] {
+                    let mut block = vec![0.5; samples as usize * 2];
+                    join.block(rtp, &mut block, |rtp, piece| out.push((rtp, piece.to_vec())));
+                }
+                assert!(out.iter().all(|(_, piece)| piece.len() * 4 < decode::PART), "{}", format.name());
+                if !filled {
+                    let numbers: Vec<_> = out.iter().map(|(rtp, _)| *rtp).collect();
+                    assert_eq!(numbers, [first, after, after.wrapping_add(samples)], "{}", format.name());
+                    continue;
+                }
+                let mut due = first;
+                for (rtp, piece) in &out {
+                    assert_eq!(*rtp, due, "{}", format.name());
+                    due = due.wrapping_add(piece.len() as u32 / 2);
+                }
+                assert_eq!(due, after.wrapping_add(2 * samples));
+                // It fades where it breaks off and where it goes on, and is silent in between.
+                let left: Vec<f32> = out.iter().flat_map(|(_, piece)| piece.iter().step_by(2).copied()).collect();
+                assert!(left.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.01), "no step to be heard");
+                let gap = &left[samples as usize..][..lost as usize];
+                assert!(gap[0] > 0.4 && gap[EDGE..].iter().all(|sample| *sample == 0.0));
+            }
+        }
     }
 
     #[test]
