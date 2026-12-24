@@ -95,6 +95,11 @@ impl Progress {
         self.pace.unsaved
     }
 
+    /// When its next pass comes, if that isn't yet.
+    pub(crate) fn not_yet(&self) -> Option<Instant> {
+        self.pace.not_yet()
+    }
+
     /// How many of the library's songs are new or replaced by now.
     pub(crate) fn came(&self) -> usize {
         self.added.len() + self.replaced.len() + self.waits.len()
