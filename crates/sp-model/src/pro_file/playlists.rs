@@ -1198,7 +1198,9 @@ mod tests {
             heading("\u{202e}Wor\u{200b}ship\u{2069}\u{feff}"),
             heading("One\u{2028}two\u{a0} three\t"),
             song_in_order("Tide", "Libraries/Main/Tide.pro", "Sho\u{200b}rt"),
+            heading(&"\u{200c}".repeat(MOST_NAME)),
         ]);
+        assert_eq!(items[3], CarriedItem::Heading(String::new()));
         assert_eq!(items[..2], [CarriedItem::Heading("Worship".into()), CarriedItem::Heading("One two three".into())]);
         assert!(read.left.is_empty(), "{:?}", read.left);
         // The song's order by the same name, written with the same sign, is still the one.
