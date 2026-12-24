@@ -4456,6 +4456,147 @@ fn a_picture_that_cant_be_read_is_told_of_and_leaves_the_bin() {
     copy.quit().assert_clean(&run);
 }
 
+/// One good picture, a file that is no video and one that is no picture, by the names they show under.
+fn one_of_each(run: &Run) -> [PathBuf; 3] {
+    let [good, video, picture] = ["Good.png", "Broken.mp4", "Spoiled.png"].map(|name| run.file(name));
+    write_png(&good, [30, 90, 200]);
+    std::fs::write(&video, vec![7u8; 300_000]).expect("a file that is no video");
+    std::fs::write(&picture, [&b"\x89PNG\r\n\x1a\n"[..], &[7u8; 4096]].concat()).expect("a broken picture");
+    [good, video, picture]
+}
+
+/// The names in a reply's list (its `items`, for a media playlist), by their `name` or `title`.
+fn names_in(reply: &Reply) -> Vec<String> {
+    let list = reply.data.as_array().or(reply.data["items"].as_array()).cloned().unwrap_or_default();
+    let name = |item: &Value| item["name"].as_str().or(item["title"].as_str()).map(str::to_owned);
+    list.iter().filter_map(name).collect()
+}
+
+/// Waits until the three files of [`one_of_each`] have been read: the picture that can't be is told of,
+/// and so is the video that can't be played. Then says that the video is in the bin, marked, and the
+/// picture isn't.
+fn read_and_told_of(run: &Run, copy: &Copy) {
+    wait_until(run, "the video to be told of", Duration::from_secs(20), || {
+        notices_said(copy).iter().any(|text| text.contains("Broken.mp4"))
+    });
+    wait_until(run, "the picture to leave the bin", Duration::from_secs(20), || {
+        !copy.ok(&["media"]).text.contains("Spoiled.png")
+    });
+    bin_as_it_should_be(run, copy);
+}
+
+fn bin_as_it_should_be(run: &Run, copy: &Copy) {
+    let bin = copy.ok(&["media"]).text;
+    assert!(bin.contains("Good.png"), "{bin}{}", run.context());
+    assert!(!bin.contains("Good.png (Can't"), "the good one is marked: {bin}{}", run.context());
+    assert!(bin.contains("Broken.mp4 (Can't play here)"), "{bin}{}", run.context());
+    assert!(!bin.contains("Spoiled.png"), "{bin}{}", run.context());
+}
+
+/// Files dropped on the window go into the media bin: a video that is there but can't be played stays,
+/// marked; a picture that can't be read leaves and is told of. The video dropped on a playlist is put in
+/// it, and stays in it. As they are after a restart too.
+#[test]
+fn a_dropped_video_that_cant_play_stays_in_the_bin_and_its_playlist_and_a_broken_picture_leaves() {
+    let name = "a_dropped_video_that_cant_play_stays_in_the_bin_and_its_playlist_and_a_broken_picture_leaves";
+    let Some(run) = Run::new(name) else { return };
+    let files = one_of_each(&run);
+    let paths = std::env::join_paths(&files).expect("the files dropped");
+    let copy = run.start(&[("SOFTPRESENTER_DROP", paths.to_str().unwrap()), ("SOFTPRESENTER_DROP_AT", "none")]);
+    read_and_told_of(&run, &copy);
+    let said = notices_said(&copy);
+    assert!(said.iter().any(|text| text.contains("Spoiled.png")), "the picture's reason: {said:?}{}", run.context());
+    // Out of the bin, to be dropped again, this time on a playlist.
+    copy.ok(&["media", "delete", "broken", "--yes"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "header", "Opening", "in", "Sunday"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.quit().assert_clean(&run);
+
+    let before = run.log().len();
+    let copy = run.start(&[("SOFTPRESENTER_DROP", files[1].to_str().unwrap()), ("SOFTPRESENTER_DROP_AT", "500,200")]);
+    wait_until(&run, "the video to be read", Duration::from_secs(25), || {
+        run.log()[before..].contains("kept in the bin, marked")
+            && copy.ok(&["media"]).text.contains("(Can't play here)")
+    });
+    bin_as_it_should_be(&run, &copy);
+    let kept = ["Opening", "Broken.mp4"];
+    assert_eq!(names_in(&copy.ok(&["playlist", "Sunday"])), kept, "{}", run.context());
+    copy.quit().assert_clean(&run);
+
+    let copy = run.start(&[]);
+    wait_until(&run, "the mark", Duration::from_secs(20), || copy.ok(&["media"]).text.contains("(Can't play here)"));
+    bin_as_it_should_be(&run, &copy);
+    assert_eq!(names_in(&copy.ok(&["playlist", "Sunday"])), kept, "after a restart{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// The same files added with `media add`, with All Media shown: the reply names what came in and why the
+/// picture didn't, and the video can be put in a media playlist, which keeps it.
+#[test]
+fn media_add_says_what_came_in_and_keeps_a_video_that_cant_play() {
+    let Some(run) = Run::new("media_add_says_what_came_in_and_keeps_a_video_that_cant_play") else { return };
+    let files = one_of_each(&run).map(|path| path.to_string_lossy().into_owned());
+    let copy = run.start(&[]);
+    let reply = copy.ok(&["media", "add", &files[0], &files[1], &files[2]]);
+    assert_eq!(reply.data["added"], serde_json::json!(["Good.png", "Broken.mp4"]), "{}{}", reply.text, run.context());
+    let problems = reply.data["problems"].as_array().cloned().unwrap_or_default();
+    assert_eq!(problems.len(), 1, "{problems:?}{}", run.context());
+    assert!(problems[0].as_str().is_some_and(|why| why.starts_with("Spoiled.png: ")), "{problems:?}");
+    read_and_told_of(&run, &copy);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "broken", "good", "to", "Loop"]);
+    assert_eq!(names_in(&copy.ok(&["media-playlist", "items", "Loop"])), ["Broken.mp4", "Good.png"]);
+    // Alone, a picture that can't be read is an error, with why.
+    copy.refused(&["media", "add", &files[2]], "Spoiled.png: ");
+    copy.quit().assert_clean(&run);
+
+    let copy = run.start(&[]);
+    wait_until(&run, "the mark", Duration::from_secs(20), || copy.ok(&["media"]).text.contains("(Can't play here)"));
+    bin_as_it_should_be(&run, &copy);
+    assert_eq!(names_in(&copy.ok(&["media-playlist", "items", "Loop"])), ["Broken.mp4", "Good.png"]);
+    copy.quit().assert_clean(&run);
+}
+
+/// Added while a media playlist is shown, the files go into it at once, before they have been read: the
+/// video that can't be played stays in it, and the picture that can't be read leaves it.
+#[test]
+fn a_shown_media_playlist_keeps_a_video_that_cant_play_and_not_a_broken_picture() {
+    let name = "a_shown_media_playlist_keeps_a_video_that_cant_play_and_not_a_broken_picture";
+    let Some(run) = Run::new(name) else { return };
+    let files = one_of_each(&run).map(|path| path.to_string_lossy().into_owned());
+    let copy = run.start(&[]);
+    // The one way to have a media playlist shown without a pointer: adding the samples shows theirs.
+    let shown = copy.ok(&["media", "samples"]).data["playlist"].as_str().expect("its name").to_owned();
+    let ours = |mut names: Vec<String>| {
+        names.retain(|name| ["Good.png", "Broken.mp4", "Spoiled.png"].contains(&name.as_str()));
+        names
+    };
+    // The files the playlist has, from the bin's own file: `items` lists only those in the bin.
+    let kept = || {
+        let text = std::fs::read_to_string(run.data.join("media.json")).expect("the media bin's file");
+        let list: Value = serde_json::from_str(&text).expect("the media bin's file reads");
+        let playlist = list["playlists"].as_array().into_iter().flatten().find(|playlist| playlist["name"] == *shown);
+        let files = playlist.and_then(|playlist| playlist["files"].as_array().cloned()).expect("the playlist's files");
+        let name = |file: &Value| Path::new(file.as_str()?).file_name()?.to_str().map(str::to_owned);
+        ours(files.iter().filter_map(name).collect())
+    };
+    copy.ok(&["media", "add", &files[0], &files[1], &files[2]]);
+    read_and_told_of(&run, &copy);
+    let listed = ours(names_in(&copy.ok(&["media-playlist", "items", &shown])));
+    assert_eq!(listed, ["Good.png", "Broken.mp4"], "{}", run.context());
+    copy.quit().assert_clean(&run);
+    assert_eq!(kept(), ["Good.png", "Broken.mp4"], "in the playlist's file{}", run.context());
+
+    let copy = run.start(&[]);
+    wait_until(&run, "the mark", Duration::from_secs(20), || copy.ok(&["media"]).text.contains("(Can't play here)"));
+    bin_as_it_should_be(&run, &copy);
+    let listed = ours(names_in(&copy.ok(&["media-playlist", "items", &shown])));
+    assert_eq!(listed, ["Good.png", "Broken.mp4"], "after a restart{}", run.context());
+    copy.quit().assert_clean(&run);
+    assert_eq!(kept(), ["Good.png", "Broken.mp4"], "in the playlist's file after a restart{}", run.context());
+}
+
 /// A video added while it is still being copied (its first half there) isn't told of as one that
 /// can't play, and shows its picture and plays once all of it has come.
 #[test]
