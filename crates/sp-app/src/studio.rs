@@ -10501,6 +10501,21 @@ pub mod tests {
     }
 
     #[test]
+    fn the_song_picker_lists_a_title_with_the_words_together_before_all_with_only_their_letters() {
+        let titles = (1..=45).map(|n| format!("{n}. The God of Love")).chain(["52. O God, Our Help".to_owned()]);
+        let show = Show::new(titles.map(|title| Arc::new(sp_model::parse_song_text(&title, "Words\n"))).collect());
+        let mut state = HomeState { song_keys: (0..46).map(|n| n.to_string()).collect(), ..HomeState::default() };
+        let output = drawn(&styled(), vec![], |ui| {
+            let id = ui.make_persistent_id("song picker");
+            ui.data_mut(|data| data.insert_temp(id, "o god".to_owned()));
+            song_picker(ui, &show, &mut state);
+        });
+        output.drop_without_applying_deltas();
+        assert_eq!(state.song_picker.found.len(), crate::home::SongPicker::LISTED);
+        assert_eq!(state.song_picker.found[0], (45, 0, None));
+    }
+
+    #[test]
     fn a_duplicate_goes_beside_its_original_in_the_list_its_libraries_and_the_playlist() {
         use crate::service::Item;
         // One, Two and Three, and Two's copy made last (at the end of the show).

@@ -4732,11 +4732,16 @@ impl TitleFilter {
 /// Noel", "105"), without zeros in front. Only the title is read: a CCLI number is never a
 /// song's number.
 pub fn song_number(title: &str) -> Option<&str> {
+    number_and_name(title).map(|(digits, _)| without_zeros_in_front(digits))
+}
+
+/// A numbered song's title as its number's digits and what follows them (see [`song_number`]).
+pub fn number_and_name(title: &str) -> Option<(&str, &str)> {
     let title = title.trim_start();
     let end = title.find(|c: char| !c.is_ascii_digit()).unwrap_or(title.len());
     let (digits, rest) = title.split_at(end);
     let ended = rest.chars().next().is_none_or(|c| c.is_whitespace() || matches!(c, '.' | ')' | '-' | ':'));
-    (!digits.is_empty() && ended).then(|| without_zeros_in_front(digits))
+    (!digits.is_empty() && ended).then_some((digits, rest))
 }
 
 /// Digits without the zeros in front of them ("007" is "7"); "0" for zeros alone.

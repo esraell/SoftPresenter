@@ -13,7 +13,7 @@ use sp_engine::Show;
 use sp_model::Presentation;
 
 use crate::catalog::fold_for_search;
-use crate::home::{HomeState, NumberPlace, NumberTyped};
+use crate::home::{HomeState, NumberPlace, NumberTyped, number_and_name};
 use crate::kept::{ListKind, SongList, SongOrder, is_song};
 use crate::libraries::Library;
 
@@ -22,10 +22,14 @@ use crate::libraries::Library;
 pub enum Rank {
     /// Its number is the one typed, or begins with it.
     Number(NumberPlace),
-    /// Its title is what is typed.
+    /// Its title is what is typed, with or without the song's number in front.
     Exact,
-    /// Its title starts with it.
+    /// Its title starts with it, with or without the number.
     Starts,
+    /// Its title has what is typed as it is typed, from the beginning of a word.
+    Phrase,
+    /// Its title has it as it is typed, from inside a word.
+    Inside,
     /// Every word typed is in its title.
     Title,
     /// Its words have what is typed as it is typed, over a line's end too.
@@ -74,6 +78,8 @@ struct Folded {
     /// memory taken, so a song at the same address is the same version.
     of: Weak<Presentation>,
     title: Box<str>,
+    /// Where the title goes on after the song's number ([`number_and_name`]); 0 with none.
+    name: usize,
     /// All its lines, one space between two, so words run on over a line's end.
     words: Box<str>,
 }
@@ -90,7 +96,10 @@ impl Folded {
                 words.push_str(&line);
             }
         }
-        Folded { of: Arc::downgrade(song), title: fold_for_search(&song.title).into(), words: words.into() }
+        let title = fold_for_search(&song.title);
+        let name = number_and_name(&song.title).map(|(_, name)| fold_for_search(name));
+        let name = name.and_then(|name| title.strip_suffix(name.as_str())).map_or(0, str::len);
+        Folded { of: Arc::downgrade(song), title: title.into(), name, words: words.into() }
     }
 
     fn is_of(&self, song: &Arc<Presentation>) -> bool {
@@ -102,6 +111,8 @@ impl Folded {
 pub struct Wanted {
     typed: String,
     folded: String,
+    /// `folded` with the space before a word.
+    word: String,
     number: Option<NumberTyped>,
 }
 
@@ -109,7 +120,9 @@ impl Wanted {
     /// `None` when nothing is typed.
     pub fn new(typed: &str) -> Option<Wanted> {
         let typed = typed.trim().to_lowercase();
-        (!typed.is_empty()).then(|| Wanted { folded: fold_for_search(&typed), number: NumberTyped::new(&typed), typed })
+        let folded = fold_for_search(&typed);
+        let word = format!(" {folded}");
+        (!typed.is_empty()).then(|| Wanted { folded, word, number: NumberTyped::new(&typed), typed })
     }
 
     fn words(&self) -> impl Iterator<Item = &str> {
@@ -132,10 +145,15 @@ impl Wanted {
             };
         }
         let (title, words) = (&*folded.title, &*folded.words);
-        if title == self.folded {
+        let name = &title[folded.name..];
+        if title == self.folded || name == self.folded {
             Some(Rank::Exact)
-        } else if title.starts_with(&self.folded) {
+        } else if title.starts_with(&self.folded) || name.starts_with(&self.folded) {
             Some(Rank::Starts)
+        } else if title.contains(&self.word) {
+            Some(Rank::Phrase)
+        } else if title.contains(&self.folded) {
+            Some(Rank::Inside)
         } else if self.words().all(|word| title.contains(word)) {
             Some(Rank::Title)
         } else if !self.words().all(|word| words.contains(word) || title.contains(word)) {
@@ -554,6 +572,40 @@ mod tests {
             ("Light, hill!", "Words\n"),
         ]);
         assert_eq!(places(&songs, "light hill"), [4, 3, 2, 1, 0]);
+    }
+
+    /// Every title with "god" has an "o" too: the one with "o god" comes before them, its number in
+    /// front or not, and is never the one left out when only so many are listed.
+    #[test]
+    fn words_typed_together_find_the_title_that_has_them_so_before_those_with_only_their_letters() {
+        let english = [
+            "1. God of Glory",
+            "2. The God of Love",
+            "3. How Great Is Our God",
+            "4. God Moves On",
+            "5. So God Loved the World",
+            "6. Holy God",
+            "52. O God, Our Help",
+        ];
+        let russian = [
+            "1. Бог есть любовь",
+            "2. Велик наш Бог",
+            "3. Славьте Бога",
+            "4. Бог нам защита",
+            "5. Его Бог хранит",
+            "6. Святой Бог",
+            "52. О Бог, Ты наша помощь",
+        ];
+        for (titles, typed) in [(english, "o god"), (russian, "о бог")] {
+            let songs = songs(titles.map(|title| (title, "Words\n")));
+            let found = SongWords::default().search(&songs, |_| true, |_| false, typed, 6);
+            // Then the one that has it from inside a word, then the others as they are.
+            assert_eq!(found.into_iter().map(|(at, ..)| at).collect::<Vec<_>>(), [6, 4, 0, 1, 2, 3], "{typed}");
+        }
+        // A title that is what is typed but for its number comes before one that goes on.
+        let songs = songs([("1. Grace alone", "Words\n"), ("Your grace", "Words\n"), ("7. Grace", "Words\n")]);
+        assert_eq!(places(&songs, "grace"), [2, 0, 1]);
+        assert_eq!(places(&songs, "7 grace"), [2]);
     }
 
     #[test]
