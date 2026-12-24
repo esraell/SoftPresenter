@@ -695,6 +695,8 @@ mod tests {
             .chain(["mixer.softkey", "mixer.scene"])
             .chain(["atem.connect", "atem.switch", "atem.disconnect", "atem.allow"]);
         let computers: Vec<&Spec> = computers.map(|id| by_id(id).expect(id)).collect();
+        // By the row itself, not only by the list of what no agent may do.
+        assert!(computers.iter().all(|spec| spec.reach == Reach::Computer));
         let changes = |spec: &&Spec| matches!(spec.words[0], "mixer" | "atem") && spec.access != Access::Read;
         let mutes = |spec: &&Spec| matches!(spec.id, "mixer.mute" | "mixer.unmute");
         let rows: Vec<&Spec> = CATALOG.iter().filter(changes).filter(|spec| !mutes(spec)).collect();
