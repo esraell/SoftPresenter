@@ -145,33 +145,132 @@ pub fn look_word(look: Look) -> &'static str {
     }
 }
 
-/// The token for the time of day.
-pub const CLOCK_TOKEN: &str = "{Clock}";
-
-/// The token for a timer's value.
+/// The token for a timer's value, as the app writes it.
 pub fn timer_token(name: &str) -> String {
     format!("{{Timer: {name}}}")
 }
 
-/// Writes a timer's new name into every message that shows it, so `{Timer: old}` becomes
-/// `{Timer: new}`. Returns true when a message changed.
-pub fn rename_timer(messages: &mut [Message], old: &str, new: &str) -> bool {
-    let (was, now) = (timer_token(old), timer_token(new));
+/// What a token in a message's words stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Token {
+    Clock,
+    /// A timer by its place among the timers, or `None` when there is none of that name.
+    Timer(Option<usize>),
+}
+
+/// The words after `word` at the start of `text`, in any case, with spaces around it passed over.
+fn after_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+    let text = text.trim_start();
+    let (start, rest) = text.split_at_checked(word.len())?;
+    start.eq_ignore_ascii_case(word).then(|| rest.trim_start())
+}
+
+/// The timer a typed name stands for: the first called exactly so, or else the first called so but
+/// for capitals and spaces.
+fn timer_called(timers: &[Timer], typed: &str) -> Option<usize> {
+    let plain = |name: &str| name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let typed = typed.trim();
+    timers.iter().position(|timer| timer.name.trim() == typed).or_else(|| {
+        let typed = plain(typed);
+        timers.iter().position(|timer| plain(&timer.name) == typed)
+    })
+}
+
+/// The token `text` starts with (at its `{`), and the words after it. `None` for anything else in
+/// braces, which stays as it was typed.
+fn token<'a>(text: &'a str, timers: &[Timer]) -> Option<(Token, &'a str)> {
+    let inside = text.strip_prefix('{')?;
+    if let Some(rest) = after_word(inside, "clock").and_then(|rest| rest.strip_prefix('}')) {
+        return Some((Token::Clock, rest));
+    }
+    let name = after_word(inside, "timer")?.strip_prefix(':')?;
+    // A timer may have a brace in its name: the token ends at the last one that makes a timer's name.
+    let most = timers.iter().map(|timer| timer.name.matches('}').count()).max().unwrap_or(0) + 1;
+    let ends = || name.match_indices('}').map(|(end, _)| end).take(most);
+    let shown = ends().filter_map(|end| Some((timer_called(timers, &name[..end])?, end))).last();
+    if let Some((timer, end)) = shown {
+        return Some((Token::Timer(Some(timer)), &name[end + 1..]));
+    }
+    // One never closed ends at the next token's brace: no name of a timer, and typed words still.
+    let end = ends().next().filter(|end| !name[..*end].contains('{'))?;
+    Some((Token::Timer(None), &name[end + 1..]))
+}
+
+/// The words with each token changed to what `each` says, or left as typed where it says `None`.
+/// This is the one reader of tokens: `{Clock}` and `{Timer: name}`, in any case and with or without
+/// spaces, as the Remote Control page taught `{clock}` and `{timer:name}` until 1.1.0. The page's
+/// preview (`fillMessage` in `remote-page/src/core.js`) and the overlays (`filled` in
+/// `remote/overlay/overlay.js`) read them the same way.
+fn each_token(text: &str, timers: &[Timer], mut each: impl FnMut(Token) -> Option<String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('{') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let (typed, after, value) = match token(rest, timers) {
+            Some((token, after)) => (&rest[..rest.len() - after.len()], after, each(token)),
+            None => ("{", &rest[1..], None),
+        };
+        out.push_str(value.as_deref().unwrap_or(typed));
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The timers the words show, by their places.
+pub fn timers_shown(text: &str, timers: &[Timer]) -> Vec<usize> {
+    let mut shown = Vec::new();
+    each_token(text, timers, |token| {
+        if let Token::Timer(Some(at)) = token
+            && !shown.contains(&at)
+        {
+            shown.push(at);
+        }
+        None
+    });
+    shown
+}
+
+/// Whether the words name a timer that isn't there: the screens show nothing in its place, so it is
+/// said beside the words in the window.
+pub fn names_no_timer(text: &str, timers: &[Timer]) -> bool {
+    let mut none = false;
+    each_token(text, timers, |token| {
+        none |= token == Token::Timer(None);
+        None
+    });
+    none
+}
+
+/// Writes the new name of the timer at `index`, not renamed yet, into every message that shows it,
+/// so `{Timer: old}` (or `{timer:old}`) becomes `{Timer: new}`. Returns true when a message changed.
+pub fn rename_timer(messages: &mut [Message], timers: &[Timer], index: usize, new: &str) -> bool {
     let mut changed = false;
-    for message in messages.iter_mut().filter(|message| message.text.contains(&was)) {
-        message.text = message.text.replace(&was, &now);
-        changed = true;
+    for message in messages {
+        let text =
+            each_token(&message.text, timers, |token| (token == Token::Timer(Some(index))).then(|| timer_token(new)));
+        if text != message.text {
+            message.text = text;
+            changed = true;
+        }
     }
     changed
 }
 
-/// True when the words have a token whose value changes as time passes.
+/// True when the words have a token whose value changes as time passes. Asked without the timers,
+/// so also for a timer that isn't there.
 pub fn has_tokens(text: &str) -> bool {
-    text.contains(CLOCK_TOKEN) || text.contains("{Timer:")
+    text.match_indices('{').any(|(at, _)| {
+        let rest = &text[at..];
+        let timer = || after_word(&rest[1..], "timer").is_some_and(|rest| rest.starts_with(':') && rest.contains('}'));
+        matches!(token(rest, &[]), Some((Token::Clock, _))) || timer()
+    })
 }
 
 /// The words with each token replaced by its value now: `{Clock}` the time of `clock`, on a
-/// 12-hour or 24-hour clock as the computer is set, as a linked clock on Automatic shows it.
+/// 12-hour or 24-hour clock as the computer is set, as a linked clock on Automatic shows it; and
+/// nothing for a timer that isn't there, as a box linked to one shows nothing.
 pub fn fill_in(
     text: &str,
     timers: &[Timer],
@@ -179,14 +278,20 @@ pub fn fill_in(
     seconds_into_day: u32,
     clock: crate::clock::Reading,
 ) -> String {
-    let mut out = text.replace(CLOCK_TOKEN, &clock.text(Some(sp_model::ClockFormat::AUTOMATIC)));
-    for timer in timers {
-        let token = timer_token(&timer.name);
-        if out.contains(&token) {
-            out = out.replace(&token, &timer.text(now, seconds_into_day));
-        }
-    }
-    out
+    each_token(text, timers, |token| {
+        Some(match token {
+            Token::Clock => clock.text(Some(sp_model::ClockFormat::AUTOMATIC)),
+            Token::Timer(at) => {
+                at.and_then(|at| timers.get(at)).map_or_else(String::new, |timer| timer.text(now, seconds_into_day))
+            }
+        })
+    })
+}
+
+/// A message as a layer over the slide once its tokens are filled in, or none when that leaves no
+/// words (only a timer that isn't there), so no empty band shows.
+pub fn filled_slide(words: &str, look: Look) -> Option<Slide> {
+    (!words.trim().is_empty()).then(|| slide(words, look))
 }
 
 /// A message as a layer over the slide, drawn in its look.
@@ -266,6 +371,8 @@ fn to_save_at(path: std::path::PathBuf, messages: &[Message]) -> crate::writer::
 mod tests {
     use super::*;
 
+    const CLOCK_TOKEN: &str = "{Clock}";
+
     #[test]
     fn typed_words_show_in_the_band_and_stay_whatever_look_the_message_had() {
         let mut messages = Vec::new();
@@ -328,10 +435,93 @@ mod tests {
         let mut messages = vec![Message::new("A".to_owned()), Message::new("B".to_owned())];
         messages[0].text = format!("{} then {}", timer_token("Sermon"), timer_token("Sermon"));
         messages[1].text = format!("{} at {CLOCK_TOKEN}", timer_token("Sermon notes"));
-        assert!(rename_timer(&mut messages, "Sermon", "Talk"));
+        let mut timers = vec![Timer::new("Sermon".to_owned()), Timer::new("Sermon notes".to_owned())];
+        assert!(rename_timer(&mut messages, &timers, 0, "Talk"));
         assert_eq!(messages[0].text, "{Timer: Talk} then {Timer: Talk}");
         assert_eq!(messages[1].text, "{Timer: Sermon notes} at {Clock}", "another timer's token is left");
-        assert!(!rename_timer(&mut messages, "Sermon", "Talk"), "nothing left to change");
+        timers[0].name = "Talk".to_owned();
+        assert!(!rename_timer(&mut messages, &timers, 0, "Talk"), "nothing left to change");
+        // The old forms are found too, and only what names the timer is written anew.
+        messages[0].text = "{timer:talk} { TIMER :  Talk } {timer:sermon notes} {clock} {sic}".to_owned();
+        assert!(rename_timer(&mut messages, &timers, 0, "A: {b}"));
+        assert_eq!(messages[0].text, "{Timer: A: {b}} {Timer: A: {b}} {timer:sermon notes} {clock} {sic}");
+        timers[0].name = "A: {b}".to_owned();
+        assert_eq!(timers_shown(&messages[0].text, &timers), [0, 1], "and it still shows the timer");
+    }
+
+    /// The rows the phone page's check has too (`remotetest.js`): what is typed, and what the screens
+    /// show with these timers.
+    #[test]
+    fn a_token_is_read_in_any_case_and_with_or_without_spaces() {
+        let timers: Vec<Timer> = [
+            ("Sermon", 60),
+            ("sermon", 120),
+            ("Part 1: Talk", 180),
+            ("A}B", 240),
+            ("A", 300),
+            ("Walk  In", 360),
+            ("Twin", 420),
+            ("Twin", 480),
+            ("\u{41f}\u{440}\u{43e}\u{43f}\u{43e}\u{432}\u{435}\u{434}\u{44c}", 540),
+        ]
+        .map(|(name, seconds)| Timer {
+            kind: crate::timers::Kind::Countdown { seconds },
+            ..Timer::new(name.to_owned())
+        })
+        .into();
+        let clock = crate::clock::Reading { time: jiff::civil::time(15, 4, 5, 0), twelve: false };
+        let shown = |text: &str| fill_in(text, &timers, Instant::now(), 0, clock);
+        for (typed, wanted) in [
+            ("{Clock} {clock} {CLOCK} { Clock }", "15:04 15:04 15:04 15:04"),
+            ("{Timer: Sermon} {timer:Sermon} {TIMER : Sermon }", "00:01:00 00:01:00 00:01:00"),
+            ("{Timer: sermon} {Timer: SERMON}", "00:02:00 00:01:00"),
+            ("{timer:part 1: talk}", "00:03:00"),
+            ("{Timer: A}B} {Timer: A} {Timer: A}, {Timer: A}", "00:04:00 00:05:00 00:05:00, 00:05:00"),
+            ("{timer:walk in}{timer:Twin}", "00:06:0000:07:00"),
+            ("{timer:\u{43f}\u{440}\u{43e}\u{43f}\u{43e}\u{432}\u{435}\u{434}\u{44c}}", "00:09:00"),
+            // No such timer: nothing, never braces.
+            ("In {Timer: Gone} now{timer:}{Timer: }", "In  now"),
+            // Anything else in braces is as it was typed.
+            ("{sic} {Clocks} {Timer} {Timer Sermon} {} {", "{sic} {Clocks} {Timer} {Timer Sermon} {} {"),
+            ("{Timer: Sermon", "{Timer: Sermon"),
+            ("{Timer: oops {Clock} {{Clock}}", "{Timer: oops 15:04 {15:04}"),
+            ("\u{e9}{\u{e9}}\u{e9} {\u{e9}\u{e9}\u{e9}\u{e9}}", "\u{e9}{\u{e9}}\u{e9} {\u{e9}\u{e9}\u{e9}\u{e9}}"),
+        ] {
+            assert_eq!(shown(typed), wanted, "{typed}");
+        }
+        assert!(filled_slide(&shown("{Timer: Gone}"), Look::default()).is_none(), "no empty band");
+        assert!(filled_slide(&shown("{timer:sermon}"), Look::default()).is_some());
+        assert_eq!(timers_shown("{timer:TWIN} {Timer: Twin} {timer:a}b}", &timers), [6, 3], "the first of two, once");
+    }
+
+    /// What ticks is drawn again each second, in the old form too; and a timer that isn't there is
+    /// known, for the window to say so.
+    #[test]
+    fn the_old_forms_tick_and_a_timer_that_is_gone_is_known() {
+        for text in ["{clock}", "At { CLOCK }", "{timer:Sermon}", "{sic} {TIMER : A}B}", "{Timer: A{B}"] {
+            assert!(has_tokens(text), "{text}");
+        }
+        for text in ["", "{sic}", "{Clocks}", "{Timer}", "{Timer: Sermon", "Timer: Sermon}"] {
+            assert!(!has_tokens(text), "{text}");
+        }
+        let timers = [Timer::new("Sermon".to_owned())];
+        assert!(!names_no_timer("{timer:sermon} {clock} {sic}", &timers));
+        assert!(names_no_timer("{timer:sermon} {Timer: Gone}", &timers) && names_no_timer("{Timer:}", &timers));
+    }
+
+    /// The page's hint beside a message's words is in every language, with both tokens as the app
+    /// reads them.
+    #[test]
+    fn the_phone_pages_hint_keeps_its_tokens_in_every_language() {
+        let page = include_str!("remote/page/app.js");
+        let hint = "\"What the screens say. {Clock} is the time; {Timer: Name} is a timer.\": \"";
+        let said: Vec<&str> =
+            page.split(hint).skip(1).filter_map(|rest| rest.split_once('"')).map(|(said, _)| said).collect();
+        assert_eq!(said.len(), 4, "{said:?}");
+        for said in said {
+            assert!(!said.starts_with("What") && said.contains(CLOCK_TOKEN) && said.contains("{Timer: "), "{said}");
+            assert!(has_tokens(said) && said.matches('{').count() == 2, "{said}");
+        }
     }
 
     #[test]

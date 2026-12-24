@@ -190,14 +190,57 @@
     return { text: figures(at), over: over && !!timer.overrun, part: end != null && end > start ? Math.min(1, (at - start) / (end - start)) : null };
   }
 
-  /// A message's words with its tokens filled in: {Clock} and {Timer: NAME}.
+  /// A message's words with its tokens filled in: {Clock} and {Timer: NAME}, in any case and with or
+  /// without spaces, by the app's own rule (`each_token` in crates/sp-app/src/messages.rs). A timer's
+  /// exact name wins over one that differs in capitals or spaces, and a name may have a brace in it.
+  /// Nothing stands for a timer that isn't there. Anything else in braces stays as typed.
   function filled(text, now) {
-    return text
-      .replace(/\{Clock\}/g, () => new Date(serverNow()).toLocaleTimeString(language, { hour: "numeric", minute: "2-digit" }))
-      .replace(/\{Timer: ([^}]+)\}/g, (whole, name) => {
-        const found = byName(namedTimers(now), name);
-        return found ? timerNow(found[1]).text : "";
-      });
+    const timers = Object.values(now.timers || {}).filter((timer) => typeof timer.name === "string");
+    const plain = (name) => name.trim().replace(/\s+/g, " ").toLowerCase();
+    const called = (typed) =>
+      timers.find((timer) => timer.name.trim() === typed.trim()) || timers.find((timer) => plain(timer.name) === plain(typed));
+    const most = Math.max(0, ...timers.map((timer) => timer.name.split("}").length - 1));
+    let out = "";
+    let at = 0;
+    for (;;) {
+      const open = text.indexOf("{", at);
+      if (open < 0) return out + text.slice(at);
+      out += text.slice(at, open);
+      const rest = text.slice(open);
+      const time = /^\{\s*clock\s*\}/i.exec(rest);
+      if (time) {
+        out += new Date(serverNow()).toLocaleTimeString(language, { hour: "numeric", minute: "2-digit" });
+        at = open + time[0].length;
+        continue;
+      }
+      const head = /^\{\s*timer\s*:/i.exec(rest);
+      if (head) {
+        const from = head[0].length;
+        let end = from - 1;
+        let first = -1;
+        let found = null;
+        let stop = 0;
+        for (let n = 0; n <= most; n++) {
+          end = rest.indexOf("}", end + 1);
+          if (end < 0) break;
+          if (first < 0) first = end;
+          const timer = called(rest.slice(from, end));
+          if (timer) [found, stop] = [timer, end + 1];
+        }
+        if (found) {
+          out += timerNow(found).text;
+          at = open + stop;
+          continue;
+        }
+        // One never closed is typed words still.
+        if (first >= 0 && !rest.slice(from, first).includes("{")) {
+          at = open + first + 1;
+          continue;
+        }
+      }
+      out += "{";
+      at = open + 1;
+    }
   }
 
   const namedTimers = (now) => Object.fromEntries(Object.values(now.timers || {}).map((timer) => [timer.name, timer]));

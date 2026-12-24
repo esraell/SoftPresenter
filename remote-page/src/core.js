@@ -788,7 +788,28 @@ const stepText = st => ({ clear: `Clear ${st.what === 'all' ? 'everything' : 'th
   ha: st.kind === 'scene' ? `Home Assistant: scene “${st.name}”` : st.kind === 'script' ? `Home Assistant: run “${st.name}”` : st.on ? `Home Assistant: “${st.name}” on at ${st.level}%${st.fade ? `, fading ${st.fade} s` : ''}` : `Home Assistant: “${st.name}” off`,
   run: `Run macro “${(byId(DOC.macros, st.id) || { name: 'a macro that has gone' }).name}”`, unknown: 'A step from a newer version of SoftPresenter' })[st.do];
 function showMessage(id, quiet) { const m = byId(DOC.messages, id); state.message = id; state.messageLeft = m.leaves || 0; if (!quiet) render(); }
-const messageText = m => m.text.replace(/\{clock\}/g, new Date().toLocaleTimeString('en-GB').slice(0, 5)).replace(/\{timer:([^}]+)\}/g, (_, n) => { const t = DOC.timers.find(x => x.name === n); return t ? fmt(t.left).replace(/^00:/, '') : '--:--'; });
+// A message's words with {Clock} and {Timer: Name} filled in, in any case and with or without spaces, by the app's own rule (each_token
+// in crates/sp-app/src/messages.rs; the overlays' is `filled` in remote/overlay/overlay.js). A timer's exact name wins over one that differs in
+// capitals or spaces, and a name may have a brace in it. Nothing stands for a timer that isn't there. Anything else in braces stays as typed.
+function fillMessage(text, clock, value, gone = () => '') {
+  const plain = s => s.trim().replace(/\s+/g, ' ').toLowerCase(), most = Math.max(0, ...DOC.timers.map(t => t.name.split('}').length - 1));
+  const called = typed => DOC.timers.find(t => t.name.trim() === typed.trim()) || DOC.timers.find(t => plain(t.name) === plain(typed));
+  let out = '', at = 0;
+  for (;;) {
+    const open = text.indexOf('{', at); if (open < 0) return out + text.slice(at);
+    out += text.slice(at, open); const rest = text.slice(open), time = /^\{\s*clock\s*\}/i.exec(rest), head = /^\{\s*timer\s*:/i.exec(rest);
+    if (time) { out += clock(); at = open + time[0].length; continue; }
+    if (head) {
+      const from = head[0].length; let end = from - 1, first = -1, found = null, stop = 0;
+      for (let n = 0; n <= most; n++) { end = rest.indexOf('}', end + 1); if (end < 0) break; if (first < 0) first = end; const t = called(rest.slice(from, end)); if (t) { found = t; stop = end + 1; } }
+      if (found) { out += value(found); at = open + stop; continue; }
+      if (first >= 0 && !rest.slice(from, first).includes('{')) { out += gone(); at = open + first + 1; continue; }      // one never closed is typed words still
+    }
+    out += '{'; at = open + 1;
+  }
+}
+const messageText = m => fillMessage(m.text, () => new Date().toLocaleTimeString('en-GB').slice(0, 5), t => fmt(t.left).replace(/^00:/, ''));
+const messageNoTimer = m => { let none = false; if (m) fillMessage(m.text, () => '', () => '', () => { none = true; return ''; }); return none; };      // its words name a timer that isn't there
 
 // What a screen shows: its layers, in order, in its own theme.
 function screenHTML(scr, inner) {
@@ -818,7 +839,7 @@ function screenHTML(scr, inner) {
     if (s) h.push(html`<div class="lv-ann">${slideHTML(s.slides[state.ann.q], { song: s, kind: 'songs', theme, noMedia: true })}</div>`);
     else if (am) h.push(html`<div class="lv-ann lv-annmedia" style="background:${am.bg}">${am.poster ? html`<img class="sl-img" src="${am.poster}" alt="">` : ''}</div>`); }
   if (has('props')) for (const id of state.propsOn) { const p = byId(DOC.props, id); if (p) h.push(slideHTML({ objects: p.objects }, { raw: true, noBg: true })); }
-  if (state.message && has('messages')) { const msg = byId(DOC.messages, state.message); if (msg) h.push(html`<div class="lv-msg ${msg.look.toLowerCase().replace(' ', '-')}">${messageText(msg)}</div>`); }
+  if (state.message && has('messages')) { const msg = byId(DOC.messages, state.message); const words = msg ? messageText(msg) : ''; if (words.trim()) h.push(html`<div class="lv-msg ${msg.look.toLowerCase().replace(' ', '-')}">${words}</div>`); }
   const E = scr && Array.isArray(scr.edges) ? scr.edges : null;      // covered edges, in the slide's pixels (1920 wide = 100cqw)
   if (E && E.some(Number)) h.push(html`<div class="lv-edges" style="border-width:${E[1] / 19.2}cqw ${E[2] / 19.2}cqw ${E[3] / 19.2}cqw ${E[0] / 19.2}cqw;border-color:${clear ? 'transparent' : scr.colour || '#000'}"></div>`);
   if (state.identify && scr) h.push(html`<div class="lv-ident" style="--c:${scr.tint}"><b>${scr.name}</b></div>`);

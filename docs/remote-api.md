@@ -1367,7 +1367,7 @@ app's own bundled faces; nothing comes from anywhere else.
 | `/overlay/next` | What Next would show (`label=`: its heading, `0` for none) |
 | `/overlay/timer/NAME` | A timer by its name: its figures, and a line that fills as it runs (`bar=0`, `label=`) |
 | `/overlay/value/NAME` | A live value by its name: a number, a bar toward `goal=`, or a line of words (`style=number`, `bar` or `text`; `label=`) |
-| `/overlay/message` | The message on the screens, its `{Clock}` and `{Timer: NAME}` filled in |
+| `/overlay/message` | The message on the screens, its `{Clock}` and `{Timer: NAME}` filled in, in any case and with or without spaces; nothing for a timer that isn't there |
 | `/overlay/bug` | A corner mark: the picture chosen with `sp remote overlays logo FILE`, or `text=LIVE` |
 | `/overlay/all?show=words,song,timer:NAME` | Several layers in one page, for one browser source |
 

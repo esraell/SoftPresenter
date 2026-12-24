@@ -376,7 +376,7 @@ const DOC = {
   ],
   messages: [
     { id: newId('msg'), name: 'Phones', text: 'Please silence your phones', leaves: 0, look: 'Band' },
-    { id: newId('msg'), name: 'Starting soon', text: 'Service begins in {timer:Service starts}', leaves: 0, look: 'Lower third' },
+    { id: newId('msg'), name: 'Starting soon', text: 'Service begins in {Timer: Service starts}', leaves: 0, look: 'Lower third' },
     { id: newId('msg'), name: 'Car lights', text: 'A car in the car park has its lights on', leaves: 20, look: 'Box' },
   ],
   props: [
@@ -1229,7 +1229,28 @@ const stepText = st => ({ clear: `Clear ${st.what === 'all' ? 'everything' : 'th
   ha: st.kind === 'scene' ? `Home Assistant: scene “${st.name}”` : st.kind === 'script' ? `Home Assistant: run “${st.name}”` : st.on ? `Home Assistant: “${st.name}” on at ${st.level}%${st.fade ? `, fading ${st.fade} s` : ''}` : `Home Assistant: “${st.name}” off`,
   run: `Run macro “${(byId(DOC.macros, st.id) || { name: 'a macro that has gone' }).name}”`, unknown: 'A step from a newer version of SoftPresenter' })[st.do];
 function showMessage(id, quiet) { const m = byId(DOC.messages, id); state.message = id; state.messageLeft = m.leaves || 0; if (!quiet) render(); }
-const messageText = m => m.text.replace(/\{clock\}/g, new Date().toLocaleTimeString('en-GB').slice(0, 5)).replace(/\{timer:([^}]+)\}/g, (_, n) => { const t = DOC.timers.find(x => x.name === n); return t ? fmt(t.left).replace(/^00:/, '') : '--:--'; });
+// A message's words with {Clock} and {Timer: Name} filled in, in any case and with or without spaces, by the app's own rule (each_token
+// in crates/sp-app/src/messages.rs; the overlays' is `filled` in remote/overlay/overlay.js). A timer's exact name wins over one that differs in
+// capitals or spaces, and a name may have a brace in it. Nothing stands for a timer that isn't there. Anything else in braces stays as typed.
+function fillMessage(text, clock, value, gone = () => '') {
+  const plain = s => s.trim().replace(/\s+/g, ' ').toLowerCase(), most = Math.max(0, ...DOC.timers.map(t => t.name.split('}').length - 1));
+  const called = typed => DOC.timers.find(t => t.name.trim() === typed.trim()) || DOC.timers.find(t => plain(t.name) === plain(typed));
+  let out = '', at = 0;
+  for (;;) {
+    const open = text.indexOf('{', at); if (open < 0) return out + text.slice(at);
+    out += text.slice(at, open); const rest = text.slice(open), time = /^\{\s*clock\s*\}/i.exec(rest), head = /^\{\s*timer\s*:/i.exec(rest);
+    if (time) { out += clock(); at = open + time[0].length; continue; }
+    if (head) {
+      const from = head[0].length; let end = from - 1, first = -1, found = null, stop = 0;
+      for (let n = 0; n <= most; n++) { end = rest.indexOf('}', end + 1); if (end < 0) break; if (first < 0) first = end; const t = called(rest.slice(from, end)); if (t) { found = t; stop = end + 1; } }
+      if (found) { out += value(found); at = open + stop; continue; }
+      if (first >= 0 && !rest.slice(from, first).includes('{')) { out += gone(); at = open + first + 1; continue; }      // one never closed is typed words still
+    }
+    out += '{'; at = open + 1;
+  }
+}
+const messageText = m => fillMessage(m.text, () => new Date().toLocaleTimeString('en-GB').slice(0, 5), t => fmt(t.left).replace(/^00:/, ''));
+const messageNoTimer = m => { let none = false; if (m) fillMessage(m.text, () => '', () => '', () => { none = true; return ''; }); return none; };      // its words name a timer that isn't there
 
 // What a screen shows: its layers, in order, in its own theme.
 function screenHTML(scr, inner) {
@@ -1259,7 +1280,7 @@ function screenHTML(scr, inner) {
     if (s) h.push(html`<div class="lv-ann">${slideHTML(s.slides[state.ann.q], { song: s, kind: 'songs', theme, noMedia: true })}</div>`);
     else if (am) h.push(html`<div class="lv-ann lv-annmedia" style="background:${am.bg}">${am.poster ? html`<img class="sl-img" src="${am.poster}" alt="">` : ''}</div>`); }
   if (has('props')) for (const id of state.propsOn) { const p = byId(DOC.props, id); if (p) h.push(slideHTML({ objects: p.objects }, { raw: true, noBg: true })); }
-  if (state.message && has('messages')) { const msg = byId(DOC.messages, state.message); if (msg) h.push(html`<div class="lv-msg ${msg.look.toLowerCase().replace(' ', '-')}">${messageText(msg)}</div>`); }
+  if (state.message && has('messages')) { const msg = byId(DOC.messages, state.message); const words = msg ? messageText(msg) : ''; if (words.trim()) h.push(html`<div class="lv-msg ${msg.look.toLowerCase().replace(' ', '-')}">${words}</div>`); }
   const E = scr && Array.isArray(scr.edges) ? scr.edges : null;      // covered edges, in the slide's pixels (1920 wide = 100cqw)
   if (E && E.some(Number)) h.push(html`<div class="lv-edges" style="border-width:${E[1] / 19.2}cqw ${E[2] / 19.2}cqw ${E[3] / 19.2}cqw ${E[0] / 19.2}cqw;border-color:${clear ? 'transparent' : scr.colour || '#000'}"></div>`);
   if (state.identify && scr) h.push(html`<div class="lv-ident" style="--c:${scr.tint}"><b>${scr.name}</b></div>`);
@@ -2564,10 +2585,10 @@ const quickMsg = () => DOC.messages.find(m => m.quick);
 TAB.Messages = () => { const qm = quickMsg(), qOn = !!qm && state.message === qm.id, saved = DOC.messages.filter(m => !m.quick);
   const row = (cap, inner, hint) => html`<label class="tm-row" title="${hint}"><span class="cap">${cap}</span>${inner}</label>`;
   const card = m => { const open = state.msgOpen === m.id, set = k => `messageSet:${m.id},${k}`;
-    return html`<div class="card ${state.tabLook ? 'tm-card' : ''} ${state.message === m.id ? 'shown' : ''} ${open ? 'open' : ''}" ${state.tabLook ? cardOpens(`messageOpen:${m.id}`, open) : {}}><div class="t"><b>${m.name}</b><span>${m.text}${m.leaves ? html` · <i class="say" data-say>${'leaves after ' + m.leaves + 's'}</i>` : ''}${m.look ? html` · <i class="say" data-say>${m.look}</i>` : ''}</span></div>
+    return html`<div class="card ${state.tabLook ? 'tm-card' : ''} ${state.message === m.id ? 'shown' : ''} ${open ? 'open' : ''}" ${state.tabLook ? cardOpens(`messageOpen:${m.id}`, open) : {}}><div class="t"><b>${m.name}</b><span>${m.text}${messageNoTimer(m) ? html` · <i class="say" data-say>There is no such timer</i>` : ''}${m.leaves ? html` · <i class="say" data-say>${'leaves after ' + m.leaves + 's'}</i>` : ''}${m.look ? html` · <i class="say" data-say>${m.look}</i>` : ''}</span></div>
   <button class="btn" data-a="message:${m.id}">${sw(state.message === m.id, 'Hide', 'Show')}</button>${more('message', m.id)}</div>${open ? html`<div class="tm-fold ${state.msgAnim === m.id ? 'unfold' : ''}">
     ${row('Name', html`<input class="field" data-c="${set('name')}" value="${m.name}">`, 'This message’s name, in the list and in macros.')}
-    ${row('Words', html`<input class="field" data-c="${set('text')}" value="${m.text}">`, 'What the screens say. {clock} is the time; {timer:Name} is a timer.')}
+    ${row('Words', html`<input class="field" data-c="${set('text')}" value="${m.text}">`, 'What the screens say. {Clock} is the time; {Timer: Name} is a timer.')}
     <div class="tm-row" title="How the message is drawn on the screens."><span class="cap">Look</span><button class="field tm-pick" data-a="menu:messageLook,${m.id}" aria-haspopup="menu"><span>${m.look}</span>${I.chev}</button></div>
     <div class="tm-row tm-over" title="Take the message off by itself after some seconds. Off, it stays until you hide it."><span class="tm-what"><b>Leaves by itself</b><small>${m.leaves ? 'After these seconds' : 'Stays until you hide it'}</small></span>${m.leaves ? html`<input class="field mono lv-secs" data-c="${set('leaves')}" value="${m.leaves}" aria-label="Seconds">` : ''}<span class="tm-rock" role="group" aria-label="Leaves by itself"><button class="${m.leaves ? '' : 'on'}" data-a="messageLeaves:${m.id},off" aria-pressed="${!m.leaves}">Off</button><button class="${m.leaves ? 'on' : ''}" data-a="messageLeaves:${m.id},on" aria-pressed="${!!m.leaves}"><i></i>On</button></span></div></div>` : ''}`; };
   if (!state.tabLook) return html`${head('Messages', 'messageEdit')}${saved.map(card)}`;
@@ -2576,7 +2597,7 @@ TAB.Messages = () => { const qm = quickMsg(), qOn = !!qm && state.message === qm
   const st = state.msgTo === 'stage', on = st ? !!state.stageMsg : qOn, anyStage = stageScreens().length > 0;
   return html`<div class="card lv-smsg ${on ? 'shown' : ''}"><div class="lv-smsg-h"><span class="cap">Message</span><span class="lv-smsg-on">${on ? (st ? 'On stage' : 'On screen') : ''}</span></div>
       ${anyStage ? html`<div class="tm-rock lv-to" role="group" aria-label="Where the message goes"><button class="${st ? '' : 'on'} ${qOn ? 'lit' : ''}" data-a="msgTo:screens" aria-pressed="${!st}"><i></i>Screens</button><button class="${st ? 'on' : ''} ${state.stageMsg ? 'lit' : ''}" data-a="msgTo:stage" aria-pressed="${st}"><i></i>Stage</button></div>` : ''}
-      ${st ? html`<input class="field" id="stageMsg" placeholder="A note for the people on stage" value="${state.stageMsg || state.stageDraft || ''}" data-i="stageDraft" data-enter="stageMsg:show">` : html`<input class="field" id="quickMsg" placeholder="Type a message for the screens" value="${qOn ? qm.text : state.quickDraft || ''}" data-i="quickDraft" data-enter="messageQuick:show">`}
+      ${st ? html`<input class="field" id="stageMsg" placeholder="A note for the people on stage" value="${state.stageMsg || state.stageDraft || ''}" data-i="stageDraft" data-enter="stageMsg:show">` : html`<input class="field" id="quickMsg" placeholder="Type a message for the screens" value="${qOn ? qm.text : state.quickDraft || ''}" data-i="quickDraft" data-enter="messageQuick:show"><small class="lv-none" id="quickNone" ${{ hidden: !messageNoTimer(qOn ? qm : { text: state.quickDraft || '' }) }}>There is no such timer</small>`}
       <div class="lv-smsg-k"><button class="btn" data-a="${st ? 'stageMsg' : 'messageQuick'}:show">${sw(on, 'Change it', 'Show')}</button><button class="btn" data-a="${st ? 'stageMsg' : 'messageQuick'}:clear" ${{ disabled: !on }}>Take off</button></div></div>
     ${state.stageMsg && !st ? html`<div class="card tm-card shown lv-stage-up"><div class="t"><b data-say>On stage</b><span>${state.stageMsg}</span></div><button class="btn" data-a="stageMsg:clear">Take off</button></div>` : ''}
     ${head('Saved', 'messageEdit')}${saved.map(card)}`; };
@@ -6468,6 +6489,8 @@ const REMOTE_WORDS = {
    "New inputs show here by themselves": "Neue Eingänge erscheinen hier von selbst",
    "Install NDI…": "NDI installieren…",
    "Already in the strip": "Schon in der Leiste",
+   "What the screens say. {Clock} is the time; {Timer: Name} is a timer.": "Was die Bildschirme zeigen. {Clock} ist die Uhrzeit; {Timer: Name} ist ein Timer.",
+   "There is no such timer": "Diesen Timer gibt es nicht",
    "It has a picture now": "Hat gerade ein Bild",
    "Video input": "Videoeingang",
    "Waiting for a picture": "Wartet auf ein Bild",
@@ -7511,6 +7534,8 @@ const REMOTE_WORDS = {
    "New inputs show here by themselves": "Las entradas nuevas aparecen aquí automáticamente",
    "Install NDI…": "Instalar NDI…",
    "Already in the strip": "Ya está en la tira",
+   "What the screens say. {Clock} is the time; {Timer: Name} is a timer.": "Lo que muestran las pantallas. {Clock} es la hora; {Timer: Nombre} es un temporizador.",
+   "There is no such timer": "No existe ese temporizador",
    "It has a picture now": "Ahora tiene imagen",
    "Video input": "Entrada de vídeo",
    "Waiting for a picture": "Esperando una imagen",
@@ -8554,6 +8579,8 @@ const REMOTE_WORDS = {
    "New inputs show here by themselves": "Новые входы появляются здесь сами",
    "Install NDI…": "Установить NDI…",
    "Already in the strip": "Уже в ленте медиа",
+   "What the screens say. {Clock} is the time; {Timer: Name} is a timer.": "Что показывают экраны. {Clock} — время; {Timer: Имя} — таймер.",
+   "There is no such timer": "Такого таймера нет",
    "It has a picture now": "Сейчас изображение есть",
    "Video input": "Видеовход",
    "Waiting for a picture": "Ожидание изображения",
@@ -9597,6 +9624,8 @@ const REMOTE_WORDS = {
    "New inputs show here by themselves": "Нові входи зʼявляються тут самі",
    "Install NDI…": "Встановити NDI…",
    "Already in the strip": "Уже у стрічці медіа",
+   "What the screens say. {Clock} is the time; {Timer: Name} is a timer.": "Що показують екрани. {Clock} — час; {Timer: Імʼя} — таймер.",
+   "There is no such timer": "Такого таймера немає",
    "It has a picture now": "Зараз зображення є",
    "Video input": "Відеовхід",
    "Waiting for a picture": "Очікування зображення",
@@ -11799,7 +11828,7 @@ const PH_NARROW = matchMedia(PH_QUERY); PH_NARROW.addEventListener('change', () 
 /* ───────── typing ───────── */
 const TYPED = {
   pickFilter: v => { if (!$('pickList')) return; state.sheet.filter = v; put('pickList', pickRows()); },
-  quickDraft: v => { state.quickDraft = v; }, stageDraft: v => { state.stageDraft = v; },      // words half typed on the Messages plate are kept through a redraw (on the remote page the app's changes redraw it at any moment)
+  quickDraft: v => { state.quickDraft = v; const none = $('quickNone'); if (none) none.hidden = !messageNoTimer({ text: v }); }, stageDraft: v => { state.stageDraft = v; },      // words half typed on the Messages plate are kept through a redraw (on the remote page the app's changes redraw it at any moment)
   find: () => renderFind(),
   filter: (v, el) => { state.filter = v; renderShowLeft(); const f = document.querySelector('[data-i="filter"]'); f.focus(); f.setSelectionRange(v.length, v.length); },
   size: v => { DOC.settings.size = +v; document.documentElement.style.setProperty('--tile', v + 'px'); },

@@ -227,6 +227,27 @@
       if (JSON.stringify(DOC) !== before || (REMOTE.sent.length === s0 && refusals === r0)) bad.push(a); }
     ok(`every one (${els.length}) sent a command or said why, and changed nothing here${bad.length ? ': ' + bad.join(' ') : ''}`, els.length > 10 && !bad.length);
   });
+  await run('A message’s time and timers', async () => {
+    // The app's own test (messages.rs) has the same rows: what is typed, and what the screens show (here with each timer's seconds in place of its time)
+    const had = { timers: DOC.timers, messages: DOC.messages, open: state.msgOpen, draft: state.quickDraft, message: state.message }, wrong = [];
+    try {
+      DOC.timers = [['Sermon', 60], ['sermon', 120], ['Part 1: Talk', 180], ['A}B', 240], ['A', 300], ['Walk  In', 360], ['Twin', 420], ['Twin', 480], ['Проповедь', 540]].map(([name, left], n) => ({ id: 'tk' + n, name, kind: 'down', start: left, left, run: false }));
+      for (const [typed, want] of [['{Clock} {clock} {CLOCK} { Clock }', 'C C C C'], ['{Timer: Sermon} {timer:Sermon} {TIMER : Sermon }', '60 60 60'], ['{Timer: sermon} {Timer: SERMON}', '120 60'], ['{timer:part 1: talk}', '180'],
+        ['{Timer: A}B} {Timer: A} {Timer: A}, {Timer: A}', '240 300 300, 300'], ['{timer:walk in}{timer:Twin}', '360420'], ['{timer:проповедь}', '540'], ['In {Timer: Gone} now{timer:}{Timer: }', 'In  now'],
+        ['{sic} {Clocks} {Timer} {Timer Sermon} {} {', '{sic} {Clocks} {Timer} {Timer Sermon} {} {'], ['{Timer: Sermon', '{Timer: Sermon'], ['{Timer: oops {Clock} {{Clock}}', '{Timer: oops C {C}']]) {
+        const got = fillMessage(typed, () => 'C', t => String(t.left)); if (got !== want) wrong.push(`${typed}: ${got}`); }
+      ok(`are filled in as on the screens, in the old form too, and other braces stay ${wrong.join('; ')}`, !wrong.length);
+      DOC.messages = [{ id: 'mt1', name: 'Soon', text: 'In {timer:Gone}', leaves: 0, look: 'Band' }, { id: 'mt2', name: 'Talk', text: 'In {timer:Sermon}', leaves: 0, look: 'Band' }];
+      state.message = null; state.quickDraft = 'In {Timer: Gone}'; state.msgOpen = 'mt2'; click('tab:Messages'); if (q('[data-a="msgTo:screens"]')) click('msgTo:screens'); renderRight();
+      const says = () => all('#tabbody .say, #quickNone').filter(e => !e.hidden && /There is no such timer/.test(e.textContent)).length;
+      ok('a timer that isn’t there is said under the typed words and on the message’s card, and on no other', says() === 2);
+      const type = words => { const f = q('#quickMsg'); f.value = words; f.dispatchEvent(new Event('input', { bubbles: true })); };
+      type('Welcome {sic}'); const without = says(); type('In {timer:Gone}'); ok('and it comes and goes as the words are typed', without === 1 && says() === 2); type('');
+      const hint = () => { const f = q('[data-c="messageSet:mt2,text"]'); return f ? f.closest('label').title : ''; }, bad = [];
+      for (const code of ['de', 'es', 'ru', 'uk']) { await UI.set(code); await wait(60); if (/What the screens/.test(hint()) || !/\{Clock\}/.test(hint()) || !/\{Timer: /.test(hint()) || /There is no such timer/.test(q('#tabbody').textContent)) bad.push(`${code}: ${hint()}`); }
+      ok(`the hint beside the words is in the app’s language, its {Clock} and {Timer: …} as they are typed ${bad.join('; ')}`, !bad.length);
+    } finally { await UI.set('en'); DOC.timers = had.timers; DOC.messages = had.messages; state.msgOpen = had.open; state.quickDraft = had.draft; state.message = had.message; click('tab:Timers'); }
+  });
   await run('A message shown once', async () => {
     click('tab:Messages'); if (q('[data-a="msgTo:screens"]')) click('msgTo:screens'); q('#quickMsg').value = 'Lights on, north lot'; let i = REMOTE.sent.length;
     click('messageQuick:show');

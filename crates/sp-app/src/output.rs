@@ -522,10 +522,10 @@ impl Overlay {
         slide_shown: bool,
         words_hidden: bool,
     ) -> Option<Slide> {
-        let message = self.message.as_ref().filter(|_| look.messages).map(|(text, look)| {
+        let message = self.message.as_ref().filter(|_| look.messages).and_then(|(text, look)| {
             let into_day = crate::timers::seconds_into_day();
             let words = crate::messages::fill_in(text, &self.timers, Instant::now(), into_day, values.clock);
-            crate::messages::slide(&words, *look)
+            crate::messages::filled_slide(&words, *look)
         });
         let mut under: Vec<Slide> = if look.props {
             self.props.iter().map(|prop| crate::links::fill(prop, values).into_owned()).collect()

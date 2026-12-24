@@ -481,7 +481,7 @@ const PH_NARROW = matchMedia(PH_QUERY); PH_NARROW.addEventListener('change', () 
 /* ───────── typing ───────── */
 const TYPED = {
   pickFilter: v => { if (!$('pickList')) return; state.sheet.filter = v; put('pickList', pickRows()); },
-  quickDraft: v => { state.quickDraft = v; }, stageDraft: v => { state.stageDraft = v; },      // words half typed on the Messages plate are kept through a redraw (on the remote page the app's changes redraw it at any moment)
+  quickDraft: v => { state.quickDraft = v; const none = $('quickNone'); if (none) none.hidden = !messageNoTimer({ text: v }); }, stageDraft: v => { state.stageDraft = v; },      // words half typed on the Messages plate are kept through a redraw (on the remote page the app's changes redraw it at any moment)
   find: () => renderFind(),
   filter: (v, el) => { state.filter = v; renderShowLeft(); const f = document.querySelector('[data-i="filter"]'); f.focus(); f.setSelectionRange(v.length, v.length); },
   size: v => { DOC.settings.size = +v; document.documentElement.style.setProperty('--tile', v + 'px'); },

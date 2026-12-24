@@ -1016,9 +1016,15 @@ fn message_menu(ui: &mut egui::Ui) -> Option<MessageAsk> {
     if delete { Some(MessageAsk::Delete) } else { duplicate.then_some(MessageAsk::Duplicate) }
 }
 
-/// What a message's card says under its name.
-fn message_summary(message: &Message, words: &str) -> String {
+/// Said beside a message's words that name a timer that isn't there: the screens show nothing for it.
+fn no_such_timer() -> &'static str {
+    t("tools.timer.no_such", "There is no such timer.").trim_end_matches('.')
+}
+
+/// What a message's card says under its name. `no_timer`: its words name a timer that isn't there.
+fn message_summary(message: &Message, words: &str, no_timer: bool) -> String {
     let look = message.look.name();
+    let words = if no_timer { format!("{words} · {}", no_such_timer()) } else { words.to_owned() };
     match message.dismiss_after {
         Some(seconds) => {
             let leaves =
@@ -1030,10 +1036,11 @@ fn message_summary(message: &Message, words: &str) -> String {
 }
 
 /// Wrap the summary once. If it needs more room, give the end of the second row to the settings.
-fn message_summary_line(ui: &egui::Ui, message: &Message, room: f32) -> Arc<egui::Galley> {
+fn message_summary_line(ui: &egui::Ui, message: &Message, timers: &[Timer], room: f32) -> Arc<egui::Galley> {
     let words = message.text.split_whitespace().collect::<Vec<_>>().join(" ");
     let words = if words.is_empty() { t("tools.message.no_words", "No words yet") } else { &words };
-    let summary = message_summary(message, words);
+    let no_timer = crate::messages::names_no_timer(&message.text, timers);
+    let summary = message_summary(message, words, no_timer);
     let line = |text: &str, width, rows| fitted(ui, text, FontId::proportional(12.0), TEXT_FAINT, width, rows);
     let wrapped = line(&summary, room, 2);
     if !wrapped.elided {
@@ -1062,7 +1069,12 @@ fn message_summary_line(ui: &egui::Ui, message: &Message, room: f32) -> Arc<egui
 fn typed_message(ui: &mut egui::Ui, state: &mut HomeState) {
     let has_stage = state.screens.iter().any(|screen| screen.kind == Kind::Stage);
     state.message_to_stage &= has_stage;
-    let tall = 24.0 + 14.0 + 2.0 * (kit::FIELD + 8.0) + if has_stage { kit::ROCKER + 8.0 } else { 0.0 };
+    // Under the words for the screens, a line when they name a timer that isn't there.
+    let quick = state.messages.iter().find(|message| message.quick).map_or("", |message| message.text.as_str());
+    let typed = state.message_draft.as_deref().unwrap_or(quick);
+    let no_timer = !state.message_to_stage && crate::messages::names_no_timer(typed, &state.timers);
+    let line = if no_timer { 18.0 } else { 0.0 };
+    let tall = 24.0 + 14.0 + 2.0 * (kit::FIELD + 8.0) + line + if has_stage { kit::ROCKER + 8.0 } else { 0.0 };
     let (plate, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
     ui.painter().add(kit::plate_shape(plate, kit::CARD_CORNER, false));
     let inside = plate.shrink(12.0);
@@ -1173,7 +1185,11 @@ fn typed_message(ui: &mut egui::Ui, state: &mut HomeState) {
     let (show, change, take_off) =
         (t("tools.show", "Show"), t("dash.message.change", "Change it"), t("dash.message.take_off", "Take off"));
     let wide = (inside.width() - 6.0) / 2.0;
-    let y = rect.max.y + 8.0;
+    if no_timer {
+        let said = fitted(ui, no_such_timer(), FontId::proportional(12.0), TEXT_FAINT, inside.width(), 1);
+        ui.painter().galley(pos2(inside.min.x, rect.max.y + 6.0), said, TEXT_FAINT);
+    }
+    let y = rect.max.y + 8.0 + line;
     let show_rect = Rect::from_min_size(pos2(inside.min.x, y), vec2(wide, kit::FIELD));
     let off_rect = Rect::from_min_size(pos2(inside.max.x - wide, y), vec2(wide, kit::FIELD));
     let can_show = !words.trim().is_empty();
@@ -1233,7 +1249,7 @@ fn messages_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         let (show, hide) = (t("tools.show", "Show"), t("tools.hide", "Hide"));
         let button_width = kit::word_key_width(ui, &[show, hide]);
         let text_wide = card.head_width(ui.available_width()) - button_width - 26.0 - 2.0 * 8.0;
-        let sub = message_summary_line(ui, message, text_wide);
+        let sub = message_summary_line(ui, message, &state.timers, text_wide);
         let card = if sub.rows.len() > 1 { card.tall(TWO_LINE_CARD) } else { card };
         let shown = card.show(
             ui,
@@ -7030,9 +7046,13 @@ mod tests {
     fn message_summary_places_the_time_between_the_words_and_look() {
         let mut message = Message::new("Service".to_owned());
         message.look = Look::Centre;
-        assert_eq!(message_summary(&message, "Starting soon"), "Starting soon · Box");
+        assert_eq!(message_summary(&message, "Starting soon", false), "Starting soon · Box");
         message.dismiss_after = Some(20);
-        assert_eq!(message_summary(&message, "Starting soon"), "Starting soon · leaves after 20s · Box");
+        assert_eq!(message_summary(&message, "Starting soon", false), "Starting soon · leaves after 20s · Box");
+        assert_eq!(
+            message_summary(&message, "In {Timer: Gone}", true),
+            "In {Timer: Gone} · There is no such timer · leaves after 20s · Box"
+        );
     }
 
     #[test]
@@ -7043,6 +7063,7 @@ mod tests {
         let card = egui::Id::unique(("message card", message.id)).with("card");
         let show_key = egui::Id::unique(("message show", message.id));
         let mut state = HomeState { live_tab: 1, messages: vec![message], ..HomeState::default() };
+        state.timers.push(Timer::new("Service starts".to_owned()));
         let mut check = |words: String, seconds, height, lines| {
             state.messages[0].text = words;
             state.messages[0].dismiss_after = seconds;
@@ -7101,6 +7122,32 @@ mod tests {
         assert!(cut.ends_with("… · leaves after 20s · Lower third"), "{cut}");
     }
 
+    /// A message that names a timer that isn't there says so where it is typed and on its card, until
+    /// there is one.
+    #[test]
+    fn a_message_with_a_timer_that_is_gone_says_so() {
+        let (ctx, show) = (egui::Context::default(), show());
+        let mut saved = Message::new("Service".to_owned());
+        saved.text = "Starts in {timer:Walk-in}".to_owned();
+        let mut quick = Message { quick: true, ..Message::new("Quick message".to_owned()) };
+        quick.text = "In {Timer: Walk-in}".to_owned();
+        let mut state = HomeState { live_tab: 1, messages: vec![quick, saved], ..HomeState::default() };
+        let mut said = |state: &mut HomeState| {
+            let mut drawn = Vec::new();
+            for _ in 0..3 {
+                drawn = frame(&ctx, &show, state, vec![], next(&ctx));
+            }
+            let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+            drawn.iter().filter(|(text, _)| one_line(text).contains("There is no such timer")).count()
+        };
+        assert_eq!(said(&mut state), 2, "under the typed words, and on the card");
+        state.message_draft = Some("Welcome {sic}".to_owned());
+        assert_eq!(said(&mut state), 1, "only the card's");
+        state.message_draft = None;
+        state.timers.push(Timer::new("walk-in".to_owned()));
+        assert_eq!(said(&mut state), 0);
+    }
+
     #[test]
     fn message_look_menu_offers_three_choices_and_keeps_a_saved_caption() {
         for (look, menu) in [
@@ -7132,6 +7179,7 @@ mod tests {
         let id = message.id;
         let mut state =
             HomeState { live_tab: 1, message_selected: Some(id), messages: vec![message], ..HomeState::default() };
+        state.timers.push(Timer::new("Service starts".to_owned()));
         for _ in 0..4 {
             frame(&ctx, &show, &mut state, vec![], next(&ctx));
         }

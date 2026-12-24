@@ -11074,10 +11074,10 @@ impl App {
         let audience_slide = slide_in(state.version_switch.version(), self.show.words_hidden(), end_mark);
         // The operator's preview shows the props and a message over the slide, as the audience
         // sees them.
-        let message = state.message_live.as_ref().map(|(message, _)| {
+        let message = state.message_live.as_ref().and_then(|(message, _)| {
             let words =
                 messages::fill_in(&message.text, &state.timers, Instant::now(), timers::seconds_into_day(), clock);
-            messages::slide(&words, message.look)
+            messages::filled_slide(&words, message.look)
         });
         // Each with its linked text filled in, as on the screens.
         let mut live_props: Vec<Slide> =

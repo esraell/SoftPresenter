@@ -1501,10 +1501,7 @@ pub(crate) fn timers_said<'a>(
     message: &'a crate::messages::Message,
     timers: &'a [Timer],
 ) -> impl Iterator<Item = sp_model::Uuid> + 'a {
-    timers
-        .iter()
-        .filter(move |timer| message.text.contains(&crate::messages::timer_token(&timer.name)))
-        .map(|timer| timer.id)
+    crate::messages::timers_shown(&message.text, timers).into_iter().map(move |at| timers[at].id)
 }
 
 fn timer_name(timer: &Timer) -> String {

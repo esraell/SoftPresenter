@@ -4709,13 +4709,9 @@ impl HomeState {
         if name == was {
             return Ok(was);
         }
-        // A message's token names the first timer called so; only that timer takes it along.
-        let shows_it = self.timers.iter().position(|timer| timer.name == was) == Some(index);
-        if shows_it && crate::messages::rename_timer(&mut self.messages, &was, name) {
-            self.messages_changed = true;
-        }
-        if shows_it && let Some((message, _)) = self.message_live.as_mut() {
-            crate::messages::rename_timer(std::slice::from_mut(message), &was, name);
+        self.messages_changed |= crate::messages::rename_timer(&mut self.messages, &self.timers, index, name);
+        if let Some((message, _)) = self.message_live.as_mut() {
+            crate::messages::rename_timer(std::slice::from_mut(message), &self.timers, index, name);
         }
         self.timers[index].name = name.to_owned();
         self.timers_changed = true;
