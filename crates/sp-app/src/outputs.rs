@@ -345,7 +345,7 @@ impl Outputs {
         }
         let hub = Arc::new(Hub::new(Box::new(wake)));
         let mut outputs = Outputs {
-            saver: Saver::new(settings, What::Outputs, computer, config::write),
+            saver: Saver::new(settings, What::Outputs, computer, config::write_at),
             unread: loaded.unread,
             elsewhere,
             configs: loaded.outputs,
@@ -462,13 +462,17 @@ impl Outputs {
         std::mem::take(&mut self.hub.told.lock().unwrap_or_else(PoisonError::into_inner).notices)
     }
 
+    pub fn saver(&self) -> &Saver {
+        &self.saver
+    }
+
     fn save(&self) {
-        self.saver.save(Some(config::to_bytes(&self.configs)), self.running());
+        self.saver.save(Some(config::to_bytes(&self.configs)), &self.running());
     }
 
     /// Only which run here: the settings, which other computers may share, aren't written again.
     fn save_running(&self) {
-        self.saver.save(None, self.running());
+        self.saver.save(None, &self.running());
     }
 
     /// The outputs that run at this computer.

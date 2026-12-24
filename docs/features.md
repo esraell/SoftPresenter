@@ -176,6 +176,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   full disk), quitting is stopped once and the notices say so; quit again within five minutes, the
   app goes without those changes. A log-out or the Dock's Quit isn't stopped. A song deleted, or read again
   from its file, is no longer tried.
+  The outputs, the live values' sources, the mixer's settings and AirPlay's go the same way,
+  each saved on a thread of its own (`gear::here::Saver`).
 - **A settings file that can't be read is kept** (`whole_file.rs`). If the screens, the settings
   (`preferences.json`, with the transition), the playlists, the libraries, the media bin and
   media playlists, the audio playlists, the macros, the timers, the messages, the props, the

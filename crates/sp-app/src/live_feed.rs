@@ -229,6 +229,11 @@ impl LiveFeed {
         self.sources.take_unread()
     }
 
+    /// What saves the sources.
+    pub fn saver(&self) -> &crate::gear::here::Saver {
+        self.sources.saver()
+    }
+
     /// Whether the library has sources that nobody switched on or off at this computer
     /// (`Sources::take_elsewhere`).
     pub fn take_elsewhere(&self) -> bool {

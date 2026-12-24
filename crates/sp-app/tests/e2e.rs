@@ -1792,6 +1792,42 @@ fn a_settings_file_whose_save_fails_is_tried_again_and_kept_in_not_saved_at_quit
     );
 }
 
+/// The outputs' and the mixer's settings, which are written apart from the other files, are said
+/// the same way when they can't be saved (a full disk; here a folder stands where each file is):
+/// once, then tried again until they are written, which is said too.
+#[test]
+fn outputs_and_a_mixer_that_cant_be_saved_are_said_and_saved_later() {
+    let Some(run) = Run::new("outputs_and_a_mixer_that_cant_be_saved_are_said_and_saved_later") else { return };
+    let copy = run.start(&[]);
+    let wait_until = |what: &str, ready: &dyn Fn() -> bool| {
+        let began = Instant::now();
+        while !ready() {
+            assert!(began.elapsed() < Duration::from_secs(20), "{what} didn't happen{}", run.context());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let told = |words: &str| {
+        let notices = copy.ok(&["notices"]).data;
+        let texts = notices.as_array().into_iter().flatten().filter_map(|notice| notice["text"].as_str());
+        texts.filter(|text| text.contains(words)).count()
+    };
+    for (file, words, change) in [
+        ("outputs.json", "Could not save the outputs", &["output", "add", "osc", "127.0.0.1:9000", "--paused"][..]),
+        ("mixer.json", "Could not save the mixer's settings", &["mixer", "name", "1", "Pastor"][..]),
+    ] {
+        let path = run.data.join(file);
+        std::fs::create_dir(&path).expect("a folder where the file is");
+        copy.ok(change);
+        wait_until("the failure said", &|| told(words) == 1);
+        std::thread::sleep(Duration::from_millis(2500));
+        assert_eq!(told(words), 1, "said once, not at every try{}", run.context());
+        std::fs::remove_dir(&path).expect("the folder taken away");
+        wait_until("the file written on a later try", &|| path.is_file());
+        wait_until("the save said", &|| told(&format!("\u{201c}{file}\u{201d} is saved now.")) == 1);
+    }
+    copy.quit().assert_clean(&run);
+}
+
 // ---------------------------------------------------------------------------------------------
 // One copy per data folder
 

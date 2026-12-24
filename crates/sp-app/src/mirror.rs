@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::control::Reply;
+use crate::gear::here::Saver;
 use crate::i18n::{t, tf};
 use crate::outside::Waiting;
 use crate::quick_help::Hint;
@@ -375,6 +376,8 @@ fn read_pictures(mut pictures: impl Read, shared: &Shared, wake: &Waker) {
 /// What the app does with mirrored screens.
 pub struct Mirror {
     saved: Saved,
+    /// Writes them (none in a run with no data folder, nor in a test).
+    saver: Option<Saver>,
     /// A quiet run: the helper is never told to announce itself.
     quiet: bool,
     shared: Arc<Shared>,
@@ -448,7 +451,10 @@ impl Mirror {
                 saved
             })
             .unwrap_or_default();
-        Mirror::with(saved, quiet)
+        let saver = settings_file().map(|file| {
+            Saver::new(file, crate::whole_file::What::Settings, None, crate::whole_file::replace_in_folder)
+        });
+        Mirror { saver, ..Mirror::with(saved, quiet) }
     }
 
     /// One with nothing kept, for a test.
@@ -466,6 +472,7 @@ impl Mirror {
     fn with(saved: Saved, quiet: bool) -> Mirror {
         Mirror {
             saved,
+            saver: None,
             quiet,
             shared: Arc::default(),
             helper: None,
@@ -484,12 +491,13 @@ impl Mirror {
     }
 
     fn save(&self) {
-        let Some(file) = settings_file() else { return };
-        let Ok(text) = serde_json::to_vec_pretty(&self.saved) else { return };
-        let beside = file.with_extension("json.new");
-        if std::fs::write(&beside, text).and_then(|()| std::fs::rename(&beside, &file)).is_err() {
-            crate::applog::problem("mirror", "Could not save the AirPlay settings.");
+        if let (Some(saver), Ok(text)) = (&self.saver, serde_json::to_vec_pretty(&self.saved)) {
+            saver.save_shared(text);
         }
+    }
+
+    pub(crate) fn saver(&self) -> Option<&Saver> {
+        self.saver.as_ref()
     }
 
     /// The name devices see.

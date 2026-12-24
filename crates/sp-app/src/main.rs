@@ -12440,6 +12440,14 @@ impl App {
         self.wait_on(outside::Waiting::Song(index));
     }
 
+    /// What saves the settings files the library's writer doesn't: the outputs', the sources', the
+    /// mixer's and AirPlay's.
+    fn savers(&self) -> impl Iterator<Item = &gear::here::Saver> {
+        let outputs = self.outputs.as_ref().map(outputs::Outputs::saver);
+        let sources = self.live_feed.as_ref().map(live_feed::LiveFeed::saver);
+        [outputs, sources, self.gear.mixer.saver(), self.mirror.saver()].into_iter().flatten()
+    }
+
     /// Takes in what the library's writer did since it was last asked: the files written (now as
     /// the app last saw them), a song kept from a file changed outside meanwhile (held, waiting on
     /// Reload or Keep mine), and what couldn't be written, said in the notices and the log.
@@ -12462,11 +12470,7 @@ impl App {
                         if let Some(name) = self.saved_name(&path)
                             && let Some(running) = self.running.as_mut()
                         {
-                            running.home_state.notices.outcome(Ok(crate::i18n::tf(
-                                "notices.save.saved_now",
-                                "{name} is saved now.",
-                                &[("name", &name)],
-                            )));
+                            running.home_state.notices.info(whole_file::saved_now(&name));
                         }
                     }
                     continue;
@@ -12514,14 +12518,7 @@ impl App {
                         if !self.retries.failed(&path, Instant::now(), kind, keep_old_in) {
                             continue;
                         }
-                        format!(
-                            "{} {}",
-                            kind.problem(&path, &error),
-                            crate::i18n::t(
-                                "notices.save.trying_again",
-                                "SoftPresenter tries again in a moment; if it still can't when it quits, it keeps the change in the library's Not saved folder."
-                            )
-                        )
+                        whole_file::trying_again(&kind.problem(&path, &error))
                     }
                 }
                 // A settings file the start could neither read nor keep aside: said the first
@@ -12544,6 +12541,18 @@ impl App {
             problems.push(said);
         }
         self.timelychurch_files_written(&written);
+        // The same of the files saved outside the writer.
+        let elsewhere: Vec<_> = self.savers().flat_map(gear::here::Saver::take_said).collect();
+        for said in elsewhere {
+            match (said, self.running.as_mut()) {
+                (Err(problem), _) => problems.push(problem),
+                (Ok(saved), Some(running)) => {
+                    running.home_state.notices.info(saved);
+                    running.home_window.request_redraw();
+                }
+                (Ok(_), None) => {}
+            }
+        }
         // Many at once (a full disk) are one notice; the log has each.
         let Some(first) = problems.first() else { return };
         let said = match problems.len() {
@@ -18669,6 +18678,7 @@ impl App {
         if let Some(outputs) = self.outputs.as_mut() {
             outputs.stop();
         }
+        self.savers().for_each(gear::here::Saver::wait);
         self.sync_outputs_feed();
         if let Some(feeding) = self.outputs_feeding.take() {
             feeding.stop_and_wait();
@@ -18776,6 +18786,7 @@ impl App {
         // A song the writer refused as it finished (its file changed outside meanwhile) is held
         // only now: it is kept aside too, so no change is lost on the way out.
         self.keep_held_aside();
+        self.savers().for_each(gear::here::Saver::wait);
         self.canva.shut_down();
         self.remove_replaced_canva_videos();
         self.mirror.quit();
@@ -18870,6 +18881,7 @@ impl App {
             || !self.held_themes.is_empty()
             || !self.writer.is_idle()
             || self.retries.any()
+            || self.savers().any(gear::here::Saver::unsaved)
             || self.running.as_ref().is_some_and(|running| {
                 let state = &running.home_state;
                 self.playlist_save.pending(&state.services) || state.libraries_changed || state.has_words_typed()
@@ -20280,6 +20292,7 @@ impl App {
             // What the writer did meanwhile: a song or theme whose save failed is kept in Not
             // saved (after the app's Quit), never left unread.
             self.finish_saves();
+            self.savers().for_each(gear::here::Saver::wait);
         } else {
             self.leave_at_once();
         }
@@ -20901,9 +20914,20 @@ fn keep_in_not_saved(name: &str, ending: &str, bytes: &[u8]) -> std::io::Result<
     let folder = bible_store::data_dir()
         .map(|dir| dir.join("Not saved"))
         .ok_or_else(|| std::io::Error::other("no library folder"))?;
-    std::fs::create_dir_all(&folder)?;
+    keep_aside_in(&folder, name, ending, bytes, whole_file::write_new)
+}
+
+/// [`keep_in_not_saved`], in the "Not saved" folder given, each new file made by `write`.
+fn keep_aside_in(
+    folder: &std::path::Path,
+    name: &str,
+    ending: &str,
+    bytes: &[u8],
+    write: fn(&std::path::Path, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(folder)?;
     let when = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H.%M.%S");
-    write_beside(&folder, &format!("{} {when}", pack::safe_file_name(name)), ending, bytes)
+    write_beside(folder, &format!("{} {when}", pack::safe_file_name(name)), ending, bytes, write)
 }
 
 /// How long after a quit was stopped another goes ahead (`App::quit_asked`).
@@ -20925,11 +20949,17 @@ fn room_in_not_saved() -> std::io::Result<()> {
 }
 
 /// Writes `bytes` into `folder` as `<base>.<ending>`, or with the first number free after it.
-fn write_beside(folder: &std::path::Path, base: &str, ending: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+fn write_beside(
+    folder: &std::path::Path,
+    base: &str,
+    ending: &str,
+    bytes: &[u8],
+    write: fn(&std::path::Path, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<PathBuf> {
     for n in 1..=99 {
         let more = if n == 1 { String::new() } else { format!(" {n}") };
         let file = folder.join(format!("{base}{more}.{ending}"));
-        match whole_file::write_new(&file, bytes) {
+        match write(&file, bytes) {
             Ok(()) => return Ok(file),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -21729,6 +21759,12 @@ fn main() -> ExitCode {
         stamps,
         outside: outside_changes::OutsideChanges::default(),
         writer: {
+            let proxy = std::sync::Mutex::new(waker.clone());
+            gear::here::wake_with(move || {
+                if let Ok(proxy) = proxy.lock() {
+                    let _ = proxy.send_event(AppEvent::Saved);
+                }
+            });
             let proxy = waker.clone();
             writer::Writer::start(move || {
                 let _ = proxy.send_event(AppEvent::Saved);
@@ -21913,7 +21949,14 @@ mod tests {
         std::fs::create_dir_all(&folder).expect("made");
         for ending in [crate::load::SONG_EXTENSION, "sptheme"] {
             let kept = ["one", "two", "three"].map(|words| {
-                super::write_beside(&folder, "Twin 2026-12-22 10.00.00", ending, words.as_bytes()).expect("kept")
+                super::write_beside(
+                    &folder,
+                    "Twin 2026-12-22 10.00.00",
+                    ending,
+                    words.as_bytes(),
+                    super::whole_file::write_new,
+                )
+                .expect("kept")
             });
             let names = kept.each_ref().map(|file| file.file_name().unwrap().to_string_lossy().into_owned());
             let named = |more: &str| format!("Twin 2026-12-22 10.00.00{more}.{ending}");

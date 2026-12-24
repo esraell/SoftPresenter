@@ -26,7 +26,10 @@
 //! 5.4 ms a file, 10.8 ms with its folder. So none is written on the window's thread or the
 //! screens': every one goes to the library's writer (`writer.rs`), which flushes a folder once
 //! after a run of files into it, and the small settings files are paced (`writer::Paced`), so a
-//! slider dragged doesn't write one at every step.
+//! slider dragged doesn't write one at every step. The outputs', the sources', the mixer's and
+//! AirPlay's each have a thread of their own (`gear::here::Saver`), and say a save that fails as
+//! the library's writer does ([`trying_again`], [`saved_now`]). The ATEM's is saved at once, as it
+//! is changed ([`save_now`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -318,17 +321,34 @@ pub fn take_unsaid() -> Vec<String> {
     std::mem::take(&mut *UNSAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
 }
 
-/// Saves a small settings file whole, at once: for the mixer's and the ATEM's, which are saved
-/// only when somebody changes a setting of theirs. Never over a file the start could neither read
-/// nor keep aside. The error is a sentence.
+/// Saves a small settings file whole, at once: for the ATEM's, saved only when somebody changes
+/// one, who is answered with the error. Never over a file the start could neither read nor keep
+/// aside. The error is a sentence.
 pub fn save_now(path: &Path, what: What, bytes: &[u8]) -> Result<(), String> {
     if save_refused(path, what) {
         return Err(what.not_saved(&std::io::Error::other(not_read_reason())));
     }
-    path.parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| replace_note(path, bytes))
-        .map_err(|error| what.not_saved(&error))
+    replace_in_folder(path, bytes).map_err(|error| what.not_saved(&error))
+}
+
+/// [`replace_note`], its folder made if it isn't there.
+pub fn replace_in_folder(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    path.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+    replace_note(path, bytes)
+}
+
+/// What the operator is told, once, of a save that failed (`problem`) and is tried again.
+pub fn trying_again(problem: &str) -> String {
+    let then = t(
+        "notices.save.trying_again",
+        "SoftPresenter tries again in a moment; if it still can't when it quits, it keeps the change in the library's Not saved folder.",
+    );
+    format!("{problem} {then}")
+}
+
+/// What the operator is told once a save that failed is written.
+pub fn saved_now(name: &str) -> String {
+    tf("notices.save.saved_now", "{name} is saved now.", &[("name", name)])
 }
 
 /// [`read`], with the usual value when there is no file or it was kept aside.
@@ -397,7 +417,7 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// [`write_new`], to a file only its user may read (made so, never changed after).
-fn write_new_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_new_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg_attr(not(unix), expect(unused_mut, reason = "only Unix has a mode to set"))]
     let mut options = std::fs::OpenOptions::new();
     #[cfg(unix)]
@@ -861,12 +881,15 @@ pub mod tests {
             let (Some((mixer, no_mixer_told)), Some((atem, no_atem_told))) = (mixer, atem) else { return };
             assert!(mixer.address.is_empty() && atem.address.is_empty());
             assert_eq!((no_mixer_told, no_atem_told), (None, None), "said only in the log so far");
-            let refused = [
-                crate::mixer::store::save(Some(&files[0].1), &mixer, None).expect_err("refused"),
-                crate::atem::save(Some(&files[1].1), &atem, None).expect_err("refused"),
-            ];
+            let saver = crate::mixer::store::saver(&files[0].1, None);
+            saver.save_gear(&mixer, (false, false));
+            saver.wait();
+            assert!(saver.take_said().is_empty(), "not tried again");
+            let refused = crate::atem::save(Some(&files[1].1), &atem, None).expect_err("refused");
             let unsaid = take_unsaid();
-            for ((what, path), said) in files.iter().zip(&refused) {
+            for (what, path) in &files {
+                let said = &what.not_saved(&std::io::Error::other(not_read_reason()));
+                assert!(*what != What::Atem || *said == refused, "{refused}");
                 assert_eq!(std::fs::read(path).unwrap(), br#"{"address": "192.168.1.20"}"#, "{what:?}: as it was");
                 assert!(said.contains("won't be saved over until SoftPresenter is started again"), "{said}");
                 assert!(unsaid.contains(said), "{what:?}: for the notices");

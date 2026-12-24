@@ -63,6 +63,8 @@ pub struct Connection {
     file: Option<PathBuf>,
     /// This computer, by which what is switched on here is kept (`gear::here`).
     computer: Option<String>,
+    /// Writes the settings (none for a run with no data folder).
+    saver: Option<here::Saver>,
     /// The settings file, if it was there and couldn't be read: for the notices, once.
     pub unread: Option<crate::whole_file::Unread>,
     pub settings: Settings,
@@ -119,6 +121,7 @@ impl Connection {
         let encoder = super::mixer_for(&settings.model).unwrap_or_else(|| Box::new(super::cq::Cq::new()));
         let armed = settings.automations;
         Connection {
+            saver: file.as_deref().map(|file| store::saver(file, computer.as_deref())),
             file,
             computer,
             unread,
@@ -231,12 +234,15 @@ impl Connection {
         self.save();
     }
 
-    /// Keeps the settings. A problem saving is said in the log; that the file is not to be saved
-    /// over (`whole_file::refuses`) in the notices too.
+    /// Keeps the settings, on a thread of its own ([`here::Saver`]).
     pub fn save(&mut self) {
-        if let Err(problem) = store::save(self.file.as_deref(), &self.settings, self.computer.as_deref()) {
-            crate::applog::problem("mixer", &problem);
+        if let Some(saver) = &self.saver {
+            saver.save_gear(&self.settings, (self.settings.connect, self.settings.automations));
         }
+    }
+
+    pub fn saver(&self) -> Option<&here::Saver> {
+        self.saver.as_ref()
     }
 
     /// Whether SoftPresenter holds the desk's connection and has read it.
