@@ -277,6 +277,7 @@ fn picker(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, rect: Rect, sho
             ui.data_mut(|data| data.insert_temp(rename_id(), Renaming { begun: true, ..renaming }));
         }
         let field = kit::edit_field(ui, rect, id, &current, t("media.name", "Name"));
+        crate::studio::name_typed(&field.response);
         if let Some(name) = field.kept {
             state.media_playlists[at].name = name;
             state.media_playlists_changed = true;

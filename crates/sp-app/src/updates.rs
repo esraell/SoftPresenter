@@ -1161,6 +1161,19 @@ impl Checks {
                     false,
                 ),
             ),
+            // Said yes to before it was ever said to be ready here: in an earlier run, which ended
+            // without putting it in.
+            Fetch::Agreed { version } => (
+                format!("ready {version}"),
+                (
+                    tf(
+                        "settings.updates.ready_agreed_notice",
+                        "Update ready: SoftPresenter {version}. It goes in when you quit, as you chose. To change that, see Settings \u{203a} About.",
+                        &[("version", version)],
+                    ),
+                    false,
+                ),
+            ),
             Fetch::Ready { version } => (
                 format!("ready {version}"),
                 (tf("settings.updates.ready_notice", "Version {version} is ready.", &[("version", version)]), false),
@@ -1941,7 +1954,8 @@ impl crate::App {
     }
 
     /// The app's own Quit is ending it: a version the operator said yes to is put in once it
-    /// has gone (never when the system ends the app, at a log-off or a shut-down).
+    /// has gone (never when the system ends the app, at a log-off or a shut-down: the next run
+    /// has the yes, see `fetch`).
     pub(crate) fn install_update_at_quit(&self) {
         // Not after a quit made with something on the screens (a restart in the middle of a
         // service, say): the version waits for a quit with the screens clear.
@@ -1954,8 +1968,17 @@ impl crate::App {
             }
             return;
         }
-        if let Err(why) = fetch::start_install(install::Then::Nothing) {
-            crate::applog::problem("update", &format!("the update could not be started at quit: {why}"));
+        match fetch::start_install(install::Then::Nothing) {
+            Ok(true) => {}
+            // Said yes to in an earlier run, and not fetched and checked in this one.
+            Ok(false) => {
+                if let Some(version) = fetch::yes_waiting().filter(|_| DEV_VERSION.is_none()) {
+                    crate::applog::event("update", &format!("{version} isn't ready as the app quits: its yes is kept"));
+                }
+            }
+            Err(why) => {
+                crate::applog::problem("update", &format!("the update could not be started at quit: {why}"));
+            }
         }
     }
 
@@ -3027,6 +3050,26 @@ mod tests {
             checks.status(),
             Status { checking: false, last: Some((Found::Newest, 1)), fetch: None, auto: false }
         );
+    }
+
+    #[test]
+    fn a_yes_kept_from_an_earlier_run_has_a_notice_of_its_own_and_one_given_now_has_none() {
+        let ready = Fetch::Ready { version: "1.0.2".to_owned() };
+        let agreed = Fetch::Agreed { version: "1.0.2".to_owned() };
+        // Kept: the version is agreed to without ever having been said to be ready.
+        let checks = Checks::new();
+        checks.report(Some(agreed.clone()));
+        let said = "Update ready: SoftPresenter 1.0.2. It goes in when you quit, as you chose. To change that, see Settings \u{203a} About.";
+        assert_eq!(checks.take_notice(), Some((said.to_owned(), false)));
+        // Taken back in the row: nothing more is said of that version.
+        checks.report(Some(ready.clone()));
+        assert_eq!(checks.take_notice(), None);
+        // Given now: the notice that it is ready was the one.
+        let checks = Checks::new();
+        checks.report(Some(ready));
+        assert_eq!(checks.take_notice(), ready_notice("1.0.2"));
+        checks.report(Some(agreed));
+        assert_eq!(checks.take_notice(), None);
     }
 
     #[test]

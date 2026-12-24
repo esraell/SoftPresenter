@@ -238,12 +238,14 @@ impl Run {
         let turn = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         // A short path, so the socket's stays under the limit: /tmp on a Mac and Linux (a Mac's
-        // own temporary folder is long), the user's temporary folder on Windows.
+        // own temporary folder is long), the user's temporary folder on Windows. By its real name
+        // (a Mac's /tmp is a link to /private/tmp), as `sp` sends the files it is given so: a file
+        // a test names in the copy's data is then the one it adds.
         // Testing aid: SOFTPRESENTER_E2E_FOLDER=<folder> puts the tests' folders in that one
         // instead, on a computer that isn't ours to write all over.
         let base = match std::env::var_os("SOFTPRESENTER_E2E_FOLDER").filter(|folder| !folder.is_empty()) {
             Some(folder) => PathBuf::from(folder),
-            None if cfg!(unix) => PathBuf::from("/tmp"),
+            None if cfg!(unix) => std::fs::canonicalize("/tmp").unwrap_or_else(|_| PathBuf::from("/tmp")),
             None => std::env::temp_dir(),
         };
         let root = base.join(format!("spe2e-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
@@ -13438,6 +13440,46 @@ fn a_windows_log_off_saves_and_stops_the_app_as_its_own_quit_does() {
     let prefs: Value = serde_json::from_str(&std::fs::read_to_string(run.data.join("preferences.json")).unwrap())
         .expect("the settings file reads");
     assert_eq!(prefs["columns"], 7, "the last setting is on disk: {prefs}");
+}
+
+/// A version said yes to in an earlier run, and not ready in this one, waits for the next: the
+/// app's own Quit gets as far as putting it in, finds nothing ready, and keeps the yes.
+#[test]
+fn a_quit_keeps_the_yes_to_a_version_that_is_not_ready() {
+    let name = "a_quit_keeps_the_yes_to_a_version_that_is_not_ready";
+    let Some(run) = Run::new(name) else { return };
+    let yes = run.data.join("updates").join("yes.txt");
+    std::fs::create_dir_all(yes.parent().expect("its folder")).expect("the updates folder");
+    std::fs::write(&yes, "99.0.0").expect("the yes");
+    let quitted = run.start(&[]).quit();
+    quitted.assert_clean(&run);
+    assert!(quitted.log.contains(YES_KEPT), "{}", run.context());
+    assert_eq!(std::fs::read_to_string(&yes).ok().as_deref(), Some("99.0.0"), "{}", run.context());
+}
+
+/// What the app's own Quit logs, once it comes to putting a version in.
+const YES_KEPT: &str = "99.0.0 isn't ready as the app quits: its yes is kept";
+
+/// On Windows, a log-off never comes to the part of a Quit that puts a version in, in the pass the
+/// window library makes after it either: Windows ends the helper with everything else.
+#[cfg(windows)]
+#[test]
+fn a_windows_log_off_never_puts_a_version_in() {
+    let name = "a_windows_log_off_never_puts_a_version_in";
+    let Some(run) = Run::new(name) else { return };
+    let yes = run.data.join("updates").join("yes.txt");
+    std::fs::create_dir_all(yes.parent().expect("its folder")).expect("the updates folder");
+    std::fs::write(&yes, "99.0.0").expect("the yes");
+    let log_off = run.file("log off now");
+    let copy = run.start(&[("SOFTPRESENTER_END_SESSION_WHEN", &log_off.to_string_lossy())]);
+    // Nothing is on the screens: that alone would keep a version from going in.
+    copy.ok(&["status"]);
+    std::fs::write(&log_off, "").expect("the file that sends the log-off");
+    let ended = copy.ended_within(Duration::from_secs(40));
+    ended.assert_clean(&run);
+    assert!(ended.log.contains("Windows is ending the session"), "{}", run.context());
+    assert!(!ended.log.contains(YES_KEPT), "the log-off went on to the app's own Quit{}", run.context());
+    assert_eq!(std::fs::read_to_string(&yes).ok().as_deref(), Some("99.0.0"), "{}", run.context());
 }
 
 /// On Windows, the Restart Manager asks a program to close when an installer needs a file it
