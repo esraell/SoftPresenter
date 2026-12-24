@@ -966,6 +966,8 @@ impl Player {
             // sound is kept (a pause or a seek the operator asks for takes it back).
             if self.looping {
                 self.go_to(0.0);
+                // Its last picture's stand until the first of the next pass is counted.
+                self.pace.went_round();
             } else {
                 // SAFETY: a plain call on a live object, on its thread.
                 unsafe { self.player.pause() };

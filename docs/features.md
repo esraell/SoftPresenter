@@ -1136,8 +1136,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   its file's start keeps its first packet: in Matroska and WebM files, AAC and Opus sound came
   20 to 23 ms ahead of the pictures, its first packet (timed before 0) dropped. Its time goes
   round where its pictures do. The last picture's stand while such a pass is started counts as
-  repeated pictures in the log's `[video]` line, as a stand inside FFmpeg's own loop does (the
-  stand as a video with a start point goes round to it doesn't yet).
+  repeated pictures in the log's `[video]` line, as a stand inside FFmpeg's own loop does, and
+  as the one does while a Mac's own player goes back to a looping video's start (the stand as a
+  video with a start point goes round to it doesn't yet).
   A video FFmpeg plays behind the words, in a slide box or on the Announcements layer can come
   as planes (brightness, and colour at a quarter of the pixels). When FFmpeg is asked to decode
   on the graphics chip it hands over two planes (NV12). When it runs without the chip's decoder,
