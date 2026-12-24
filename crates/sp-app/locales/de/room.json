@@ -78,6 +78,7 @@
   "room.main.paired": "Dieser Raum ist mit dem Hauptcomputer {name} gekoppelt; er folgt ihm, solange beide eingeschaltet sind.",
   "room.release.already": "Dieser Computer hat {which} schon freigegeben.",
   "room.release.done": "{name} freigegeben: Er behält sein jetziges Bild, und das Handy des Raums kann ihn steuern. sp room take {name} übernimmt wieder die Steuerung.",
-  "room.take.already": "Dieser Computer steuert {which} schon, solange er verbunden ist.",
-  "room.take.done": "Übernehme die Steuerung von {name}: Er folgt den Bildschirmen dieses Computers, sobald er sich verbindet."
+  "room.take.already": "Dieser Computer steuert {which} schon.",
+  "room.take.done": "Übernehme die Steuerung von {name}: Er folgt den Bildschirmen dieses Computers, sobald er sich verbindet.",
+  "room.take.trying": "{name} ist nicht verbunden: Dieser Computer versucht es weiter und übernimmt die Steuerung, sobald die Verbindung steht. {problem}"
 }

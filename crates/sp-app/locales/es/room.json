@@ -78,6 +78,7 @@
   "room.main.paired": "Esta sala está emparejada con la computadora principal {name}; la sigue siempre que ambas estén encendidas.",
   "room.release.already": "Esta computadora ya cedió el control de {which}.",
   "room.release.done": "Control de {name} cedido: mantiene la imagen que tiene, y el móvil de la sala puede manejarla. sp room take {name} recupera el control.",
-  "room.take.already": "Esta computadora ya controla {which} mientras esté conectada.",
-  "room.take.done": "Recuperando el control de {name}: sigue las pantallas de esta computadora en cuanto se conecte."
+  "room.take.already": "Esta computadora ya controla {which}.",
+  "room.take.done": "Recuperando el control de {name}: sigue las pantallas de esta computadora en cuanto se conecte.",
+  "room.take.trying": "{name} no está conectado: esta computadora lo sigue intentando y toma el control en cuanto se conecte. {problem}"
 }

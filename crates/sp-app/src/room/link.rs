@@ -253,6 +253,29 @@ pub struct LinkStatus {
     pub let_go: bool,
 }
 
+/// What taking control of a box finds ([`Rooms::take`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Taking {
+    /// Its link is made again: this computer had let go of it, or the link had stopped.
+    Again,
+    /// It is connected.
+    Connected,
+    /// Its link is being tried, and why it isn't there yet, if that is known.
+    Trying(Option<String>),
+}
+
+impl LinkStatus {
+    fn taking(&self) -> Taking {
+        if self.let_go || self.stopped {
+            Taking::Again
+        } else if self.connected {
+            Taking::Connected
+        } else {
+            Taking::Trying(self.problem.clone())
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stop {
     Run,
@@ -1467,22 +1490,29 @@ impl Rooms {
     }
 
     /// Takes control of a box again (`sp room take`), by its name, address or id: its link is made
-    /// again, and the box follows this computer's screens as soon as it connects. `Ok(None)` when
-    /// this computer hadn't let go of it.
-    pub fn take(&mut self, which: &str) -> Result<Option<Room>, String> {
+    /// again, and the box follows this computer's screens as soon as it connects. So is a link
+    /// that had stopped trying (the box had forgotten this computer, or was of another version);
+    /// one that is there, or is being tried, is left as it is.
+    pub fn take(&mut self, which: &str) -> Result<(Room, Taking), String> {
         let at = self.find(which)?;
-        if !self.links[at].status().let_go {
-            return Ok(None);
-        }
         let mut room = self.links[at].room.clone();
-        self.keep_let_go(room.box_id, false)?;
+        let status = self.links[at].status();
+        let taking = status.taking();
+        if taking != Taking::Again {
+            return Ok((room, taking));
+        }
+        if status.let_go {
+            self.keep_let_go(room.box_id, false)?;
+        }
         room.let_go = false;
         if let Err(problem) = self.link(room.clone()) {
             // Still let go, as before: kept so, for the next start too.
-            let _ = self.keep_let_go(room.box_id, true);
+            if status.let_go {
+                let _ = self.keep_let_go(room.box_id, true);
+            }
             return Err(problem);
         }
-        Ok(Some(room))
+        Ok((room, taking))
     }
 
     /// Detaches a box, by its name, address or id: the box is told to forget this main if it is
@@ -1569,6 +1599,19 @@ mod tests {
         assert!(!docs.needs("huge"));
         assert!(!docs.lacks(&["huge".to_owned()], Some(("huge", 12))));
         assert!(!docs.needs("huge"));
+    }
+
+    /// Taking control makes a link again that was let go or has stopped, and tells one that is
+    /// there from one still being tried.
+    #[test]
+    fn taking_control_starts_a_stopped_link_and_knows_one_that_is_not_there() {
+        let status = LinkStatus::default;
+        let away = Some("No answer.".to_owned());
+        assert_eq!(LinkStatus { let_go: true, ..status() }.taking(), Taking::Again);
+        assert_eq!(LinkStatus { stopped: true, problem: away.clone(), ..status() }.taking(), Taking::Again);
+        assert_eq!(LinkStatus { connected: true, ..status() }.taking(), Taking::Connected);
+        assert_eq!(LinkStatus { problem: away.clone(), ..status() }.taking(), Taking::Trying(away));
+        assert_eq!(status().taking(), Taking::Trying(None), "just started");
     }
 
     #[test]
