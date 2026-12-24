@@ -716,28 +716,42 @@ impl Painter {
     /// without it being asked for again: call that before asking for the pictures of each
     /// drawing.
     pub fn prepare(&mut self, scene: &Scene, w: u32, h: u32, see_through: bool) -> bool {
-        self.prepare_for(scene, w, h, see_through, false)
+        self.prepare_for(scene, w, h, see_through, crate::worker::For::Now)
     }
 
     /// As [`Painter::prepare`], for a picture that is not waited for now (the next slide's):
     /// kept until `prepare_anew(true)` has been called twice without it being asked for again.
     pub fn prepare_ahead(&mut self, scene: &Scene, w: u32, h: u32, see_through: bool) -> bool {
-        self.prepare_for(scene, w, h, see_through, true)
+        self.prepare_for(scene, w, h, see_through, crate::worker::For::Ahead)
+    }
+
+    /// As [`Painter::prepare`], for the time on a stage screen, drawn beside a fade: kept until
+    /// [`Painter::prepare_time_anew`] has been called twice without it being asked for again.
+    pub fn prepare_time(&mut self, scene: &Scene, w: u32, h: u32, see_through: bool) -> bool {
+        self.prepare_for(scene, w, h, see_through, crate::worker::For::Time)
     }
 
     /// Says that what was asked for before with [`Painter::prepare`] (or, with `ahead`, with
     /// [`Painter::prepare_ahead`]) is no longer wanted, unless it is asked for again.
     pub fn prepare_anew(&mut self, ahead: bool) {
         if let Some(worker) = self.processor.as_ref().and_then(|on| on.worker.as_ref()) {
-            worker.anew(ahead);
+            worker.anew(if ahead { crate::worker::For::Ahead } else { crate::worker::For::Now });
         }
     }
 
-    fn prepare_for(&mut self, scene: &Scene, w: u32, h: u32, see_through: bool, ahead: bool) -> bool {
+    /// Says that what was asked for with [`Painter::prepare_time`] is no longer wanted: another
+    /// second has begun. What was asked for in any other way stays as it is.
+    pub fn prepare_time_anew(&mut self) {
+        if let Some(worker) = self.processor.as_ref().and_then(|on| on.worker.as_ref()) {
+            worker.anew(crate::worker::For::Time);
+        }
+    }
+
+    fn prepare_for(&mut self, scene: &Scene, w: u32, h: u32, see_through: bool, what: crate::worker::For) -> bool {
         let Some(worker) = self.processor.as_ref().and_then(|on| on.worker.as_ref()) else { return true };
         let moving = self.moving_now(scene);
         let key = crate::worker::key_of(scene, w, h, see_through, &moving);
-        worker.ask(key, (w, h, see_through), ahead, || (scene.clone(), moving))
+        worker.ask(key, (w, h, see_through), what, || (scene.clone(), moving))
     }
 
     /// True while a scene asked for ahead is being painted or waits to be.
