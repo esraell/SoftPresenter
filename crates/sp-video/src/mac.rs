@@ -38,9 +38,9 @@ use objc2_core_video::{
 };
 use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
 use objc2_image_io::{
-    CGImageSource, kCGImagePropertyOrientation, kCGImagePropertyPixelHeight, kCGImagePropertyPixelWidth,
-    kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
-    kCGImageSourceThumbnailMaxPixelSize,
+    CGImageSource, kCGImagePropertyDepth, kCGImagePropertyOrientation, kCGImagePropertyPixelHeight,
+    kCGImagePropertyPixelWidth, kCGImageSourceCreateThumbnailFromImageAlways,
+    kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceThumbnailMaxPixelSize,
 };
 
 use crate::gate::Gate;
@@ -1263,6 +1263,21 @@ pub fn picture_size(path: &Path) -> Result<(u32, u32), String> {
     };
     // The four turns by a quarter, of the eight ways up a camera notes.
     Ok(if turned.is_some_and(|turned| (5..=8).contains(&turned)) { (height, width) } else { (width, height) })
+}
+
+/// How many bits each value of a picture's pixels has (8 for most, 16, 32 for floats), as the system reads
+/// its header. Nothing of the picture is unpacked.
+pub fn picture_depth(path: &Path) -> Option<u32> {
+    let source = picture_source(path).ok()?;
+    // SAFETY: a live source and no options.
+    let about = unsafe { source.properties_at_index(0, None) }?;
+    // SAFETY: CFDictionary and NSDictionary are toll-free bridged; an image's properties are
+    // named by strings.
+    let about: &NSDictionary<NSString, AnyObject> =
+        unsafe { &*std::ptr::from_ref::<CFDictionary>(&about).cast::<NSDictionary<NSString, AnyObject>>() };
+    // SAFETY: the key is a static string the framework defines.
+    let depth = about.objectForKey(unsafe { ns_key(kCGImagePropertyDepth) })?;
+    depth.downcast::<NSNumber>().ok().map(|depth| depth.as_u32())
 }
 
 fn picture_source(path: &Path) -> Result<objc2_core_foundation::CFRetained<CGImageSource>, String> {

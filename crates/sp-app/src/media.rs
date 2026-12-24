@@ -1042,13 +1042,27 @@ fn decode_here(path: &Path, max_side: u32, bounds: &Bounds) -> Result<Picture, U
 fn system_need(path: &Path, bounds: &Bounds) -> Result<u64, String> {
     let need = match picture_reading::system_need(path, bounds) {
         // Another kind than those read here: the system says how large it is.
-        Err(Refused::Unknown | Refused::Damaged) => {
-            let (width, height) = sp_video::picture_size(path)?;
-            picture_reading::system_need_for(width, height, bounds)
+        Err(refused @ (Refused::Unknown | Refused::Damaged)) => {
+            systems_own(path, sp_video::picture_size(path)?, refused == Refused::Damaged, bounds)
         }
-        need => need,
+        // The system reads the file for itself, and may find another size in it than was reckoned with.
+        Ok(needs) => {
+            let system = sp_video::picture_size(path).ok();
+            match system.and_then(|size| picture_reading::sized_otherwise(path, size)) {
+                Some(size) => systems_own(path, size, true, bounds).map(|need| need.max(needs)),
+                None => Ok(needs),
+            }
+        }
+        refused => refused,
     };
     need.map_err(|refused| refused.said(&shown_name(path)))
+}
+
+/// What a Mac's own reader will take for a picture of a kind only it reads, or one `misread` here, by what
+/// it says of it itself.
+fn systems_own(path: &Path, size: (u32, u32), misread: bool, bounds: &Bounds) -> Result<u64, Refused> {
+    let whole = picture_reading::whole_pixel(sp_video::picture_depth(path), misread);
+    picture_reading::system_need_for(size, picture_reading::strips_of(path, size), whole, bounds)
 }
 
 /// How big a picture is on screen, in pixels, the way up the camera held it: read from the
@@ -1067,9 +1081,9 @@ pub fn picture_size(path: &Path) -> Result<(u32, u32), String> {
             refused => refused.said(&name),
         });
     }
-    let (width, height) = sp_video::picture_size(path)?;
-    picture_reading::system_need_for(width, height, &bounds).map_err(|refused| refused.said(&name))?;
-    Ok((width, height))
+    let size = sp_video::picture_size(path)?;
+    systems_own(path, size, refused == Refused::Damaged, &bounds).map_err(|refused| refused.said(&name))?;
+    Ok(size)
 }
 
 /// Reads a picture file, or a video's still, as the small copy the media bin keeps. True with
@@ -2013,6 +2027,81 @@ mod tests {
 
     fn decode_here(path: &Path, side: u32) -> Result<Picture, String> {
         super::decode_here(path, side, &Bounds::default()).map_err(|unread| unread.said)
+    }
+
+    /// The files whose size can be told in two ways open as any other: a photo turned by its
+    /// camera, one with another after it (as phones keep a second picture in a photo), a TIFF of several
+    /// pages, a GIF whose first picture is a part of it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn good_files_with_a_turn_or_several_pictures_go_to_the_systems_reader() {
+        let taken = |path: &Path| super::system_need(path, &Bounds::default()).unwrap_or_else(|e| panic!("{e}"));
+        let opens = |path: &Path, size: (u32, u32)| {
+            taken(path);
+            let picture = load_picture(path).unwrap();
+            assert_eq!((picture.width(), picture.height()), size, "{}", path.display());
+        };
+        let turned = temp("two-ways-turned.jpg");
+        write_jpeg(&turned, 40, 20, 6);
+        opens(&turned, (20, 40));
+        // A photo with a larger one after it, and the list of both that such files have.
+        let (first, second) = (temp("two-ways-first.jpg"), temp("two-ways-second.jpg"));
+        write_jpeg(&first, 40, 20, 6);
+        write_jpeg(&second, 400, 200, 1);
+        let (first, second) = (std::fs::read(first).unwrap(), std::fs::read(second).unwrap());
+        let mut list = b"MPF\0MM\0*\0\0\0\x08\0\x03".to_vec();
+        list.extend(b"\xB0\0\0\x07\0\0\0\x040100\xB0\x01\0\x04\0\0\0\x01\0\0\0\x02");
+        list.extend(b"\xB0\x02\0\x07\0\0\0\x20\0\0\0\x32\0\0\0\0");
+        let main = (first.len() + 4 + list.len() + 32) as u32;
+        // (Where the second is, is counted from the list's own start, ten bytes into the file.)
+        for (kind, length, at) in [(0x0003_0000_u32, main, 0), (0, second.len() as u32, main - 10)] {
+            list.extend([kind, length, at, 0].iter().flat_map(|value| value.to_be_bytes()));
+        }
+        let mut both = first[..2].to_vec();
+        both.extend([0xFF, 0xE2]);
+        both.extend((list.len() as u16 + 2).to_be_bytes());
+        both.extend(list);
+        both.extend(&first[2..]);
+        assert_eq!(both.len() as u32, main);
+        both.extend(second);
+        let path = temp("two-ways-both.jpg");
+        std::fs::write(&path, both).unwrap();
+        opens(&path, (20, 40));
+        // Two pages, grey, the second larger.
+        let mut tiff = b"II*\0\x08\0\0\0".to_vec();
+        for (width, height, last) in [(30_u32, 10_u32, false), (300, 100, true)] {
+            let pixels = tiff.len() as u32 + 2 + 12 * 7 + 4;
+            let grey = width * height;
+            tiff.extend(7_u16.to_le_bytes());
+            for (tag, value) in
+                [(256_u16, width), (257, height), (258, 8), (262, 1), (273, pixels), (278, height), (279, grey)]
+            {
+                tiff.extend(tag.to_le_bytes());
+                tiff.extend(4_u16.to_le_bytes());
+                tiff.extend(1_u32.to_le_bytes());
+                tiff.extend(value.to_le_bytes());
+            }
+            tiff.extend(if last { 0 } else { pixels + grey }.to_le_bytes());
+            tiff.extend(std::iter::repeat_n(120, grey as usize));
+        }
+        let path = temp("two-ways-pages.tiff");
+        std::fs::write(&path, tiff).unwrap();
+        opens(&path, (30, 10));
+        // Forty by thirty, its first picture ten by ten.
+        let part = image::RgbaImage::from_pixel(10, 10, image::Rgba([200, 30, 30, 255]));
+        let mut gif = Vec::new();
+        image::codecs::gif::GifEncoder::new(&mut gif).encode_frame(image::Frame::new(part)).unwrap();
+        gif[6..10].copy_from_slice(&[40, 0, 30, 0]);
+        let path = temp("two-ways-part.gif");
+        std::fs::write(&path, gif).unwrap();
+        taken(&path);
+        load_picture(&path).unwrap();
+        // One of the photos of several pictures that come with a Mac, where there is one.
+        let shipped = std::fs::read_dir("/System/Library/Desktop Pictures").into_iter().flatten().flatten();
+        if let Some(path) = shipped.map(|file| file.path()).find(|path| extension(path) == "heic") {
+            taken(&path);
+            read_picture(&path, 640, false, &Wanted::default()).unwrap();
+        }
     }
 
     #[test]
