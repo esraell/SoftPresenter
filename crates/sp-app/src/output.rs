@@ -1130,6 +1130,46 @@ fn next_ndi_due(due: Option<Instant>, now: Instant, frame: Duration) -> Instant 
     }
 }
 
+/// What a step of a fade or a build that has just been drawn says of when the next is due.
+#[derive(Clone, Copy, Debug)]
+struct Paced {
+    /// A window was given its picture: its next one is waited for, which paces the steps.
+    window: bool,
+    /// The steps are for a window too, even if it was given nothing (covered, its display
+    /// asleep, its next picture late): it is looked for again soon.
+    windows_step: bool,
+    /// When NDI and DeckLink are owed their next picture of a fade.
+    ndi_due: Option<Instant>,
+    /// How often a playing video is looked at for a new picture, which moves through a fade.
+    video: Option<Duration>,
+    /// When the fade ends.
+    ends: Option<Instant>,
+}
+
+impl Paced {
+    /// When the next step is due, the one before having begun at `began`; `None` when a window
+    /// paces it. Never sooner than [`next_picture::STILL_WAIT`] after that one, whatever the
+    /// screens are doing: no fade takes a whole processor core.
+    fn next_step(self, began: Instant) -> Option<Instant> {
+        if self.window {
+            return None;
+        }
+        let soonest = began + next_picture::STILL_WAIT;
+        if self.windows_step {
+            return Some(soonest);
+        }
+        // Only NDI and DeckLink are drawn for: a step for each picture they are owed.
+        let mut due = self.ndi_due.unwrap_or(began + Duration::from_millis(16));
+        if let Some(poll) = self.video {
+            due = due.min(began + poll);
+        }
+        if let Some(ends) = self.ends {
+            due = due.min(ends);
+        }
+        Some(due.max(soonest))
+    }
+}
+
 /// One NDI source as a drawing finds it: whether a picture is wanted for it, and whether it
 /// shows the show its own way (a stage screen, one being identified, one with a look or a
 /// theme of its own, one whose key another source sends) and so needs a picture of its own.
@@ -2943,6 +2983,8 @@ struct Output {
     /// is, which still holds the last drawing's, but is what the window will show first in
     /// this drawing (see `screen_pictures`).
     windows_behind: Option<Behind>,
+    /// When the next step of a fade or a build is due, if no window paces it (`pace_steps`).
+    step_due: Option<Instant>,
     /// What draws the windows' X, one for each format of window (see `add_surface`), and when
     /// an X that couldn't be shown is tried again.
     close_marks: Vec<Arc<sp_render::CloseMark>>,
@@ -3659,6 +3701,7 @@ impl Output {
             preview_fade: None,
             preview_screen: None,
             windows_behind: None,
+            step_due: None,
             close_marks: Vec::new(),
             close_again_at: None,
             blitters: Vec::new(),
@@ -3707,15 +3750,30 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
         if waiting.is_none() {
             output.draw_again_if_due();
         }
-        // While a fade is under way, look for messages without waiting, so it keeps moving;
-        // otherwise sleep until there is one.
+        // While a fade is under way, look for messages without waiting, so it keeps moving (a
+        // window's next picture paces it, or `step_due` where none does); otherwise sleep until
+        // there is one.
         let first = if waiting.is_some() {
             waiting
         } else if output.fading.is_some() || output.building() || output.scrolling() || output.identify_breathing() {
-            match rx.try_recv() {
-                Ok(msg) => Some(msg),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => return,
+            match output.step_in() {
+                None => match rx.try_recv() {
+                    Ok(msg) => Some(msg),
+                    Err(TryRecvError::Empty) => None,
+                    Err(TryRecvError::Disconnected) => return,
+                },
+                Some(wait) => match output.idle_for(wait, rx) {
+                    Ok(msg) => Some(msg),
+                    // Woken before the step: an NDI picture may be back from the GPU.
+                    Err(RecvTimeoutError::Timeout) if output.step_in().is_some() => {
+                        output.round.begin_part();
+                        output.finish_ndi();
+                        output.end_round();
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                },
             }
         } else if output.ndi_waiting() {
             // NDI pictures on their way back from the GPU are looked for every couple of
@@ -3839,29 +3897,19 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
         };
         let Some(first) = first else {
             // Drawing waits for the screen's next refresh, which paces the fade and the builds.
+            let began = Instant::now();
             if output.fading.is_some() {
                 output.step_fade();
+                output.pace_steps(began);
                 // A window was uncovered during the fade: now that it has ended, every screen
                 // is drawn again (see `Output::uncovered`).
                 if output.fading.is_none() && std::mem::take(&mut output.draw_when_faded) {
                     output.draw(false);
                 }
-                // With no window to wait for (only NDI or DeckLink fade), a pause paces the
-                // steps, as a covered window's does.
-                if output.targets.is_empty() {
-                    let pausing = Instant::now();
-                    std::thread::sleep(next_picture::STILL_WAIT);
-                    output.held.since(Part::Pause, For::Nothing, pausing);
-                }
             } else {
                 output.take_video_picture();
                 output.draw(false);
-                // With no window to wait for (only NDI), keep to about the screens' pace.
-                if output.targets.is_empty() {
-                    let pausing = Instant::now();
-                    std::thread::sleep(Duration::from_millis(16));
-                    output.held.since(Part::Pause, For::Nothing, pausing);
-                }
+                output.pace_steps(began);
             }
             continue;
         };
@@ -6569,6 +6617,31 @@ impl Output {
             && !self.scrolling()
             && !self.identify_breathing()
             && !self.ndi_waiting()
+    }
+
+    /// After a step of a fade, a build or a scrolling line begun at `began`: when the next is
+    /// due, if no window was given a picture, whose wait for the display is what paces them.
+    fn pace_steps(&mut self, began: Instant) {
+        let paced = Paced {
+            window: self.round.presented,
+            windows_step: !self.targets.is_empty()
+                && (self.fading.is_none()
+                    || self.targets.iter().any(|target| target.fade.is_some())
+                    || !self.stage_following_fades().is_empty()),
+            ndi_due: self.ndi_fade_due.filter(|_| self.fading.is_some()),
+            video: self.plays_video().then(|| self.video_poll()),
+            ends: self.fading.map(|(started, look)| started + Duration::from_secs_f32(look.duration().max(0.0))),
+        };
+        self.step_due = paced.next_step(began);
+    }
+
+    /// How long to wait now for the next step (`pace_steps`); `None` when it is due, or a window's
+    /// next picture paces it. In short waits: every couple of milliseconds while an NDI picture is
+    /// on its way back from the GPU, and never so long that Windows ends one at its own tick, up
+    /// to 15.6 ms late (`wants_fine_timer`), which would send a fade's pictures unevenly.
+    fn step_in(&self) -> Option<Duration> {
+        let wait = self.step_due?.checked_duration_since(Instant::now()).filter(|wait| !wait.is_zero())?;
+        Some(wait.min(if self.ndi_waiting() { Duration::from_millis(2) } else { VIDEO_POLL }))
     }
 
     fn video_poll(&self) -> Duration {
@@ -10557,6 +10630,33 @@ mod tests {
         assert!(!fade_owes_ndi(false, None, false));
         assert!(fade_owes_ndi(false, Some(ms(500)), true));
         assert!(!fade_owes_ndi(false, Some(ms(500)), false));
+    }
+
+    #[test]
+    fn a_step_no_window_paces_waits_for_ndis_next_picture_and_never_spins() {
+        let began = Instant::now();
+        let ms = Duration::from_millis;
+        let ndi = Paced {
+            window: false,
+            windows_step: false,
+            ndi_due: Some(began + ms(33)),
+            video: None,
+            ends: Some(began + ms(500)),
+        };
+        assert_eq!(Paced { window: true, ..ndi }.next_step(began), None, "the display paces it");
+        // Only NDI fades, whatever windows stand beside it.
+        assert_eq!(ndi.next_step(began), Some(began + ms(33)));
+        // The last step comes as the fade ends, and a video's pictures move through it.
+        assert_eq!(Paced { ends: Some(began + ms(20)), ..ndi }.next_step(began), Some(began + ms(20)));
+        assert_eq!(Paced { video: Some(ms(10)), ..ndi }.next_step(began), Some(began + ms(10)));
+        // A window that is given no picture (covered, asleep, late) is looked for again soon.
+        let soon = Some(began + next_picture::STILL_WAIT);
+        assert_eq!(Paced { windows_step: true, ..ndi }.next_step(began), soon);
+        // Never at once, even with everything overdue; a build on NDI alone at the screens' pace.
+        let overdue = Paced { ndi_due: Some(began), video: Some(ms(0)), ends: Some(began), ..ndi };
+        assert_eq!(overdue.next_step(began), soon);
+        assert!(wants_fine_timer(Some(VIDEO_POLL)), "a wait for a step (`step_in`) ends in time on Windows");
+        assert_eq!(Paced { ndi_due: None, ends: None, ..ndi }.next_step(began), Some(began + ms(16)));
     }
 
     #[test]

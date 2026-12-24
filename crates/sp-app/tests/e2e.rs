@@ -8431,6 +8431,83 @@ fn a_window_uncovered_during_a_fade_never_cuts_the_fade_short() {
     }
 }
 
+/// An audience screen on NDI fades while the only window is a stage screen's, which doesn't: the
+/// fade's steps keep NDI's pace. Nothing paced them then, only a fade with no window at all, and
+/// for the length of every fade the screens' thread went round as fast as it could (300 000 times
+/// in 0.2 s on an M1). A slide asked for in the middle of a fade is heard, and the last picture
+/// sent is the new slide whole.
+#[test]
+fn a_fade_on_ndi_beside_a_window_that_does_not_fade_keeps_ndis_pace() {
+    let name = "a_fade_on_ndi_beside_a_window_that_does_not_fade_keeps_ndis_pace";
+    let Some(run) = Run::new(name) else { return };
+    // The third slide looks like the first, the second is much the brighter.
+    let words = song_text(&[("Verse 1", "I"), ("Verse 2", "MMMMMM\nMMMMMM\nMMMMMM"), ("Verse 3", "I")]);
+    let file = run.file("Brighter.txt");
+    std::fs::write(&file, words).expect("the song's file");
+    let copy = run.start(&[
+        ("SOFTPRESENTER_NDI", "Stream"),
+        ("SOFTPRESENTER_PRETEND_NDI", "2"),
+        ("SOFTPRESENTER_NDI_SAMPLE", "0,0,1920,1080"),
+    ]);
+    if draws_in_software(&copy) {
+        say_skipped(name, "this computer draws in software, too slowly for a fade to have steps");
+        copy.quit().assert_clean(&run);
+        return;
+    }
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["settings", "set", "transition=dissolve:1"]);
+    copy.ok(&["screen", "add", "stage", "Band", "on", "window"]);
+    copy.ok(&["screen", "set", "Screen 1", "output=off"]);
+    std::thread::sleep(Duration::from_millis(1000));
+    // How bright each picture sent since a place in the log was.
+    let sent_since = |from: usize| -> Vec<f64> {
+        let log = run.log();
+        log.get(from..)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.split_once("the NDI picture of the audience screen ")?.1.split_once(" is "))
+            .filter_map(|(_, mean)| mean.trim().parse().ok())
+            .collect()
+    };
+    let fades =
+        || -> Vec<String> { run.log().lines().filter(|line| line.contains(" fade of ")).map(str::to_owned).collect() };
+    let wait_until = |done: &dyn Fn() -> bool| {
+        let began = Instant::now();
+        while !done() && began.elapsed() < Duration::from_secs(15) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        done()
+    };
+    copy.ok(&["go", "Brighter"]);
+    assert!(wait_until(&|| !fades().is_empty()), "the first fade never ended{}", run.context());
+    std::thread::sleep(Duration::from_millis(700));
+    let first = *sent_since(0).last().unwrap_or_else(|| panic!("NDI was sent nothing{}", run.context()));
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    std::thread::sleep(Duration::from_millis(300));
+    copy.ok(&["next"]);
+    let whole = |mean: f64| (mean - first).abs() < 0.01;
+    let ended = fades().len();
+    assert!(wait_until(&|| fades().len() > ended), "the last fade never ended{}", run.context());
+    assert!(
+        wait_until(&|| sent_since(from).last().is_some_and(|mean| whole(*mean))),
+        "the last picture sent is not the new slide whole ({first}): {:?}{}",
+        sent_since(from),
+        run.context()
+    );
+    copy.quit().assert_clean(&run);
+    let fades = fades();
+    say(&format!("fades on NDI beside a stage screen's window:\n{}", fades.join("\n")));
+    for fade in &fades {
+        let steps = fade
+            .split_once(" drew ")
+            .and_then(|(_, rest)| rest.split(' ').next()?.parse::<u32>().ok())
+            .unwrap_or_else(|| panic!("no count of steps: {fade}"));
+        // About 30 are owed in a second; a late thread may add a few.
+        assert!(steps <= 70, "{steps} steps: {fade}{}", run.context());
+    }
+}
+
 /// What a stage screen on NDI was sent, picture by picture, from the log of a copy started with
 /// `SOFTPRESENTER_NDI_SAMPLE` naming two parts of the picture: how bright the first was (here the
 /// picture of the audience screen on the stage layout), and the second (the stage's own words).
