@@ -268,6 +268,7 @@
   "remote.refused.undo_editing": "Am Computer wird gerade ein Lied bearbeitet. Mach die Änderung dort rückgängig oder warte, bis der Editor geschlossen ist.",
   "remote.media.added": "{name} wurde zur Mediathek hinzugefügt.",
   "remote.media.deleted_file": "Aus der Mediathek gelöscht: {name}. Die Datei wurde auch von diesem Computer gelöscht.",
+  "remote.media.deleted_file_later": "Aus der Mediathek gelöscht: {name}. Die Datei kann gerade nicht von diesem Computer gelöscht werden: SoftPresenter versucht es eine Minute lang erneut.",
   "remote.media.on_screen": "{name} ist gerade auf den Bildschirmen. Nimm es erst herunter, dann lösche es.",
   "remote.upload.signed_out": "Melde dich erneut an, um von hier aus Bilder und Videos hinzuzufügen.",
   "remote.upload.role": "Dieses Gerät kann keine Bilder und Videos hinzufügen.",

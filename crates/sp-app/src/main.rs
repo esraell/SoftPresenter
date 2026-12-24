@@ -354,6 +354,24 @@ fn media_for_screens<V, F, M: Clone>(
     }
 }
 
+/// How long a file is, and when it was written: another of the same name differs in one of them.
+type FileThen = (u64, std::time::SystemTime);
+
+/// [`FileThen`] of a plain file; none for a link, a folder or nothing.
+fn file_then(path: &std::path::Path) -> Option<FileThen> {
+    let meta = std::fs::symlink_metadata(path).ok().filter(std::fs::Metadata::is_file)?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+/// A file sent from a page that couldn't be deleted yet, as it was then: tried again at `next`, `wait`
+/// after the last time.
+struct SentFile {
+    path: std::path::PathBuf,
+    then: FileThen,
+    next: Instant,
+    wait: Duration,
+}
+
 /// Waits, a second at most, until the video players let go have ended their FFmpeg, as the
 /// app quits; the log says if some hadn't.
 fn wait_for_videos_let_go() {
@@ -4516,9 +4534,8 @@ struct App {
     came_with_songs: HashSet<Uuid>,
     unread_with_songs: Vec<String>,
     /// Files sent from a page to be deleted that another program (or a player letting go of them) has
-    /// open, which Windows doesn't let go meanwhile; and since when (`tick_sent_files`).
-    sent_to_delete: Vec<(std::path::PathBuf, Instant)>,
-    sent_looked: Instant,
+    /// open, which Windows doesn't let go meanwhile (`tick_sent_files`).
+    sent_to_delete: Vec<SentFile>,
     /// The small settings files' saves, handed to the library's writer at most every
     /// `writer::PACE` each, so the window never waits for the disk.
     paced: writer::Paced,
@@ -10605,6 +10622,15 @@ impl App {
                         {
                             self.unread_with_songs.push(item.name.clone());
                         }
+                        // A video its check has played can be shown without its still: it stays up, and
+                        // its media playlist goes on.
+                        let shows = self.running.as_ref().is_some_and(|running| {
+                            let item = self.show.media().get(index);
+                            item.is_some_and(|item| running.home_state.files.unavailable(&item.path).is_none())
+                        });
+                        if shows {
+                            continue;
+                        }
                         // On screen already (asked for before its file was found to be missing,
                         // at the start): taken off, as the item leaving the bin took it off. Another
                         // asked for since still comes.
@@ -10728,46 +10754,62 @@ impl App {
     /// Deletes a file sent from a page that nothing shows any more. Not while a bin item still
     /// does, nor while a slide does (a video placed on one is named where it is), nor while it
     /// waits for FFmpeg to be added, and never through a link. A file anywhere else stays.
-    /// One that can't be deleted yet is tried again for a while.
+    /// One that can't be deleted yet is tried again for a while, and once as the app quits. If the
+    /// app ends before, the file stays, and the next start's log names it (`say_left_uploads`).
     pub(crate) fn delete_sent_file(&mut self, path: &std::path::Path) {
-        if let Err(e) = self.try_delete_sent_file(path) {
+        let Some(then) = file_then(path) else { return };
+        if let Err(e) = self.try_delete_sent_file(path, then) {
             applog::event("media", &format!("could not delete {} yet: {e}", path.display()));
-            if !self.sent_to_delete.iter().any(|(waits, _)| waits == path) {
-                self.sent_looked = Instant::now();
-                self.sent_to_delete.push((path.to_owned(), self.sent_looked));
-            }
+            self.sent_to_delete.retain(|file| file.path != path);
+            let wait = Duration::from_secs(1);
+            self.sent_to_delete.push(SentFile { path: path.to_owned(), then, next: Instant::now() + wait, wait });
         }
+    }
+
+    /// Whether this file is one of those tried again.
+    pub(crate) fn deletes_later(&self, path: &std::path::Path) -> bool {
+        self.sent_to_delete.iter().any(|file| file.path == path)
     }
 
     /// Tries again to delete the files sent from a page that couldn't be deleted as their items left the
-    /// bin. Says when to look again.
+    /// bin: after 1, 2, 4, 8, 16 and 32 seconds, a minute in all, as each try may look through the whole
+    /// library on the window's thread. Says when to look again.
     fn tick_sent_files(&mut self) -> Option<Instant> {
-        const EVERY: Duration = Duration::from_secs(1);
-        const FOR: Duration = Duration::from_secs(60);
-        if self.sent_to_delete.is_empty() {
-            return None;
-        }
+        const LONGEST: Duration = Duration::from_secs(32);
         let now = Instant::now();
-        if now >= self.sent_looked + EVERY {
-            self.sent_looked = now;
-            for (path, since) in std::mem::take(&mut self.sent_to_delete) {
-                match self.try_delete_sent_file(&path) {
-                    Ok(()) => {}
-                    Err(_) if now < since + FOR => self.sent_to_delete.push((path, since)),
-                    Err(e) => applog::problem("media", &format!("could not delete {}: {e}", path.display())),
-                }
+        let (due, later): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.sent_to_delete).into_iter().partition(|file| now >= file.next);
+        self.sent_to_delete = later;
+        for mut file in due {
+            let Err(e) = self.try_delete_sent_file(&file.path, file.then) else { continue };
+            if file.wait >= LONGEST {
+                applog::problem("media", &format!("could not delete {}: {e}", file.path.display()));
+                continue;
             }
+            file.wait *= 2;
+            file.next = now + file.wait;
+            self.sent_to_delete.push(file);
         }
-        (!self.sent_to_delete.is_empty()).then(|| self.sent_looked + EVERY)
+        self.sent_to_delete.iter().map(|file| file.next).min()
     }
 
-    /// Fine too when it is to stay, or has gone already.
-    fn try_delete_sent_file(&self, path: &std::path::Path) -> std::io::Result<()> {
+    /// The last try, as the app quits, once its players have let their files go.
+    fn delete_sent_files_left(&mut self) {
+        for file in std::mem::take(&mut self.sent_to_delete) {
+            if let Err(e) = self.try_delete_sent_file(&file.path, file.then) {
+                applog::problem("media", &format!("could not delete {}: {e}", file.path.display()));
+            }
+        }
+    }
+
+    /// Fine too when it is to stay, has gone already, or is another file by now, of the same name. (The
+    /// look through the library comes last: it is the long one.)
+    fn try_delete_sent_file(&self, path: &std::path::Path, then: FileThen) -> std::io::Result<()> {
         if !media::uploads_folder().is_some_and(|folder| media::is_sent(path, &folder))
             || self.show.media().iter().any(|item| item.path == path)
             || self.waits_for_ffmpeg(path)
+            || file_then(path) != Some(then)
             || self.placed_somewhere(path)
-            || !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
         {
             return Ok(());
         }
@@ -11376,7 +11418,8 @@ impl App {
             && let Some(item) = self.show.media().iter().find(|item| item.id == id)
         {
             let still = self.bin_pictures.small(id);
-            match images::for_the_editor(item, still, || state.media_refusal(item)) {
+            let without = state.files.picture_refused(&item.path);
+            match images::for_the_editor(item, still, without, || state.media_refusal(item)) {
                 Ok(picture) => state.picture_to_add.push(picture),
                 Err(problem) => state.notices.trouble(problem),
             }
@@ -19058,6 +19101,7 @@ impl App {
         self.remote.stop_announcing();
         reports::wait_saved();
         wait_for_videos_let_go();
+        self.delete_sent_files_left();
         // No turn of the event loop is left: WebView2's browsers get their moment here.
         #[cfg(windows)]
         sp_video::web::shutdown_windows();
@@ -19243,6 +19287,7 @@ impl App {
         // FFmpeg's programs end with their players (let go without waiting, see
         // `sp_video::wait_for_players_let_go`): waited for here, briefly, so none outlives the app.
         wait_for_videos_let_go();
+        self.delete_sent_files_left();
         // A newer version the operator said yes to goes in once the app has gone.
         self.install_update_at_quit();
         // All done: nothing is left for `exiting` to do.
@@ -21864,7 +21909,6 @@ fn main() -> ExitCode {
         came_with_songs: HashSet::new(),
         unread_with_songs: Vec::new(),
         sent_to_delete: Vec::new(),
-        sent_looked: Instant::now(),
         paced: writer::Paced::default(),
         announcing: None,
         announcement_not_started: None,

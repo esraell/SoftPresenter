@@ -17827,13 +17827,25 @@ fn a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_rea
         assert!(place() > before + 1.0, "{layer}: and plays on from {before}{}", run.context());
         assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Sent.mkv"]));
         // Out of the way for the next. Its file can't be deleted at first, as on Windows while a player has
-        // it open: it goes once it can be.
+        // it open: it goes once it can be. (Nothing keeps root from it, so for root the file goes at once.)
         let folder = kept.parent().expect("its folder");
         std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o555)).expect("its folder's permissions");
         copy.ok(&["clear", "all"]);
-        copy.ok(&["media", "delete", "Sent.mkv", "--yes"]);
+        let said = copy.ok(&["media", "delete", "Sent.mkv", "--yes"]).text;
+        let waits = kept.exists();
+        assert_eq!(waits, said.contains("tries again for a minute"), "{said}");
+        // Another file of the same name by then isn't the one to be deleted.
+        let another = waits && layer == "announcements";
+        if another {
+            std::fs::write(&kept, b"another file").expect("another file in its place");
+        }
         std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).expect("its folder's permissions");
-        wait_until(&run, "the file gone, as its item has", Duration::from_secs(10), || !kept.exists());
+        if another {
+            std::thread::sleep(Duration::from_secs(3));
+            assert_eq!(std::fs::read(&kept).expect("still there"), b"another file");
+        } else {
+            wait_until(&run, "the file gone, as its item has", Duration::from_secs(10), || !kept.exists());
+        }
     }
     copy.quit().assert_clean(&run);
 }
