@@ -2978,6 +2978,7 @@ body.dash .vd-steps .vk { padding: 0 4px; } body.dash .vd-steps .vd-so { flex: 1
 
 /* the handle does not carry the file's name (it can be any length: the owner, 9 December); the name is the first line inside, cut with … when long */
 body.dash .vd-handle b { font: 600 9.5px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--ink); flex: none; } body.dash .vd-handle .vd-then { margin-right: auto; border-right: 0; padding-right: 0; }
+body.dash .vd-handle .sp { flex: 1; }
 body.dash .vd-handle .vd-then::before { content: '·'; margin-right: 8px; }
 body.dash .vd-file b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; color: var(--ink); }
 

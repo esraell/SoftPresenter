@@ -1221,6 +1221,18 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
       media({ ndi_muted: false, input: { id: 'nclip1', state: 'none', since: null, volume: 40 } }); await wait(60);
       ok('one that sent a picture and stopped is without one again', line() === 'No picture from Chapel 1' && !lit() && !/\d/.test(big()));
       media({ ndi_muted: false, input: { id: 'nclip2', state: 'showing', since: serverNow(), volume: 40 } }); await wait(60); nothing('told of another item only');
+      // a camera at the computer, which the app never lists among its sources: named, and nothing said of it, whatever NDI does here
+      const cam = kind => ({ id: 'ncam', number: 83, name: 'Chapel 1', kind: 'input', poster: null, input: { id: 'nincam', name: 'Chapel 1', computer: '', ...(kind ? { kind } : {}) } });
+      for (const kind of ['device', '']) for (const inputs of [{ ndi: 'none', sources: [] }, found(1)]) {
+        change({ bin: { ...was.bin, by_id: true, items: [...((was.bin || {}).items || []), cam(kind)] }, inputs, media: { ...none, showing: { id: 'ncam', name: 'Chapel 1' }, ndi_muted: false } }); await wait(60);
+        const t = tile('ncam'), c = [...says(t), ...says(q('#pgFoot'))].filter(x => CLAIM.test(x) || /NDI|installed/.test(x));
+        ok(`a camera at the computer (${kind || 'an app that doesn’t say so'}, NDI ${inputs.ndi}): its name and kind, no more${c.length ? ` (it says: ${c.join('; ')})` : ''}`, !c.length && t.querySelector('.ndi-b').textContent.trim() === 'Video input' && !t.querySelector('.ndi-b i') && !t.classList.contains('ndi-off') && /Chapel 1/.test(t.textContent)); }
+      change({ bin: { ...was.bin, by_id: true, items: [...((was.bin || {}).items || []), cam('device')] }, media: { ...none, showing: { id: 'ncam', name: 'Chapel 1' }, ndi_muted: false, input: { id: 'ncam', state: 'showing', since: serverNow(), volume: 40 } } }); await wait(60);
+      const cam2 = lit() && handle() === 'Live' && !/NDI/.test(tile('ncam').textContent + q('#pgFoot').textContent) && !!tile('ncam').querySelector('.ndi-b i');
+      // a network source whose name has no computer, gone from the network: named so, and the page still draws
+      for (const inputs of [{ ndi: 'none', sources: [] }, found(1)]) { change({ bin: { ...was.bin, by_id: true, items: [...((was.bin || {}).items || []), cam('network')] }, inputs, media: { ...none, showing: { id: 'ncam', name: 'Chapel 1' }, ndi_muted: false } }); await wait(60);
+        ok(`a network source with no computer’s name that isn’t there (NDI ${inputs.ndi}) is said not to be, on its tile`, tile('ncam').querySelector('.ndi-b').textContent.trim() === (inputs.ndi === 'none' ? 'NDI not installed' : 'Not sending') && /Chapel 1/.test(q('#pgFoot').textContent)); }
+      ok('a camera showing is Live and still no NDI source', cam2);
     } finally { if (state.inOpen) A.inFold(); if (state.sheet) closeSheet(); change({ bin: was.bin, media: was.media, inputs: was.inputs || { ndi: 'looking', sources: [] }, live: was.live }); if (phApp() && tab) A.phTab([tab]); await wait(60); }
   });
   await run('What the app’s test of the page found (14 December)', async () => {

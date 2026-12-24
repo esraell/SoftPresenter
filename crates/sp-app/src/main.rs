@@ -8153,7 +8153,8 @@ impl App {
             return None;
         }
         let signal = video_inputs::Signal::of(view, source, self.ndi.ready_for_screens(source));
-        Some((item.id, video_inputs::PageSignal::of(signal, self.ndi_media_wait.waits_for(source))))
+        let waiting = self.ndi_media_wait.waits_for(source, self.ndi.connecting(source, Instant::now()));
+        Some((item.id, video_inputs::PageSignal::of(signal, waiting)))
     }
 
     fn sync_ndi_sound(&mut self) {

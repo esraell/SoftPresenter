@@ -239,7 +239,8 @@ function songObject(key, title, more) {
 }
 // The video inputs the app finds (parts.inputs, 16 December): its NDI sources, by name only (no picture of each comes to the
 // page), each with the app's page id for it, which is all a page sends back. The sample's sources and capture cards go; a tile's
-// source the app doesn't find now is still named, from the bin. A camera or capture card on the app's computer isn't offered.
+// source the app doesn't find now is still named, from the bin. A camera or capture card on the app's computer isn't offered, and
+// not being listed says nothing of its tile (inputKind; '' from an app that doesn't say the kind, of one it names no computer for).
 function remoteInputs() {
   const X = REMOTE.parts.inputs || {}, found = (Array.isArray(X.sources) ? X.sources : []).filter(x => x && okId(x.id));
   NDI_SOURCES.length = 0; CARD_INPUTS.length = 0;
@@ -247,10 +248,10 @@ function remoteInputs() {
   const air = found.find(x => x.airplay), A2 = X.airplay || {};
   state.airplay = air ? { id: air.id, on: !!A2.on, how: String(A2.how || ''), device: A2.device ? String(A2.device) : '', atOnce: !!A2.at_once, letIn: !!A2.let_in } : null;
   for (const x of found) if (!x.airplay) NDI_SOURCES.push({ id: x.id, name: String(x.name || x.source || ''), host: String(x.computer || '') });
-  for (const m of DOC.media) if (m.input && !(air && m.input === air.id) && !NDI_SOURCES.some(n => n.id === m.input)) NDI_SOURCES.push({ id: m.input, name: m.inputName, host: m.inputFrom });
+  for (const m of DOC.media) if (m.input && m.inputKind === 'network' && !(air && m.input === air.id) && !NDI_SOURCES.some(n => n.id === m.input)) NDI_SOURCES.push({ id: m.input, name: m.inputName, host: m.inputFrom });
   state.ndi = X.ndi === 'none' ? 'none' : X.ndi === 'found' ? 'found' : 'looking';
   state.ndiEmpty = false; state.noCards = true;
-  state.ndiLost = state.ndi === 'found' ? DOC.media.filter(m => m.input && !found.some(x => x.id === m.input)).map(m => m.input) : [];
+  state.ndiLost = state.ndi === 'found' ? DOC.media.filter(m => m.input && m.inputKind === 'network' && !found.some(x => x.id === m.input)).map(m => m.input) : [];
   if (state.sheet && state.sheet.key === 'inputPick') inputSheet(state.sheet.inputFor);
 }
 // The window that chooses a video input asks the app to look (`inputs`), and again every few seconds while it is
@@ -271,7 +272,7 @@ function remoteApply(all, changed = []) {
     DOC.media = ((P.bin || {}).items || []).filter(b => okId(b.id)).map(b => ({ id: b.id, num: b.number, name: b.name, bg: '#151515', poster: b.poster || null, video: b.kind === 'video', length: 0, loop: !!b.loop, scaling: b.fit === 'fit' ? 'Scale to Fit' : 'Scale to Fill',
       refused: typeof b.refused === 'string' ? b.refused : '',      /* why it can't be shown now, in the app's words */
       sent: b.sent === true,      /* sent from a page: its file goes with it when it is deleted (16 December) */
-      ...(b.input && okId(b.input.id) ? { input: b.input.id, inputName: String(b.input.name || b.name || ''), inputFrom: String(b.input.computer || ''), bg: '#262626' } : {}) }));      /* a video input: the app's page id for its source (16 December) */
+      ...(b.input && okId(b.input.id) ? { input: b.input.id, inputName: String(b.input.name || b.name || ''), inputFrom: String(b.input.computer || ''), inputKind: ['network', 'device', 'airplay'].includes(b.input.kind) ? b.input.kind : b.input.computer ? 'network' : '', bg: '#262626' } : {}) }));      /* a video input: the app's page id for its source (16 December) */
     DOC.mediaPlaylists = ((P.bin || {}).playlists || []).filter(p => okId(p.id)).map(p => ({ id: p.id, name: p.name, items: (Array.isArray(p.items) ? p.items : []).map(x => x && typeof x === 'object' ? x.id : x).filter(okId), follow: null }));      // the app sends each playlist's items (15 December)
   }
   if (has('inputs') || has('bin')) remoteInputs();

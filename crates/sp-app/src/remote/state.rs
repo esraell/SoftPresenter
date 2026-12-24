@@ -203,7 +203,7 @@ fn media_look(item: &MediaItem, read: bool) -> String {
 /// `by_id` says that `media show`, `media delete`, `media move` and the other commands that name a
 /// bin item take its `id` (a page should send that, not the number, which changes when the bin is
 /// put in another order). A video input (an NDI source, or a camera or capture card on this
-/// computer) has `input` (its page id, short name and computer) and no poster: it has no picture
+/// computer) has `input` (its page id, short name, computer and kind) and no poster: it has no picture
 /// of its own to draw.
 ///
 /// `read` says whether an item's picture has been read, and `refused` why it can't be shown now, as
@@ -225,7 +225,7 @@ fn bin_part<'a>(
         let poster = source.is_none().then(|| format!("/thumb/{id}/usual/{}.jpg", media_look(item, read(item))));
         let input = source.map(|source| {
             json!({"id": crate::ndi_in::page_id(source), "name": sp_model::ndi_short_name(source),
-                   "computer": sp_model::ndi_computer(source)})
+                   "computer": sp_model::ndi_computer(source), "kind": crate::ndi_in::page_kind(source)})
         });
         // A picture or video sent from a page is deleted with its item: the page says so first.
         let sent = uploads.is_some_and(|folder| crate::media::is_sent(&item.path, folder));
@@ -1683,6 +1683,23 @@ mod tests {
             (5_000, &json!(items[4_999].id)),
             "one that isn't in the bin is left out"
         );
+    }
+
+    /// A page is told what kind of input each tile has: `inputs` lists no camera or capture card,
+    /// so one missing there is no source that stopped sending.
+    #[test]
+    fn an_input_in_the_bin_says_what_kind_it_is() {
+        let tile = |source: &str| {
+            let mut item = MediaItem::new("Input".to_owned(), "/bin/input".into());
+            item.ndi = Some(sp_model::NdiMedia { source: Some(source.to_owned()), ..Default::default() });
+            item
+        };
+        let camera = sp_model::capture_source("usb", "Pulpit", "1");
+        let items = [tile("HALL-PC (Camera 1)"), tile(&camera), tile(sp_model::AIRPLAY_SOURCE)];
+        let part = bin_part(&items, |_| false, |_| None, None, &[]);
+        let kinds: Vec<_> = (0..3).map(|n| part["items"][n]["input"]["kind"].clone()).collect();
+        assert_eq!(kinds, ["network", "device", "airplay"]);
+        assert_eq!(part["items"][1]["input"]["name"], "Pulpit");
     }
 
     /// The parts that grow with the library are made for a reader that reads them, and for one
