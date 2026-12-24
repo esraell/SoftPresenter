@@ -421,6 +421,10 @@ pub struct Renderer {
     // SoftPresenter: how many frames drawn with the early stages on the processor the GPU has
     // not finished yet (see `Renderer::render_on_processor`).
     frames_ahead: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    // SoftPresenter: whether what is drawn now is drawn aside (see `Renderer::set_aside`), and
+    // how many frames drawn so the GPU has not finished yet.
+    aside: bool,
+    asides_ahead: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     // SoftPresenter: how long this renderer has waited for the GPU, in all, reading back the
     // counters of frames it had to check (see `gpu_waited`).
     gpu_waited: std::time::Duration,
@@ -630,6 +634,8 @@ impl Renderer {
             learnt_wait: std::time::Duration::ZERO,
             left_behind: None,
             frames_ahead: std::sync::Arc::default(),
+            aside: false,
+            asides_ahead: std::sync::Arc::default(),
             gpu_waited: std::time::Duration::ZERO,
             resolving: std::time::Duration::ZERO,
             #[cfg(feature = "debug_layers")]
@@ -696,6 +702,41 @@ impl Renderer {
         Ok(())
     }
 
+    /// SoftPresenter: whether the frames drawn from now on are drawn aside, and whether they were
+    /// until now. With the early stages on the processor a frame drawn aside never waits for the
+    /// GPU, and no other frame waits for it: the two kinds are counted apart. So a picture nobody
+    /// must wait for (the operator's preview) can share a renderer with ones that may not be late.
+    /// Ask [`Renderer::room_aside`] before drawing one, or they pile up. With every stage on the
+    /// GPU this changes nothing: a frame's own counters are waited for either way.
+    pub fn set_aside(&mut self, aside: bool) -> bool {
+        std::mem::replace(&mut self.aside, aside)
+    }
+
+    /// SoftPresenter: whether frames are drawn aside now (see [`Renderer::set_aside`]).
+    pub fn is_aside(&self) -> bool {
+        self.aside
+    }
+
+    /// SoftPresenter: whether the GPU has finished every frame drawn aside. Never waits: the
+    /// device is only asked how far it has got.
+    pub fn room_aside(&self, device: &Device) -> bool {
+        use std::sync::atomic::Ordering;
+        if self.asides_ahead.load(Ordering::Acquire) == 0 {
+            return true;
+        }
+        // (A device that has gone says so to whoever draws next.)
+        let _ = device.poll(wgpu::PollType::Poll);
+        self.asides_ahead.load(Ordering::Acquire) == 0
+    }
+
+    /// SoftPresenter: counts frames the GPU never finishes (`others`, and `asides` drawn aside)
+    /// for as long as what this gives back is kept. For tests of a GPU that stands still.
+    pub fn pretend_unfinished(&self, others: usize, asides: usize) -> impl Send + use<> {
+        let others = (0..others).map(|_| FrameAhead::new(&self.frames_ahead));
+        let asides = (0..asides).map(|_| FrameAhead::new(&self.asides_ahead));
+        others.chain(asides).collect::<Vec<_>>()
+    }
+
     /// SoftPresenter: draws a scene with every stage but the last run on the processor
     /// (`RendererOptions::use_cpu`), in Vello's single pass with its constant scratch sizes:
     /// the counters of stages run on the processor cannot be read back as the GPU's are.
@@ -732,7 +773,8 @@ impl Renderer {
         let give_up_at = waiting + self.allowed_wait();
         let in_time = loop {
             device.poll(wgpu::PollType::Poll)?;
-            if self.frames_ahead.load(Ordering::Acquire) < FRAMES_AHEAD {
+            // A frame drawn aside never waits: whoever draws it asked first (`room_aside`).
+            if self.aside || self.frames_ahead.load(Ordering::Acquire) < FRAMES_AHEAD {
                 break true;
             }
             if std::time::Instant::now() >= give_up_at {
@@ -806,7 +848,7 @@ impl Renderer {
             Ok(drawn) => {
                 // Counted until the GPU has finished it, or will never be asked to.
                 if drawn.is_ok() {
-                    let ahead = FrameAhead::new(&self.frames_ahead);
+                    let ahead = FrameAhead::new(if self.aside { &self.asides_ahead } else { &self.frames_ahead });
                     queue.on_submitted_work_done(move || drop(ahead));
                 }
                 drawn

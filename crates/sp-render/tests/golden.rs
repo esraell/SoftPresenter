@@ -4162,6 +4162,31 @@ fn the_early_stages_on_the_processor_draw_the_same_pictures() {
     eprintln!("kept between pictures with the early stages on the processor: {} MB", kept >> 20);
 }
 
+/// The graphics stand still with two pictures: a third is waited for and given up, but one
+/// painted aside (the operator's preview) is drawn at once; and one of those unfinished holds up
+/// nobody else, only the next painted aside.
+#[test]
+fn a_picture_painted_aside_waits_for_nothing_and_nothing_waits_for_it() {
+    let mut easel = easel_with_early_stages_on_processor();
+    let (_, scene) = heavy_scenes(640, 360, 1).swap_remove(0);
+    let expected = easel.paint(&scene, 640, 360).expect("paint");
+    easel.painter.wait_at_most(Some(std::time::Duration::from_millis(50)));
+    let stuck = easel.painter.pretend_unfinished(2, 0);
+    assert!(matches!(easel.paint(&scene, 640, 360), Err(sp_render::PaintError::NotNow(_))));
+    assert!(easel.painter.room_aside(&easel.device));
+    assert!(!easel.painter.set_aside(true));
+    let aside = easel.paint(&scene, 640, 360).expect("paint aside");
+    assert_same_picture("painted aside", &aside, &expected);
+    assert!(easel.painter.set_aside(false));
+    drop(stuck);
+    let stuck = easel.painter.pretend_unfinished(0, 1);
+    assert!(!easel.painter.room_aside(&easel.device));
+    easel.paint(&scene, 640, 360).expect("nothing waits for one painted aside");
+    drop(stuck);
+    easel.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    assert!(easel.painter.room_aside(&easel.device));
+}
+
 /// The painter keeps the stages' large working buffers from one picture to the next there, made
 /// zero again only as far as the stages' own counters say they wrote. So a light picture after
 /// a heavy one, one after a rest (which lets the buffers go) and the same one twice running are

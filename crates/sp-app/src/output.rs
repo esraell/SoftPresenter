@@ -877,6 +877,9 @@ struct Round {
     /// True once the GPU has been too slow with a picture of this drawing: the pictures after
     /// it are not asked for.
     slow: bool,
+    /// The same for a picture of the operator's preview, which says nothing of the screens':
+    /// the preview's after it are not asked for ([`Output::too_slow`]).
+    preview_slow: bool,
     /// True when any picture of this drawing was not painted, or not taken by its display.
     failed: bool,
     /// True when a picture of this drawing was shown in a window.
@@ -922,6 +925,18 @@ impl PretendSlow {
         Some(PretendSlow { left: count.trim().parse().ok()?, after })
     }
 }
+
+/// Testing aid: SOFTPRESENTER_PREVIEW_BUSY=<ms>@<seconds> has the graphics count as busy with
+/// the live preview's pictures for that long, from that many seconds after the start. Gives the
+/// two times after the start.
+fn pretend_preview_busy(asked: &str) -> Option<(Duration, Duration)> {
+    let (ms, after) = asked.split_once('@')?;
+    let after = Duration::try_from_secs_f32(after.trim().parse().ok()?).ok()?;
+    Some((after, after + Duration::from_millis(ms.trim().parse().ok()?)))
+}
+
+/// A picture of the live preview the graphics had no room for this long is said in the log.
+const PREVIEW_LATE: Duration = Duration::from_millis(250);
 
 /// Testing aid: SOFTPRESENTER_OUTPUT_PANIC=PLACE, PLACE:TIMES or either with @SLIDES (several
 /// with `;` between) makes the screens' thread panic at a place in its work, as a fault nobody
@@ -1211,6 +1226,13 @@ struct PreviewAsk {
 fn preview_parts(ask: &PreviewAsk, plays_video: bool, since_last: [Duration; 2], shown: bool) -> (bool, bool) {
     let [audience_soon, stage_soon] = since_last.map(|since| !ask.new_picture && preview_too_soon(plays_video, since));
     (ask.audience && !audience_soon, ask.stage && shown && (ask.for_time || !stage_soon))
+}
+
+/// Whether another second of the clock has begun after a wait of `waited` that began `into_second`.
+/// By what was really waited, not by what was asked for: a short wait that began just before the
+/// second can end after it, and the next wait is then for the second after.
+fn second_begun(into_second: Duration, waited: Duration) -> bool {
+    into_second + waited >= Duration::from_secs(1)
 }
 
 /// Whether the preview's picture would come too soon after its last, `since_last` ago, as a
@@ -3669,6 +3691,10 @@ struct Output {
     /// audience's, and that of the stage screen it looks at.
     ndi_debt: Debt,
     preview_debts: [Debt; 2],
+    /// Since when the graphics have had no room for the live preview's picture, and when a test
+    /// has them count as busy with it.
+    preview_behind: Option<Instant>,
+    pretend_busy: Option<(Duration, Duration)>,
     /// The drawing of the screens under way or just done: what became of its pictures.
     round: Round,
     /// Testing aids: pictures to give up as if the GPU were too slow, and when the thread
@@ -4756,6 +4782,9 @@ impl Output {
             ndi_trouble: crate::applog::Lasting::default(),
             ndi_debt: Debt::default(),
             preview_debts: [Debt::default(); 2],
+            preview_behind: None,
+            pretend_busy: crate::testing_aids::var("SOFTPRESENTER_PREVIEW_BUSY")
+                .and_then(|asked| pretend_preview_busy(&asked)),
             round: Round::default(),
             // Testing aid: SOFTPRESENTER_GPU_TOO_SLOW (see `PretendSlow`).
             pretend_slow: crate::testing_aids::var("SOFTPRESENTER_GPU_TOO_SLOW")
@@ -4915,6 +4944,8 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             };
             // No longer than until a picture the GPU was too slow with is due again.
             let wait = output.draw_again_in().map_or(wait, |due| wait.min(due));
+            // By the time really waited, whatever woke it (a picture there was still no room for,
+            // a video looked at): a wait can be longer than asked, and end past the second.
             let waiting_since = Instant::now();
             let values_first = output.live_values_in().is_some_and(|due| due < wait);
             match output.idle_for(wait, rx) {
@@ -4931,10 +4962,9 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                         continue;
                     }
                     // Otherwise the time changes only as a second begins (a video, or a web page
-                    // or video in a box, wakes this far more often than that): by the time really
-                    // waited, which is another each time and can be longer than asked.
-                    let new_second =
-                        !output.plays_video() || into_second + waiting_since.elapsed() >= Duration::from_secs(1);
+                    // or video in a box, and a preview there is no room for yet, wake this far more
+                    // often than that).
+                    let new_second = second_begun(into_second, waiting_since.elapsed());
                     // While a video gives pictures, the one that comes as a second begins draws
                     // the time with it (`draw_video`).
                     let video_draws_it =
@@ -6016,6 +6046,7 @@ impl Output {
         fresh.pretend_lost = self.pretend_lost.take();
         fresh.pretend_never_back = self.pretend_never_back.take();
         fresh.pretend_slow = self.pretend_slow.take();
+        fresh.pretend_busy = self.pretend_busy.take();
         fresh.pretend_panic = std::mem::take(&mut self.pretend_panic);
         fresh.started = self.started;
         fresh.adapter = self.adapter.take();
@@ -6510,7 +6541,7 @@ impl Output {
     /// behind it by each of the video's pictures (see `steady_scene`): an ordinary audience
     /// screen with a video playing behind a slide that nothing else moves on.
     fn steady_wanted(&self, id: Uuid, frame: &Frame) -> bool {
-        self.fade_cache && !self.round.slow && self.fading.is_none() && self.steady_allowed(id, frame)
+        self.fade_cache && !self.too_slow() && self.fading.is_none() && self.steady_allowed(id, frame)
     }
 
     /// What `steady_wanted` asks of the screen and of what is shown, whatever the switch, the
@@ -6729,7 +6760,7 @@ impl Output {
     /// rule (`keeps_video_on_plane`).
     fn cuts_in_kept(&self, id: Uuid, frame: &Frame) -> bool {
         self.fade_cache
-            && !self.round.slow
+            && !self.too_slow()
             && !self.painter.paints_on_worker()
             && self.steady_allowed(id, frame)
             && !self.scrolling()
@@ -6741,7 +6772,7 @@ impl Output {
     fn over_video_road(&self, id: Uuid, frame: &Frame, from: &Steady, w: u32, h: u32) -> OverVideoRoad {
         OverVideoRoad {
             switch: self.fade_cache,
-            slow: self.round.slow,
+            slow: self.too_slow(),
             kind: self.look.kind,
             allowed: self.steady_allowed(id, frame) && !self.scrolling() && !self.building(),
             kept_here: from.id == id && from.size == (w, h),
@@ -7854,22 +7885,63 @@ impl Output {
     /// video's picture, as a screen's is (`steady_scene`), not laid out and drawn again for
     /// every picture: on an Intel Mac, where the processor runs the renderer's early stages,
     /// that was most of what a video behind words cost.
+    ///
+    /// No screen waits for it: while the graphics are still at work on the preview's pictures
+    /// before this one, it is left out and owed ([`Why::Behind`]).
     fn draw_live_preview(&mut self, frame: &Frame, ask: PreviewAsk, whole: bool) {
         // A screens-only copy's preview is the audience window's own picture, copied small as
         // each is painted (`copy_preview_from`), never painted a second time.
         if self.preview_targets.len() < 2 || copies_preview() {
             return;
         }
-        let new_picture = ask.new_picture;
         let shown = self.live_preview.shown_in_window.load(std::sync::atomic::Ordering::Acquire);
         let since_last = self.previewed_at.map(|at| at.elapsed());
         let (audience, stage) = preview_parts(&ask, self.plays_video(), since_last, shown);
-        if stage {
-            self.draw_stage_preview(frame);
-        }
-        if !audience {
+        if !audience && !stage {
             return;
         }
+        let room = self.preview_has_room();
+        let before = self.painter.set_aside(true);
+        if stage && room {
+            self.draw_stage_preview(frame);
+        } else if stage {
+            self.preview_left_out(true, whole);
+        }
+        if audience {
+            self.draw_audience_preview(frame, &ask, whole, room);
+        }
+        self.painter.set_aside(before);
+        if room && let Some(since) = self.preview_behind.take().filter(|since| since.elapsed() >= PREVIEW_LATE) {
+            let ms = since.elapsed().as_millis();
+            crate::applog::event(
+                "output",
+                &format!("The operator's preview comes {ms} ms late: the graphics were busy. No screen waited for it"),
+            );
+        }
+    }
+
+    /// Whether the live preview may be drawn now with nobody waiting for it: the graphics have
+    /// finished its pictures before this one. Always, where they work pictures out by themselves
+    /// (`Painter::set_aside`). Only asks, never waits.
+    fn preview_has_room(&self) -> bool {
+        let since = self.started.elapsed();
+        !self.pretend_busy.is_some_and(|(from, to)| (from..to).contains(&since))
+            && self.painter.room_aside(&self.device)
+    }
+
+    /// Notes a picture of the live preview there was no room for: it is owed. One that is only a
+    /// playing video's next picture (not `whole`) is owed later: the video's next one normally
+    /// takes its place, for far less than a debt costs, which is drawn whole.
+    fn preview_left_out(&mut self, stage: bool, whole: bool) {
+        let now = Instant::now();
+        self.preview_behind.get_or_insert(now);
+        let after = if whole { debt::BEHIND_AGAIN_AFTER } else { debt::BEHIND_A_VIDEO_AGAIN_AFTER };
+        self.preview_debts[usize::from(stage)].leave_behind(after, now);
+    }
+
+    /// `draw_live_preview`'s audience picture, if there is `room` for it.
+    fn draw_audience_preview(&mut self, frame: &Frame, ask: &PreviewAsk, whole: bool, room: bool) {
+        let PreviewAsk { new_picture, new_slide, .. } = *ask;
         let as_if_on;
         let frame = if frame.enabled {
             frame
@@ -7890,14 +7962,23 @@ impl Output {
                 fade.over = None;
             }
             self.preview_fade = Some(fade);
-            return self.step_live_preview(None);
+            return self.step_live_preview(None, room);
         }
+        if !room {
+            // (A fade to the picture before this one goes no further.)
+            if let Some(fade) = self.preview_fade.take() {
+                self.preview_shown = Some(fade.to);
+            }
+            return self.preview_left_out(false, whole);
+        }
+        // A fade the graphics had no room for as it began.
+        let late = self.preview_debts[0].behind();
         let shown_before = self.preview_fade.is_some() || self.preview_shown.is_some();
         let fades = new_picture && self.fading.is_some() && shown_before;
         // (A slide that cuts in, not a drawing for live values, which may come many times a second.)
         let scene = if !whole {
             self.steady_scene(looking, frame, w, h)
-        } else if ask.new_slide && !fades && self.cuts_in_kept(looking, frame) {
+        } else if new_slide && !fades && self.cuts_in_kept(looking, frame) {
             self.steady_kept(looking, frame, w, h)
         } else {
             None
@@ -7917,8 +7998,15 @@ impl Output {
                     let sides = Sides { from: &from, painted: None, to: &scene };
                     self.cache_sides(For::Preview, self.see_through(looking).is_some(), false, sides, w, h)
                 };
+                // Late, and with nothing kept to fade with: every step would paint both slides,
+                // on graphics that are behind already.
+                if late && cache.is_none() && over.is_none() {
+                    let painted = self.paint_live_preview(Draw::Scene(&scene), Pace::Whole);
+                    self.preview_shown = Some(if painted { scene } else { from });
+                    return;
+                }
                 self.preview_fade = Some(Fade { from, to: scene, cache, over, leaves: None, waits_for_video: false });
-                self.step_live_preview(Some(0.0));
+                self.step_live_preview((!late).then_some(0.0), true);
             }
             // A picture that was not painted is not the one the preview shows.
             before => {
@@ -7930,11 +8018,19 @@ impl Output {
     }
 
     /// Moves a fade in the live preview on to `amount` (as far as the screens' fade has got
-    /// when `None`); at the end it shows the whole new picture.
-    fn step_live_preview(&mut self, amount: Option<f32>) {
+    /// when `None`); at the end it shows the whole new picture. With no `room` for it
+    /// (`preview_has_room`) a step is left out, as the next takes its place, and the last is owed.
+    fn step_live_preview(&mut self, amount: Option<f32>, room: bool) {
         let Some(fade) = self.preview_fade.take() else { return };
         let amount =
             amount.unwrap_or_else(|| self.fading.map_or(1.0, |(started, look)| fade_amount(started, look.duration())));
+        if !room {
+            self.preview_fade = Some(fade);
+            if amount >= 1.0 {
+                self.preview_left_out(false, true);
+            }
+            return;
+        }
         if amount >= 1.0 {
             // (Two slides kept over a video end on the new one's texture over the video, which
             // is then the slide kept there: the slide is not drawn again.)
@@ -7972,7 +8068,7 @@ impl Output {
     /// which holds the picture of the stage screen the operator's preview looks at.
     fn paint_preview_of(&mut self, draw: Draw<'_>, stage: bool, pace: Pace) -> bool {
         self.previewed_at[usize::from(stage)] = Instant::now();
-        if self.round.slow {
+        if self.round.slow || self.round.preview_slow {
             self.preview_debts[usize::from(stage)].hear(Err(Why::Slow), pace, Instant::now());
             return false;
         }
@@ -7982,6 +8078,7 @@ impl Output {
         let back = 1 - front.min(1);
         let Some(target) = self.preview_targets.get(first + back).cloned() else { return false };
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let before = self.painter.set_aside(true);
         let painted = match draw {
             Draw::Scene(scene) | Draw::Laid(scene) => self.paint(scene, &view, w, h, false, For::Preview),
             Draw::Blend(from, to, weights) => {
@@ -7998,6 +8095,7 @@ impl Output {
             // (Never the preview's: its fades keep nothing for a display's planes.)
             Draw::Leave(_, to, _) => self.paint(to.scene(), &view, w, h, false, For::Preview),
         };
+        self.painter.set_aside(before);
         if let Err(e) = painted {
             self.preview_debts[usize::from(stage)].hear(Err(Why::of(&e)), pace, Instant::now());
             return false;
@@ -8417,7 +8515,8 @@ impl Output {
 
     /// Notes how one painting went: a picture that was given up counts against a pretended slow
     /// GPU, is kept for saying what held up an NDI picture, and the drawing under way hears of
-    /// any trouble.
+    /// any trouble. (Of the live preview's only for the preview: the screens are asked for theirs
+    /// all the same.)
     fn paint_noted<T>(&mut self, pretending: bool, painted: &Result<T, sp_render::PaintError>) {
         let too_slow = painted.as_ref().is_err_and(sp_render::PaintError::worth_trying_again);
         if too_slow {
@@ -8430,7 +8529,18 @@ impl Output {
         {
             slow.left -= 1;
         }
-        self.round.note(&painted.as_ref().map(|_| ()).map_err(Clone::clone));
+        if self.painter.is_aside() {
+            self.round.preview_slow |= too_slow;
+        } else {
+            self.round.note(&painted.as_ref().map(|_| ()).map_err(Clone::clone));
+        }
+    }
+
+    /// Whether the GPU was too slow in this drawing for what is painted now to be asked for: with a
+    /// picture of a screen, or, for the operator's preview, with one of its own. So a GPU that is
+    /// stuck holds the thread for one wait for the preview, not for each picture of it.
+    fn too_slow(&self) -> bool {
+        self.round.slow || (self.painter.is_aside() && self.round.preview_slow)
     }
 
     /// Starts, starts again or ends the fade under way (in the windows, and in the NDI and
@@ -8510,7 +8620,7 @@ impl Output {
     /// a few steps a second, where the kept pictures are only laid in their new places.
     fn sides_kept(&self, see_through: bool) -> bool {
         self.fade_cache
-            && !self.round.slow
+            && !self.too_slow()
             && !see_through
             && (sp_render::fade_cacheable(self.look.kind) || self.painter.paints_on_processor())
             && !self.plays_video()
@@ -9678,16 +9788,23 @@ impl Output {
                 self.targets[index].shown = Some(scene);
             }
         }
+        let room = self.preview_has_room();
         if preview_following {
             // Every step, the last one too: never left out for coming soon after a video's.
             let frame = self.frame.clone();
             let ask = PreviewAsk { new_picture: true, new_slide: false, audience: false, stage: true, for_time: false };
             self.draw_live_preview(&frame, ask, true);
         }
-        // (Not at every step while a video plays: the next one that isn't too soon takes the preview
-        // as far as the fade has got by then.)
-        if amount >= 1.0 || !preview_too_soon(self.plays_video(), self.previewed_at[0].elapsed()) {
-            self.step_live_preview(Some(amount));
+        // One there was no room for as the fade began joins it late; after the fade, the debt
+        // is paid as any other.
+        if room && amount < 1.0 && self.preview_fade.is_none() && self.preview_debts[0].behind() {
+            let frame = self.frame.clone();
+            let ask = PreviewAsk { new_picture: true, new_slide: false, audience: true, stage: false, for_time: false };
+            self.draw_live_preview(&frame, ask, true);
+        } else if amount >= 1.0 || !preview_too_soon(self.plays_video(), self.previewed_at[0].elapsed()) {
+            // (Not at every step while a video plays: the next one that isn't too soon takes the
+            // preview as far as the fade has got by then.)
+            self.step_live_preview(Some(amount), room);
         }
         // (On a display's planes: when the fade's first step was on the display, for its line
         // in the log.)
@@ -9737,7 +9854,7 @@ impl Output {
             // The preview's ends with it, however far the clock has got: the windows' may all have
             // ended before it, and with no video nothing would draw the preview's last picture.
             if self.preview_fade.is_some() {
-                self.step_live_preview(Some(1.0));
+                self.step_live_preview(Some(1.0), room);
             }
             self.set_fading(None);
             #[cfg(target_os = "linux")]
@@ -9889,6 +10006,15 @@ impl Output {
             return false;
         }
         let now = Instant::now();
+        // Still no room for the preview's: nothing is drawn for it, and it is looked at again.
+        let looked_for = self.preview_debts.map(|debt| debt.behind() && debt.again_at().is_some_and(|at| at <= now));
+        if looked_for.contains(&true) && !self.preview_has_room() {
+            for (debt, due) in self.preview_debts.iter_mut().zip(looked_for) {
+                if due {
+                    debt.leave_behind(debt::BEHIND_AGAIN_AFTER, now);
+                }
+            }
+        }
         if self.debt_due_at().is_some_and(|at| at <= now) {
             self.pay_debts(now);
             return true;
@@ -9940,8 +10066,9 @@ impl Output {
         let target = &self.targets[index];
         let (id, w, h) = (target.id, target.config.width, target.config.height);
         // Not asked for after a picture the GPU was too slow with: it waits for the next try,
-        // and nothing is said of it, since nothing went wrong with it.
-        if self.round.slow {
+        // and nothing is said of it, since nothing went wrong with it. (A step of a fade between
+        // two pictures kept in textures asks the painter for nothing, the last one neither.)
+        if self.round.slow && !matches!(draw, Draw::Blend(..)) {
             return Err(Why::Slow);
         }
         // A see-through screen is painted on clear, and shown solid as its alpha says.
@@ -12900,6 +13027,132 @@ mod tests {
         // As when the last source goes.
         output.draw(false);
         assert!(!output.ndi_debt.owes() && output.ndi_debt.told().is_none());
+    }
+
+    /// An `Output` whose painter runs the early stages on the processor, as an Intel Mac's does,
+    /// with one screen that fades and the operator's preview.
+    fn with_a_screen_and_the_preview(test: &str, fade: f32) -> Option<Output> {
+        let (mut output, device) = with_no_screens(test)?;
+        output.painter = Painter::with_early_stages_on_processor(&device).expect("a painter");
+        output.preview_targets = (0..4).map(|_| sp_render::target_texture(&device, 64, 36)).collect();
+        output.targets = vec![screen_that_refuses(&device, "Main", [])];
+        output.look = sp_model::Transition { seconds: fade, ..sp_model::Transition::default() };
+        output.draw(true);
+        assert!(output.targets[0].shown.is_some() && output.preview_shown.is_some());
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        Some(output)
+    }
+
+    fn pay_the_preview(output: &mut Output) {
+        let began = Instant::now();
+        while output.preview_debts[0].owes() {
+            output.draw_again_if_due();
+            std::thread::sleep(Duration::from_millis(2));
+            assert!(began.elapsed() < Duration::from_secs(10), "the preview is given its picture");
+        }
+    }
+
+    /// The graphics stand still with a picture of the preview: the screen fades to its new slide
+    /// all the same, nothing waits, no try is counted, and the preview gets its picture as soon as
+    /// there is room, with nothing else moving.
+    #[test]
+    fn the_preview_never_holds_up_a_screen_and_is_owed_its_picture() {
+        let test = "the_preview_never_holds_up_a_screen_and_is_owed_its_picture";
+        let Some(mut output) = with_a_screen_and_the_preview(test, 0.2) else { return };
+        let stuck = output.painter.pretend_unfinished(0, 1);
+        let shown_before = output.live_preview.newest().1;
+        let waited = output.painter.gpu_waited();
+        output.draw(true);
+        assert!(output.targets[0].fade.as_ref().is_some_and(|fade| fade.cache.is_some()), "it fades from its textures");
+        assert!(output.preview_debts[0].behind() && !output.round.slow && !output.round.failed);
+        fade_to_its_end(&mut output);
+        assert!(!output.targets[0].debt.owes() && output.targets[0].shown.is_some());
+        assert_eq!(output.live_preview.newest().1, shown_before, "the preview keeps its picture");
+        // Long after, there is still no room: it is only looked at again.
+        let paints = output.painter.paints();
+        for _ in 0..12 {
+            std::thread::sleep(debt::BEHIND_AGAIN_AFTER);
+            assert!(!output.draw_again_if_due());
+            assert!(output.draw_again_in().is_some_and(|due| due <= debt::BEHIND_AGAIN_AFTER));
+        }
+        assert_eq!((output.painter.paints(), output.preview_debts[0].told()), (paints, None));
+        drop(stuck);
+        std::thread::sleep(debt::BEHIND_AGAIN_AFTER);
+        assert!(output.draw_again_if_due());
+        assert!(!output.preview_debts[0].owes() && output.live_preview.newest().1 == shown_before + 1);
+        let waited = output.painter.gpu_waited() - waited;
+        assert!(waited < Duration::from_millis(200), "waited {waited:?} for the graphics");
+    }
+
+    /// The graphics too slow with a picture of the preview: no other of its pictures is asked for in
+    /// that drawing (each would be waited for again, on the screens' thread), and the screens' are.
+    #[test]
+    fn the_graphics_too_slow_with_the_preview_are_waited_for_once_in_a_drawing() {
+        let test = "the_graphics_too_slow_with_the_preview_are_waited_for_once_in_a_drawing";
+        let Some(mut output) = with_a_screen_and_the_preview(test, 0.2) else { return };
+        output.round.begin();
+        output.painter.set_aside(true);
+        output.paint_noted(false, &Err::<(), _>(sp_render::PaintError::NotNow("too slow".to_owned())));
+        assert!(!output.sides_kept(false), "the preview's two sides are not asked for");
+        output.painter.set_aside(false);
+        assert!(output.sides_kept(false), "a screen's are");
+        let paints = output.painter.paints();
+        let scene = vello::Scene::new();
+        for stage in [false, true] {
+            assert!(!output.paint_preview_of(Draw::Scene(&scene), stage, Pace::Whole));
+            assert!(output.preview_debts[usize::from(stage)].owes() && !output.preview_debts[0].behind());
+        }
+        assert_eq!(output.painter.paints(), paints, "nothing more is asked for");
+        output.round.begin();
+        assert!(output.paint_live_preview(Draw::Scene(&scene), Pace::Whole), "the next drawing asks again");
+    }
+
+    /// A wait of 20 ms that began 15 ms before the second ends after it: the clock is drawn then,
+    /// not a second later.
+    #[test]
+    fn a_wait_past_the_second_draws_the_clock() {
+        let ms = Duration::from_millis;
+        assert!(second_begun(ms(985), ms(21)));
+        assert!(second_begun(ms(400), ms(605)));
+        assert!(!second_begun(ms(400), ms(20)));
+    }
+
+    /// Room again while the screens still fade: the preview joins them, from two textures.
+    #[test]
+    fn a_preview_left_behind_joins_the_fade_late() {
+        let test = "a_preview_left_behind_joins_the_fade_late";
+        let Some(mut output) = with_a_screen_and_the_preview(test, 3.0) else { return };
+        let stuck = output.painter.pretend_unfinished(0, 1);
+        output.draw(true);
+        assert!(output.preview_fade.is_none() && output.preview_debts[0].behind());
+        drop(stuck);
+        output.step_fade();
+        assert!(output.preview_fade.as_ref().is_some_and(|fade| fade.cache.is_some()));
+        assert!(!output.preview_debts[0].behind());
+        fade_to_its_end(&mut output);
+        pay_the_preview(&mut output);
+        assert!(output.preview_fade.is_none() && !output.preview_debts[0].owes());
+    }
+
+    /// The graphics too slow with another picture as a fade ends: its last picture is in a texture
+    /// already, and is shown from it. The preview's slowness says nothing to a screen at all.
+    #[test]
+    fn a_fades_last_picture_kept_in_a_texture_needs_no_painter() {
+        let test = "a_fades_last_picture_kept_in_a_texture_needs_no_painter";
+        let Some(mut output) = with_a_screen_and_the_preview(test, 0.05) else { return };
+        output.draw(true);
+        assert!(output.targets[0].fade.as_ref().is_some_and(|fade| fade.cache.is_some()));
+        std::thread::sleep(Duration::from_millis(60));
+        let slow = || Err::<(), _>(sp_render::PaintError::NotNow("too slow".to_owned()));
+        output.round.begin();
+        output.painter.set_aside(true);
+        output.paint_noted(false, &slow());
+        output.painter.set_aside(false);
+        assert!(!output.round.slow && !output.round.failed);
+        output.paint_noted(false, &slow());
+        assert!(output.round.slow);
+        output.fade_step();
+        assert!(output.fading.is_none() && !output.targets[0].debt.owes());
     }
 
     fn seen(wanted: bool, alone: bool) -> NdiSeen {

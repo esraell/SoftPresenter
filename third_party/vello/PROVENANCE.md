@@ -198,6 +198,10 @@ Everything is marked `SoftPresenter:` in the source. Removed from the published 
   the words handed Windows' software graphics frames faster than it finished them, and the
   program took 17 MB more every second. Upstream's `use_cpu` has none of this: a scene too
   heavy for the constant sizes panics, and nothing holds the frames back.
+  A frame can be drawn aside (`Renderer::set_aside`): it never waits for the GPU and is counted
+  apart, so the frames that must not be late never wait for it either, and a new one is drawn
+  only once those before it are finished (`Renderer::room_aside`). SoftPresenter draws the
+  operator's preview so. `Renderer::pretend_unfinished` is for tests.
 - **`src/wgpu_engine.rs`, buffers filled on the processor:** when a stage on the GPU needs a
   buffer the processor's stages filled, upstream makes a GPU buffer of the buffer's whole
   constant size and sends it all (about 80 MB a frame for the three the last stage reads,
