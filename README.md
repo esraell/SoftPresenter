@@ -44,7 +44,7 @@ Website: [softpresenter.com](https://softpresenter.com)
   </tr>
 </table>
 
-**Works with:** NDI, Blackmagic DeckLink, AirPlay from an iPhone, iPad or Mac (unofficial), Canva Sync,
+**Works with:** NDI, Blackmagic DeckLink, AirPlay from an iPhone, iPad or Mac (unofficial, on a Mac and Linux), Canva Sync,
 VoxLive captions and TimelyChurch, each optional.
 
 ## Who it's for
@@ -72,7 +72,8 @@ under Settings › About › What's new. In short:
   song's last slide can end with a mark (`*  *  *`), under each language when a translation
   shows, and part names follow the app's language. Typing a hymn number in the find box lists
   that song first. A song report lists the songs shown in a date range with their CCLI numbers,
-  for the church's CCLI report.
+  for the church's CCLI report. A playlist's Take to Another Computer… puts its songs, pictures and
+  videos in one file, and Ready for the service? checks the open playlist, the screens and the sound.
 - **Presentations.** A `.pptx` comes in as slides you can edit. PDFs and pictures
   come in as slides too. Import puts them into the playlist or library you have open.
 - **Bible.** Four Bibles come with the app and seventy-seven more, in 29 languages, install from
@@ -103,7 +104,8 @@ under Settings › About › What's new. In short:
   on in Settings, the app serves a page over HTTPS behind a password
   ([docs/remote-api.md](docs/remote-api.md)). A program, such as a button panel's, can pair with
   a one-time code from `sp remote pair` and then only runs the show. Add Media on the page sends
-  pictures and videos from the phone into the media bin.
+  pictures and videos from the phone into the media bin. The page's Bible key looks up a passage
+  and shows it.
 - **Streams and other programs.** Overlay pages with the words, the song's title and timers go
   into a streaming program's browser source. What is on screen can go to other programs over OSC,
   as text files or to a web address, and numbers from other programs can show on the screens;
@@ -310,7 +312,7 @@ place of Cmd, and Alt of Option.
 Settings › Keys can change what each of these keys does, or switch to a layout like
 SoftProjector's. Its Show a slide with row chooses whether one click or a double-click puts a
 slide on screen: Like SoftProjector starts with a double-click, and one click still moves within
-the item already on screen.
+the item already on screen. On the Bible page a verse then always takes two clicks.
 
 ### Song text files
 

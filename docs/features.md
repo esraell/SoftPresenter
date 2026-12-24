@@ -2834,7 +2834,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   NDI's), opened as for sending. The
   remote page shows the box as drawn and can't add one (there is no remote command for it).
   Songs with an NDI box are saved as version 4 of the song file; older SoftPresenters say to
-  update. Not yet: sound, and `sp` has no command to add one (`sp slide SONG N` lists it).
+  update. Not yet: sound. `sp object add TARGET ndi` adds one.
 - **AirPlay** on slides (AirPlay in the Add toolbar, in slides, props and
   stage layouts): a box, over the whole slide and under the words when added, and see-through
   until a device shows its screen, as a web page box is, that shows the screen of an iPhone, iPad or Mac whose owner chose this computer in Screen Mirroring
@@ -2870,7 +2870,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   quiet test run never announces itself and listens on this computer only. From the command
   line: `sp mirror` ([cli.md](cli.md#airplay)). A song with such a box is written as
   version 5 of the song format, which earlier builds decline to open rather than lose the box.
-  Interface words are in English, Spanish, Russian and Ukrainian. On a Mac for now.
+  Interface words are in the app's five languages. On a Mac and in the Linux package; the
+  Windows package doesn't hold the separate program yet.
 - **Builds** (the inspector's Animation tab): an object can come on with a Dissolve, Fly In from
   any side, or Zoom, with the slide (after its transition and a delay) or on a click of Next,
   and leave with a Dissolve, Fly Out or Zoom on a click. Next sets a slide's click builds going
