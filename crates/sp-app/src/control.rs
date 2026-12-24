@@ -1781,6 +1781,9 @@ fn reply_json(mut reply: Reply) -> String {
     // Scripts read the replies: in English whatever language the window speaks, even where a
     // reply repeats what the window said.
     reply.text = crate::i18n::english_of(&reply.text);
+    for warning in &mut reply.warnings {
+        warning.text = crate::i18n::english_of(&warning.text);
+    }
     serde_json::to_string(&reply).unwrap_or_default()
 }
 
@@ -7154,6 +7157,23 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// A reply's warnings are read by scripts too: in English whatever the window speaks.
+    #[test]
+    fn a_replys_warnings_are_in_english_on_the_wire() {
+        let german = crate::i18n::Language::German;
+        let (said, wire) = crate::i18n::with_language(german, || {
+            let full = std::io::Error::other("test 7141");
+            let said = crate::whole_file::What::Outputs.not_saved(&full);
+            let mut reply = super::Reply::done("Done.");
+            reply.not_saved(&said);
+            (said, super::reply_json(reply))
+        });
+        assert!(said.starts_with("Die Ausgaben konnten nicht gespeichert werden"), "{said}");
+        let wire: serde_json::Value = serde_json::from_str(&wire).expect("a reply");
+        let text = wire["warnings"][0]["text"].as_str().expect("its text");
+        assert!(text.starts_with("Could not save the outputs: "), "{text}");
     }
 
     #[test]
