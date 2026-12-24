@@ -57,17 +57,19 @@ use crate::outside::{self, Stamp};
 /// 5 MB, 10,000 audio tracks 3 MB, one large theme 2 MB.
 pub const LARGEST_OWN: u64 = 512 * 1024 * 1024;
 
+/// Bytes as whole megabytes, for a notice's number.
+fn megabytes(bytes: u64) -> String {
+    crate::i18n::count(bytes.div_ceil(1024 * 1024))
+}
+
 /// A file's bytes, `most` at the most, however long it says it is: a larger one isn't read, and the
 /// error (`FileTooLarge`) says so in the language set. What is no file (a pipe, a device), which may
 /// never end, isn't opened.
 pub fn read_most(path: &Path, most: u64) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let too_large = || {
-        let said = tf(
-            "notices.reason.too_large",
-            "the file is too large: more than {n} MB",
-            &[("n", &crate::i18n::count(most.div_ceil(1024 * 1024)))],
-        );
+        let said =
+            tf("notices.reason.too_large", "the file is too large: more than {n} MB", &[("n", &megabytes(most))]);
         std::io::Error::new(std::io::ErrorKind::FileTooLarge, said)
     };
     let meta = std::fs::metadata(path)?;
@@ -173,6 +175,8 @@ pub struct Unread {
     pub what: What,
     /// The copy kept, or why none could be kept (a plain sentence).
     pub kept: Result<PathBuf, String>,
+    /// The file, still where it was, and the most that is read of one, when it is over that.
+    pub too_large: Option<(PathBuf, u64)>,
 }
 
 impl Unread {
@@ -243,12 +247,19 @@ impl Unread {
                 "SoftPresenter couldn't read where it sends what is on screen, so it started with no outputs.",
             ),
         };
+        let shown = |file: &Path| crate::applog::plain_paths(&file.display().to_string()).into_owned();
+        // Starting again alone reads it no better. Renamed there, not moved out: the tidy takes what a
+        // list of the library's names for unused once the list is gone (`sweep.rs`).
+        if let Some((file, most)) = &self.too_large {
+            let then = tf(
+                "notices.unread.too_large",
+                "The file {file} is too large (more than {n} MB). It stays as it is, and changes you make here aren't saved. Rename it in the same folder, keeping .json at its end, then start SoftPresenter again.",
+                &[("file", &shown(file)), ("n", &megabytes(*most))],
+            );
+            return format!("{first} {then}");
+        }
         let then = match &self.kept {
-            Ok(kept) => tf(
-                "notices.unread.kept",
-                "The old file is kept as {file}.",
-                &[("file", &crate::applog::plain_paths(&kept.display().to_string()))],
-            ),
+            Ok(kept) => tf("notices.unread.kept", "The old file is kept as {file}.", &[("file", &shown(kept))]),
             Err(error) => tf(
                 "notices.unread.not_kept",
                 "The old file could not be kept ({error}), so SoftPresenter won't save over that file until you start SoftPresenter again.",
@@ -322,7 +333,8 @@ fn read_within<T>(
                     if kept.is_err() {
                         leave_unread(path, true);
                     }
-                    Err(Unread { what, kept })
+                    let too_large = e.kind() == std::io::ErrorKind::FileTooLarge;
+                    Err(Unread { what, kept, too_large: too_large.then(|| (path.to_path_buf(), most)) })
                 }
             };
         }
@@ -336,7 +348,7 @@ fn read_within<T>(
         if kept.is_err() {
             leave_unread(path, true);
         }
-        Unread { what, kept }
+        Unread { what, kept, too_large: None }
     })
 }
 
@@ -911,7 +923,11 @@ pub mod tests {
         assert_eq!(read(9), Ok(Some(9)));
         let unread = read(8).unwrap_err();
         let told = unread.told();
-        assert!(told.contains("media bin") && told.contains("too large") && told.contains("won't save over"), "{told}");
+        let said = format!("The file {} is too large (more than 1 MB). It stays as it is", path.display());
+        assert!(told.contains("media bin") && told.contains(&said), "{told}");
+        assert!(
+            told.ends_with("Rename it in the same folder, keeping .json at its end, then start SoftPresenter again.")
+        );
         assert!(refuses(&path));
         let writer = crate::writer::Writer::start(|| {});
         writer.write(settings_save(path.clone(), What::MediaList, b"[]".to_vec()));

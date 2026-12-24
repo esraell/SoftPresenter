@@ -247,7 +247,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   settings. So is one the app isn't allowed to open (macOS kept it out of Documents), which only
   the log names at the start, as what keeps the app out is said once; the first change that
   can't be saved then says so, once ("Could not save the screens: the file couldn't be read when
-  SoftPresenter started, …"). A start turned away because another copy has the library, and a
+  SoftPresenter started, …"). One over 512 MB is told with what helps: to rename it in the same folder,
+  keeping `.json`, then start again (there the daily tidy still sees it, and leaves the pictures it
+  may name). A start turned away because another copy has the library, and a
   list of the displays (`--list-displays`), only look at the settings, and leave a damaged file to
   the copy that opens the window. A copy kept aside never stops the library's daily tidy: what it
   names still counts.
@@ -5016,7 +5018,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   left whole), props, stage layouts, macros, settings, Not saved and the backups, and songs kept
   elsewhere that a playlist, library or macro names. If any of them can't be read whole, or a
   folder such a song is in can't be reached, nothing moves and the log says why; a settings file
-  kept aside as damaged ("… (could not be read).json") is read as far as it goes instead. Only files the
+  kept aside as damaged ("… (could not be read).json") is read as far as it goes instead. Something
+  half-saved over 512 MB stops it only when it is of one of the app's own files, not a song pack or a video. Only files the
   app named itself go (a picture put in the folder by hand stays), never one changed in the last
   week, never while a song pack is being opened, and it stops if a song or setting is saved while
   it works. A half-saved file stays if it may be the only copy of what was being saved. The log

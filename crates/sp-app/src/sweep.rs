@@ -52,6 +52,8 @@ const NOT_READ: [&str; 6] = ["Images", "Media", "Bibles", "control", "Converting
 const TIDIED: [&str; 2] = ["Images", "Media"];
 /// Endings of the app's own files, which must read whole or the tidy stops.
 const OWN_ENDINGS: [&str; 5] = ["json", "sppres", "pcpres", "sptheme", "pctheme"];
+/// What a half-written file's name ends in, after its own ending.
+const LEFTOVER_ENDINGS: [&str; 4] = ["part", "saving", "ids-part", "renaming"];
 /// A file of another kind larger than this is not read for names; none of the app's are.
 const LARGEST_OTHER: u64 = 16 * 1024 * 1024;
 /// How deep into folders inside the library the reading goes.
@@ -595,8 +597,8 @@ enum Kind {
     /// Half-written by a save that was cut short, or a settings file the start couldn't read,
     /// kept aside as it was (`screens (could not be read).json`, `whole_file::set_aside`), or one
     /// changed elsewhere, kept before a save (`whole_file::keep_changed_elsewhere`): read as
-    /// far as it goes, for the ids in it, and never stops the tidy, as it is damaged; only one too
-    /// large to read does ([`may_name_something`]).
+    /// far as it goes, for the ids in it, and never stops the tidy, as it is damaged; only one of
+    /// the app's own files, too large to read, does ([`may_name_something`]).
     Leftover,
     /// One of the app's own (a song, a theme, a settings file): must read whole.
     Own,
@@ -609,7 +611,7 @@ enum Kind {
 fn kind_of(path: &Path) -> Kind {
     let name = file_name(path);
     let ending = path.extension().map(|ext| ext.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if ["part", "saving", "ids-part", "renaming"].contains(&ending.as_str())
+    if LEFTOVER_ENDINGS.contains(&ending.as_str())
         || name.contains(" (could not be read")
         || name.contains(crate::whole_file::CHANGED_ELSEWHERE)
     {
@@ -679,10 +681,17 @@ fn read_file(library: &Path, path: &Path, names: &mut Names) -> Result<(), Strin
     }
 }
 
-/// Whether a leftover too large to read may name something, however its text begins (damaged, say):
-/// then it stops the tidy, and what it may name stays. A picture's or a video's names nothing.
+/// Whether a leftover too large to read may name something, by the ending of the file it is of: one of
+/// the app's own, however its text begins (damaged, say), stops the tidy, and what it may name stays. A
+/// video's, or half a song pack, would only stop it day after day.
 fn may_name_something(leftover: &Path) -> bool {
-    !becomes(leftover).is_some_and(|file| crate::media::is_media(&file))
+    let ending = |path: &Path| path.extension().map(|ext| ext.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let of = if LEFTOVER_ENDINGS.contains(&ending(leftover).as_str()) {
+        becomes(leftover).unwrap_or_else(|| leftover.with_extension(""))
+    } else {
+        leftover.to_path_buf()
+    };
+    OWN_ENDINGS.contains(&ending(&of).as_str())
 }
 
 /// Reads a song file for names; it must open as a song.
@@ -1046,15 +1055,20 @@ mod tests {
         assert!(library.join("screens (could not be read 2).json").is_file());
     }
 
-    /// One too large to read stops the tidy, unless it is a picture's or a video's, by its name.
+    /// One too large to read stops the tidy only when it is of one of the app's own files, by its name.
     #[test]
-    fn a_leftover_too_large_to_read_may_name_something_unless_it_is_a_medias() {
+    fn a_leftover_too_large_to_read_may_name_something_only_if_it_is_of_the_apps_own() {
         let changed = format!("services{}2026-12-23 23.20.05).json", crate::whole_file::CHANGED_ELSEWHERE);
-        for name in ["services.json.part", ".Song.sppres.saving", "media (could not be read).json", &changed, "a.part"]
-        {
+        for name in [
+            "services.json.part",
+            ".Song.sppres.saving",
+            "media (could not be read).json",
+            &changed,
+            ".Song.sppres.ids-part",
+        ] {
             assert!(kind_of(Path::new(name)) == Kind::Leftover && may_name_something(Path::new(name)), "{name}");
         }
-        for name in ["Sermon.mp4.part", "Easter.png.part", ".Sermon.mov.4321.part"] {
+        for name in ["Sermon.mp4.part", ".Sermon.mov.4321.part", "Sunday.sppack.part", "a.part"] {
             assert!(kind_of(Path::new(name)) == Kind::Leftover && !may_name_something(Path::new(name)), "{name}");
         }
     }

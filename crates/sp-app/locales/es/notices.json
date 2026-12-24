@@ -634,6 +634,7 @@
   "notices.unread.libraries": "SoftPresenter no ha podido leer las bibliotecas, así que ha empezado sin ninguna.",
   "notices.unread.kept": "El archivo anterior se conserva como {file}.",
   "notices.unread.not_kept": "No se ha podido conservar el archivo anterior ({error}), así que SoftPresenter no sobrescribirá ese archivo hasta que vuelvas a abrir SoftPresenter.",
+  "notices.unread.too_large": "El archivo {file} es demasiado grande (más de {n} MB). Se queda como está, y los cambios que hagas aquí no se guardan. Cámbiale el nombre en la misma carpeta, dejando .json al final, y vuelve a abrir SoftPresenter.",
   "notices.changed_elsewhere.what.screens": "Las pantallas",
   "notices.changed_elsewhere.what.settings": "Los ajustes",
   "notices.changed_elsewhere.what.media": "La lista de archivos multimedia",
