@@ -783,7 +783,8 @@ const stepText = st => ({ clear: `Clear ${st.what === 'all' ? 'everything' : 'th
   ha: st.kind === 'scene' ? `Home Assistant: scene “${st.name}”` : st.kind === 'script' ? `Home Assistant: run “${st.name}”` : st.on ? `Home Assistant: “${st.name}” on at ${st.level}%${st.fade ? `, fading ${st.fade} s` : ''}` : `Home Assistant: “${st.name}” off`,
   run: `Run macro “${(byId(DOC.macros, st.id) || { name: 'a macro that has gone' }).name}”`, unknown: 'A step from a newer version of SoftPresenter' })[st.do];
 function showMessage(id, quiet) { const m = byId(DOC.messages, id); state.message = id; state.messageLeft = m.leaves || 0; if (!quiet) render(); }
-const messageText = m => m.text.replace(/\{clock\}/g, new Date().toLocaleTimeString('en-GB').slice(0, 5)).replace(/\{timer:([^}]+)\}/g, (_, n) => { const t = DOC.timers.find(x => x.name === n); return t ? fmt(t.left).replace(/^00:/, '') : '--:--'; });
+// Its words with {Clock} and {Timer: Name} filled in. Anything else in braces stands as typed, a timer that isn't there too, as it does on the screens.
+const messageText = m => m.text.replace(/\{Clock\}/g, new Date().toLocaleTimeString('en-GB').slice(0, 5)).replace(/\{Timer: ([^}]+)\}/g, (_, n) => { const t = DOC.timers.find(x => x.name === n); return t ? fmt(t.left).replace(/^00:/, '') : _; });
 
 // What a screen shows: its layers, in order, in its own theme.
 function screenHTML(scr, inner) {

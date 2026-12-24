@@ -5026,7 +5026,7 @@ impl crate::App {
         Reply::with(numbered(&lines), serde_json::json!(data))
     }
 
-    /// `messages`: each with its words (tokens such as {timer:Sermon} as written), whether it
+    /// `messages`: each with its words (tokens such as {Timer: Sermon} as written), whether it
     /// shows and whether it is the quick message.
     pub(crate) fn ctl_messages(&self) -> Reply {
         let Some(state) = self.running.as_ref().map(|r| &r.home_state) else { return Reply::done("(none)") };

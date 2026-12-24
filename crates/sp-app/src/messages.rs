@@ -334,6 +334,21 @@ mod tests {
         assert!(!rename_timer(&mut messages, "Sermon", "Talk"), "nothing left to change");
     }
 
+    /// The Remote Control page says beside a message's words how the time and a timer are written: each
+    /// is one the app fills in, or the audience would read it as it was typed.
+    #[test]
+    fn what_the_phone_page_teaches_for_a_message_is_filled_in() {
+        let page = include_str!("remote/page/app.js");
+        let hint = page.split_once("'What the screens say. ").and_then(|(_, rest)| rest.split_once('\''));
+        let (hint, _) = hint.expect("the hint beside a message's words");
+        assert_eq!(hint.matches('{').count(), 2, "the time and a timer: {hint}");
+        let clock = crate::clock::Reading { time: jiff::civil::time(15, 4, 5, 0), twelve: false };
+        let filled = fill_in(hint, &[Timer::new("Name".to_owned())], Instant::now(), 0, clock);
+        assert_eq!(filled, "15:04 is the time; 00:05:00 is a timer.");
+        // Its preview fills in the same two, and leaves any other as the screens do.
+        assert!(page.contains(r"m.text.replace(/\{Clock\}/g") && page.contains(r"/\{Timer: ([^}]+)\}/g"));
+    }
+
     #[test]
     fn the_clock_in_a_message_follows_the_computers_twelve_or_twenty_four_hours() {
         let time = jiff::civil::time(15, 4, 5, 0);

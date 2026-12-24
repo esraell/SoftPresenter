@@ -185,7 +185,7 @@ const DOC = {
   ],
   messages: [
     { id: newId('msg'), name: 'Phones', text: 'Please silence your phones', leaves: 0, look: 'Band' },
-    { id: newId('msg'), name: 'Starting soon', text: 'Service begins in {timer:Service starts}', leaves: 0, look: 'Lower third' },
+    { id: newId('msg'), name: 'Starting soon', text: 'Service begins in {Timer: Service starts}', leaves: 0, look: 'Lower third' },
     { id: newId('msg'), name: 'Car lights', text: 'A car in the car park has its lights on', leaves: 20, look: 'Box' },
   ],
   props: [

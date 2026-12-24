@@ -376,7 +376,7 @@ const DOC = {
   ],
   messages: [
     { id: newId('msg'), name: 'Phones', text: 'Please silence your phones', leaves: 0, look: 'Band' },
-    { id: newId('msg'), name: 'Starting soon', text: 'Service begins in {timer:Service starts}', leaves: 0, look: 'Lower third' },
+    { id: newId('msg'), name: 'Starting soon', text: 'Service begins in {Timer: Service starts}', leaves: 0, look: 'Lower third' },
     { id: newId('msg'), name: 'Car lights', text: 'A car in the car park has its lights on', leaves: 20, look: 'Box' },
   ],
   props: [
@@ -1224,7 +1224,8 @@ const stepText = st => ({ clear: `Clear ${st.what === 'all' ? 'everything' : 'th
   ha: st.kind === 'scene' ? `Home Assistant: scene “${st.name}”` : st.kind === 'script' ? `Home Assistant: run “${st.name}”` : st.on ? `Home Assistant: “${st.name}” on at ${st.level}%${st.fade ? `, fading ${st.fade} s` : ''}` : `Home Assistant: “${st.name}” off`,
   run: `Run macro “${(byId(DOC.macros, st.id) || { name: 'a macro that has gone' }).name}”`, unknown: 'A step from a newer version of SoftPresenter' })[st.do];
 function showMessage(id, quiet) { const m = byId(DOC.messages, id); state.message = id; state.messageLeft = m.leaves || 0; if (!quiet) render(); }
-const messageText = m => m.text.replace(/\{clock\}/g, new Date().toLocaleTimeString('en-GB').slice(0, 5)).replace(/\{timer:([^}]+)\}/g, (_, n) => { const t = DOC.timers.find(x => x.name === n); return t ? fmt(t.left).replace(/^00:/, '') : '--:--'; });
+// Its words with {Clock} and {Timer: Name} filled in. Anything else in braces stands as typed, a timer that isn't there too, as it does on the screens.
+const messageText = m => m.text.replace(/\{Clock\}/g, new Date().toLocaleTimeString('en-GB').slice(0, 5)).replace(/\{Timer: ([^}]+)\}/g, (_, n) => { const t = DOC.timers.find(x => x.name === n); return t ? fmt(t.left).replace(/^00:/, '') : _; });
 
 // What a screen shows: its layers, in order, in its own theme.
 function screenHTML(scr, inner) {
@@ -2561,7 +2562,7 @@ TAB.Messages = () => { const qm = quickMsg(), qOn = !!qm && state.message === qm
     return html`<div class="card ${state.tabLook ? 'tm-card' : ''} ${state.message === m.id ? 'shown' : ''} ${open ? 'open' : ''}" ${state.tabLook ? cardOpens(`messageOpen:${m.id}`, open) : {}}><div class="t"><b>${m.name}</b><span>${m.text}${m.leaves ? html` · <i class="say" data-say>${'leaves after ' + m.leaves + 's'}</i>` : ''}${m.look ? html` · <i class="say" data-say>${m.look}</i>` : ''}</span></div>
   <button class="btn" data-a="message:${m.id}">${sw(state.message === m.id, 'Hide', 'Show')}</button>${more('message', m.id)}</div>${open ? html`<div class="tm-fold ${state.msgAnim === m.id ? 'unfold' : ''}">
     ${row('Name', html`<input class="field" data-c="${set('name')}" value="${m.name}">`, 'This message’s name, in the list and in macros.')}
-    ${row('Words', html`<input class="field" data-c="${set('text')}" value="${m.text}">`, 'What the screens say. {clock} is the time; {timer:Name} is a timer.')}
+    ${row('Words', html`<input class="field" data-c="${set('text')}" value="${m.text}">`, 'What the screens say. {Clock} is the time; {Timer: Name} is a timer.')}
     <div class="tm-row" title="How the message is drawn on the screens."><span class="cap">Look</span><button class="field tm-pick" data-a="menu:messageLook,${m.id}" aria-haspopup="menu"><span>${m.look}</span>${I.chev}</button></div>
     <div class="tm-row tm-over" title="Take the message off by itself after some seconds. Off, it stays until you hide it."><span class="tm-what"><b>Leaves by itself</b><small>${m.leaves ? 'After these seconds' : 'Stays until you hide it'}</small></span>${m.leaves ? html`<input class="field mono lv-secs" data-c="${set('leaves')}" value="${m.leaves}" aria-label="Seconds">` : ''}<span class="tm-rock" role="group" aria-label="Leaves by itself"><button class="${m.leaves ? '' : 'on'}" data-a="messageLeaves:${m.id},off" aria-pressed="${!m.leaves}">Off</button><button class="${m.leaves ? 'on' : ''}" data-a="messageLeaves:${m.id},on" aria-pressed="${!!m.leaves}"><i></i>On</button></span></div></div>` : ''}`; };
   if (!state.tabLook) return html`${head('Messages', 'messageEdit')}${saved.map(card)}`;
