@@ -88,7 +88,9 @@ struct Amounts {
 /// shapes of five runs and a table of 20 by 20 on every one, and 12 layouts of 30 placeholders,
 /// come to some 12 million nodes with their attributes, 100,000 of them kept, 15 million looked at
 /// again, 35,000 shapes and 150,000 runs. (A layout may be drawn of hundreds of outlines that
-/// become nothing here, so far more shapes may be looked at than objects made.)
+/// become nothing here, so far more shapes may be looked at than objects made.) A deck of photos
+/// each cut to its box has large files: some 20 MB for one of 12 megapixels, so a few hundred of
+/// them have room.
 const MOST: Amounts = Amounts {
     nodes: 100_000_000,
     kept: 3_000_000,
@@ -99,7 +101,7 @@ const MOST: Amounts = Amounts {
     text: 64 * 1024 * 1024,
     cut: 5_000,
     unpacked: 50_000_000,
-    cut_size: 2 * 1024 * 1024 * 1024,
+    cut_size: 8 * 1024 * 1024 * 1024,
 };
 
 /// Why a deck stops being read.
