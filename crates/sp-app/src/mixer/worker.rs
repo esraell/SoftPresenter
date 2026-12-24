@@ -763,11 +763,22 @@ impl Session<'_> {
         self.live()
     }
 
-    /// Every value the desk is asked for on connecting, and when to ask for each again after a
-    /// scene at `recalled`: at once, when that has passed.
+    /// Every value to ask for again after a scene at `recalled`, and when: at once, when that has
+    /// passed. Those the desk is asked for on connecting, then any other it has said on this
+    /// connection (a channel's level to an output, once it was moved or set), as the scene may have
+    /// changed that too. A mute it isn't asked for on connecting is a group's or a DCA's: it
+    /// answers "off" for those whatever they are.
     fn everything_after_a_scene(&self, recalled: Instant) -> VecDeque<(Instant, Param)> {
         let now = Instant::now();
-        let everything = self.mixer.everything();
+        let mut everything = self.mixer.everything();
+        let mut others: Vec<Param> = self
+            .known
+            .iter()
+            .filter(|param| !matches!(param, Param::Mute(_)) && !everything.contains(param))
+            .copied()
+            .collect();
+        others.sort();
+        everything.extend(others);
         let mut again = VecDeque::with_capacity(everything.len() * self.timing.scene.len());
         for after in self.timing.scene {
             let from = (recalled + *after).max(now);

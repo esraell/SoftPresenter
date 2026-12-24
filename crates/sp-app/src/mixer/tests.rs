@@ -892,6 +892,38 @@ fn no_step_counts_from_a_level_read_before_the_desk_has_taken_a_scene() {
     }
 }
 
+/// The pretend desk's two bytes for a level.
+fn level_bytes(db: f32) -> (u8, u8) {
+    let raw = super::cq::level_value(db);
+    ((raw >> 7) as u8, (raw & 0x7F) as u8)
+}
+
+/// A channel's level to an output isn't asked for on connecting. Once it is known, it is asked for
+/// again after a scene like the rest, so that steps on it go again a few seconds later.
+#[test]
+fn after_a_scene_a_level_to_an_output_is_read_again_too() {
+    let fake = Fake::start(Mode::Answer);
+    let send = (0x40, 0x44); // ch1 to out1
+    fake.desk().slow_scenes = true;
+    fake.desk().scenes.insert(2, vec![(send, level_bytes(-20.0))]);
+    let (mut mixer, mut seen) = connected(&fake);
+    (mixer.settings.allow.scenes, mixer.settings.allow.levels) = (true, true);
+    let fader = Fader::Send { from: ch(1), to: super::Bus::Out(1) };
+    let down = Action::Level { fader, to: super::LevelTo::Down };
+    let (coarse, fine) = level_bytes(-3.0);
+    fake.change(send.0, send.1, coarse, fine);
+    assert!(until(&mut mixer, &mut seen, |mixer| mixer.settled(fader)), "moved at the desk: known");
+    mixer.act(Action::Scene(3), Origin::Person).expect("the scene");
+    assert_eq!(mixer.act(down, Origin::Person), Err(Refused::AfterScene));
+    assert!(until(&mut mixer, &mut seen, |mixer| mixer.settled(fader)), "read again");
+    assert_eq!(mixer.level(fader), Some(-20.0));
+    assert_eq!(
+        mixer.act(down, Origin::Person),
+        Ok(Action::Level { fader, to: super::LevelTo::Db(-21.0) }),
+        "from what the scene left"
+    );
+}
+
 /// A connection opened just after a scene, whichever way: the line dropped, the desk was let go and
 /// taken again by hand, or the app was started again (which knows of no scene, as when one was
 /// recalled at the desk while nobody was connected). What is read may still be from before it, so
