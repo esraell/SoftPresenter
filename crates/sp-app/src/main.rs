@@ -65,6 +65,7 @@ mod load;
 mod log_scrub;
 mod logos;
 mod macros;
+mod main_pool;
 mod make_cli;
 mod mcp;
 mod media;
@@ -20655,7 +20656,8 @@ fn main() -> ExitCode {
     app.wake_for_updates();
     app.start_updates();
     app.start_outside_look();
-    if let Err(e) = event_loop.run_app(&mut app) {
+    // Each call the loop makes has an autorelease pool of its own on a Mac (`main_pool`).
+    if let Err(e) = event_loop.run_app(&mut main_pool::Drained(&mut app)) {
         let said = format!("The window system stopped: {e}");
         if app.opened {
             applog::problem("window", &said);
