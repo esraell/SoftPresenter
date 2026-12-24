@@ -1945,7 +1945,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   24-hour clock. Type a target such as `10:30`, `1030` or `7 pm`, or use the clock key to
   step by an hour or to the next or previous five-minute mark. Stop holds the time left on
   the card and the screens. Reset holds the time left as of now, and Start updates it to the
-  time left until the target.
+  time left until the target. It counts over midnight: to 12:00 AM on New Year's Eve, or to 9:00 AM
+  from 9:00 PM the evening before. After its time it stays at zero (or runs over) for 12 hours, or
+  for 6 hours when the target is between 6:00 PM and 6:00 AM, then counts to the next day's.
 - **Messages**: type words at the top of the tab and press Show or Return. The screens show
   them in a band over the slides until Take off. With a stage screen set up, choose Stage to
   send a note to the people on stage. Each place keeps its own words and both can show at once.

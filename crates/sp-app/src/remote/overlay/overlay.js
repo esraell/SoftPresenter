@@ -143,6 +143,16 @@
     return (sign || "") + said;
   }
 
+  /// How long until the clock comes round to `target`, or, below zero, how long ago it came (all in
+  /// ms): the app's rule, `beside` in crates/sp-app/src/timers.rs. It stands at zero for 12 hours (a
+  /// time from 6:00 AM up to 6:00 PM) or 6 hours (any other), then counts to the next time.
+  function beside(target, day) {
+    const hour = 3600000;
+    const since = (day - target + 24 * hour) % (24 * hour);
+    const stands = target >= 6 * hour && target < 18 * hour ? 12 * hour : 6 * hour;
+    return since < stands ? -since : 24 * hour - since;
+  }
+
   /// What a timer shows now: its figures, whether it is past its end, and how far along it is.
   function timerNow(timer) {
     const kind = (timer.kind && timer.kind.type) || (timer.total_ms != null ? "countdown" : "elapsed");
@@ -153,8 +163,9 @@
       if (running && timer.local_offset_seconds != null) {
         const to = ((timer.kind.hour || 0) * 3600 + (timer.kind.minute || 0) * 60 + (timer.kind.second || 0)) * 1000;
         const day = (((serverNow() + timer.local_offset_seconds * 1000) % 86400000) + 86400000) % 86400000;
-        left = to - day;
-        if (left < -43200000) left += 86400000;
+        left = beside(to, day);
+        // Rounded up while it counts down, as the countdown below and the app's window.
+        if (left > 0) left = Math.ceil(left / 1000) * 1000;
       } else {
         left = (timer.held_seconds || 0) * 1000;
       }

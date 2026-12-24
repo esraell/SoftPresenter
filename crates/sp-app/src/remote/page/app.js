@@ -10527,6 +10527,13 @@ function remoteLive() {
   // the announcements layer: the app says whether it is on and what is on it; the page shows that it is, and its name
   state.ann = (L.layers && L.layers.announcements) || L.announcements ? { remote: true, name: typeof L.announcements === 'string' ? L.announcements : '' } : null; state.advanceLeft = 0; state.build = L.build || 0;
 }
+// How long until the clock comes round to `target` (both in the same unit, `hour` of it an hour), or, below zero, how long ago it
+// came: it stands at zero for 12 hours (a time from 6:00 AM up to 6:00 PM) or 6 hours (any other), then counts to the next time. The
+// app's own rule is `beside` in crates/sp-app/src/timers.rs, and the overlays' is `beside` in remote/overlay/overlay.js.
+function untilClock(target, day, hour) {
+  const since = ((day - target) % (24 * hour) + 24 * hour) % (24 * hour);
+  return since < (target >= 6 * hour && target < 18 * hour ? 12 : 6) * hour ? -since || 0 : 24 * hour - since;
+}
 // Nothing that ticks is sent: times are worked out from when things started, on the app's clock.
 function remoteTimes() {
   const now = serverNow();
@@ -10538,7 +10545,7 @@ function remoteTimes() {
       if (a.running) {
         const local = Math.floor(now / 1000) + (a.local_offset_seconds || 0);
         const day = ((local % 86400) + 86400) % 86400;
-        const left = k.hour * 3600 + k.minute * 60 + (k.second || 0) - day;
+        const left = untilClock(k.hour * 3600 + k.minute * 60 + (k.second || 0), day, 3600);
         t.left = a.overrun ? left : Math.max(0, left);
       } else {
         t.left = a.held_seconds ?? 0;

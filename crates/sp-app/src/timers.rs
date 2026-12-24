@@ -45,6 +45,45 @@ pub struct Run {
     stopped_at: u32,
 }
 
+const HOUR: Duration = Duration::from_secs(3600);
+const DAY: Duration = Duration::from_secs(24 * 3600);
+
+/// Where the computer's clock stands beside a time of day that a timer counts down to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Beside {
+    /// This long before it comes, today or tomorrow.
+    Before(Duration),
+    /// It came this long ago, and the timer stands at zero (or runs over) this much longer. Then
+    /// it counts to the next time it comes.
+    After { since: Duration, stands: Duration },
+}
+
+/// The one rule for a countdown to a time of day, `into_day` being how long the day has lasted.
+/// Once its time has come it stands at zero for 12 hours (a time from 6:00 AM up to 6:00 PM) or 6
+/// hours (one in the evening or the night); at any other moment it counts to the next time it
+/// comes, over midnight too. So 12:00 AM counts from 6:00 AM on and stands at zero after midnight,
+/// and 9:00 AM counts from 9:00 PM the evening before.
+///
+/// Only the clock on the wall says what it shows, not when it was started. So a clock set right
+/// moves it by as much, and a timer left running from one week to the next goes on every day. On
+/// the day the clocks change, it counts to its time on the wall: the time left shown is an hour
+/// too long or too short until the change, and jumps by that hour as it comes.
+///
+/// `remoteTimes` in `remote-page/src/remote.js` and `timerNow` in `remote/overlay/overlay.js` work
+/// out the same, and `docs/remote-api.md` says it for other programs.
+fn beside(target: Duration, into_day: Duration) -> Beside {
+    let since = into_day.checked_sub(target).unwrap_or_else(|| (into_day + DAY).saturating_sub(target));
+    let stands = if (HOUR * 6..HOUR * 18).contains(&target) { HOUR * 12 } else { HOUR * 6 };
+    match stands.checked_sub(since) {
+        Some(stands) if !stands.is_zero() => Beside::After { since, stands },
+        _ => Beside::Before(DAY.saturating_sub(since)),
+    }
+}
+
+fn whole_seconds(time: Duration) -> i64 {
+    i64::try_from(time.as_secs()).unwrap_or(i64::MAX)
+}
+
 impl Timer {
     /// A new timer, as the + adds one: a five-minute countdown named "Timer".
     pub fn new(name: String) -> Timer {
@@ -132,17 +171,33 @@ impl Timer {
             }
     }
 
+    /// The time of day it counts down to, if it does, as how long the day has lasted then.
+    fn time_of_day(&self) -> Option<Duration> {
+        let Kind::CountdownTo { hour, minute, second } = self.kind else { return None };
+        Some(Duration::from_secs(u64::from(hour) * 3600 + u64::from(minute) * 60 + u64::from(second)))
+    }
+
+    /// When a running countdown to a time of day that stands at zero, or runs over, counts again:
+    /// to the next time that time comes ([`beside`]).
+    pub fn counts_again(&self, now: Instant, into_day: Duration) -> Option<Instant> {
+        match beside(self.time_of_day().filter(|_| self.running())?, into_day) {
+            Beside::After { stands, .. } => Some(now + stands + crate::clock::LATE),
+            Beside::Before(_) => None,
+        }
+    }
+
     /// When the displayed count next changes. A countdown to a time of day follows the wall
     /// clock (`into_day`: how long the day has lasted): it changes as each of its seconds
-    /// begins, and not once it stands at zero, where it stays until midnight.
+    /// begins, and while it stands at zero not until it counts again ([`beside`]).
     pub fn next_tick(&self, now: Instant, into_day: Duration) -> Option<Instant> {
         if !self.running() || self.finished(now) {
             return None;
         }
         if matches!(self.kind, Kind::CountdownTo { .. }) {
-            let seconds = u32::try_from(into_day.as_secs()).unwrap_or(u32::MAX);
-            if !self.allow_overrun && self.value(now, seconds) <= 0 {
-                return None;
+            if !self.allow_overrun
+                && let Some(again) = self.counts_again(now, into_day)
+            {
+                return Some(again);
             }
             let left = Duration::from_nanos(u64::from(1_000_000_000 - into_day.subsec_nanos()));
             return Some(now + left + crate::clock::LATE);
@@ -155,13 +210,15 @@ impl Timer {
     /// has run over, if it may), or what has passed for a count up. `seconds_into_day` is the
     /// wall clock, for counting down to a time of day.
     pub fn value(&self, now: Instant, seconds_into_day: u32) -> i64 {
-        let counted = i64::try_from(self.counted(now).as_secs()).unwrap_or(i64::MAX);
+        let counted = whole_seconds(self.counted(now));
         let value = match self.kind {
             Kind::Countdown { seconds } => i64::from(seconds) - counted,
-            Kind::CountdownTo { hour, minute, second } => {
-                let target = i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second);
+            Kind::CountdownTo { .. } => {
                 let day = if self.running() { seconds_into_day } else { self.run.stopped_at };
-                target - i64::from(day)
+                match beside(self.time_of_day().unwrap_or_default(), Duration::from_secs(u64::from(day))) {
+                    Beside::Before(left) => whole_seconds(left),
+                    Beside::After { since, .. } => -whole_seconds(since),
+                }
             }
             Kind::Elapsed { start, end } => {
                 let value = i64::from(start) + counted;
@@ -183,19 +240,20 @@ impl Timer {
     /// up's start, or what is left until a time of day if reset now. For a picture that is not
     /// kept up to date, which then shows the same time however long the timer has run.
     pub fn start_value(&self, seconds_into_day: u32) -> i64 {
-        let mut reset = self.clone();
-        reset.reset(seconds_into_day);
-        reset.value(Instant::now(), seconds_into_day)
+        // (Not `reset`, which tells the readers so: this one goes on as it was.)
+        let mut fresh = Timer { run: Run::default(), ..self.clone() };
+        fresh.hold_wall_time(seconds_into_day);
+        fresh.value(Instant::now(), seconds_into_day)
     }
 
     /// Time left before a countdown reaches zero, if it is still approaching zero.
     pub fn countdown_remaining(&self, now: Instant, into_day: Duration) -> Option<Duration> {
         let remaining = match self.kind {
             Kind::Countdown { seconds } => Duration::from_secs(u64::from(seconds)).checked_sub(self.counted(now)),
-            Kind::CountdownTo { hour, minute, second } => {
-                let target = u64::from(hour) * 3600 + u64::from(minute) * 60 + u64::from(second);
-                Duration::from_secs(target).checked_sub(into_day)
-            }
+            Kind::CountdownTo { .. } => match beside(self.time_of_day()?, into_day) {
+                Beside::Before(left) => Some(left),
+                Beside::After { .. } => None,
+            },
             Kind::Elapsed { .. } => None,
         };
         remaining.filter(|time| !time.is_zero())
@@ -415,8 +473,8 @@ mod tests {
     }
 
     /// A countdown to a time of day changes as each second of the wall clock begins (a little
-    /// after, never before), and asks for nothing once it stands at zero; one that may run over
-    /// goes on.
+    /// after, never before), and once it stands at zero not until it counts to the next day's; one
+    /// that may run over goes on.
     #[test]
     fn a_countdown_to_a_time_of_day_changes_with_the_wall_clocks_seconds() {
         let now = Instant::now();
@@ -427,13 +485,143 @@ mod tests {
         timer.start(now);
         let wait = timer.next_tick(now, day(10, 0, 300)).expect("running") - now;
         assert!(wait >= Duration::from_millis(700) && wait < Duration::from_millis(750), "{wait:?}");
-        assert_eq!(timer.next_tick(now, day(11, 0, 0)), None, "at zero it stands still");
-        assert_eq!(timer.next_tick(now, day(12, 0, 300)), None);
+        let again = |hours: u64| Some(now + HOUR * u32::try_from(hours).unwrap() + crate::clock::LATE);
+        assert_eq!(timer.next_tick(now, day(11, 0, 0)), again(12), "at zero it stands still");
+        assert_eq!(timer.next_tick(now, day(20, 0, 0)), again(3));
         let elapsed = Timer { kind: Kind::Elapsed { start: 0, end: None }, ..Timer::new("U".to_owned()) };
-        assert_eq!(next_change(&[timer.clone(), elapsed.clone()], now, day(11, 0, 0)), None, "none that moves");
+        assert_eq!(next_change(&[timer.clone(), elapsed.clone()], now, day(11, 0, 0)), again(12), "none that moves");
         assert!(next_change(&[elapsed, timer.clone()], now, day(10, 0, 300)).is_some(), "the one that does");
         timer.allow_overrun = true;
         assert!(timer.next_tick(now, day(11, 0, 0)).is_some(), "running over");
+    }
+
+    fn to(hour: u8, minute: u8, second: u8) -> Timer {
+        Timer { kind: Kind::CountdownTo { hour, minute, second }, ..Timer::new("To".to_owned()) }
+    }
+
+    fn at(hour: u32, minute: u32, second: u32) -> u32 {
+        hour * 3600 + minute * 60 + second
+    }
+
+    /// What a countdown to a time of day shows at a time on the wall, running, stopped then and
+    /// set back then, for a target in the morning, by day, in the evening and at night, before and
+    /// after midnight. The phone page's check (`remotetest.js`) has most of the same rows.
+    #[test]
+    fn a_countdown_to_a_time_of_day_counts_over_midnight_and_stands_at_zero_after_it() {
+        let now = Instant::now();
+        for (target, clock, over) in [
+            ((0, 0, 0), at(23, 0, 0), "01:00:00"),
+            ((0, 0, 0), at(23, 59, 59), "00:00:01"),
+            ((0, 0, 0), at(0, 0, 0), "00:00:00"),
+            ((0, 0, 0), at(0, 0, 5), "-00:00:05"),
+            ((0, 0, 0), at(5, 59, 59), "-05:59:59"),
+            ((0, 0, 0), at(6, 0, 0), "18:00:00"),
+            ((23, 59, 59), at(0, 0, 5), "-00:00:06"),
+            ((23, 59, 59), at(8, 0, 0), "15:59:59"),
+            ((0, 30, 0), at(23, 45, 0), "00:45:00"),
+            ((11, 0, 0), at(10, 30, 0), "00:30:00"),
+            ((11, 0, 0), at(11, 0, 0), "00:00:00"),
+            ((11, 0, 0), at(11, 20, 0), "-00:20:00"),
+            ((11, 0, 0), at(20, 0, 0), "-09:00:00"),
+            ((11, 0, 0), at(22, 59, 59), "-11:59:59"),
+            ((11, 0, 0), at(23, 0, 0), "12:00:00"),
+            ((11, 0, 0), at(23, 30, 0), "11:30:00"),
+            ((11, 0, 0), at(0, 0, 0), "11:00:00"),
+            ((9, 0, 0), at(22, 0, 0), "11:00:00"),
+            ((19, 0, 0), at(6, 30, 0), "12:30:00"),
+            ((19, 0, 0), at(0, 30, 0), "-05:30:00"),
+            ((19, 0, 0), at(1, 0, 0), "18:00:00"),
+            // Where the two lengths meet: 6:00 AM is by day, 6:00 PM is in the evening.
+            ((6, 0, 0), at(17, 59, 59), "-11:59:59"),
+            ((6, 0, 0), at(18, 0, 0), "12:00:00"),
+            ((5, 59, 59), at(11, 59, 58), "-05:59:59"),
+            ((5, 59, 59), at(11, 59, 59), "18:00:00"),
+            ((17, 59, 59), at(5, 59, 58), "-11:59:59"),
+            ((17, 59, 59), at(5, 59, 59), "12:00:00"),
+            ((18, 0, 0), at(23, 59, 59), "-05:59:59"),
+            ((18, 0, 0), at(0, 0, 0), "18:00:00"),
+        ] {
+            let mut timer = to(target.0, target.1, target.2);
+            timer.allow_overrun = true;
+            let stands = if over.starts_with('-') { "00:00:00" } else { over };
+            let said = format!("to {target:?} at {}", clock_text(i64::from(clock)));
+            timer.start(now);
+            assert_eq!(timer.text(now, clock), over, "{said}, which may run over");
+            assert_eq!(timer.start_value(clock), timer.value(now, clock), "{said}, at rest");
+            timer.allow_overrun = false;
+            assert_eq!(timer.text(now, clock), stands, "{said}");
+            let left = timer.countdown_remaining(now, Duration::from_secs(u64::from(clock)));
+            let counts = u64::try_from(timer.value(now, clock)).ok().filter(|left| *left > 0);
+            assert_eq!(left, counts.map(Duration::from_secs), "{said}, what is left");
+            // Stopped it holds that, whatever the clock says later; going on, it is the clock's.
+            timer.stop(now, clock);
+            assert_eq!(timer.text(now, at(3, 0, 0)), stands, "{said}, stopped");
+            timer.start(now);
+            assert_eq!(timer.text(now, clock), stands, "{said}, going on");
+            timer.reset(clock);
+            assert_eq!((timer.text(now, at(3, 0, 0)).as_str(), timer.running()), (stands, false), "{said}, reset");
+        }
+    }
+
+    /// Followed from one change to the next, as the window is, from before midnight to after it:
+    /// each second is shown once, zero comes at midnight and stays, and the next change is when it
+    /// counts to the next midnight.
+    #[test]
+    fn a_countdown_over_midnight_is_drawn_each_second_and_stands_at_zero_after_it() {
+        let mut timer = to(0, 0, 0);
+        let (mut now, mut day) = (Instant::now(), DAY - Duration::from_millis(3300));
+        timer.start(now);
+        let mut shown = Vec::new();
+        for _ in 0..5 {
+            shown.push(timer.text(now, u32::try_from(day.as_secs()).unwrap()));
+            let next = timer.next_tick(now, day).expect("it changes again");
+            day += next - now;
+            day = day.checked_sub(DAY).unwrap_or(day);
+            now = next;
+        }
+        assert_eq!(shown, ["00:00:04", "00:00:03", "00:00:02", "00:00:01", "00:00:00"]);
+        // (Each change is looked at a little late, so the last is as much past six o'clock.)
+        assert!(day >= HOUR * 6 && day < HOUR * 6 + Duration::from_millis(100), "{day:?}");
+        assert_eq!(timer.text(now, u32::try_from(day.as_secs()).unwrap()), "18:00:00");
+        // Less than a second before midnight there is something left, and none at it.
+        let left = Duration::from_millis(400);
+        assert_eq!(timer.countdown_remaining(now, DAY - left), Some(left));
+        assert_eq!(timer.countdown_remaining(now, Duration::ZERO), None);
+    }
+
+    /// The time left is the wall clock's: as a clock set right by a minute, and one put forward or
+    /// back for summer time, has it.
+    #[test]
+    fn a_countdown_to_a_time_of_day_follows_the_clock_set_right_and_summer_time() {
+        let now = Instant::now();
+        let started = |mut timer: Timer| {
+            timer.start(now);
+            timer
+        };
+        let eleven = started(to(11, 0, 0));
+        assert_eq!(eleven.text(now, at(10, 30, 0)), "00:30:00");
+        assert_eq!(eleven.text(now, at(10, 31, 0)), "00:29:00", "the clock put on by a minute");
+        assert_eq!(eleven.text(now, at(10, 29, 0)), "00:31:00", "and back by one");
+        assert_eq!(started(to(0, 0, 0)).text(now, at(23, 59, 0)), "00:01:00", "put back over midnight");
+        // Chicago: on 8 March 2026 2:00 AM becomes 3:00, on 1 November 2:00 AM becomes 1:00.
+        let chicago = jiff::tz::TimeZone::posix("CST6CDT,M3.2.0,M11.1.0").unwrap();
+        let shows = |timer: &Timer, at: &str| {
+            let local = at.parse::<jiff::Timestamp>().unwrap().to_zoned_datetime(chicago.clone());
+            timer.text(now, crate::when::seconds_into_day(local.time()))
+        };
+        for (moment, left) in [
+            ("2026-03-08T05:30:00Z", "11:30:00"), // 11:30 PM the evening before
+            ("2026-03-08T07:59:59Z", "09:00:01"), // 1:59:59 AM
+            ("2026-03-08T08:00:00Z", "08:00:00"), // 3:00 AM
+            ("2026-03-08T15:59:59Z", "00:00:01"),
+            ("2026-03-08T16:00:00Z", "00:00:00"), // 11:00 AM
+            ("2026-11-01T06:59:59Z", "09:00:01"), // 1:59:59 AM
+            ("2026-11-01T07:00:00Z", "10:00:00"), // 1:00 AM again
+            ("2026-11-01T16:59:59Z", "00:00:01"),
+            ("2026-11-01T17:00:00Z", "00:00:00"), // 11:00 AM
+        ] {
+            assert_eq!(shows(&eleven, moment), left, "{moment}");
+        }
     }
 
     #[test]

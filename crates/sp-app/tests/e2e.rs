@@ -963,6 +963,72 @@ fn starts_answers_and_quits_cleanly() {
     run.sp(&["status"]).ok.then(|| panic!("a copy still answers after quitting{}", run.context()));
 }
 
+/// The time zone (as `TZ` says one) in which it is `before` ahead of midnight at `now`: so many
+/// hours, minutes and seconds behind UTC. The app takes it from `TZ` on every system, Windows too.
+fn zone_before_midnight(now: std::time::SystemTime, before: Duration) -> String {
+    let utc = now.duration_since(std::time::UNIX_EPOCH).expect("a clock past 1970").as_secs() % 86_400;
+    let behind = (utc + before.as_secs()) % 86_400;
+    format!("TST+{}:{:02}:{:02}", behind / 3600, behind / 60 % 60, behind % 60)
+}
+
+/// A countdown to 12:00 AM started before midnight, in the app itself: it counts to midnight,
+/// stands at zero after it, and starts the next night only hours later. The copy's time zone is one
+/// where midnight is near, so the test waits a minute, not until the night.
+#[test]
+fn a_countdown_to_midnight_counts_over_it_and_stands_at_zero() {
+    let Some(run) = Run::new("a_countdown_to_midnight_counts_over_it_and_stands_at_zero") else { return };
+    // A copy that answers late, on a slow computer, has missed its midnight or nearly: another is
+    // started with more time.
+    let mut waiting = None;
+    for before in [40, 150] {
+        let began = Instant::now();
+        let before = Duration::from_secs(before);
+        let zone = zone_before_midnight(std::time::SystemTime::now(), before);
+        let copy = run.start(&[("TZ", zone.as_str())]);
+        if began.elapsed() + Duration::from_secs(20) < before {
+            waiting = Some((copy, began + before));
+            break;
+        }
+        copy.quit().assert_clean(&run);
+    }
+    let Some((copy, midnight)) = waiting else {
+        panic!("no copy answered in time before its midnight{}", run.context())
+    };
+    copy.ok(&["timer", "new", "New Year", "to", "00:00"]);
+    copy.ok(&["timer", "start", "New Year"]);
+    // The seconds left as `sp timers` says them, and between which two moments it was asked.
+    let left = || {
+        let asked = Instant::now();
+        let timers = copy.ok(&["timers"]).data;
+        let ours = timers.as_array().into_iter().flatten().find(|timer| timer["name"] == "New Year");
+        let shows = ours.and_then(|timer| timer["shows"].as_str()).unwrap_or_else(|| panic!("a time: {timers}"));
+        let parts: Vec<u64> = shows.split(':').map(|part| part.parse().unwrap_or_else(|_| panic!("{shows}"))).collect();
+        let [hours, minutes, seconds] = parts[..] else { panic!("{shows}") };
+        (hours * 3600 + minutes * 60 + seconds, asked, Instant::now())
+    };
+    // Before midnight what is left is the time until it, to the two seconds that whole seconds
+    // (the zone's and the shown one) make.
+    let mut before = 0;
+    loop {
+        let (shown, asked, answered) = left();
+        if answered + Duration::from_secs(2) >= midnight {
+            break;
+        }
+        let (most, least) = ((midnight - asked).as_secs() + 2, (midnight - answered).as_secs().saturating_sub(2));
+        assert!((least..=most).contains(&shown), "{shown} s left, not {least} to {most}{}", run.context());
+        before += 1;
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert!(before > 0, "it was seen counting{}", run.context());
+    // After it, at zero, and there to stay.
+    std::thread::sleep((midnight + Duration::from_secs(2)).saturating_duration_since(Instant::now()));
+    for _ in 0..6 {
+        assert_eq!(left().0, 0, "after midnight{}", run.context());
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// `ready`: all is well with a playlist until something is broken; then each fault is named. It
 /// changes nothing on the screens, nor which playlist the window shows, and the window's data
 /// folder has nothing left of it.

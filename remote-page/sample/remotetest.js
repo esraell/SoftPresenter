@@ -29,6 +29,13 @@
     ok('the live preview is the app’s picture', await until(() => !!q('#monLayers img.rm-preview') && q('#monLayers img.rm-preview').src.startsWith('blob:')) && q('#monLayers').children.length === 1);
     ok('opening the page sent the app nothing but questions', REMOTE.sent.every(a => ['slides', 'songs', 'groups'].includes(String(a[0])) || (a[0] === 'playlist' && a.length <= 2 && a[1] !== 'open')) && !REMOTE.sent.some(a => ['go', 'next', 'previous', 'clear', 'media'].includes(String(a[0]))));
     const t = DOC.timers[0]; ok('a running timer is worked out from when it started, on the app’s clock', t && t.run && t.left > 280 && t.left <= 300);
+    // A countdown to a time of day: the target, the time on the app's clock and what is left (below zero: how long ago it came). The app's own test (timers.rs) has these rows and more
+    { const had = DOC.timers, wrong = [], secs = ([h, m, s]) => h * 3600 + m * 60 + s, rows = [[[0,0,0], [23,0,0], 3600], [[0,0,0], [23,59,59], 1], [[0,0,0], [0,0,5], -5], [[0,0,0], [6,0,0], 64800], [[23,59,59], [0,0,5], -6], [[23,59,59], [8,0,0], 57599], [[0,30,0], [23,45,0], 2700], [[11,0,0], [10,30,0], 1800], [[11,0,0], [11,20,0], -1200], [[11,0,0], [20,0,0], -32400], [[11,0,0], [23,30,0], 41400], [[11,0,0], [0,0,0], 39600], [[9,0,0], [22,0,0], 39600], [[19,0,0], [6,30,0], 45000], [[19,0,0], [0,30,0], -19800], [[6,0,0], [17,59,59], -43199], [[6,0,0], [18,0,0], 43200], [[18,0,0], [23,59,59], -21599], [[18,0,0], [0,0,0], 64800]];
+      for (const [to, at, left] of rows) for (const overrun of [false, true]) {
+        const offset = () => secs(at) - Math.floor(serverNow() / 1000), one = { app: { kind: { type: 'countdown_to', hour: to[0], minute: to[1], second: to[2] }, running: true, overrun } };
+        DOC.timers = [one]; for (let tries = 0; tries < 3; tries++) { one.app.local_offset_seconds = offset(); remoteTimes(); if (offset() === one.app.local_offset_seconds) break; }      // again if a second went by between
+        if (one.left !== (overrun ? left : Math.max(0, left))) wrong.push(`${to} at ${at}: ${one.left}`); }
+      DOC.timers = had; remoteTimes(); ok(`a countdown to a time of day counts over midnight and stands at zero after it ${wrong.join('; ')}`, !wrong.length); }
     { const r0 = refusals; click('mode:edit'); const one = refusals > r0; click('mode:settings');
       ok('Edit and Settings can be tapped, and the tap says why they wait (a greyed key looked broken on a phone)', one && refusals > r0 + 1 && state.mode === 'show' && !q('#gear').disabled && q('[data-a="mode:edit"]').classList.contains('rm-not'));
       ok('Bible doesn’t wait: its key is as Service’s', !q('[data-a="mode:bible"]').disabled && !q('[data-a="mode:bible"]').classList.contains('rm-not')); }

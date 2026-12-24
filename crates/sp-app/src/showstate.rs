@@ -607,16 +607,31 @@ impl Listener {
 
 /// Watches the timers for the moments the clock makes: a countdown reaching zero (or a count up
 /// its end), and one that may run over going past it. Each is said once, until the timer is
-/// back before it.
+/// back before it. A countdown to a time of day started after that time reached nothing: it is
+/// said the next time the time comes.
 #[derive(Default)]
 pub struct TimerWatch {
     zero: HashSet<Uuid>,
     over: HashSet<Uuid>,
+    /// The countdowns to a time of day seen running with time left since they were started.
+    counting: HashSet<Uuid>,
 }
 
 impl TimerWatch {
     /// Says what the timers reached since the last look; when to look again for the next.
     pub fn look(&mut self, timers: &[crate::timers::Timer], now: Instant, into_day: u32) -> Option<Instant> {
+        self.look_and_say(timers, now, into_day, &mut |event, timer| {
+            emit_by(event, json!({"id": timer.id.to_string(), "name": timer.name}), &Who::Clock);
+        })
+    }
+
+    fn look_and_say(
+        &mut self,
+        timers: &[crate::timers::Timer],
+        now: Instant,
+        into_day: u32,
+        say: &mut dyn FnMut(&str, &crate::timers::Timer),
+    ) -> Option<Instant> {
         use crate::timers::Kind;
         let mut next: Option<Instant> = None;
         let mut soon = |at: Option<Instant>| {
@@ -626,6 +641,7 @@ impl TimerWatch {
         };
         self.zero.retain(|id| timers.iter().any(|timer| timer.id == *id));
         self.over.retain(|id| timers.iter().any(|timer| timer.id == *id));
+        self.counting.retain(|id| timers.iter().any(|timer| timer.id == *id && timer.running()));
         for timer in timers {
             let value = timer.value(now, into_day);
             let (at_zero, past) = match timer.kind {
@@ -633,20 +649,24 @@ impl TimerWatch {
                 Kind::Elapsed { end: Some(end), .. } => (value >= i64::from(end), value > i64::from(end)),
                 Kind::Elapsed { end: None, .. } => (false, false),
             };
-            let data = || json!({"id": timer.id.to_string(), "name": timer.name});
+            let to_a_time = matches!(timer.kind, Kind::CountdownTo { .. });
+            if to_a_time && timer.running() && !at_zero {
+                self.counting.insert(timer.id);
+            }
+            let reached = !to_a_time || self.counting.contains(&timer.id);
             if !at_zero {
                 self.zero.remove(&timer.id);
                 self.over.remove(&timer.id);
-            } else if timer.running() && self.zero.insert(timer.id) {
-                emit_by("timer.zero", data(), &Who::Clock);
+            } else if timer.running() && self.zero.insert(timer.id) && reached {
+                say("timer.zero", timer);
             }
             if !past {
                 self.over.remove(&timer.id);
-            } else if timer.running() && timer.allow_overrun && self.over.insert(timer.id) {
-                emit_by("timer.overrun", data(), &Who::Clock);
+            } else if timer.running() && timer.allow_overrun && self.over.insert(timer.id) && reached {
+                say("timer.overrun", timer);
             }
             // Looked at again when the next of these moments comes: at zero, then a second past
-            // it for one that may run over.
+            // it for one that may run over, and when one to a time of day counts to the next day's.
             if timer.running() {
                 let day = Duration::from_secs(u64::from(into_day));
                 let left = timer.countdown_remaining(now, day);
@@ -660,6 +680,8 @@ impl TimerWatch {
                     });
                 } else if timer.allow_overrun && !self.over.contains(&timer.id) {
                     soon(Some(timer.next_tick(now, day).unwrap_or(now + Duration::from_secs(1))));
+                } else {
+                    soon(timer.counts_again(now, day));
                 }
             }
         }
@@ -673,6 +695,46 @@ mod tests {
 
     fn publish(engine: &Engine, parts: &[(&str, &str)]) -> bool {
         engine.publish(parts.iter().map(|(name, json)| (*name, (*json).to_owned()))).is_some()
+    }
+
+    /// A countdown to midnight reaches zero once: at midnight, not as it starts, nor again on any
+    /// look after it; and the next time at the next midnight, for which the loop is woken.
+    #[test]
+    fn a_countdown_over_midnight_reaches_zero_once_and_not_as_it_starts() {
+        use crate::timers::{Kind, Timer};
+        const DAY: u64 = 24 * 3600;
+        let to = |hour| Timer { kind: Kind::CountdownTo { hour, minute: 0, second: 0 }, ..Timer::new("To".into()) };
+        let began = Instant::now();
+        // What is said from `from` (seconds into a day) on, with a look at each of these seconds
+        // after it; and when the last look asks for the next.
+        let said = |mut timer: Timer, from: u64, looks: &[u64]| {
+            let mut watch = TimerWatch::default();
+            timer.start(began);
+            let (mut heard, mut next) = (Vec::new(), None);
+            for after in looks {
+                let now = began + Duration::from_secs(*after);
+                let day = u32::try_from((from + after) % DAY).unwrap();
+                next = watch.look_and_say(std::slice::from_ref(&timer), now, day, &mut |event, _| {
+                    heard.push((event.to_owned(), *after));
+                });
+            }
+            (heard, next.map(|at| (at - began).as_secs()))
+        };
+        let zero = |after| ("timer.zero".to_owned(), after);
+        let over = |after| ("timer.overrun".to_owned(), after);
+        let hour = 3600;
+        let eleven_pm = 23 * hour;
+        assert_eq!(said(to(0), eleven_pm, &[0]), (vec![], Some(hour)), "at Start nothing, and looked at at midnight");
+        let night = [0, 1, hour - 1, hour, hour + 1, 2 * hour, 6 * hour];
+        assert_eq!(said(to(0), eleven_pm, &night), (vec![zero(hour)], Some(7 * hour)), "once, at midnight");
+        // It counts to the next midnight from six on, and says that one too.
+        let next = [0, hour, 7 * hour, 24 * hour, 25 * hour, 25 * hour + 1];
+        assert_eq!(said(to(0), eleven_pm, &next).0, [zero(hour), zero(25 * hour)]);
+        let runs_over = Timer { allow_overrun: true, ..to(0) };
+        assert_eq!(said(runs_over, eleven_pm, &night).0, [zero(hour), over(hour + 1)]);
+        // Started after its time, it reached nothing; it does the next day.
+        let late = [0, 1, 12 * hour, 24 * hour - 1200];
+        assert_eq!(said(to(11), 11 * hour + 1200, &late).0, [zero(24 * hour - 1200)]);
     }
 
     #[test]

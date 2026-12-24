@@ -876,7 +876,7 @@ how things stand; an event says that something happened, and who did it, which a
 | `message.shown`, `message.hidden`, `prop.shown`, `prop.hidden` | `id`, `name` |
 | `stage.message` | `shown`, `text` |
 | `timer.started`, `timer.stopped`, `timer.reset` | `id`, `name` |
-| `timer.zero`, `timer.overrun` | `id`, `name`: a running timer reached its end, or went past it while it may run over |
+| `timer.zero`, `timer.overrun` | `id`, `name`: a running timer reached its end, or went past it while it may run over (a countdown to a time of day started after that time says neither until the time comes again) |
 | `audience.switched` | `on` |
 | `screen.health` | `id`, `name`, `state`, `reason`: a screen's health changed, as [the `outputs` part](#the-state-part-by-part) has it (said as the app learns it; not for a screen just added) |
 | `announcements.step` | `title` |
@@ -2034,9 +2034,13 @@ every snapshot, change and beat carries the server's `now`. Keep
   countdown shows `seconds*1000 - counted` (below 0 only with `overrun`), a count up
   `start*1000 + counted` (stopping at `end`). A stopped timer has `started_at: null` and
   calculates its value using only `counted_ms`;
-- a **countdown to a time of day** shows the target minus the app's local seconds since
-  midnight while running (below zero only with `overrun`). Add `local_offset_seconds` to the
-  server time in whole seconds and take it modulo 86,400 to get local seconds since midnight.
+- a **countdown to a time of day** counts to the next time that time comes, over midnight too.
+  While it runs, add `local_offset_seconds` to the server time in whole seconds and take it modulo
+  86,400: the app's local seconds since midnight. `since` is those less the target (`hour * 3600 +
+  minute * 60 + second`), modulo 86,400 so that it is never below 0: how long ago the time last
+  came. For 12 hours after a target from 6:00 up to 18:00, and for 6 hours after any other, show 0
+  (`-since` with `overrun`); from then on show `86400 - since`. (Up to 1.0.2 the app showed the
+  target less the seconds since midnight, so a countdown to 0:00 stood at 0 all evening.)
   While stopped, show the signed `held_seconds` sampled by the app at Stop or Reset;
 - a **playing video or track**: position `= Date.now() + offset - started_at`; paused, it is
   `position_ms` (and `started_at` is null);
