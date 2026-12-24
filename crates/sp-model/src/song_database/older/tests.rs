@@ -5,15 +5,16 @@ use super::example::{BLOCK, HEADER, IN_BLOCK, ROW, Song, WORDS, WORDS_AT, files}
 use super::*;
 use crate::Role;
 
-type Read = Result<(Vec<CarriedSong>, Option<String>), Reason>;
+/// The songs, and what is said of the library: how many were guessed at, and a line of one.
+type Read = Result<(Vec<CarriedSong>, Option<(usize, String)>), Reason>;
 
 fn read(songs: &[u8], memos: &[u8]) -> Read {
     let mut all = Vec::new();
     let sample = read_older_song_database(songs, memos, &|| false, &mut |song| all.push(song))?;
-    Ok((all, sample))
+    Ok((all, sample.map(|Said::UnsureLetters { songs, example }| (songs, example))))
 }
 
-fn made(songs: &[Song]) -> (Vec<CarriedSong>, Option<String>) {
+fn made(songs: &[Song]) -> (Vec<CarriedSong>, Option<(usize, String)>) {
     let (songs, memos) = files(songs);
     read(&songs, &memos).unwrap()
 }
@@ -109,7 +110,8 @@ fn the_songs_words_tell_the_titles_alphabet() {
             Song { title: in_page(page, title), author: in_page(page, title), words: rich(words), ..Song::default() },
         ];
         let (all, sample) = made(&songs);
-        assert_eq!((all[1].title.as_str(), all[2].title.as_str(), sample), (title, title, None), "{page:?}");
+        assert_eq!((all[1].title.as_str(), all[2].title.as_str()), (title, title), "{page}");
+        assert_eq!(sample, Some((2, title.to_owned())), "the file doesn't say it, so it is a guess");
         assert_eq!(all[2].song.as_ref().unwrap().copyright.author, title);
     }
 }
@@ -121,11 +123,11 @@ fn titles_no_words_vouch_for_are_the_likeliest_and_one_is_given_to_show() {
     {
         let of = |words: &str| Song { title: in_page(page, title), words: rich(words), ..Song::default() };
         let (all, sample) = made(&[song("Morning", "Morning light"), of("Lights along the shore")]);
-        assert_eq!((all[1].title.as_str(), sample.as_deref()), (title, Some(title)), "{page:?}");
+        assert_eq!((all[1].title.as_str(), sample), (title, Some((1, title.to_owned()))), "{page}");
     }
     // Only a writer has such letters: that line is the one to show.
     let writer = Song { author: in_page(1251, "Й. Дім"), ..song("Morning", "Light") };
-    assert_eq!(made(&[writer]).1.as_deref(), Some("Й. Дім"));
+    assert_eq!(made(&[writer]).1, Some((1, "Й. Дім".to_owned())));
 }
 
 /// The same words with each letter outside English as a byte of a code page the words don't name, as
@@ -154,59 +156,81 @@ fn a_curly_apostrophe_or_a_dash_is_no_letter() {
     // A letter nothing vouches for makes the titles no DOS ones.
     let (all, sample) = made(&[of("Morning’s Light", "Morning"), of("Café", "Lights along the shore")]);
     assert_eq!((all[0].title.as_str(), all[1].title.as_str()), ("Morning’s Light", "Café"));
-    assert_eq!(sample.as_deref(), Some("Café"));
+    assert_eq!(sample, Some((1, "Café".to_owned())));
 }
 
 #[test]
-fn titles_of_two_alphabets_are_never_called_certain() {
-    let of = |page: i64, line: &str| Song { title: in_page(page, line), words: rich(line), ..Song::default() };
-    let mut songs: Vec<Song> =
-        ["Тихо светит", "Ранний свет", "Поёт ручей", "Ясный день"].iter().map(|line| of(1251, line)).collect();
-    songs.push(of(1252, "Früh über den Bächen"));
-    let (all, sample) = made(&songs);
-    assert_eq!(all[0].title, "Тихо светит");
-    assert_eq!(sample.as_ref(), Some(&all[4].title), "the one that is wrong is shown");
-    // Words of a title that its song doesn't have, where others are there.
-    let songs = [Song { title: in_page(1252, "Früh über Bächen"), words: rich("Früh am Bach"), ..Song::default() }];
-    assert_eq!(made(&songs).1.as_deref(), Some("Früh über Bächen"));
-}
-
-#[test]
-fn words_that_dont_name_their_page_are_told_by_their_look_and_never_certain() {
-    for (page, title, words, came) in [
-        (1251, "Тихо светит", "Тихо светит ранний свет\nи поёт ручей", "Тихо светит ранний свет\nи поёт ручей"),
-        (1251, "Їде ґанок", "Їде ґанок\nє надія", "Їде ґанок\nє надія"),
-        (1252, "Früh über den Bächen", "Früh über den Bächen\nmañana", "Früh über den Bächen\nmañana"),
-        (1252, "À côté", "À côté du port\nl’été là", "À côté du port\nl’été là"),
-    ] {
-        let song = Song { title: in_page(page, title), words: unsaid(page, words), ..Song::default() };
-        let (all, sample) = made(&[song]);
-        assert_eq!((all[0].title.as_str(), sample.as_deref()), (title, Some(title)));
-        assert_eq!(slides(&all[0]), [("", came)]);
-    }
-    // Cyrillic words under a title in plain letters: a line of the words is shown.
-    let quiet = Song {
-        title: b"Morning".to_vec(), words: unsaid(1251, "Тихо светит\nранний свет"), ..Song::default()
+fn songs_of_several_languages_are_each_read_by_their_own_words_and_always_said() {
+    let named = |page: i64, title: &str, words: &str| Song {
+        title: in_page(page, title),
+        words: rich(words),
+        ..Song::default()
     };
-    let (all, sample) = made(&[quiet.clone()]);
-    assert_eq!((slides(&all[0]), sample.as_deref()), (vec![("", "Тихо светит\nранний свет")], Some("Тихо светит")));
-    // Beside songs whose words do name theirs, the page is known, and so are these.
-    let named =
-        Song { title: in_page(1251, "Ранний свет"), words: rich("Ранний свет"), ..Song::default() };
-    let (all, sample) = made(&[named, quiet]);
-    assert_eq!((slides(&all[1]), sample), (vec![("", "Тихо светит\nранний свет")], None));
-    // So are words of a page that isn't Western or Cyrillic.
-    let named =
-        Song { title: in_page(1250, "Pěkný žlutý květ"), words: rich("Pěkný žlutý květ"), ..Song::default() };
-    let plain = Song { title: b"Morning".to_vec(), words: unsaid(1250, "u řeky"), ..Song::default() };
-    assert_eq!(slides(&made(&[named, plain]).0[1]), [("", "u řeky")]);
+    let unnamed = |page: i64, title: &str, words: &str| Song { words: unsaid(page, words), ..named(page, title, "") };
+    let titles = |all: &[CarriedSong]| all.iter().map(|song| song.title.clone()).collect::<Vec<_>>();
+    // A Western song that names its letters makes no other one certain: the Czech one may be wrong,
+    // and is said.
+    let (all, sample) = made(&[
+        named(1252, "Früh über den Bächen", "Früh über den Bächen"),
+        unnamed(1250, "Pěkný žlutý květ", "Pěkný žlutý květ"),
+    ]);
+    assert_eq!((titles(&all)[0].as_str(), sample.map(|said| said.0)), ("Früh über den Bächen", Some(2)));
+    // A title in no word of its song, in a library of another alphabet.
+    let russian = named(1251, "Тихо светит", "Тихо светит ранний свет");
+    let (all, sample) = made(&[russian.clone(), russian.clone(), named(1252, "Café", "Lights along the shore")]);
+    assert_eq!((titles(&all)[2].as_str(), sample.map(|said| said.0)), ("Café", Some(3)));
+    let (all, sample) = made(&[named(1252, "Früh", "Früh am Bach"), named(1250, "Můj květ", "Lights")]);
+    assert_eq!((titles(&all)[0].as_str(), sample.map(|said| said.0)), ("Früh", Some(2)));
+    // Titles in plain letters, and words of a page nothing names.
+    let (_, sample) = made(&[song("Morning", "Light"), unnamed(1250, "Evening", "Light\nPěkný žlutý květ")]);
+    assert_eq!(sample.map(|said| said.0), Some(1));
+    let (all, _) = made(&[named(1250, "Pěkný květ", "Pěkný květ"), unnamed(1250, "Evening", "u řeky")]);
+    assert_eq!(slides(&all[1]), [("", "u řeky")], "in the page another song shows the library to be in");
+    // Greek words that name no page look as Cyrillic ones do, but the library is Greek.
+    let (all, sample) = made(&[
+        named(1253, "Φως της αυγής", "Φως της αυγής"),
+        unnamed(1253, "Το ποτάμι", "Το ποτάμι\nκυλάει ήσυχα"),
+        unnamed(1252, "Mañana", "Mañana será"),
+    ]);
+    assert_eq!(titles(&all)[1..], ["Το ποτάμι", "Mañana"]);
+    assert_eq!((slides(&all[1]), slides(&all[2])), (vec![("", "Το ποτάμι\nκυλάει ήσυχα")], vec![("", "Mañana será")]));
+    assert_eq!(sample, Some((3, "Φως της αυγής".to_owned())));
+}
+
+#[test]
+fn words_that_dont_name_their_page_are_told_by_their_look_and_said() {
+    let lines = [
+        (1251, "Тихо светит", "Тихо светит ранний свет\nи поёт ручей"),
+        (1251, "Їде ґанок", "Їде ґанок\nє надія"),
+        (1252, "Früh über den Bächen", "Früh über den Bächen\nmañana"),
+        (1252, "À côté", "À côté du port\nl’été là"),
+        (1252, "L’été", "L'été là"),
+        (1251, "Он", "Он светит"),
+    ];
+    let songs: Vec<Song> = lines
+        .into_iter()
+        .map(|(page, title, words)| Song { title: in_page(page, title), words: unsaid(page, words), ..Song::default() })
+        .collect();
+    // Each alone, and all in one library.
+    for (song, (_, title, words)) in songs.iter().zip(lines) {
+        let (all, sample) = made(std::slice::from_ref(song));
+        assert_eq!((all[0].title.as_str(), slides(&all[0])), (title, vec![("", words)]));
+        assert_eq!(sample, Some((1, title.to_owned())));
+    }
+    let (all, sample) = made(&songs);
+    for (stored, (_, title, words)) in all.iter().zip(lines) {
+        assert_eq!((stored.title.as_str(), slides(stored)), (title, vec![("", words)]));
+    }
+    assert_eq!(sample, Some((6, "Тихо светит".to_owned())));
+    // Under a title in plain letters, a line of the words is shown.
+    let quiet = Song { title: b"Morning".to_vec(), ..songs[0].clone() };
+    assert_eq!(made(&[quiet]).1, Some((1, "Тихо светит ранний свет".to_owned())));
 }
 
 #[test]
 fn a_writer_with_a_letter_the_page_doesnt_have_is_said() {
     let writer = Song { author: b"A. Wr\x81ter".to_vec(), ..song("Morning", "Light") };
-    let (all, sample) = made(&[Song { title: in_page(1252, "Früh über"), ..song("", "Früh über") }, writer]);
-    assert_eq!((all.len(), sample.as_deref()), (2, Some("A. Wr\u{fffd}ter")));
+    assert_eq!(made(&[writer]).1, Some((1, "A. Wr\u{fffd}ter".to_owned())));
 }
 
 fn change(bytes: &[u8], at: usize, to: &[u8]) -> Vec<u8> {

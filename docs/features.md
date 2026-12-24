@@ -519,10 +519,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   locked or changed, and nothing is left beside them. While version 6 or later has them open with
   changes waiting, or they change as they are read, nothing comes in, and it says to close
   EasyWorship first. Version 2009 and older leave no such sign, so close them before an import. A song that can't come (no words, empty words, letters it can't read) is named with why.
-  A library of 2009 or older doesn't say truly which alphabet it is in, so its titles are
-  compared with their songs' words. Where that doesn't settle it, the
-  import takes the likeliest and says so, and Find songs shows a title to check. No library of that
-  age in an alphabet other than the Latin one has been tried yet. Files that are damaged or made to do harm are refused, or read within limits:
+  A library of 2009 or older mostly doesn't say which alphabet its songs are in. Songs with letters
+  outside English are then read by their look, each by itself, and the import says how many there
+  were; Find songs also shows a line of one to check. No library of that age in an alphabet other
+  than the Latin one has been tried yet. Files that are damaged or made to do harm are refused, or read within limits:
   256 MB a file, 200,000 songs, 2 MB of words and 2,000 slides a song. This is shown with files made for
   the tests, two of them by SQLite itself.
 - **Finding the songs already on this computer.** Settings › Song files › Find songs on this
