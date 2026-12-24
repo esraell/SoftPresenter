@@ -249,6 +249,19 @@ impl Frame {
     }
 }
 
+/// A slide that would go on an empty screen, with all that decides its picture, as the
+/// [`Frame`] and the [`Overlay`] that show it will have it (`OutputMsg::PaintAhead`).
+#[derive(Clone, Debug)]
+pub struct Ahead {
+    pub slide: Arc<Slide>,
+    pub theme: Arc<Theme>,
+    pub version: Option<Uuid>,
+    pub about: crate::stage::About,
+    pub end_mark: Option<f32>,
+    /// The copyright line that goes on with it ([`Overlay::copyright`]).
+    pub copyright: Option<String>,
+}
+
 /// How the screens go on to a new frame from the one they show.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct GoingOn {
@@ -594,6 +607,10 @@ pub enum OutputMsg {
     /// what they showed until its first picture comes), so nothing else tells the screens'
     /// thread of it. Nothing is drawn for this: see `Output::paint_next_ahead`.
     VideoOpening(bool),
+    /// With nothing on screen: the slide Next would put there, or none. Never part of a
+    /// [`Frame`], so that no screen, source or room is sent it: it is only painted ahead, where
+    /// slides are painted on a thread of their own (`Output::paint_next_ahead`).
+    PaintAhead(Option<Box<Ahead>>),
     /// Send a screen over NDI under this name, at this many pictures a second, or stop with
     /// `None`. Sent again with another name or rate, the source starts again with them.
     SetNdi {
@@ -910,7 +927,8 @@ impl PretendSlow {
 /// with `;` between) makes the screens' thread panic at a place in its work, as a fault nobody
 /// has found yet would: `draw` (as a drawing of every screen begins), `fade` (as a step of a
 /// fade begins), `fade-cache` (as the fade's first pictures are cached), `ndi` (as the pictures
-/// for NDI and DeckLink are about to be drawn), `present`
+/// for NDI and DeckLink are about to be drawn), `ahead` (as the picture is built of a slide painted
+/// ahead for an empty screen), `present`
 /// (with a window's next picture in hand, before it is shown), `readback` (with copies for NDI
 /// and DeckLink on their way back from the GPU), `shutdown` (as the thread is told the app is
 /// closing) or `restart` (as it starts over after a panic; `slow-restart` makes starting over
@@ -931,6 +949,7 @@ enum PanicPlace {
     Fade,
     FadeCache,
     Ndi,
+    Ahead,
     Present,
     Readback,
     Shutdown,
@@ -956,6 +975,7 @@ impl PretendPanic {
             "fade" => PanicPlace::Fade,
             "fade-cache" => PanicPlace::FadeCache,
             "ndi" => PanicPlace::Ndi,
+            "ahead" => PanicPlace::Ahead,
             "present" => PanicPlace::Present,
             "readback" => PanicPlace::Readback,
             "shutdown" => PanicPlace::Shutdown,
@@ -3469,6 +3489,11 @@ struct Output {
     /// A video is opening for the Media layer, and the frame does not hold it yet
     /// (`OutputMsg::VideoOpening`).
     video_opening: bool,
+    /// The slide Next would put on the empty screen (`OutputMsg::PaintAhead`).
+    ahead: Option<Box<Ahead>>,
+    /// While its picture is asked for (and after a panic there): the overlay's own copyright line,
+    /// to be put back.
+    line_before_ahead: Option<Option<String>>,
     /// A video above the slide (on the Announcements layer) was given a new picture since the
     /// last drawing: a slide kept over the playing video is made again in the next
     /// (`steady_kept`).
@@ -3953,12 +3978,20 @@ fn run(
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| output.stop_ndi()));
             return;
         }
-        let after = restarts.another(
-            Instant::now(),
-            output.drew_whole,
-            output.shows_nothing(),
-            output.caching_fade || output.fading.is_some(),
-        );
+        // A slide only painted ahead while none was up (`Output::paint_ahead`) made it: it is not
+        // painted ahead again, and is not counted, so opening slides that can't be drawn never
+        // stops the outputs. What else is on screen (a video, a message) had no part in it, and
+        // stays.
+        let after = if output.line_before_ahead.is_some() {
+            After::NotAhead
+        } else {
+            restarts.another(
+                Instant::now(),
+                output.drew_whole,
+                output.shows_nothing(),
+                output.caching_fade || output.fading.is_some(),
+            )
+        };
         // Whether a window's next picture was in hand (taken from the window system and not yet
         // shown): it was let go as the thread unwound, and the window's surface is set up again
         // for it (see `Output::start_again`).
@@ -3967,7 +4000,7 @@ fn run(
             crate::applog::problem("output", &restarts_over_words());
             return hold(&mut output, &rx);
         }
-        let take_off = after != After::Again;
+        let take_off = !matches!(after, After::Again | After::NotAhead);
         let cuts_only = restarts.fade_panics >= 2;
         let switched_to_cuts = cuts_only && !output.cuts_only;
         let began = Instant::now();
@@ -4060,6 +4093,9 @@ enum After {
     TakenOff,
     /// It starts over, with nothing on screen as before.
     StillOff,
+    /// It starts over with what is on screen, if anything, and leaves the slide it was painting
+    /// ahead for later.
+    NotAhead,
     /// It draws no more (see `hold`).
     Held,
 }
@@ -4118,6 +4154,7 @@ fn restarted_words(after: After, took: Duration, windows: (usize, usize), ndi: u
              is told; the next thing shown goes on as usual"
         }
         After::StillOff => "nothing was on screen; if this goes on they stop drawing and keep what they show",
+        After::NotAhead => "what is on screen stays, and the slide it was painting ahead is painted when it is shown",
         After::Again | After::Held => "what is on screen is drawn again everywhere",
     };
     let (windows, in_hand) = windows;
@@ -4616,6 +4653,8 @@ impl Output {
             waits_wasted: 0,
             no_waiting: false,
             video_opening: false,
+            ahead: None,
+            line_before_ahead: None,
             over_moved: false,
             over_made: OverMade::default(),
             #[cfg(target_os = "linux")]
@@ -4989,6 +5028,9 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
         let mut input_picture = false;
         // Whether a picture asked for ahead is finished (see `OutputMsg::Painted`).
         let mut painted_came = false;
+        // Whether the slide Next would put on an empty screen came: several that queued up while
+        // the operator went through a list are one asking, for the last.
+        let mut ahead_came = false;
         // Until when the frame is waited for that follows an overlay with another message, prop
         // or copyright line (see `SHOW_FOLLOWS`); none once it has come.
         let (mut show_came, mut show_by) = (false, None::<Instant>);
@@ -5015,6 +5057,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                         | OutputMsg::PictureRead
                         | OutputMsg::InputPicture
                         | OutputMsg::VideoOpening(_)
+                        | OutputMsg::PaintAhead(_)
                         | OutputMsg::LiveValues(_)
                 );
             ndi_or_preview |= matches!(msg, OutputMsg::NdiReceivers | OutputMsg::PreviewScreen(_));
@@ -5058,6 +5101,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                         output.paint_next_ahead();
                     }
                 }
+                OutputMsg::PaintAhead(ahead) => (output.ahead, ahead_came) = (ahead, true),
                 OutputMsg::SetNdi { id, name, rate } => output.set_ndi(id, name, rate),
                 OutputMsg::NdiSilent(silent) => {
                     output.ndi_silent = silent;
@@ -5189,7 +5233,13 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     }
                 }
                 OutputMsg::NextPictureCame => window_came = true,
-                OutputMsg::Painted => painted_came = true,
+                OutputMsg::Painted => {
+                    painted_came = true;
+                    if trace_values() {
+                        let painted = output.painter.worker_paints().1;
+                        crate::applog::event("output", &format!("The slide painter has painted {painted} pictures"));
+                    }
+                }
                 OutputMsg::Shutdown => {
                     output.panic_aid(PanicPlace::Shutdown);
                     output.stop_ndi();
@@ -5275,6 +5325,9 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
         }
         if nothing_else {
             output.draw_live_value_changes();
+        }
+        if ahead_came && output.painter.paints_on_worker() {
+            output.paint_next_ahead();
         }
     }
 }
@@ -5870,6 +5923,7 @@ impl Output {
     /// Everything that can fail is done before anything is moved over, so a panic in here
     /// leaves the windows and the sources where they were, for `hold` to keep.
     fn start_again(&mut self, take_off: bool, cuts_only: bool) -> bool {
+        self.put_line_back();
         if self.panic_due(PanicPlace::SlowRestart) {
             crate::applog::event("output", "Testing aid: starting the screens over waits three seconds");
             std::thread::sleep(Duration::from_secs(3));
@@ -5887,6 +5941,8 @@ impl Output {
             self.waker.clone(),
         );
         fresh.cuts_only = cuts_only;
+        // (None if building its picture is what panicked: it is not tried again.)
+        fresh.ahead = self.ahead.take();
         // What is drawn for each window, made anew.
         let made: Vec<_> = self
             .targets
@@ -7381,6 +7437,9 @@ impl Output {
         let ahead_before = self.painter.worker_paints().0;
         self.draw_now(new_picture, which);
         self.drawing_picture_changes = before;
+        if new_picture && trace_values() {
+            self.say_new_picture(since, started, ahead_before);
+        }
         if self.painter.paints_on_worker() {
             self.waited_for(since < started, self.painter.worker_paints().0 > ahead_before);
             if whole {
@@ -7484,6 +7543,25 @@ impl Output {
         }
         self.owed = Some(owed);
         None
+    }
+
+    /// Testing aid: `SOFTPRESENTER_TRACE_LIVE` also says in the log how long after a new picture
+    /// was asked for its first drawing was handed to the screens, and whether that waited for its
+    /// pictures to be painted.
+    fn say_new_picture(&self, asked: Instant, began: Instant, ahead_before: u64) {
+        let (used, painted, _) = self.painter.worker_paints();
+        let how = match (asked < began, used > ahead_before) {
+            (true, _) => "it waited for its pictures to be painted",
+            (false, true) => "its pictures were painted before",
+            (false, false) => "its pictures were painted as it was drawn",
+        };
+        let ms = asked.elapsed().as_secs_f64() * 1000.0;
+        crate::applog::event(
+            "output",
+            &format!(
+                "A new picture was handed to the screens {ms:.1} ms after it was asked for: {how} ({painted} painted in all)"
+            ),
+        );
     }
 
     /// Notes how a drawing went that was made where slides are painted on a thread of their
@@ -7654,13 +7732,27 @@ impl Output {
     /// over a playing video, the part of the next that will be kept over it. Not while the
     /// slide on screen still moves by itself.
     ///
+    /// With nothing on screen, the same for the slide Next would put there
+    /// (`OutputMsg::PaintAhead`): its first picture is then as quick as the next ones'.
+    ///
     /// On a display's planes, while a video is opening (`OutputMsg::VideoOpening`: the frame
     /// does not hold it yet, and no other video plays), the part of the slide on screen that
     /// will be kept over the video is painted there too: the video's first picture then finds
     /// it finished. Painted when that picture came, it kept the picture waiting 125 ms on a
     /// Raspberry Pi 4.
     fn paint_next_ahead(&mut self) {
-        let next = self.frame.next.clone();
+        let from_empty = if self.frame.slide.is_none() { self.ahead.take() } else { None };
+        let next = self.frame.next.clone().or_else(|| from_empty.as_ref().map(|ahead| ahead.slide.clone()));
+        self.paint_ahead(next, from_empty.as_deref());
+        // (Not kept when building its picture panicked: the screens start again without it.)
+        if from_empty.is_some() {
+            self.ahead = from_empty;
+        }
+    }
+
+    /// [`Output::paint_next_ahead`], for the slide `next`: the one after the one on screen, or
+    /// the one that goes on an empty screen, dressed as it says (`from_empty`).
+    fn paint_ahead(&mut self, next: Option<Arc<Slide>>, from_empty: Option<&Ahead>) {
         #[cfg(target_os = "linux")]
         let onto_planes = self.video_would_go_onto_planes();
         #[cfg(not(target_os = "linux"))]
@@ -7677,7 +7769,14 @@ impl Output {
             return;
         }
         let asking = Instant::now();
-        let frame = Frame { slide: next.clone(), next: None, build_step: 0, end_mark: None, ..self.frame.clone() };
+        let mut frame = Frame { slide: next.clone(), next: None, build_step: 0, end_mark: None, ..self.frame.clone() };
+        if let Some(ahead) = from_empty {
+            frame.theme = ahead.theme.clone();
+            frame.version = ahead.version;
+            frame.about = ahead.about.clone();
+            frame.end_mark = ahead.end_mark;
+            frame.words_hidden = false;
+        }
         // Each place: its screen, its size, whether it is see-through, and whether a fade under
         // way there ends with its slide kept over the video.
         let over = |fade: &Option<Fade>| fade.as_ref().is_some_and(|fade| fade.over.is_some());
@@ -7705,6 +7804,12 @@ impl Output {
             self.held.since(Part::Scene, For::Nothing, asking);
             return;
         }
+        // The copyright line that goes on with it lies over it meanwhile, as it then will.
+        if let Some(ahead) = from_empty {
+            let line = std::mem::replace(&mut self.overlay.copyright, ahead.copyright.clone());
+            self.line_before_ahead = Some(line);
+            self.panic_aid(PanicPlace::Ahead);
+        }
         for (id, w, h, see_through, over) in places {
             if !over_video {
                 let scene = self.scene_for(id, &frame, w, h);
@@ -7716,7 +7821,17 @@ impl Output {
                 self.painter.prepare_ahead(&over, w, h, true);
             }
         }
+        self.put_line_back();
         self.held.since(Part::Scene, For::Nothing, asking);
+    }
+
+    /// The overlay's own copyright line again, after a slide's picture was asked for ahead with
+    /// the line that goes on with it (`paint_ahead`; or once the screens start again, should
+    /// building that picture have panicked).
+    fn put_line_back(&mut self) {
+        if let Some(line) = self.line_before_ahead.take() {
+            self.overlay.copyright = line;
+        }
     }
 
     /// The size of the live preview's textures.
@@ -12518,8 +12633,8 @@ mod tests {
         assert!(looks <= 400 / 8 + 2, "{looks} looks in 0.4 s");
     }
 
-    /// Words that scroll or build over a playing video are drawn whole at every refresh: no texture is
-    /// made of the slide, which would be a new one each time. A slide that stands still is kept
+    /// Words that scroll or build over a playing video are drawn whole at every refresh: no texture of
+    /// the slide is kept, which would be another each time. A slide that stands still is kept
     /// from the drawing it cuts in with.
     #[test]
     fn words_that_scroll_or_build_over_a_video_are_not_kept_in_a_texture() {
@@ -12550,7 +12665,7 @@ mod tests {
                 output.draw(false);
             }
             assert_eq!(output.steady.len(), 0, "{what}: a whole drawing keeps none");
-            assert!(output.painter.moving_pictures() <= textures, "{what}: no texture is made for a refresh");
+            assert!(output.painter.moving_pictures() <= textures, "{what}: no more textures are kept");
         }
     }
 

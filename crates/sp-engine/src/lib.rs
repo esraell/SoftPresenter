@@ -192,6 +192,29 @@ impl Show {
         self.live.is_some() && self.build_step < self.build_steps()
     }
 
+    /// The show as it would be once `command` had been applied: for working out ahead what a step
+    /// puts on screen, with nothing changed. Its media are left out, so it is only for a command
+    /// about slides (a step, or going to a slide).
+    pub fn after(&self, command: Command) -> Show {
+        let mut after = Show {
+            presentations: self.presentations.clone(),
+            selected: self.selected,
+            live: self.live,
+            held_live: self.held_live.clone(),
+            cursor: self.cursor,
+            step: self.step,
+            build_step: self.build_step,
+            words_hidden: self.words_hidden,
+            taken_off: self.taken_off,
+            media: Vec::new(),
+            live_media: None,
+            output_enabled: self.output_enabled,
+            version: self.version,
+        };
+        after.apply(command);
+        after
+    }
+
     /// Where the cursor is in its presentation's play order, when its place there is known.
     pub fn step(&self) -> Option<usize> {
         self.cursor.and(self.step)
