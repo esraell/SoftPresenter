@@ -5323,6 +5323,8 @@ impl crate::App {
                     crate::outside::Waiting::AsWritten(_)
                         | crate::outside::Waiting::Pack(_)
                         | crate::outside::Waiting::LookInPack(_)
+                        | crate::outside::Waiting::SeeSongs(_)
+                        | crate::outside::Waiting::TakeBack(_)
                 ) {
                     self.only_at_the_computer(crate::remote::policy::AtComputer::ImportSongs)?;
                 }

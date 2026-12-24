@@ -399,6 +399,8 @@
   "settings.import_report.stays.played": "la usa una macro u otra diapositiva",
   "settings.import_report.stayed": ["{n} canción se queda: se cambió, se puso en una lista u otra biblioteca, o está en uso.", "{n} canciones se quedan: se cambiaron, se pusieron en una lista u otra biblioteca, o están en uso."],
   "settings.import_report.back": ["Se quitó {n} canción de la importación.", "Se quitaron {n} canciones de la importación."],
+  "settings.import_report.as_before": ["{n} canción está como antes.", "{n} canciones están como antes."],
+  "settings.import_report.stays.went_over": "ocupó el lugar de la de aquí, que está en la carpeta de copias, dentro de la carpeta de la biblioteca",
   "settings.import_report.none_left": "Ninguna de las canciones importadas sigue en la biblioteca.",
   "settings.import_report.day_format": "%-d/%-m/%Y, %H:%M",
   "settings.import_report.none": "No hay ninguna importación que deshacer.",

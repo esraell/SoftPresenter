@@ -2794,8 +2794,15 @@ SoftPresenter runs on.
 - Opened in the window, a pack is asked about first: `sp notices` has the question, and
   `sp notices answer N pack:bring-in` or `pack:cancel` answers it. `pack:look` opens its window
   with the list of its songs. The question comes before the pack's videos are read. The window
-  opens by itself only when nothing has been on the screens for ten minutes and nothing else is open. Once it is in, `pack:go-to`
-  on its notice opens its playlist.
+  opens by itself only when nothing has been on the screens for ten minutes and nothing else is
+  open. Once it is in, the notice says so in a line, with `pack:go-to` (opens its playlist),
+  `import:songs` (the window of what came in) and `import:undo`. All there is to say of it is in the
+  reply, and in `sp songs find --report`, which has packs too.
+- A pack is one step to undo: `sp undo`, `import:undo` or `sp songs find --undo` takes its songs,
+  its playlist and its library out again, and puts back the songs it replaced as they were. A song
+  that somebody changed since, put in another playlist, or has on the screens stays, and the report
+  says which. After a restart the songs it replaced stay replaced; as they were they are in the
+  "Backup before replacing" folder. Themes, pictures and videos stay.
 - Before a pack is written, the disk is asked for room; it is read back before it takes the
   place of one there. That it reads back shows the file was written whole, not that a stick is
   sound: eject it before you take it out.

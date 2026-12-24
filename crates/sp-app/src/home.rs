@@ -744,6 +744,8 @@ pub struct HomeState {
     pub(crate) pack_offered: bool,
     /// The song pack being made, while its window is open.
     pub(crate) pack_to_take: Option<pack_sheet::Taking>,
+    /// The window of the songs an import brought in (See Songs in its notice).
+    pub(crate) songs_in: Option<pack_sheet::SongsIn>,
     /// The line a screen for the stream is being tried with: that screen, and when the line goes
     /// (`screens::test_line_still`).
     pub test_line: Option<(sp_model::Uuid, std::time::Instant)>,
@@ -3279,6 +3281,7 @@ impl Default for HomeState {
             packs_to_bring: std::collections::VecDeque::new(),
             pack_offered: false,
             pack_to_take: None,
+            songs_in: None,
             test_line: None,
             stream_adding: None,
             stream_request: false,
@@ -4734,7 +4737,7 @@ impl HomeState {
     /// notices). The show runs on under it: it keeps only its own keys (`input_window_takes` in
     /// `main.rs`).
     pub fn pack_sheet_open(&self) -> bool {
-        self.pack_to_take.is_some() || self.packs_to_bring.iter().any(|pack| pack.open)
+        self.pack_to_take.is_some() || self.songs_in.is_some() || self.packs_to_bring.iter().any(|pack| pack.open)
     }
 
     /// True while a question asking whether to delete something is open: then no key reaches

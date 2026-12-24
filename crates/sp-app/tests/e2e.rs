@@ -16536,7 +16536,7 @@ fn a_pack_imported_with_all_songs_listed_brings_its_own_playlist() {
     assert_eq!(items, ["Harbour Hymn"]);
     assert!(copy.ok(&["songs"]).text.contains("Harbour Hymn"));
     let notices = copy.ok(&["notices"]).text;
-    assert!(notices.contains("Imported 1 song: \u{201c}Harbour Hymn\u{201d}."), "{notices}");
+    assert!(notices.contains("Harbour Evening is in: 1 song."), "{notices}");
     assert!(!notices.contains("Skipped"), "{notices}");
     assert_eq!(copy.status()["playlist"]["listed"], false, "All Presentations stays listed");
     copy.ok(&["notices", "answer", &offers("pack:go-to").expect("Go to It"), "pack:go-to"]);
@@ -27551,6 +27551,66 @@ fn a_pack_is_answered_while_it_is_still_being_opened() {
     wait_for(&run, "its songs are in", &|| titles_like(&copy, "Lamp") == 2);
     wait_for(&run, "its folder is gone", &|| opening() == 0);
     assert!(!copy.ok(&["notices"]).text.contains("Opening Lamps.sppack"), "said only while it is so");
+    copy.quit().assert_clean(&run);
+}
+
+/// One Undo takes a whole pack back: its new song and its playlist go, and the song it replaced is as it
+/// was. A song changed since stays, and the notice's See Songs has a report that says which.
+#[test]
+fn a_pack_is_taken_back_whole_by_the_undo_in_its_notice() {
+    let Some(run) = Run::new("a_pack_is_taken_back_whole_by_the_undo_in_its_notice") else { return };
+    let elsewhere = run.beside();
+    let folder = songs_in(&elsewhere, "Lamp", 3);
+    let copy = elsewhere.start(&[]);
+    copy.ok(&["song", "import", &folder]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    for title in ["Lamp 0000", "Lamp 0001", "Lamp 0002"] {
+        copy.ok(&["playlist", "add", title, "to", "Evening"]);
+    }
+    let (first, second) = (elsewhere.file("Harbour.sppack"), elsewhere.file("Evening.sppack"));
+    copy.ok(&["song", "export", "Lamp 0000", "--to", &first.to_string_lossy()]);
+    copy.ok(&["song", "words", "Lamp 0000", "[Verse 1]\nSung another way"]);
+    let songs = ["Lamp 0000", "Lamp 0001", "Lamp 0002", "--playlist", "Evening"];
+    let to = second.to_string_lossy().into_owned();
+    copy.ok(&[&["song", "export"][..], &songs, &["--to", &to]].concat());
+    copy.quit().assert_clean(&elsewhere);
+
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &first.to_string_lossy()]);
+    let words = || copy.ok(&["song", "text", "Lamp 0000"]).text;
+    let notice = |answer: &str| {
+        let notices = copy.ok(&["notices"]).data;
+        let offers = |notice: &&Value| {
+            notice["actions"].as_array().is_some_and(|all| all.iter().any(|action| action["id"] == answer))
+        };
+        let all = notices.as_array().cloned().unwrap_or_default();
+        all.iter().find(offers).map(|notice| (notice["id"].to_string(), notice["text"].to_string()))
+    };
+    copy.ok(&["song", "import", &to, "--replace"]);
+    let (id, said) = notice("import:undo").expect("Undo in its notice");
+    assert!(said.contains("Evening is in: 3 songs."), "{said}");
+    assert!(words().contains("Sung another way"));
+    copy.ok(&["notices", "answer", &id, "import:undo"]);
+    wait_for(&run, "the pack is taken back", &|| titles_like(&copy, "Lamp") == 1);
+    assert!(words().contains("Hymn 0 in the morning"), "as it was{}", run.context());
+    assert!(!copy.ok(&["playlists"]).text.contains("Evening"));
+    copy.ok(&["redo"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 3);
+    assert!(words().contains("Sung another way"), "Redo has the pack's again");
+    copy.ok(&["undo"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 1);
+
+    copy.ok(&["song", "import", &to, "--replace"]);
+    copy.ok(&["song", "words", "Lamp 0000", "[Verse 1]\nChanged at church"]);
+    let undo = notice("import:undo").expect("Undo in its notice").0;
+    copy.ok(&["notices", "answer", &undo, "import:undo"]);
+    wait_for(&run, "what can go has gone", &|| titles_like(&copy, "Lamp") == 1);
+    assert!(words().contains("Changed at church"));
+    wait_for(&run, "it says that one stays", &|| {
+        notice("import:songs").is_some_and(|(_, said)| said.contains("1 song stays"))
+    });
+    let report = copy.ok(&["songs", "find", "--report", "--names"]).text;
+    assert!(report.contains("Lamp 0000") && report.contains("changed since"), "{report}");
     copy.quit().assert_clean(&run);
 }
 

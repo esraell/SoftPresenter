@@ -29,6 +29,7 @@ use crate::quick_help::Hint;
 use crate::studio::{CARE, LINE, TEXT, TEXT_DIM, TEXT_FAINT};
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, pos2, vec2};
 use serde::Serialize;
+use sp_model::Uuid;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -72,6 +73,9 @@ pub const BRING_IN: &str = "pack:bring-in";
 pub const LEAVE_OUT: &str = "pack:cancel";
 /// Opens the playlist a song pack brought.
 pub const GO_TO: &str = "pack:go-to";
+/// The notice that an import is in: the list of what came, and all of it taken back.
+pub const SEE_SONGS: &str = "import:songs";
+pub const TAKE_BACK: &str = "import:undo";
 
 /// What kind of entry a notice is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -238,6 +242,15 @@ impl Shown {
     }
 }
 
+/// What a notice that songs are in leads to.
+#[derive(Debug)]
+struct CameIn {
+    /// The playlist Go to It opens, till it did.
+    playlist: Option<String>,
+    /// The import's report, for See Songs and Undo.
+    report: Option<Uuid>,
+}
+
 /// The list of notices, newest first, and the cue of the last refusal.
 #[derive(Debug, Default)]
 pub struct Notices {
@@ -246,8 +259,8 @@ pub struct Notices {
     keychain_retrying: bool,
     keychain_retries: std::collections::VecDeque<keychain::SignIn>,
     written_versions: HashMap<u64, Vec<crate::load::WrittenVersion>>,
-    /// The playlists song packs brought, by the notice whose Go to It opens each.
-    playlists_in: HashMap<u64, String>,
+    /// What came, by the notice that says so.
+    came: HashMap<u64, CameIn>,
     /// What was said of song packs still on their way, by their jobs ([`Notices::under_way`]).
     packs_said: Vec<(u64, String)>,
     next: u64,
@@ -420,7 +433,7 @@ impl Notices {
 
     fn drop_cleared_versions(&mut self) {
         self.written_versions.retain(|id, _| self.list.iter().any(|notice| notice.id == *id));
-        self.playlists_in.retain(|id, _| self.list.iter().any(|notice| notice.id == *id));
+        self.came.retain(|id, _| self.list.iter().any(|notice| notice.id == *id));
     }
 
     /// What is said of a song pack while it is on its way (it is being opened, its songs are being
@@ -455,21 +468,47 @@ impl Notices {
         }
     }
 
-    /// Says that a song pack is in, with a key that opens its playlist.
-    pub fn came_in(&mut self, text: String, playlist: String) {
-        let id = self.next + 1;
-        let action = Action { id: GO_TO.to_owned(), label: t("pack.go_to", "Go to It").to_owned() };
-        self.push(Kind::Info, text, Some(Waiting::Playlist(id)), vec![action]);
-        self.playlists_in.insert(id, playlist);
+    /// Says that songs are in: with Go to It for the playlist that came, and, with the import's report,
+    /// See Songs and Undo.
+    pub fn came_in(&mut self, text: String, playlist: Option<String>, report: Option<Uuid>) {
+        let mut keys = Vec::new();
+        if playlist.is_some() {
+            keys.push(Action { id: GO_TO.to_owned(), label: t("pack.go_to", "Go to It").to_owned() });
+        }
+        if report.is_some() {
+            keys.push(see_songs());
+            keys.push(Action { id: TAKE_BACK.to_owned(), label: t("inspector.undo", "Undo").to_owned() });
+        }
+        self.about_songs_in(text, CameIn { playlist, report }, keys);
     }
 
-    /// The playlist a notice's Go to It opens. What the notice says stays; its key goes.
+    /// Says that an import was taken back but for some of its songs: See Songs tells which, and why.
+    pub fn taken_back_in_part(&mut self, text: String, report: Uuid) {
+        self.about_songs_in(text, CameIn { playlist: None, report: Some(report) }, vec![see_songs()]);
+    }
+
+    fn about_songs_in(&mut self, text: String, came: CameIn, keys: Vec<Action>) {
+        let id = self.next + 1;
+        let about = (!keys.is_empty()).then_some(Waiting::Playlist(id));
+        self.push(Kind::Info, text, about, keys);
+        self.came.insert(id, came);
+    }
+
+    /// The report of the import a notice is about.
+    pub fn import_in(&self, id: u64) -> Option<Uuid> {
+        self.came.get(&id)?.report
+    }
+
+    /// The playlist a notice's Go to It opens. What the notice says stays, and its other keys; that one
+    /// goes.
     pub fn take_playlist_in(&mut self, id: u64) -> Option<String> {
         if let Some(notice) = self.list.iter_mut().find(|notice| notice.id == id) {
-            notice.actions.clear();
-            notice.about = None;
+            notice.actions.retain(|action| action.id != GO_TO);
+            if notice.actions.is_empty() {
+                notice.about = None;
+            }
         }
-        self.playlists_in.remove(&id)
+        self.came.get_mut(&id)?.playlist.take()
     }
 
     /// A song pack waits for an answer: it can be given here, or in its window, which Choose
@@ -627,6 +666,8 @@ impl Notices {
         let notice = self.list.iter().find(|notice| notice.id == id)?;
         let about = match notice.about? {
             Waiting::Pack(job) if action == LOOK => Waiting::LookInPack(job),
+            Waiting::Playlist(id) if action == SEE_SONGS => Waiting::SeeSongs(id),
+            Waiting::Playlist(id) if action == TAKE_BACK => Waiting::TakeBack(id),
             about => about,
         };
         notice.actions.iter().any(|offered| offered.id == action).then_some((
@@ -638,6 +679,8 @@ impl Notices {
                 || action == AS_WRITTEN
                 || action == BRING_IN
                 || action == GO_TO
+                || action == SEE_SONGS
+                || action == TAKE_BACK
                 || action == LOOK
                 || action == AGENT_ALLOW,
         ))
@@ -1185,7 +1228,11 @@ fn list(ui: &mut egui::Ui, state: &mut crate::home::HomeState, form: &crate::clo
 /// left column): the list then closes, as it would be in front of it. Every other key is answered in the
 /// list, which stays for the next.
 fn leads_away(action: &str) -> bool {
-    action == LOOK || action == GO_TO
+    action == LOOK || action == GO_TO || action == SEE_SONGS
+}
+
+fn see_songs() -> Action {
+    Action { id: SEE_SONGS.to_owned(), label: t("import.see_songs", "See Songs").to_owned() }
 }
 
 /// How long, in seconds, an assistant's question is on show where it is before its Allow takes a
@@ -1809,7 +1856,10 @@ mod tests {
             assert!(state.waiting_choice.is_some(), "the key was pressed");
             open
         };
-        assert!(!open_after(|notices| notices.came_in("In.".to_owned(), "Sunday".to_owned()), 0), "Go to It");
+        let go_to = |notices: &mut Notices| notices.came_in("In.".to_owned(), Some("Sunday".to_owned()), None);
+        assert!(!open_after(go_to, 0), "Go to It");
+        let see = |notices: &mut Notices| notices.came_in("In.".to_owned(), None, Some(Uuid::nil()));
+        assert!(!open_after(see, 0), "See Songs");
         let pack = |notices: &mut Notices| notices.ask_about_pack(1, "Sunday.sppack is ready.".to_owned(), false);
         assert!(!open_after(pack, 0), "Choose Songs");
         assert!(open_after(pack, 2), "Cancel: the next can be answered");

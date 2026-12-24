@@ -380,13 +380,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   (chosen; the one from home comes in as "Amazing Grace (from home)"), Use the One from Home and Use the
   One at Church. Songs are compared by all that is in them, pictures too, and one typed on both
   computers is found by its title.
+  Once it is in, one notice says so ("Sunday is in: 3 songs."): Go to It opens its playlist (nothing
+  else does), See Songs lists what came with the words, and Undo takes all of it back but what was
+  changed since.
   Closing the window brings in nothing. A theme or media playlist that is different here comes in
   beside the one here; a theme whose songs are all the same here is left as it is here, and named. The screens and the open playlist stay as they are; Go to It in the notice
   opens the pack's playlist. `sp` doesn't ask: `--check` only says, and `--keep-different`,
   `--replace`, `--keep-both` or `--skip` choose (skipped by default, and those that are different
   are named). Before any is replaced, each one's file
   is copied as it was into a new folder of the library's, "Backup before replacing" and the date,
-  which the notice names (the song waiting on Reload or Keep mine too), with the song as
+  which its report names (the song waiting on Reload or Keep mine too), with the song as
   SoftPresenter has it where the file isn't that. The copies are made and written to the disk
   while the window and the screens go on, and the notices say so; only then do the pack's songs
   come in. A song changed meanwhile is copied again first; one that can't be copied isn't

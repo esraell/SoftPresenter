@@ -418,6 +418,7 @@
   "notices.pack.kept": "Die Lieder, wie sie waren, liegen im Ordner der Bibliothek in {folder}.",
   "notices.pack.playlist_here": "Der Ablauf {name} ist schon da.",
   "notices.pack.playlist_added": "Ablauf {name} hinzugefügt.",
+  "notices.pack.is_in": ["{name} ist da: {n} Lied.", "{name} ist da: {n} Lieder."],
   "notices.pack.themes_added": ["{n} Design hinzugefügt.", "{n} Designs hinzugefügt."],
   "notices.pack.media_playlists_added": ["{n} Medienliste hinzugefügt.", "{n} Medienlisten hinzugefügt."],
   "notices.pack.videos_plain": ["{n} Video", "{n} Videos"],

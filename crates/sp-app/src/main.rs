@@ -1179,6 +1179,22 @@ impl ShowHistory {
         self.next += 1;
     }
 
+    /// The songs the import of this report went over, each as it was, while a step to undo has them.
+    fn went_over(&self, report: Uuid) -> Vec<import_report::Replaced> {
+        use file_import::Added;
+        self.undo
+            .iter()
+            .find_map(|(step, _, _)| {
+                let ShowStep::Removed(removed) = step else { return None };
+                let removed::Removed::Import(added) = &**removed else { return None };
+                match &**added {
+                    Added::Whole(whole) if whole.report == report => Some(whole.replaced.clone()),
+                    _ => None,
+                }
+            })
+            .unwrap_or_default()
+    }
+
     /// Drops what could be redone, after a change the history doesn't keep.
     fn clear_redo(&mut self) {
         self.redo.clear();
@@ -12135,7 +12151,7 @@ impl App {
                 self.put_import_back(whole);
                 Ok(())
             } else {
-                self.take_back_import(whole, &std::collections::HashSet::new(), true).map(|went| {
+                self.take_back_import(whole, &std::collections::HashSet::new(), Vec::new(), true).map(|went| {
                     if let Some(running) = self.running.as_mut() {
                         running.home_state.notices.info(went.words());
                     }
@@ -13040,6 +13056,8 @@ impl App {
             | outside::Waiting::Pack(_)
             | outside::Waiting::LookInPack(_)
             | outside::Waiting::Playlist(_)
+            | outside::Waiting::SeeSongs(_)
+            | outside::Waiting::TakeBack(_)
             | outside::Waiting::Camera
             | outside::Waiting::Agent(_) => return,
             outside::Waiting::Song(index) => self.show.presentations().get(index).map_or_else(
@@ -13467,6 +13485,20 @@ impl App {
             self.go_to_playlist_in(id);
             return;
         }
+        if let outside::Waiting::SeeSongs(id) | outside::Waiting::TakeBack(id) = what {
+            let report = self.running.as_ref().and_then(|running| running.home_state.notices.import_in(id));
+            let Some(report) = report else { return };
+            if matches!(what, outside::Waiting::SeeSongs(_)) {
+                self.see_songs_in(report);
+                return;
+            }
+            let begun = self.start_taking_back(import_report_cli::Which::Id(report), None);
+            self.with_state(|state| match begun {
+                Ok(()) => state.notices.settle(outside::Waiting::Playlist(id)),
+                Err(problem) => state.notices.info(problem),
+            });
+            return;
+        }
         // An AI assistant's command waiting on the person's yes: Allow or Don't Allow.
         if let outside::Waiting::Agent(number) = what {
             self.agent_answered(number, reload);
@@ -13486,6 +13518,8 @@ impl App {
                 | outside::Waiting::Pack(_)
                 | outside::Waiting::LookInPack(_)
                 | outside::Waiting::Playlist(_)
+                | outside::Waiting::SeeSongs(_)
+                | outside::Waiting::TakeBack(_)
                 | outside::Waiting::Camera
                 | outside::Waiting::Agent(_),
                 _,
@@ -14034,7 +14068,7 @@ impl App {
                 }
                 PackJob::Kept(waiting) => {
                     if let Some((job, result)) = self.pack_songs_copied(*waiting) {
-                        self.pack_finished(job, result, None);
+                        self.pack_finished(job, result, pack_in::Ended::default());
                     }
                     continue;
                 }
@@ -14043,21 +14077,21 @@ impl App {
                     continue;
                 }
             };
-            self.pack_finished(Some(job), result, None);
+            self.pack_finished(Some(job), result, pack_in::Ended::default());
         }
     }
 
-    /// Says how a song pack's job went: in the log, to `job N`, and in the window, with a key that
-    /// opens the playlist that came, if one did.
-    fn pack_finished(&mut self, job: Option<u64>, result: Result<String, String>, playlist: Option<String>) {
+    /// Says how a song pack's job went: in the log, to `job N`, and in the window, in one line with
+    /// keys that open the playlist that came, show its songs and take it all back.
+    fn pack_finished(&mut self, job: Option<u64>, result: Result<String, String>, ended: pack_in::Ended) {
         applog::event("pack", result.as_ref().unwrap_or_else(|problem| problem));
         self.finish_job(job, result.clone());
         if let Some(running) = self.running.as_mut() {
             if let Some(job) = job {
                 running.home_state.notices.came_that_far(job);
             }
-            match (result, playlist) {
-                (Ok(said), Some(playlist)) => running.home_state.notices.came_in(said, playlist),
+            match (result, ended.words) {
+                (Ok(_), Some(words)) => running.home_state.notices.came_in(words, ended.playlist, ended.report),
                 (result, _) => running.home_state.notices.outcome(result),
             }
             running.home_window.request_redraw();
@@ -24427,7 +24461,8 @@ mod tests {
     #[test]
     fn an_import_taken_back_from_its_report_is_the_next_to_redo() {
         let import = |report| {
-            let whole = import_report::Whole { report, songs: Vec::new(), libraries: Vec::new(), lists: Vec::new() };
+            let (songs, replaced) = (Vec::new(), Vec::new());
+            let whole = import_report::Whole { report, songs, replaced, libraries: Vec::new(), lists: Vec::new() };
             removed::Removed::Import(Box::new(file_import::Added::Whole(whole)))
         };
         let timer = removed::Removed::Timer { at: 0, timer: timers::Timer::new("Countdown".to_owned()) };
@@ -24439,6 +24474,7 @@ mod tests {
         history.took_back(import_report::Whole {
             report: taken,
             songs: Vec::new(),
+            replaced: Vec::new(),
             libraries: Vec::new(),
             lists: Vec::new(),
         });

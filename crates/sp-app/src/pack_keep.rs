@@ -328,7 +328,7 @@ impl App {
         }
         let job = waiting.job;
         waiting.give_up();
-        self.pack_finished(job, Err(said), None);
+        self.pack_finished(job, Err(said), crate::pack_in::Ended::default());
     }
 
     pub(crate) fn go_on_with_pack(&mut self, mut waiting: Waiting) -> Step {

@@ -418,6 +418,7 @@
   "notices.pack.kept": "Прежние версии песен лежат в папке библиотеки, в {folder}.",
   "notices.pack.playlist_here": "Список {name} уже есть.",
   "notices.pack.playlist_added": "Добавлен список {name}.",
+  "notices.pack.is_in": ["{name}, добавлено: {n} песня.", "{name}, добавлено: {n} песни.", "{name}, добавлено: {n} песен."],
   "notices.pack.themes_added": ["Добавлена {n} тема.", "Добавлены {n} темы.", "Добавлено {n} тем."],
   "notices.pack.media_playlists_added": ["Добавлен {n} медиасписок.", "Добавлены {n} медиасписка.", "Добавлено {n} медиасписков."],
   "notices.pack.videos_plain": ["{n} видео", "{n} видео", "{n} видео"],

@@ -418,6 +418,7 @@
   "notices.pack.kept": "Las canciones, tal como estaban, están en la carpeta de la biblioteca, en {folder}.",
   "notices.pack.playlist_here": "La lista {name} ya está aquí.",
   "notices.pack.playlist_added": "Se añadió la lista {name}.",
+  "notices.pack.is_in": ["{name} ya está: {n} canción.", "{name} ya está: {n} canciones."],
   "notices.pack.themes_added": ["Se añadió {n} tema.", "Se añadieron {n} temas."],
   "notices.pack.media_playlists_added": ["Se añadió {n} lista multimedia.", "Se añadieron {n} listas multimedia."],
   "notices.pack.videos_plain": ["{n} vídeo", "{n} vídeos"],

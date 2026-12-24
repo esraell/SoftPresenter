@@ -10,6 +10,9 @@
 //! library, and its words when it is pressed; one that is different slide by slide beside the one here,
 //! with what is to come of it. Leaving a song out and keeping the church's are one thing: the song from
 //! home doesn't come. Closing the window any other way brings in nothing, and stops the opening.
+//! **What Came In** (See Songs in the notice that songs are in) is the same list with nothing to choose:
+//! the songs of an import, by its report, with their words.
+//!
 //! It opens by itself only when nothing has been on the screens for ten minutes, no field has the
 //! keyboard and no other window is open: otherwise the pack waits in the notices, whose Choose Songs…
 //! opens it, so that it never comes between the operator and the show.
@@ -30,6 +33,7 @@ use super::settings::find_card::{RowPress, SONG_ROW as LIST_ROW, song_rows, song
 use super::settings::parts;
 use crate::find_songs::Choosing;
 use crate::i18n::{count, t, tf, tn};
+use crate::import_report::Report;
 use crate::kit;
 use crate::on_screen::LastUp;
 use crate::pack::{Contents, Export, Opened, Same};
@@ -238,6 +242,59 @@ impl Bringing {
     }
 }
 
+/// The songs of an import, to look at once they are in (See Songs in its notice).
+pub(crate) struct SongsIn {
+    told: Vec<String>,
+    songs: Vec<SongIn>,
+    list: Choosing,
+    /// The song shown beside the list, by its place, and its words.
+    shown: usize,
+    words: Option<(usize, Vec<SlideBeside>)>,
+}
+
+struct SongIn {
+    title: String,
+    /// What there is to say of it, if anything, and whether it needs a look.
+    note: String,
+    care: bool,
+    /// As it is in the library now, if it still is.
+    song: Option<Arc<sp_model::Presentation>>,
+}
+
+impl SongsIn {
+    /// What the report says came in, with the songs that are in the library (`here`, by their ids).
+    pub(crate) fn of(report: &Report, here: &HashMap<Uuid, Arc<sp_model::Presentation>>) -> SongsIn {
+        let taken: HashSet<Uuid> = report.back.iter().flat_map(|back| back.taken.iter().copied()).collect();
+        let stays: HashMap<Uuid, String> =
+            report.back.iter().flat_map(|back| &back.stayed).map(|song| (song.id, song.why.words())).collect();
+        let song = |id: Uuid, title: &str, look: Vec<String>, over: bool| {
+            let (note, care) = if let Some(why) = stays.get(&id) {
+                (tf("import.see.stays", "Stays: {why}", &[("why", why)]), true)
+            } else if taken.contains(&id) {
+                (t("import.see.taken", "Taken back").to_owned(), false)
+            } else if !here.contains_key(&id) {
+                (t("import.see.deleted", "Deleted since").to_owned(), false)
+            } else if !look.is_empty() {
+                (look.join("; "), true)
+            } else {
+                (if over { t("import.see.replaced", "Replaced the one here") } else { "" }.to_owned(), false)
+            };
+            let title = crate::load::song_pair::title_words(title);
+            SongIn { title, note, care, song: here.get(&id).cloned() }
+        };
+        let came = report.songs.iter().map(|came| song(came.id, &came.title, came.to_look_at(), false));
+        let over = report.replaced.iter().map(|(id, title)| song(*id, title, Vec::new(), true));
+        SongsIn {
+            // (The songs and what is to be said of each are in the list.)
+            told: std::iter::once(report.line()).chain(report.said.iter().cloned()).collect(),
+            songs: came.chain(over).collect(),
+            list: Choosing::default(),
+            shown: 0,
+            words: None,
+        }
+    }
+}
+
 /// A song pack about to be made.
 pub(crate) struct Taking {
     pub(crate) export: Box<Export>,
@@ -386,6 +443,12 @@ pub(crate) fn window(ui: &mut egui::Ui, state: &mut HomeState) {
             take_window(ui, taking);
             taking.answer.is_some()
         }
+    } else if let Some(songs) = state.songs_in.as_mut() {
+        let closed = songs_in_window(ui, songs);
+        if closed {
+            state.songs_in = None;
+        }
+        closed
     } else if let Some(bringing) = state.pack_looked_in() {
         bringing.answer.is_none() && {
             bring_window(ui, bringing);
@@ -433,7 +496,7 @@ fn take_window(ui: &egui::Ui, taking: &mut Taking) {
             "Choose where the file goes: a stick, or a folder that reaches the other computer.",
         );
         let cancel = t("quickhelp.pack.take_cancel", "Close this window. No file is made.");
-        answer = foot(ui, "", (save, hint), None, cancel).map(|key| key == Foot::Go).or(answer);
+        answer = foot(ui, "", (save, hint), None, Some(cancel)).map(|key| key == Foot::Go).or(answer);
     });
     taking.answer = answer;
 }
@@ -490,6 +553,100 @@ fn bring_window(ui: &egui::Ui, bringing: &mut Bringing) {
     bringing.answer = answer;
 }
 
+fn seen_id() -> egui::Id {
+    egui::Id::unique("What Came In")
+}
+
+/// The songs an import brought, with their words. True once it is closed.
+fn songs_in_window(ui: &egui::Ui, songs: &mut SongsIn) -> bool {
+    let mut closed = typed(ui).is_some();
+    let room = ui.ctx().content_rect().height() - FRAME - 2.0 * EDGE;
+    kit::sheet(ui.ctx(), seen_id(), offset(ui, room.min(LIST + 180.0)), |ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        ui.set_width(WIDE);
+        let top = ui.cursor().min.y;
+        closed |= head(ui, t("import.see.title", "What Came In"));
+        ui.add_space(8.0);
+        sentences(ui, &songs.told, if room < 560.0 { TOLD_LOW } else { TOLD });
+        ui.add_space(BETWEEN);
+        let mut tall = (room - (ui.cursor().min.y - top) - 12.0 - KEY.y - 2.0).min(LIST);
+        if songs.songs.len() > FEW {
+            let (line, _) = ui.allocate_exact_size(vec2(WIDE, 38.0), Sense::hover());
+            title_field(ui, line.min, &mut songs.list.query);
+            tall -= line.height();
+        }
+        let all = &songs.songs;
+        let rows = songs.list.shown_of(all.len(), |at| all[at].title.to_lowercase()).to_vec();
+        let (left, right) = list_and_beside(ui, tall);
+        let hint = t("quickhelp.pack.look", "Shows its words beside the list.");
+        let press = song_list(ui, left, &rows, all.is_empty(), |ui, at| {
+            let song = &all[at];
+            let ink = if song.care { CARE } else { TEXT_FAINT };
+            song_to_look_at(ui, (&song.title, &song.note, ink), None, at == songs.shown, hint)
+        });
+        if let Some(song) = all.get(songs.shown) {
+            let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(right));
+            song_title(ui, &song.title);
+            if let Some(whole) = &song.song {
+                if songs.words.as_ref().is_none_or(|(of, _)| *of != songs.shown) {
+                    songs.words = Some((songs.shown, words_of(whole)));
+                }
+                let rows = songs.words.as_ref().map_or(&[][..], |(_, rows)| rows.as_slice());
+                slides(ui, whole.id, rows, false, tall - SONG_ROW, false);
+            } else {
+                one_line(ui, &song.note, 12.5, TEXT_FAINT);
+            }
+        }
+        if let Some((at, _)) = press {
+            songs.shown = at;
+            ui.ctx().request_repaint();
+        }
+        ui.add_space(12.0);
+        let close = (t("import.close", "Close"), t("quickhelp.sheet.close", "Close this window."));
+        closed |= foot(ui, "", close, None, None).is_some();
+    });
+    closed
+}
+
+/// Room for a list of songs, `tall`, and for the one shown beside it.
+fn list_and_beside(ui: &mut egui::Ui, tall: f32) -> (Rect, Rect) {
+    let (body, _) = ui.allocate_exact_size(vec2(WIDE, tall), Sense::hover());
+    let left = Rect::from_min_size(body.min, vec2(LIST_WIDE, tall));
+    (left, Rect::from_min_max(pos2(left.max.x + 18.0, body.min.y), body.max))
+}
+
+/// The list of songs at `place`: `rows`, their places among all, each drawn by `draw`. What was pressed,
+/// and in which.
+fn song_list(
+    ui: &mut egui::Ui,
+    place: Rect,
+    rows: &[usize],
+    none: bool,
+    draw: impl Fn(&mut egui::Ui, usize) -> Option<RowPress>,
+) -> Option<(usize, RowPress)> {
+    let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(place));
+    if rows.is_empty() && !none {
+        parts::note(ui, t("settings.find.none_match", "No title has these words."));
+    }
+    let mut press = None;
+    song_rows(ui, "pack songs", LIST_ROW, place.height(), rows.len(), |ui, row| {
+        press = draw(ui, rows[row]).map(|pressed| (rows[row], pressed)).or(press);
+    });
+    press
+}
+
+fn song_title(ui: &mut egui::Ui, title: &str) {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), SONG_ROW), Sense::hover());
+    let line = spaced_within(ui, title, semibold(14.0), TEXT, 0.0, row.width());
+    ui.painter().galley(pos2(row.min.x, row.center().y - line.size().y / 2.0), line, TEXT);
+}
+
+/// The words of a song's slides, to show beside a list.
+fn words_of(song: &sp_model::Presentation) -> Vec<SlideBeside> {
+    let slides = song.slides().take(SLIDES_BESIDE);
+    slides.map(|(_, slide)| SlideBeside { home: Some(words_on(slide)), here: None, same: true }).collect()
+}
+
 /// Bring It In, Choose Songs… while the window is small, and Cancel.
 fn bring_foot(ui: &mut egui::Ui, bringing: &Bringing, said: &str) -> Option<Foot> {
     let bring = if bringing.look.damaged.is_empty() {
@@ -503,7 +660,8 @@ fn bring_foot(ui: &mut egui::Ui, bringing: &Bringing, said: &str) -> Option<Foot
     );
     let choose = (!bringing.choosing && !bringing.look.songs.is_empty())
         .then(|| t("quickhelp.pack.choose", "See the songs in it, and choose which come in."));
-    foot(ui, said, (bring, hint), choose, t("quickhelp.pack.cancel", "Close this window. Nothing comes in."))
+    let cancel = t("quickhelp.pack.cancel", "Close this window. Nothing comes in.");
+    foot(ui, said, (bring, hint), choose, Some(cancel))
 }
 
 /// One line, cut short where it is too long, and whole under the pointer then.
@@ -541,33 +699,21 @@ fn choose(ui: &mut egui::Ui, bringing: &mut Bringing, tall: f32) {
         rows.iter().for_each(|at| bringing.take(*at, ticked));
     }
     let shown = bringing.shown_beside();
-    let (body, _) = ui.allocate_exact_size(vec2(WIDE, tall), Sense::hover());
-    let left = Rect::from_min_size(body.min, vec2(LIST_WIDE, tall));
-    let right = Rect::from_min_max(pos2(left.max.x + 18.0, body.min.y), body.max);
-    let mut press = None;
-    {
-        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(left));
-        if rows.is_empty() && songs > 0 {
-            parts::note(ui, t("settings.find.none_match", "No title has these words."));
-        }
-        song_rows(ui, "pack songs", LIST_ROW, tall, rows.len(), |ui, row| {
-            let at = rows[row];
-            let song = &bringing.look.songs[at];
-            let (note, ink) = match song.found {
-                Found::New => (t("pack.choose.new", "New"), TEXT_FAINT),
-                Found::Same(_) => (t("settings.find.song.here", "Already here"), TEXT_FAINT),
-                Found::Differs(_) => (t("pack.in.changed", "Different"), TEXT),
-                Found::Unreadable => (t("pack.choose.stays", "Stays as it is here"), CARE),
-                Found::NotYet => ("", TEXT_FAINT),
-            };
-            let hint = t("quickhelp.find.song", "Brings the song in while it is ticked.");
-            let tick = bringing.comes(at).map(|comes| (comes, hint));
-            let look = t("quickhelp.pack.look", "Shows its words beside the list.");
-            press = song_to_look_at(ui, (&song.title, note, ink), tick, shown == Some(at), look)
-                .map(|pressed| (at, pressed))
-                .or(press);
-        });
-    }
+    let (left, right) = list_and_beside(ui, tall);
+    let press = song_list(ui, left, &rows, songs == 0, |ui, at| {
+        let song = &bringing.look.songs[at];
+        let (note, ink) = match song.found {
+            Found::New => (t("pack.choose.new", "New"), TEXT_FAINT),
+            Found::Same(_) => (t("settings.find.song.here", "Already here"), TEXT_FAINT),
+            Found::Differs(_) => (t("pack.in.changed", "Different"), TEXT),
+            Found::Unreadable => (t("pack.choose.stays", "Stays as it is here"), CARE),
+            Found::NotYet => ("", TEXT_FAINT),
+        };
+        let hint = t("quickhelp.find.song", "Brings the song in while it is ticked.");
+        let tick = bringing.comes(at).map(|comes| (comes, hint));
+        let look = t("quickhelp.pack.look", "Shows its words beside the list.");
+        song_to_look_at(ui, (&song.title, note, ink), tick, shown == Some(at), look)
+    });
     if let Some(at) = shown {
         let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(right));
         beside_the_list(ui, bringing, at, tall);
@@ -594,11 +740,16 @@ fn list_head(ui: &mut egui::Ui, query: Option<&mut String>, said: &str) -> Optio
     ];
     let clicked = parts::keys_line(ui, "pack songs keys", said, &keys);
     if let Some(query) = query {
-        let field = Rect::from_min_size(line, vec2(LIST_WIDE, 30.0));
-        parts::field(ui, field, query, false, t("settings.find.search_songs", "Search the titles"))
-            .hint(t("quickhelp.find.search_songs", "Shows only the songs whose titles have these words."));
+        title_field(ui, line, query);
     }
     clicked.map(|key| key == 1)
+}
+
+/// The field that looks for a title, at the left of the line at `line`.
+fn title_field(ui: &mut egui::Ui, line: egui::Pos2, query: &mut String) {
+    let field = Rect::from_min_size(line, vec2(LIST_WIDE, 30.0));
+    parts::field(ui, field, query, false, t("settings.find.search_songs", "Search the titles"))
+        .hint(t("quickhelp.find.search_songs", "Shows only the songs whose titles have these words."));
 }
 
 /// The song at this place in the list, beside it: its words, or, of one that is different here, its slides
@@ -606,10 +757,7 @@ fn list_head(ui: &mut egui::Ui, query: Option<&mut String>, said: &str) -> Optio
 fn beside_the_list(ui: &mut egui::Ui, bringing: &mut Bringing, at: usize, tall: f32) {
     let Some(song) = bringing.look.songs.get(at) else { return };
     let (id, title) = (song.id, song.title.clone());
-    let wide = ui.available_width();
-    let (row, _) = ui.allocate_exact_size(vec2(wide, SONG_ROW), Sense::hover());
-    let line = spaced_within(ui, &title, semibold(14.0), TEXT, 0.0, wide);
-    ui.painter().galley(pos2(row.min.x, row.center().y - line.size().y / 2.0), line, TEXT);
+    song_title(ui, &title);
     let rest = tall - SONG_ROW;
     if let Found::Differs(differs) = &song.found {
         let kept_as = crate::pack::shown(&differs.kept_as);
@@ -623,9 +771,7 @@ fn beside_the_list(ui: &mut egui::Ui, bringing: &mut Bringing, at: usize, tall: 
             return;
         };
         let song = opened.songs.iter().find(|song| song.id == id);
-        let slides = song.into_iter().flat_map(sp_model::Presentation::slides).take(SLIDES_BESIDE);
-        let words = slides.map(|(_, slide)| SlideBeside { home: Some(words_on(slide)), here: None, same: true });
-        bringing.words = Some((id, words.collect()));
+        bringing.words = Some((id, song.map(words_of).unwrap_or_default()));
     }
     let rows = bringing.words.as_ref().map_or(&[][..], |(_, rows)| rows.as_slice());
     slides(ui, id, rows, false, rest, false);
@@ -654,14 +800,14 @@ fn sentences(ui: &mut egui::Ui, all: &[String], tall: f32) {
 }
 
 /// The keys at the foot, as in the app's other windows: at the right the one that goes on, which is the
-/// main one, beside it Choose Songs… where there are songs to choose from (with its hint), and Cancel.
+/// main one, beside it Choose Songs… where there are songs to choose from, and Cancel, each with its hint.
 /// `said` is at the left.
 fn foot(
     ui: &mut egui::Ui,
     said: &str,
     (go, hint): (&str, &str),
     choose: Option<&str>,
-    cancel_hint: &str,
+    cancel: Option<&str>,
 ) -> Option<Foot> {
     let (foot, _) = ui.allocate_exact_size(vec2(ui.available_width(), KEY.y + 2.0), Sense::hover());
     let mut right = foot.max.x;
@@ -682,7 +828,9 @@ fn foot(
     if let Some(hint) = choose {
         key(Foot::Choose, "choose", t("settings.find.choose_songs", "Choose Songs\u{2026}"), hint);
     }
-    key(Foot::Cancel, "cancel", t("dialogs.new_song.cancel", "Cancel"), cancel_hint);
+    if let Some(hint) = cancel {
+        key(Foot::Cancel, "cancel", t("dialogs.new_song.cancel", "Cancel"), hint);
+    }
     let line = spaced_within(ui, said, FontId::proportional(12.5), TEXT_DIM, 0.0, right - 4.0 - foot.min.x);
     ui.painter().galley(pos2(foot.min.x, foot.min.y + (FOOT_KEY - line.size().y) / 2.0), line, TEXT_DIM);
     pressed
@@ -1142,6 +1290,54 @@ mod tests {
             assert!(has("River Song") && has("New") && has("Light rises over the bay"), "{drawn:?}");
             assert!(!has("Keep Both") && !has("Choose Songs\u{2026}"), "{drawn:?}");
         });
+    }
+
+    /// What came in, by its report: every song with its words, a note where there is something to say, and
+    /// nothing to choose. It fits, and Escape closes it.
+    #[test]
+    fn the_songs_that_came_in_are_listed_with_their_words() {
+        for language in Language::ALL {
+            with_language(language, || {
+                let songs: Vec<_> = (0..20)
+                    .map(|n| Arc::new(sp_model::parse_song_text(&format!("Song {n}"), &format!("Words of {n}\n"))))
+                    .collect();
+                let came = |song: &Arc<sp_model::Presentation>| crate::import_report::Came {
+                    id: song.id,
+                    title: song.title.clone(),
+                    ..Default::default()
+                };
+                let mut report = Report { songs: songs.iter().map(came).collect(), ..Report::default() };
+                report.said = vec!["Said of all of it.".to_owned()];
+                let here = songs[1..].iter().map(|song| (song.id, song.clone())).collect();
+                for size in [SMALLEST, LOW] {
+                    let mut state = HomeState { songs_in: Some(SongsIn::of(&report, &here)), ..HomeState::default() };
+                    let ctx = ctx();
+                    let drawn = (0..3).map(|_| frame_in(&ctx, &mut state, size, Vec::new())).last().unwrap();
+                    let close = t("import.close", "Close");
+                    for words in [close, "Song 1", "Said of all of it.", t("import.see.deleted", "Deleted since")] {
+                        let at = drawn.iter().find(|(said, _)| said == words);
+                        let at = at.unwrap_or_else(|| panic!("{language:?}, {size:?}, {words}: {drawn:?}")).1;
+                        assert!(Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(at), "{words}: {at:?}");
+                    }
+                }
+                let ctx = ctx();
+                let mut state = HomeState { songs_in: Some(SongsIn::of(&report, &here)), ..HomeState::default() };
+                assert!(state.pack_sheet_open());
+                click(&ctx, &mut state, "Song 1");
+                let drawn = settled(&ctx, &mut state);
+                assert!(drawn.iter().any(|(said, _)| said == "Words of 1"), "{drawn:?}");
+                assert!(!drawn.iter().any(|(said, _)| said == t("pack.in.bring", "Bring It In")), "{drawn:?}");
+                let escape = egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame(&ctx, &mut state, vec![escape]);
+                assert!(state.songs_in.is_none());
+            });
+        }
     }
 
     /// The small window is whole in every language, with nothing cut short but names.

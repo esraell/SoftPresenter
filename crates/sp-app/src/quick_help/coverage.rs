@@ -218,6 +218,11 @@ fn cases() -> Vec<(String, Drawn)> {
     let mut state = HomeState::default();
     state.packs_to_bring.push_back(choosing);
     case("Bring In, Choose Songs", home(&show, &mut state));
+    // What an import brought.
+    let report = crate::import_report::tests::report();
+    let songs = crate::home::pack_sheet::SongsIn::of(&report, &std::collections::HashMap::new());
+    let mut state = HomeState { songs_in: Some(songs), ..HomeState::default() };
+    case("What Came In", home(&show, &mut state));
     // A video input on the screens: its meter, its SOUND key and its stats under the preview.
     let mut state = HomeState { input_stats_open: true, ..HomeState::default() };
     state.input_live = Some(crate::video_inputs::Live {

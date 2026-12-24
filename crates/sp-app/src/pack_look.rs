@@ -1341,7 +1341,7 @@ impl App {
                 let look = asked.tells.then_some(asked.look);
                 let step = self.bring_in_pack(*opened, how, look, asked.library, Some(asked.job));
                 if let Step::Done(result) = step {
-                    self.pack_finished(Some(asked.job), result, None);
+                    self.pack_finished(Some(asked.job), result, crate::pack_in::Ended::default());
                 }
                 continue;
             }
@@ -1438,7 +1438,7 @@ impl App {
                 let said = crate::file_import::went_wrong(&shown(&opened.name));
                 throw_away(opened.staging);
                 if was_waiting {
-                    self.pack_finished(Some(job), Err(said), None);
+                    self.pack_finished(Some(job), Err(said), crate::pack_in::Ended::default());
                 }
             }
         }

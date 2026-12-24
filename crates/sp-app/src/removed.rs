@@ -1878,6 +1878,7 @@ mod tests {
                 songs: at.iter().map(song).collect(),
                 libraries: vec![into],
                 lists: Vec::new(),
+                replaced: Vec::new(),
             })
         };
         for (added, others) in [
