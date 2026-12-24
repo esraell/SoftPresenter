@@ -5193,7 +5193,8 @@ fn a_video_that_cant_play_in_a_followed_folder_is_told_of() {
 }
 
 /// A file of a followed folder that is away for a moment, or whose tile is deleted while the folder still
-/// has it, is back in the media playlist it was also put in by hand, with its own time there.
+/// has it, is back in the media playlist it was also put in by hand, with its own time there. So is one
+/// that was added to the bin by hand too.
 #[test]
 fn a_followed_folders_file_that_comes_back_has_its_place_in_another_media_playlist() {
     let name = "a_followed_folders_file_that_comes_back_has_its_place_in_another_media_playlist";
@@ -5230,6 +5231,12 @@ fn a_followed_folders_file_that_comes_back_has_its_place_in_another_media_playli
     has_its_place();
     copy.ok(&["media", "delete", "Blue.png", "--yes"]);
     wait_until(&run, "the folder to bring it back", Duration::from_secs(40), in_bin);
+    has_its_place();
+    // In the bin already, it counts as added by hand from here on.
+    let again = copy.sp(&["media", "add", &blue.to_string_lossy()]);
+    assert!(again.text.contains("already in the media bin"), "{}", again.text);
+    copy.ok(&["media", "delete", "Blue.png", "--yes"]);
+    wait_until(&run, "the folder to bring it back again", Duration::from_secs(40), in_bin);
     has_its_place();
     copy.quit().assert_clean(&run);
 }

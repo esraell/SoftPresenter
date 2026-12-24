@@ -10764,7 +10764,7 @@ impl App {
     /// run from a phone doesn't fill up. Both ways a tile goes come here: deleted by a person,
     /// and added by hand but unreadable. Nothing puts an item back, so its file leaves the media playlists
     /// arranged by hand too: another of the same name, sent later, isn't in them until somebody puts it
-    /// there. Not one a followed folder brought and still lists, which comes back at the next look.
+    /// there. Not one a followed folder still lists, which comes back at the next look.
     /// True when that took media off the screens.
     fn delete_from_bin(&mut self, mut items: Vec<usize>) -> bool {
         // From the last to the first, so each place still names the same item.
@@ -10779,7 +10779,9 @@ impl App {
                 if !brought {
                     files.push(item.path.clone());
                 }
-                if !(brought && self.listed_by_a_folder(&item.path)) {
+                // (A sent file added by hand goes with its item, so no folder brings it back.)
+                let comes_back = self.listed_by_a_folder(&item.path) && (brought || !media::sent_here(&item.path));
+                if !comes_back {
                     gone.push(item.path.clone());
                 }
             }
