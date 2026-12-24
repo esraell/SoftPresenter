@@ -10970,6 +10970,12 @@ impl App {
         Some(Ok(()))
     }
 
+    /// Whether an undo (or redo) asked for from outside the window may take this step: refused
+    /// when what the operator has open in the editor would go with it.
+    pub(crate) fn undo_leaves_open(&self, step: &removed::Removed, redo: bool) -> Result<(), String> {
+        self.running.as_ref().map_or(Ok(()), |running| step.leaves_open(&running.home_state, &self.themes, !redo))
+    }
+
     /// Puts back what was last deleted (or, to redo, deletes it again). Returns the deletion
     /// (with the titles of an import's songs that stayed, words typed for them waiting in Edit
     /// Words) or why it couldn't be taken back; `None` when the next step isn't a delete.
@@ -10979,6 +10985,13 @@ impl App {
         redo: bool,
         by_command: bool,
     ) -> Option<Result<(removed::Removed, Vec<String>), String>> {
+        // The step isn't taken when it would delete what is open in the editor.
+        if by_command
+            && let Some(next) = self.history.peek_removed(redo)
+            && let Err(why) = self.undo_leaves_open(next, redo)
+        {
+            return Some(Err(why));
+        }
         let removed = self.history.step_removed(redo)?;
         // An import whose songs a playlist or library lists now can't be undone; the step is
         // taken all the same, as any refused one is, so what came before it can still be undone.

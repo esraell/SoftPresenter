@@ -2595,6 +2595,14 @@ fn place_of_template(
     sets.into_iter().find_map(|set| Some((set, theme.set(set).iter().position(|template| template.id == id)?)))
 }
 
+/// The refusal of a command that would delete what the editor has open, called `name`, with its
+/// code noted.
+fn open_refused(name: &str) -> String {
+    let refused = format!("{name} is open in the editor at the computer, so nothing was changed.");
+    crate::control::note_refusal(&refused, crate::commands::codes::Code::EditingAtComputer, serde_json::json!({}));
+    refused
+}
+
 /// How the Theme Editor was left ([`HomeState::leave_theme_editor`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorLeft {
@@ -3117,6 +3125,48 @@ impl HomeState {
         match after.and_then(|after| after.slides().find(|(_, slide)| slide.id == open.slide.id)) {
             Some((_, slide)) => self.keeps_open_box(slide, &format!("{}, slide {}", now.title, open.at.slide + 1)),
             None => Err(Self::open_slide_refused(open, now)),
+        }
+    }
+
+    /// The prop or stage layout open in the editor.
+    fn open_item(&self) -> Option<sp_model::Uuid> {
+        let at = self.editing.as_ref()?.at;
+        match at.presentation {
+            crate::props::PROP_SLOT => self.props.get(at.slide).map(|prop| prop.id),
+            crate::stage::STAGE_SLOT => self.stage_layouts.get(at.slide).map(|layout| layout.id),
+            _ => None,
+        }
+    }
+
+    /// Whether a command may delete the prop or stage layout `id` (called `name`): refused while
+    /// the editor has it open, as [`Self::leaves_open_slide`] does for a slide.
+    pub fn leaves_open_item(&self, id: sp_model::Uuid, name: &str) -> Result<(), String> {
+        if self.open_item() == Some(id) { Err(open_refused(name)) } else { Ok(()) }
+    }
+
+    /// Whether a command may make the prop or stage layout `id` (called `name`) into `after`
+    /// ([`Self::keeps_open_box`]).
+    pub fn keeps_box_of_item(&self, id: sp_model::Uuid, name: &str, after: &Slide) -> Result<(), String> {
+        if self.open_item() == Some(id) { self.keeps_open_box(after, name) } else { Ok(()) }
+    }
+
+    /// Whether a command may delete the theme `theme`: refused while the Theme Editor has it open.
+    pub fn leaves_open_theme(&self, theme: &Theme) -> Result<(), String> {
+        let open = self.theme_edit.as_ref().filter(|edit| self.editing.is_some() && edit.theme.id == theme.id);
+        open.map_or(Ok(()), |_| Err(open_refused(&crate::theme_store::shown_theme_name(theme))))
+    }
+
+    /// Whether a command may make a theme into `after`: refused when the template the Theme Editor
+    /// has open would go from it, or the box held there from the template.
+    pub fn leaves_open_template(&self, after: &Theme) -> Result<(), String> {
+        let edit = self.theme_edit.as_ref().filter(|edit| self.editing.is_some() && edit.theme.id == after.id);
+        let Some((edit, open)) = edit.and_then(|edit| Some((edit, edit.open_template()?))) else { return Ok(()) };
+        let name = format!("{}, template {}", crate::theme_store::shown_theme_name(after), open.name);
+        match place_of_template(after, edit.version, open.id) {
+            Some((version, at)) => {
+                self.keeps_open_box(&after.set(version)[at].as_slide(crate::editor::sample_words()), &name)
+            }
+            None => Err(open_refused(&name)),
         }
     }
 
@@ -15358,6 +15408,10 @@ mod tests {
         state.theme_editor_takes(&theme, None);
         goes_on(&state, copy - 1, "the other deleted");
         assert_eq!(state.renaming_template, None);
+        assert!(state.leaves_open_template(&theme).is_ok());
+        theme.templates.remove(copy - 1);
+        let refused = state.leaves_open_template(&theme).expect_err("the open one would go");
+        assert!(refused.ends_with("is open in the editor at the computer, so nothing was changed."), "{refused}");
     }
 
     /// Where the Objects list (at the foot of the left column) draws the names of the objects

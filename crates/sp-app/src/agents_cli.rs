@@ -227,6 +227,11 @@ impl crate::App {
         let plan = self.history.plan_undo_by(session, |index| presentations.get(index).copied());
         let step = plan.take.first().and_then(|when| self.history.undo.iter().find(|(_, at, _)| at == when));
         if let Some((step, _, _)) = step {
+            if let crate::ShowStep::Removed(removed) = step
+                && let Err(why) = self.undo_leaves_open(removed, false)
+            {
+                return Err(Reply::refused(Code::EditingAtComputer, why));
+            }
             return Ok(self.undo_label(step));
         }
         Err(Reply::refused(
@@ -297,10 +302,18 @@ impl crate::App {
         // Where it stopped, and why when the step itself couldn't be taken back (else: someone
         // else changed the same kind of thing after it).
         let (mut stopped, mut why) = (plan.stopped.clone(), None);
-        let mut taken = false;
+        let (mut taken, mut code) = (false, Code::NothingDone);
         for when in plan.take {
             let Some(back) = self.history.lift(when) else { break };
             let label = self.history.undo.last().map(|(step, _, _)| self.undo_label(step)).unwrap_or_default();
+            // Not taken when it would delete what is open in the editor.
+            if let Some(crate::ShowStep::Removed(step)) = self.history.undo.last().map(|(step, _, _)| step)
+                && let Err(said) = self.undo_leaves_open(step, false)
+            {
+                self.history.put_back(back);
+                (stopped, why, code) = (Some(label), Some(said), Code::EditingAtComputer);
+                break;
+            }
             match self.step_show(false, true) {
                 Some(Ok(())) => {
                     taken = true;
@@ -336,7 +349,7 @@ impl crate::App {
                 Some(at) => format!("Nothing undone. Stopped at {}", reason(at)),
                 None => "Nothing undone: the history keeps no change by that session.".to_owned(),
             };
-            return refused_with(Code::NothingDone, text, data);
+            return refused_with(code, text, data);
         }
         let mut text = format!("Undid {} of session {session}: {}.", count(undone.len()), undone.join("; "));
         if let Some(at) = &stopped {

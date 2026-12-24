@@ -896,6 +896,75 @@ fn the_theme_editors_next_change_keeps_what_a_command_changed() {
     copy.quit();
 }
 
+/// While the operator types in a template, a prop or a stage layout, commands and their undo
+/// change the ones beside it and he types on; what would delete the open one is refused.
+#[test]
+fn commands_leave_the_operator_typing_in_a_template_prop_or_stage_layout() {
+    let Some(run) = Run::new("commands_leave_the_operator_typing_in_a_template_prop_or_stage_layout") else { return };
+    for (edit, new, target, delete, renamed) in [
+        (
+            "themes",
+            &["theme", "duplicate", "1", "as", "Look"][..],
+            "template",
+            &["theme", "template", "delete"][..],
+            "2",
+        ),
+        ("props", &["prop", "new", "Look"][..], "prop", &["prop", "delete"][..], "Other"),
+        ("stage", &["stage", "layout", "new", "Look"][..], "stage", &["stage", "layout", "delete"][..], "Other"),
+    ] {
+        let env: &[(&str, &str)] = match edit {
+            "themes" => &[("SOFTPRESENTER_TYPING_IN", "Typed")],
+            "props" => &[("SOFTPRESENTER_TYPING_IN", "Typed"), ("SOFTPRESENTER_EDIT", "props")],
+            _ => &[("SOFTPRESENTER_TYPING_IN", "Typed"), ("SOFTPRESENTER_EDIT", "stage")],
+        };
+        // Made in a run before, so that it is there when the editor opens on the first of them.
+        let copy = run.start();
+        copy.ok(new);
+        match edit {
+            "themes" => {
+                copy.ok(&["theme", "main", "Look"]);
+            }
+            "props" => {
+                copy.ok(&["prop", "new", "Other"]);
+            }
+            _ => {
+                copy.ok(&["stage", "layout", "new", "Other"]);
+                copy.ok(&["stage", "layout", "move", "Look", "1"]);
+            }
+        }
+        let mut place = vec!["object", "add", target, "Look"];
+        let mut list = vec!["object", "list", target, "Look"];
+        if edit == "themes" {
+            place.push("1");
+            list.push("1");
+        }
+        place.extend(["text", "Words being typed", "name=Typed"]);
+        copy.ok(&place);
+        copy.quit();
+        let from = run.log().len();
+        let copy = run.start_with(env);
+        if edit == "themes" {
+            copy.ok(&["view", "themes"]);
+        }
+        let count = copy.ok(&list).data()["objects"].as_array().expect("its objects").len();
+        wait_for_objects(&run, from, count);
+        let open: &[&str] = if edit == "themes" { &["Look", "1"] } else { &["Look"] };
+        let other: &[&str] = if edit == "themes" { &["Look", renamed] } else { &[renamed] };
+        let refused = copy.sp(&[delete, open].concat());
+        assert_eq!(refused.reply["code"], "editing_at_computer", "{edit}: {refused:?}");
+        copy.ok(&[delete, other].concat());
+        copy.ok(&["undo"]);
+        copy.ok(&["redo"]);
+        copy.ok(&["undo"]);
+        assert_eq!(copy.ok(&list).data()["objects"].as_array().expect("its objects").len(), count, "{edit}");
+        copy.ok(&["status"]);
+        let said = typing_said(&run, from);
+        assert!(!said.is_empty(), "{edit}");
+        assert!(said.iter().all(|line| line.starts_with("typing in Typed, 2 to 5 selected")), "{edit}: {said:?}");
+        copy.quit();
+    }
+}
+
 /// Waits until River's words hold `gone` no more, and gives them.
 fn river_without(copy: &Copy<'_>, gone: &str) -> String {
     let began = Instant::now();

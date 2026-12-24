@@ -1032,6 +1032,34 @@ impl Removed {
         }
     }
 
+    /// Whether a command may put this back as it was (`back`), or do it again: refused when that
+    /// would delete the prop, stage layout or template open in the editor, or the box held there.
+    pub fn leaves_open(&self, state: &HomeState, themes: &[sp_model::Theme], back: bool) -> Result<(), String> {
+        let in_theme = |id: Uuid| {
+            let Some(mut after) = themes.iter().find(|theme| theme.id == id).cloned() else { return Ok(()) };
+            self.redo_in_theme(&mut after, back).map_or(Ok(()), |_| state.leaves_open_template(&after))
+        };
+        match self {
+            Removed::Prop { prop, .. } if !back => state.leaves_open_item(prop.id, &prop.name),
+            Removed::StageLayout { layout, .. } if !back => state.leaves_open_item(layout.id, &layout.name),
+            Removed::PropDesign { prop, name, was, now } | Removed::PropLinks { prop, name, was, now } => {
+                state.keeps_box_of_item(*prop, name, if back { was } else { now })
+            }
+            Removed::Template { theme, .. } | Removed::Version { theme, .. } => in_theme(*theme),
+            Removed::Objects { name, of } => match &**of {
+                ObjectsOf::Prop { prop, was, now } => {
+                    state.keeps_box_of_item(*prop, name, if back { was } else { now })
+                }
+                ObjectsOf::StageLayout { layout, was, now } => {
+                    let after = crate::stage::as_slide(if back { was } else { now });
+                    state.keeps_box_of_item(*layout, name, &after)
+                }
+                ObjectsOf::Template { theme, .. } => in_theme(*theme),
+            },
+            _ => Ok(()),
+        }
+    }
+
     /// For a template or a version: puts it back in its theme where it was (`back`; a version's
     /// last template comes back with its version), or deletes it again. Returns the set and the
     /// template the Theme Editor then shows, or `None`, changing nothing, when the theme has
@@ -1287,7 +1315,7 @@ impl HomeState {
     }
 
     /// Gives a prop what it shows now (`slide`), to be saved; the Edit view, open on it, shows
-    /// it as it now is. With `on_screen`, a prop on the screens shows it at once, keeping its
+    /// it as it now is, with what is typed there going on. With `on_screen`, a prop on the screens shows it at once, keeping its
     /// time there (as a slide on screen does a change made from the command line); otherwise it
     /// shows there once it is shown again, as the window's own changes do.
     pub fn redesign_prop(&mut self, at: usize, slide: sp_model::Slide, on_screen: bool) {
@@ -1301,8 +1329,8 @@ impl HomeState {
             .editing
             .as_ref()
             .is_some_and(|draft| draft.at.presentation == crate::props::PROP_SLOT && draft.at.slide == at);
-        if open_there {
-            self.editing = crate::studio::prop_draft(self, at);
+        if open_there && let Some(open) = self.editing.take() {
+            self.editing = crate::studio::prop_draft(self, at).map(|draft| draft.going_on(&open));
         }
     }
 
