@@ -1,4 +1,5 @@
 use std::io::Cursor;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -11,7 +12,7 @@ const MB: u64 = 1024 * 1024;
 
 /// Bounds for tests: what a computer has free isn't looked at.
 fn bounds(pixels: u64, memory: u64) -> Bounds {
-    Bounds { pixels, side: u32::MAX, memory, free: || None }
+    Bounds { pixels, side: u32::MAX, memory, free: || None, first: false }
 }
 
 fn read(bytes: &[u8], max_side: u32) -> Result<Picture, Refused> {
@@ -243,6 +244,51 @@ fn large_pictures_take_turns() {
     drop(first);
     heard.recv_timeout(Duration::from_secs(60)).expect("its turn never came");
     second.join().unwrap();
+}
+
+/// A shortage that passes is waited out; an ordinary photo is read however long it lasts; and what
+/// is refused for it once is read when asked again.
+#[test]
+fn a_shortage_that_passes_refuses_nothing() {
+    static LOOKED: AtomicUsize = AtomicUsize::new(0);
+    fn little_at_first() -> Option<u64> {
+        Some(if LOOKED.fetch_add(1, Ordering::SeqCst) < 2 { 200 * MB } else { 4096 * MB })
+    }
+    let passing = Bounds { free: little_at_first, ..bounds(MOST_PIXELS, 1536 * MB) };
+    assert!(turn(1000 * MB, &passing).expect("read once there was room").is_some());
+    assert_eq!(LOOKED.load(Ordering::SeqCst), 3, "looked at again until there was");
+
+    let short = Bounds { free: || Some(200 * MB), ..bounds(MOST_PIXELS, 1536 * MB) };
+    for ordinary in [198 * MB, 309 * MB] {
+        assert!(turn(ordinary, &short).expect("an ordinary photo").is_some());
+    }
+    assert_eq!(turn(1000 * MB, &short).unwrap_err(), 72 * MB, "one that could take the computer down isn't");
+    assert!(turn(1000 * MB, &passing).is_ok(), "asked again");
+}
+
+/// Of the large pictures waiting for their turn, one for the screens goes before the bin's.
+#[test]
+fn a_large_picture_for_the_screens_takes_its_turn_before_the_bins() {
+    let any = bounds(MOST_PIXELS, MOST_MEMORY);
+    let held = turn(LARGE + 1, &any).unwrap();
+    let (said, heard) = mpsc::channel();
+    let wait = |name: &'static str, first: bool| {
+        let said = said.clone();
+        let waits = std::thread::spawn(move || {
+            let _turn = turn(LARGE + 1, &Bounds { first, ..bounds(MOST_PIXELS, MOST_MEMORY) }).unwrap();
+            said.send(name).unwrap();
+        });
+        // Time to get in line.
+        std::thread::sleep(Duration::from_millis(100));
+        waits
+    };
+    let waiting = [wait("bin", false), wait("bin", false), wait("screens", true)];
+    drop(held);
+    let order: Vec<&str> = (0..3).map(|_| heard.recv_timeout(Duration::from_secs(60)).expect("a turn")).collect();
+    assert_eq!(order, ["screens", "bin", "bin"]);
+    for one in waiting {
+        one.join().unwrap();
+    }
 }
 
 /// Every kind is read, scaled, to the same size as before and with the same picture in it.

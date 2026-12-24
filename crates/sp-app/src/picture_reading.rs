@@ -8,8 +8,10 @@
 //!
 //! 1. its size is read from its first bytes, and what unpacking it will take is worked out from
 //!    its format ([`Header::need`]);
-//! 2. one past the [`Bounds`], or past the memory free now, is refused, saying so;
-//! 3. a large one waits for its turn, so several sent together never add up;
+//! 2. one past the [`Bounds`] is refused, saying so;
+//! 3. a large one waits for its turn, so several sent together never add up, and those for the
+//!    screens go before the media bin's small copies; one too large for the memory free then waits
+//!    a little for more ([`turn`]);
 //! 4. a large PNG is shrunk row by row as it is unpacked, so it is never held whole.
 //!
 //! What is refused is therefore what a picture costs, not how many pixels it has: a PNG of 800
@@ -21,7 +23,8 @@
 
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat};
@@ -41,8 +44,17 @@ const MOST_MEMORY: u64 = 2 * 1024 * 1024 * 1024;
 const SCREEN: u32 = 3840;
 
 /// A picture that takes more than this to unpack waits until no other such picture is being
-/// unpacked. A photo of 12 megapixels and a 4K background take less.
+/// unpacked. A photo of 12 megapixels takes twice this, a full HD background a tenth.
 const LARGE: u64 = 96 * 1024 * 1024;
+
+/// A picture that takes no more than this, or than a third of what one may take on this computer,
+/// is an ordinary one (a photo of 12 megapixels takes 300 MB for a 4K screen): never refused for
+/// the memory free now.
+const ORDINARY: u64 = 384 * 1024 * 1024;
+
+/// How often the memory free is looked at again when there isn't enough, and how long after.
+const LOOKS: u32 = 5;
+const LOOK_AGAIN: Duration = Duration::from_millis(400);
 
 /// Memory left to the rest of the computer when a large picture is unpacked.
 const KEEP_FREE: u64 = 128 * 1024 * 1024;
@@ -64,6 +76,8 @@ pub struct Bounds {
     pub memory: u64,
     /// Bytes of memory free on this computer now, where that is known.
     pub free: fn() -> Option<u64>,
+    /// Whether it is for the screens, and so takes its turn before those that aren't.
+    pub first: bool,
 }
 
 impl Default for Bounds {
@@ -71,7 +85,7 @@ impl Default for Bounds {
         static MEMORY: OnceLock<u64> = OnceLock::new();
         let memory = *MEMORY
             .get_or_init(|| memory_in_all().map_or(MOST_MEMORY, |memory| share(memory, !cfg!(target_os = "linux"))));
-        Bounds { pixels: MOST_PIXELS, side: u32::MAX, memory, free: memory_free }
+        Bounds { pixels: MOST_PIXELS, side: u32::MAX, memory, free: memory_free, first: false }
     }
 }
 
@@ -198,22 +212,73 @@ pub fn system_need(path: &Path, bounds: &Bounds) -> Result<u64, Refused> {
     })
 }
 
-/// One large picture's turn to be unpacked.
-static LARGE_ONE: Mutex<()> = Mutex::new(());
+/// The large pictures waiting to be unpacked, one at a time.
+struct Line {
+    taken: bool,
+    /// How many of those waiting are for the screens.
+    first: usize,
+}
+
+static LINE: Mutex<Line> = Mutex::new(Line { taken: false, first: 0 });
+static LINE_MOVED: Condvar = Condvar::new();
+
+fn line() -> MutexGuard<'static, Line> {
+    LINE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One large picture's turn to be unpacked, until it is dropped.
+#[derive(Debug)]
+pub struct Turn(());
+
+impl Turn {
+    fn take(first: bool) -> Turn {
+        let mut line = line();
+        line.first += usize::from(first);
+        while line.taken || !first && line.first > 0 {
+            line = LINE_MOVED.wait(line).unwrap_or_else(PoisonError::into_inner);
+        }
+        line.first -= usize::from(first);
+        line.taken = true;
+        Turn(())
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        line().taken = false;
+        LINE_MOVED.notify_all();
+    }
+}
 
 /// Waits for a picture that takes `needs` bytes to have its turn; nothing to wait for unless it
-/// is large. If the computer hasn't that much free once its turn has come, an error: the bytes it
-/// may take now. Never called on the app's main thread, nor on the one that draws the screens.
-pub fn turn(needs: u64, bounds: &Bounds) -> Result<Option<MutexGuard<'static, ()>>, u64> {
+/// is large. If the computer hasn't that much free then, the others go on and it looks again a few
+/// times; one still without is an error, the bytes it may take now, unless it is an ordinary one.
+/// Never called on the app's main thread, nor on the one that draws the screens.
+pub fn turn(needs: u64, bounds: &Bounds) -> Result<Option<Turn>, u64> {
     if needs <= LARGE {
         return Ok(None);
     }
-    let turn = LARGE_ONE.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(room) = (bounds.free)().map(|free| free.saturating_sub(KEEP_FREE))
-        && needs > room
-    {
-        return Err(room);
+    let mut looks = 0;
+    loop {
+        let turn = Turn::take(bounds.first);
+        looks += 1;
+        let short = (bounds.free)().map(|free| free.saturating_sub(KEEP_FREE)).filter(|room| needs > *room);
+        let short = match short {
+            // (What Linux says is free is an estimate: it was never asked before.)
+            Some(_) if looks >= LOOKS && needs <= ORDINARY.max(bounds.memory / 3) => None,
+            short => short,
+        };
+        let Some(room) = short.or_else(|| not_given(needs)) else { return Ok(Some(turn)) };
+        if looks >= LOOKS {
+            return Err(room);
+        }
+        drop(turn);
+        std::thread::sleep(LOOK_AGAIN);
     }
+}
+
+/// Asks Windows for the memory a picture takes: what it may take instead, if Windows says no.
+fn not_given(needs: u64) -> Option<u64> {
     // Windows says no when it can't back what is asked of it: asked for this way, a no is an
     // answer and not the end of the app. (Not elsewhere: they always say yes, and a Mac then
     // uses more memory than without the asking.)
@@ -224,7 +289,7 @@ pub fn turn(needs: u64, bounds: &Bounds) -> Result<Option<MutexGuard<'static, ()
         drop(std::hint::black_box(room));
         given
     };
-    if given { Ok(Some(turn)) } else { Err(needs / 2) }
+    (!given).then_some(needs / 2)
 }
 
 /// The memory free for programs on Linux, as the system reckons it; not known elsewhere, where

@@ -22,12 +22,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use sp_model::{ImageFit, Uuid};
 use sp_render::Picture;
 
 use crate::i18n::{t, tf};
+use crate::media::{SHORT_LOOK_EVERY, Unread};
 
 /// The folder's name in the app's data folder.
 const FOLDER: &str = "Backdrop";
@@ -211,39 +213,46 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 /// second to decode. One reading at a time is waited for; a backdrop changed meanwhile lets go
 /// of the one before by its id.
 pub struct Reader {
-    done_tx: Sender<(Uuid, Result<Read, String>)>,
-    done_rx: Receiver<(Uuid, Result<Read, String>)>,
+    done_tx: Sender<(Uuid, Result<Read, Unread>)>,
+    done_rx: Receiver<(Uuid, Result<Read, Unread>)>,
     wake: Wake,
     /// The backdrop being read, by its id.
     reading: Option<Uuid>,
     /// The backdrop read, or that couldn't be (its copy is gone, or isn't a picture).
     read: Option<(Uuid, Option<Read>)>,
+    /// When to read it again: this computer hadn't the memory for it just then.
+    again: Option<Instant>,
 }
 
 impl Reader {
     /// `wake` is called on the reader's thread each time a reading is done.
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Reader {
         let (done_tx, done_rx) = channel();
-        Reader { done_tx, done_rx, wake: Arc::new(wake), reading: None, read: None }
+        Reader { done_tx, done_rx, wake: Arc::new(wake), reading: None, read: None, again: None }
     }
 
     /// Says which backdrop is set now (or none), with where its copy is: one not read yet is
     /// read, and what was read of another is let go.
     pub fn want(&mut self, backdrop: Option<(Uuid, Option<PathBuf>)>) {
         let Some((id, path)) = backdrop else {
-            (self.reading, self.read) = (None, None);
+            (self.reading, self.read, self.again) = (None, None, None);
             return;
         };
-        if self.reading == Some(id) || self.read.as_ref().is_some_and(|(have, _)| *have == id) {
+        let again = self.again.is_some_and(|at| at <= Instant::now());
+        if self.reading == Some(id) || !again && self.read.as_ref().is_some_and(|(have, _)| *have == id) {
             return;
         }
-        self.read = None;
+        // (Tried again, its card goes on saying it is missing until it has been read.)
+        if self.read.as_ref().is_some_and(|(have, _)| *have != id) {
+            self.read = None;
+        }
+        self.again = None;
         self.reading = Some(id);
         let (tx, wake) = (self.done_tx.clone(), self.wake.clone());
         let work = move || {
             let read = match &path {
-                Some(path) => crate::media::load_picture(path),
-                None => Err("no place to keep it on this computer".to_owned()),
+                Some(path) => crate::media::read_for_screens(path),
+                None => Err("no place to keep it on this computer".to_owned().into()),
             };
             let read = read.map(|full| Read { small: full.shrunk(SMALL_SIDE), full });
             if tx.send((id, read)).is_ok() {
@@ -257,7 +266,8 @@ impl Reader {
     }
 
     /// Takes in what the reader has read. True when the backdrop set now was read, or couldn't
-    /// be (said in the log, once: it is not read again until another is set).
+    /// be (said in the log, once: it is not read again until another is set, unless this computer
+    /// only hadn't the memory for it then).
     pub fn take(&mut self) -> bool {
         let mut changed = false;
         while let Ok((id, read)) = self.done_rx.try_recv() {
@@ -266,15 +276,27 @@ impl Reader {
             }
             self.reading = None;
             if let Err(why) = &read {
-                crate::applog::event(
-                    "backdrop",
-                    &format!("The backdrop's picture is missing or can't be read, so the screens are black: {why}"),
-                );
+                self.again = why.passing.then(|| Instant::now() + SHORT_LOOK_EVERY);
+                // (Said once, not at each try.)
+                if self.read.is_none() {
+                    crate::applog::event(
+                        "backdrop",
+                        &format!(
+                            "The backdrop's picture is missing or can't be read, so the screens are black: {}",
+                            why.said
+                        ),
+                    );
+                }
             }
             self.read = Some((id, read.ok()));
             changed = true;
         }
         changed
+    }
+
+    /// When it is to be read again, if this computer hadn't the memory for it.
+    pub fn again(&self) -> Option<Instant> {
+        self.again
     }
 
     /// The backdrop's picture, once it is read.

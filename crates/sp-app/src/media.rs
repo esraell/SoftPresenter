@@ -916,13 +916,38 @@ pub fn ffmpeg_advice_kept() -> String {
 /// Reads and decodes a picture file for the screens (no larger than [`screen_side`]); for a
 /// video, a still from it. The error is a plain sentence for the operator.
 pub fn load_picture(path: &Path) -> Result<Picture, String> {
-    load_picture_at(path, screen_side())
+    read_for_screens(path).map_err(|unread| unread.said)
+}
+
+/// Why a picture wasn't read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unread {
+    /// The sentence for the operator.
+    pub said: String,
+    /// Nothing is wrong with it: this computer hadn't the memory just then. It is tried again.
+    pub passing: bool,
+}
+
+impl From<String> for Unread {
+    fn from(said: String) -> Unread {
+        Unread { said, passing: false }
+    }
+}
+
+/// How long after a picture couldn't be read for want of memory it is tried again.
+pub const SHORT_LOOK_EVERY: Duration = Duration::from_secs(10);
+
+/// Reads a picture as [`load_picture`] does, before those that aren't for the screens.
+pub fn read_for_screens(path: &Path) -> Result<Picture, Unread> {
+    read_picture(path, screen_side(), true)
 }
 
 /// Reads a picture file no larger than `max_side` on its longer side, turned the way the camera
 /// held it; for a video, a still from it. On a Mac the picture is decoded straight to that size
-/// (a 6000 pixel photo is never held whole), and a smaller one is never enlarged.
-pub fn load_picture_at(path: &Path, max_side: u32) -> Result<Picture, String> {
+/// (a 6000 pixel photo is never held whole), and a smaller one is never enlarged. A large one
+/// waits for its turn, `first` before those that aren't (`picture_reading::turn`).
+pub fn read_picture(path: &Path, max_side: u32, first: bool) -> Result<Picture, Unread> {
+    let bounds = Bounds { first, ..Bounds::default() };
     let name = shown_name(path);
     let ext = extension(path);
     let from_system = |frame: Result<sp_video::Frame, String>| {
@@ -931,28 +956,27 @@ pub fn load_picture_at(path: &Path, max_side: u32) -> Result<Picture, String> {
             .ok_or_else(|| tf("media.picture_empty", "{name}: the picture is empty.", &[("name", &name)]))
     };
     if VIDEOS.contains(&ext.as_str()) {
-        return from_system(sp_video::still(path, max_side.min(VIDEO_STILL_SIDE)));
+        return from_system(sp_video::still(path, max_side.min(VIDEO_STILL_SIDE))).map_err(Unread::from);
     }
     let system = SYSTEM_PICTURES.contains(&ext.as_str());
     if !system && !OWN_PICTURES.contains(&ext.as_str()) {
-        return Err(not_media(path));
+        return Err(not_media(path).into());
     }
     // The Mac's system first; the decoders here are the way on other systems, and the way left
     // when the system can't read a file. What it will take is reckoned first.
     if cfg!(target_os = "macos") {
-        let bounds = Bounds::default();
         let read = system_need(path, &bounds).and_then(|needs| {
             // (A Mac makes room for it: nothing is refused for what is free now.)
             let _turn = picture_reading::turn(needs, &bounds);
             from_system(sp_video::picture(path, max_side))
         });
         if system || read.is_ok() {
-            return read;
+            return read.map_err(Unread::from);
         }
     } else if system {
-        return Err(only_on_a_mac(&name));
+        return Err(only_on_a_mac(&name).into());
     }
-    decode_here(path, max_side)
+    decode_here(path, max_side, &bounds)
 }
 
 /// An iPhone's own kind of photo and others the computer's system reads, on one where none does.
@@ -985,8 +1009,11 @@ fn shown_name(path: &Path) -> String {
 
 /// Reads a picture with the decoders here (`picture_reading`), scaled to no more than `max_side`
 /// and turned as its metadata says.
-fn decode_here(path: &Path, max_side: u32) -> Result<Picture, String> {
-    picture_reading::decode_file(path, max_side, &Bounds::default()).map_err(|refused| refused.said(&shown_name(path)))
+fn decode_here(path: &Path, max_side: u32, bounds: &Bounds) -> Result<Picture, Unread> {
+    picture_reading::decode_file(path, max_side, bounds).map_err(|refused| Unread {
+        said: refused.said(&shown_name(path)),
+        passing: matches!(refused, Refused::NoMemory { .. }),
+    })
 }
 
 /// What a Mac's own reader will take for a picture, or why it may not be asked for it.
@@ -1026,8 +1053,9 @@ pub fn picture_size(path: &Path) -> Result<(u32, u32), String> {
 /// Reads a picture file, or a video's still, as the small copy the media bin keeps. True with
 /// it when the copy is the whole picture (it was no larger), or a video's still (shown on the
 /// screens only until the video's first picture comes), so the screens can show it as it is.
-pub fn load_small(path: &Path) -> Result<(Picture, bool), String> {
-    let picture = load_picture_at(path, SMALL_SIDE)?;
+/// One asked for on the screens takes its turn `first`.
+pub fn read_small(path: &Path, first: bool) -> Result<(Picture, bool), Unread> {
+    let picture = read_picture(path, SMALL_SIDE, first)?;
     // A video's still is shown on the screens only until its first picture comes, so it counts
     // as whole; a picture smaller than the copy asked for is whole too.
     let whole = is_video(path) || picture.width().max(picture.height()) < SMALL_SIDE;
@@ -1933,7 +1961,7 @@ mod tests {
             let (big, small) = (temp(&format!("ask.{ending}")), temp(&format!("ask-small.{ending}")));
             image::RgbImage::from_pixel(3000, 1000, image::Rgb([10, 200, 30])).save(&big).unwrap();
             image::RgbImage::from_pixel(64, 36, image::Rgb([10, 200, 30])).save(&small).unwrap();
-            for load in [load_picture_at, decode_here_as_load] {
+            for load in [load_picture_at, decode_here] {
                 let picture = load(&big, 800).unwrap();
                 assert_eq!((picture.width(), picture.height()), (800, 267), "{ending}: scaled to the side asked for");
                 let picture = load(&small, 2560).unwrap();
@@ -1942,8 +1970,16 @@ mod tests {
         }
     }
 
-    fn decode_here_as_load(path: &Path, side: u32) -> Result<Picture, String> {
-        decode_here(path, side)
+    fn load_picture_at(path: &Path, side: u32) -> Result<Picture, String> {
+        read_picture(path, side, false).map_err(|unread| unread.said)
+    }
+
+    fn load_small(path: &Path) -> Result<(Picture, bool), String> {
+        read_small(path, false).map_err(|unread| unread.said)
+    }
+
+    fn decode_here(path: &Path, side: u32) -> Result<Picture, String> {
+        super::decode_here(path, side, &Bounds::default()).map_err(|unread| unread.said)
     }
 
     #[test]

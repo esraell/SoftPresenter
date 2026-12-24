@@ -29,8 +29,8 @@ pub use pictures::{
     with_capture_pictures,
 };
 pub use pictures::{
-    draw_kept_only, forget_picture, is_web_key, lock_waits, read_ahead, set_picture_loader, set_small_picture_loader,
-    set_window_picture_waker, show_picture, web_key, with_async_pictures,
+    draw_kept_only, forget_picture, is_web_key, lock_waits, read_ahead, read_it_later, set_picture_loader,
+    set_small_picture_loader, set_window_picture_waker, show_picture, web_key, with_async_pictures,
 };
 pub use scene::{
     Built, EditorBackdrop, Layers, MarkLeftOut, Parts, ScreenPicture, UnderOf, build_layer_parts, build_layers,

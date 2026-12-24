@@ -5123,7 +5123,9 @@ impl App {
             .into_iter()
             .filter(|at| {
                 self.show.media().get(*at).is_none_or(|item| {
-                    !state.media_unavailable.contains_key(&item.id) && state.ndi.media_reason(item).is_none()
+                    !state.media_unavailable.contains_key(&item.id)
+                        && self.bin_pictures.short(item.id).is_none()
+                        && state.ndi.media_reason(item).is_none()
                 })
             })
             .collect()
@@ -5210,10 +5212,10 @@ impl App {
                 let unread = item.ndi.is_none()
                     && !media::is_video(&item.path)
                     && self.bin_pictures.small(item.id).is_none()
-                    && self.bin_pictures.reading(item.id);
+                    && (self.bin_pictures.reading(item.id) || self.bin_pictures.short(item.id).is_some());
                 if unread && live != Some(*at) {
                     picture_kept = Some(KeptPicture { id: item.id, clear_after });
-                    waits_for = Some((item.id, item.name.clone()));
+                    waits_for = Some((item.id, item.name.clone(), item.path.clone()));
                     return false;
                 }
                 true
@@ -5233,8 +5235,13 @@ impl App {
             running.home_window.request_redraw();
         }
         self.ndi_show_kept = ndi_kept;
-        if let Some((id, name)) = waits_for.filter(|(id, _)| picture_kept.as_ref().is_some_and(|kept| kept.id == *id)) {
+        let waits_for = waits_for.filter(|(id, ..)| picture_kept.as_ref().is_some_and(|kept| kept.id == *id));
+        if let Some((id, name, path)) = waits_for {
             applog::event("media", &format!("{name} is shown once it has been read"));
+            // One there was no memory for is tried again now.
+            if !self.bin_pictures.reading(id) {
+                self.bin_pictures.read_first(id, &path);
+            }
             self.bin_pictures.hurry(id);
             self.picture_reply_due = Some(id);
         }
@@ -5256,15 +5263,21 @@ impl App {
         }
         let clear_after = self.picture_show_kept.take().is_some_and(|kept| kept.clear_after);
         if let Some(at) = self.show.media().iter().position(|item| item.id == id) {
-            // (One that can't be read is refused there, saying why.)
-            self.apply(vec![Command::ShowMedia(at)]);
             if read {
+                self.apply(vec![Command::ShowMedia(at)]);
                 // In a media playlist its time counts from now.
                 if let Some(cycle) = self.media_cycle.as_mut().filter(|cycle| cycle.shown == at) {
                     cycle.since = Instant::now();
                 }
                 self.read_ahead_in_cycle();
                 return;
+            }
+            if let Some(running) = self.running.as_mut() {
+                let short = self.bin_pictures.short(id).map(str::to_owned);
+                if let Some(why) = short.or_else(|| media_refusal(&running.home_state, &self.show.media()[at])) {
+                    running.home_state.notices.refuse(why);
+                    running.home_window.request_redraw();
+                }
             }
         }
         applog::event("media", "the picture asked for couldn't be read: the screens stay as they are");
@@ -5372,6 +5385,26 @@ impl App {
             Err(e) => applog::event("media", &format!("could not look for the media bin's missing files: {e}")),
         }
         Some(self.missing_looked + media::MISSING_LOOK_EVERY)
+    }
+
+    /// Has the pictures this computer hadn't the memory for read again, a while later: the bin's, the
+    /// one on the screens and the backdrop's. Says when to look again.
+    fn tick_short_pictures(&mut self) -> Option<Instant> {
+        let now = Instant::now();
+        for id in self.bin_pictures.short_due(now) {
+            if let Some(item) = self.show.media().iter().find(|item| item.id == id) {
+                self.bin_pictures.read(id, &item.path);
+            } else {
+                self.bin_pictures.forget(id);
+            }
+        }
+        if self.bin_pictures.full_due(now) {
+            self.refresh_output();
+        }
+        if self.backdrop_reader.again().is_some_and(|at| at <= now) {
+            self.sync_backdrop();
+        }
+        self.bin_pictures.next_short().into_iter().chain(self.backdrop_reader.again()).min()
     }
 
     /// Has the bin's items that couldn't be read read again (FFmpeg has just come, so a video
@@ -9404,7 +9437,10 @@ impl App {
             };
             if let Some((id, (path, changed))) = from_folder {
                 // (The reader logged why it was refused.)
-                if matches!(arrived, Arrived::Refused(..)) {
+                if self.bin_pictures.short(id).is_some() {
+                    // Nothing is wrong with it: the next look at the folder finds it new again.
+                    self.bin_pictures.forget(id);
+                } else if matches!(arrived, Arrived::Refused(..)) {
                     // A video that is there goes in all the same, marked, so that whoever put it
                     // in the folder is told why it can't be shown (`media_check`).
                     let there = matches!(arrived, Arrived::Refused(_, _, false));
@@ -9473,6 +9509,14 @@ impl App {
                             if let Some(playlist) = playing {
                                 let _ = self.play_media_playlist(playlist);
                             }
+                        }
+                        continue;
+                    }
+                    // This computer hadn't the memory for it just then: it isn't marked, and is
+                    // tried again (`tick_short_pictures`).
+                    if self.bin_pictures.short(id).is_some() {
+                        if let Some(playlist) = playing.filter(|_| never_read) {
+                            let _ = self.play_media_playlist(playlist);
                         }
                         continue;
                     }
@@ -18883,6 +18927,8 @@ impl ApplicationHandler<AppEvent> for App {
         let keep_awake_at = self.tick_keep_awake();
         // The media bin's missing files, looked for now and then until they are back.
         let missing_at = self.tick_missing_media();
+        // The pictures there was no memory for, tried again now and then.
+        let short_at = self.tick_short_pictures();
         // Videos new to the library, looked at whether they can be played here.
         let checked_at = self.tick_media_check();
         // Songs and themes changed outside the app, as they are found.
@@ -18971,6 +19017,7 @@ impl ApplicationHandler<AppEvent> for App {
             (end_session_at, "a testing aid's log-off"),
             (keep_awake_at, "keeping the display awake"),
             (missing_at, "the media bin's missing files"),
+            (short_at, "the pictures there was no memory for"),
             (checked_at, "videos to check"),
             (outside_at, "changes made outside"),
         ];
