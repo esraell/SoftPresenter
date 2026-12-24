@@ -19,7 +19,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::late::{HeldUp, Lateness};
@@ -317,6 +317,15 @@ impl Pictures {
         }
     }
 
+    /// What still waits of a session's pictures is not written; its sound is.
+    pub fn forget_pictures(&self, session: u32) {
+        if let Ok(mut slot) = self.slot.lock() {
+            slot.queued.retain(|(of, message, _)| *of != session || is_of(message, Kind::Sound));
+            slot.queued_bytes = slot.queued.iter().map(|(_, message, _)| message.len()).sum();
+            slot.newest.take_if(|picture| picture.session == session);
+        }
+    }
+
     /// Writes each queued message, and each newest picture, to `out` until writing fails
     /// (SoftPresenter has gone).
     pub fn write_to(&self, mut out: impl Write) {
@@ -470,9 +479,23 @@ impl Behind {
     }
 }
 
-/// One FFmpeg child, decoding one stream at one size.
+/// Ends a [`Decoder`]'s FFmpeg from another thread, so that a thread which waits for that FFmpeg
+/// to take a picture waits no longer. The decoder itself then sees to the rest.
+#[derive(Clone)]
+pub struct Stopper(Arc<Mutex<Child>>);
+
+impl Stopper {
+    pub fn stop(&self) {
+        // (Never waits: whoever holds it is ending it already.)
+        if let Ok(mut child) = self.0.try_lock() {
+            let _ = child.kill();
+        }
+    }
+}
+
+/// One FFmpeg child, decoding one stream at one size. Dropped, it has gone.
 pub struct Decoder {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     stdin: Option<ChildStdin>,
     threads: Vec<std::thread::JoinHandle<()>>,
     alive: Arc<AtomicBool>,
@@ -509,7 +532,7 @@ impl Decoder {
             command.creation_flags(0x0800_0000);
         }
         let mut child = command.spawn()?;
-        let mut stdin = child.stdin.take();
+        let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let alive = Arc::new(AtomicBool::new(true));
@@ -568,10 +591,17 @@ impl Decoder {
                 });
             }));
         }
-        if let Some(stdin) = stdin.as_mut() {
+        let (child, sets) = (Arc::new(Mutex::new(child)), settings.parameter_sets.clone());
+        let mut decoder = Decoder { child, stdin, threads, alive, given, sets, width, height };
+        // (A decoder by now: if this fails, its FFmpeg is ended with it.)
+        if let Some(stdin) = decoder.stdin.as_mut() {
             stdin.write_all(&ivf_header(settings))?;
         }
-        Ok(Decoder { child, stdin, threads, alive, given, sets: settings.parameter_sets.clone(), width, height })
+        Ok(decoder)
+    }
+
+    pub fn stopper(&self) -> Stopper {
+        Stopper(self.child.clone())
     }
 
     /// Gives FFmpeg a picture, with the sender's time for it. `false` when FFmpeg has stopped.
@@ -591,8 +621,11 @@ impl Decoder {
 impl Drop for Decoder {
     fn drop(&mut self) {
         self.stdin = None;
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        {
+            let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
@@ -754,6 +787,22 @@ mod tests {
         let slot = pictures.slot.lock().unwrap();
         assert!(slot.newest.is_none());
         assert_eq!((slot.queued.len(), slot.queued_bytes), (1, 1));
+    }
+
+    #[test]
+    fn what_waits_of_a_sessions_pictures_is_let_go_and_its_sound_is_not() {
+        let pictures = Pictures::default();
+        let coded = [&header(Kind::H264, 7, (2, 1), 4, 4)[..], &[5; 4]].concat();
+        for (session, message) in [(7, coded.clone()), (7, sound_message(1)), (8, coded.clone())] {
+            pictures.queue(session, message);
+        }
+        pictures.put(picture(9, 4));
+        pictures.forget_pictures(7);
+        let slot = pictures.slot.lock().unwrap();
+        assert!(slot.newest.is_none());
+        let left: Vec<&Vec<u8>> = slot.queued.iter().map(|(_, message, _)| message).collect();
+        assert_eq!(left, [&sound_message(1), &coded]);
+        assert_eq!(slot.queued_bytes, sound_message(1).len() + coded.len());
     }
 
     #[test]

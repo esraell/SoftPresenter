@@ -6,7 +6,8 @@
 //! - With "ask" on, the answer to a sender's first `SETUP` is held until the operator allows
 //!   it, so nothing flows before then; no answer in [`ASK_TIME`] is a refusal.
 //! - The video port takes one connection, from the address of the sender that was allowed, and
-//!   only once that sender has asked for the stream.
+//!   only once that sender has asked for the stream. One it opens again takes the place of the
+//!   one before, whose FFmpeg has gone before the new one's starts.
 //! - A few connections at once, a few a minute from one address, a time limit on every request,
 //!   and only so many requests before a sender is let in; a flood costs this feature, never the
 //!   service.
@@ -21,12 +22,12 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 
-use crate::decode::{self, Decoder, Kind, Pictures, Wanted};
+use crate::decode::{self, Decoder, Kind, Pictures, Stopper, Wanted};
 use crate::events::{PerMinute, clean, log, say};
 use crate::fairplay::{self, FairPlay};
 use crate::keys::{Identity, Pairing, VideoCipher};
@@ -71,6 +72,11 @@ const HUNG_UP_TIME: Duration = Duration::from_secs(120);
 const MAX_TOLD_BUSY: u32 = 3;
 /// How many times in ten seconds a sender's picture may change size (each is a new FFmpeg).
 const MAX_SIZE_CHANGES: usize = 8;
+/// How many times in ten seconds a sender may open its video stream (each has an FFmpeg).
+const MAX_VIDEOS: usize = 8;
+/// How long the end of a video stream is waited for. It takes a few milliseconds: its FFmpeg is
+/// ended, and its thread waits for nothing else.
+const VIDEO_ENDS_WITHIN: Duration = Duration::from_secs(1);
 /// How many times in ten seconds a sender may begin its sound (each is a new FFmpeg).
 const MAX_SOUNDS: usize = 8;
 /// The size and rate asked of a sender.
@@ -114,13 +120,79 @@ struct Session {
     /// The video stream's cipher, from when the sender asks for the stream until it connects.
     video: Option<VideoCipher>,
     control: Option<TcpStream>,
-    video_stream: Option<TcpStream>,
+    /// Its video stream, and when it lately opened one.
+    showing: Option<Arc<Video>>,
+    videos: Vec<Instant>,
     /// Its sound, while it sends any, and when it lately began to.
     sound: Option<Sound>,
     sounds: Vec<Instant>,
     /// When the video stream or the sound last brought something.
     heard: Arc<Mutex<Instant>>,
     ended: Arc<AtomicBool>,
+}
+
+/// A video stream being received, for whoever has to end it: there is one at a time, with one
+/// FFmpeg at most.
+struct Video {
+    stream: TcpStream,
+    life: Mutex<Life>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Life {
+    /// It is to end: no FFmpeg may start for it any more.
+    over: bool,
+    /// Its FFmpeg, while it has one.
+    decoder: Option<Stopper>,
+    /// Its FFmpeg has gone, and no picture of it comes any more.
+    gone: bool,
+}
+
+impl Video {
+    fn new(stream: TcpStream) -> Arc<Video> {
+        Arc::new(Video { stream, life: Mutex::default(), changed: Condvar::new() })
+    }
+
+    fn life(&self) -> MutexGuard<'_, Life> {
+        self.life.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Has it end, whatever its thread waits for: the network, or its FFmpeg. Doesn't wait.
+    fn stop(&self) {
+        let mut life = self.life();
+        life.over = true;
+        if let Some(decoder) = life.decoder.take() {
+            decoder.stop();
+        }
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+
+    /// Its thread has started an FFmpeg: `false` when it was told to end meanwhile.
+    fn decodes_with(&self, decoder: Stopper) -> bool {
+        let mut life = self.life();
+        if !life.over {
+            life.decoder = Some(decoder);
+        }
+        !life.over
+    }
+
+    /// Waits until its FFmpeg has gone, for [`VIDEO_ENDS_WITHIN`] at most: whether it has.
+    /// (Nothing else may be locked meanwhile.)
+    fn ended(&self) -> bool {
+        let waited = self.changed.wait_timeout_while(self.life(), VIDEO_ENDS_WITHIN, |life| !life.gone);
+        waited.unwrap_or_else(PoisonError::into_inner).0.gone
+    }
+}
+
+/// Held by a video stream's thread for as long as an FFmpeg may run for it.
+struct Runs(Arc<Video>);
+
+impl Drop for Runs {
+    fn drop(&mut self) {
+        self.0.life().gone = true;
+        self.0.changed.notify_all();
+    }
 }
 
 struct State {
@@ -315,22 +387,38 @@ impl Shared {
         self.close(id, why, true);
     }
 
+    /// As [`Shared::end`], for a video stream that ended: only if it is the session's still. One
+    /// whose place a newer one took ends alone.
+    fn end_with(&self, id: u32, video: &Arc<Video>, why: &str) {
+        self.close_if(id, why, true, |session| session.showing.as_ref().is_some_and(|now| Arc::ptr_eq(now, video)));
+    }
+
     /// As [`Shared::end`]; with `hang_up` false the control connection is left open, for the
     /// answer still to be written on it.
     fn close(&self, id: u32, why: &str, hang_up: bool) {
+        self.close_if(id, why, hang_up, |_| true);
+    }
+
+    fn close_if(&self, id: u32, why: &str, hang_up: bool, is_it: impl Fn(&Session) -> bool) {
         let session = {
             let Ok(mut state) = self.state.lock() else { return };
-            if state.session.as_ref().is_some_and(|session| session.id == id) { state.session.take() } else { None }
+            state.session.take_if(|session| session.id == id && is_it(session))
         };
         let Some(mut session) = session else { return };
         // Its sound first: nothing of it comes once the session is said to be over.
         drop(session.sound.take());
         session.ended.store(true, Ordering::Relaxed);
-        self.pictures.forget(id);
-        let control = if hang_up { &session.control } else { &None };
-        for stream in [control, &session.video_stream].into_iter().flatten() {
-            let _ = stream.shutdown(Shutdown::Both);
+        if hang_up && let Some(control) = &session.control {
+            let _ = control.shutdown(Shutdown::Both);
         }
+        // Then its pictures: once it is said to be over, no FFmpeg runs for it.
+        if let Some(video) = &session.showing {
+            video.stop();
+            if !video.ended() {
+                log("the video stream has not ended yet");
+            }
+        }
+        self.pictures.forget(id);
         log(format!("session {id} ended: {why}"));
         say(json!({ "event": "stopped", "id": id, "name": session.name, "why": why }));
     }
@@ -490,7 +578,8 @@ pub fn serve(shared: &Arc<Shared>, listeners: Listeners) {
                     continue;
                 }
                 let shared = shared.clone();
-                // Only the expected connection gets past the first lines of this; one at a time.
+                // Only the expected connection gets past the first lines of this; a newer one
+                // takes the older one's place.
                 std::thread::spawn(move || video_connection(&shared, stream, peer));
             }
         });
@@ -777,7 +866,8 @@ fn setup(
             peer: peer.ip(),
             video: None,
             control: stream.try_clone().ok(),
-            video_stream: None,
+            showing: None,
+            videos: Vec::new(),
             sound: None,
             sounds: Vec::new(),
             heard: Arc::new(Mutex::new(Instant::now())),
@@ -1035,23 +1125,48 @@ impl Way {
 
 fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
     events::about_stranger(peer.ip());
+    let Ok(video) = stream.try_clone().map(Video::new) else { return };
     // Only the sender that was allowed, and only once it has asked for the stream.
     let expected = {
         let Ok(mut state) = shared.state.lock() else { return };
         match state.session.as_mut() {
             Some(session) if session.peer == peer.ip() && session.video.is_some() => {
-                session.video_stream = stream.try_clone().ok();
-                session.video.take().map(|cipher| (session.id, cipher, session.ended.clone(), session.heard.clone()))
+                session.videos.retain(|at| at.elapsed() < Duration::from_secs(10));
+                session.videos.push(Instant::now());
+                let too_often = session.videos.len() > MAX_VIDEOS;
+                let older = session.showing.replace(video.clone());
+                let (ended, heard) = (session.ended.clone(), session.heard.clone());
+                session.video.take().map(|cipher| (session.id, cipher, ended, heard, older, too_often))
             }
             _ => None,
         }
     };
-    let Some((id, mut cipher, ended, heard)) = expected else {
+    let Some((id, mut cipher, ended, heard, older, too_often)) = expected else {
         log(format!("a video connection from {} that nobody was expecting was closed", peer.ip()));
         return;
     };
     events::let_in();
     log("the video stream connected");
+    let runs = Runs(video.clone());
+    // One the sender opened before this is over: its FFmpeg has gone before one starts here, and
+    // no picture of it comes after this one's.
+    let mut refused = None;
+    if let Some(older) = older {
+        log("it takes the place of the one before it");
+        older.stop();
+        if !older.ended() {
+            refused = Some("the video stream before this one did not end");
+        }
+        shared.pictures.forget_pictures(id);
+    }
+    if too_often {
+        refused = Some("the video stream was opened again too often");
+    }
+    if let Some(why) = refused {
+        drop(runs);
+        shared.end_with(id, &video, why);
+        return;
+    }
     let _ = stream.set_nodelay(true);
     let mut reader = &stream;
     let mut way: Option<Way> = None;
@@ -1098,6 +1213,11 @@ fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
                 way = None;
                 match Way::start(shared, &new, id) {
                     Ok(started) => {
+                        if let Way::Decoded(decoder) = &started
+                            && !video.decodes_with(decoder.stopper())
+                        {
+                            break "it was to end";
+                        }
                         let (width, height) = started.size(&new);
                         log(format!(
                             "{} at {}x{}, shown at {width}x{height}{}",
@@ -1174,12 +1294,13 @@ fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
         }
     };
     drop(way);
+    drop(runs);
     log(format!(
         "the video stream ended ({why}): {pictures} pictures in, {dropped} dropped, {} decoded, {} replaced by a newer one before SoftPresenter took them",
         shared.pictures.decoded.load(Ordering::Relaxed),
         shared.pictures.replaced.load(Ordering::Relaxed),
     ));
-    shared.end(id, why);
+    shared.end_with(id, &video, why);
 }
 
 #[cfg(test)]
@@ -1224,7 +1345,8 @@ mod tests {
             peer,
             video: None,
             control: None,
-            video_stream: None,
+            showing: None,
+            videos: Vec::new(),
             sound: None,
             sounds: Vec::new(),
             heard: Arc::new(Mutex::new(Instant::now())),
@@ -1324,6 +1446,73 @@ mod tests {
         // Stopping with nobody connected, or answering a sender that is not there, does nothing.
         shared.stop();
         shared.answer(99, true);
+    }
+
+    /// The session's sender opens its video stream: its end, and the thread that serves it.
+    fn opens_its_video(shared: &Arc<Shared>, port: &TcpListener) -> (TcpStream, std::thread::JoinHandle<()>) {
+        let theirs = TcpStream::connect(port.local_addr().unwrap()).unwrap();
+        let (stream, peer) = port.accept().unwrap();
+        let shared = shared.clone();
+        (theirs, std::thread::spawn(move || video_connection(&shared, stream, peer)))
+    }
+
+    /// Asked for as in a `SETUP`, and as if the sender had not opened one lately.
+    fn asks_for_video(shared: &Shared, number: u64) {
+        let mut state = shared.state.lock().unwrap();
+        let session = state.session.as_mut().unwrap();
+        session.video = Some(VideoCipher::new(&[1; 16], number));
+        session.videos.clear();
+    }
+
+    #[test]
+    fn fifty_video_streams_one_after_another_leave_one_thread_and_stop_leaves_none() {
+        let (shared, port) = (asking(), TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+        assert!(shared.let_in(session(7, Ipv4Addr::LOCALHOST.into())));
+        let mut opened = Vec::new();
+        for number in 0..50 {
+            asks_for_video(&shared, number);
+            opened.push(opens_its_video(&shared, &port));
+            // It has been taken once nobody is expected any more.
+            let since = Instant::now();
+            while shared.state.lock().unwrap().session.as_ref().unwrap().video.is_some() {
+                assert!(since.elapsed() < Duration::from_secs(10), "number {number} was not taken");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let (_last, thread) = opened.pop().unwrap();
+        // The sender closed none of them: each older one's thread ends by itself.
+        for (_theirs, older) in opened {
+            older.join().unwrap();
+        }
+        assert!(!thread.is_finished());
+        assert!(shared.state.lock().unwrap().session.is_some(), "the session goes on");
+        shared.stop();
+        thread.join().unwrap();
+        assert!(shared.state.lock().unwrap().session.is_none());
+    }
+
+    #[test]
+    fn an_older_video_stream_that_does_not_end_is_waited_for_only_so_long_and_holds_nobody_up() {
+        let (shared, port) = (asking(), TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+        assert!(shared.let_in(session(7, Ipv4Addr::LOCALHOST.into())));
+        // One with no thread that could end it.
+        let stuck = Video::new(TcpStream::connect(port.local_addr().unwrap()).unwrap());
+        let _its_other_end = port.accept().unwrap();
+        shared.state.lock().unwrap().session.as_mut().unwrap().showing = Some(stuck.clone());
+        asks_for_video(&shared, 1);
+        let since = Instant::now();
+        let (_theirs, thread) = opens_its_video(&shared, &port);
+        while !stuck.life().over {
+            assert!(since.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // Meanwhile the rest goes on: a heartbeat, another sender's question.
+        assert!(shared.stream_heard(7));
+        assert_eq!(shared.ask(IpAddr::from([10, 0, 0, 1]), Instant::now()).unwrap_err().why, "busy");
+        assert!(!thread.is_finished(), "nothing of that waited");
+        thread.join().unwrap();
+        assert!((VIDEO_ENDS_WITHIN..VIDEO_ENDS_WITHIN * 4).contains(&since.elapsed()), "{:?}", since.elapsed());
+        assert!(shared.state.lock().unwrap().session.is_none(), "never two: the session ends");
     }
 
     #[test]

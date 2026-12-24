@@ -178,7 +178,7 @@ impl SoundOut {
 }
 
 /// A sender let in without being asked about.
-fn connected(helper: &Helper) -> (Sender, [u8; 16], u32) {
+pub fn connected(helper: &Helper) -> (Sender, [u8; 16], u32) {
     let mut sender = Sender::connect(helper.control);
     let (ekey, key) = sender.begin(5);
     sender.setup_session(&ekey, "A phone");

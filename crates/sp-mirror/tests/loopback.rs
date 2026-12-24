@@ -388,6 +388,23 @@ impl Sender {
         self.send("SETUP", "rtsp://127.0.0.1/1", Some("application/x-apple-binary-plist"), &body);
     }
 
+    /// Asks for the video stream alone; gives its port.
+    fn setup_video(&mut self, connection_id: i64) -> u16 {
+        let body = plist_bytes(&dict(vec![(
+            "streams",
+            Value::Array(vec![dict(vec![
+                ("type", Value::Integer(110_u64.into())),
+                ("streamConnectionID", Value::Integer(connection_id.into())),
+            ])]),
+        )]));
+        let (status, body) =
+            self.request("SETUP", "rtsp://127.0.0.1/1", Some("application/x-apple-binary-plist"), &body);
+        assert_eq!(status, 200);
+        let answer = Value::from_reader(std::io::Cursor::new(body)).unwrap();
+        let streams = answer.as_dictionary().unwrap().get("streams").unwrap().as_array().unwrap();
+        streams[0].as_dictionary().unwrap().get("dataPort").unwrap().as_unsigned_integer().unwrap() as u16
+    }
+
     /// Asks for the video and sound streams; gives the video port answered.
     fn setup_streams(&mut self, connection_id: i64) -> u16 {
         let body = plist_bytes(&dict(vec![(
@@ -525,6 +542,10 @@ impl VideoOut {
     }
 
     fn packet(&mut self, kind: u8, width: u32, height: u32, payload: &[u8]) {
+        self.try_packet(kind, width, height, payload).unwrap();
+    }
+
+    fn try_packet(&mut self, kind: u8, width: u32, height: u32, payload: &[u8]) -> std::io::Result<()> {
         let mut header = [0_u8; 128];
         header[..4].copy_from_slice(&(payload.len() as u32).to_le_bytes());
         header[4] = kind;
@@ -539,8 +560,8 @@ impl VideoOut {
             header[at..at + 4].copy_from_slice(&(width as f32).to_le_bytes());
             header[at + 4..at + 8].copy_from_slice(&(height as f32).to_le_bytes());
         }
-        self.stream.write_all(&header).unwrap();
-        self.stream.write_all(payload).unwrap();
+        self.stream.write_all(&header)?;
+        self.stream.write_all(payload)
     }
 
     /// The codec's settings, as a sender sends them: `avcC` for H.264, `hvc1` for HEVC.
@@ -569,13 +590,18 @@ impl VideoOut {
 
     /// One picture: its NAL units behind their lengths, encrypted.
     fn picture(&mut self, units: &[Vec<u8>]) {
+        assert!(self.picture_while_open(units), "the receiver closed the video stream");
+    }
+
+    /// The same: `false` once the receiver has closed the stream.
+    fn picture_while_open(&mut self, units: &[Vec<u8>]) -> bool {
         let mut payload = Vec::new();
         for unit in units {
             payload.extend((unit.len() as u32).to_be_bytes());
             payload.extend(unit);
         }
         self.cipher.apply_keystream(&mut payload);
-        self.packet(0, 0, 0, &payload);
+        self.try_packet(0, 0, 0, &payload).is_ok()
     }
 
     /// A once-a-second report, as a phone sends between pictures: read and dropped.
@@ -633,6 +659,7 @@ macro_rules! need_ffmpeg {
 
 #[path = "loopback/sound.rs"]
 mod sound;
+use sound::connected;
 
 #[test]
 fn a_sender_is_asked_about_then_mirrors_turns_and_stops() {
@@ -841,7 +868,8 @@ fn after_a_stall(kind: &str, came: &[(f64, f64)]) -> (usize, f64) {
     (late, middle)
 }
 
-/// The FFmpeg, with its process number written down, so a test can make it stand still.
+/// The FFmpeg, with the process number of each one started written down, so a test can make it
+/// stand still, and count those there are.
 #[cfg(unix)]
 struct Told {
     folder: PathBuf,
@@ -854,7 +882,7 @@ impl Told {
         let told = Told { folder: std::env::temp_dir().join(format!("sp-mirror-{name}-{}", std::process::id())) };
         std::fs::create_dir_all(&told.folder).unwrap();
         let number = told.folder.join("number");
-        let words = format!("#!/bin/sh\necho $$ > '{}'\nexec '{}' \"$@\"\n", number.display(), ffmpeg.display());
+        let words = format!("#!/bin/sh\necho $$ >> '{}'\nexec '{}' \"$@\"\n", number.display(), ffmpeg.display());
         std::fs::write(told.path(), words).unwrap();
         std::fs::set_permissions(told.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         told
@@ -864,10 +892,25 @@ impl Told {
         self.folder.join("told")
     }
 
+    /// The process numbers of all that were started, in turn.
+    fn started(&self) -> Vec<String> {
+        let numbers = std::fs::read_to_string(self.folder.join("number")).unwrap_or_default();
+        numbers.lines().map(str::to_owned).collect()
+    }
+
     /// Stops the one started last, or lets it go on.
     fn signal(&self, name: &str) {
-        let number = std::fs::read_to_string(self.folder.join("number")).unwrap();
-        assert!(Command::new("kill").args([name, number.trim()]).status().unwrap().success());
+        let number = self.started().pop().unwrap();
+        assert!(Command::new("kill").args([name, &number]).status().unwrap().success());
+    }
+
+    /// How many there still are. (One that was ended but not waited for counts too.)
+    fn there_are(&self) -> usize {
+        let is_there = |number: &String| {
+            let mut kill = Command::new("kill");
+            kill.args(["-0", number]).stderr(Stdio::null()).status().unwrap().success()
+        };
+        self.started().iter().filter(|number| is_there(number)).count()
     }
 }
 
@@ -892,6 +935,157 @@ fn a_stall_in_decoding_costs_a_jerk_and_not_a_delay() {
     let (late, middle) = after_a_stall("nv12", &came);
     assert!(late <= 8, "{late} pictures of the past were handed on");
     assert!(middle < 100.0, "still {middle} ms late");
+}
+
+/// Opens the video stream (again), and has its first picture come out.
+fn opens_video(helper: &Helper, sender: &mut Sender, key: &[u8; 16], number: i64, clip: &Clip) -> VideoOut {
+    let port = sender.setup_video(number);
+    let mut video = VideoOut::connect(port, key, number as u64);
+    video.settings(clip);
+    let size = helper.expect("picture_size");
+    assert_eq!(size["width"].as_u64(), Some(clip.width.into()));
+    video.picture(&clip.pictures[0]);
+    helper.pictures.recv_timeout(WAIT).expect("the first picture of it comes");
+    video
+}
+
+/// A phone that opens its video stream again (we don't know that none does, after a lock or a
+/// turn) goes on in the new one, and never has two: the older one is closed, and its FFmpeg is
+/// gone, each time. Stop leaves none.
+#[test]
+#[cfg(unix)]
+fn a_video_stream_opened_again_takes_the_older_ones_place_and_stop_leaves_no_ffmpeg() {
+    let told = Told::new(&need_ffmpeg!(), "again");
+    let mut helper = Helper::start(false, Some(told.path()));
+    let (mut sender, key, id) = connected(&helper);
+    let mut before: Option<VideoOut> = None;
+    for number in 1..=10_usize {
+        let began = Instant::now();
+        let video = opens_video(&helper, &mut sender, &key, number as i64, &wide());
+        assert_eq!((told.started().len(), told.there_are()), (number, 1), "one FFmpeg, whatever came before");
+        if let Some(mut older) = before.replace(video) {
+            older.stream.set_read_timeout(Some(WAIT)).unwrap();
+            assert_eq!(older.stream.read(&mut [0_u8; 1]).unwrap_or(0), 0, "the older one is closed");
+        }
+        // As often as it may.
+        std::thread::sleep(Duration::from_millis(1400).saturating_sub(began.elapsed()));
+    }
+    assert!(helper.events.try_iter().all(|event| event["event"] != "stopped"), "the session goes on through it all");
+    helper.say(r#"{"stop":true}"#);
+    assert_eq!(helper.expect("stopped")["id"].as_u64(), Some(id.into()));
+    assert_eq!(told.there_are(), 0, "gone by the time SoftPresenter is told");
+    helper.finish();
+}
+
+/// An FFmpeg that takes nothing more has the older stream's thread wait for it. A newer stream
+/// takes its place all the same, and so does Stop end it; and so does switching AirPlay off.
+#[test]
+#[cfg(unix)]
+fn a_video_stream_that_waits_for_its_ffmpeg_is_ended_too() {
+    let told = Told::new(&need_ffmpeg!(), "waits");
+    let mut helper = Helper::start(false, Some(told.path()));
+    let (mut sender, key, _) = connected(&helper);
+    let stands_still = |video: &mut VideoOut| {
+        told.signal("-STOP");
+        // More than a pipe holds, and less than would hold up the sender.
+        (0..5).for_each(|_| wide().pictures.iter().for_each(|picture| video.picture(picture)));
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    let mut first = opens_video(&helper, &mut sender, &key, 1, &wide());
+    stands_still(&mut first);
+    let mut second = opens_video(&helper, &mut sender, &key, 2, &tall());
+    assert_eq!((told.started().len(), told.there_are()), (2, 1));
+    stands_still(&mut second);
+    helper.say(r#"{"stop":true}"#);
+    helper.expect("stopped");
+    assert_eq!(told.there_are(), 0);
+    let (mut sender, key, _) = connected(&helper);
+    let mut third = opens_video(&helper, &mut sender, &key, 3, &wide());
+    stands_still(&mut third);
+    helper.finish();
+    assert_eq!((told.started().len(), told.there_are()), (3, 0));
+}
+
+/// Don't Allow: nothing was started for it, and nothing is.
+#[test]
+#[cfg(unix)]
+fn a_sender_that_is_not_allowed_never_has_an_ffmpeg() {
+    let told = Told::new(&need_ffmpeg!(), "denied");
+    let mut helper = Helper::start(true, Some(told.path()));
+    let mut sender = Sender::connect(helper.control);
+    let (ekey, key) = sender.begin(1);
+    sender.setup_session(&ekey, "Someone");
+    let id = helper.expect("asks")["id"].as_u64().unwrap();
+    helper.say(&format!(r#"{{"deny":{id}}}"#));
+    assert_eq!(sender.answer().unwrap().0, 401);
+    let mut video = VideoOut::connect(helper.video, &key, 1);
+    video.stream.set_read_timeout(Some(WAIT)).unwrap();
+    assert_eq!(video.stream.read(&mut [0_u8; 1]).unwrap_or(0), 0);
+    helper.finish();
+    assert!(told.started().is_empty());
+}
+
+/// Opened again while pictures still come in the older stream: the new one's follow, all of them
+/// the new one's from its first on.
+#[test]
+fn a_video_stream_opened_again_while_pictures_come_goes_on_with_the_new_one() {
+    let helper = Helper::start(false, Some(need_ffmpeg!()));
+    let (mut sender, key, id) = connected(&helper);
+    let mut older = opens_video(&helper, &mut sender, &key, 1, &wide());
+    let sending = std::thread::spawn(move || {
+        let clip = wide();
+        let began = Instant::now();
+        for picture in clip.pictures.iter().cycle() {
+            if !older.picture_while_open(picture) {
+                break;
+            }
+            assert!(began.elapsed() < WAIT, "the older one was never closed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let clip = tall();
+    let port = sender.setup_video(2);
+    let mut video = VideoOut::connect(port, &key, 2);
+    video.settings(&clip);
+    assert_eq!(helper.expect("picture_size")["width"].as_u64(), Some(clip.width.into()));
+    for picture in &clip.pictures {
+        video.picture(picture);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    sending.join().unwrap();
+    let mut shown: Vec<Shown> = Vec::new();
+    while let Ok(picture) = helper.pictures.recv_timeout(Duration::from_millis(500)) {
+        shown.push(picture);
+    }
+    assert!(shown.iter().all(|picture| picture.session == id));
+    let first = shown.iter().position(|picture| picture.width == clip.width).expect("the new one's pictures come");
+    assert!(shown[first..].iter().all(|picture| (picture.width, picture.height) == (clip.width, clip.height)));
+    assert_eq!(shown.last().unwrap().stamp, stamp(video.sent - 1).1, "to the last");
+    assert!(helper.events.try_iter().all(|event| event["event"] != "stopped"));
+    helper.finish();
+}
+
+/// Opened again without end, the session is ended, and says why. (No FFmpeg is needed for coded
+/// pictures.)
+#[test]
+fn a_video_stream_opened_again_too_often_ends_the_session() {
+    let helper = Helper::start_for(false, None, "h264");
+    let (mut sender, key, id) = connected(&helper);
+    let mut kept = Vec::new();
+    for number in 1..=9 {
+        let port = sender.setup_video(number);
+        let mut video = VideoOut::connect(port, &key, number as u64);
+        if number < 9 {
+            video.settings(&wide());
+            helper.expect("picture_size");
+        }
+        kept.push(video);
+    }
+    let stopped = helper.expect("stopped");
+    assert_eq!(stopped["id"].as_u64(), Some(id.into()));
+    assert_eq!(stopped["why"], "the video stream was opened again too often");
+    helper.finish();
 }
 
 /// SoftPresenter takes nothing for three seconds: of decoded pictures only the one it was
