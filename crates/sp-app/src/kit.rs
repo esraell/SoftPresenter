@@ -442,7 +442,13 @@ pub fn sheet_beside<R>(ctx: &egui::Context, id: egui::Id, contents: impl FnOnce(
         .sense(Sense::click())
         .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .fade_in(false);
+    // It is placed by the size it had: with another now, it is drawn again in its middle.
+    let size = |rect: Option<Rect>| rect.map(|rect| rect.size());
+    let before = size(ctx.memory(|memory| memory.area_rect(id)));
     let shown = area.show(ctx, |ui| sheet_frame().show(ui, contents).inner);
+    if size(ctx.memory(|memory| memory.area_rect(id))) != before {
+        ctx.request_repaint();
+    }
     crate::quick_help::Hint::no_hint(shown.response);
     shown.inner
 }

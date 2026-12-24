@@ -480,12 +480,15 @@ impl Facts {
     }
 }
 
+/// Slides to measure, the theme they are measured in, and its version.
+type Measured = (Slides, Arc<Theme>, Option<Uuid>);
+
 /// What a report stands on in the app's own state. When it is another now, the report is taken
 /// back: a screen's cable was pulled, the playlist or a song in it changed, a camera was allowed.
 pub struct Basis {
     report: Report,
     files: Vec<FileUse>,
-    decks: Vec<(Slides, Arc<Theme>, Option<Uuid>)>,
+    decks: Vec<Measured>,
     stages: Vec<(String, sp_model::ThemeTemplate)>,
     fonts: Arc<Vec<String>>,
     access: Access,
@@ -512,7 +515,7 @@ impl PartialEq for Slides {
 
 impl PartialEq for Basis {
     fn eq(&self, other: &Basis) -> bool {
-        let same = |one: &(Slides, Arc<Theme>, Option<Uuid>), other: &(Slides, Arc<Theme>, Option<Uuid>)| {
+        let same = |one: &Measured, other: &Measured| {
             (Arc::ptr_eq(&one.1, &other.1) || one.1 == other.1) && one.0 == other.0 && one.2 == other.2
         };
         self.report == other.report
@@ -1067,6 +1070,7 @@ impl Checks {
     }
 
     /// Whether the window waits for a check.
+    #[cfg(test)]
     fn for_window(&self) -> bool {
         let running = self.running.iter().map(|running| &running.asker);
         running.chain(self.waiting.iter().map(|(_, asker)| asker)).any(|asker| matches!(asker, Asker::Window))

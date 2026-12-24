@@ -335,7 +335,7 @@ fn the_words_are_measured_in_each_screens_own_look() {
     let health = [good(&stream), good(&stage)];
     state.screens = vec![stream, stage];
     state.stage_on = true;
-    let facts = with(&[own.clone()], |themes| {
+    let facts = with(std::slice::from_ref(&own), |themes| {
         let mut gather = Gather::new(&show, &state, themes);
         gather.screens(&health, crate::on_screen::OnScreen::NOTHING);
         gather.items(&items);

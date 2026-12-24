@@ -175,7 +175,10 @@ pub(super) fn show(ui: &mut Ui, show: &Show, state: &mut HomeState, commands: &m
         // Everything between the title and the keys scrolls only when even the window is too low.
         let most = (window - 60.0 - 30.0 - 30.0 - 8.0 - 14.0 - FOOT_TALL).max(LEAST);
         let from = ui.cursor().min.y;
-        ScrollArea::vertical().max_height(most).auto_shrink([false, true]).show(ui, |ui| {
+        // (The sheet gives its content the height it had last: without the least height, a report
+        // longer than "Checking…" stays cut off and grows a little each time the window is drawn.)
+        let lines = ScrollArea::vertical().max_height(most).min_scrolled_height(most).auto_shrink([false, true]);
+        lines.show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             let playlist = match &sheet.shown {
                 Shown::Done { time, .. } if !time.is_empty() => tf(
@@ -431,27 +434,34 @@ mod tests {
         HomeState { ready_sheet: ReadySheet::made_up(word), ..HomeState::default() }
     }
 
-    fn says(output: &egui::FullOutput, words: &str) -> bool {
-        crate::studio::tests::place_of(output, words).is_some()
+    /// The words the window shows. Its first frame is only measured, and shows nothing.
+    fn said(state: &mut HomeState) -> Vec<String> {
+        let ctx = crate::studio::tests::styled();
+        let size = vec2(1100.0, 700.0);
+        drawn_on(&ctx, state, size, vec![]).0.drop_without_applying_deltas();
+        let (output, _) = drawn_on(&ctx, state, size, vec![]);
+        let drawn = texts(&output);
+        output.drop_without_applying_deltas();
+        drawn.into_iter().map(|(_, words, _)| words).collect()
+    }
+
+    fn says(said: &[String], words: &str) -> bool {
+        said.iter().any(|one| one == words)
     }
 
     #[test]
     fn all_good_is_never_said_with_something_unchecked_or_once_something_changed() {
         with_language(Language::English, || {
-            let size = vec2(1100.0, 700.0);
             let mut state = with("good");
-            let (good, _) = drawn(&mut state, size, vec![]);
-            assert!(says(&good, "All good") && says(&good, crate::ready::look_yourself()));
-            good.drop_without_applying_deltas();
+            let good = said(&mut state);
+            assert!(says(&good, "All good") && says(&good, crate::ready::look_yourself()), "{good:?}");
             state.ready_sheet.as_mut().unwrap().changed();
-            let (changed, _) = drawn(&mut state, size, vec![]);
-            assert!(says(&changed, "Something has changed. Check again."));
+            let changed = said(&mut state);
+            assert!(says(&changed, "Something has changed. Check again."), "{changed:?}");
             assert!(!says(&changed, "All good") && !says(&changed, "Checked"), "nor what it saw to be good");
-            changed.drop_without_applying_deltas();
-            let (but, _) = drawn(&mut with("good-but"), size, vec![]);
-            assert!(says(&but, "Nothing wrong found, but 2 things couldn't be checked"));
+            let but = said(&mut with("good-but"));
+            assert!(says(&but, "Nothing wrong found, but 2 things couldn't be checked"), "{but:?}");
             assert!(!says(&but, "All good"));
-            but.drop_without_applying_deltas();
         });
     }
 
@@ -489,7 +499,7 @@ mod tests {
         state.services.list[0].items = vec![Item::song("hymn.json", "Hymn")];
         state.ready_sheet = ReadySheet::open(&state, 0);
         let ctx = crate::studio::tests::styled();
-        let mut press = |state: &mut HomeState| {
+        let press = |state: &mut HomeState| {
             let mut commands = Vec::new();
             let to = Goto::Item(0, Some(1));
             ctx.run_ui(egui::RawInput::default(), |ui| go(ui, &songs, state, &mut commands, to))
@@ -633,6 +643,43 @@ mod tests {
         }
     }
 
+    /// It is as tall as what it says from the first frame that shows it, and in its place from the
+    /// next one, also when a report takes the place of "Checking…": a key is never moved from
+    /// under the pointer.
+    #[test]
+    fn it_has_its_whole_height_at_once_and_stays_in_its_place() {
+        for from in ["few", "checking"] {
+            let ctx = crate::studio::tests::styled();
+            let size = vec2(1100.0, 1100.0);
+            let frame = |state: &mut HomeState| {
+                let (output, _) = drawn_on(&ctx, state, size, vec![]);
+                let again = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+                let drawn = texts(&output);
+                output.drop_without_applying_deltas();
+                (drawn, again)
+            };
+            let mut state = with(from);
+            assert_eq!(frame(&mut state).1, std::time::Duration::ZERO, "{from}: measured, then shown");
+            if from == "checking" {
+                frame(&mut state);
+                frame(&mut state);
+                state = with("few");
+                let (drawn, again) = frame(&mut state);
+                assert!(drawn.iter().any(|(_, words, _)| words == crate::ready::look_yourself()), "whole at once");
+                assert_eq!(again, std::time::Duration::ZERO, "it is another size, so it is put in its middle");
+            }
+            let (first, _) = frame(&mut state);
+            let last =
+                first.iter().find(|(_, words, _)| words == crate::ready::look_yourself()).expect("its last line");
+            let foot = first.iter().filter(|(_, words, _)| *words == t("import.close", "Close").to_uppercase());
+            let foot = foot.map(|(at, ..)| at.min.y).fold(f32::NAN, f32::max);
+            assert!(last.0.max.y < foot, "{from}: the last line at {:?}, the keys at {foot}", last.0);
+            for _ in 0..3 {
+                assert_eq!(frame(&mut state).0, first, "{from}: it moved");
+            }
+        }
+    }
+
     /// The key under Add to Playlist says its whole name in the left column, in every language.
     #[test]
     fn its_key_fits_the_left_column_in_every_language() {
@@ -731,7 +778,8 @@ mod tests {
                     output.drop_without_applying_deltas();
                     assert!(commands.is_empty(), "nothing is sent to the show");
                 }
-                assert_eq!(state.ready_sheet.expect("still open").ask, Some(asks), "{key}");
+                let sheet = state.ready_sheet.unwrap_or_else(|| panic!("{key} closed it"));
+                assert_eq!(sheet.ask, Some(asks), "{key}");
             }
         });
     }
