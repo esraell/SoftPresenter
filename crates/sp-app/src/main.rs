@@ -19894,6 +19894,8 @@ impl App {
         if self.stopping_output.is_some() {
             self.finish_quit_start();
         }
+        // Before the saves, which may take longer than whoever asked waits.
+        self.answer_held();
         self.hand_over_since();
         self.wait_for_saves();
         // (Songs whose files stay after all are in their libraries again: see `quit`.)
@@ -20023,6 +20025,19 @@ impl App {
             })
     }
 
+    /// The replies held for something still to come (a track asked to play, a save) are sent now, as the app
+    /// goes, with what is known: the loop doesn't come round to them again.
+    fn answer_held(&mut self) {
+        self.answer_audio(true);
+        self.answer_capture(true);
+        self.tick_ready(true);
+        self.answer_mixer(true);
+        self.answer_saving(true);
+        self.answer_untils(true);
+        self.tick_rooms(true);
+        self.answer_adding(true);
+    }
+
     fn quit(&mut self, el: &dyn Host) {
         if self.quitting.is_none() {
             self.begin_quit();
@@ -20035,16 +20050,7 @@ impl App {
             }
             self.finish_quit_start();
         }
-        // A reply held for a track asked to play is sent now, with what is known, rather than
-        // left unanswered as the app goes (the loop doesn't come round to `answer_audio` again).
-        self.answer_audio(true);
-        self.answer_capture(true);
-        self.tick_ready(true);
-        self.answer_mixer(true);
-        self.answer_saving(true);
-        self.answer_untils(true);
-        self.tick_rooms(true);
-        self.answer_adding(true);
+        self.answer_held();
         // Every file handed to the library's writer is written before the app goes (a big import
         // on a slow disk can take minutes), here in the event loop, so the window still answers.
         // Said once, after a moment. What was changed since the quit began is handed over too.
