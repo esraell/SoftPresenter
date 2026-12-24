@@ -79,6 +79,50 @@ fn pass<R>(work: impl FnOnce() -> R) -> R {
     work()
 }
 
+/// Testing aid: SOFTPRESENTER_COUNT_AUTORELEASED=1 puts an object that nothing else holds in the
+/// pool of the screens' thread each time that thread looks for a video's picture, as the system
+/// does when it makes a texture of one, and says in the log, every hundred looks, how many of
+/// those objects are still in memory: more than the last few when nothing empties the pool.
+#[cfg(target_os = "macos")]
+pub(crate) fn count_autoreleased() {
+    use objc2::rc::{Retained, Weak};
+    use objc2::runtime::NSObject;
+    thread_local! {
+        static LEFT: std::cell::RefCell<(usize, Vec<Weak<NSObject>>)> =
+            const { std::cell::RefCell::new((0, Vec::new())) };
+    }
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ASKED.get_or_init(|| crate::testing_aids::set("SOFTPRESENTER_COUNT_AUTORELEASED")) {
+        return;
+    }
+    LEFT.with_borrow_mut(|(looks, left)| {
+        let made = NSObject::new();
+        left.push(Weak::from_retained(&made));
+        let _ = Retained::autorelease_ptr(made);
+        *looks += 1;
+        if looks.is_multiple_of(100) {
+            left.retain(|object| object.load().is_some());
+            let left = left.len();
+            crate::applog::event("output", &format!("Testing aid: {looks} looks for a video's picture, {left} left"));
+        }
+    });
+}
+
+/// For a test of a thread that does the same work again and again: whether the object left in the
+/// thread's pool by the call before was let go of by now (true the first time). Leaves another.
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn the_last_was_let_go() -> bool {
+    use objc2::rc::{Retained, Weak};
+    use objc2::runtime::NSObject;
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<Weak<NSObject>>> = const { std::cell::RefCell::new(None) };
+    }
+    let made = NSObject::new();
+    let last = LAST.replace(Some(Weak::from_retained(&made)));
+    let _ = Retained::autorelease_ptr(made);
+    last.is_none_or(|last| last.load().is_none())
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use objc2::rc::{Retained, Weak};

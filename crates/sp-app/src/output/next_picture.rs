@@ -524,6 +524,16 @@ mod tests {
         assert!(FED_WAIT >= STILL_WAIT, "a pass with a window to look for always pauses, so a fade never spins");
     }
 
+    /// A window's thread lives as long as its window: what the system hands it with one picture, to be
+    /// let go of later, goes before the next is asked for.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_asking_for_a_picture_autoreleases_goes_before_the_next() {
+        let mut asker = Asker::new("test pictures", crate::main_pool::the_last_was_let_go, || {});
+        assert_eq!(asker.take(Duration::from_secs(5)), Some(true), "the first has none before it");
+        assert_eq!(asker.take(Duration::from_secs(5)), Some(true), "still in memory at the next picture");
+    }
+
     #[test]
     fn a_picture_that_is_ready_comes_at_once() {
         let mut asker = Asker::new("test pictures", || 7, || {});

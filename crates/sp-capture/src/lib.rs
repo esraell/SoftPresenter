@@ -703,6 +703,49 @@ mod tests {
         assert_eq!(seen, 1, "the first try's object was still alive at the second try");
     }
 
+    /// A system with one device, which opens, and autoreleases an object each time it is read.
+    #[cfg(target_os = "macos")]
+    struct AutoreleasingReads(Arc<std::sync::atomic::AtomicU8>);
+
+    #[cfg(target_os = "macos")]
+    impl System for AutoreleasingReads {
+        fn devices(&self) -> Vec<Device> {
+            vec![device("usb-1", "Camera")]
+        }
+
+        fn open(&self, _: &Device) -> Result<Box<dyn Source>, Problem> {
+            Ok(Box::new(AutoreleasingReads(Arc::clone(&self.0))))
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Source for AutoreleasingReads {
+        fn read(&mut self, _: &mut dyn FnMut(&Picture<'_>)) -> Read {
+            Autoreleasing { opens: true, seen: Arc::clone(&self.0) }.autorelease_one();
+            std::thread::sleep(Duration::from_millis(1));
+            Read::Nothing
+        }
+
+        fn stopper(&self) -> Stopper {
+            Box::new(|| {})
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_a_receiver_autoreleases_reading_a_picture_is_let_go_before_the_next() {
+        let seen = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let system = Arc::new(AutoreleasingReads(Arc::clone(&seen)));
+        let incoming = Incoming::start_on(system, "usb-1", "Camera", Duration::from_millis(1), |_| {});
+        let start = Instant::now();
+        while seen.load(Ordering::Relaxed) == 0 {
+            assert!(start.elapsed() < Duration::from_secs(5), "no second read");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        drop(incoming);
+        assert_eq!(seen.load(Ordering::Relaxed), 1, "the first read's object was still alive at the second");
+    }
+
     /// Waits until the receiver says `want`, for at most five seconds.
     fn until(incoming: &Incoming, want: &State) {
         let start = Instant::now();

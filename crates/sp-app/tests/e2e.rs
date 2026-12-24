@@ -4294,6 +4294,39 @@ fn players_in_memory(log: &str) -> Vec<usize> {
     counts.filter_map(|(_, rest)| rest.split_once(" in memory")?.0.parse().ok()).collect()
 }
 
+/// On a Mac, the screens' thread lets go, as each of its passes ends, of what the system handed it to
+/// be let go of later: a playing video left a few hundred bytes behind for every picture shown, for as
+/// long as the app ran. An object of the app's own, left the same way at each look for a picture,
+/// stands in for the system's, so this shows that the thread's pool is emptied while a video plays,
+/// not what the system puts in it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_playing_video_leaves_nothing_behind_on_the_screens_thread() {
+    let name = "a_playing_video_leaves_nothing_behind_on_the_screens_thread";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = small_video(&run, name, "Bars.mp4") else { return };
+    // Those of the pass under way.
+    const MOST_LEFT: usize = 5;
+    // Testing aid: SOFTPRESENTER_COUNT_AUTORELEASED leaves the object, and says in the log every hundred
+    // looks how many are still in memory.
+    let copy = run.start(&[("SOFTPRESENTER_COUNT_AUTORELEASED", "1")]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    bin_read(&run);
+    copy.ok(&["media", "set", "bars", "loop=on"]);
+    copy.ok(&["media", "show", "bars"]);
+    let left = || -> Vec<usize> {
+        let log = run.log();
+        let counts = log.lines().filter_map(|line| line.split_once(" looks for a video's picture, "));
+        counts.filter_map(|(_, rest)| rest.split_once(" left")?.0.parse().ok()).collect()
+    };
+    wait_until(&run, "five hundred looks for a picture", Duration::from_secs(60), || left().len() >= 5);
+    let left = left();
+    say(&format!("{name}: left in memory at each hundred looks: {left:?}"));
+    assert!(left.iter().all(|left| *left <= MOST_LEFT), "left behind: {left:?}{}", run.context());
+    copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// On a Mac, a video whose sound the system can't play (it would play silently, with nothing said) is
 /// played with FFmpeg, sound and pictures both; one with a sound track it does play, or none, stays with
 /// the system's player.

@@ -119,6 +119,7 @@ pub const TEST_COPY_ONLY: &[&str] = &[
     "SOFTPRESENTER_HIDE_PICTURE_APPS",
     // Counting what is kept in memory.
     "SOFTPRESENTER_COUNT_PLAYERS",
+    "SOFTPRESENTER_COUNT_AUTORELEASED",
     // Test servers and stand-ins for what the computer or a service says.
     "SOFTPRESENTER_BIBLE_URL",
     "SOFTPRESENTER_CATALOG_URL",

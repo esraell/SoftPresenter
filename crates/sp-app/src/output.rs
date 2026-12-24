@@ -6743,6 +6743,8 @@ impl Output {
     }
 
     fn take_video_picture(&mut self) -> bool {
+        #[cfg(target_os = "macos")]
+        crate::main_pool::count_autoreleased();
         let mut new = false;
         // The video behind the slide: its pixels go straight from the player into a texture on
         // the GPU, the same one for every picture, with nothing copied or put in another order

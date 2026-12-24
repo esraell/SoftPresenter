@@ -168,6 +168,7 @@ those it left alone (`[testing]`).
 | `SOFTPRESENTER_HIDE_NDI=1` | Behave as on a computer without NDI installed |
 | `SOFTPRESENTER_VIDEO_BEHIND=<n>` | A test copy takes the screens to show only n of a playing video's pictures a second: the operator is told that this computer doesn't keep up with it, after 20 seconds of play |
 | `SOFTPRESENTER_COUNT_PLAYERS=1` | On a Mac, a test copy's log says (`[video] Testing aid:`), as each of the system's video players is made, how many have been made and how many of those are still in memory, to see that a player goes once its video has |
+| `SOFTPRESENTER_COUNT_AUTORELEASED=1` | On a Mac, a test copy's screens' thread leaves an object in its autorelease pool each time it looks for a video's picture, and the log says (`[output] Testing aid:`), every hundred looks, how many of them are still in memory: a few, unless nothing empties the pool |
 | `SOFTPRESENTER_SYSTEM_SAYS_PLAYS=1` | On a Mac, a test copy takes the system to say of every MP4 and MOV that its player can play it, so one it can't is opened with that player and gives no picture: FFmpeg then takes over at `SOFTPRESENTER_VIDEO_WAIT` |
 | `SOFTPRESENTER_NO_AV1=1` | A test copy behaves as on a computer whose graphics chip can't decode AV1: on a Mac the system's player says it can't play any video, and FFmpeg has only its own AV1 decoder, which needs the chip |
 | `SOFTPRESENTER_DECODE_SPEED="Name.mp4=0.7"` | A test copy takes that file to decode at so many times the speed it plays at (several apart by commas), in place of measuring it, for the notice that a video may stutter |
@@ -251,7 +252,8 @@ process, and nextest gives each test a process of its own). One test alone:
   `SOFTPRESENTER_SONGBOOK_LOOK_UNTIL` (what is done while a songbook being removed is looked
   through), `SOFTPRESENTER_VIDEO_WAIT`
   (the screens' wait for a video's first picture, shortened), `SOFTPRESENTER_COUNT_PLAYERS`
-  (the system's video players still in memory, on a Mac), `SOFTPRESENTER_SLOW_DRAWING` (each
+  (the system's video players still in memory, on a Mac), `SOFTPRESENTER_COUNT_AUTORELEASED`
+  (what the screens' thread was handed to be let go of later, on a Mac), `SOFTPRESENTER_SLOW_DRAWING` (each
   drawing of the window held back, so a change must reach a phone page without waiting for it,
   on every computer), `SOFTPRESENTER_SLOW_GL_PIPELINES` and `SOFTPRESENTER_PAINTERS_TOGETHER`
   (on Windows, with `WGPU_BACKEND=gl`: the start's painters made through one OpenGL context
