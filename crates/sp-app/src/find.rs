@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use sp_bible::Bible;
 
-use crate::bible::{BibleReader, HeldReference, ReadFrom};
+use crate::bible::{BibleReader, HeldReference, KeptIn, ReadFrom};
 use crate::bible_language::Reading;
 use crate::i18n::{t, tf};
 
@@ -35,9 +35,10 @@ pub struct BibleRow {
     /// What the Bible view looks up for it: its name as the first Bible writes and numbers it.
     pub lookup: String,
     /// What a playlist keeps for it, as the Bible view's own Add keeps a passage: named in the
-    /// language it was typed in (a verse found, in its Bible's language) with that numbering.
+    /// language it was typed in (a verse found, in its Bible's language) with that numbering;
+    /// and what that is counted in.
     pub kept: String,
-    pub numbering: sp_bible::Numbering,
+    pub kept_in: KeptIn,
     /// The language the operator reads it in (`en`, `ru`, `uk`…), for the Bible view to go on
     /// in when it is opened; `None` when the words said nothing of one.
     pub language: Option<String>,
@@ -78,12 +79,13 @@ pub fn search_bibles(typed: &str, bibles: &[(String, Arc<Bible>)], reading: &Rea
         // Read in the numbering of the language it was typed in, whatever the language chosen
         // (see `bible::numbering_of`), as the first Bible numbers it.
         let typed_in = crate::bible_language::typed_bible(&reference.languages, session, &languages).1;
-        let numbering = typed_in.as_deref().map_or(lead.info.numbering, |in_| crate::bible::numbering_of(in_, &in_use));
-        let range = match crate::bible::hold_reference(reference.range, numbering, &in_use) {
+        let by_lead = sp_bible::Counted::from(&**lead);
+        let counted = typed_in.as_deref().map_or(by_lead, |in_| crate::bible::numbering_of(in_, &in_use));
+        let range = match crate::bible::hold_reference(reference.range, counted) {
             HeldReference::Valid(range) | HeldReference::Shortened { range, .. } => range,
             HeldReference::MissingChapter { .. } => return Vec::new(),
         };
-        let range = crate::bible::renumber(range, numbering, lead.info.numbering, &in_use);
+        let range = crate::bible::renumber(range, counted, by_lead);
         let verses = lead.verses(range);
         let (Some((first, words)), Some((last, _))) = (verses.first(), verses.last()) else { return Vec::new() };
         let (reader, language) = reading_typed(&reference.languages, reading, &languages);
@@ -92,15 +94,14 @@ pub fn search_bibles(typed: &str, bibles: &[(String, Arc<Bible>)], reading: &Rea
         let there = sp_bible::convert(*first, &**lead, &**reader_bible);
         let line = reader_bible.verse(there).unwrap_or(words);
         let lookup = lead.label(*first, *last);
-        let named =
-            |language: &str, read: bool| crate::bible::named_in(&lookup, lead.info.numbering, language, &in_use, read);
+        let named = |language: &str, read: bool| crate::bible::named_in(&lookup, by_lead, language, &in_use, read);
         let kept = typed_in.as_deref().map_or_else(|| lookup.clone(), |in_| named(in_, false));
         return vec![BibleRow {
             title: named(&languages[reader], true),
             tag: t("notices.find.bible_tag", "BIBLE").to_owned(),
             line: line.to_owned(),
             kept,
-            numbering,
+            kept_in: counted.into(),
             lookup,
             language,
             passage: true,
@@ -126,7 +127,7 @@ pub fn search_bibles(typed: &str, bibles: &[(String, Arc<Bible>)], reading: &Rea
                 line: line.to_owned(),
                 lookup: lead.label(there, there),
                 kept: sp_bible::label_in(&languages[at], place, place),
-                numbering: bible.info.numbering,
+                kept_in: sp_bible::Counted::from(&**bible).into(),
                 language: Some(languages[at].clone()).filter(|language| !language.is_empty()),
                 passage: false,
             });
@@ -654,7 +655,8 @@ mod tests {
         let psalm = search_bibles("Psalm 23:1", &bibles, &Reading::auto("en"));
         assert_eq!((psalm[0].title.as_str(), psalm[0].lookup.as_str()), ("Psalm 23:1", "Псалтирь 22:1"));
         assert!(psalm[0].line.contains("The LORD is my shepherd"), "{}", psalm[0].line);
-        assert_eq!((psalm[0].kept.as_str(), psalm[0].numbering), ("Psalms 23:1", sp_bible::Numbering::English));
+        let kjv = KeptIn { numbering: sp_bible::Numbering::English, bible: Some("kjv".to_owned()) };
+        assert_eq!((psalm[0].kept.as_str(), &psalm[0].kept_in), ("Psalms 23:1", &kjv));
         // Typed in Russian: the Synodal's numbers, the same verse.
         let russian = search_bibles("Пс 22:1", &bibles, &Reading::auto("ru"));
         assert_eq!((russian[0].title.as_str(), russian[0].lookup.as_str()), ("Псалом 22:1", "Псалтирь 22:1"));

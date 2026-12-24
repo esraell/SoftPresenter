@@ -2,6 +2,7 @@
 //! pictures and videos, media playlists and placeholders in the order they will be used, so
 //! everything is one click away during it.
 
+use crate::bible::KeptIn;
 use crate::i18n::{t, tf};
 use serde::{Deserialize, Serialize};
 use sp_model::Uuid;
@@ -30,6 +31,11 @@ pub struct SavedPassage {
     /// translation's when it is opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub numbering: Option<String>,
+    /// The Bible `lookup` is counted in, by its short name for files: one may have a few chapters
+    /// in another numbering (Segond's Exodus 22). None (a file from before, or when no Bible in use
+    /// was numbered so) for the first in use of that numbering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counted_by: Option<String>,
     pub rows: Vec<SavedRow>,
     #[serde(default)]
     pub show_verse_numbers: bool,
@@ -43,6 +49,19 @@ pub struct SavedPassage {
     /// The theme version the passage is shown in, as a playlist item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_with: Option<ShowWith>,
+}
+
+impl SavedPassage {
+    /// What `lookup` is counted in, when the file says.
+    pub fn kept_in(&self) -> Option<KeptIn> {
+        KeptIn::read(self.numbering.as_deref(), self.counted_by.as_deref())
+    }
+
+    /// This way of making a passage, for the one named `lookup`, counted in `kept_in`.
+    pub fn with_passage(self, lookup: String, kept_in: Option<KeptIn>) -> SavedPassage {
+        let numbering = kept_in.as_ref().map(|kept_in| kept_in.numbering.name().to_owned());
+        SavedPassage { lookup, numbering, counted_by: kept_in.and_then(|kept_in| kept_in.bible), ..self }
+    }
 }
 
 fn yes() -> bool {
@@ -1418,6 +1437,16 @@ pub struct HistoryEntry {
     /// for the first translation's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub numbering: Option<String>,
+    /// The Bible `passage` is counted in, as [`SavedPassage::counted_by`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counted_by: Option<String>,
+}
+
+impl HistoryEntry {
+    /// What `passage` is counted in, when the file says.
+    pub fn kept_in(&self) -> Option<KeptIn> {
+        KeptIn::read(self.numbering.as_deref(), self.counted_by.as_deref())
+    }
 }
 
 fn bible_history_file() -> Option<std::path::PathBuf> {
@@ -1756,6 +1785,7 @@ mod tests {
         let page = SavedPassage {
             lookup: String::new(),
             numbering: None,
+            counted_by: None,
             rows: Vec::new(),
             show_verse_numbers: true,
             break_on_new_verse: false,
@@ -1783,6 +1813,7 @@ mod tests {
             passage: "John 3:16".to_owned(),
             at: "2026-11-19T10:42:05".to_owned(),
             numbering: None,
+            counted_by: None,
         }];
         let good = serde_json::to_string_pretty(&history).unwrap();
         crate::whole_file::tests::check_loader(
@@ -1909,16 +1940,45 @@ mod tests {
             .join(format!("softpresenter-history-{}/bible-history.json", std::process::id()));
         assert!(load_history_from(&path).0.is_empty(), "no file yet is no history");
         let history = vec![
-            HistoryEntry { passage: "John 3:16".to_owned(), at: "2026-11-19T10:42:05".to_owned(), numbering: None },
+            HistoryEntry {
+                passage: "John 3:16".to_owned(),
+                at: "2026-11-19T10:42:05".to_owned(),
+                numbering: None,
+                counted_by: None,
+            },
             HistoryEntry {
                 passage: "Psalms 23:1-6".to_owned(),
                 at: "2026-11-17T09:30:00".to_owned(),
                 numbering: Some("english".to_owned()),
+                counted_by: Some("kjv".to_owned()),
             },
         ];
         crate::whole_file::tests::written(history_to_save_at(path.clone(), &history));
         assert_eq!(load_history_from(&path).0, history);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// The Bible a passage is counted in came later: a passage without it reads as it was, and
+    /// what an older version doesn't know is a field of its own beside those it does, which it
+    /// passes over as this one passes over the one made up here.
+    #[test]
+    fn a_passage_kept_before_its_bible_was_named_reads_and_one_with_it_adds_only_a_field() {
+        use sp_bible::Numbering::English;
+        let old = r#"{"lookup":"Psalms 23:1-6","numbering":"english","rows":[{"bible":"kjv"}]}"#;
+        let read: SavedPassage = serde_json::from_str(old).unwrap();
+        assert_eq!(read.kept_in(), Some(KeptIn { numbering: English, bible: None }));
+        let fields = |passage: &SavedPassage| serde_json::to_value(passage).unwrap().as_object().unwrap().clone();
+        assert!(!fields(&read).contains_key("counted_by"));
+        let kept_in = Some(KeptIn { numbering: English, bible: Some("kjv".to_owned()) });
+        let now = read.clone().with_passage(read.lookup.clone(), kept_in.clone());
+        assert_eq!(now.kept_in(), kept_in);
+        let mut written = fields(&now);
+        assert_eq!(serde_json::from_value::<SavedPassage>(written.clone().into()).unwrap(), now);
+        assert_eq!(written.remove("counted_by"), Some("kjv".into()));
+        assert_eq!(written, fields(&read), "nothing else changed");
+        assert!(Item::Passage(now).same_as(&Item::Passage(read.clone())), "the same passage");
+        written.insert("of_a_later_version".to_owned(), 1.into());
+        assert_eq!(serde_json::from_value::<SavedPassage>(written.into()).unwrap(), read);
     }
 
     #[test]
@@ -2030,6 +2090,7 @@ mod tests {
         Item::Passage(SavedPassage {
             lookup: lookup.to_owned(),
             numbering: None,
+            counted_by: None,
             rows: vec![SavedRow { bible: "kjv".to_owned(), verse: Some("primary".to_owned()), reference: None }],
             show_verse_numbers: false,
             break_on_new_verse: true,

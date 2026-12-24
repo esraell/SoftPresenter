@@ -410,6 +410,7 @@ fn a_long_passage_is_measured_as_it_is_split_and_told_what_a_passage_can_do() {
     let saved = crate::service::SavedPassage {
         lookup: "Psalm 119:1-24".to_owned(),
         numbering: None,
+        counted_by: None,
         rows: vec![crate::service::SavedRow {
             bible: "kjv".to_owned(),
             verse: Some("primary".to_owned()),

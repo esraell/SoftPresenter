@@ -65,6 +65,9 @@ pub struct Bible {
     text: String,
     /// Each verse and the bytes of `text` that hold it, in order.
     index: Vec<(VerseRef, u32, u32)>,
+    /// The chapters it divides as another numbering than its own does, in order (see
+    /// `numbering::chapters_apart`): worked out once, when it is read.
+    apart: Vec<((usize, u16), Numbering)>,
 }
 
 /// Verses from one place to another, both included, in the same book.
@@ -114,7 +117,7 @@ impl Bible {
             return Err("This is not a SoftPresenter Bible file, or it was made by a newer version.".to_owned());
         }
         let info = Bible::info_from(&mut lines)?;
-        let mut bible = Bible { info, text: String::new(), index: Vec::new() };
+        let mut bible = Bible { info, text: String::new(), index: Vec::new(), apart: Vec::new() };
         for line in lines {
             let Some((place, words)) = parse_verse_line(line) else { continue };
             bible.push(place, words);
@@ -122,8 +125,7 @@ impl Bible {
         if bible.index.is_empty() {
             return Err("This Bible file has no verses in it.".to_owned());
         }
-        bible.index.sort_by_key(|(place, _, _)| *place);
-        Ok(bible)
+        Ok(bible.in_order())
     }
 
     /// Reads the `key: value` lines up to the first blank line.
@@ -171,7 +173,7 @@ impl Bible {
     /// Makes a Bible from one-verse-per-line text (`GEN 1:1 words`), passing each verse's
     /// words through `tidy` first. Lines that are not verses of the sixty-six books are left out.
     pub fn from_verse_lines(info: Info, lines: &str, tidy: impl Fn(&str) -> String) -> Bible {
-        let mut bible = Bible { info, text: String::new(), index: Vec::new() };
+        let mut bible = Bible { info, text: String::new(), index: Vec::new(), apart: Vec::new() };
         for line in lines.lines() {
             if let Some((place, words)) = parse_verse_line(line) {
                 let words = tidy(words);
@@ -180,18 +182,23 @@ impl Bible {
                 }
             }
         }
-        bible.index.sort_by_key(|(place, _, _)| *place);
-        bible
+        bible.in_order()
     }
 
     /// Makes a Bible from verses already in order, each with its words as they are kept.
     pub(crate) fn from_verses<'a>(info: Info, verses: impl Iterator<Item = (VerseRef, &'a str)>) -> Bible {
-        let mut bible = Bible { info, text: String::new(), index: Vec::new() };
+        let mut bible = Bible { info, text: String::new(), index: Vec::new(), apart: Vec::new() };
         for (place, words) in verses {
             bible.push(place, words);
         }
-        bible.index.sort_by_key(|(place, _, _)| *place);
-        bible
+        bible.in_order()
+    }
+
+    /// The Bible with its verses in order, once all are in.
+    fn in_order(mut self) -> Bible {
+        self.index.sort_by_key(|(place, _, _)| *place);
+        self.apart = numbering::chapters_apart(&self.info, self.index.iter().map(|(place, _, _)| *place));
+        self
     }
 
     fn push(&mut self, place: VerseRef, words: &str) {

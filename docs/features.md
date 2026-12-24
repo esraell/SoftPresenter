@@ -2748,7 +2748,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   so a Synodal-numbered Bible lines up with English ones as the built-in Synodal does. Where
   the standard numbering tables put a verse beside the wrong words (Proverbs 13:14-25, 2
   Corinthians 13:13-14, Psalm 90:1, Isaiah 64:1 and a few single ones), the app has its own
-  short list, used only for a Bible whose chapter is as long as the list says. The
+  short list, used only for a Bible whose chapter is as long as the list says. A Bible that
+  divides some chapters as another numbering does (Segond has the English Exodus 21 and 22,
+  Kulish's the Synodal 1 Samuel 23 and 24) has those chapters matched in that one, told from
+  their lengths when the Bible is read. The
   name, short name, language and terms come from the file (or from eBible's `copr.htm`, a
   Door43 `manifest.yaml` or a Bible bundle's `metadata.xml` beside the books); where the file
   doesn't say, a small sheet asks for them, filled in from the file's name and the alphabet of
@@ -2778,7 +2781,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Sunday again."), as `sp bible REFERENCE --add` does; the same verses in other translations are
   another passage. It keeps the
   passage asked for (John 3:16), never the chapter round it, named in the language it was typed
-  in with that language's numbering, which is kept beside it, so it opens as the same verses
+  in with that language's numbering, which is kept beside it with the Bible it is counted in, so
+  it opens as the same verses
   whatever the Bibles' order or the language chosen (so does the find box's Command-Return, and
   History). A passage kept before this opens in the first translation's numbering, as it did.
 

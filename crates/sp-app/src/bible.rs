@@ -126,8 +126,8 @@ impl PassageToMake {
         let Some(first) = in_use.first() else {
             return Err(t("bible.message.no_row", "Choose a Bible for at least one row.").to_owned());
         };
-        let numbering = self.saved.numbering.as_deref().and_then(Numbering::from_name).unwrap_or(first.info.numbering);
-        let lookup = renumbered(&self.saved.lookup, numbering, &in_use);
+        let counted = self.saved.kept_in().map_or(Counted::from(*first), |kept_in| kept_in.among(&in_use));
+        let lookup = renumbered(&self.saved.lookup, counted, &in_use);
         build_passage(&lookup, &choices, &self.options, self.template, asking)
     }
 }
@@ -322,22 +322,58 @@ impl Shelf {
     }
 }
 
-/// The numbering a reference written in a language is read in, and a name in that language is
-/// numbered in (the owner's rule, 2026-11-22: chapter and verse numbers follow the language):
-/// that of the first Bible in use written in it; with none, the English numbering for English
-/// and the Synodal for Russian; any other language (Ukrainian with no Ukrainian Bible in use)
-/// the first Bible's. `bibles` are the Bibles in use, the first translation first.
-pub fn numbering_of(language: &str, bibles: &[&Bible]) -> Numbering {
+/// What a passage kept (in a playlist, in the history) is counted in, by names that stay the same
+/// between runs: its way of numbering, and the Bible, which may have a few chapters in another
+/// (`sp_bible::Counted`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptIn {
+    pub numbering: Numbering,
+    /// The Bible's id; none for a passage kept before it was, or when no Bible in use was so
+    /// numbered.
+    pub bible: Option<String>,
+}
+
+impl KeptIn {
+    /// As it is written in a file; none when the file says no numbering this version knows.
+    pub fn read(numbering: Option<&str>, bible: Option<&str>) -> Option<KeptIn> {
+        let numbering = numbering.and_then(Numbering::from_name)?;
+        Some(KeptIn { numbering, bible: bible.map(str::to_owned) })
+    }
+
+    /// What its verses are counted in, among the Bibles in use: its own Bible. Without it, or for
+    /// one kept before the Bible was, the first numbered so; but a Bible with chapters of its own
+    /// way never answers for another.
+    pub fn among<'a>(&self, bibles: &[&'a Bible]) -> Counted<'a> {
+        let first = Counted::among(self.numbering, bibles);
+        let Some(id) = &self.bible else { return first };
+        let own = bibles.iter().find(|bible| bible.info.id == *id && bible.info.numbering == self.numbering);
+        let plain = Counted::from(self.numbering);
+        own.map_or(if first.alike(plain) { first } else { plain }, |own| Counted::from(*own))
+    }
+}
+
+impl From<Counted<'_>> for KeptIn {
+    fn from(counted: Counted) -> KeptIn {
+        KeptIn { numbering: counted.numbering(), bible: counted.bible().map(|bible| bible.info.id.clone()) }
+    }
+}
+
+/// What a reference written in a language is counted in, and a name in that language is numbered
+/// in (the owner's rule, 2026-11-22: chapter and verse numbers follow the language): the first
+/// Bible in use written in it; with none, the English numbering for English and the Synodal for
+/// Russian; any other language (Ukrainian with no Ukrainian Bible in use) the first Bible.
+/// `bibles` are the Bibles in use, the first translation first.
+pub fn numbering_of<'a>(language: &str, bibles: &[&'a Bible]) -> Counted<'a> {
     let language = crate::bible_language::language_of(language);
     if let Some(bible) =
         bibles.iter().find(|bible| crate::bible_language::language_of(&bible.info.language) == language)
     {
-        return bible.info.numbering;
+        return Counted::from(*bible);
     }
     match language.as_str() {
-        "en" => Numbering::English,
-        "ru" => Numbering::Synodal,
-        _ => bibles.first().map_or(Numbering::English, |lead| lead.info.numbering),
+        "en" => Counted::among(Numbering::English, bibles),
+        "ru" => Counted::among(Numbering::Synodal, bibles),
+        _ => bibles.first().map_or(Counted::from(Numbering::English), |lead| Counted::from(*lead)),
     }
 }
 
@@ -366,15 +402,11 @@ pub fn verse_limit(book: &str, chapter: u16, verses: u16) -> String {
 }
 
 /// Hold each numbered endpoint to the last verse of its chapter. A chapter outside the book
-/// cannot be looked up. Chapter lengths come from the first Bible in use of that numbering,
-/// or from the table when that Bible is absent or lacks the chapter.
-pub fn hold_reference(mut range: Range, numbering: Numbering, bibles: &[&Bible]) -> HeldReference {
-    let bible = bibles.iter().find(|bible| bible.info.numbering == numbering);
+/// cannot be looked up. Chapter lengths come from the Bible it is counted in, or from the table
+/// when there is none or it lacks the chapter.
+pub fn hold_reference(mut range: Range, counted: Counted) -> HeldReference {
     let book = range.start.book;
-    let chapters = bible
-        .map(|bible| bible.chapter_count(book))
-        .filter(|chapters| *chapters > 0)
-        .unwrap_or_else(|| numbering.chapter_count(book));
+    let chapters = counted.chapter_count(book);
     if range.start.chapter > chapters || range.end.chapter > chapters {
         return HeldReference::MissingChapter { chapters };
     }
@@ -383,10 +415,7 @@ pub fn hold_reference(mut range: Range, numbering: Numbering, bibles: &[&Bible])
         if place.verse == LAST {
             continue;
         }
-        let verses = bible
-            .map(|bible| bible.last_verse(book, place.chapter))
-            .filter(|verses| *verses > 0)
-            .unwrap_or_else(|| numbering.last_verse(book, place.chapter));
+        let verses = counted.last_verse(book, place.chapter);
         if verses > 0 && place.verse > verses {
             place.verse = verses;
             shortened.get_or_insert((place.chapter, verses));
@@ -398,23 +427,23 @@ pub fn hold_reference(mut range: Range, numbering: Numbering, bibles: &[&Bible])
     }
 }
 
-/// A run of verses read in one numbering (`from`), as another (`to`) numbers it: its real
-/// first and last verses, found in a Bible of `from` among `bibles` when one is in use (else as
+/// A run of verses counted in one Bible (`from`), as another (`to`) numbers it: its real
+/// first and last verses, found in `from`'s Bible (with only a numbering, as
 /// given, a chapter's end matched through its first verse), each turned through the
 /// versification tables. "Psalm 23" in the English numbering is the Synodal's 22:1-6. A last verse
 /// that is two in the other ends at the second: 1 Samuel 20:42 at the Synodal's 20:43. The end of
 /// a chapter that stands in another chapter there is left out (see [`last_together`]).
-pub fn renumber(range: sp_bible::Range, from: Numbering, to: Numbering, bibles: &[&Bible]) -> sp_bible::Range {
-    let verses = bibles.iter().find(|bible| bible.info.numbering == from).map(|bible| bible.verses(range));
+pub fn renumber<'a, 'b>(range: Range, from: impl Into<Counted<'a>>, to: impl Into<Counted<'b>>) -> Range {
+    let (from, to) = (from.into(), to.into());
+    let verses = from.bible().map(|bible| bible.verses(range));
     let (first, last) = match verses.as_deref() {
         Some([(first, _), .., (last, _)]) => (*first, *last),
         Some([(only, _)]) => (*only, *only),
         _ => (range.start, range.end),
     };
-    if from == to {
-        return sp_bible::Range { start: first, end: last };
+    if from.alike(to) {
+        return Range { start: first, end: last };
     }
-    let (from, to) = (Counted::among(from, bibles), Counted::among(to, bibles));
     // A verse the other lacks (the Synodal's Proverbs 13:14) neither starts nor ends it there,
     // unless it is all there is.
     let (mut first, mut last) = (first, last);
@@ -429,7 +458,7 @@ pub fn renumber(range: sp_bible::Range, from: Numbering, to: Numbering, bibles: 
     } else {
         sp_bible::parts(last_together(first, last, from, to), from, to).end
     };
-    sp_bible::Range { start: convert(first, from, to), end }
+    Range { start: convert(first, from, to), end }
 }
 
 /// The last verse of a passage that stands with the rest of it in the other Bible: its last, but
@@ -446,16 +475,16 @@ fn last_together(first: VerseRef, last: VerseRef, from: Counted, to: Counted) ->
     (start..last.verse).find(|verse| chapter(at(*verse)).abs_diff(chapter(at(verse + 1))) > 1).map_or(last, at)
 }
 
-/// A passage named in one numbering (`name`, its book read as the first Bible reads books), as
-/// the first Bible names and numbers it, ready to look up. The name as it is when the numberings
-/// agree or it can't be read (looking it up then says what is wrong).
-pub fn renumbered(name: &str, from: Numbering, bibles: &[&Bible]) -> String {
+/// A passage named as `from` counts (`name`, its book read as the first Bible reads books), as
+/// the first Bible names and numbers it, ready to look up. The name as it is when the two count
+/// alike or it can't be read (looking it up then says what is wrong).
+pub fn renumbered(name: &str, from: Counted, bibles: &[&Bible]) -> String {
     let Some(lead) = bibles.first() else { return name.to_owned() };
-    if from == lead.info.numbering {
+    if from.alike(Counted::from(*lead)) {
         return name.to_owned();
     }
     let Ok(range) = parse_reference_in(name, &lead.info.language) else { return name.to_owned() };
-    let verses = lead.verses(renumber(range, from, lead.info.numbering, bibles));
+    let verses = lead.verses(renumber(range, from, *lead));
     match verses.as_slice() {
         [(first, _), .., (last, _)] => lead.label(*first, *last),
         [(only, _)] => lead.label(*only, *only),
@@ -463,15 +492,15 @@ pub fn renumbered(name: &str, from: Numbering, bibles: &[&Bible]) -> String {
     }
 }
 
-/// A passage named in one numbering (`kept`, its book read as the first Bible reads books),
+/// A passage named as `from` counts (`kept`, its book read as the first Bible reads books),
 /// named again in a language (`en`, `ru`, `uk`) with that language's numbering (see
 /// [`numbering_of`]): for people (`read`: one psalm is "Psalm 23", see
 /// `sp_bible::reading_label`) or to keep (the books' own names). So the name read back in that
 /// language is the same passage. The name as it was when it can't be read.
-pub fn named_in(kept: &str, from: Numbering, language: &str, bibles: &[&Bible], read: bool) -> String {
+pub fn named_in(kept: &str, from: Counted, language: &str, bibles: &[&Bible], read: bool) -> String {
     let Some(lead) = bibles.first() else { return kept.to_owned() };
     let Ok(range) = parse_reference_in(kept, &lead.info.language) else { return kept.to_owned() };
-    let there = renumber(range, from, numbering_of(language, bibles), bibles);
+    let there = renumber(range, from, numbering_of(language, bibles));
     if read {
         sp_bible::reading_label(language, there.start, there.end)
     } else {
@@ -500,7 +529,7 @@ pub fn slide_name_for_operator(name: &str, bibles: &[&Bible], language: &str) ->
 /// language's numbering, as people read it, so the name reads back as the same passage. See
 /// [`named_in`].
 pub fn name_for_operator(kept: &str, bibles: &[&Bible], language: &str) -> String {
-    let from = bibles.first().map_or(Numbering::English, |lead| lead.info.numbering);
+    let from = bibles.first().map_or(Counted::from(Numbering::English), |lead| Counted::from(*lead));
     named_in(kept, from, language, bibles, true)
 }
 
@@ -2654,6 +2683,7 @@ mod tests {
         let kjv = shelf.get(shelf.position("kjv").unwrap()).unwrap();
         let syn = shelf.get(shelf.position("syn").unwrap()).unwrap();
         let both = [syn.as_ref(), kjv.as_ref()];
+        let numbering_of = |language: &str, bibles: &[&Bible]| super::numbering_of(language, bibles).numbering();
         assert_eq!((numbering_of("en", &both), numbering_of("ru", &both)), (English, Synodal));
         // No Bible in use in the language: English and Russian have their own; Ukrainian the
         // first Bible's.
@@ -2677,21 +2707,69 @@ mod tests {
         // James Version; with no Bible of the English numbering in use, its chapter matched.
         let psalm = parse_reference_in("Psalm 23", "en").unwrap();
         let at = |chapter, verse| VerseRef { book: psalm.start.book, chapter, verse };
-        let turned = renumber(psalm, English, Synodal, &both);
+        let among = |numbering| Counted::among(numbering, &both);
+        let turned = renumber(psalm, among(English), among(Synodal));
         assert_eq!((turned.start, turned.end), (at(22, 1), at(22, 6)));
-        let turned = renumber(psalm, English, Synodal, &[syn.as_ref()]);
+        let turned = renumber(psalm, English, among(Synodal));
         assert_eq!((turned.start, turned.end), (at(22, 1), at(22, sp_bible::LAST)));
         // Named for the first Bible to look up, and back for people in each language.
-        assert_eq!(renumbered("Psalms 51:1-19", English, &both), "Псалтирь 50:3-21");
-        assert_eq!(renumbered("Psalm 23", English, &both), "Псалтирь 22:1-6");
-        assert_eq!(renumbered("Psalm 23", English, &[kjv.as_ref(), syn.as_ref()]), "Psalm 23", "as it is");
+        assert_eq!(renumbered("Psalms 51:1-19", among(English), &both), "Псалтирь 50:3-21");
+        assert_eq!(renumbered("Psalm 23", among(English), &both), "Псалтирь 22:1-6");
+        assert_eq!(renumbered("Psalm 23", among(English), &[kjv.as_ref(), syn.as_ref()]), "Psalm 23", "as it is");
         assert_eq!(name_for_operator("Псалтирь 22:1-6", &both, "en"), "Psalm 23:1-6");
         assert_eq!(name_for_operator("Псалтирь 22:1-6", &both, "ru"), "Псалом 22:1-6");
-        assert_eq!(named_in("Псалтирь 50:3-21", Synodal, "en", &both, false), "Psalms 51:1-19");
+        assert_eq!(named_in("Псалтирь 50:3-21", among(Synodal), "en", &both, false), "Psalms 51:1-19");
         // A slide's bar reads in the language the operator reads in, its Bible's short name kept.
         assert_eq!(slide_name_for_operator("Псалтирь 22:1", &both, "en"), "Psalm 23:1");
         assert_eq!(slide_name_for_operator("Псалтирь 22:1 (SYN)", &both, "en"), "Psalm 23:1 (SYN)");
         assert_eq!(slide_name_for_operator("Псалтирь 22:1", &both, "ru"), "Псалом 22:1");
+    }
+
+    /// Two Bibles numbered as the Hebrew, the French one with Exodus 21 and 22 divided as the
+    /// English (as Segond has them): the Hebrew 22:5 is the English 22:6.
+    #[test]
+    fn a_passage_kept_reads_as_its_own_bible_counts_whatever_bibles_are_in_use() {
+        use sp_bible::Numbering::{English, Original};
+        let mut shelf = Shelf::shipped();
+        let kjv = shelf.get(shelf.position("kjv").unwrap()).unwrap();
+        let made = |id: &str, language: &str, lengths: [u16; 2]| {
+            let (id, language) = (id.to_owned(), language.to_owned());
+            let info = sp_bible::Info { id, language, numbering: Original, ..kjv.info.clone() };
+            let verses =
+                |(chapter, last): (u16, u16)| (1..=last).map(move |verse| format!("EXO {chapter}:{verse} Words."));
+            let lines: Vec<String> = [21, 22].into_iter().zip(lengths).flat_map(verses).collect();
+            Bible::from_verse_lines(info, &lines.join("\n"), str::to_owned)
+        };
+        let (french, german) = (made("test-fr", "fr", [36, 31]), made("test-de", "de", [37, 30]));
+        let all = [kjv.as_ref(), &german, &french];
+        // Typed in French: counted in the French Bible, though the German is first and numbered so.
+        let typed = numbering_of("fr", &all);
+        assert_eq!(typed.bible().map(|bible| bible.info.id.as_str()), Some("test-fr"));
+        let last = parse_reference_in("Exodus 22:31", "en").unwrap();
+        assert!(matches!(hold_reference(last, typed), HeldReference::Valid(_)));
+        assert!(matches!(
+            hold_reference(last, numbering_of("de", &all)),
+            HeldReference::Shortened { chapter: 22, verses: 30, .. }
+        ));
+        let french_kept = KeptIn::from(typed);
+        let german_kept = KeptIn { bible: Some("test-de".to_owned()), ..french_kept.clone() };
+        let old = KeptIn { bible: None, ..french_kept.clone() };
+        for (kept_in, bibles, english) in [
+            (&french_kept, &all[..], "Exodus 22:5"),
+            (&german_kept, &all[..], "Exodus 22:6"),
+            // Kept before its Bible was named: the first numbered so, as it was.
+            (&old, &all[..], "Exodus 22:6"),
+            (&old, &[kjv.as_ref(), &french][..], "Exodus 22:5"),
+            // Its Bible gone: by the numbering, never by the French Bible's own chapters.
+            (&german_kept, &[kjv.as_ref(), &french][..], "Exodus 22:6"),
+            (&german_kept, &[kjv.as_ref()][..], "Exodus 22:6"),
+        ] {
+            assert_eq!(renumbered("Exodus 22:5", kept_in.among(bibles), bibles), english, "{kept_in:?}");
+        }
+        // Back in each language, the same verse.
+        let kjv = Counted::among(English, &all);
+        assert_eq!(renumber(last, kjv, &french), last);
+        assert_eq!(renumber(last, &french, kjv), last);
     }
 
     #[test]
@@ -2702,7 +2780,8 @@ mod tests {
         let kjv = shelf.get(shelf.position("kjv").unwrap()).unwrap();
         let both = [syn.as_ref(), kjv.as_ref()];
         let turned = |typed: &str, language: &str, from, to, bibles: &[&Bible]| {
-            let range = renumber(parse_reference_in(typed, language).unwrap(), from, to, bibles);
+            let typed = parse_reference_in(typed, language).unwrap();
+            let range = renumber(typed, Counted::among(from, bibles), Counted::among(to, bibles));
             let place = |verse: VerseRef| (verse.chapter, verse.verse);
             (place(range.start), place(range.end))
         };
@@ -2775,7 +2854,7 @@ mod tests {
         ] {
             let typed = parse_reference_in(typed, "en").unwrap();
             for (from, to) in [(English, Synodal), (Synodal, English)] {
-                let range = renumber(typed, from, to, &both);
+                let range = renumber(typed, Counted::among(from, &both), Counted::among(to, &both));
                 assert_eq!((range.start.chapter, range.start.verse), start, "{typed:?}");
                 assert_eq!((range.end.chapter, range.end.verse), end, "{typed:?}");
             }
@@ -2790,13 +2869,14 @@ mod tests {
         let kjv = shelf.get(shelf.position("kjv").unwrap()).unwrap();
         let both = [syn.as_ref(), kjv.as_ref()];
         for bibles in [both.as_slice(), &both[..1]] {
+            let english = Counted::among(English, bibles);
             for (typed, expected) in [
                 ("Psalm 20:11", "Псалтирь 19:10"),
                 ("Psalm 20:5-11", "Псалтирь 19:6-10"),
                 ("Psalm 23:1", "Псалтирь 22:1"),
             ] {
                 let range = parse_reference_in(typed, "en").unwrap();
-                let lookup = match hold_reference(range, English, bibles) {
+                let lookup = match hold_reference(range, english) {
                     HeldReference::Valid(held) => {
                         assert_eq!(held, range);
                         typed.to_owned()
@@ -2807,15 +2887,15 @@ mod tests {
                     }
                     HeldReference::MissingChapter { .. } => panic!("{typed} has a chapter"),
                 };
-                assert_eq!(renumbered(&lookup, English, bibles), expected);
+                assert_eq!(renumbered(&lookup, english, bibles), expected);
             }
             for typed in ["Psalm 20", "Psalm 20,5ff"] {
                 let range = parse_reference_in(typed, "en").unwrap();
                 assert_eq!(range.end.verse, LAST);
-                assert!(matches!(hold_reference(range, English, bibles), HeldReference::Valid(held) if held == range));
+                assert!(matches!(hold_reference(range, english), HeldReference::Valid(held) if held == range));
             }
             let range = parse_reference_in("Psalm 151", "en").unwrap();
-            assert!(matches!(hold_reference(range, English, bibles), HeldReference::MissingChapter { chapters: 150 }));
+            assert!(matches!(hold_reference(range, english), HeldReference::MissingChapter { chapters: 150 }));
         }
     }
 

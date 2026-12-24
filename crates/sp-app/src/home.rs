@@ -13,6 +13,7 @@ use sp_engine::{Command, Show, SlideRef};
 use sp_model::{Rgba, Slide, SlideRect, Theme};
 use sp_render::object_frame;
 
+use crate::bible::KeptIn;
 use crate::displays::DisplayInfo;
 use crate::editor::EditDraft;
 use crate::i18n::{t, tf, tk, tn, ts};
@@ -1230,9 +1231,9 @@ pub struct Held {
     pub slides: std::ops::Range<usize>,
     /// The passage as it is kept (by Add, and in the history): named in the language it was
     /// typed or found in with that language's numbering, or as it was kept before, or as the
-    /// first translation names it; and that numbering.
+    /// first translation names it; and what that is counted in.
     pub kept: String,
-    pub numbering: Option<sp_bible::Numbering>,
+    pub kept_in: Option<KeptIn>,
     /// Each verse of the slides made, as the first translation numbers it, and the place of its
     /// first slide: a verse too long for one slide has several.
     pub verses: Vec<(sp_bible::VerseRef, usize)>,
@@ -1340,9 +1341,9 @@ pub enum Keep {
     /// Named in this language (`en`, `ru`, `uk`) with its numbering: the language it was typed
     /// or found in.
     In(String),
-    /// As it was kept (a playlist's passage, the history's): this name, in this numbering (none
-    /// for the first translation's).
-    As(String, Option<sp_bible::Numbering>),
+    /// As it was kept (a playlist's passage, the history's): this name, counted in this (none
+    /// for the first translation).
+    As(String, Option<KeptIn>),
 }
 
 /// How a passage kept in a playlist is made into slides when it is opened.
@@ -1470,8 +1471,9 @@ pub struct BiblePage {
     pub list_book: usize,
     pub list_chapter: u16,
     pub list_from: Option<u16>,
-    /// The numbering `list_chapter` and `list_from` are in; another lets go of `list_from`.
-    pub list_numbering: Option<sp_bible::Numbering>,
+    /// The Bible `list_chapter` and `list_from` are counted in; one that counts otherwise lets go
+    /// of `list_from`.
+    pub list_counted: Option<crate::bible::LeadBible>,
     pub list_scroll: bool,
     /// A slide of the passage just looked up to put on screen once the app has it (a slide of a
     /// playlist's Bible passage clicked in the Service view), by its place in the passage.
@@ -1566,7 +1568,7 @@ impl Default for BiblePage {
             list_book: 0,
             list_chapter: 0,
             list_from: None,
-            list_numbering: None,
+            list_counted: None,
             list_scroll: false,
             go_live: None,
             sample: None,
@@ -1723,16 +1725,12 @@ impl BiblePage {
     pub fn saved(&self) -> Option<crate::service::SavedPassage> {
         let held = &self.held[self.showing];
         (!self.shown.is_empty()).then(|| {
-            let (lookup, numbering) = if held.passage == self.shown && !held.kept.is_empty() {
-                (held.kept.clone(), held.numbering)
+            let (lookup, kept_in) = if held.passage == self.shown && !held.kept.is_empty() {
+                (held.kept.clone(), held.kept_in.clone())
             } else {
                 (self.shown.clone(), None)
             };
-            crate::service::SavedPassage {
-                lookup,
-                numbering: numbering.map(|numbering| numbering.name().to_owned()),
-                ..self.settings()
-            }
+            self.settings().with_passage(lookup, kept_in)
         })
     }
 
@@ -1755,6 +1753,7 @@ impl BiblePage {
         crate::service::SavedPassage {
             lookup: self.shown.clone(),
             numbering: None,
+            counted_by: None,
             rows,
             show_verse_numbers: o.show_verse_numbers,
             break_on_new_verse: o.break_on_new_verse,
@@ -1778,8 +1777,8 @@ impl BiblePage {
         let missing = self.apply_settings(saved);
         self.typed_at = None;
         self.lookup = saved.lookup.clone();
-        let numbering = saved.numbering.as_deref().and_then(sp_bible::Numbering::from_name);
-        self.make(live, false, BibleLookup::Named, slides == SlidesOf::Page, Keep::As(saved.lookup.clone(), numbering));
+        let keep = Keep::As(saved.lookup.clone(), saved.kept_in());
+        self.make(live, false, BibleLookup::Named, slides == SlidesOf::Page, keep);
         if !missing.is_empty() && self.message.is_none() {
             let names = missing.join(", ");
             self.message =
@@ -1872,11 +1871,10 @@ impl BiblePage {
         // None of its translations installed: the page's own, as opening it would leave them.
         let rows = if rows.is_empty() { self.rows.clone() } else { rows };
         let choices = self.choices_for(&rows)?;
-        // Its numbers in the numbering it was kept in, as its first translation numbers them.
+        // Its numbers as they were counted when it was kept, as its first translation has them.
         let in_use: Vec<&sp_bible::Bible> = choices.iter().map(|choice| choice.bible.as_ref()).collect();
-        let numbering =
-            saved.numbering.as_deref().and_then(sp_bible::Numbering::from_name).unwrap_or(in_use[0].info.numbering);
-        let lookup = crate::bible::renumbered(&saved.lookup, numbering, &in_use);
+        let counted = saved.kept_in().map_or(in_use[0].into(), |kept_in| kept_in.among(&in_use));
+        let lookup = crate::bible::renumbered(&saved.lookup, counted, &in_use);
         let range = crate::bible::range_typed(&lookup, &choices)?;
         let mut asking = asking(&mut self.splits);
         let deck = crate::bible::page_deck(range, &choices, &options, self.template, false, &mut asking)?;
@@ -1960,7 +1958,7 @@ impl BiblePage {
     fn typed(&mut self, typed: &str) -> Result<Typed, String> {
         let rows = self.row_choices()?;
         let in_use: Vec<&sp_bible::Bible> = rows.iter().map(|row| row.bible.as_ref()).collect();
-        let first_numbering = in_use[0].info.numbering;
+        let first = sp_bible::Counted::from(in_use[0]);
         let languages: Vec<String> =
             rows.iter().map(|row| crate::bible_language::language_of(&row.bible.info.language)).collect();
         let said = sp_bible::read_reference(typed, &in_use[0].info.language)
@@ -1973,18 +1971,14 @@ impl BiblePage {
         };
         let range = crate::bible::range_typed(&lookup, &rows)?;
         let title = crate::bible::title_of(range, &rows)?;
-        let (kept, numbering) = match &typed_in {
+        let (kept, counted) = match &typed_in {
             Some(language) => (
-                crate::bible::named_in(&title, first_numbering, language, &in_use, false),
+                crate::bible::named_in(&title, first, language, &in_use, false),
                 crate::bible::numbering_of(language, &in_use),
             ),
-            None => (title.clone(), first_numbering),
+            None => (title.clone(), first),
         };
-        let saved = crate::service::SavedPassage {
-            lookup: kept,
-            numbering: Some(numbering.name().to_owned()),
-            ..self.settings()
-        };
+        let saved = self.settings().with_passage(kept, Some(counted.into()));
         let name = crate::bible::name_for_operator(&title, &in_use, &languages[reader.min(rows.len() - 1)]);
         Ok(Typed { range, title, saved, name, rows })
     }
@@ -2046,7 +2040,7 @@ impl BiblePage {
             passage,
             slides: made.asked,
             kept: saved.lookup.clone(),
-            numbering: saved.numbering.as_deref().and_then(sp_bible::Numbering::from_name),
+            kept_in: saved.kept_in(),
             verses: made.verses,
             lead: made.making.lead(),
             count: deck.slide_count(),
@@ -2085,7 +2079,7 @@ impl BiblePage {
             passage: passage.title.clone(),
             slides: 0..passage.slide_count(),
             kept: saved.lookup.clone(),
-            numbering: saved.numbering.as_deref().and_then(sp_bible::Numbering::from_name),
+            kept_in: saved.kept_in(),
             verses: made.verses,
             lead: made.making.lead(),
             count: passage.slide_count(),
@@ -2268,12 +2262,12 @@ impl BiblePage {
         self.make(live, false, BibleLookup::Named, true, keep);
     }
 
-    /// Looks up a passage as it was kept (the history's): `kept` named in the numbering given,
-    /// or the first translation's, so it is the same verses whatever the Bibles' order.
-    pub fn open_kept(&mut self, kept: String, numbering: Option<sp_bible::Numbering>, live: Option<usize>) {
+    /// Looks up a passage as it was kept (the history's): `kept` counted in what is given,
+    /// or the first translation, so it is the same verses whatever the Bibles' order.
+    pub fn open_kept(&mut self, kept: String, kept_in: Option<KeptIn>, live: Option<usize>) {
         self.typed_at = None;
         self.lookup = kept.clone();
-        self.make(live, false, BibleLookup::Named, true, Keep::As(kept, numbering));
+        self.make(live, false, BibleLookup::Named, true, Keep::As(kept, kept_in));
     }
 
     /// Makes the passage shown again (other translations, boxes or options), kept as it was.
@@ -2317,16 +2311,15 @@ impl BiblePage {
         let Some(lead) = in_use.first() else { return };
         let Ok(range) = sp_bible::parse_reference_in(&self.shown, &lead.info.language) else { return };
         let Some(page) = self.page_bible_for(range.start.book) else { return };
-        let there = crate::bible::renumber(range, lead.info.numbering, page.info.numbering, &in_use);
+        let there = crate::bible::renumber(range, *lead, &*page);
         // A verse a Shift-click runs from, counted in another numbering, is let go of. With none
         // known yet (the session's first lookup) it was counted as this one: the verse clicked
         // just now, numbered as the keypad and the lists number it.
-        if self.list_numbering != Some(page.info.numbering) {
-            if self.list_numbering.is_some() {
-                self.list_from = None;
-            }
-            self.list_numbering = Some(page.info.numbering);
+        let alike = |was: &crate::bible::LeadBible| sp_bible::Counted::from(&*was.0).alike((&*page).into());
+        if self.list_counted.as_ref().is_some_and(|was| !alike(was)) {
+            self.list_from = None;
         }
+        self.list_counted = Some(crate::bible::LeadBible(page));
         // Another chapter, however it came (the History, typed, a playlist's, `sp bible`): a
         // verse a Shift-click would run from was of the chapter before, and is let go of.
         if (there.start.book, there.start.chapter) != (self.list_book, self.list_chapter) {
@@ -2336,13 +2329,13 @@ impl BiblePage {
         }
     }
 
-    /// Looks up a passage named and numbered as the page's Bible has it (`numbering`: a book,
+    /// Looks up a passage named and numbered as the page's Bible has it (`counted`: a book,
     /// chapter or verse clicked on the keypad, in the lists or on the page), as the first
     /// translation numbers it, kept named in the language the page is read in.
-    pub fn open_read(&mut self, name: String, numbering: sp_bible::Numbering, live: Option<usize>) {
+    pub fn open_read(&mut self, name: String, counted: &sp_bible::Bible, live: Option<usize>) {
         let bibles = self.bibles_in_use();
         let in_use: Vec<&sp_bible::Bible> = bibles.iter().map(|bible| bible.as_ref()).collect();
-        let lookup = crate::bible::renumbered(&name, numbering, &in_use);
+        let lookup = crate::bible::renumbered(&name, counted.into(), &in_use);
         let language = self.names_language();
         self.open_in(lookup, Some(language), live);
     }
@@ -2358,8 +2351,9 @@ impl BiblePage {
         let Some(typed_in) = crate::bible_language::typed_bible(&said, &self.session_language(), &languages).1 else {
             return Some(lead);
         };
-        let numbering = crate::bible::numbering_of(&typed_in, &in_use);
-        Some(bibles.iter().find(|bible| bible.info.numbering == numbering).cloned().unwrap_or(lead))
+        let counted = crate::bible::numbering_of(&typed_in, &in_use).bible();
+        let is_it = |bible: &sp_bible::Bible| counted.is_some_and(|counted| std::ptr::eq(counted, bible));
+        Some(bibles.iter().find(|bible| is_it(bible)).cloned().unwrap_or(lead))
     }
 
     /// The place of the passage shown's slides among the slides made for it: its verses among
@@ -2394,12 +2388,12 @@ impl BiblePage {
     }
 
     /// The passage a slide of one of the Bible's places stands for, when it is on screen, and
-    /// the numbering it is named in: the passage asked for whose slides the place holds (the
+    /// what it is counted in: the passage asked for whose slides the place holds (the
     /// presentation titled `title`), as it is kept; or the slides' own title (in the first
     /// translation's numbering) when the place holds something else.
-    pub fn passage_held(&self, presentation: usize, title: &str) -> (String, Option<sp_bible::Numbering>) {
+    pub fn passage_held(&self, presentation: usize, title: &str) -> (String, Option<KeptIn>) {
         match self.held_at(presentation) {
-            Some(held) if held.deck == title && !held.kept.is_empty() => (held.kept.clone(), held.numbering),
+            Some(held) if held.deck == title && !held.kept.is_empty() => (held.kept.clone(), held.kept_in.clone()),
             _ => (title.to_owned(), None),
         }
     }
@@ -2629,7 +2623,7 @@ impl BiblePage {
         };
         let bibles: Vec<std::sync::Arc<sp_bible::Bible>> = rows.iter().map(|row| row.bible.clone()).collect();
         let in_use: Vec<&sp_bible::Bible> = bibles.iter().map(|bible| bible.as_ref()).collect();
-        let first_numbering = in_use[0].info.numbering;
+        let first = sp_bible::Counted::from(in_use[0]);
         let languages: Vec<String> =
             rows.iter().map(|row| crate::bible_language::language_of(&row.bible.info.language)).collect();
         let reading = self.reading();
@@ -2644,14 +2638,13 @@ impl BiblePage {
         } else {
             (crate::bible_language::reading_untyped(&reading, &languages), None)
         };
-        let from =
-            typed_in.as_deref().map_or(first_numbering, |language| crate::bible::numbering_of(language, &in_use));
+        let from = typed_in.as_deref().map_or(first, |language| crate::bible::numbering_of(language, &in_use));
         let mut message = None;
         let held = if input == BibleLookup::Typed
             && let Some(reference) = reference
         {
             let book = sp_bible::book_name(reference.range.start.book, &languages[reader]);
-            match crate::bible::hold_reference(reference.range, from, &in_use) {
+            match crate::bible::hold_reference(reference.range, from) {
                 HeldReference::Valid(_) => None,
                 HeldReference::Shortened { range, chapter, verses } => {
                     if !quiet {
@@ -2673,12 +2666,13 @@ impl BiblePage {
         let asked = if let Some(range) = held {
             // Build the converted range directly so a missing verse in the lead Bible
             // cannot fall back to the numbers typed.
-            Ok(crate::bible::renumber(range, from, first_numbering, &in_use))
+            Ok(crate::bible::renumber(range, from, first))
         } else {
             let lookup = match (&typed_in, &keep) {
                 (Some(_), _) => crate::bible::renumbered(&self.lookup, from, &in_use),
-                (None, Keep::As(name, numbering)) => {
-                    crate::bible::renumbered(name, numbering.unwrap_or(first_numbering), &in_use)
+                (None, Keep::As(name, kept_in)) => {
+                    let counted = kept_in.as_ref().map_or(first, |kept_in| kept_in.among(&in_use));
+                    crate::bible::renumbered(name, counted, &in_use)
                 }
                 _ => self.lookup.clone(),
             };
@@ -2698,20 +2692,20 @@ impl BiblePage {
                 if live == Some(slots[self.showing]) {
                     self.showing = 1 - self.showing;
                 }
-                let (kept, numbering) = match &keep {
-                    Keep::Lead => (passage_name.clone(), first_numbering),
+                let (kept, kept_in) = match &keep {
+                    Keep::Lead => (passage_name.clone(), first.into()),
                     Keep::In(language) => (
-                        crate::bible::named_in(&passage_name, first_numbering, language, &in_use, false),
-                        crate::bible::numbering_of(language, &in_use),
+                        crate::bible::named_in(&passage_name, first, language, &in_use, false),
+                        crate::bible::numbering_of(language, &in_use).into(),
                     ),
-                    Keep::As(name, numbering) => (name.clone(), numbering.unwrap_or(first_numbering)),
+                    Keep::As(name, kept_in) => (name.clone(), kept_in.clone().unwrap_or_else(|| first.into())),
                 };
                 self.held[self.showing] = Held {
                     deck: passage.title.clone(),
                     passage: passage_name.clone(),
                     slides: made.asked,
                     kept,
-                    numbering: Some(numbering),
+                    kept_in: Some(kept_in),
                     verses: made.verses,
                     lead: made.making.lead(),
                     count: passage.slide_count(),
@@ -2750,14 +2744,15 @@ impl BiblePage {
 
     /// Notes a passage that has just gone on screen, at the top of the history. One already
     /// there moves up; the same passage again (its next verse, say) changes nothing.
-    pub fn note_shown(&mut self, passage: &str, numbering: Option<sp_bible::Numbering>, at: jiff::civil::DateTime) {
+    pub fn note_shown(&mut self, passage: &str, kept_in: Option<KeptIn>, at: jiff::civil::DateTime) {
         if passage.is_empty() || self.history.first().is_some_and(|newest| newest.passage == passage) {
             return;
         }
         self.history.retain(|entry| entry.passage != passage);
         let at = at.strftime("%Y-%m-%dT%H:%M:%S").to_string();
-        let numbering = numbering.map(|numbering| numbering.name().to_owned());
-        self.history.insert(0, crate::service::HistoryEntry { passage: passage.to_owned(), at, numbering });
+        let numbering = kept_in.as_ref().map(|kept_in| kept_in.numbering.name().to_owned());
+        let counted_by = kept_in.and_then(|kept_in| kept_in.bible);
+        self.history.insert(0, crate::service::HistoryEntry { passage: passage.to_owned(), at, numbering, counted_by });
         self.history.truncate(HISTORY_LENGTH);
         self.history_changed = true;
     }
@@ -9178,7 +9173,7 @@ enum FindAction {
 #[derive(PartialEq, Eq)]
 enum FindTarget {
     Song(String),
-    Bible(String, String, sp_bible::Numbering),
+    Bible(String, String, KeptIn),
     Catalog(String),
 }
 
@@ -9604,7 +9599,7 @@ fn library_search(
     };
     let identity = |pick| match pick {
         Pick::Song(index, ..) => state.song_keys.get(index).map(|key| FindTarget::Song(key.clone())),
-        Pick::Bible(row) => Some(FindTarget::Bible(row.lookup.clone(), row.kept.clone(), row.numbering)),
+        Pick::Bible(row) => Some(FindTarget::Bible(row.lookup.clone(), row.kept.clone(), row.kept_in.clone())),
         Pick::Catalog(row) => Some(FindTarget::Catalog(row.hit.key.clone())),
     };
     let current = |pick| match pick {
@@ -9918,11 +9913,9 @@ fn library_search(
                 from: Found::Catalog(row.hit.key.clone()),
             }),
             Some(Pick::Bible(row)) => Some(FoundDrag {
-                item: crate::service::Item::Passage(crate::service::SavedPassage {
-                    lookup: row.kept.clone(),
-                    numbering: Some(row.numbering.name().to_owned()),
-                    ..state.bible.settings()
-                }),
+                item: crate::service::Item::Passage(
+                    state.bible.settings().with_passage(row.kept.clone(), Some(row.kept_in.clone())),
+                ),
                 song: None,
                 catalog: None,
                 name: row.title.clone(),
@@ -9946,9 +9939,9 @@ fn library_search(
         /// A song of the song catalog, as made.
         Catalog(std::sync::Arc<sp_model::Presentation>),
         /// What to look up (as the first Bible names it), the language it was typed or found in,
-        /// and what a playlist keeps for it (named and numbered in that language) with its
-        /// numbering.
-        Passage(String, Option<String>, (String, sp_bible::Numbering)),
+        /// and what a playlist keeps for it (named and numbered in that language) with what it is
+        /// counted in.
+        Passage(String, Option<String>, (String, KeptIn)),
     }
     // The menu's clicks take the keyboard from the box; it stays the box's while it is typed in.
     if menu_up && typing && ui.memory(|memory| memory.focused().is_none()) {
@@ -9982,7 +9975,7 @@ fn library_search(
                 Pick::Song(index, slide, by_title) => Do::Song(index, slide, by_title),
                 Pick::Catalog(row) => Do::Catalog(row.song.clone()),
                 Pick::Bible(row) => {
-                    Do::Passage(row.lookup.clone(), row.language.clone(), (row.kept.clone(), row.numbering))
+                    Do::Passage(row.lookup.clone(), row.language.clone(), (row.kept.clone(), row.kept_in.clone()))
                 }
             },
             add,
@@ -10036,12 +10029,8 @@ fn library_search(
         }
         // Kept in the playlist with the translations and choices the Bible view has now, as its
         // own Add does: what was found, a single verse alone.
-        Some((Do::Passage(_, _, (kept, numbering)), true)) => {
-            let saved = crate::service::SavedPassage {
-                lookup: kept,
-                numbering: Some(numbering.name().to_owned()),
-                ..state.bible.settings()
-            };
+        Some((Do::Passage(_, _, (kept, kept_in)), true)) => {
+            let saved = state.bible.settings().with_passage(kept, Some(kept_in));
             crate::studio::add_items(state, state.services.front_at(), vec![crate::service::Item::Passage(saved)]);
         }
         // The Bible view opens on the passage, named in the language the operator found it in,
@@ -14014,6 +14003,7 @@ mod tests {
         let saved = crate::service::SavedPassage {
             lookup: "John 3:16-18".to_owned(),
             numbering: None,
+            counted_by: None,
             rows: vec![crate::service::SavedRow {
                 bible: "kjv".to_owned(),
                 verse: role("primary").map(|r| r.0),
@@ -14256,11 +14246,7 @@ mod tests {
             assert_eq!(passage.title, page.shown, "{reference}");
             assert_eq!(name, page.reading, "{reference}: its name");
             let kept = page.saved().expect("kept");
-            assert_eq!(
-                (saved.lookup.as_str(), saved.numbering.as_deref()),
-                (kept.lookup.as_str(), kept.numbering.as_deref()),
-                "{reference}"
-            );
+            assert_eq!((saved.lookup.as_str(), saved.kept_in()), (kept.lookup.as_str(), kept.kept_in()), "{reference}");
             assert_eq!(texts(&passage, 0), texts(&deck, page.passage_slides().start), "{reference}: the first verse");
         }
     }
@@ -14410,12 +14396,23 @@ mod tests {
             assert_eq!(reordered.saved().map(|saved| saved.lookup).as_deref(), Some("Psalms 119:1"));
         }
         let mut page = bible_page();
-        page.open_kept("Psalms 119:1".to_owned(), Some(sp_bible::Numbering::English), None);
+        // From the history, kept as now (with its Bible) and as before (its numbering alone).
+        let kept_in = |bible: Option<&str>| {
+            Some(KeptIn { numbering: sp_bible::Numbering::English, bible: bible.map(str::to_owned) })
+        };
+        page.open_kept("Psalms 119:1".to_owned(), kept_in(None), None);
         assert_eq!(page.shown, "Псалтирь 118:1", "the Synodal first: its 118th");
-        reordered.open_kept("Psalms 119:1".to_owned(), Some(sp_bible::Numbering::English), None);
+        page.open_kept("Psalms 119:1".to_owned(), kept_in(Some("kjv")), None);
+        assert_eq!(page.shown, "Псалтирь 118:1", "the same with its Bible's name");
+        reordered.open_kept("Psalms 119:1".to_owned(), kept_in(None), None);
         assert_eq!(reordered.shown, "Psalms 119:1", "the King James first: its 119th");
         // A passage kept before numberings were kept opens in the first translation's, as it did.
-        let old = crate::service::SavedPassage { lookup: "Psalms 119:1".to_owned(), numbering: None, ..english };
+        let old = crate::service::SavedPassage {
+            lookup: "Psalms 119:1".to_owned(),
+            numbering: None,
+            counted_by: None,
+            ..english
+        };
         let mut page = bible_page();
         page.open_saved(&old, None, SlidesOf::Page);
         assert_eq!(page.shown, "Псалтирь 119:1", "read in the Synodal's numbering, as before");
@@ -15480,7 +15477,7 @@ mod tests {
             if let Some(computer) = computer {
                 state.bible.system_language = crate::system_language::SystemLanguage::answered(computer);
             }
-            assert_eq!(state.bible.list_numbering, None, "nothing looked up yet");
+            assert_eq!(state.bible.list_counted, None, "nothing looked up yet");
             click_list_row(&ctx, &mut show, &mut state, ("verse", 2u16), 1.0);
             let commands = shift_click_list_row(&ctx, &mut show, &mut state, ("verse", 4u16), 2.0);
             assert_eq!(state.bible.shown, "От Иоанна 3:2-4", "{books:?} {computer:?}");
@@ -15551,9 +15548,9 @@ mod tests {
             let (ctx, mut show, mut state) = bible_view_at(BookPicker::Lists, "PSA", chapter);
             let (kjv, syn) = {
                 let bibles = state.bible.bibles_in_use();
-                (bibles[1].info.numbering, bibles[0].info.numbering)
+                (bibles[1].clone(), bibles[0].clone())
             };
-            let asked = sp_bible::convert(sp_bible::VerseRef { book: psalms, chapter, verse: 5 }, kjv, syn);
+            let asked = sp_bible::convert(sp_bible::VerseRef { book: psalms, chapter, verse: 5 }, &*kjv, &*syn);
             assert_eq!(sp_bible::label_in("ru", asked, asked), then, "as the Bibles' numberings have it");
             double_click_list_row(&ctx, &mut show, &mut state, ("verse", 5u16), 1.0);
             let slot = state.bible.slots.map(|slots| slots[state.bible.showing]).unwrap();
@@ -22278,8 +22275,8 @@ mod tests {
             // The history notes the verse asked for, not the chapter its slides were made from.
             let title = show.presentations()[slot].title.clone();
             assert_eq!(title, "John 3:1-36");
-            let english = Some(sp_bible::Numbering::English);
-            assert_eq!(state.bible.passage_held(slot, &title), ("John 3:16".to_owned(), english), "{how}");
+            let kjv = Some(KeptIn { numbering: sp_bible::Numbering::English, bible: Some("kjv".to_owned()) });
+            assert_eq!(state.bible.passage_held(slot, &title), ("John 3:16".to_owned(), kjv), "{how}");
             assert_eq!(state.bible.passage_held(slot, "Something else"), ("Something else".to_owned(), None));
             // New choices make it again: still the verse, among the chapter's slides.
             state.bible.options.show_verse_numbers = true;
@@ -23828,7 +23825,7 @@ mod tests {
         // Kept as the Bible it was found in names and numbers it.
         assert!(
             matches!(items.last(), Some(crate::service::Item::Passage(saved))
-                if saved.lookup == last.kept && saved.numbering.as_deref() == Some(last.numbering.name())),
+                if saved.lookup == last.kept && saved.kept_in().as_ref() == Some(&last.kept_in)),
             "{:?}",
             items.last()
         );
@@ -26249,8 +26246,8 @@ mod tests {
         let Some(Item::Passage(saved)) = items.last() else { panic!("a passage: {items:?}") };
         // Named in the language it was typed in, with that numbering kept beside it, and the
         // Bible view's translations and choices, as Command-Return adds it.
-        let (lookup, numbering) = ("John 3:16".to_owned(), Some("english".to_owned()));
-        assert_eq!(saved, &crate::service::SavedPassage { lookup, numbering, ..state.bible.settings() });
+        let kjv = KeptIn { numbering: sp_bible::Numbering::English, bible: Some("kjv".to_owned()) };
+        assert_eq!(saved, &state.bible.settings().with_passage("John 3:16".to_owned(), Some(kjv)));
         // Not opened (Alpha, on screen, is still the open item), and the search stays.
         assert_eq!(state.services.chosen, Some(0));
         assert!(!state.bible_open && state.library_search.is_some());
@@ -28725,6 +28722,7 @@ mod tests {
         let saved = |bibles: &[&str]| crate::service::SavedPassage {
             lookup: "John 3:16".to_owned(),
             numbering: Some("english".to_owned()),
+            counted_by: None,
             rows: bibles
                 .iter()
                 .map(|bible| crate::service::SavedRow { bible: (*bible).to_owned(), verse: None, reference: None })
