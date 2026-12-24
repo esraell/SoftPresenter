@@ -122,8 +122,8 @@ pub enum Goto {
     AskForCamera,
     /// The playlist checked, with no item of it.
     Playlist,
-    /// The window under the check, where the control is always in sight: Clear All, and the line
-    /// at the right that takes the test pattern or the screens' names off.
+    /// The window under the check, where the control is always in sight: the Audience key, Clear
+    /// All, and the line at the right that takes the test pattern or the screens' names off.
     Window,
     /// The computer's own settings of its sound.
     SoundSettings,
@@ -1344,6 +1344,7 @@ pub fn made_up(word: &str) -> Option<Report> {
                     .push(found(Fault::WordsTooLong { name: named(name), slides: vec![2, 4] }, Goto::Item(4, Some(1))));
             }
             report.findings.extend([
+                found(Fault::RoomNotConnected { name: named("Overflow") }, Goto::Again),
                 found(Fault::SongGone { name: named("Abide with Me") }, item(6)),
                 found(Fault::InputGone { name: named("STREAM-PC") }, item(7)),
                 found(Fault::BibleGone { name: named("John 3:16"), bible: named("ASV") }, item(8)),

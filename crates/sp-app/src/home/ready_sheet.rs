@@ -153,7 +153,13 @@ pub(super) fn show(ui: &mut Ui, show: &Show, state: &mut HomeState, commands: &m
         || state.new_song_sheet.is_some()
         || state.choosing_input.is_some()
         || state.move_offer.is_some()
-        || state.setup.is_some());
+        || state.setup.is_some()
+        || state.settings_dialog_open()
+        || state.bible.options.open
+        || state.bible.options.manage_open
+        || !state.bible.options.details.is_empty()
+        || state.free_songbooks.open
+        || crate::end_look::over_the_operators_window(state));
     let Some(sheet) = state.ready_sheet.as_mut() else { return };
     let mut closed = false;
     let mut goto = None;
@@ -449,6 +455,10 @@ mod tests {
         drawn(&mut state, vec2(1100.0, 700.0), vec![escape.clone()]).0.drop_without_applying_deltas();
         assert!(state.ready_sheet.is_some(), "the question is answered first");
         state.confirm_delete_songs.clear();
+        state.bible.options.open = true;
+        drawn(&mut state, vec2(1100.0, 700.0), vec![escape.clone()]).0.drop_without_applying_deltas();
+        assert!(state.ready_sheet.is_some(), "and what was opened over it is closed first");
+        state.bible.options.open = false;
         let (output, commands) = drawn(&mut state, vec2(1100.0, 700.0), vec![escape]);
         output.drop_without_applying_deltas();
         assert!(state.ready_sheet.is_none() && commands.is_empty(), "closed, and nothing sent to the show");

@@ -521,7 +521,7 @@ impl Gather<'_> {
             }
         }
         if audience_off {
-            self.found(Fault::AudienceOff, settings);
+            self.found(Fault::AudienceOff, Goto::Window);
         }
         if stage_off {
             self.found(Fault::StageOff, settings);
