@@ -98,7 +98,7 @@ pub struct Entry {
     /// Its file is still to be copied into the library, and why (`library_copies`): a quit, or a drive
     /// taken out, came first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub to_library: Option<crate::library_copies::Wish>,
+    pub to_library: Option<crate::library_copies::ToCome>,
 }
 
 /// What an item is called by its file.
@@ -2239,7 +2239,10 @@ mod tests {
                     followed: false,
                     sample: None,
                     name: Some("Sky.png".to_owned()),
-                    to_library: Some(crate::library_copies::Wish::OnceAllowed(7)),
+                    to_library: Some(crate::library_copies::ToCome {
+                        wish: crate::library_copies::Wish::OnceAllowed,
+                        file: Some(crate::bundle::FileMark { size: 7, changed: 8 }),
+                    }),
                 },
                 Entry {
                     id: sp_model::Uuid::new_v4(),

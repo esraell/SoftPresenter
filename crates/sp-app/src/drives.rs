@@ -11,8 +11,10 @@ use std::path::{Path, PathBuf};
 
 use sp_model::Uuid;
 
-/// Those of `files` that go away with their drive, each with its size. Each folder is asked about once.
-pub(crate) fn that_go(files: Vec<(Uuid, PathBuf)>) -> Vec<(Uuid, PathBuf, u64)> {
+use crate::bundle::FileMark;
+
+/// Those of `files` that go away with their drive, as it is now. Each folder is asked about once.
+pub(crate) fn that_go(files: Vec<(Uuid, PathBuf)>) -> Vec<(Uuid, PathBuf, FileMark)> {
     let mut folders: HashMap<PathBuf, bool> = HashMap::new();
     let mut goes = |file: &Path| {
         let Some(folder) = file.parent() else { return false };
@@ -20,9 +22,9 @@ pub(crate) fn that_go(files: Vec<(Uuid, PathBuf)>) -> Vec<(Uuid, PathBuf, u64)> 
     };
     let going = files.into_iter().filter(|(_, file)| goes(file));
     going
-        .map(|(id, file)| {
-            let size = std::fs::metadata(&file).map_or(0, |meta| meta.len());
-            (id, file, size)
+        .filter_map(|(id, file)| {
+            let mark = FileMark::of(&std::fs::metadata(&file).ok()?);
+            Some((id, file, mark))
         })
         .collect()
 }
@@ -44,18 +46,16 @@ fn goes_with_its_drive(folder: &Path) -> bool {
 /// Whether the disk holding `folder` is built into the computer, as the system says.
 #[cfg(target_os = "macos")]
 fn built_in(folder: &Path) -> bool {
-    // MNT_LOCAL: no share on the network.
-    const LOCAL: u32 = 0x1000;
-    let Ok(disk) = rustix::fs::statfs(folder) else { return false };
-    if disk.f_flags & LOCAL == 0 {
-        return false;
-    }
-    // Asked about by the folder it is mounted at: `diskutil` knows no other ("/Users" is on
-    // /System/Volumes/Data).
-    let at: Vec<u8> = disk.f_mntonname.iter().take_while(|letter| **letter != 0).map(|letter| *letter as u8).collect();
-    let at = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&at);
+    let Ok(folder) = folder.canonicalize() else { return false };
+    let Ok(below) = folder.strip_prefix("/Volumes") else {
+        // Not where macOS puts drives: the computer's own, unless a share was put there.
+        let kind = nix::sys::statfs::statfs(folder.as_path());
+        return kind.is_ok_and(|disk| !matches!(disk.filesystem_type_name(), "smbfs" | "nfs" | "afpfs" | "webdav"));
+    };
+    let Some(name) = below.components().next() else { return false };
     let mut ask = std::process::Command::new("/usr/sbin/diskutil");
-    ask.args(["info", "-plist"]).arg(at);
+    ask.args(["info", "-plist"]).arg(Path::new("/Volumes").join(name));
+    // (A share is no disk it knows: it fails.)
     said_within(ask, ANSWERS_WITHIN).is_some_and(|said| built_in_by_diskutil(&said))
 }
 

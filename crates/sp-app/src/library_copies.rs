@@ -12,22 +12,24 @@
 //! screen: the disk is theirs then. What is to come is kept in the media list (`media::Entry::to_library`),
 //! so a quit or a drive taken out only puts it off. The person's own file is only ever read.
 //!
-//! A share that has gone may never answer, and what waits for it can't be ended. So it is left behind: the
-//! others go on, and nothing more is asked of that drive until the thread that waits has come back.
+//! The copy is also the look whether its drive is there, held or not: it begins with one, and one that finds
+//! no file, or another one (a second stick called "NO NAME"), puts off all of that drive.
+//!
+//! A share that has gone may never answer, and a thread that waits for it can't be ended. So it is left
+//! behind: the others go on, and that drive is asked again once the thread is back, or after a long pause.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sp_model::Uuid;
 
 use crate::App;
-use crate::bundle::{NotCopied, Watch};
+use crate::bundle::{FileMark, NotCopied, Watch};
 use crate::i18n::{quoted, t, tf, tn};
+use crate::images::Made;
 use crate::outside::Waiting;
-use crate::pack::Placed;
 
 const GB: u64 = 1 << 30;
 
@@ -45,27 +47,39 @@ const MOST_PAUSE: Duration = Duration::from_secs(300);
 /// How often a file may change while it is copied before it is left where it is.
 const MOST_CHANGES: u8 = 5;
 
-/// How long the system may take to say what drive a file is on, before it counts as one that goes away.
-const DRIVE_KNOWN_WITHIN: Duration = Duration::from_secs(12);
-
 /// How long a drive may leave one question unanswered before it counts as gone, and how often that is
 /// looked at.
 const SILENT_FOR: Duration = Duration::from_secs(30);
 const LOOKED_AT_EVERY: Duration = Duration::from_secs(5);
 
+/// How long until such a drive is asked again, when the thread that waits for it isn't back: each time may
+/// leave one more waiting.
+const SILENT_PAUSE: Duration = Duration::from_secs(15 * 60);
+
+/// How long copies may wait for a video or a live input to end before that is said.
+const LONG_HELD: Duration = Duration::from_secs(10 * 60);
+
 /// Told of a copy asked for with a command as the app quits.
 const AT_QUIT: &str = "SoftPresenter is quitting; it goes on copying the next time it is open.";
 
-/// Why an item is to be copied, as the media list keeps it.
+/// Why an item is to be copied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Wish {
     /// It was added from a drive that goes away.
     ByItself,
-    /// So were many at once: not before somebody says yes. How large it is.
-    OnceAllowed(u64),
+    /// So were many at once: not before somebody says yes.
+    OnceAllowed,
     /// Somebody asked for it.
     Asked,
+}
+
+/// What the media list keeps of an item to be copied: why, and which file it is, once that is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToCome {
+    pub wish: Wish,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileMark>,
 }
 
 /// What the media strip shows of the copies.
@@ -73,10 +87,10 @@ pub enum Wish {
 pub struct Shown {
     /// The item being copied.
     pub under_way: Option<Uuid>,
-    /// The items that wait for their turn, or for their drive to come back.
+    /// The items that wait for their turn.
     pub waiting: Vec<Uuid>,
-    /// Those that wait for somebody's yes.
-    pub asked_about: Vec<Uuid>,
+    /// Those that wait for somebody's yes, or for their drive to come back.
+    pub put_off: Vec<Uuid>,
 }
 
 impl Shown {
@@ -94,7 +108,7 @@ impl Shown {
             );
             return Some((t("media.copying_in", "Copying to the library"), hint));
         }
-        (self.waiting.contains(&id) || self.asked_about.contains(&id)).then(|| {
+        (self.waiting.contains(&id) || self.put_off.contains(&id)).then(|| {
             let hint = t(
                 "media.copy_waits.hint",
                 "It is copied into the library when its turn comes and no video is on the screens. Leave its drive in until this is gone; you can show it meanwhile.",
@@ -110,22 +124,32 @@ struct Waits {
     id: Uuid,
     /// Its file as it was when this was decided: an item whose file is another now is left alone.
     from: PathBuf,
-    /// How large it is, once known.
-    size: u64,
-    wish: Wish,
+    to_come: ToCome,
     /// The jobs of the commands that asked for it.
     jobs: Vec<u64>,
     /// Somebody asked for it, or it was added this run: they hear why it isn't copied. One kept from the
     /// last run whose drive isn't there is marked missing in the bin already.
     told_of: bool,
-    /// Its drive isn't there, or that is yet to be seen: it is copied once a look finds its file.
-    gone: bool,
+    /// Its drive wasn't there at the last try, and it waited this long since; zero while it is.
+    away: Duration,
     /// Not before this.
     after: Option<Instant>,
     /// How often its file changed while it was copied.
     changes: u8,
     /// The notice that says it waits for its drive.
     notice: Option<String>,
+}
+
+impl Waits {
+    /// Whether it is copied when its turn comes: neither its drive nor a yes is missing.
+    fn goes_on(&self) -> bool {
+        self.away.is_zero() && self.to_come.wish != Wish::OnceAllowed
+    }
+
+    /// How large its file is, as far as that is known.
+    fn size(&self) -> u64 {
+        self.to_come.file.map_or(0, |file| file.size)
+    }
 }
 
 /// Whether one question of a drive has gone unanswered for too long.
@@ -153,36 +177,16 @@ struct UnderWay {
     silence: Silence,
 }
 
-/// The look whether files that were gone are there again: one for them all.
-#[derive(Debug)]
-struct Look {
-    work: u64,
-    files: Vec<PathBuf>,
-    /// The place in `files` it is at.
-    at: Arc<AtomicU64>,
-    silence: Silence,
-}
-
-/// Items just added whose drives are being looked at, and until when that is waited for.
-#[derive(Debug)]
-struct DriveLook {
-    work: u64,
-    until: Instant,
-    files: Vec<(Uuid, PathBuf)>,
-}
-
 /// The copies into the library, those under way and those to come.
 #[derive(Debug, Default)]
 pub(crate) struct LibraryCopies {
-    /// Items just added, whose drive is to be looked at, and those it is being looked at for.
+    /// Items just added, whose drive is to be looked at.
     added: Vec<Uuid>,
-    drives: Vec<DriveLook>,
     waiting: Vec<Waits>,
     under_way: Option<UnderWay>,
-    look: Option<Look>,
-    /// When the next such look is due, and how long the pause before it is.
-    look_after: Option<Instant>,
-    pause: Duration,
+    /// Since when a video or a live input has held the copies up, and the notice that says so.
+    held: Option<Instant>,
+    held_notice: Option<String>,
     /// The drives that never answered, each with the work that waits for it still.
     silent: Vec<(PathBuf, u64)>,
     /// Many at once were allowed: what is added while those are copied isn't asked about.
@@ -205,54 +209,53 @@ impl LibraryCopies {
         self.added.push(id);
     }
 
-    /// This item is to be copied, from `from`. For one that is already, a person's wish counts.
-    fn add(&mut self, id: Uuid, from: PathBuf, size: u64, wish: Wish) {
+    /// This item is to be copied, from `from`. For one that is already, a person's wish counts, for the file
+    /// that is there now, and at once.
+    fn add(&mut self, id: Uuid, from: PathBuf, to_come: ToCome) {
         self.changed = true;
         if self.waiting.is_empty() {
             self.allowed = false;
         }
         if let Some(waits) = self.waiting.iter_mut().find(|waits| waits.id == id && waits.from == from) {
             waits.told_of = true;
-            if wish == Wish::Asked {
-                waits.wish = wish;
+            if to_come.wish == Wish::Asked {
+                (waits.to_come, waits.after, waits.away) = (to_come, None, Duration::ZERO);
             }
             return;
         }
         self.waiting.push(Waits {
             id,
             from,
-            size,
-            wish,
+            to_come,
             jobs: Vec::new(),
             told_of: true,
-            gone: false,
+            away: Duration::ZERO,
             after: None,
             changes: 0,
             notice: None,
         });
     }
 
-    /// One the last run left to be copied: once its drive is seen to be there.
-    pub(crate) fn go_on_with(&mut self, id: Uuid, from: PathBuf, wish: Wish) {
-        let size = if let Wish::OnceAllowed(size) = wish { size } else { 0 };
-        self.add(id, from, size, wish);
+    /// One the last run left to be copied.
+    pub(crate) fn go_on_with(&mut self, id: Uuid, from: PathBuf, to_come: ToCome) {
+        self.add(id, from, to_come);
         if let Some(waits) = self.waiting.last_mut() {
-            (waits.told_of, waits.gone) = (false, true);
+            waits.told_of = false;
         }
     }
 
     /// Files found to go away with their drive are to be copied. With more than [`ASK_ABOVE`] to come,
     /// none that hasn't begun is before somebody says yes.
-    fn add_by_themselves(&mut self, files: Vec<(Uuid, PathBuf, u64)>) {
-        for (id, from, size) in files {
-            self.add(id, from, size, Wish::ByItself);
+    fn add_by_themselves(&mut self, files: Vec<(Uuid, PathBuf, FileMark)>) {
+        for (id, from, file) in files {
+            self.add(id, from, ToCome { wish: Wish::ByItself, file: Some(file) });
         }
-        let waits = |waits: &&mut Waits| waits.wish != Wish::Asked;
-        let total: u64 = self.waiting.iter_mut().filter(waits).map(|waits| waits.size).sum();
+        let waits = |waits: &&mut Waits| waits.to_come.wish != Wish::Asked;
+        let total: u64 = self.waiting.iter_mut().filter(waits).map(|waits| waits.size()).sum();
         if total > ASK_ABOVE && !self.allowed {
             let begun = self.under_way.as_ref().map(|copy| copy.id);
             for waits in self.waiting.iter_mut().filter(waits).filter(|waits| Some(waits.id) != begun) {
-                waits.wish = Wish::OnceAllowed(waits.size);
+                waits.to_come.wish = Wish::OnceAllowed;
             }
         }
     }
@@ -264,61 +267,58 @@ impl LibraryCopies {
         }
     }
 
-    /// Whether this item is still to be copied, and why, for the media list.
-    pub(crate) fn to_come(&self, id: Uuid) -> Option<Wish> {
-        self.waiting.iter().find(|waits| waits.id == id).map(|waits| waits.wish)
+    /// What the media list keeps of this item, if it is still to be copied.
+    pub(crate) fn to_come(&self, id: Uuid) -> Option<ToCome> {
+        self.waiting.iter().find(|waits| waits.id == id).map(|waits| waits.to_come)
     }
 
-    /// Whether nothing is said, looked at or copied: the usual, at every pass of the loop.
+    /// Whether nothing is to be said or copied: the usual, at every pass of the loop.
     fn idle(&self) -> bool {
-        !self.changed && self.waiting.is_empty() && self.under_way.is_none() && self.drives.is_empty()
+        !self.changed && self.waiting.is_empty() && self.under_way.is_none()
     }
 
-    fn answers(&self, waits: &Waits) -> bool {
-        !self.silent.iter().any(|(drive, _)| waits.from.starts_with(drive))
+    /// Where this copy's item is in the queue.
+    fn place_of(&self, copy: &UnderWay) -> Option<usize> {
+        self.waiting.iter().position(|waits| waits.id == copy.id && waits.from == copy.from)
     }
 
-    /// The next one to copy: none while one is under way, or while a video or a live input is on (`held`).
-    fn next(&self, now: Instant, held: bool) -> Option<&Waits> {
-        let free = self.under_way.is_none() && !self.stopped && !held;
-        self.waiting.iter().filter(|_| free).find(|waits| {
-            !waits.gone
-                && !matches!(waits.wish, Wish::OnceAllowed(_))
-                && waits.after.is_none_or(|after| after <= now)
-                && self.answers(waits)
-        })
+    /// The next one to copy: none while one is under way.
+    fn next(&self, now: Instant) -> Option<&Waits> {
+        let free = self.under_way.is_none() && !self.stopped;
+        let due =
+            |waits: &&Waits| waits.to_come.wish != Wish::OnceAllowed && waits.after.is_none_or(|after| after <= now);
+        self.waiting.iter().filter(|_| free).find(due)
     }
 
-    /// The files to look for: those that were gone, all together, when that is due.
-    fn to_look_for(&self, now: Instant) -> Vec<(Uuid, PathBuf)> {
-        if self.look.is_some() || self.stopped || self.look_after.is_some_and(|after| after > now) {
-            return Vec::new();
+    /// Which file is being copied is kept, once it has been found. Whether that is new.
+    fn note_file(&mut self) -> bool {
+        let Some(copy) = &self.under_way else { return false };
+        let (Some(at), Some(file)) = (self.place_of(copy), copy.watch.seen()) else { return false };
+        self.waiting[at].to_come.file.replace(file) != Some(file)
+    }
+
+    /// The file of the item at this place isn't there: its drive has gone. All from that drive wait, twice as
+    /// long as the last time, and the others go before this one then.
+    fn put_off(&mut self, at: usize, silent: bool, now: Instant) {
+        let waits = self.waiting.remove(at);
+        let drive = drive_of(&waits.from);
+        self.waiting.push(waits);
+        for waits in self.waiting.iter_mut().filter(|waits| waits.from.starts_with(&drive)) {
+            waits.away = if silent { SILENT_PAUSE } else { (waits.away * 2).clamp(AGAIN_AFTER, MOST_PAUSE) };
+            waits.after = Some(now + waits.away);
         }
-        let gone = self.waiting.iter().filter(|waits| waits.gone && self.answers(waits));
-        gone.map(|waits| (waits.id, waits.from.clone())).collect()
     }
 
-    /// The look is over, and these are there again; with none, the next one is made later.
-    fn found(&mut self, found: &[Uuid], now: Instant) {
-        for waits in self.waiting.iter_mut().filter(|waits| found.contains(&waits.id)) {
-            waits.gone = false;
+    /// This drive has answered: what waited for it goes on.
+    fn is_back(&mut self, drive: &Path) {
+        self.silent.retain(|(silent, _)| silent != drive);
+        for waits in self.waiting.iter_mut().filter(|waits| !waits.away.is_zero() && waits.from.starts_with(drive)) {
+            (waits.away, waits.after) = (Duration::ZERO, None);
         }
-        let longer = if found.is_empty() { self.pause * 2 } else { AGAIN_AFTER };
-        self.pause = longer.clamp(AGAIN_AFTER, MOST_PAUSE);
-        self.look_after = Some(now + self.pause);
     }
 
-    /// The copy or the look whose drive has left a question unanswered for too long is left behind: its
-    /// drive counts as gone. The item it was copying.
+    /// The copy whose drive has left a question unanswered for too long is left behind.
     fn leave_silent(&mut self, now: Instant) -> Option<UnderWay> {
-        if let Some(look) = &mut self.look
-            && look.silence.too_long(Some(look.at.load(Relaxed)), now)
-            && let Some(look) = self.look.take()
-        {
-            let at = usize::try_from(look.at.load(Relaxed)).unwrap_or(usize::MAX);
-            self.silent.extend(look.files.get(at).map(|file| (drive_of(file), look.work)));
-            self.found(&[], now);
-        }
         let copy = self.under_way.as_mut()?;
         if !copy.silence.too_long(copy.watch.unanswered(), now) {
             return None;
@@ -329,27 +329,36 @@ impl LibraryCopies {
         Some(copy)
     }
 
+    /// Has the copies wait while a video or a live input is on (`held`), or go on. How many wait, once that
+    /// has lasted for long and hasn't been said.
+    fn hold(&mut self, held: bool, now: Instant) -> Option<u64> {
+        if let Some(copy) = &self.under_way {
+            copy.watch.hold(held);
+        }
+        if held != self.held.is_some() {
+            self.held = held.then_some(now);
+            self.changed = true;
+        }
+        let long = self.held.is_some_and(|since| now.duration_since(since) >= LONG_HELD);
+        (long && self.held_notice.is_none()).then(|| self.waiting.iter().filter(|waits| waits.goes_on()).count() as u64)
+    }
+
     /// When to look again.
     fn look_again(&self, now: Instant) -> Option<Instant> {
         if self.stopped {
             return None;
         }
-        let busy = self.under_way.is_some() || self.look.is_some();
-        let gone = self.waiting.iter().any(|waits| waits.gone && self.answers(waits));
-        let drives = self.drives.iter().map(|look| look.until);
-        let after = self.waiting.iter().filter(|_| self.under_way.is_none()).filter_map(|waits| waits.after);
-        let look = self.look_after.filter(|_| gone && self.look.is_none());
-        // (One whose time has come waits for a video to end, or for the copy under way.)
-        let later = drives.chain(after).chain(look).filter(|at| *at > now);
-        later.chain(busy.then_some(now + LOOKED_AT_EVERY)).min()
+        if self.under_way.is_some() {
+            return Some(now + LOOKED_AT_EVERY);
+        }
+        self.waiting.iter().filter_map(|waits| waits.after).filter(|after| *after > now).min()
     }
 
     fn shown(&self) -> Shown {
-        let under_way = self.under_way.as_ref().map(|copy| copy.id);
+        let under_way = self.under_way.as_ref().filter(|_| self.held.is_none()).map(|copy| copy.id);
         let mut shown = Shown { under_way, ..Shown::default() };
         for waits in self.waiting.iter().filter(|waits| Some(waits.id) != under_way) {
-            let asked_about = matches!(waits.wish, Wish::OnceAllowed(_));
-            let list = if asked_about { &mut shown.asked_about } else { &mut shown.waiting };
+            let list = if waits.goes_on() { &mut shown.waiting } else { &mut shown.put_off };
             list.push(waits.id);
         }
         shown
@@ -390,7 +399,7 @@ pub(crate) fn is_in(path: &Path, library: &Path) -> bool {
 fn went(name: &str) -> String {
     tf(
         "notices.copies.gone",
-        "{name} isn't in the library yet: its drive was taken out, or doesn't answer. The copying goes on once it is back.",
+        "{name} isn't in the library yet: its drive was taken out, doesn't answer, or has another file of that name now. The copying goes on once it is back.",
         &[("name", name)],
     )
 }
@@ -452,12 +461,13 @@ impl App {
         if self.listed_by_a_folder(&path) {
             return Err(followed(&name));
         }
-        self.library_copies.add(id, path, 0, Wish::Asked);
-        if let Some(waits) = self.library_copies.waiting.iter_mut().find(|waits| waits.id == id) {
-            // Asked for now: looked at now.
-            (waits.after, waits.gone) = (None, false);
-        }
+        let silent = self.library_copies.silent.iter().any(|(drive, _)| path.starts_with(drive));
+        self.library_copies.add(id, path, ToCome { wish: Wish::Asked, file: None });
         self.save_media_list();
+        if silent {
+            // (It is asked once more, but nobody waits for that.)
+            return Err(went(&name));
+        }
         Ok(Asked::ToCome { held: self.video_or_input_on() })
     }
 
@@ -465,10 +475,10 @@ impl App {
     pub(crate) fn answer_copies(&mut self, copy: bool) {
         self.library_copies.changed = true;
         self.library_copies.allowed = copy;
-        let asked_about = |waits: &Waits| matches!(waits.wish, Wish::OnceAllowed(_));
+        let asked_about = |waits: &Waits| waits.to_come.wish == Wish::OnceAllowed;
         if copy {
             for waits in self.library_copies.waiting.iter_mut().filter(|waits| asked_about(waits)) {
-                waits.wish = Wish::ByItself;
+                waits.to_come.wish = Wish::ByItself;
             }
         } else {
             self.library_copies.waiting.retain(|waits| !asked_about(waits));
@@ -499,24 +509,22 @@ impl App {
         }
         self.leave_copies_of_nothing();
         let now = Instant::now();
-        self.drives_not_known(now);
-        if let Some(copy) = self.library_copies.leave_silent(now) {
-            let at =
-                self.library_copies.waiting.iter().position(|waits| waits.id == copy.id && waits.from == copy.from);
-            if let Some(at) = at {
-                self.went_away(at, true);
-            }
+        if let Some(copy) = self.library_copies.leave_silent(now)
+            && let Some(at) = self.library_copies.place_of(&copy)
+        {
+            self.went_away(at, &copy, true);
         }
-        let could = self.library_copies.under_way.is_some() || self.library_copies.next(now, false).is_some();
-        let held = could && self.video_or_input_on();
-        if let Some(copy) = &self.library_copies.under_way {
-            copy.watch.hold(held);
+        if self.library_copies.note_file() {
+            self.save_media_list();
         }
-        let next = self.library_copies.next(now, held).map(|waits| (waits.id, waits.from.clone(), waits.wish));
-        if let Some((id, from, wish)) = next {
-            self.begin_copy(id, from, wish);
+        let next = self.library_copies.next(now).map(|waits| (waits.id, waits.from.clone(), waits.to_come));
+        // (Asked only with something to hold: every pass of the loop comes by here.)
+        let held = (next.is_some() || self.library_copies.under_way.is_some()) && self.video_or_input_on();
+        if let Some((id, from, to_come)) = next {
+            self.begin_copy(id, from, to_come, held);
         }
-        self.look_for_gone(now);
+        let held_long = self.library_copies.hold(held, now);
+        self.say_held(held, held_long);
         if std::mem::take(&mut self.library_copies.changed) {
             self.ask_about_copies();
             let shown = self.library_copies.shown();
@@ -525,9 +533,7 @@ impl App {
                 running.home_window.request_redraw();
             }
         }
-        // (Held, it looks for itself whether the video is off: nothing else need wake the app then.)
-        let again = held.then_some(now + LOOKED_AT_EVERY);
-        self.library_copies.look_again(now).into_iter().chain(again).min()
+        self.library_copies.look_again(now)
     }
 
     /// Has the drives of the items just added looked at, on a thread, and those that go away with theirs
@@ -549,69 +555,43 @@ impl App {
         if files.is_empty() {
             return;
         }
-        let looked_at = files.clone();
-        let look = move || Ok(crate::drives::that_go(looked_at));
-        let work =
-            self.bringing.start(Vec::new(), look, |app, work, found: Result<Vec<(Uuid, PathBuf, u64)>, String>| {
-                // (Too late, they are in the queue already.)
-                if let Some(at) = app.library_copies.drives.iter().position(|look| look.work == work) {
-                    app.library_copies.drives.remove(at);
-                    app.these_go(found.unwrap_or_default());
-                }
-            });
-        self.library_copies.drives.push(DriveLook { work, until: Instant::now() + DRIVE_KNOWN_WITHIN, files });
-    }
-
-    /// A drive the system couldn't say anything of in time counts as one that goes away.
-    fn drives_not_known(&mut self, now: Instant) {
-        while let Some(at) = self.library_copies.drives.iter().position(|look| look.until <= now) {
-            let look = self.library_copies.drives.remove(at);
-            self.these_go(look.files.into_iter().map(|(id, from)| (id, from, 0)).collect());
-        }
-    }
-
-    fn these_go(&mut self, files: Vec<(Uuid, PathBuf, u64)>) {
-        if !files.is_empty() {
-            self.library_copies.add_by_themselves(files);
-            // (Compared with the bin at the next pass: one may have been deleted meanwhile.)
-            self.library_copies.list_seen = 0;
-            self.save_media_list();
-        }
-    }
-
-    /// Looks, on one thread for them all, whether the files whose drives were gone are there again.
-    fn look_for_gone(&mut self, now: Instant) {
-        let files = self.library_copies.to_look_for(now);
-        if files.is_empty() {
-            return;
-        }
-        let at = Arc::new(AtomicU64::new(0));
-        let (looks_at, paths) = (Arc::clone(&at), files.iter().map(|(_, from)| from.clone()).collect());
-        let look = move || {
-            let mut found = Vec::new();
-            for (at, (id, from)) in (0u64..).zip(files) {
-                looks_at.store(at, Relaxed);
-                if std::fs::symlink_metadata(from).is_ok() {
-                    found.push(id);
-                }
+        let look = move || Ok(crate::drives::that_go(files));
+        // (Until the system has said it, nothing is copied from there, however long that takes.)
+        self.bringing.start(Vec::new(), look, |app, _, found: Result<Vec<(Uuid, PathBuf, FileMark)>, String>| {
+            let found = found.unwrap_or_default();
+            if !found.is_empty() {
+                app.library_copies.add_by_themselves(found);
+                // (Compared with the bin at the next pass: one may have been deleted meanwhile.)
+                app.library_copies.list_seen = 0;
+                app.save_media_list();
             }
-            Ok(found)
-        };
-        let work = self.bringing.start(Vec::new(), look, |app, work, found: Result<Vec<Uuid>, String>| {
-            app.library_copies.silent.retain(|(_, waits)| *waits != work);
-            app.library_copies.look.take_if(|look| look.work == work);
-            app.library_copies.found(&found.unwrap_or_default(), Instant::now());
         });
-        self.library_copies.look = Some(Look { work, files: paths, at, silence: Silence::default() });
+    }
+
+    /// Says once that the copies have waited for a video or a live input for long (how many do), and takes it
+    /// back when they go on.
+    fn say_held(&mut self, held: bool, long: Option<u64>) {
+        let Some(running) = self.running.as_mut() else { return };
+        let notices = &mut running.home_state.notices;
+        if let Some(n) = long {
+            let said = tn(
+                "notices.copies.held",
+                n,
+                "{n} picture or video isn't in the library yet: it is copied once no video or live input is on the screens. Leave its drive in until then.",
+                "{n} pictures and videos aren't in the library yet: they are copied once no video or live input is on the screens. Leave their drive in until then.",
+                &[],
+            );
+            notices.warning(said.clone());
+            self.library_copies.held_notice = Some(said);
+        } else if !held && let Some(said) = self.library_copies.held_notice.take() {
+            notices.withdraw_warning(&said);
+        }
     }
 
     /// Asks in the notices whether so much is to be copied; the words follow what waits for the answer.
     fn ask_about_copies(&mut self) {
-        let asked_about = self.library_copies.waiting.iter().filter_map(|waits| match waits.wish {
-            Wish::OnceAllowed(size) => Some(size),
-            _ => None,
-        });
-        let question = asked_about.fold((0, 0), |(n, size), more| (n + 1, size + more));
+        let asked_about = self.library_copies.waiting.iter().filter(|waits| waits.to_come.wish == Wish::OnceAllowed);
+        let question = asked_about.fold((0, 0), |(n, size), waits| (n + 1, size + waits.size()));
         let Some(running) = self.running.as_mut() else { return };
         if std::mem::replace(&mut self.library_copies.question, question) == question {
             return;
@@ -662,21 +642,27 @@ impl App {
         }
     }
 
-    fn begin_copy(&mut self, id: Uuid, from: PathBuf, wish: Wish) {
+    fn begin_copy(&mut self, id: Uuid, from: PathBuf, to_come: ToCome, held: bool) {
         let Some(library) = crate::bible_store::data_dir() else { return };
-        // The files other items have: theirs alone.
-        let taken: Vec<PathBuf> = self.show.media().iter().map(|item| item.path.clone()).collect();
         let watch = Arc::new(Watch::default());
+        watch.hold(held);
         let (watched, copied) = (Arc::clone(&watch), from.clone());
         crate::applog::event("media", &format!("copying {} into the library", from.display()));
         let work = move || {
-            let keep_free = keeps_free(wish, fs4::total_space(&library).ok());
+            let keep_free = keeps_free(to_come.wish, fs4::total_space(&library).ok());
             // Where the pictures and videos of songs brought in go too.
             let folder = library.join("Media");
-            Ok(crate::bundle::copy_watched(&copied, &folder, &taken, &watched, keep_free, &crate::pack::free_space))
+            Ok(crate::bundle::copy_watched(
+                &copied,
+                &folder,
+                to_come.file,
+                &watched,
+                keep_free,
+                &crate::pack::free_space,
+            ))
         };
         let work =
-            self.bringing.start(Vec::new(), work, |app, work, copied: Result<Result<Placed, NotCopied>, String>| {
+            self.bringing.start(Vec::new(), work, |app, work, copied: Result<Result<Arc<Made>, NotCopied>, String>| {
                 app.copy_done(work, copied.unwrap_or_else(|why| Err(NotCopied::Failed(why))));
             });
         self.library_copies.under_way = Some(UnderWay { work, id, from, watch, silence: Silence::default() });
@@ -685,28 +671,24 @@ impl App {
 
     /// The copy of an item's file is there, or isn't. (Of one left behind, or whose item has left the bin or
     /// is somewhere else now, nothing is kept: `Made` takes its file away as it goes.)
-    fn copy_done(&mut self, work: u64, copied: Result<Placed, NotCopied>) {
-        self.library_copies.silent.retain(|(_, waits)| *waits != work);
+    fn copy_done(&mut self, work: u64, copied: Result<Arc<Made>, NotCopied>) {
+        if let Some(at) = self.library_copies.silent.iter().position(|(_, waits)| *waits == work) {
+            let (drive, _) = self.library_copies.silent.remove(at);
+            self.library_copies.is_back(&drive);
+        }
+        self.library_copies.note_file();
         let Some(copy) = self.library_copies.under_way.take_if(|copy| copy.work == work) else { return };
         self.library_copies.changed = true;
         let index = self.show.media().iter().position(|item| item.id == copy.id && item.path == copy.from);
-        let at = self.library_copies.waiting.iter().position(|waits| waits.id == copy.id && waits.from == copy.from);
-        let (Some(index), Some(at)) = (index, at) else { return };
+        let (Some(index), Some(at)) = (index, self.library_copies.place_of(&copy)) else { return };
         let why = match copied {
-            Ok(Placed::Made(made)) => {
+            Ok(made) => {
+                self.library_copies.is_back(&drive_of(&copy.from));
                 self.copy_takes_over(index, at, made.path());
                 // The bin shows it from here on.
                 made.keep();
                 return;
             }
-            Ok(Placed::There(path)) => {
-                // (Another item has come to have it meanwhile: this one is copied for itself, now.)
-                if !self.show.media().iter().any(|item| item.path == path) {
-                    self.copy_takes_over(index, at, &path);
-                }
-                return;
-            }
-            Ok(Placed::OverTheTotal | Placed::Not) => NotCopied::NoPlainFile,
             Err(why) => why,
         };
         crate::applog::event("media", &format!("{} isn't in the library: {why:?}", copy.from.display()));
@@ -716,9 +698,10 @@ impl App {
             NotCopied::Stopped => {}
             NotCopied::Changed if waits.changes < MOST_CHANGES => {
                 waits.changes += 1;
+                waits.to_come.file = None;
                 waits.after = Some(Instant::now() + AGAIN_AFTER);
             }
-            NotCopied::Gone => self.went_away(at, copy.watch.has_begun()),
+            NotCopied::Gone => self.went_away(at, &copy, false),
             why => {
                 let waits = self.library_copies.waiting.remove(at);
                 let said = why_not(&self.show.media()[index].name, &why);
@@ -730,26 +713,30 @@ impl App {
         }
     }
 
-    /// The drive of the one at this place in the queue is gone: it is copied once it is back. Said once, and
-    /// whoever waits for it needn't.
-    fn went_away(&mut self, at: usize, begun: bool) {
+    /// The drive of the one at this place in the queue is gone, or doesn't answer (`silent`): what is on it is
+    /// copied once it is back. Said once for them all, and whoever waits for one of them needn't.
+    fn went_away(&mut self, at: usize, copy: &UnderWay, silent: bool) {
+        let name = self.show.media().iter().find(|item| item.id == copy.id).map(|item| item.name.clone());
+        let said = went(&name.unwrap_or_else(|| crate::file_name(&copy.from)));
         self.library_copies.changed = true;
-        self.library_copies.pause = AGAIN_AFTER;
-        self.library_copies.look_after = Some(Instant::now() + AGAIN_AFTER);
-        let waits = &mut self.library_copies.waiting[at];
-        waits.gone = true;
-        let name = self.show.media().iter().find(|item| item.id == waits.id).map(|item| item.name.clone());
-        let said = went(&name.unwrap_or_else(|| crate::file_name(&waits.from)));
-        let tell = waits.notice.is_none() && (begun || waits.told_of);
-        if tell {
+        self.library_copies.put_off(at, silent, Instant::now());
+        let drive = drive_of(&copy.from);
+        let mut from_it: Vec<&mut Waits> =
+            self.library_copies.waiting.iter_mut().filter(|waits| waits.from.starts_with(&drive)).collect();
+        let jobs: Vec<u64> = from_it.iter_mut().flat_map(|waits| std::mem::take(&mut waits.jobs)).collect();
+        let told = from_it.iter().any(|waits| waits.notice.is_some());
+        let tell = !told && (copy.watch.seen().is_some() || from_it.iter().any(|waits| waits.told_of));
+        if let Some(waits) = from_it.last_mut().filter(|_| tell) {
             waits.notice = Some(said.clone());
         }
-        for job in std::mem::take(&mut waits.jobs) {
+        for job in jobs {
             self.finish_job(Some(job), Err(said.clone()));
         }
         if let Some(running) = self.running.as_mut().filter(|_| tell) {
             running.home_state.notices.warning(said);
         }
+        // (What could be copied may be all there now.)
+        self.say_all_copied();
     }
 
     /// The file of the item at this place is its copy from now on, and it waits no more. A video that plays
@@ -808,8 +795,7 @@ impl App {
 
     /// Said once no more can be copied for now: these need their drive no more.
     fn say_all_copied(&mut self) {
-        let goes_on = |waits: &Waits| !waits.gone && !matches!(waits.wish, Wish::OnceAllowed(_));
-        if self.library_copies.waiting.iter().any(goes_on) {
+        if self.library_copies.waiting.iter().any(Waits::goes_on) {
             return;
         }
         let done = std::mem::take(&mut self.library_copies.done);
@@ -861,57 +847,79 @@ mod tests {
             Some(UnderWay { work, id: id(number), from: from.into(), watch, silence: Silence::default() });
     }
 
-    fn next(copies: &LibraryCopies, now: Instant, held: bool) -> Option<Uuid> {
-        copies.next(now, held).map(|waits| waits.id)
+    const BY_ITSELF: ToCome = ToCome { wish: Wish::ByItself, file: None };
+
+    fn next(copies: &LibraryCopies, now: Instant) -> Option<Uuid> {
+        copies.next(now).map(|waits| waits.id)
     }
 
     #[test]
-    fn copies_go_one_after_another_and_none_begins_while_a_video_is_on() {
+    fn copies_go_one_after_another() {
         let mut copies = LibraryCopies::default();
         let now = Instant::now();
         for (number, from) in [(1, "/Volumes/Stick/a.mp4"), (2, "/Volumes/Stick/b.mp4"), (1, "/Volumes/Stick/a.mp4")] {
-            copies.add(id(number), from.into(), 5, Wish::ByItself);
+            copies.add(id(number), from.into(), BY_ITSELF);
         }
         assert_eq!(copies.waiting.len(), 2, "each once");
-        assert_eq!(next(&copies, now, true), None, "a video or a live input is on");
-        assert_eq!(next(&copies, now, false), Some(id(1)), "and it goes on by itself");
+        assert_eq!(next(&copies, now), Some(id(1)));
         copying(&mut copies, 1, "/Volumes/Stick/a.mp4", 7);
-        assert_eq!(next(&copies, now, false), None, "one at a time");
+        assert_eq!(next(&copies, now), None, "one at a time");
         let shown = Shown { under_way: Some(id(1)), waiting: vec![id(2)], ..Shown::default() };
         assert_eq!(copies.shown(), shown);
         copies.under_way = None;
         copies.waiting[0].after = Some(now + AGAIN_AFTER);
-        assert_eq!(next(&copies, now, false), Some(id(2)), "one that was changing lets the others go first");
+        assert_eq!(next(&copies, now), Some(id(2)), "one that was changing lets the others go first");
         assert_eq!(copies.look_again(now), Some(now + AGAIN_AFTER));
-        assert_eq!(next(&copies, now + AGAIN_AFTER, false), Some(id(1)));
+        assert_eq!(next(&copies, now + AGAIN_AFTER), Some(id(1)));
         // As the app quits none is begun, and they are still kept.
         copies.stopped = true;
-        assert!(next(&copies, now + AGAIN_AFTER, false).is_none() && copies.look_again(now).is_none());
-        assert_eq!(copies.to_come(id(1)), Some(Wish::ByItself));
+        assert!(next(&copies, now + AGAIN_AFTER).is_none() && copies.look_again(now).is_none());
+        assert_eq!(copies.to_come(id(1)), Some(BY_ITSELF));
     }
 
-    /// Files whose drive is gone are looked for all together, after longer and longer pauses.
+    /// While a video or a live input is on, the copy under way is held and its tile waits; that is said once
+    /// after ten minutes.
     #[test]
-    fn a_drive_that_is_gone_is_looked_for_less_and_less_often() {
+    fn copies_held_for_long_are_told_of_once() {
+        let mut copies = LibraryCopies::default();
+        let now = Instant::now();
+        copies.add(id(1), "/Volumes/Stick/a.mp4".into(), BY_ITSELF);
+        copying(&mut copies, 1, "/Volumes/Stick/a.mp4", 7);
+        assert_eq!(copies.hold(true, now), None);
+        assert_eq!((copies.shown().under_way, copies.shown().waiting), (None, vec![id(1)]));
+        assert_eq!(copies.hold(true, now + LONG_HELD / 2), None);
+        assert_eq!(copies.hold(true, now + LONG_HELD), Some(1));
+        copies.held_notice = Some("said".to_owned());
+        assert_eq!(copies.hold(true, now + LONG_HELD * 2), None, "once");
+        assert_eq!(copies.hold(false, now + LONG_HELD * 2), None);
+        assert_eq!(copies.shown().under_way, Some(id(1)), "it goes on by itself");
+    }
+
+    /// What is on a drive that is gone is tried less and less often, one file for them all; once one is
+    /// copied, the others go on.
+    #[test]
+    fn a_drive_that_is_gone_is_tried_less_and_less_often() {
         let mut copies = LibraryCopies::default();
         let mut now = Instant::now();
-        copies.go_on_with(id(1), "/Volumes/Stick/a.mp4".into(), Wish::ByItself);
-        copies.go_on_with(id(2), "/Volumes/Stick/b.mp4".into(), Wish::Asked);
-        assert_eq!(next(&copies, now, false), None, "not before their drive is seen");
-        assert_eq!(copies.to_look_for(now).len(), 2, "at a start, at once");
-        let mut pauses = Vec::new();
+        for (number, file) in [(1, "a.mp4"), (2, "b.mp4")] {
+            copies.go_on_with(id(number), Path::new("/Volumes/Stick").join(file), BY_ITSELF);
+        }
+        let (mut pauses, mut tried) = (Vec::new(), Vec::new());
         for _ in 0..7 {
-            copies.found(&[], now);
-            assert!(copies.to_look_for(now).is_empty());
-            let then = copies.look_again(now).expect("it is looked for again");
+            tried.extend(next(&copies, now));
+            copies.put_off(0, false, now);
+            assert_eq!(next(&copies, now), None, "all of that drive wait");
+            let then = copies.look_again(now).expect("it is tried again");
             pauses.push(then.duration_since(now).as_secs());
             now = then;
-            assert_eq!(copies.to_look_for(now).len(), 2, "all in one look");
         }
         assert_eq!(pauses, [10, 20, 40, 80, 160, 300, 300]);
-        copies.found(&[id(2)], now);
-        assert_eq!(next(&copies, now, false), Some(id(2)));
-        assert_eq!(copies.look_again(now), Some(now + AGAIN_AFTER), "one back: the other may follow soon");
+        assert_eq!(tried[..3], [id(1), id(2), id(1)], "in turn: one deleted from the stick holds up no other");
+        copies.add(id(3), "/Volumes/Stick/c.mp4".into(), BY_ITSELF);
+        copies.put_off(0, false, now);
+        assert_eq!(copies.shown().put_off.len(), 3);
+        copies.is_back(Path::new("/Volumes/Stick"));
+        assert!(next(&copies, now).is_some() && copies.shown().put_off.is_empty());
     }
 
     /// A share that never answers is left behind, and with it what waits on the same one; the others go on.
@@ -924,7 +932,7 @@ mod tests {
         let mut copies = LibraryCopies::default();
         let now = Instant::now();
         for (number, from) in [(1, hung), (2, same), (3, other)] {
-            copies.add(id(number), from.into(), 5, Wish::ByItself);
+            copies.add(id(number), from.into(), BY_ITSELF);
         }
         copying(&mut copies, 1, hung, 7);
         // Between two questions (held for a video, say) nothing is wrong, however long that is.
@@ -935,13 +943,14 @@ mod tests {
             assert!(copies.leave_silent(now + SILENT_FOR / 2).is_none(), "a slow answer");
             assert_eq!(copies.leave_silent(now + SILENT_FOR).map(|copy| copy.id), Some(id(1)));
         });
-        copies.waiting[0].gone = true;
-        assert_eq!(next(&copies, now, false), Some(id(3)), "the one on another drive");
-        assert!(copies.to_look_for(now).is_empty(), "nothing more is asked of the silent one");
+        copies.put_off(0, true, now);
+        assert_eq!(next(&copies, now), Some(id(3)), "the one on another drive");
+        copies.waiting.retain(|waits| waits.id != id(3));
+        assert_eq!(next(&copies, now), None, "the silent one is left alone for a while");
+        assert_eq!(next(&copies, now + SILENT_PAUSE), Some(id(2)), "and asked again without a restart");
         // Its thread has come back.
-        copies.silent.retain(|(_, work)| *work != 7);
-        assert_eq!(next(&copies, now, false), Some(id(2)));
-        assert_eq!(copies.to_look_for(now), [(id(1), PathBuf::from(hung))]);
+        copies.is_back(&drive_of(Path::new(hung)));
+        assert!(next(&copies, now) == Some(id(2)) && copies.silent.is_empty());
     }
 
     #[test]
@@ -963,23 +972,25 @@ mod tests {
     fn more_than_twenty_gigabytes_at_once_waits_for_a_yes() {
         let mut copies = LibraryCopies::default();
         let now = Instant::now();
-        let file = |number: u128, size: u64| (id(number), PathBuf::from(format!("/Volumes/Stick/{number}.mp4")), size);
+        let file = |number: u128, size: u64| {
+            (id(number), PathBuf::from(format!("/Volumes/Stick/{number}.mp4")), FileMark { size, changed: 1 })
+        };
+        let wish = |copies: &LibraryCopies, number| copies.to_come(id(number)).map(|to_come| to_come.wish);
         copies.add_by_themselves(vec![file(1, 12 * GB)]);
-        assert_eq!(next(&copies, now, false), Some(id(1)));
+        assert_eq!(next(&copies, now), Some(id(1)));
         copies.add_by_themselves(vec![file(2, 8 * GB)]);
-        assert_eq!(copies.to_come(id(2)), Some(Wish::ByItself), "twenty and no more");
+        assert_eq!(wish(&copies, 2), Some(Wish::ByItself), "twenty and no more");
         copies.add_by_themselves(vec![file(3, 1)]);
-        assert_eq!(next(&copies, now, false), None);
-        assert_eq!(copies.shown().asked_about, [id(1), id(2), id(3)]);
+        assert_eq!(next(&copies, now), None);
+        assert_eq!(copies.shown().put_off, [id(1), id(2), id(3)]);
         // One somebody asks for goes at once, and the media list keeps the others' question.
-        copies.add(id(2), "/Volumes/Stick/2.mp4".into(), 0, Wish::Asked);
-        assert_eq!(next(&copies, now, false), Some(id(2)));
-        let kept = serde_json::to_string(&copies.to_come(id(1))).unwrap();
-        assert_eq!(serde_json::from_str::<Option<Wish>>(&kept).unwrap(), Some(Wish::OnceAllowed(12 * GB)));
+        copies.add(id(2), "/Volumes/Stick/2.mp4".into(), ToCome { wish: Wish::Asked, file: None });
+        assert_eq!(next(&copies, now), Some(id(2)));
+        assert_eq!(wish(&copies, 1), Some(Wish::OnceAllowed));
         // Allowed, what is added while they are copied isn't asked about again.
         copies.allowed = true;
         copies.add_by_themselves(vec![file(4, 30 * GB)]);
-        assert_eq!(copies.to_come(id(4)), Some(Wish::ByItself));
+        assert_eq!(wish(&copies, 4), Some(Wish::ByItself));
     }
 
     #[test]
@@ -993,7 +1004,7 @@ mod tests {
 
     #[test]
     fn a_tile_says_that_it_is_copied_or_waits() {
-        let shown = Shown { under_way: Some(id(1)), waiting: vec![id(2)], asked_about: vec![id(3)] };
+        let shown = Shown { under_way: Some(id(1)), waiting: vec![id(2)], put_off: vec![id(3)] };
         let says = |number| shown.on_tile(id(number)).map(|(words, _)| words);
         assert_eq!(says(1), Some("Copying to the library"));
         assert_eq!((says(2), says(3), says(4)), (Some("Not copied yet"), Some("Not copied yet"), None));

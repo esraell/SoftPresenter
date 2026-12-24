@@ -1139,7 +1139,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   disk, a memory card or a share on the network is copied into the library's Media folder by itself, so it
   still shows when the drive is gone. It can be shown at once from the drive; when the copy is whole the item
   takes it, with its name and settings as they were. Nothing is copied while a video or a live input is on a
-  layer or screen; it goes on by itself afterwards. The tile says "Copying to the library", or "Not copied
+  layer or screen; it goes on by itself afterwards, and after ten minutes of waiting a notice says to leave the
+  drive in. The tile says "Copying to the library", or "Not copied
   yet" until its turn comes (one at a time), and when no more is to be copied the notices say so. A song,
   theme, prop or stage layout with the video in a box of its own goes on naming the file on the drive: the
   notices name it. A file on a disk built into the computer stays where it is, unless you choose
@@ -1149,7 +1150,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   that is less (never under 2 GB); with less, a notice says so and the file is shown from its drive. More than 20
   GB at once is asked about first, in the notices: Copy or Leave Them There. If the drive is taken out part way,
   or stops answering, the notices say it, nothing half copied is left, and the copying goes on once the drive is
-  back, also after a restart. Files of a folder that a media playlist follows stay in that folder.
+  back, also after a restart. Another drive of the same name with another file of that name isn't taken for it
+  (by the file's size and time); choose Copy into the Library to have that one. Files of a folder that a media playlist follows stay in that folder.
   (`library_copies.rs`; which drives count: `drives.rs`.)
 - **Media whose file isn't there.** An item the media bin had when SoftPresenter last closed
   whose file can't be read at the start is never taken out of the bin (nor out of its file, at

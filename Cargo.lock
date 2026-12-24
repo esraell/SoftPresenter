@@ -4412,7 +4412,6 @@ dependencies = [
  "rfd",
  "rodio",
  "roxmltree",
- "rustix 1.1.6",
  "rustls-webpki",
  "security-framework",
  "serde",

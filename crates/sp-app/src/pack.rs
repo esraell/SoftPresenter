@@ -1676,7 +1676,7 @@ pub(crate) fn same_contents(a: &Path, b: &Path) -> bool {
 }
 
 /// Reads until `buffer` is full or the file ends; how much was read, or `None` on an error.
-pub(crate) fn fill(from: &mut impl Read, buffer: &mut [u8]) -> Option<usize> {
+fn fill(from: &mut impl Read, buffer: &mut [u8]) -> Option<usize> {
     let mut filled = 0;
     while filled < buffer.len() {
         match from.read(&mut buffer[filled..]) {

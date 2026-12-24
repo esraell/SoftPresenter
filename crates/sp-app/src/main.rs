@@ -19575,8 +19575,8 @@ impl App {
             if entry.followed {
                 self.followed_items.insert(entry.id);
             }
-            if let Some(wish) = entry.to_library {
-                self.library_copies.go_on_with(entry.id, path.clone(), wish);
+            if let Some(to_come) = entry.to_library {
+                self.library_copies.go_on_with(entry.id, path.clone(), to_come);
             }
         }
         let loaded_files = self.show.media().len();
