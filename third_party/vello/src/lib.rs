@@ -1144,6 +1144,19 @@ impl Renderer {
         }
     }
 
+    /// SoftPresenter: lets go of what the resolver keeps of the last frame drawn (its pictures,
+    /// until the next frame that has any late-bound resource), for a caller that shows nothing now
+    /// without drawing it here. As a frame of one gradient no one can see would, but nothing is
+    /// sent to the GPU, which itself holds what frames under way use until they have left it.
+    pub fn forget_last_frame(&mut self) {
+        let mut scene = Scene::new();
+        let unseen = peniko::Gradient::new_linear((0.0, 0.0), (1.0, 0.0))
+            .with_stops([peniko::Color::TRANSPARENT, peniko::Color::TRANSPARENT]);
+        let dot = kurbo::Rect::new(0.0, 0.0, 1.0, 1.0);
+        scene.fill(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, &unseen, None, &dot);
+        let _ = self.resolver.resolve(scene.encoding(), &mut Vec::new());
+    }
+
     /// SoftPresenter: call when nothing more will be drawn for a while. If the atlas is larger
     /// than `side` pixels (a power of two), it is let go and an empty one of `side` is made in
     /// its place at once, so the next picture finds a texture ready and only has itself to send.

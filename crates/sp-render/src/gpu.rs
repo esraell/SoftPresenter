@@ -1449,6 +1449,9 @@ impl Painter {
             && (texture.width(), texture.height()) == (w, h)
         {
             clear(device, queue, target, base_color == Color::TRANSPARENT);
+            // (Its copies of the last scene's pictures would keep their textures until it paints
+            // again. The GPU has its own hold on those it still draws from.)
+            self.renderer.forget_last_frame();
             self.forget_unused_moving_pictures(scene, false);
             return Ok(());
         }
