@@ -27976,6 +27976,30 @@ fn a_picture_from_a_stick_is_copied_into_the_library_and_shows_without_it() {
     copy.quit().assert_clean(&run);
 }
 
+/// A large picture that is up while it is copied into the library stays sharp: its copy is the same file, so
+/// it isn't read for the screens again.
+#[test]
+fn a_picture_on_the_screens_stays_sharp_as_its_copy_takes_over() {
+    let name = "a_picture_on_the_screens_stays_sharp_as_its_copy_takes_over";
+    let Some(run) = Run::new(name) else { return };
+    let large = run.file("Large.png");
+    image::RgbImage::from_pixel(3000, 1688, image::Rgb([30, 90, 200])).save(&large).expect("a large picture");
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &large.to_string_lossy()]);
+    copy.ok(&["media", "show", "Large.png"]);
+    let sharp = "full-size picture on screen";
+    wait_for_log(&run, 0, sharp, Duration::from_secs(60));
+    copy.ok(&["media", "copy", "Large.png"]);
+    assert_eq!(bin_item(&copy, 0)["in_library"], true);
+    // The copy's picture has been read once a picture added after it has, and a moment more.
+    write_png(&run.file("Blue.png"), [20, 20, 220]);
+    copy.ok(&["media", "add", &run.file("Blue.png").to_string_lossy()]);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(run.log().matches(sharp).count(), 1, "read once{}", run.context());
+    assert_eq!(copy.status()["media"], "Large.png");
+    copy.quit().assert_clean(&run);
+}
+
 /// Two items with the same video, each with a start of its own: each gets a copy of its own and keeps its
 /// name and its start, also over a restart. Nothing is copied while a video is on; it goes on by itself.
 #[test]

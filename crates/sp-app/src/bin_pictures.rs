@@ -812,10 +812,11 @@ impl BinPictures {
                 self.small_coming.remove(&id);
                 // Another file than the one read before, even if what came between was refused.
                 let before = self.files.get(&id).copied();
-                if before.is_some() && read.file.is_some() && before != read.file {
+                if before.zip(read.file).is_some_and(|(before, now)| !before.same_file(now)) {
                     self.changed.insert(id);
                 }
-                // The same one: its drive was away, and its kept full-size picture is still good.
+                // The same one: its drive was away, or this is its copy in the library, and its kept
+                // full-size picture is still good.
                 let same = before.is_some() && read.file.is_some() && !self.changed.contains(&id);
                 self.files.extend(read.file.map(|file| (id, file)));
                 self.stored.extend(read.stored.map(|size| (id, size)));
@@ -971,6 +972,24 @@ mod tests {
         assert_eq!(pictures.full_kept().len(), 1, "refused, what there is stays");
         assert_eq!(read(&mut pictures, 9), (0, true), "another file");
         assert_eq!(read(&mut pictures, 9), (0, false), "said once");
+    }
+
+    /// A stick keeps the times of its files less exactly than the computer's disk: the copy of a picture in
+    /// the library is the same file all the same, and so is a stick's of one from the computer.
+    #[test]
+    fn a_time_kept_less_exactly_is_the_same_files() {
+        let stamp = |len: u64, changed: u64| -> Stamp {
+            serde_json::from_value(serde_json::json!({"len": len, "changed": changed})).unwrap()
+        };
+        let exact = stamp(5, 1_766_000_001_234_567_890);
+        for kept in [1_766_000_001_234_567_800, 1_766_000_001_230_000_000, 1_766_000_001_000_000_000] {
+            assert!(exact.same_file(stamp(5, kept)) && stamp(5, kept).same_file(exact), "{kept}");
+        }
+        assert!(exact.same_file(stamp(5, 1_766_000_000_000_000_000)), "FAT, down to two seconds");
+        assert!(exact.same_file(stamp(5, 1_766_000_002_000_000_000)), "and up");
+        assert!(!exact.same_file(stamp(5, 1_766_000_004_000_000_000)));
+        assert!(!exact.same_file(stamp(6, 1_766_000_001_234_567_890)), "another size");
+        assert!(!exact.same_file(stamp(5, 1_766_000_001_734_567_891)), "saved again half a second later");
     }
 
     fn picture(side: u32) -> Picture {
