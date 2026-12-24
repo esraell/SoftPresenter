@@ -1796,10 +1796,7 @@ fn draw_slides(
                                 .corner_radius(ROUND)
                                 .paint_at(ui, picture);
                             if overflow {
-                                // Its words don't fit their box: take care.
-                                let mark = picture.right_top() + vec2(-14.0, 14.0);
-                                ui.painter().circle_filled(mark, 9.0, crate::studio::CARE);
-                                ui.painter().text(mark, Align2::CENTER_CENTER, "!", semibold(13.0), Color32::BLACK);
+                                mark_does_not_fit(ui, picture);
                             }
                         }
                         None => ui.ctx().request_repaint(),
@@ -2030,6 +2027,14 @@ fn draw_slides(
         });
         paint_drag_ghost(ui, texture.map(|(texture, _)| texture), drag.slides.len());
     }
+}
+
+/// The mark on a slide's picture whose words don't fit their box: take care. The same wherever
+/// a slide is pictured (the slides, the Edit view's list, the Bible's pictures).
+pub fn mark_does_not_fit(ui: &egui::Ui, picture: Rect) {
+    let mark = picture.right_top() + vec2(-14.0, 14.0);
+    ui.painter().circle_filled(mark, 9.0, crate::studio::CARE);
+    ui.painter().text(mark, Align2::CENTER_CENTER, "!", semibold(13.0), Color32::BLACK);
 }
 
 /// What a slide's strip names it: its group, and its label after a dot when it has one (the
@@ -3345,10 +3350,7 @@ pub fn found_grid(
                     Some((texture, overflow)) => {
                         egui::Image::from_texture((texture, picture.size())).corner_radius(ROUND).paint_at(ui, picture);
                         if overflow {
-                            // Its words don't fit their box: take care.
-                            let mark = picture.right_top() + vec2(-14.0, 14.0);
-                            ui.painter().circle_filled(mark, 9.0, crate::studio::CARE);
-                            ui.painter().text(mark, Align2::CENTER_CENTER, "!", semibold(13.0), Color32::BLACK);
+                            mark_does_not_fit(ui, picture);
                         }
                     }
                     None => ui.ctx().request_repaint(),

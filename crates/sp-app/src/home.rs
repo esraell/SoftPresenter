@@ -31,7 +31,7 @@ mod song_report_sheet;
 pub use settings::Pane;
 #[cfg(test)]
 pub use settings::settings_ui;
-pub use slides::{arrangement_name, chorus_after_name};
+pub use slides::{arrangement_name, chorus_after_name, mark_does_not_fit};
 use slides::{found_grid, slide_area, slide_grid};
 pub use song_report_sheet::SongReportSheet;
 
@@ -7124,9 +7124,14 @@ fn slide_list(
                     ui.painter().rect_filled(places.picture, LIST_PICTURE_CORNER, Color32::BLACK);
                     let of = if movable { ThumbOf::Slide(slide) } else { ThumbOf::BibleSlide(slide) };
                     match thumb(of) {
-                        Some((texture, _)) => egui::Image::from_texture((texture, places.picture.size()))
-                            .corner_radius(LIST_PICTURE_CORNER)
-                            .paint_at(ui, places.picture),
+                        Some((texture, overflow)) => {
+                            egui::Image::from_texture((texture, places.picture.size()))
+                                .corner_radius(LIST_PICTURE_CORNER)
+                                .paint_at(ui, places.picture);
+                            if overflow {
+                                mark_does_not_fit(ui, places.picture);
+                            }
+                        }
                         None => ui.ctx().request_repaint(),
                     }
                     // A slide switched off stays in the song but is stepped over: it is dimmed.
@@ -12207,9 +12212,7 @@ fn bible_preview(
     if !sample && own.end <= slides.len() && !own.is_empty() {
         slides = slides[own].to_vec();
     }
-    let mut picture = |slide: Option<&&sp_model::Slide>| {
-        slide.and_then(|slide| thumb(ThumbOf::BibleSlide(slide))).map(|(texture, _)| texture)
-    };
+    let mut picture = |slide: Option<&&sp_model::Slide>| slide.and_then(|slide| thumb(ThumbOf::BibleSlide(slide)));
     let first = picture(slides.first());
     let last = if slides.len() > 1 { picture(slides.last()) } else { None };
     let name = if sample { passage.title.clone() } else { page.shown.clone() };
@@ -19563,6 +19566,17 @@ mod tests {
         state: &mut HomeState,
         events: Vec<Event>,
     ) -> (egui::FullOutput, Option<SlideRef>) {
+        slide_column_with(ctx, show, state, events, |_| None)
+    }
+
+    /// [`slide_column`], with the pictures `drawn` gives for its slides.
+    fn slide_column_with(
+        ctx: &egui::Context,
+        show: &Show,
+        state: &mut HomeState,
+        events: Vec<Event>,
+        drawn: impl Fn(&sp_model::Slide) -> Option<(egui::TextureId, bool)>,
+    ) -> (egui::FullOutput, Option<SlideRef>) {
         let raw = RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 2400.0))),
             time: Some(ctx.input(|input| input.time) + 0.05),
@@ -19576,11 +19590,30 @@ mod tests {
             ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 let head = slide_list_head(ui, show, state, at, false);
-                let list = slide_list(ui, show, state, &mut |_| None, at);
+                let mut thumb = |of: ThumbOf| match of {
+                    ThumbOf::Slide(slide) => drawn(slide),
+                    _ => None,
+                };
+                let list = slide_list(ui, show, state, &mut thumb, at);
                 asked = head.or(list);
             });
         });
         (output, asked)
+    }
+
+    #[test]
+    fn a_slide_whose_words_dont_fit_is_marked_in_the_edit_views_list_too() {
+        let (show, mut state) = song_open(&[("Verse", 3)], 0);
+        let ctx = crate::studio::tests::styled();
+        let long = show.presentations()[0].slides().nth(1).expect("a second slide").1.id;
+        for fits in [true, false] {
+            let (output, _) = slide_column_with(&ctx, &show, &mut state, vec![], |slide| {
+                Some((egui::TextureId::User(1), !fits && slide.id == long))
+            });
+            let marked = crate::studio::tests::place_of(&output, "!").is_some();
+            output.drop_without_applying_deltas();
+            assert_eq!(marked, !fits);
+        }
     }
 
     /// Where the slides' column draws `words`.
