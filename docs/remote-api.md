@@ -2170,7 +2170,8 @@ Remote Control next starts. The answer comes once the app has read the picture: 
 read is taken out of the bin and deleted, and the answer names it and says why. A file that takes
 longer than 20 seconds to read is answered `200` with `"reading": true` in `data` ("was sent, and is
 still being read"). While one is being read the device may send its next. A file sent never joins the media playlist open in the app's window. There is no largest file: one of any size is taken while 2 GB stay
-free on the disk, counting the files under way.
+free on the disk, counting the files under way. A picture may have 200 million pixels at most; a
+larger one is added at the computer.
 
 `POST /api/media/upload?check` with `X-SP-Size: <bytes>` and the file's first 64 bytes as the
 body asks everything but the sending: a page asks first, so a file that would be refused is
