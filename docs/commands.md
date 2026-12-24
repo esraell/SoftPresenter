@@ -224,7 +224,7 @@ its number but not its name, say, or a transition with no direction.
 | `media-playlist stop` | `media-playlist stop` | Stop the media playlist playing. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `audio play` | `audio play Prelude` | Play a track. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `audio pause` | `audio pause` | Pause the track, or play it on, as the play/pause button does. | Computer, Control, Buttons, Room | What is on screen or playing |
-| `audio pause` | `audio pause on` | Pause the track (on), or play it on (off). | Computer, Control, Buttons | What is on screen or playing |
+| `audio pause` | `audio pause on` | Pause the track (on), or play it on (off). | Computer, Control, Buttons, Room | What is on screen or playing |
 | `audio stop` | `audio stop` | Stop the track. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `audio volume` | `audio volume 80` | The audio player's volume. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `audio mute` | `audio mute on` | Mute the audio player, or not. | Computer, Control, Buttons, Room | What is on screen or playing |
@@ -463,6 +463,7 @@ its number but not its name, say, or a transition with no direction.
 | `notices answer` | `notices answer 1 outside:reload` | Answer a question, as its button does. | Computer, Control, Room | Something kept |
 | `notices answer` | `notices answer 1 mirror:allow` | Let a device show its screen, or not, as the question's button does. | Computer | A setting |
 | `notices answer` | `notices answer 1 keychain:try-again` | Read the saved sign-ins macOS kept from SoftPresenter again, as the entry's Try Again does. | Computer | The app or the computer |
+| `notices answer` | `notices answer 1 camera:settings` | Open the computer's camera settings, or restart SoftPresenter, as the notice's keys do. | Computer | The app or the computer |
 | `notices answer` | `notices answer 1 reports:on` | Send anonymous reports, or not, as the question's button does. | Computer | A setting |
 | `notices answer` | `notices answer 1 agent:allow` | Allow an AI assistant's command that waits on a yes in the window, or not, as the question's button does. | Computer | A setting |
 | `notices seen` | `notices seen` | Mark every notice seen, as closing the list does. | Computer, Control, Room | What is on screen or playing |
@@ -577,9 +578,11 @@ its number but not its name, say, or a transition with no direction.
 | `songs report` | `songs report` | Song use totals for inclusive dates. | Computer, Control, Room, Assistants | Nothing |
 | `songs find` | `songs find` | Look for songbooks, libraries and song files on this computer; nothing comes in. | Computer | Nothing |
 | `songs find` | `songs find --import 1 2` | Bring in the new songs of those found, each into a library of its name. | Computer | Adds something new |
+| `songs find` | `songs find --report` | What the last import of songs found brought, what to look at and what stayed behind. | Computer | Nothing |
+| `songs find` | `songs find --undo` | Take that import back: the songs nobody changed or used since. | Computer | Deletes, or takes out of a list |
 | `song reload` | `song reload "Amazing Grace"` | Read a song again from its file, if changed outside the app. | Computer, Control, Room | Something kept |
 | `song reload` | `song reload` | Read every song again from its file, and the songs put in the Songs folder. | Computer | Something kept |
-| `song keep` | `song keep "Amazing Grace"` | Save SoftPresenter's version over a file changed outside it. | Computer, Control, Room | Something kept |
+| `song keep` | `song keep "Amazing Grace"` | Save SoftPresenter's version over a file changed outside it. | Computer, Control, Room | Something kept; nothing takes it back |
 | `song export` | `song export "Amazing Grace" --to grace.sppack` | A song pack of songs, and a playlist, to open on another computer. | Computer | Adds something new |
 | `song import` | `song import grace.sppack --keep-both` | A song pack's songs; ones already here are skipped unless told. | Computer | Adds something new |
 | `job` | `job 1` | How a job is going, or how it went. | Computer, Control, Buttons, Room, Assistants | Nothing |
@@ -625,7 +628,7 @@ its number but not its name, say, or a transition with no direction.
 | `room attach` | `room attach 192.168.1.50:4316 --code 123456 --check 3FA2-0B1C-9D4E-77AA` | Attach a SoftPresenter Room box once; it follows this computer's screens whenever both are on. | Computer | A setting |
 | `room release` | `room release Hall` | Let go of a room: it keeps its picture, and its phone may run it, until this computer takes control again. | Computer | A setting |
 | `room take` | `room take Hall` | Take control of a room let go: it follows this computer's screens again. | Computer | A setting |
-| `room detach` | `room detach Hall` | Let a room go; the box forgets this computer if it is connected. | Computer | A setting |
+| `room detach` | `room detach Hall` | Let a room go; the box forgets this computer if it is connected. | Computer | A setting; nothing takes it back |
 | `room main` | `room main` | At a Room box: the main computer paired with it, and whether it follows it. | Computer, Admin | Nothing |
 | `room main disconnect` | `room main disconnect` | At a Room box: stop following the main computer and show the box's own screens; it stays paired. | Computer, Admin | A setting |
 | `room main connect` | `room main connect` | At a Room box: let it follow its main computer again. | Computer, Admin | A setting |

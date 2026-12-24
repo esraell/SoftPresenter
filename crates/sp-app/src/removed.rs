@@ -60,9 +60,9 @@ pub struct RemovedItems {
 }
 
 impl RemovedItems {
-    /// As [`Removed::forget_songs`]; `puts_back` is whether taking the step puts its items into
+    /// As [`Removed::forget_gone`]; `puts_back` is whether taking the step puts its items into
     /// the playlist, not out of it.
-    fn forget_songs(&mut self, gone: &GoneSongs, places: &mut [TheirPlaces], puts_back: bool) -> bool {
+    fn forget_gone(&mut self, gone: &impl Gone, places: &mut [TheirPlaces], puts_back: bool) -> bool {
         // Its playlist by its name, the one at its place first: it may have been moved among the
         // playlists since, and moved back before the step is taken. When it can't be told, the
         // step's places can't be put right either: then it names no playlist, so taking it says
@@ -76,7 +76,7 @@ impl RemovedItems {
             self.playlist = usize::MAX;
         }
         let all: Vec<usize> = self.items.iter().map(|(at, _)| *at).collect();
-        // Where the songs' items are while this step's items are in the playlist, its own included.
+        // Where the items that name what is gone are while this step's items are in the playlist, its own included.
         let mut theirs: Vec<usize> =
             self.items.iter().filter(|(_, item)| gone.names(item)).map(|(at, _)| *at).collect();
         let others = found.map(|at| &mut places[at].at);
@@ -103,6 +103,44 @@ impl RemovedItems {
     }
 }
 
+/// What goes for good, so that no step of Undo or Redo is to bring it back: songs being deleted
+/// ([`GoneSongs`]), or files the media bin turned away ([`GoneMedia`]).
+pub trait Gone {
+    /// Whether an item of a playlist names one of them.
+    fn names(&self, item: &Item) -> bool;
+
+    /// Whether the song at this place is one of them.
+    fn has_song(&self, _song: usize) -> bool {
+        false
+    }
+
+    /// Whether this key of a library's list names one of them.
+    fn names_key(&self, _key: &str) -> bool {
+        false
+    }
+
+    /// Where their items are in each playlist, in order.
+    fn places_in(&self, services: &Services) -> Vec<TheirPlaces> {
+        services.list.iter().map(|list| self.places_of(list)).collect()
+    }
+
+    fn places_of(&self, list: &Service) -> TheirPlaces {
+        let at = (0..list.items.len()).filter(|at| self.names(&list.items[*at])).collect();
+        TheirPlaces { name: list.name.clone(), at }
+    }
+}
+
+/// Files added to the media bin by hand that couldn't be read, by their items' ids: they were never let
+/// into it, so what they were put in meanwhile lets go of them. (The media playlists and their steps do
+/// as the items leave the bin: [`Removed::forget_media`].)
+pub struct GoneMedia<'a>(pub &'a [Uuid]);
+
+impl Gone for GoneMedia<'_> {
+    fn names(&self, item: &Item) -> bool {
+        matches!(item, Item::Media { id, .. } if self.0.contains(id))
+    }
+}
+
 /// Songs being deleted for good, while the song list still has them: which items name one of
 /// them, told as opening an item finds its song ([`SongFinder`]). So an item saved under a song's
 /// title goes with it, one that means another song of that title stays, and so does one whose
@@ -126,38 +164,26 @@ impl<'a> GoneSongs<'a> {
         titles.retain(|title| !stay.contains(title));
         GoneSongs { songs, finder, titles }
     }
+}
 
-    /// Whether the song at this place is one of them.
-    pub fn has(&self, song: usize) -> bool {
+impl Gone for GoneSongs<'_> {
+    fn names(&self, item: &Item) -> bool {
+        matches!(item, Item::Song { key, .. } if self.names_key(key))
+    }
+
+    fn has_song(&self, song: usize) -> bool {
         self.songs.contains(&song)
     }
 
-    fn named(&self, key: &str) -> bool {
+    fn names_key(&self, key: &str) -> bool {
         match self.finder.find(key) {
-            Some(at) => self.has(at),
+            Some(at) => self.has_song(at),
             None => key.strip_prefix("title:").is_some_and(|title| self.titles.contains(title)),
         }
     }
-
-    fn names(&self, item: &Item) -> bool {
-        matches!(item, Item::Song { key, .. } if self.named(key))
-    }
-
-    fn places(&self, items: &[Item]) -> Vec<usize> {
-        (0..items.len()).filter(|at| self.names(&items[*at])).collect()
-    }
-
-    /// Where their items are in each playlist, in order.
-    pub fn places_in(&self, services: &Services) -> Vec<TheirPlaces> {
-        services.list.iter().map(|list| self.places_of(list)).collect()
-    }
-
-    fn places_of(&self, list: &Service) -> TheirPlaces {
-        TheirPlaces { name: list.name.clone(), at: self.places(&list.items) }
-    }
 }
 
-/// Where the items of songs being deleted are in a playlist, in order, with the playlist's name,
+/// Where the items of what goes for good are in a playlist, in order, with the playlist's name,
 /// which is how a step knows it again.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TheirPlaces {
@@ -991,15 +1017,27 @@ impl Removed {
         }
     }
 
-    /// Takes the items of songs being deleted for good out of the step, so Undo (or Redo, for a
+    /// Whether an item the step holds names what goes for good.
+    pub fn names(&self, gone: &impl Gone) -> bool {
+        use crate::file_import::Added;
+        let items = |items: &RemovedItems| items.items.iter().any(|(_, item)| gone.names(item));
+        match self {
+            Removed::Items(taken) => items(taken),
+            Removed::Playlist { playlist, .. } => !gone.places_of(playlist).at.is_empty(),
+            Removed::Import(added) => matches!(&**added, Added::Playlist(added) if items(added)),
+            _ => false,
+        }
+    }
+
+    /// Takes the items of what goes for good out of the step, so Undo (or Redo, for a
     /// step to `redo`) brings none of them back, and moves the places of its other items past
     /// them. `places` are where such items are in each playlist as the playlists are before this
     /// step is taken; they are left as they are after it, for the step before it. False when
     /// nothing is left of the step.
-    pub fn forget_songs(&mut self, gone: &GoneSongs, places: &mut Vec<TheirPlaces>, redo: bool) -> bool {
+    pub fn forget_gone(&mut self, gone: &impl Gone, places: &mut Vec<TheirPlaces>, redo: bool) -> bool {
         use crate::file_import::Added;
         match self {
-            Removed::Items(items) => items.forget_songs(gone, places, !redo),
+            Removed::Items(items) => items.forget_gone(gone, places, !redo),
             Removed::Playlist { at, playlist } => {
                 let theirs = gone.places_of(playlist);
                 if !theirs.at.is_empty() {
@@ -1013,22 +1051,113 @@ impl Removed {
                 true
             }
             Removed::Library { library, .. } => {
-                library.songs.retain(|key| !gone.named(key));
+                library.songs.retain(|key| !gone.names_key(key));
                 true
             }
             // Adds: Redo puts the songs in, Undo takes them out.
             Removed::Import(added) => match added.as_mut() {
-                Added::Playlist(items) => items.forget_songs(gone, places, redo),
+                Added::Playlist(items) => items.forget_gone(gone, places, redo),
                 Added::Library { songs, .. } => {
-                    songs.retain(|key| !gone.named(key));
+                    songs.retain(|key| !gone.names_key(key));
                     !songs.is_empty()
                 }
                 Added::AllSongs(songs) => {
-                    songs.retain(|at| !gone.has(*at));
+                    songs.retain(|at| !gone.has_song(*at));
                     !songs.is_empty()
                 }
+                Added::Whole(whole) => whole.forget(|at| gone.has_song(at), |key| gone.names_key(key)),
             },
             _ => true,
+        }
+    }
+
+    /// Takes a file whose item is deleted from the media bin for good out of the step, so Undo (or Redo,
+    /// for a step to `redo`) doesn't put it back in a media playlist, and moves the places of its other
+    /// files past it. `places` is where the file is in each media playlist (by its id) as they are before
+    /// this step is taken, and is left as it is after it. False when nothing is left of the step.
+    pub fn forget_media(&mut self, file: &std::path::Path, places: &mut HashMap<Uuid, usize>, redo: bool) -> bool {
+        let Removed::MediaPlaylistFiles { playlist, files, .. } = self else { return true };
+        let all: Vec<usize> = files.iter().map(|(at, _)| *at).collect();
+        // Where it is while this step's files are in the playlist.
+        let own = files.iter().find(|(_, have)| have == file).map(|(at, _)| *at);
+        let at = own.or_else(|| {
+            let now = places.get(playlist).copied()?;
+            Some(if redo { now } else { place_after_putting_back(now, &all) })
+        });
+        let Some(at) = at else { return true };
+        let after = if redo { crate::service::place_after_taking_out(at, &all) } else { Some(at) };
+        match after {
+            Some(after) => places.insert(*playlist, after),
+            None => places.remove(playlist),
+        };
+        files.retain(|(_, have)| have != file);
+        for (place, _) in files.iter_mut().filter(|(place, _)| *place > at) {
+            *place -= 1;
+        }
+        !files.is_empty()
+    }
+
+    /// Whether Undo or Redo of the step can bring back an object that shows this file.
+    pub fn shows_file(&self, path: &std::path::Path) -> bool {
+        let on = |slide: &sp_model::Slide| crate::images::on_slide(slide, path);
+        let of = |template: &ThemeTemplate| template.objects.iter().any(|o| crate::images::shows_file(o, path));
+        match self {
+            Removed::Prop { prop, .. } => on(&prop.slide),
+            Removed::PropDesign { was, now, .. } | Removed::PropLinks { was, now, .. } => on(was) || on(now),
+            Removed::StageLayout { layout, .. } => of(layout),
+            Removed::Template { template, version, .. } => {
+                of(template) || version.as_ref().is_some_and(|(_, version)| version.templates.iter().any(of))
+            }
+            Removed::Version { version, .. } => version.templates.iter().any(of),
+            Removed::Objects { of: changed, .. } => match &**changed {
+                ObjectsOf::Prop { was, now, .. } => on(was) || on(now),
+                ObjectsOf::StageLayout { was, now, .. } | ObjectsOf::Template { was, now, .. } => of(was) || of(now),
+            },
+            // (An import's songs stay among the show's. The Backdrop has a copy of its own.)
+            Removed::Items(_)
+            | Removed::Playlist { .. }
+            | Removed::Library { .. }
+            | Removed::AudioPlaylist { .. }
+            | Removed::Timer { .. }
+            | Removed::LiveValue { .. }
+            | Removed::Message { .. }
+            | Removed::Macro { .. }
+            | Removed::MediaPlaylistFiles { .. }
+            | Removed::Samples(_)
+            | Removed::Import(_)
+            | Removed::Backdrop { .. } => false,
+        }
+    }
+
+    /// Whether a command may put this back as it was (`back`), or do it again: refused when that
+    /// would delete the prop, stage layout or template open in the editor, or the box held there, or
+    /// a prop, layout, message, timer or macro whose name or words are being typed.
+    pub fn leaves_open(&self, state: &HomeState, themes: &[sp_model::Theme], back: bool) -> Result<(), String> {
+        let in_theme = |id: Uuid| {
+            let Some(mut after) = themes.iter().find(|theme| theme.id == id).cloned() else { return Ok(()) };
+            self.redo_in_theme(&mut after, back).map_or(Ok(()), |_| state.leaves_open_template(&after))
+        };
+        match self {
+            Removed::Prop { prop, .. } if !back => state.leaves_open_item(prop.id, &prop.name),
+            Removed::StageLayout { layout, .. } if !back => state.leaves_open_item(layout.id, &layout.name),
+            Removed::Message { message, .. } if !back => state.leaves_open_item(message.id, &message.name),
+            Removed::Timer { timer, .. } if !back => state.leaves_open_item(timer.id, &timer.name),
+            Removed::Macro { made, .. } if !back => state.leaves_open_item(made.id, &made.name),
+            Removed::PropDesign { prop, name, was, now } | Removed::PropLinks { prop, name, was, now } => {
+                state.keeps_box_of_item(*prop, name, if back { was } else { now })
+            }
+            Removed::Template { theme, .. } | Removed::Version { theme, .. } => in_theme(*theme),
+            Removed::Objects { name, of } => match &**of {
+                ObjectsOf::Prop { prop, was, now } => {
+                    state.keeps_box_of_item(*prop, name, if back { was } else { now })
+                }
+                ObjectsOf::StageLayout { layout, was, now } => {
+                    let after = crate::stage::as_slide(if back { was } else { now });
+                    state.keeps_box_of_item(*layout, name, &after)
+                }
+                ObjectsOf::Template { theme, .. } => in_theme(*theme),
+            },
+            _ => Ok(()),
         }
     }
 
@@ -1086,16 +1215,7 @@ fn redo_objects(state: &mut HomeState, of: &ObjectsOf, back: bool) -> bool {
             if state.props[at].slide != **from {
                 return false;
             }
-            state.props[at].slide = (**to).clone();
-            state.props_changed = true;
-            let open_there = state
-                .editing
-                .as_ref()
-                .is_some_and(|draft| draft.at.presentation == crate::props::PROP_SLOT && draft.at.slide == at);
-            if open_there {
-                state.editing = crate::studio::prop_draft(state, at);
-            }
-            true
+            state.redesign_prop(at, (**to).clone(), false).is_some()
         }
         ObjectsOf::StageLayout { layout, was, now } => {
             let (from, to) = if back { (now, was) } else { (was, now) };
@@ -1107,8 +1227,8 @@ fn redo_objects(state: &mut HomeState, of: &ObjectsOf, back: bool) -> bool {
             state.stage_layouts_changed = true;
             let open_there =
                 state.editing.as_ref().is_some_and(|d| crate::stage_editor::is_stage(d) && d.at.slide == at);
-            if open_there {
-                state.editing = crate::stage_editor::draft(state, at);
+            if open_there && let Some(open) = state.editing.take() {
+                state.editing = crate::stage_editor::draft(state, at).map(|draft| draft.going_on(&open));
             }
             true
         }
@@ -1287,23 +1407,24 @@ impl HomeState {
     }
 
     /// Gives a prop what it shows now (`slide`), to be saved; the Edit view, open on it, shows
-    /// it as it now is. With `on_screen`, a prop on the screens shows it at once, keeping its
+    /// it as it now is, with what is typed there going on. With `on_screen`, a prop on the screens shows it at once, keeping its
     /// time there (as a slide on screen does a change made from the command line); otherwise it
-    /// shows there once it is shown again, as the window's own changes do.
-    pub fn redesign_prop(&mut self, at: usize, slide: sp_model::Slide, on_screen: bool) {
-        let Some(prop) = self.props.get_mut(at) else { return };
-        prop.slide = slide;
+    /// shows there once it is shown again, as the window's own changes do. What it showed before;
+    /// `None` when there is no such prop.
+    pub fn redesign_prop(&mut self, at: usize, slide: sp_model::Slide, on_screen: bool) -> Option<sp_model::Slide> {
+        let prop = self.props.get_mut(at)?;
+        let was = std::mem::replace(&mut prop.slide, slide);
         self.props_changed = true;
         if on_screen && let Some((live, _)) = self.props_live.iter_mut().find(|(live, _)| live.id == prop.id) {
             live.slide = prop.slide.clone();
         }
-        let open_there = self
-            .editing
-            .as_ref()
-            .is_some_and(|draft| draft.at.presentation == crate::props::PROP_SLOT && draft.at.slide == at);
-        if open_there {
-            self.editing = crate::studio::prop_draft(self, at);
+        let open_there = |draft: &mut crate::editor::EditDraft| {
+            draft.at.presentation == crate::props::PROP_SLOT && draft.at.slide == at
+        };
+        if let Some(open) = self.editing.take_if(open_there) {
+            self.editing = crate::studio::prop_draft(self, at).map(|draft| draft.going_on(&open));
         }
+        Some(was)
     }
 
     /// Deletes a prop, by its place; it comes off the screens if it is showing, and the Edit
@@ -1333,6 +1454,7 @@ impl HomeState {
             crate::showstate::overlay("prop", false, prop.id, &prop.name);
         }
         self.props_live.retain(|(live, _)| live.id != prop.id);
+        self.prop_rename.take_if(|(id, _)| *id == prop.id);
         self.props_changed = true;
         if editing_props {
             if self.props.is_empty() {
@@ -1375,6 +1497,21 @@ impl HomeState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A prop's name being typed ends when that prop goes, open in the editor or not: with no field
+    /// left to end it, every key would go on as typing. Another prop going leaves it.
+    #[test]
+    fn a_props_name_being_typed_ends_only_with_its_own_prop() {
+        let props = ["Logo", "Banner", "Clock"].into_iter().map(|name| crate::props::Prop::new(name.to_owned()));
+        let mut state = HomeState { props: props.collect(), ..HomeState::default() };
+        state.editing = crate::studio::prop_draft(&state, 0);
+        let typed = Some((state.props[1].id, "Half a na".to_owned()));
+        state.prop_rename.clone_from(&typed);
+        assert!(state.take_prop(2).is_some());
+        assert_eq!(state.prop_rename, typed, "another one gone");
+        assert!(state.take_prop(1).is_some());
+        assert_eq!(state.prop_rename, None);
+    }
 
     /// Deleting media names every place that still uses it, once each, before it is gone.
     #[test]
@@ -1534,27 +1671,39 @@ mod tests {
         // To undo: they are in the playlist now, Beta at 0 and 2; before it, Beta was at 0.
         let list = |at: &[usize]| vec![TheirPlaces { name: "Service".to_owned(), at: at.to_vec() }];
         let (mut step, mut places) = (import(Added::Playlist(added())), list(&[0, 2]));
-        assert!(step.forget_songs(&gone, &mut places, false));
+        assert!(step.forget_gone(&gone, &mut places, false));
         assert_eq!((left(&step), places), ((vec![0, 2], Some(2)), list(&[0])));
         // To redo: they aren't; after it, Beta would be at 0 and 2.
         let (mut step, mut places) = (import(Added::Playlist(added())), list(&[0]));
-        assert!(step.forget_songs(&gone, &mut places, true));
+        assert!(step.forget_gone(&gone, &mut places, true));
         assert_eq!((left(&step), places), ((vec![0, 2], Some(2)), list(&[0, 2])));
         // Into a library, and into All Presentations.
         let id = Uuid::new_v4();
         let keys = |keys: &[&str]| keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
+        let whole = |at: &[usize]| {
+            use crate::import_report::{IntoLibrary, Whole, WholeSong};
+            let song = |at: &usize| WholeSong { at: *at, was: show.presentations()[*at].clone() };
+            let into = IntoLibrary { id, name: "Youth".to_owned(), made: true, songs: keys(&["b", "c"]) };
+            Added::Whole(Whole { report: id, songs: at.iter().map(song).collect(), libraries: vec![into] })
+        };
         for (added, others) in [
             (Added::Library { id, songs: keys(&["a", "b"]) }, true),
             (Added::Library { id, songs: keys(&["b"]) }, false),
             (Added::AllSongs(vec![1, 2]), true),
             (Added::AllSongs(vec![1]), false),
+            (whole(&[1, 2]), true),
+            (whole(&[1]), false),
         ] {
             let mut step = import(added);
-            assert_eq!(step.forget_songs(&gone, &mut list(&[]), true), others, "{step:?}");
+            assert_eq!(step.forget_gone(&gone, &mut list(&[]), true), others, "{step:?}");
             match step {
                 Removed::Import(added) => match *added {
                     Added::Library { songs, .. } => assert!(!songs.contains(&"b".to_owned())),
                     Added::AllSongs(songs) => assert!(!songs.contains(&1)),
+                    Added::Whole(whole) => {
+                        assert!(whole.songs.iter().all(|song| song.at != 1));
+                        assert_eq!(whole.libraries[0].songs, ["c"]);
+                    }
                     Added::Playlist(_) => unreachable!(),
                 },
                 _ => unreachable!(),
@@ -1563,7 +1712,7 @@ mod tests {
         let mut library = crate::libraries::Library::new("Christmas".to_owned());
         library.songs = keys(&["b", "c", "away"]);
         let mut step = Removed::Library { at: 0, library };
-        assert!(step.forget_songs(&gone, &mut list(&[]), false));
+        assert!(step.forget_gone(&gone, &mut list(&[]), false));
         assert!(matches!(&step, Removed::Library { library, .. } if library.songs == ["c", "away"]));
     }
 
@@ -1780,6 +1929,85 @@ mod tests {
         // Gone since: nothing to put back into.
         state.media_playlists.clear();
         assert!(!gone.redo(&mut state, true));
+    }
+
+    /// An item taken out of a media playlist and then deleted from the bin isn't put back by Undo, and the
+    /// playlist's others still go where they were, forth and back.
+    #[test]
+    fn undo_puts_no_file_deleted_from_the_bin_back_in_a_media_playlist() {
+        let paths = |names: &[&str]| names.iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
+        let mut playlist = crate::media::Playlist::new("Loop".to_owned());
+        playlist.files = paths(&["a.png", "c.png"]);
+        let id = playlist.id;
+        let mut state = HomeState { media_playlists: vec![playlist], ..HomeState::default() };
+        let taken = |files: &[(usize, &str)]| Removed::MediaPlaylistFiles {
+            playlist: id,
+            name: "Loop".to_owned(),
+            files: files.iter().map(|(at, file)| (*at, file.into())).collect(),
+        };
+        // Of a, b, c, d and e, first d was taken out, then b and e; now a is deleted, and then b.
+        let mut steps = [taken(&[(3, "d.png")]), taken(&[(1, "b.png"), (3, "e.png")])];
+        for file in ["a.png", "b.png"].map(std::path::Path::new) {
+            let mut places = crate::media::leave_playlists(&mut state.media_playlists, file);
+            for step in steps.iter_mut().rev() {
+                assert!(step.forget_media(file, &mut places, false), "it has others");
+            }
+        }
+        for (step, now) in steps.iter().rev().zip([&["c.png", "e.png"][..], &["c.png", "d.png", "e.png"]]) {
+            assert!(step.redo(&mut state, true));
+            assert_eq!(state.media_playlists[0].files, paths(now));
+        }
+        // To be done again now, d first: c is deleted, and each still finds its own.
+        let file = std::path::Path::new("c.png");
+        let mut places = crate::media::leave_playlists(&mut state.media_playlists, file);
+        for step in &mut steps {
+            assert!(step.forget_media(file, &mut places, true));
+        }
+        for (step, now) in steps.iter().zip([&["e.png"][..], &[]]) {
+            assert!(step.redo(&mut state, false));
+            assert_eq!(state.media_playlists[0].files, paths(now));
+        }
+        // Nothing is left of a step that held only the file deleted.
+        assert!(!steps[0].forget_media(std::path::Path::new("d.png"), &mut HashMap::new(), false));
+    }
+
+    /// A video is placed by its path, so a step that can bring its object back says that it shows it.
+    #[test]
+    fn a_step_that_can_bring_a_video_back_says_so() {
+        use sp_model::{Object, Slide};
+        let video = std::env::temp_dir().join("Clip.mp4");
+        let object = Object::image(video.to_string_lossy().into_owned(), "Clip".to_owned(), 16, 9);
+        let (with, without) = (Slide::new(vec![object.clone()]), Slide::new(Vec::new()));
+        let bare = crate::stage::new_layout("Band".to_owned());
+        let mut layout = bare.clone();
+        layout.objects.push(object);
+        let id = Uuid::new_v4();
+        let version = ThemeVersion { id, name: "Easter".to_owned(), templates: vec![bare.clone(), layout.clone()] };
+        let prop = crate::props::Prop { slide: with.clone(), ..crate::props::Prop::new("Logo".to_owned()) };
+        let changed = |was: &Slide, now: &Slide| Removed::Objects {
+            name: "Logo".to_owned(),
+            of: Box::new(ObjectsOf::Prop { prop: id, was: Box::new(was.clone()), now: Box::new(now.clone()) }),
+        };
+        let template = |template: &ThemeTemplate, version: Option<(usize, ThemeVersion)>| Removed::Template {
+            theme: id,
+            set: None,
+            at: 0,
+            template: template.clone(),
+            version,
+        };
+        for step in [
+            Removed::Prop { at: 0, prop },
+            changed(&with, &without),
+            changed(&without, &with),
+            Removed::StageLayout { at: 0, layout: layout.clone() },
+            template(&layout, None),
+            template(&bare, Some((0, version.clone()))),
+            Removed::Version { theme: id, at: 0, version },
+        ] {
+            assert!(step.shows_file(&video), "{step:?}");
+            assert!(!step.shows_file(&video.with_file_name("Other.mp4")), "{step:?}");
+        }
+        assert!(!changed(&without, &without).shows_file(&video) && !template(&bare, None).shows_file(&video));
     }
 
     #[test]

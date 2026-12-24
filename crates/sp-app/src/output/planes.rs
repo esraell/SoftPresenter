@@ -60,11 +60,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sp_model::Uuid;
-use sp_render::{PaintError, Solid, SolidPass, target_texture, wgpu};
+use sp_render::{Solid, SolidPass, target_texture, wgpu};
 
 use super::{
-    Draw, For, Frame, Held, KeptBelow, Onto, Output, OverVideo, Part, Shown, Steady, Target, copies_preview,
-    into_texture,
+    Draw, For, Frame, Held, KeptBelow, Onto, Output, OverVideo, Part, Steady, Target, Why, copies_preview, into_texture,
 };
 
 /// A display's planes, as a screen is shown on them.
@@ -338,10 +337,9 @@ impl Output {
             fade: None,
             configured: true,
             trouble: crate::applog::Lasting::default(),
-            state: Shown::default(),
+            debt: super::Debt::default(),
             passed_over: None,
             passed_over_said: false,
-            uncovered: false,
             pretend_panic: false,
             picture_in_hand: false,
             close: None,
@@ -358,13 +356,19 @@ impl Output {
         index: usize,
         draw: &Draw<'_>,
         see_through: Option<crate::screens::Alpha>,
-    ) -> Option<Result<(), PaintError>> {
+    ) -> Option<Result<(), (Why, String)>> {
         // A see-through screen is painted on clear, and its key (if one leaves beside it)
         // shows how solid each pixel is; a solid screen's key is white all over.
         let clear = see_through.is_some();
         let Onto::Planes(planes) = &mut self.targets[index].onto else { return None };
         planes.screen.set_key_solid(!clear);
+        let leaving = matches!(draw, Draw::Leave(_, _, weights) if weights.to < 1.0);
         let target = &self.targets[index];
+        if let Onto::Planes(planes) = &target.onto
+            && refusal_asked(&target.name, leaving)
+        {
+            planes.screen.refuse_next();
+        }
         let (id, w, h) = (target.id, target.config.width, target.config.height);
         let has_keys =
             (0..self.targets.len()).any(|key| key != index && self.window_fill(self.targets[key].id) == Some(index));
@@ -417,7 +421,6 @@ impl Output {
         let target = &mut self.targets[index];
         if let Onto::Planes(planes) = &mut target.onto {
             // (A fade in which the video goes ends with the new picture whole.)
-            let leaving = matches!(draw, Draw::Leave(_, _, weights) if weights.to < 1.0);
             let on_plane = shown.is_ok() && (laid || leaving || matches!(draw, Draw::Over(..)));
             // The log says when a video goes onto its plane and when it leaves, not each picture.
             if on_plane && !planes.video_on_plane {
@@ -452,17 +455,14 @@ impl Output {
         }
         match shown {
             Ok(shown) => {
-                // The display would not take it: tried again as a picture the GPU was too slow
-                // with is, and said as one.
+                // The display would not take it, whatever its reason: it is tried again.
                 if let Onto::Planes(planes) = &mut self.targets[index].onto {
                     planes.direct = true;
                 }
-                let shown = shown.map_err(|e| match e.raw_os_error() {
-                    Some(16) => PaintError::NotNow(format!("the display is still taking the picture before ({e})")),
-                    _ => PaintError::Failed(format!("the display did not take the picture ({e})")),
-                });
-                self.round.note(&shown);
-                Some(shown)
+                Some(shown.map_err(|e| match refused(&e) {
+                    Why::Busy => (Why::Busy, format!("the display is still taking the picture before ({e})")),
+                    why => (why, format!("the display did not take the picture ({e})")),
+                }))
             }
             Err(why) => {
                 // (What is painted is painted with the video's newest picture.)
@@ -976,7 +976,7 @@ impl Output {
     pub(super) fn step_lands_in(&self, index: usize) -> Duration {
         match &self.targets[index].onto {
             Onto::Planes(planes) => planes.screen.lands_in().unwrap_or_default(),
-            Onto::Window(..) => Duration::ZERO,
+            _ => Duration::ZERO,
         }
     }
 
@@ -991,7 +991,7 @@ impl Output {
         }
         stepped.iter().find_map(|&index| match &self.targets.get(index)?.onto {
             Onto::Planes(planes) => planes.screen.flipped().1.filter(|at| *at > started),
-            Onto::Window(..) => None,
+            _ => None,
         })
     }
 
@@ -1001,7 +1001,7 @@ impl Output {
     pub(super) fn planes_asked(&self, index: usize) -> Option<u64> {
         match &self.targets.get(index)?.onto {
             Onto::Planes(planes) => Some(planes.screen.asked()),
-            Onto::Window(..) => None,
+            _ => None,
         }
     }
 
@@ -1034,7 +1034,7 @@ impl Output {
         let Some(cut) = &self.cut_shown else { return };
         let shown = self.targets.iter().find(|target| target.id == cut.screen).and_then(|target| match &target.onto {
             Onto::Planes(planes) => planes.screen.asked_shown(cut.look),
-            Onto::Window(..) => None,
+            _ => None,
         });
         match shown.filter(|(made, _)| *made >= cut.asked) {
             Some((made, at)) => {
@@ -1712,7 +1712,7 @@ impl Output {
         let Some(pixels) = sp_render::Pixels::from_bytes(&still, wide, tall) else { return };
         self.live_preview.set_pixels(Some((pixels, w, h)));
         self.previewed_at = Instant::now();
-        self.preview_state.painted();
+        self.preview_debts[0] = super::Debt::default();
         let front = self.live_preview.newest().0;
         self.live_preview.painted(front, false, false);
         self.held.since(Part::Paint, For::Preview, making);
@@ -1727,14 +1727,42 @@ impl Output {
         }
         self.live_preview.set_pixels(Some((pixels.clone(), w, h)));
         self.previewed_at = Instant::now();
-        self.preview_state.painted();
+        self.preview_debts[0] = super::Debt::default();
         let front = self.live_preview.newest().0;
         self.live_preview.painted(front, false, false);
     }
 }
 
+/// What a display that did not take a picture meant: it was still taking the one before, or it
+/// won't take this one.
+fn refused(e: &std::io::Error) -> Why {
+    if e.raw_os_error() == Some(16) { Why::Busy } else { Why::Refused }
+}
+
+/// Testing aid: SOFTPRESENTER_PLANES_REFUSE=FILE. A number written into the file, at any time,
+/// is how many of the next pictures the displays refuse; each is taken off it here. A screen's
+/// name after it ("3 Projector") has only that screen's display refuse, and the word "leaving"
+/// ("1 leaving") only steps of a dissolve in which a video leaves its plane. Whether this picture
+/// is one.
+fn refusal_asked(screen: &str, leaving: bool) -> bool {
+    static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    let file = FILE.get_or_init(|| crate::testing_aids::var_os("SOFTPRESENTER_PLANES_REFUSE").map(Into::into));
+    let Some(file) = file else { return false };
+    let left = std::fs::read_to_string(file).ok().and_then(|asked| refusals_left(&asked, screen, leaving));
+    left.is_some_and(|left| std::fs::write(file, left).is_ok())
+}
+
+/// What the testing aid's file is to say once this picture is refused; `None` when it isn't to be.
+fn refusals_left(asked: &str, screen: &str, leaving: bool) -> Option<String> {
+    let asked = asked.trim();
+    let (number, whose) = asked.split_once(char::is_whitespace).unwrap_or((asked, ""));
+    let left = number.parse::<u32>().ok()?.checked_sub(1)?;
+    let whose = whose.trim();
+    (whose.is_empty() || whose == screen || (whose == "leaving" && leaving)).then(|| format!("{left} {whose}"))
+}
+
 /// `show_in_window` for a screen on planes: the painted picture (made solid first when `solid`
-/// asks, as a window's is) is read back from the GPU and shown whole on one plane. False, and
+/// asks, as a window's is) is read back from the GPU and shown whole on one plane. Why not, and
 /// said in the log, when it could not be.
 pub(super) fn show_texture(
     device: &wgpu::Device,
@@ -1743,8 +1771,8 @@ pub(super) fn show_texture(
     picture: &wgpu::TextureView,
     solid: Option<Solid>,
     held: &mut Held,
-) -> bool {
-    let Onto::Planes(planes) = &mut target.onto else { return false };
+) -> Result<(), Why> {
+    let Onto::Planes(planes) = &mut target.onto else { return Err(Why::Failed) };
     let reading = Instant::now();
     // A fill whose key leaves beside it keeps its pixels' alphas, which the key is made of:
     // read back as painted (colours as they are), and multiplied by them here.
@@ -1778,7 +1806,7 @@ pub(super) fn show_texture(
         }
         None => picture.texture().clone(),
     };
-    let read = sp_render::read_pixels(device, queue, &texture);
+    let read = sp_render::read_pixels(device, queue, &texture).map_err(|e| (Why::Refused, e.to_string()));
     let showing = held.since(Part::Blit, For::Window(target.id), reading);
     let shown = read.and_then(|mut read| {
         if keep_alpha {
@@ -1786,16 +1814,16 @@ pub(super) fn show_texture(
         }
         let read = Arc::new(read);
         let kept: Arc<dyn Any + Send + Sync> = read.clone();
-        planes.screen.show(sp_kms::Pixels { bytes: &read, held: &kept }).map_err(|e| e.to_string())
+        planes.screen.show(sp_kms::Pixels { bytes: &read, held: &kept }).map_err(|e| (refused(&e), e.to_string()))
     });
     held.since(Part::Present, For::Window(target.id), showing);
-    if let Err(e) = &shown {
+    if let Err((_, e)) = &shown {
         let message = format!("\"{}\": the display did not take a picture read back from the GPU: {e}", target.name);
         if target.trouble.is_news(&message) {
             crate::applog::problem("output", &message);
         }
     }
-    shown.is_ok()
+    shown.map_err(|(why, _)| why)
 }
 
 /// What the log says of a fill and its key on two outputs: how they were lit, the first time
@@ -2536,6 +2564,19 @@ impl Refused {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_refusal_aid_can_name_a_screen_or_a_leaving_video() {
+        let left = |asked, screen, leaving| refusals_left(asked, screen, leaving);
+        assert_eq!(left("3\n", "Projector", false).as_deref(), Some("2 "));
+        assert_eq!(left("2 ", "Projector", false).as_deref(), Some("1 "));
+        assert_eq!(left("0 ", "Projector", false), None);
+        assert_eq!(left("5 Back wall", "Back wall", false).as_deref(), Some("4 Back wall"));
+        assert_eq!(left("5 Back wall", "Projector", true), None);
+        assert_eq!(left("1 leaving", "Projector", true).as_deref(), Some("0 leaving"));
+        assert_eq!(left("1 leaving", "Projector", false), None);
+        assert_eq!(left("", "Projector", true), None);
+    }
 
     #[test]
     fn an_announcement_video_is_asked_for_the_planes_only_where_all_screens_show_slides_or_none_does() {

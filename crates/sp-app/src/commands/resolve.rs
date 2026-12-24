@@ -315,7 +315,15 @@ fn tell_apart(group: &[&'static Spec], rest: &[String], typed: &[String]) -> Opt
         } else {
             "song.import"
         }),
-        "songs find" => either(has("--import"), "songs.find-import", "songs.find"),
+        "songs find" => pick(if has("--import") {
+            "songs.find-import"
+        } else if has("--report") {
+            "songs.find-report"
+        } else if has("--undo") {
+            "songs.find-undo"
+        } else {
+            "songs.find"
+        }),
         "playlist move" => either(has("to"), "playlist.move", "playlist.move-in-list"),
         "library tidy" => either(has("--apply"), "library.tidy-apply", "library.tidy"),
         // The song alone reads its details; any word more sets them.
@@ -371,6 +379,8 @@ fn tell_apart(group: &[&'static Spec], rest: &[String], typed: &[String]) -> Opt
                 "notices.answer-mirror"
             } else if answered("keychain:") {
                 "notices.answer-keychain"
+            } else if answered(crate::camera_access::ANSWERS) {
+                "notices.answer-camera"
             } else if answered("reports:") {
                 "notices.answer-reports"
             } else if answered("agent:") {
@@ -607,6 +617,7 @@ pub(crate) mod tests {
             ("notices answer 3 MIRROR:deny", "notices.answer-mirror"),
             ("notices answer 3 Reports:off", "notices.answer-reports"),
             ("notices answer 3 AGENT:allow", "notices.answer-agent"),
+            ("notices answer 3 CAMERA:settings", "notices.answer-camera"),
             ("settings set continuous=on LANGUAGE=en", "settings.set-language"),
             ("settings set language=en START_AT_LOGIN=on", "settings.set-start-at-login"),
             ("settings set live_edit=on", "settings.set"),

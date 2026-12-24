@@ -18,10 +18,18 @@ fn written(tree: &Tree, names: [&str; 2]) -> PathBuf {
     tree.write(names[0], &songs)
 }
 
-fn read(path: &Path) -> Result<Vec<StoredSong>, Refused> {
-    let mut all = Vec::new();
-    read_each(path, &|| false, &mut |song| all.push(song))?;
-    Ok(all)
+fn read(path: &Path) -> Result<Vec<CarriedSong>, Refused> {
+    Ok(read_all(path)?.0)
+}
+
+fn read_all(path: &Path) -> Result<(Vec<CarriedSong>, Vec<Said>), Refused> {
+    let (mut songs, mut said) = (Vec::new(), Vec::new());
+    read_each(path, &|| false, &mut |carried| match carried {
+        Carried::Song(song) => songs.push(*song),
+        Carried::Said(what) => said.push(what),
+        other => panic!("{other:?}"),
+    })?;
+    Ok((songs, said))
 }
 
 /// Every file of a folder with its bytes and when it was changed.
@@ -145,7 +153,7 @@ fn a_part_with_a_name_and_no_words_is_said() {
 }
 
 #[test]
-fn a_file_without_its_other_one_and_an_older_library_say_so() {
+fn a_file_without_its_other_one_and_one_of_another_kind_say_so() {
     let tree = Tree::new("alone");
     let (songs, words) = library();
     let alone = tree.write("one/Songs.db", &songs);
@@ -155,7 +163,7 @@ fn a_file_without_its_other_one_and_an_older_library_say_so() {
     assert_eq!(read(&alone).unwrap_err().why, Why::OtherFileMissing);
     let older = tree.write("three/Songs.DB", b"\0\0 another kind of database");
     tree.write("three/Songs.MB", b"words");
-    assert_eq!(read(&older).unwrap_err().why, Why::OlderLibrary);
+    assert_eq!(read(&older).unwrap_err().why, Why::Reader(sp_model::Reason::NotOlderLibrary));
     assert!(is_library(&older), "listed, saying why it can't be read");
     let other = tree.write("four/Songs.db", b"something else altogether");
     tree.write("four/SongWords.db", &words);
@@ -194,4 +202,37 @@ fn an_import_of_the_files_takes_the_pair_once_and_names_the_songs_left_out() {
         assert!(said.starts_with("7 songs were left out: A song without a title (its words are empty); "), "{said}");
         assert!(said.ends_with("; and 2 more, all listed by Settings \u{203a} Song files \u{203a} Find."), "{said}");
     });
+}
+
+#[test]
+fn an_older_library_comes_the_same_way_and_says_when_its_titles_may_be_wrong() {
+    use sp_model::older_song_database_example::{Song, files};
+    let tree = Tree::new("older");
+    let song =
+        |title: &[u8], words: &str| Song { title: title.to_vec(), words: words.as_bytes().to_vec(), ..Song::default() };
+    let (songs, words) = files(&[song(b"Morning", "Verse 1\nMorning light"), song(b"Empty", "")]);
+    let at = tree.write("one/Songs.DB", &songs);
+    tree.write("one/Songs.MB", &words);
+    let before = inside(&tree.0.join("one"));
+    let mut came = Vec::new();
+    let cautions = crate::load::read_songbook_file_each(&at, &|| false, &mut |song, _| came.push(song.title)).unwrap();
+    let said: Vec<String> = cautions.into_iter().map(|caution| caution.said).collect();
+    assert_eq!(came, ["Morning"]);
+    assert_eq!(said, ["1 song was left out: Empty (its words are empty)."]);
+    assert_eq!(inside(&tree.0.join("one")), before, "nothing in its folder changes");
+    // A Cyrillic title that its song's words don't tell the alphabet of. What an import of files
+    // says doesn't name it, as the log has that too.
+    let (songs, words) = files(&[song(b"\xd2\xe8\xf5\xe0\xff \xed\xee\xf7\xfc", "Morning light")]);
+    let at = tree.write("two/Songs.DB", &songs);
+    tree.write("two/Songs.MB", &words);
+    let cautions = crate::load::read_songbook_file_each(&at, &|| false, &mut |song, _| came.push(song.title)).unwrap();
+    assert_eq!(came[1], "Тихая ночь");
+    assert_eq!(cautions.len(), 1);
+    assert!(cautions[0].said.contains("Songs.DB") && !cautions[0].said.contains("Тихая"), "{}", cautions[0].said);
+    assert_eq!(read_all(&at).unwrap().1, [Said::UnsureLetters { example: "Тихая ночь".to_owned() }]);
+    // A long one is cut.
+    let (songs, words) = files(&[Song { copyright: vec![0xe0; 100], ..song(b"One", "Light") }]);
+    tree.write("three/Songs.MB", &words);
+    let at = tree.write("three/Songs.DB", &songs);
+    assert_eq!(read_all(&at).unwrap().1, [Said::UnsureLetters { example: "а".repeat(60) }]);
 }

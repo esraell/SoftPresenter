@@ -200,6 +200,8 @@
   "tools.audio.track_name": "Трек",
   "tools.audio.no_output": "Не удалось открыть звуковой выход компьютера: {error}",
   "tools.audio.no_output.none": "Нет звукового выхода.",
+  "tools.audio.no_output.only_keys": "На мониторах только ключи, а монитор ключа никогда не выводит звук. Аудио продолжится, как только на одном из них будет заливка.",
+  "tools.audio.no_output.waiting": "У этого компьютера сейчас нет звукового выхода. Аудио продолжится, как только он появится.",
   "tools.audio.not_opened": "Не удалось открыть {name}: {error}",
   "tools.audio.not_playable": "{name}: это не аудио, которое SoftPresenter может воспроизвести ({error}).",
   "tools.audio.not_saved": "Не удалось сохранить аудиосписок: {error}",

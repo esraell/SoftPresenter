@@ -32,6 +32,22 @@ pub struct Known {
 }
 
 impl Known {
+    /// Takes in the downloads under way and, looked at again, the songbooks on this computer;
+    /// true when a songbook came or went, or a download began or ended, which the window must be
+    /// drawn again for. (How far a download has got is not: the page asks for that while it
+    /// shows it.)
+    pub fn take_in(&mut self, busy: BTreeMap<String, Option<u8>>, installed: Option<BTreeMap<String, usize>>) -> bool {
+        let mut changed = !self.busy.keys().eq(busy.keys());
+        self.busy = busy;
+        if let Some(installed) = installed
+            && self.installed != installed
+        {
+            self.installed = installed;
+            changed = true;
+        }
+        changed
+    }
+
     /// Takes in the source's answer about how big some songbooks are. The source counts as out
     /// of reach only while it has answered nothing at all, so one language it doesn't have (or
     /// one request lost) never unticks the rest.
@@ -526,6 +542,23 @@ mod tests {
 
     fn known(installed: &[(&str, usize)]) -> Known {
         Known { installed: installed.iter().map(|(code, n)| ((*code).to_owned(), *n)).collect(), ..Known::default() }
+    }
+
+    /// A songbook removed, come, or being downloaded has the window drawn again, once; how far a
+    /// download has got doesn't.
+    #[test]
+    fn a_songbook_that_comes_or_goes_has_the_window_drawn_again() {
+        let here = |books: &[(&str, usize)]| Some(known(books).installed);
+        let busy = |per_cent| BTreeMap::from([("es".to_owned(), per_cent)]);
+        let mut now = known(&[("en", 3146), ("ru", 900)]);
+        assert!(!now.take_in(BTreeMap::new(), None), "not looked at: as it was");
+        assert!(!now.take_in(BTreeMap::new(), here(&[("en", 3146), ("ru", 900)])));
+        assert!(now.take_in(BTreeMap::new(), here(&[("en", 3146)])), "one removed");
+        assert!(!now.installed.contains_key("ru"));
+        assert!(now.take_in(busy(None), None), "a download began");
+        assert!(!now.take_in(busy(Some(40)), None), "it goes on");
+        assert_eq!(now.busy, busy(Some(40)));
+        assert!(now.take_in(BTreeMap::new(), here(&[("en", 3146), ("es", 700)])), "it ended");
     }
 
     #[test]

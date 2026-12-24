@@ -464,8 +464,14 @@ impl crate::App {
     /// Puts back a template or a version deleted in the Theme Editor (`back`), where it was in
     /// its theme and open there if the editor shows that theme, or deletes it again (a redo).
     /// A version's last template comes back with its version. False, changing nothing, when the
-    /// theme is gone or has changed so much that it can't be.
-    pub(crate) fn redo_theme_removed(&mut self, removed: &crate::removed::Removed, back: bool) -> bool {
+    /// theme is gone or has changed so much that it can't be. `by_command`: asked for from outside
+    /// the window, so the Theme Editor stays on the template it has open.
+    pub(crate) fn redo_theme_removed(
+        &mut self,
+        removed: &crate::removed::Removed,
+        back: bool,
+        by_command: bool,
+    ) -> bool {
         use crate::removed::Removed;
         let theme = match removed {
             Removed::Template { theme, .. } | Removed::Version { theme, .. } => *theme,
@@ -480,7 +486,7 @@ impl crate::App {
         // A template for Bible slides put back in the main theme takes the translations back.
         let bible =
             matches!(removed, Removed::Template { template, .. } if template.bible) && index == self.songs_theme;
-        self.versions_saved(&[index], Some(show));
+        self.versions_saved(&[index], (!by_command).then_some(show));
         if bible && let Some(running) = self.running.as_mut() {
             running.home_state.bible.assign_boxes();
         }
@@ -489,7 +495,7 @@ impl crate::App {
 
     /// After versions changed in these themes (by their places): each is saved, the Theme
     /// Editor's copy of one brought up to date (showing `show`, a set and a template of it, when
-    /// given), and everything drawn with them drawn again.
+    /// given, else the template it has open), and everything drawn with them drawn again.
     pub(crate) fn versions_saved(&mut self, changed: &[usize], show: Option<(Option<Uuid>, usize)>) {
         for at in changed {
             self.hold_theme_for_output(*at);
@@ -500,18 +506,11 @@ impl crate::App {
         self.unsaved_since = Some(std::time::Instant::now());
         self.themes_changed();
         if let Some(running) = self.running.as_mut()
-            && let Some(edit) = running.home_state.theme_edit.as_mut()
-            && changed.contains(&edit.index)
-            && let Some(theme) = self.themes.get(edit.index)
+            && let Some(at) = running.home_state.theme_edit.as_ref().map(|edit| edit.index)
+            && changed.contains(&at)
+            && let Some(theme) = self.themes.get(at)
         {
-            edit.theme = theme.clone();
-            let (version, template) = show.unwrap_or((edit.version, edit.template));
-            let open = running.home_state.editing.take().filter(|_| show.is_none());
-            running.home_state.editing = edit.show(version, template).map(|draft| match &open {
-                Some(open) => draft.going_on(open),
-                None => draft,
-            });
-            running.home_state.renaming_template = None;
+            running.home_state.theme_editor_takes(theme, show);
             running.canvas_for = None;
         }
         if self.show.live().is_none() {

@@ -16,9 +16,16 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::media_check::Stamp;
 
 use sp_model::Uuid;
 use sp_render::Picture;
+
+use crate::media::{SHORT_LOOK_EVERY, Unread};
+use crate::picture_reading::Wanted;
+use crate::picture_reading::at_file::{self, AtFile};
 
 /// Full-size pictures kept at once: the one on screen, the one shown before it (to go back
 /// to), and one read ahead.
@@ -41,11 +48,19 @@ enum Want {
     Length,
 }
 
+/// What an item's file is known by: a new one each time it is read anew. What was asked for under
+/// the one before isn't wanted any more, nor anything of an item that has left the bin.
+#[derive(Clone, Default)]
+struct Asked {
+    at: u64,
+    wanted: Wanted,
+}
+
 struct Job {
     id: Uuid,
     path: PathBuf,
     want: Want,
-    stamp: u64,
+    stamp: Asked,
 }
 
 /// A reading a reader has done.
@@ -54,59 +69,135 @@ struct Read {
     want: Want,
     stamp: u64,
     /// The picture, and whether a small copy is the whole picture (it was no larger).
-    result: Result<(Picture, bool), String>,
+    result: Result<(Picture, bool), Unread>,
     /// A video's length in seconds, read with its small copy, when it could be.
     length: Option<f64>,
     /// A small copy that couldn't be read because its file isn't there to read: gone, or on a
     /// drive or share that isn't reachable (looked at by the reader, never the window).
     gone: bool,
+    /// For a small copy, the file as it was before it was read.
+    file: Option<Stamp>,
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
-/// Jobs waiting for a reader, and how many readers are at work. A reader starts when a job
-/// comes and every reader is busy, and ends once nothing is left to read, so no thread waits
-/// about between readings (and whatever the system keeps for a thread is let go with it).
+/// The most readings of one set of readers left behind on their threads at once ([`Readers`]).
+const MOST_LEFT: usize = 3;
+
+/// The jobs waiting for a set of readers, and those at work on one.
+#[derive(Default)]
+struct Line {
+    jobs: VecDeque<Job>,
+    at_work: Vec<AtWork>,
+    /// How many are left behind, each still at a file that hasn't answered.
+    left: usize,
+    /// The number the last reader started was given.
+    last: u64,
+}
+
+/// A reader at work, and whether the file it is at answers.
+struct AtWork {
+    reader: u64,
+    at: AtFile,
+}
+
+/// Jobs waiting for a reader, and the readers at work. A reader starts when a job comes and every
+/// reader is busy, and ends once nothing is left to read, so no thread waits about between readings
+/// (and whatever the system keeps for a thread is let go with it).
+///
+/// A file may never answer (on a drive or a share that has gone), and nothing ends an operation the
+/// system is in ([`at_file`]). A reader that has been in one for `answers_within` while others wait is
+/// left behind on its thread, and another takes its place ([`MOST_LEFT`] of them at most). What it
+/// reads still counts, if it comes; then its thread ends. One that only takes long, or waits for its
+/// turn, is never left behind.
 struct Readers {
     name: &'static str,
     most: usize,
-    queue: Arc<Mutex<(VecDeque<Job>, usize)>>,
+    /// Whether what they read is for the screens, and goes before what isn't.
+    first: bool,
+    answers_within: Duration,
+    queue: Arc<Mutex<Line>>,
 }
 
 impl Readers {
-    fn new(name: &'static str, most: usize) -> Readers {
-        Readers { name, most, queue: Arc::new(Mutex::new((VecDeque::new(), 0))) }
+    fn new(name: &'static str, most: usize, first: bool) -> Readers {
+        Readers { name, most, first, answers_within: crate::video_wait::limit(), queue: Arc::default() }
     }
 
     /// Puts a job in line, at its head when `first`, and starts a reader if none is free.
     fn push(&self, job: Job, first: bool, done: &Sender<Read>, wake: &Wake) {
-        let Ok(mut queue) = self.queue.lock() else { return };
-        if first {
-            queue.0.push_front(job);
-        } else {
-            queue.0.push_back(job);
-        }
-        if queue.1 >= self.most {
-            return;
-        }
-        queue.1 += 1;
-        drop(queue);
-        let (queue, done, wake) = (Arc::clone(&self.queue), done.clone(), Arc::clone(wake));
-        let started =
-            std::thread::Builder::new().name(self.name.to_owned()).spawn(move || read_all(&queue, &done, &wake));
-        if let Err(e) = started {
-            eprintln!("could not start a {} reader: {e}", self.name);
-            if let Ok(mut queue) = self.queue.lock() {
-                queue.1 -= 1;
+        if let Ok(mut line) = self.queue.lock() {
+            if first {
+                line.jobs.push_front(job);
+            } else {
+                line.jobs.push_back(job);
             }
         }
+        self.look(Instant::now(), done, wake);
+    }
+
+    /// Has the jobs waiting read: starts a reader if there is room for one, and one in place of each
+    /// whose file hasn't answered. Says when to look again.
+    fn look(&self, now: Instant, done: &Sender<Read>, wake: &Wake) -> Option<Instant> {
+        let mut line = self.queue.lock().ok()?;
+        let mut start = usize::from(!line.jobs.is_empty() && line.at_work.len() < self.most);
+        while line.left < MOST_LEFT
+            && start < line.jobs.len()
+            && let Some(at) = line.at_work.iter().position(|reader| reader.at.hangs(now, self.answers_within))
+        {
+            line.at_work.remove(at);
+            line.left += 1;
+            start += 1;
+            crate::applog::event("media", &format!("a file hasn't answered: another of the {} goes on", self.name));
+        }
+        for _ in 0..start {
+            line.last += 1;
+            let reader = line.last;
+            let at = AtFile::default();
+            line.at_work.push(AtWork { reader, at: at.clone() });
+            let (queue, done, wake, first) = (Arc::clone(&self.queue), done.clone(), Arc::clone(wake), self.first);
+            let started = std::thread::Builder::new().name(self.name.to_owned()).spawn(move || {
+                at.be_mine();
+                read_all(&queue, reader, first, &done, &wake);
+            });
+            if let Err(e) = started {
+                eprintln!("could not start a {} reader: {e}", self.name);
+                line.at_work.retain(|at| at.reader != reader);
+            }
+        }
+        let due =
+            line.at_work.iter().map(|reader| reader.at.due(now, self.answers_within)).filter(|due| *due > now).min();
+        due.filter(|_| !line.jobs.is_empty())
+    }
+
+    /// Whether every reader is at work.
+    fn busy(&self) -> bool {
+        self.queue.lock().is_ok_and(|line| line.at_work.len() >= self.most)
+    }
+
+    /// Whether jobs wait that none will read until a file answers: as many as may be are left behind,
+    /// and those in their place haven't been answered either.
+    fn stuck(&self, now: Instant) -> bool {
+        self.queue.lock().is_ok_and(|line| {
+            !line.jobs.is_empty()
+                && line.left >= MOST_LEFT
+                && line.at_work.len() >= self.most
+                && line.at_work.iter().all(|reader| reader.at.hangs(now, self.answers_within))
+        })
+    }
+
+    /// Takes a waiting job out of the line, to be read elsewhere.
+    fn take_waiting(&self, wanted: impl Fn(&Job) -> bool) -> Option<Job> {
+        let mut queue = self.queue.lock().ok()?;
+        let at = queue.jobs.iter().position(wanted)?;
+        queue.jobs.remove(at)
     }
 
     /// Takes the waiting jobs `unwanted` picks out of the line, and says whose they were.
     fn drop_waiting(&self, unwanted: impl Fn(&Job) -> bool) -> Vec<Uuid> {
         let Ok(mut queue) = self.queue.lock() else { return Vec::new() };
         let mut dropped = Vec::new();
-        queue.0.retain(|job| {
+        queue.jobs.retain(|job| {
             let drop = unwanted(job);
             if drop {
                 dropped.push(job.id);
@@ -117,45 +208,115 @@ impl Readers {
     }
 }
 
-/// A reader: reads job after job until none is left, and says each is done.
-fn read_all(queue: &Mutex<(VecDeque<Job>, usize)>, done: &Sender<Read>, wake: &Wake) {
+/// Testing aid: SOFTPRESENTER_SLOW_PICTURES=<ms>:<part of a name> makes each file with that in its
+/// name answer the media bin's readers that much later.
+fn slow_for_a_test(path: &Path) {
+    let Some(said) = crate::testing_aids::var("SOFTPRESENTER_SLOW_PICTURES") else { return };
+    if let Some((ms, part)) = said.split_once(':')
+        && let Ok(ms) = ms.trim().parse()
+        && path.file_name().is_some_and(|name| name.to_string_lossy().contains(part))
+    {
+        at_file::ask(|| std::thread::sleep(Duration::from_millis(ms)));
+    }
+}
+
+/// Testing aid: SOFTPRESENTER_SHORT_PICTURES=<times>:<part of a name> has the media bin's readers find no
+/// memory the first <times> times they read a file with that in its name.
+fn short_for_a_test(path: &Path) -> bool {
+    static TRIED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let Some(said) = crate::testing_aids::var("SOFTPRESENTER_SHORT_PICTURES") else { return false };
+    said.split_once(':').is_some_and(|(times, part)| {
+        path.file_name().is_some_and(|name| name.to_string_lossy().contains(part))
+            && TRIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < times.trim().parse().unwrap_or(0)
+    })
+}
+
+/// Testing aid: SOFTPRESENTER_PICTURES_TOGETHER=<how many>:<part of a name> has the media bin's readers hand
+/// over what they read of files with that in their names only once there is that much of it, all at once
+/// and in the order of their names. What is to be handed over now: nothing yet, or all of it.
+fn together_for_a_test(path: &Path, read: Read) -> Vec<Read> {
+    static HELD: Mutex<Vec<(PathBuf, Read)>> = Mutex::new(Vec::new());
+    let many = crate::testing_aids::var("SOFTPRESENTER_PICTURES_TOGETHER").and_then(|said| {
+        let (many, part) = said.split_once(':')?;
+        path.file_name()?.to_string_lossy().contains(part).then(|| many.trim().parse::<usize>().ok())?
+    });
+    let (Some(many), Ok(mut held)) = (many, HELD.lock()) else { return vec![read] };
+    held.push((path.to_owned(), read));
+    if held.len() < many {
+        return Vec::new();
+    }
+    held.sort_by(|(one, _), (other, _)| one.cmp(other));
+    held.drain(..).map(|(_, read)| read).collect()
+}
+
+/// A reader: reads job after job until none is left, and says each is done. One left behind meanwhile
+/// (another has its place) ends once its file has answered.
+fn read_all(queue: &Mutex<Line>, reader: u64, first: bool, done: &Sender<Read>, wake: &Wake) {
     loop {
         let job = {
-            let Ok(mut queue) = queue.lock() else { return };
-            match queue.0.pop_front() {
-                Some(job) => job,
-                None => {
-                    queue.1 -= 1;
-                    return;
+            let Ok(mut line) = queue.lock() else { return };
+            let Some(at) = line.at_work.iter().position(|at| at.reader == reader) else {
+                line.left -= 1;
+                // Another may be left behind now, if one is to be.
+                let waits = !line.jobs.is_empty();
+                drop(line);
+                if waits {
+                    wake();
                 }
-            }
+                return;
+            };
+            let Some(job) = line.jobs.pop_front() else {
+                line.at_work.remove(at);
+                return;
+            };
+            job
         };
+        let file = (job.want == Want::Small).then(|| at_file::ask(|| Stamp::of(&job.path))).flatten();
+        if job.want == Want::Small {
+            slow_for_a_test(&job.path);
+        }
         // A decoder that panics on a strange file is a file that can't be read, not a reader lost.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match job.want {
-            Want::Small => crate::media::load_small(&job.path),
-            Want::FullNow | Want::FullAhead => crate::media::load_picture(&job.path).map(|picture| (picture, false)),
-            Want::Length => Err(String::new()),
+            Want::Small if short_for_a_test(&job.path) => {
+                let said = format!("{}: there is no memory for it just now (a test's).", job.path.display());
+                Err(Unread { said, passing: true })
+            }
+            Want::Small => crate::media::read_small(&job.path, first, &job.stamp.wanted),
+            Want::FullNow | Want::FullAhead => {
+                crate::media::read_for_screens(&job.path, &job.stamp.wanted).map(|picture| (picture, false))
+            }
+            Want::Length => Err(String::new().into()),
         }))
-        .unwrap_or_else(|_| Err(format!("{}: the picture could not be read.", job.path.display())));
+        .unwrap_or_else(|_| Err(format!("{}: the picture could not be read.", job.path.display()).into()));
+        // Deleted or written over meanwhile: nobody waits for it.
+        if !job.stamp.wanted.still() {
+            continue;
+        }
         // A file whose small copy can't be read: the log says why, with the file's size and what
         // its first bytes look like, looked at here, away from the window.
         if job.want == Want::Small
             && let Err(problem) = &result
+            && !problem.passing
         {
-            let kind = crate::applog::file_kind::of(&job.path);
-            crate::applog::event("media", &crate::applog::file_kind::noted(problem, kind.as_deref()));
+            let kind = at_file::ask(|| crate::applog::file_kind::of(&job.path));
+            crate::applog::event("media", &crate::applog::file_kind::noted(&problem.said, kind.as_deref()));
         }
         // A video's length goes with its small copy, for its tile.
         let length = (job.want == Want::Length || job.want == Want::Small && result.is_ok())
-            .then(|| std::panic::catch_unwind(|| crate::media::video_length(&job.path)).ok().flatten())
+            .then(|| {
+                if job.want == Want::Length {
+                    crate::picture_reading::read_start(&job.path);
+                }
+                std::panic::catch_unwind(|| crate::media::video_length(&job.path)).ok().flatten()
+            })
             .flatten();
         // Whether a small copy refused is a file that isn't there at all (a drive not plugged
         // in, a cloud file not on this computer): asked here, as it can take a while.
-        let gone = job.want == Want::Small && result.is_err() && !matches!(job.path.try_exists(), Ok(true));
-        if done.send(Read { id: job.id, want: job.want, stamp: job.stamp, result, length, gone }).is_err() {
-            if let Ok(mut queue) = queue.lock() {
-                queue.1 -= 1;
-            }
+        let gone =
+            job.want == Want::Small && result.is_err() && !matches!(at_file::ask(|| job.path.try_exists()), Ok(true));
+        let read = Read { id: job.id, want: job.want, stamp: job.stamp.at, result, length, gone, file };
+        if together_for_a_test(&job.path, read).into_iter().any(|read| done.send(read).is_err()) {
+            // (Nobody to hear it: the bin is gone, and the app with it.)
             return;
         }
         wake();
@@ -197,17 +358,27 @@ pub struct BinPictures {
     whole: HashSet<Uuid>,
     /// Each item's stamp, new each time its file is read anew, so a reading asked for before is
     /// let go when it comes. An item without one has left the bin.
-    stamps: HashMap<Uuid, u64>,
+    stamps: HashMap<Uuid, Asked>,
     last_stamp: u64,
+    /// Each item's file as it was when its small copy was last read, or refused.
+    files: HashMap<Uuid, Stamp>,
     small_coming: HashSet<Uuid>,
     full: Vec<Kept>,
     full_coming: HashSet<Uuid>,
     /// Items whose full-size picture couldn't be read, not tried again until their file changes.
     full_refused: HashSet<Uuid>,
+    /// Items whose small copy this computer hadn't the memory for just then, with what was said and
+    /// when to try again.
+    short: HashMap<Uuid, (String, Instant)>,
+    /// The same for the full-size picture of the item on screen.
+    full_short: Option<(Uuid, Instant)>,
+    /// The item whose full-size picture the log last said there was no memory for (once, not at
+    /// each try).
+    full_short_said: Option<Uuid>,
     /// The item on screen, whose full-size picture is never let go, and when its full-size
     /// picture was asked for, while it is being read (for the log).
     on_screen: Option<Uuid>,
-    asked: Option<(Uuid, std::time::Instant)>,
+    asked: Option<(Uuid, Instant)>,
     /// Whether the screens were last handed a kept full-size picture (not a small copy, or
     /// nothing while the small copy was still being read).
     screens_full: bool,
@@ -228,16 +399,20 @@ impl BinPictures {
             whole: HashSet::new(),
             stamps: HashMap::new(),
             last_stamp: 0,
+            files: HashMap::new(),
             small_coming: HashSet::new(),
             full: Vec::new(),
             full_coming: HashSet::new(),
             full_refused: HashSet::new(),
+            short: HashMap::new(),
+            full_short: None,
+            full_short_said: None,
             on_screen: None,
             asked: None,
             screens_full: false,
             clock: 0,
-            small_readers: Readers::new("media bin pictures", SMALL_READERS),
-            full_reader: Readers::new("full-size pictures", 1),
+            small_readers: Readers::new("media bin pictures", SMALL_READERS, false),
+            full_reader: Readers::new("full-size pictures", 1, true),
             done_tx,
             done_rx,
             wake: Arc::new(wake),
@@ -254,16 +429,52 @@ impl BinPictures {
         !self.small_coming.is_empty()
     }
 
+    /// Has an item's picture read again if its file, quiet now, isn't as it was when it was read: it was
+    /// still being copied then, or was written over since.
+    pub fn read_if_changed(&mut self, id: Uuid, path: &Path, now: Stamp) {
+        if !self.reading(id) && self.files.get(&id).is_some_and(|read| *read != now) {
+            crate::applog::event("media", &format!("{} changed after it was read: it is read again", path.display()));
+            self.read(id, path);
+        }
+    }
+
     /// True while an item's small copy is being read.
     pub fn reading(&self, id: Uuid) -> bool {
         self.small_coming.contains(&id)
     }
 
-    /// A new stamp for an item: readings asked for before it are let go when they come.
-    fn new_stamp(&mut self, id: Uuid) -> u64 {
+    /// What was said of an item whose small copy this computer hadn't the memory for when it was last
+    /// tried: nothing is wrong with it, and it is tried again.
+    pub fn short(&self, id: Uuid) -> Option<&str> {
+        self.short.get(&id).map(|(said, _)| said.as_str())
+    }
+
+    /// The items to be read again now, as this computer hadn't the memory for them.
+    pub fn short_due(&self, now: Instant) -> Vec<Uuid> {
+        self.short.iter().filter(|(id, (_, at))| *at <= now && !self.reading(**id)).map(|(id, _)| *id).collect()
+    }
+
+    /// Whether the full-size picture of the item on screen is to be asked for again now.
+    pub fn full_due(&self, now: Instant) -> bool {
+        self.full_short.is_some_and(|(id, at)| at <= now && self.on_screen == Some(id))
+    }
+
+    /// When either is to be looked at next.
+    pub fn next_short(&self) -> Option<Instant> {
+        let small = self.short.iter().filter(|(id, _)| !self.reading(**id)).map(|(_, (_, at))| *at);
+        let full = self.full_short.filter(|(id, _)| self.on_screen == Some(*id)).map(|(_, at)| at);
+        small.chain(full).min()
+    }
+
+    /// A new stamp for an item: readings asked for before it are given up, or let go when they
+    /// come.
+    fn new_stamp(&mut self, id: Uuid) -> Asked {
         self.last_stamp += 1;
-        self.stamps.insert(id, self.last_stamp);
-        self.last_stamp
+        let stamp = Asked { at: self.last_stamp, wanted: Wanted::default() };
+        if let Some(before) = self.stamps.insert(id, stamp.clone()) {
+            before.wanted.let_go();
+        }
+        stamp
     }
 
     /// Lets go of an item's full-size picture and whatever is being read of it.
@@ -280,11 +491,13 @@ impl BinPictures {
     fn stop_full_reads(&mut self, id: Uuid) {
         self.full_coming.remove(&id);
         self.full_refused.remove(&id);
+        self.full_settled(id);
         self.full_reader.drop_waiting(|job| job.id == id);
     }
 
-    /// Keeps an item's small copy, read already (an item just added). `whole` says it is the
-    /// whole picture.
+    /// Keeps an item's small copy, as if a reader had read it. `whole` says it is the whole
+    /// picture.
+    #[cfg(test)]
     pub fn set_small(&mut self, id: Uuid, picture: Picture, whole: bool) {
         self.new_stamp(id);
         self.drop_full(id);
@@ -303,18 +516,69 @@ impl BinPictures {
     /// its full-size picture if one is kept) is shown until the new small copy comes, so a file
     /// half written, which can't be read, leaves the item as it was.
     pub fn read(&mut self, id: Uuid, path: &Path) {
+        self.read_small(id, path, false);
+    }
+
+    /// The same, before whatever else waits to be read (a picture just added, which someone is
+    /// waiting for).
+    pub fn read_first(&mut self, id: Uuid, path: &Path) {
+        self.read_small(id, path, true);
+    }
+
+    fn read_small(&mut self, id: Uuid, path: &Path, first: bool) {
         let stamp = self.new_stamp(id);
         self.stop_full_reads(id);
         self.small_readers.drop_waiting(|job| job.id == id);
         self.small_coming.insert(id);
         let job = Job { id, path: path.to_owned(), want: Want::Small, stamp };
-        self.small_readers.push(job, false, &self.done_tx, &self.wake);
+        self.small_readers.push(job, first, &self.done_tx, &self.wake);
+    }
+
+    /// Has an item's small copy read at once by the reader kept for the screens: it was asked for
+    /// there, and isn't being read.
+    pub fn read_for_a_show(&mut self, id: Uuid, path: &Path) {
+        let stamp = self.new_stamp(id);
+        self.stop_full_reads(id);
+        self.small_coming.insert(id);
+        self.push_for_a_show(Job { id, path: path.to_owned(), want: Want::Small, stamp });
+    }
+
+    /// Has an item's small copy, if it still waits to be read, read at once, by the reader kept for
+    /// the screens: it was asked for there, and the others may be busy with a batch.
+    pub fn hurry(&mut self, id: Uuid) {
+        if let Some(job) = self.small_readers.take_waiting(|job| job.id == id && job.want == Want::Small) {
+            self.push_for_a_show(job);
+        }
+    }
+
+    /// Has a small copy asked for on the screens read by the reader kept for them, unless that is at
+    /// work: its file may never answer (a drive that has gone), so the first of the others takes it.
+    fn push_for_a_show(&self, job: Job) {
+        let reader = if self.full_reader.busy() { &self.small_readers } else { &self.full_reader };
+        reader.push(job, true, &self.done_tx, &self.wake);
+    }
+
+    /// Has the readers go on past files that don't answer ([`Readers`]). Says when to look again.
+    pub fn look_at_readers(&self, now: Instant) -> Option<Instant> {
+        let sets = [&self.small_readers, &self.full_reader];
+        sets.into_iter().filter_map(|readers| readers.look(now, &self.done_tx, &self.wake)).min()
+    }
+
+    /// What the operator is told while pictures wait for files that don't answer, if they do.
+    pub fn stuck_told(&self, now: Instant) -> Option<&'static str> {
+        (self.small_readers.stuck(now) || self.full_reader.stuck(now)).then(|| {
+            crate::i18n::t(
+                "notices.media.pictures_wait",
+                "Some pictures\u{2019} files don\u{2019}t answer, so other pictures have to wait. If they are on a \
+                 drive or a network share, check that it is connected.",
+            )
+        })
     }
 
     /// Has a video's length read, for an item whose small copy was read already (one just
     /// added); it comes as [`Arrived::Length`]. Nothing for a picture.
     pub fn read_length(&mut self, id: Uuid, path: &Path) {
-        let Some(stamp) = self.stamps.get(&id).copied().filter(|_| crate::media::is_video(path)) else { return };
+        let Some(stamp) = self.stamps.get(&id).cloned().filter(|_| crate::media::is_video(path)) else { return };
         let job = Job { id, path: path.to_owned(), want: Want::Length, stamp };
         self.small_readers.push(job, false, &self.done_tx, &self.wake);
     }
@@ -323,10 +587,14 @@ impl BinPictures {
     pub fn forget(&mut self, id: Uuid) {
         self.drop_full(id);
         self.small_readers.drop_waiting(|job| job.id == id);
-        self.stamps.remove(&id);
+        if let Some(stamp) = self.stamps.remove(&id) {
+            stamp.wanted.let_go();
+        }
+        self.files.remove(&id);
         self.small.remove(&id);
         self.whole.remove(&id);
         self.small_coming.remove(&id);
+        self.short.remove(&id);
         if self.on_screen == Some(id) {
             self.on_screen = None;
         }
@@ -363,19 +631,33 @@ impl BinPictures {
             }
             return self.small.get(&id).cloned();
         }
-        if !self.full_refused.contains(&id) {
-            let dropped = self.full_reader.drop_waiting(|job| job.want == Want::FullNow || job.id == id);
+        if !self.full_waits(id) && !self.full_refused.contains(&id) {
+            self.full_short = None;
+            let dropped = self
+                .full_reader
+                .drop_waiting(|job| job.want != Want::Small && (job.want == Want::FullNow || job.id == id));
             for gone in dropped {
                 self.full_coming.remove(&gone);
             }
             if self.full_coming.insert(id) {
-                let stamp = *self.stamps.entry(id).or_insert(0);
+                let stamp = self.stamps.entry(id).or_default().clone();
                 let job = Job { id, path: path.to_owned(), want: Want::FullNow, stamp };
                 self.full_reader.push(job, true, &self.done_tx, &self.wake);
-                self.asked = Some((id, std::time::Instant::now()));
+                self.asked = Some((id, Instant::now()));
             }
         }
         self.small.get(&id).cloned()
+    }
+
+    /// Whether the memory for an item's full-size picture wasn't there, and its next try is to come.
+    fn full_waits(&self, id: Uuid) -> bool {
+        self.full_short.is_some_and(|(short, at)| short == id && at > Instant::now())
+    }
+
+    /// Notes that an item's full-size picture has come, or never can.
+    fn full_settled(&mut self, id: Uuid) {
+        self.full_short = self.full_short.filter(|(short, _)| *short != id);
+        self.full_short_said = self.full_short_said.filter(|said| *said != id);
     }
 
     /// How long the small copy stood in on the screens for an item whose full-size picture has
@@ -391,14 +673,18 @@ impl BinPictures {
     /// Has an item's full-size picture read ahead, for an item about to go on screen, unless it
     /// is kept or being read already. Only the newest item asked for waits to be read.
     pub fn read_ahead(&mut self, id: Uuid, path: &Path) {
-        if self.has_full(id, path) || self.full_coming.contains(&id) || self.full_refused.contains(&id) {
+        if self.has_full(id, path)
+            || self.full_coming.contains(&id)
+            || self.full_refused.contains(&id)
+            || self.full_waits(id)
+        {
             return;
         }
         for gone in self.full_reader.drop_waiting(|job| job.want == Want::FullAhead) {
             self.full_coming.remove(&gone);
         }
         self.full_coming.insert(id);
-        let stamp = *self.stamps.entry(id).or_insert(0);
+        let stamp = self.stamps.entry(id).or_default().clone();
         let job = Job { id, path: path.to_owned(), want: Want::FullAhead, stamp };
         self.full_reader.push(job, false, &self.done_tx, &self.wake);
     }
@@ -406,6 +692,7 @@ impl BinPictures {
     /// Keeps a full-size picture, letting go of the one shown longest ago past [`FULL_KEPT`]
     /// (never the one on screen, nor this one).
     fn keep_full(&mut self, id: Uuid, picture: Picture, stamp: u64) {
+        self.full_settled(id);
         self.full.retain(|kept| kept.id != id);
         self.clock += 1;
         self.full.push(Kept { id, picture, used: self.clock, stamp });
@@ -442,14 +729,16 @@ impl BinPictures {
     /// that has left the bin, is let go.
     fn arrived(&mut self, read: Read) -> Option<Arrived> {
         let id = read.id;
-        if self.stamps.get(&id) != Some(&read.stamp) {
+        if self.stamps.get(&id).is_none_or(|stamp| stamp.at != read.stamp) {
             return None;
         }
         match read.want {
             Want::Small => {
                 self.small_coming.remove(&id);
+                self.files.extend(read.file.map(|file| (id, file)));
                 match read.result {
                     Ok((picture, whole)) => {
+                        self.short.remove(&id);
                         self.small.insert(id, picture);
                         if whole {
                             self.whole.insert(id);
@@ -463,7 +752,18 @@ impl BinPictures {
                         }
                         Some(Arrived::Small(id))
                     }
-                    Err(problem) => Some(Arrived::Refused(id, problem, read.gone)),
+                    Err(problem) => {
+                        let at = Instant::now() + SHORT_LOOK_EVERY;
+                        let was = if problem.passing {
+                            self.short.insert(id, (problem.said.clone(), at))
+                        } else {
+                            self.short.remove(&id)
+                        };
+                        if problem.passing && was.is_none() {
+                            crate::applog::event("media", &problem.said);
+                        }
+                        Some(Arrived::Refused(id, problem.said, read.gone))
+                    }
                 }
             }
             Want::Length => Some(Arrived::Length(id, read.length)),
@@ -475,8 +775,19 @@ impl BinPictures {
                         Some(Arrived::Full(id))
                     }
                     Err(problem) => {
-                        crate::applog::event("media", &format!("could not read the full-size picture: {problem}"));
-                        self.full_refused.insert(id);
+                        if !problem.passing || self.full_short_said != Some(id) {
+                            let said = &problem.said;
+                            crate::applog::event("media", &format!("could not read the full-size picture: {said}"));
+                        }
+                        if !problem.passing {
+                            self.full_settled(id);
+                            self.full_refused.insert(id);
+                            return None;
+                        }
+                        self.full_short_said = Some(id);
+                        if self.on_screen == Some(id) {
+                            self.full_short = Some((id, Instant::now() + SHORT_LOOK_EVERY));
+                        }
                         None
                     }
                 }
@@ -494,7 +805,7 @@ impl BinPictures {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     fn picture(side: u32) -> Picture {
         Picture::from_rgba(side, side, vec![0; (side * side * 4) as usize]).unwrap()
@@ -504,15 +815,98 @@ mod tests {
         BinPictures::new(|| {})
     }
 
+    /// As many readers at work, none of them in an operation on its file.
+    fn at_work(readers: usize) -> Vec<AtWork> {
+        (0..readers).map(|_| AtWork { reader: 0, at: AtFile::default() }).collect()
+    }
+
+    /// A reader in an operation on a file that isn't answered until what it gives is dropped.
+    fn hanging() -> (AtWork, Sender<()>) {
+        let (end, ended) = channel::<()>();
+        let (said, at) = channel();
+        std::thread::spawn(move || {
+            at_file::ask(|| {
+                said.send(AtFile::mine()).unwrap();
+                let _ = ended.recv();
+            });
+        });
+        (AtWork { reader: 0, at: at.recv().unwrap() }, end)
+    }
+
+    /// A reader whose file doesn't answer is left behind, and another reads what waits, but only so many
+    /// times: then it is said.
+    #[test]
+    fn a_reader_whose_file_never_answers_leaves_its_place_to_another() {
+        let mut pictures = quiet();
+        let within = pictures.full_reader.answers_within;
+        let path = Path::new("/x/none.png");
+        let line = Arc::clone(&pictures.full_reader.queue);
+        let mut ends = Vec::new();
+        let mut hang = || {
+            let (reader, end) = hanging();
+            line.lock().unwrap().at_work = vec![reader];
+            ends.push(end);
+        };
+        for left in 0..MOST_LEFT {
+            hang();
+            let began = Instant::now();
+            pictures.read_ahead(Uuid::new_v4(), path);
+            assert!(pictures.look_at_readers(began).is_some_and(|at| at <= Instant::now() + within), "looked at then");
+            assert_eq!(line.lock().unwrap().left, left, "it has its time first");
+            pictures.look_at_readers(Instant::now() + within);
+            assert_eq!(line.lock().unwrap().left, left + 1);
+            let read = pictures.done_rx.recv_timeout(Duration::from_secs(20)).expect("the other reads what waits");
+            assert!(read.want == Want::FullAhead && read.result.is_err());
+            while !line.lock().unwrap().at_work.is_empty() {
+                assert!(began.elapsed() < Duration::from_secs(20), "it ends once nothing waits");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(pictures.stuck_told(Instant::now() + within).is_none());
+        }
+        hang();
+        pictures.read_ahead(Uuid::new_v4(), path);
+        let later = Instant::now() + within;
+        assert_eq!(pictures.look_at_readers(later), None);
+        assert_eq!(line.lock().unwrap().jobs.len(), 1, "it waits");
+        assert!(pictures.stuck_told(Instant::now()).is_none() && pictures.stuck_told(later).is_some());
+    }
+
+    /// A reader that only takes long (unpacking a large picture, or waiting for its turn to) isn't left
+    /// behind however long it does, and nothing is said of its file. It is looked at again.
+    #[test]
+    fn a_reader_that_only_takes_long_keeps_its_place() {
+        let mut pictures = quiet();
+        let line = Arc::clone(&pictures.full_reader.queue);
+        line.lock().unwrap().left = MOST_LEFT - 1;
+        line.lock().unwrap().at_work = at_work(1);
+        pictures.read_ahead(Uuid::new_v4(), Path::new("/x/none.png"));
+        let later = Instant::now() + Duration::from_secs(3600);
+        assert!(pictures.look_at_readers(later).is_some_and(|at| at > later));
+        assert_eq!(line.lock().unwrap().left, MOST_LEFT - 1);
+        assert_eq!(line.lock().unwrap().jobs.len(), 1, "the next waits for it");
+        line.lock().unwrap().left = MOST_LEFT;
+        assert!(pictures.stuck_told(later).is_none());
+    }
+
+    /// One left behind whose file answers after all ends, and gives back its place among those.
+    #[test]
+    fn a_reader_left_behind_ends_when_its_file_answers() {
+        let queue = Mutex::new(Line { left: 1, ..Line::default() });
+        let (done, _read) = channel();
+        read_all(&queue, 1, false, &done, &(Arc::new(|| {}) as Wake));
+        assert_eq!(queue.lock().unwrap().left, 0);
+    }
+
     /// A full-size picture read for an item, as a reader hands it back.
     fn full_read(pictures: &BinPictures, id: Uuid, side: u32) -> Read {
         Read {
             id,
             want: Want::FullNow,
-            stamp: pictures.stamps[&id],
+            stamp: pictures.stamps[&id].at,
             result: Ok((picture(side), false)),
             length: None,
             gone: false,
+            file: None,
         }
     }
 
@@ -581,6 +975,22 @@ mod tests {
         assert!(pictures.small(id).is_none() && pictures.full_kept().is_empty());
     }
 
+    /// A reading of a file written over, or of an item that has left the bin, is given up where it
+    /// is, not only when it comes: it may hold the turn others wait for.
+    #[test]
+    fn a_reading_nobody_waits_for_is_given_up() {
+        let mut pictures = quiet();
+        let id = Uuid::new_v4();
+        pictures.set_small(id, picture(8), false);
+        let first = pictures.stamps[&id].wanted.clone();
+        assert!(first.still());
+        pictures.set_small(id, picture(9), false);
+        let second = pictures.stamps[&id].wanted.clone();
+        assert!(!first.still() && second.still());
+        pictures.forget(id);
+        assert!(!second.still());
+    }
+
     #[test]
     fn a_picture_written_over_on_screen_stays_until_the_new_one_has_been_read() {
         let mut pictures = quiet();
@@ -598,10 +1008,11 @@ mod tests {
         let refused = Read {
             id,
             want: Want::Small,
-            stamp: pictures.stamps[&id],
-            result: Err("half written".into()),
+            stamp: pictures.stamps[&id].at,
+            result: Err("half written".to_owned().into()),
             length: None,
             gone: false,
+            file: None,
         };
         assert!(matches!(pictures.arrived(refused), Some(Arrived::Refused(..))));
         assert_eq!(pictures.for_screens(Some((id, path))).map(|p| p.width()), Some(16));
@@ -611,10 +1022,11 @@ mod tests {
         let new = Read {
             id,
             want: Want::Small,
-            stamp: pictures.stamps[&id],
+            stamp: pictures.stamps[&id].at,
             result: Ok((picture(9), false)),
             length: None,
             gone: false,
+            file: None,
         };
         assert_eq!(pictures.arrived(new), Some(Arrived::Small(id)));
         assert!(!pictures.screens_have_full() && pictures.full_kept().is_empty());
@@ -623,7 +1035,7 @@ mod tests {
         // At the start the full-size picture can come before the small copy: the same file, kept.
         let other = Uuid::new_v4();
         pictures.read(other, Path::new("/x/none.png"));
-        let stamp = pictures.stamps[&other];
+        let stamp = pictures.stamps[&other].at;
         pictures.arrived(Read {
             id: other,
             want: Want::FullNow,
@@ -631,6 +1043,7 @@ mod tests {
             result: Ok((picture(16), false)),
             length: None,
             gone: false,
+            file: None,
         });
         pictures.arrived(Read {
             id: other,
@@ -639,6 +1052,7 @@ mod tests {
             result: Ok((picture(8), false)),
             length: None,
             gone: false,
+            file: None,
         });
         assert!(pictures.full_kept().contains(&other));
     }
@@ -711,26 +1125,122 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// What this computer hadn't the memory for just then isn't taken for a picture that can't be
+    /// read: it is asked for again, a while later or as it goes on screen anew.
+    #[test]
+    fn a_picture_there_was_no_memory_for_is_tried_again() {
+        let mut pictures = quiet();
+        let (id, path) = (Uuid::new_v4(), Path::new("/x/none.png"));
+        let refused = |pictures: &BinPictures, want| Read {
+            id,
+            want,
+            stamp: pictures.stamps[&id].at,
+            result: Err(Unread { said: "none.png: not enough".to_owned(), passing: true }),
+            length: None,
+            gone: false,
+            file: None,
+        };
+        pictures.read(id, path);
+        let read = refused(&pictures, Want::Small);
+        assert!(matches!(pictures.arrived(read), Some(Arrived::Refused(..))));
+        assert_eq!(pictures.short(id), Some("none.png: not enough"));
+        let later = Instant::now() + SHORT_LOOK_EVERY;
+        assert_eq!((pictures.short_due(Instant::now()), pictures.short_due(later)), (vec![], vec![id]));
+        assert!(pictures.next_short().is_some_and(|at| at <= later));
+        // There is room now.
+        pictures.read(id, path);
+        assert_eq!((pictures.short_due(later), pictures.next_short()), (vec![], None), "being read");
+        let read = Read { result: Ok((picture(8), false)), ..refused(&pictures, Want::Small) };
+        assert_eq!(pictures.arrived(read), Some(Arrived::Small(id)));
+        assert_eq!(pictures.short(id), None);
+        // The same for its full-size picture on the screens, where the small copy stands in.
+        assert!(pictures.for_screens(Some((id, path))).is_some());
+        let read = refused(&pictures, Want::FullNow);
+        assert_eq!(pictures.arrived(read), None);
+        assert!(!pictures.full_refused.contains(&id));
+        pictures.for_screens(Some((id, path)));
+        assert!(!pictures.full_coming.contains(&id), "not over and over");
+        assert!(pictures.full_due(Instant::now() + SHORT_LOOK_EVERY) && !pictures.full_due(Instant::now()));
+        pictures.full_short = Some((id, Instant::now()));
+        pictures.for_screens(Some((id, path)));
+        assert!(pictures.full_coming.contains(&id), "asked for again");
+    }
+
+    /// A picture asked for goes to the reader kept for the screens, but not behind one it is at work on,
+    /// which may never end: then it is the next of the others.
+    #[test]
+    fn a_picture_asked_for_never_waits_behind_the_one_the_screens_reader_has() {
+        let mut pictures = quiet();
+        // The others are all at work, and stay so.
+        pictures.small_readers.queue.lock().unwrap().at_work = at_work(SMALL_READERS);
+        let [first, second, third] = [(); 3].map(|()| Uuid::new_v4());
+        for id in [first, second, third] {
+            pictures.read(id, Path::new("/x/none.png"));
+        }
+        pictures.full_reader.queue.lock().unwrap().at_work = at_work(1);
+        pictures.hurry(third);
+        let in_line =
+            |readers: &Readers| readers.queue.lock().unwrap().jobs.iter().map(|job| job.id).collect::<Vec<_>>();
+        assert_eq!(in_line(&pictures.small_readers), [third, first, second]);
+        assert!(in_line(&pictures.full_reader).is_empty());
+        // Not at work, it takes it at once.
+        pictures.full_reader.queue.lock().unwrap().at_work.clear();
+        pictures.hurry(third);
+        assert_eq!(in_line(&pictures.small_readers), [first, second]);
+    }
+
+    /// Once the full-size picture of the item on screen has come, however it was asked for (or can
+    /// never come), nothing is left to look at again: it was looked for at each turn of the loop.
+    #[test]
+    fn a_full_size_picture_that_came_is_not_tried_again() {
+        let mut pictures = quiet();
+        let (id, path) = (Uuid::new_v4(), Path::new("/x/none.png"));
+        let read = |pictures: &BinPictures, want, result| Read {
+            id,
+            want,
+            stamp: pictures.stamps[&id].at,
+            result,
+            length: None,
+            gone: false,
+            file: None,
+        };
+        let short = || Err(Unread { said: "none.png: not enough".to_owned(), passing: true });
+        for came in [Ok((picture(8), false)), Err("half written".to_owned().into())] {
+            pictures.forget(id);
+            pictures.for_screens(Some((id, path)));
+            let refused = read(&pictures, Want::FullNow, short());
+            pictures.arrived(refused);
+            assert!(pictures.next_short().is_some());
+            pictures.read_ahead(id, path);
+            assert!(!pictures.full_coming.contains(&id), "its next try is to come");
+            // One asked for before that comes all the same.
+            let ahead = read(&pictures, Want::FullAhead, came);
+            pictures.arrived(ahead);
+            assert_eq!(pictures.next_short(), None);
+            assert!(!pictures.full_due(Instant::now() + SHORT_LOOK_EVERY));
+        }
+    }
+
     #[test]
     fn a_new_item_on_screen_goes_before_one_still_waiting_to_be_read() {
         let mut pictures = quiet();
         // No readers are started for jobs put straight in line, so the line can be looked at.
         let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         for id in [a, b, c] {
-            pictures.stamps.insert(id, 0);
+            pictures.stamps.insert(id, Asked::default());
             pictures.full_coming.insert(id);
         }
-        let job = |id, want| Job { id, path: PathBuf::from("/x/none.png"), want, stamp: 0 };
+        let job = |id, want| Job { id, path: PathBuf::from("/x/none.png"), want, stamp: Asked::default() };
         if let Ok(mut queue) = pictures.full_reader.queue.lock() {
-            queue.1 = 1; // as if the reader were busy
-            queue.0.push_back(job(a, Want::FullNow));
-            queue.0.push_back(job(b, Want::FullAhead));
+            queue.at_work = at_work(1); // as if the reader were busy
+            queue.jobs.push_back(job(a, Want::FullNow));
+            queue.jobs.push_back(job(b, Want::FullAhead));
         }
         // c goes on screen: a, waiting for the screens, isn't wanted now; b, read ahead, still is.
         pictures.full_coming.remove(&c);
         pictures.for_screens(Some((c, Path::new("/x/c.png"))));
         let waiting: Vec<(Uuid, Want)> =
-            pictures.full_reader.queue.lock().unwrap().0.iter().map(|job| (job.id, job.want)).collect();
+            pictures.full_reader.queue.lock().unwrap().jobs.iter().map(|job| (job.id, job.want)).collect();
         assert_eq!(waiting, vec![(c, Want::FullNow), (b, Want::FullAhead)]);
         assert!(!pictures.full_coming.contains(&a));
     }

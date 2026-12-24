@@ -6,8 +6,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::config::{Kind, SourceConfig};
+use super::mapping::Picked;
 use super::net;
-use super::{Phase, SourceState, Trouble, ValueSink};
+use super::{Paths, Phase, SourceState, Trouble, ValueSink};
 use crate::pictures::remote::LocalCheck;
 
 /// The sizes and times every source keeps to.
@@ -23,7 +24,8 @@ pub struct Limits {
     pub idle: Duration,
     /// A WebSocket quiet for this long is pinged.
     pub ping: Duration,
-    /// How often a WebSocket looks whether it was stopped, and a file whether it changed.
+    /// How often a stream looks whether it was stopped, and says that its values still hold; and
+    /// how often a file is looked at.
     pub poll: Duration,
     /// A stream that lasted this long, or brought something, starts its backoff afresh.
     pub settled: Duration,
@@ -44,6 +46,10 @@ impl Limits {
         local: net::LOCAL,
     };
 }
+
+/// How often a source at most says that its values still hold. A value goes stale
+/// after whole seconds, so more often would tell nothing.
+const SAY_GOOD_EVERY: Duration = Duration::from_millis(900);
 
 /// Stops a source's thread, and keeps it from setting anything once stopped: what it sends goes
 /// through [`Gate::emit`], which holds the gate, so once [`Gate::stop`] returns nothing more is
@@ -130,6 +136,21 @@ impl Backoff {
     }
 }
 
+/// Why the values a source sent before still hold: every reason there is ([`Ctx::vouch`]). A
+/// stream only opened is none: a server may take each connection and close it at once, its own
+/// source gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Why {
+    /// A document came, a new one or the same as the last.
+    Document,
+    /// A stream said something it could use: an event, a message.
+    Message,
+    /// Heard from it without values: a stream's comment, a ping answered.
+    Heard,
+    /// A stream open and quiet, and heard since it opened.
+    Quiet,
+}
+
 /// A source's thread's own: its settings, where it sends, and what it last sent.
 pub struct Ctx {
     pub config: SourceConfig,
@@ -140,6 +161,16 @@ pub struct Ctx {
     state: SourceState,
     sent_state: Option<SourceState>,
     last_batch: Option<Vec<(String, serde_json::Value)>>,
+    /// Where the values that still hold went: the last document's, or for a stream, whose events
+    /// may each set a part, every one's.
+    holding: Paths,
+    /// How many fields the last document didn't have.
+    missing: usize,
+    /// When they were last said to hold.
+    said_good: Option<Instant>,
+    /// Whether anything was heard on the stream open now: one only opened says nothing of the
+    /// values sent before it.
+    spoke: bool,
 }
 
 impl Ctx {
@@ -159,6 +190,10 @@ impl Ctx {
             state: SourceState::new(Phase::Connecting),
             sent_state: None,
             last_batch: None,
+            holding: Paths::default(),
+            missing: 0,
+            said_good: None,
+            spoke: false,
         }
     }
 
@@ -172,9 +207,17 @@ impl Ctx {
     }
 
     /// Values picked: sent unless they are the same as the last sent.
-    pub fn values(&mut self, batch: Vec<(String, serde_json::Value)>) {
+    fn values(&mut self, batch: Vec<(String, serde_json::Value)>) {
         let now = self.clock.wall();
         self.state.last_contact = Some(now);
+        let stream = matches!(self.config.kind, Kind::Sse | Kind::Websocket);
+        let new = |path: &String| !stream || !self.holding.contains(path);
+        let paths: Vec<String> = batch.iter().map(|(path, _)| path.clone()).filter(new).collect();
+        if !stream {
+            self.holding = Arc::new(paths);
+        } else if !paths.is_empty() {
+            Arc::make_mut(&mut self.holding).extend(paths);
+        }
         if batch.is_empty() || self.last_batch.as_ref() == Some(&batch) {
             return;
         }
@@ -184,9 +227,80 @@ impl Ctx {
         self.gate.emit(|| sink.set_many(name, batch));
     }
 
-    /// Heard from it (a `304`, a stream opened, a ping answered), without new values.
+    /// Heard from it without new values: a stream's comment, a ping answered.
     pub fn heard(&mut self) {
         self.state.last_contact = Some(self.clock.wall());
+        self.vouch(Why::Heard);
+    }
+
+    /// A stream opened. Nothing is said of the values sent before.
+    pub fn opened(&mut self) {
+        self.state.last_contact = Some(self.clock.wall());
+        self.spoke = false;
+        self.live(None);
+    }
+
+    /// A stream open and quiet, not yet for so long that it is opened again ([`Limits::idle`]).
+    pub fn quiet(&mut self) {
+        self.vouch(Why::Quiet);
+    }
+
+    /// Whether it sent any values since it started.
+    pub fn has_sent(&self) -> bool {
+        !self.holding.is_empty()
+    }
+
+    /// Says that the values it sent still hold, so that they don't go stale for not changing. The
+    /// one place that does, and only while all is well with the source: a document it couldn't
+    /// read, or a wait to try again, says nothing of them.
+    fn vouch(&mut self, why: Why) {
+        match why {
+            // A server sends when something changes: a quiet stream is as good as what was last
+            // heard on this very connection.
+            Why::Quiet if !self.spoke => return,
+            Why::Quiet => {}
+            Why::Document | Why::Message | Why::Heard => self.spoke = true,
+        }
+        let well = self.state.phase == Phase::Live && matches!(self.state.error, None | Some(Trouble::Missing(_)));
+        let now = self.clock.now();
+        let said = self.said_good.is_some_and(|at| now.duration_since(at) < SAY_GOOD_EVERY);
+        if !well || said || self.holding.is_empty() {
+            return;
+        }
+        self.said_good = Some(now);
+        let (sink, name, at) = (&self.sink, self.config.name.as_str(), self.clock.wall());
+        self.gate.emit(|| sink.still_good(name, &self.holding, at));
+    }
+
+    /// A whole document, mapped: its values, and trouble if fields weren't in it.
+    pub fn document(&mut self, picked: Picked) {
+        self.missing = picked.missing.len();
+        self.values(picked.batch);
+        self.answers();
+    }
+
+    /// The same document as the last read: any fields missing still are.
+    pub fn same_document(&mut self) {
+        self.state.last_contact = Some(self.clock.wall());
+        self.answers();
+    }
+
+    fn answers(&mut self) {
+        self.live((self.missing > 0).then_some(Trouble::Missing(self.missing)));
+        self.vouch(Why::Document);
+    }
+
+    /// A stream's event or message, mapped. Each may carry a part, so a field missing is no
+    /// trouble there.
+    pub fn message(&mut self, picked: Picked) {
+        self.values(picked.batch);
+        self.live(None);
+        self.vouch(Why::Message);
+    }
+
+    /// The connection is fine, but what came on it couldn't be read.
+    pub fn unreadable(&mut self, trouble: Trouble) {
+        self.live(Some(trouble));
     }
 
     pub fn connecting(&mut self) {
@@ -195,10 +309,10 @@ impl Ctx {
     }
 
     /// Answering, with `trouble` if what it sent last couldn't be used (its values are kept).
-    pub fn live(&mut self, trouble: Option<Trouble>) {
+    fn live(&mut self, trouble: Option<Trouble>) {
         self.state.phase = Phase::Live;
         self.state.error = trouble;
-        if trouble.is_none() {
+        if matches!(trouble, None | Some(Trouble::Missing(_))) {
             self.state.failures = 0;
         }
         self.send_state();

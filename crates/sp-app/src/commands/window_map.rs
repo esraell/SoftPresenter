@@ -336,8 +336,9 @@ routes! {
         // part: one slide at a time (D5).
         SlideRequest::DeleteMany(_) => Slides, Command("slide.delete");
         SlideRequest::PasteAfter(_) => Slides, Missing("`slide paste SONG after N`: slides copied from any song (D8)");
-        // part: `slide add` refuses a slide with no words; then `slide media` (F2).
-        SlideRequest::InsertMedia { .. } => Slides, Command("slide.add");
+        // part: one item at a time.
+        SlideRequest::InsertMedia { .. } => Slides, Command("slide.add-media");
+        SlideRequest::InsertSlides { .. } => Slides, Command("slide.add-media");
         // part: needs words, and copies the last slide's layout, not this one's (D3).
         SlideRequest::AddAfter(_) => Slides, Command("slide.add");
         // part: one slide starts the group; the window takes every slide picked (E1).
@@ -404,8 +405,7 @@ routes! {
         MediaRequest::Delete(_) => Media, Command("media.delete");
         // part: one item at a time, and in All Media only (M2, M3).
         MediaRequest::Move(..) => Media, Command("media.move-to");
-        // part: `slide add` needs words; then `slide media` (F2).
-        MediaRequest::AddAsSlide(_) => Slides, Command("slide.add");
+        MediaRequest::AddAsSlide(_) => Slides, Command("slide.add-media");
         MediaRequest::Look(..) => Media, Command("media.set");
         // part: the video playing only; the window sets any video's (M9).
         MediaRequest::AtEnd(..) => Media, Command("video.end");
@@ -695,6 +695,7 @@ routes! {
         FindAsk::Stop => Import, Missing("stop a search under way: only a new one stops it (I19); or an import");
         FindAsk::AnotherFolder => Import, Command("songs.find");
         FindAsk::Import => Import, Command("songs.find-import");
+        FindAsk::TakeBack(_) => Import, Command("songs.find-undo");
     }
 }
 
@@ -935,6 +936,7 @@ mod tests {
             S::DeleteMany(vec![0]),
             S::PasteAfter(vec![slide()]),
             S::InsertMedia { items: vec![0], after: true },
+            S::InsertSlides { slides: vec![slide()], after: true },
             S::AddAfter(vec![slide()]),
             S::Group(vec![0], "Chorus".to_owned()),
             S::Edit(vec![(0, slide())]),
@@ -1117,7 +1119,7 @@ mod tests {
 
     fn find_asks() -> Vec<FindAsk> {
         use FindAsk as F;
-        vec![F::Find, F::Stop, F::AnotherFolder, F::Import]
+        vec![F::Find, F::Stop, F::AnotherFolder, F::Import, F::TakeBack(ID)]
     }
 
     fn bible_choices() -> Vec<BibleChoice> {

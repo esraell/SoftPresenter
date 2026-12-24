@@ -198,6 +198,7 @@ pub(super) fn leans_on(id: &str) -> Option<&'static [Part]> {
         | "song.arrangement.delete"
         | "catalog.remove"
         | "songbook.remove"
+        | "songs.find-undo"
         | "theme.delete"
         | "theme.template-delete"
         | "version.remove"
@@ -588,15 +589,6 @@ impl crate::App {
                         named,
                     ),
                 })
-            }
-            "atem.macro-run" => {
-                let known = self.gear.atem.known().filter(|known| known.status == crate::atem::Status::Connected)?;
-                let (number, name) = crate::atem::Action::macro_named(parsed.rest(), &known.state)?;
-                Some(tf(
-                    "mcp.confirm.atem_macro",
-                    "Run the ATEM's macro {number}, {macro}.",
-                    &[("number", &number.to_string()), ("macro", &quoted(&name))],
-                ))
             }
             _ => None,
         }

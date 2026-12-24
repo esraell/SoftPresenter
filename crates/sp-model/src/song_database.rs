@@ -15,9 +15,12 @@
 //! Learnt from public descriptions of the files and from other programs that read them, with none
 //! of their code.
 
+pub mod older;
+
 use std::collections::HashMap;
 use std::io::Cursor;
 
+use crate::carried::CarriedSong;
 use crate::import::{section_name, translated_lines, year_and_publisher};
 use crate::reason::Reason;
 use crate::rtf::{Paragraph, rtf_paragraphs};
@@ -52,23 +55,18 @@ pub enum NoWords {
     Letters,
     /// Words of a song that isn't in the list of songs.
     Unlisted,
+    /// They are damaged in the file, and the song would come out wrong or short.
+    Damaged,
 }
 
-/// One song of the database: its title (empty when it has none), and the song or why it has no
-/// words.
-#[derive(Clone, Debug, PartialEq)]
-pub struct StoredSong {
-    pub title: String,
-    pub song: Result<Presentation, NoWords>,
-    /// The names of its parts that have no words and aren't another part sung again: they aren't
-    /// in the song, so its order is short of them.
-    pub wordless: Vec<String>,
-}
-
-impl StoredSong {
-    fn without(title: String, why: NoWords) -> StoredSong {
-        StoredSong { title, song: Err(why), wordless: Vec::new() }
-    }
+/// A song as it is handed on: named by `key`, with what became of its words. (Its own title, empty
+/// when it has none, is said even when the words can't come.)
+fn carried(key: String, title: String, made: Result<(Presentation, Vec<String>), NoWords>) -> CarriedSong {
+    let (song, wordless) = match made {
+        Ok((song, wordless)) => (Ok(song), wordless),
+        Err(why) => (Err(why), Vec::new()),
+    };
+    CarriedSong { key, library: None, title, song, behind: Vec::new(), boxes: Vec::new(), wordless, left: Vec::new() }
 }
 
 /// What `Songs.db` says of a song.
@@ -78,13 +76,13 @@ struct Details {
 }
 
 /// Reads every song of the two files (their bytes, whole), handing each to `each` until `until`
-/// says to stop. An error is about a whole file: damaged, not of this kind, or holding more than
+/// says to stop, named by its row's number. An error is about a whole file: damaged, not of this kind, or holding more than
 /// any church's songs. A damaged one is found out before any song is handed on.
 pub fn read_song_database(
     songs: &[u8],
     words: &[u8],
     until: &dyn Fn() -> bool,
-    each: &mut dyn FnMut(StoredSong),
+    each: &mut dyn FnMut(CarriedSong),
 ) -> Result<(), Reason> {
     let mut listed = songs_listed(songs, until)?;
     if until() {
@@ -107,9 +105,9 @@ pub fn read_song_database(
             Some(Value::Text(id)) => id.trim().parse().ok(),
             _ => None,
         };
-        let Some(details) = id.and_then(|id| listed.remove(&id)) else {
+        let Some((id, details)) = id.and_then(|id| listed.remove_entry(&id)) else {
             // Words left by a song taken off the list (or a song's second words): said, not lost.
-            each(StoredSong::without(String::new(), NoWords::Unlisted));
+            each(carried(format!("words {}", row.rowid), String::new(), Err(NoWords::Unlisted)));
             return true;
         };
         let title = details.title.clone();
@@ -119,10 +117,7 @@ pub fn read_song_database(
             Some(Value::Blob(words)) => song_of(details, &words),
             _ => Err(NoWords::Empty),
         };
-        let stored = match song {
-            Ok((song, wordless)) => StoredSong { title, song: Ok(song), wordless },
-            Err(why) => StoredSong::without(title, why),
-        };
+        let stored = carried(id.to_string(), title, song);
         slides += stored.song.as_ref().map_or(0, Presentation::slide_count);
         too_many = slides > ALL_SLIDES;
         each(stored);
@@ -134,11 +129,11 @@ pub fn read_song_database(
     // The songs the words' file has nothing for, in the list's order.
     let mut without: Vec<(i64, Details)> = listed.into_iter().collect();
     without.sort_by_key(|(id, _)| *id);
-    for (_, details) in without {
+    for (id, details) in without {
         if until() {
             break;
         }
-        each(StoredSong::without(details.title, NoWords::Missing));
+        each(carried(id.to_string(), details.title, Err(NoWords::Missing)));
     }
     Ok(())
 }
@@ -181,24 +176,29 @@ fn songs_listed(songs: &[u8], until: &dyn Fn() -> bool) -> Result<HashMap<i64, D
     Ok(listed)
 }
 
-/// The song's number in the CCLI catalogue, from the two places it may be in. Programs that read
-/// these files disagree about which of the two holds it, and either may hold something else (a
-/// hymn's number in a book, 0 or 1), so only a number that looks like one is taken: 5 to 8 digits,
-/// and none at all when the two disagree.
+/// The song's number in the CCLI catalogue. `vendor_id` says where the song came from: with 2 (the
+/// CCLI's own service) `reference_number` is its number there, from four digits up. Where it says
+/// something else, either of the two may hold anything (a hymn's number in a book, 0 or 1), so
+/// only a number that looks like one is taken: 5 to 8 digits, and none when the two disagree.
 fn song_number(reference: &str, vendor: &str) -> String {
-    let looks_like_one = |said: &&str| {
-        (5..=8).contains(&said.len()) && said.bytes().all(|b| b.is_ascii_digit()) && !said.starts_with('0')
+    let one = |said: &str, shortest: usize| {
+        let said = said.trim();
+        let number = (shortest..=8).contains(&said.len()) && said.bytes().all(|b| b.is_ascii_digit());
+        (number && !said.starts_with('0')).then(|| said.to_owned())
     };
-    let one = |said: &str| Some(said.trim()).filter(looks_like_one).map(str::to_owned);
-    match (one(reference), one(vendor)) {
+    let shortest = if vendor.trim() == "2" { 4 } else { 5 };
+    match (one(reference, shortest), one(vendor, 5)) {
         (Some(a), Some(b)) if a != b => String::new(),
         (a, b) => a.or(b).unwrap_or_default(),
     }
 }
 
-/// Text as one tidy line: breaks and other signs that aren't letters as spaces, one at a time.
+/// Text as one tidy line: breaks and other signs that aren't letters as spaces, one at a time, and
+/// no soft hyphens (unseen marks of where a word may be broken, which words copied from a web page
+/// bring along: with them, the word isn't found).
 fn one_line(text: &str) -> String {
-    let spaced: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let seen = text.chars().filter(|c| *c != '\u{ad}');
+    let spaced: String = seen.map(|c| if c.is_control() { ' ' } else { c }).collect();
     spaced.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -209,7 +209,7 @@ struct Part {
 }
 
 /// One song, from what is said of it and its words as they are kept, with the names of its parts
-/// that have no words (see [`StoredSong::wordless`]).
+/// that have no words (see [`CarriedSong::wordless`]).
 fn song_of(details: Details, words: &[u8]) -> Result<(Presentation, Vec<String>), NoWords> {
     let read = rtf_paragraphs(words);
     // Bytes that are no letter (in the words' code page, or the database's own encoding) come as
@@ -344,7 +344,7 @@ fn parts_of(paragraphs: &[Paragraph]) -> Vec<Part> {
             }
             if !marked
                 && !named
-                && let Some(name) = part_name(&line)
+                && let Some(name) = part_line(&line)
             {
                 start_part(&mut parts, name);
                 new_slide = true;
@@ -388,6 +388,16 @@ fn start_part(parts: &mut Vec<Part>, name: String) {
 fn part_name(name: &str) -> Option<String> {
     let inside = name.trim().strip_prefix(['[', '(']).and_then(|name| name.strip_suffix([']', ')'])).unwrap_or(name);
     section_name(inside)
+}
+
+/// The name of the part a line of words without marks names: one alone on its line, or one with a
+/// short remark after it ("Chorus (pre)", "Chorus (2x)"), kept as the person wrote it.
+fn part_line(line: &str) -> Option<String> {
+    part_name(line).or_else(|| {
+        let (name, remark) = line.strip_suffix(')')?.split_once('(')?;
+        let name = section_name(name)?;
+        (remark.chars().count() <= 12).then(|| format!("{name} ({remark})"))
+    })
 }
 
 /// The two files made for tests, for other crates' tests too.

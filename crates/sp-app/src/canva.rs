@@ -2425,16 +2425,12 @@ fn thumbnail(places: &Places, page: &Page) -> Option<Arc<sp_video::Frame>> {
         .into();
     let mut response = agent.get(url).call().ok()?;
     let bytes = response.body_mut().with_config().limit(8 * 1024 * 1024).read_to_vec().ok()?;
-    // A picture claiming to be huge isn't decoded: a page's picture is a few hundred pixels.
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
-    limits.max_alloc = Some(64 * 1024 * 1024);
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
-    reader.limits(limits);
-    let picture = reader.decode().ok()?;
-    let picture = if picture.width() > 320 || picture.height() > 180 { picture.thumbnail(320, 180) } else { picture };
-    let picture = picture.to_rgba8();
+    // A picture claiming to be huge isn't unpacked: a page's picture is a few hundred pixels.
+    use crate::picture_reading::{Bounds, Way, pixels};
+    let bounds = Bounds { side: 4096, ..Bounds::default() };
+    let picture = pixels(std::io::Cursor::new(bytes), 320, Way::Up, &bounds).ok()?;
+    let picture = if picture.height() > 180 { picture.thumbnail(320, 180) } else { picture };
+    let picture = picture.into_rgba8();
     let (width, height) = picture.dimensions();
     Some(Arc::new(sp_video::Frame { width, height, rgba: picture.into_raw() }))
 }
@@ -2672,7 +2668,7 @@ impl crate::App {
             .iter()
             .map(|(_, player)| player)
             .chain(self.announcing.as_ref().and_then(|on| on.video.as_ref()))
-            .chain(self.slide_videos.iter().map(|(_, player)| player));
+            .chain(self.slide_videos.iter().map(|video| &video.player));
         for player in players {
             playing.push(player.path().to_owned());
             playing.extend(player.next_file().map(Path::to_path_buf));

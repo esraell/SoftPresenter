@@ -32,6 +32,11 @@ pub fn seconds_into_day(time: jiff::civil::Time) -> u32 {
     hour * 3600 + minute * 60 + second
 }
 
+/// How long the day has lasted at `time`, to the nanosecond.
+pub fn into_day(time: jiff::civil::Time) -> std::time::Duration {
+    std::time::Duration::new(u64::from(seconds_into_day(time)), time.subsec_nanosecond().unsigned_abs())
+}
+
 /// The day `months` months before `day` (the month's last day when it is shorter: 31 March less
 /// one month is 28 or 29 February), or `None` out of range.
 pub fn months_before(day: jiff::civil::Date, months: i32) -> Option<jiff::civil::Date> {

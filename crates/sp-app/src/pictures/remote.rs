@@ -43,6 +43,8 @@ use sp_render::Picture;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
+use crate::picture_reading::{self, Bounds, Refused};
+
 /// What asking for a picture gives.
 #[derive(Clone, Debug)]
 pub enum PictureState {
@@ -78,6 +80,8 @@ pub enum Failure {
     NotAPicture,
     /// More pixels a side than allowed.
     TooManyPixels,
+    /// This computer hasn't the memory free now to unpack it: tried again later, as the rest are.
+    NoMemory,
     /// A picture of a type this build reads that couldn't be decoded.
     Damaged,
     /// No picture of that name in the library, or a name that can't be one there.
@@ -96,8 +100,19 @@ impl Failure {
             Failure::TooBig => "too_big".to_owned(),
             Failure::NotAPicture => "not_a_picture".to_owned(),
             Failure::TooManyPixels => "too_many_pixels".to_owned(),
+            Failure::NoMemory => "no_memory".to_owned(),
             Failure::Damaged => "damaged".to_owned(),
             Failure::NotInLibrary => "not_in_library".to_owned(),
+        }
+    }
+}
+
+impl From<Refused> for Failure {
+    fn from(refused: Refused) -> Failure {
+        match refused {
+            Refused::TooLarge { .. } => Failure::TooManyPixels,
+            Refused::NoMemory { .. } => Failure::NoMemory,
+            _ => Failure::Damaged,
         }
     }
 }
@@ -595,43 +610,19 @@ impl Shared {
         Ok(Got::Picture(picture, kept))
     }
 
-    /// Decodes a picture's bytes with the `image` crate alone, one at a time: only a type this
+    /// Decodes a picture's bytes with the app's own decoders alone, one at a time: only a type this
     /// build reads, told by its first bytes; refused from its header when it has more pixels a
     /// side than allowed; then turned as its camera held it and shrunk.
     fn decode(&self, bytes: &[u8]) -> Result<Picture, Failure> {
-        use image::ImageDecoder as _;
         use image::ImageFormat::{Bmp, Gif, Jpeg, Png, WebP};
         let format = image::guess_format(bytes).map_err(|_| Failure::NotAPicture)?;
         if !matches!(format, Png | Jpeg | WebP | Gif | Bmp) {
             return Err(Failure::NotAPicture);
         }
         let side = self.limits.side;
-        let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(side);
-        limits.max_image_height = Some(side);
-        // The picture's own pixels, and room for the decoder's.
-        limits.max_alloc = Some(u64::from(side) * u64::from(side) * 4 + 64 * 1024 * 1024);
-        reader.limits(limits);
+        let bounds = Bounds { side, pixels: u64::from(side) * u64::from(side), ..Bounds::default() };
         let _one_at_a_time = self.decoding.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut decoder = reader.into_decoder().map_err(|e| match e {
-            image::ImageError::Limits(_) => Failure::TooManyPixels,
-            _ => Failure::Damaged,
-        })?;
-        let (width, height) = decoder.dimensions();
-        if width > side || height > side {
-            return Err(Failure::TooManyPixels);
-        }
-        let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
-        let decoded = image::DynamicImage::from_decoder(decoder).map_err(|e| match e {
-            image::ImageError::Limits(_) => Failure::TooManyPixels,
-            _ => Failure::Damaged,
-        })?;
-        let mut small = crate::media::shrink(decoded, self.limits.shrink_to);
-        small.apply_orientation(orientation);
-        let rgba = small.into_rgba8();
-        let (width, height) = rgba.dimensions();
-        Picture::from_rgba(width, height, rgba.into_raw()).ok_or(Failure::Damaged)
+        picture_reading::decode(Cursor::new(bytes), self.limits.shrink_to, &bounds).map_err(Failure::from)
     }
 
     /// The files a picture fetched from `url` is kept in on disk: its bytes, and what it was

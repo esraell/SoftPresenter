@@ -31,6 +31,8 @@
   "quickhelp.edit.typing": "El texto del cuadro, que se escribe aquí mismo, en la diapositiva.",
   "quickhelp.edit.words": "Toda la letra de la canción a la vez, como texto: una línea en blanco empieza una diapositiva nueva.",
   "quickhelp.find.again": "Volver a buscar archivos de canciones.",
+  "quickhelp.find.report": "Muestra qué trajo la importación, qué conviene revisar y qué se quedó fuera.",
+  "quickhelp.find.undo_import": "Quita lo que trajo la importación. Una canción cambiada o usada desde entonces se queda, y también las imágenes y los vídeos.",
   "quickhelp.find.another": "Buscar archivos de canciones en otra carpeta.",
   "quickhelp.find.choose_songs": "Muestra sus canciones, para marcar las que quieras importar.",
   "quickhelp.find.untick_all": "Deja fuera todas las canciones que muestra la lista.",

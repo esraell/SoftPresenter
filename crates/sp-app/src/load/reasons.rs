@@ -4,6 +4,7 @@
 //! the English ([`Why::english`], and `i18n::english_of` for a sentence already said).
 
 use crate::i18n::{Language, t, tf, tn, with_language};
+use sp_model::carried::Said;
 use sp_model::{Damage, Reason};
 
 /// Why a file of many songs gave none, or a place couldn't be looked in, kept as what it is
@@ -14,6 +15,8 @@ pub enum Why {
     NotSongbook,
     /// A songbook with no songs in it.
     NoSongs,
+    /// A folder none of whose song files, this many, can be read.
+    NoneRead(usize),
     /// A zip with no songbook in it SoftPresenter can read.
     NoSongbookInZip,
     /// A songbook in a zip that unpacks to more than any.
@@ -28,8 +31,6 @@ pub enum Why {
     OpenElsewhere,
     /// A library kept in two files side by side, without the other one.
     OtherFileMissing,
-    /// A library of an older version of the program, kept another way.
-    OlderLibrary,
     /// What the songbook's reader said.
     Reader(Reason),
 }
@@ -43,6 +44,13 @@ impl Why {
                     .to_owned()
             }
             Why::NoSongs => t("notices.import.why.no_songs", "it has no songs in it").to_owned(),
+            Why::NoneRead(files) => tn(
+                "notices.import.why.none_read",
+                *files as u64,
+                "its {n} song file has nothing SoftPresenter can bring in",
+                "none of its {n} song files has anything SoftPresenter can bring in",
+                &[],
+            ),
             Why::NoSongbookInZip => t(
                 "notices.import.why.zip_no_songbook",
                 "it has no SoftProjector songbook in it that SoftPresenter can read",
@@ -64,11 +72,6 @@ impl Why {
             Why::OtherFileMissing => t(
                 "notices.import.why.other_file_missing",
                 "its songs are in two files, Songs.db and SongWords.db, and the other one isn't beside it",
-            )
-            .to_owned(),
-            Why::OlderLibrary => t(
-                "notices.import.why.older_library",
-                "it is from an older version of EasyWorship, which SoftPresenter doesn't read yet",
             )
             .to_owned(),
             Why::System(said) => said.clone(),
@@ -155,6 +158,11 @@ pub fn words(reason: &Reason) -> String {
         Reason::TooManyColumns => {
             fixed(t("notices.import.reason.too_many_columns", "it has more columns than any table"))
         }
+        Reason::NotOlderLibrary => {
+            fixed(t("notices.import.reason.not_older_library", "it isn't a song library SoftPresenter can read"))
+        }
+        Reason::OlderDamaged => fixed(t("notices.import.reason.older_damaged", "the library is damaged or cut short")),
+        Reason::Password => fixed(t("notices.import.reason.password", "it is protected with a password")),
         Reason::XmlSongbook => fixed(t(
             "notices.import.reason.xml_songbook",
             "it is a songbook saved as XML, which SoftPresenter doesn't read yet",
@@ -252,6 +260,17 @@ fn damage_words(damage: Damage) -> String {
     }
 }
 
+/// What a reader says of a whole library, in the language set: a whole sentence, without its end.
+pub fn said_words(said: &Said) -> String {
+    match said {
+        Said::UnsureLetters { example } => tf(
+            "notices.import.said.unsure_letters",
+            "It isn\u{2019}t certain which alphabet the titles here are in. One of them reads \u{201c}{example}\u{201d}: check that it is right",
+            &[("example", example)],
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,13 +359,13 @@ mod tests {
         for why in [
             Why::NotSongbook,
             Why::NoSongs,
+            Why::NoneRead(3),
             Why::NoSongbookInZip,
             Why::ZipTooMuch,
             Why::ZipDamaged,
             Why::NotAllowed,
             Why::OpenElsewhere,
             Why::OtherFileMissing,
-            Why::OlderLibrary,
         ] {
             let english = why.english();
             for language in [Language::Spanish, Language::Russian, Language::Ukrainian, Language::German] {

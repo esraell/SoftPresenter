@@ -11,7 +11,8 @@ use std::io::{Read, Write};
 use serde::Serialize;
 
 use super::check;
-use super::facts::{Facts, GpuFacts};
+use super::drawing::Drawing;
+use super::facts::{Facts, GpuFacts, WindowsOn};
 use super::info::Hardware;
 use super::sample::Sample;
 use super::scrub;
@@ -63,6 +64,9 @@ pub struct Report {
     pub crash: Option<Crash>,
     #[serde(skip_serializing_if = "Dropped::none")]
     pub dropped: Dropped,
+    /// Not among what Report a Problem's details take from here (`base`): only a report's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drawing: Option<Drawing>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -140,6 +144,7 @@ pub struct MinuteRow {
     pub scene: Vec<String>,
     pub actions: Actions,
     pub outputs_on: u32,
+    pub windows_on: WindowsOn,
 }
 
 /// Each `[average, highest]`, in percent.
@@ -180,6 +185,23 @@ pub struct ScreenTimes {
     pub over100: u64,
     pub shown: u64,
     pub not_shown: u64,
+    #[serde(skip_serializing_if = "NotShownBy::none")]
+    pub not_shown_by: NotShownBy,
+}
+
+/// Why the pictures not shown weren't (`drawing::NotShown`): how many for each reason.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct NotShownBy {
+    pub late: u64,
+    pub timed_out: u64,
+    pub covered: u64,
+    pub set_up: u64,
+}
+
+impl NotShownBy {
+    fn none(&self) -> bool {
+        *self == NotShownBy::default()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -197,6 +219,10 @@ pub struct EventRow {
     pub n: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step_ms: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -271,6 +297,7 @@ struct Minute {
     scene: Vec<String>,
     view: &'static str,
     outputs_on: u32,
+    windows_on: WindowsOn,
 }
 
 /// How many five-second readings make a minute.
@@ -314,6 +341,7 @@ impl Collector {
         }
         minute.view = facts.view;
         minute.outputs_on = facts.outputs.on;
+        minute.windows_on = WindowsOn { full: facts.windows_on.full.min(64), window: facts.windows_on.window.min(64) };
         if minute.ticks >= TICKS_PER_MINUTE {
             self.close_minute(up, now_unix);
         }
@@ -355,6 +383,12 @@ impl Collector {
                 over100: count(Count::PassesOver100),
                 shown: count(Count::WindowShown),
                 not_shown: count(Count::WindowNotShown),
+                not_shown_by: NotShownBy {
+                    late: count(Count::NotShownLate),
+                    timed_out: count(Count::NotShownTimedOut),
+                    covered: count(Count::NotShownCovered),
+                    set_up: count(Count::NotShownSetUp),
+                },
             },
             scene: minute.scene,
             actions: Actions {
@@ -363,6 +397,7 @@ impl Collector {
                 remote: count(Count::RemoteActions),
             },
             outputs_on: minute.outputs_on.min(64),
+            windows_on: minute.windows_on,
         };
         if self.minutes.len() >= check::MINUTES {
             self.minutes.pop_front();
@@ -383,6 +418,8 @@ impl Collector {
                 kind: event.kind,
                 n: event.n.map(|n| n.clamp(0.0, 1e9)),
                 ms: event.ms.map(|ms| round1(ms).min(1e7)),
+                step: event.step.map(|(step, _)| step),
+                step_ms: event.step.map(|(_, ms)| round1(ms).min(1e7)),
             });
         }
     }
@@ -585,7 +622,7 @@ pub fn only_ended(about: &About<'_>, ended: &'static str) -> Report {
     let mut report = base("report", about);
     report.session = None;
     report.uptime_s = None;
-    report.events = vec![EventRow { t: 0.0, kind: ended, n: None, ms: None }];
+    report.events = vec![EventRow { t: 0.0, kind: ended, ..EventRow::default() }];
     report
 }
 

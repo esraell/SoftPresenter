@@ -100,6 +100,76 @@ fn before(ui: &mut egui::Ui, state: &mut Card) {
         Some(_) => state.asks.push(Ask::Find),
         None => {}
     }
+    last_import(ui, state);
+}
+
+/// The last import, whenever it was: a line with when and how many songs, Show Report and Undo
+/// Import. The report open under it says how many of each thing, and names them where Show Names is
+/// pressed. Nothing when there is no report.
+fn last_import(ui: &mut egui::Ui, state: &mut Card) {
+    let last = &mut state.last;
+    let (Some(id), can_go) = (
+        last.report.as_ref().map(|report| report.id),
+        last.report.as_ref().is_some_and(crate::import_report::Report::can_go_back) && !last.going_back,
+    ) else {
+        return;
+    };
+    let (open, names) = (last.open, last.names);
+    let Some((line, parts)) = last.words() else { return };
+    let width = ui.available_width();
+    let top = ui.cursor().min;
+    ui.painter().hline(top.x..=top.x + width, top.y + 0.5, Stroke::new(1.0, LINE));
+    ui.add_space(12.0);
+    let show = if open {
+        t("settings.import_report.hide", "Hide Report")
+    } else {
+        t("settings.import_report.show", "Show Report")
+    };
+    let keys = [
+        Key::plain(show)
+            .hint(t("quickhelp.find.report", "Shows what the import brought, what to look at and what stayed behind.")),
+        Key::plain(t("settings.import_report.undo", "Undo Import")).enabled(can_go).hint(t(
+            "quickhelp.find.undo_import",
+            "Takes out what the import brought. A song changed or used since stays, and so do pictures and videos.",
+        )),
+    ];
+    let mut listed = names;
+    let clicked = keys_line(ui, "find last import", line, &keys);
+    for (at, part) in parts.iter().enumerate().filter(|_| open) {
+        let shown = names == Some(at);
+        let key = (!part.names.is_empty()).then(|| {
+            if shown {
+                t("settings.import_report.hide_names", "Hide Names")
+            } else {
+                t("settings.import_report.show_names", "Show Names")
+            }
+        });
+        if ui.push_id(("import report", at), |ui| progress_line(ui, &part.said, key)).inner {
+            listed = (!shown).then_some(at);
+        }
+        if shown {
+            let ink = if part.care { CARE } else { TEXT_FAINT };
+            song_rows(
+                ui,
+                "import report names",
+                LEFT_OUT_ROW,
+                LEFT_OUT_ROWS * LEFT_OUT_ROW,
+                part.names.len(),
+                |ui, at| {
+                    if let Some((title, note)) = part.names.get(at) {
+                        SongRow { height: LEFT_OUT_ROW, indent: 0.0, title, note, ink, tick: None }.show(ui);
+                    }
+                },
+            );
+            ui.add_space(12.0);
+        }
+    }
+    last.names = listed;
+    match clicked {
+        Some(0) => last.open = !open,
+        Some(_) => state.asks.push(Ask::TakeBack(id)),
+        None => {}
+    }
 }
 
 /// Every folder added, whole, one a line: the hover of the line's words.
@@ -316,6 +386,7 @@ fn done(ui: &mut egui::Ui, state: &mut Card) {
     if keys_line(ui, "find done", "", &[again]).is_some() {
         state.asks.push(Ask::Find);
     }
+    last_import(ui, state);
 }
 
 /// How high a song's row is in the list to choose from, and how many show at once.
@@ -652,10 +723,8 @@ fn source_row(
     let text_room = if beside { room - right_galley.size().x - 12.0 } else { room };
     let name_galley = parts::lines(ui, &name, semibold(13.5), name_ink, text_room, 18.0);
     let line_galley = parts::lines(ui, &line, FontId::proportional(12.0), TEXT_DIM, text_room, 16.0);
-    let caution_galley = source
-        .caution
-        .as_ref()
-        .map(|caution| parts::lines(ui, caution, FontId::proportional(12.0), CARE, text_room, 16.0));
+    let caution_galley =
+        source.notes().map(|caution| parts::lines(ui, &caution, FontId::proportional(12.0), CARE, text_room, 16.0));
     let caution_height = caution_galley.as_ref().map_or(0.0, |galley| 2.0 + galley.size().y);
     let words_height = name_galley.size().y + 2.0 + line_galley.size().y + caution_height;
     // Under the words: the design's 12 between them and a reason, 4 above counts.
@@ -746,6 +815,7 @@ pub(crate) mod tests {
             twice: 0,
             why: None,
             caution: None,
+            said: Vec::new(),
             cloud: false,
             listed: Vec::new(),
             new: (0..songs.saturating_sub(here) as u64).map(|n| n + songs as u64 * 1000).collect(),
@@ -850,6 +920,32 @@ pub(crate) mod tests {
         let mut state = state_in(Phase::Done);
         assert!(click(&mut state, "Find Again"));
         assert_eq!(state.find_songs.asks, [Ask::Find]);
+    }
+
+    /// The last import's line has its report behind Show Report, the names behind Show Names, and
+    /// Undo Import; nothing is there without a report, nor to undo once every song went.
+    #[test]
+    fn the_last_import_shows_its_report_and_asks_to_be_taken_back() {
+        for phase in [Phase::Before, Phase::Done] {
+            let mut state = state_in(phase);
+            assert!(!click(&mut state, "Show Report"), "no report yet");
+            let mut report = crate::import_report::tests::report();
+            state.find_songs.last.set(Some(report.clone()));
+            assert!(!click(&mut state, "Show Names"), "the names wait behind the report");
+            assert!(click(&mut state, "Undo Import"));
+            assert_eq!(state.find_songs.asks, [Ask::TakeBack(report.id)]);
+            assert!(click(&mut state, "Show Report"));
+            assert!(state.find_songs.last.open);
+            assert!(click(&mut state, "Show Names"));
+            assert_eq!(state.find_songs.last.names, Some(0), "the first count's");
+            // Every song went.
+            let ids: Vec<sp_model::Uuid> = report.songs.iter().map(|song| song.id).collect();
+            report.taken_back(5, &ids, Vec::new());
+            state.find_songs.last.set(Some(report));
+            state.find_songs.asks.clear();
+            click(&mut state, "Undo Import");
+            assert!(state.find_songs.asks.is_empty(), "the key is off");
+        }
     }
 
     /// A library of three new songs, one here, one twice and one that can't come.
