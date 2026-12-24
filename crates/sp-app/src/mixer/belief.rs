@@ -357,7 +357,9 @@ mod tests {
         let heard = |desk: &mut Beliefs, on, by| {
             desk.heard(Param::Mute(CH1), u16::from(on), Value::Mute(on), by, Instant::now())
         };
-        assert!(!heard(&mut desk, true, By::Answer) && !heard(&mut desk, true, By::Desk));
+        assert!(!heard(&mut desk, true, By::Answer));
+        assert_eq!(desk.muted(CH1), Some(false), "the step's own, not the answer from before it");
+        assert!(!heard(&mut desk, true, By::Desk));
         desk.done(step);
         assert!(heard(&mut desk, false, By::Answer));
     }
