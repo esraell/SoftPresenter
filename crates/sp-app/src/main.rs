@@ -3567,6 +3567,18 @@ fn work_area(monitor: &winit::monitor::MonitorHandle, scale: f64) -> displays::R
     displays::Rect { x: pos.x, y: pos.y + top as i32, w: size.width, h: size.height.saturating_sub(top + bottom) }
 }
 
+/// Gives the home window its least size for the Interface size chosen
+/// (`interface_size::home_least_window`), or what the display it is on now has room for
+/// (`displays::home_least_size`): moved to a display with less room than that, it can be made
+/// to fit there, and moved back it is held to the usual one again.
+fn hold_home_least_size(window: &Window, setting: interface_size::InterfaceSize) {
+    let Some(monitor) = window.current_monitor() else { return };
+    let scale = monitor.scale_factor();
+    let least = interface_size::home_least_window(setting);
+    let least = displays::home_least_size((f64::from(least.x), f64::from(least.y)), scale, work_area(&monitor, scale));
+    window.set_min_inner_size(Some(winit::dpi::LogicalSize::new(least.0, least.1)));
+}
+
 /// The connected displays, named as the system names them (on a Mac as System Settings does, on
 /// Windows by the names the monitors give themselves, as its display settings show them), and
 /// which is the main display (`primary`, with the menu bar or the taskbar).
@@ -4853,45 +4865,28 @@ impl App {
                 Some((w.parse::<f64>().ok()?, h.parse::<f64>().ok()?))
             })
             .unwrap_or((1440.0, 900.0));
-        // Never smaller than its least size, where the display has room for that: the least
-        // size given to the system below holds a window only while its edge is dragged, on
-        // Windows and macOS, not as it is made (a window asked for at 800 × 480 opened that
-        // small, with a layout made for more).
-        let least = interface_size::HOME_SMALLEST_WINDOW;
-        let (width, height) = (width.max(f64::from(least.x)), height.max(f64::from(least.y)));
         // The window opens inside the work area of the display it opens on (the part the
-        // taskbar or the menu bar leaves), no larger than it, and centred: the operating
-        // system's own place for a new window cascades down and off a small screen.
+        // taskbar or the menu bar leaves), no larger than it, never smaller than its least size
+        // where the display has room for that, and centred: the operating system's own place
+        // for a new window cascades down and off a small screen.
+        let least = interface_size::HOME_SMALLEST_WINDOW;
+        let least = (f64::from(least.x), f64::from(least.y));
         let first_monitor = el.primary_monitor().or_else(|| monitors.first().cloned());
         let scale = first_monitor.as_ref().map_or(1.0, |m| m.scale_factor());
         let work = first_monitor.as_ref().map(|m| work_area(m, scale));
-        let (frame_w, frame_h) = ((16.0 * scale) as u32, (40.0 * scale) as u32);
-        let wanted_inner = ((width * scale) as u32, (height * scale) as u32);
         let mut home_attrs = app_window(Window::default_attributes()).with_title("SoftPresenter");
-        let min_inner = (f64::from(least.x) * scale, f64::from(least.y) * scale);
         match work {
             Some(work) => {
-                let put = displays::place_home_window(
-                    (wanted_inner.0 + frame_w, wanted_inner.1 + frame_h),
-                    None,
-                    work,
-                    &[work],
-                );
+                let opening = displays::home_window_opening((width, height), least, scale, work);
                 home_attrs = home_attrs
-                    .with_inner_size(winit::dpi::PhysicalSize::new(
-                        put.w.saturating_sub(frame_w).max(1),
-                        put.h.saturating_sub(frame_h).max(1),
-                    ))
-                    .with_min_inner_size(winit::dpi::PhysicalSize::new(
-                        (min_inner.0 as u32).min(put.w.saturating_sub(frame_w).max(1)),
-                        (min_inner.1 as u32).min(put.h.saturating_sub(frame_h).max(1)),
-                    ))
-                    .with_position(winit::dpi::PhysicalPosition::new(put.x, put.y));
+                    .with_inner_size(winit::dpi::PhysicalSize::new(opening.inner.0, opening.inner.1))
+                    .with_min_inner_size(winit::dpi::LogicalSize::new(opening.least.0, opening.least.1))
+                    .with_position(winit::dpi::PhysicalPosition::new(opening.outer.x, opening.outer.y));
             }
             None => {
                 home_attrs = home_attrs
-                    .with_inner_size(winit::dpi::LogicalSize::new(width, height))
-                    .with_min_inner_size(winit::dpi::LogicalSize::new(least.x, least.y));
+                    .with_inner_size(winit::dpi::LogicalSize::new(width.max(least.0), height.max(least.1)))
+                    .with_min_inner_size(winit::dpi::LogicalSize::new(least.0, least.1));
             }
         }
         // Quiet and capture runs do not take the keyboard. Their windows normally open
@@ -16695,8 +16690,16 @@ impl App {
             interface_size::Due::After(wait) => return Some(wait),
             interface_size::Due::Now => {}
         }
+        // The factor the window has is kept at the edge of a step only for a new size: the first
+        // time, and for a new choice or display scale, it is worked out afresh.
+        let was = running.zoom_watch.same_but_size(seen).then(|| running.egui_ctx.zoom_factor());
+        // The window's least size goes with what is chosen, and on another display (one of
+        // another scale) it is what that display has room for.
+        if was.is_none() && !capturing {
+            hold_home_least_size(window, setting);
+        }
         running.zoom_watch.applied(seen);
-        let zoom = interface_size::home_zoom(setting, points);
+        let zoom = interface_size::home_zoom_kept(setting, points, was);
         if zoom != running.egui_ctx.zoom_factor() {
             // Set before the frame's input is taken, so this frame is laid out at it (the
             // toolkit's own way to set it takes effect a frame later).

@@ -6,11 +6,11 @@
 //! smaller (the owner, full screen on the church's Mac mini: "i think its too zoomed"), which
 //! always has room: the layout then has more points than it has at 100%.
 //!
-//! A window smaller than the least size the layout was made for (1100 × 700 points: a laptop of
-//! 1366 × 768, or one of 1920 × 1080 at 150%, has less height than that) is drawn smaller by
-//! itself, whatever is chosen, in the same steps, down to [`SMALLEST`]: it shows the whole
-//! layout, a little smaller, instead of a layout cut off at its foot. The window itself is held
-//! to [`HOME_SMALLEST_WINDOW`], the least size at that factor.
+//! Automatic also draws a window smaller than the least size the layout was made for (1100 × 700
+//! points: a laptop of 1366 × 768, or one of 1920 × 1080 at 150%, has less height than that)
+//! smaller, in the same steps, down to [`SMALLEST`], so it shows the whole layout, or nearly,
+//! instead of one cut off at its foot (`small_window` says what gives way after that). A size
+//! chosen on purpose is never made smaller for it: 100% and up stay 100% at least.
 //!
 //! The toolkit's own zoom does it: every window is laid out in points as before, at more pixels
 //! to the point, and the words are drawn afresh at that size, never stretched. The pictures of
@@ -23,18 +23,27 @@ use egui::{Vec2, vec2};
 
 /// The window the layout was drawn for, in points: the design's 1440 × 900.
 pub const BASE: Vec2 = vec2(1440.0, 900.0);
-/// The least size the home window is laid out at, in points: no factor lays it out smaller
-/// than this while the window is at least [`HOME_SMALLEST_WINDOW`] (a factor under 1 lays it
-/// out larger than the window itself).
+/// The least size the home window's layout was made for, in points: no factor over 100% lays it
+/// out smaller than this (a factor under 1 lays it out larger than the window itself), and
+/// Automatic draws a window smaller than this under 100%.
 pub const HOME_LEAST: Vec2 = vec2(1100.0, 700.0);
-/// The least factor a window too small for its layout is drawn at by itself: the smallest size
-/// the setting offers. The owner, of the window at 800 × 480 on the Windows PC: "it looks
+/// The least Automatic draws a small window at. No smaller: at 90% the words on the keys (11
+/// points) are 10, and the smallest (the tab keys' names, 10 points) are kept at 10 by
+/// `small_window::key_text`. The owner, of the window at 800 × 480 on the Windows PC: "it looks
 /// really bad and not optimized for a really small sqwashed screen".
-pub const SMALLEST: f32 = 0.8;
-/// The least size of the home window itself, in points: [`HOME_LEAST`] at [`SMALLEST`], 880 ×
-/// 560. A display with less room than that holds a smaller window, whose layout then has less
-/// than its least size (`small_window` says what gives way in it).
-pub const HOME_SMALLEST_WINDOW: Vec2 = vec2(HOME_LEAST.x * SMALLEST, HOME_LEAST.y * SMALLEST);
+pub const SMALLEST: f32 = 0.9;
+/// The least layout the home window still works in, with its right column in its low form
+/// (`small_window::right_column`): the tools keep their least room down to 600 points of
+/// height, and the top bar holds its keys, the views and a short search in every language at
+/// this width.
+pub const HOME_LEAST_LOW: Vec2 = vec2(1056.0, 600.0);
+/// The least size of the home window itself under Automatic, in points: [`HOME_LEAST_LOW`] at
+/// [`SMALLEST`], 950 × 540, where the display has room for that (half of a 1920 × 1080 display
+/// has). See [`home_least_window`].
+pub const HOME_SMALLEST_WINDOW: Vec2 = vec2(HOME_LEAST_LOW.x * SMALLEST, HOME_LEAST_LOW.y * SMALLEST);
+/// How much larger or smaller a window may be than the size that would change its factor and
+/// keep the factor it has: a window held at the edge of a step doesn't go between two factors.
+pub const SLACK: f32 = 0.015;
 /// The most Automatic goes to. The owner, on the 5K iMac full screen at 160%: "the scaling is a
 /// bit too much, there needs to be a limit on how much the ui should scale, i think we move it
 /// down". Larger stays a choice (150%, 175%).
@@ -98,29 +107,36 @@ impl InterfaceSize {
     }
 }
 
-/// A factor rounded down to a whole step, never under `least`.
-fn stepped(factor: f32, least: f32) -> f32 {
+/// A factor rounded down to a whole step, never under 1.
+fn stepped(factor: f32) -> f32 {
     // A little over, so that 1440 × 900 ÷ the base, 1.6 as near as floats come, is 1.6.
-    (((factor / STEP) + 0.001).floor() * STEP).max(least)
+    (((factor / STEP) + 0.001).floor() * STEP).max(1.0)
 }
 
-/// The largest factor at which a window of `window` points is still laid out at least `least`,
-/// never under [`SMALLEST`]: a window shows less room than its least size only when it is too
-/// small for it even at that factor.
+/// The largest factor at which a window of `window` points is still laid out at least `least`:
+/// a window never shows less room than its least size, whatever is chosen.
 pub fn room(window: Vec2, least: Vec2) -> f32 {
-    stepped((window.x / least.x).min(window.y / least.y), SMALLEST)
+    stepped((window.x / least.x).min(window.y / least.y))
 }
 
 /// Automatic: as much larger as the window is than the base size, in the direction it has least
-/// of (a wide, short window is not drawn taller than it is), from 100% to [`AUTOMATIC_LARGEST`].
+/// of (a wide, short window is not drawn taller than it is), from 100% to [`AUTOMATIC_LARGEST`];
+/// and a window with less than the least layout in either direction as much smaller as it is
+/// than that, in the same steps, down to [`SMALLEST`].
 pub fn automatic(window: Vec2) -> f32 {
-    stepped((window.x / BASE.x).min(window.y / BASE.y), 1.0).min(AUTOMATIC_LARGEST)
+    let fits = (window.x / HOME_LEAST.x).min(window.y / HOME_LEAST.y);
+    if fits < 1.0 {
+        // A little over, as in `stepped`.
+        return (((fits / STEP) + 0.001).floor() * STEP).max(SMALLEST);
+    }
+    stepped((window.x / BASE.x).min(window.y / BASE.y)).min(AUTOMATIC_LARGEST)
 }
 
 /// The factor the home window draws at, for its size in points (the window's own, not the
-/// toolkit's, which shrinks as the factor grows). Any size goes only as far as the window has
-/// room for its least layout, down to [`SMALLEST`]: a size over 100% in a window that is not
-/// big enough for it, and 100% or 90% (Automatic too) in one smaller than the least layout.
+/// toolkit's, which shrinks as the factor grows). A size over 100% goes only as far as the
+/// window has room, and never under 100%; 80% and 90% are always what was chosen, whatever the
+/// window's size, since a smaller factor only gives the layout more room. Only Automatic goes
+/// under 100% by itself, in a window smaller than the least layout.
 pub fn home_zoom(size: InterfaceSize, window: Vec2) -> f32 {
     let wanted = match size {
         InterfaceSize::Automatic => automatic(window),
@@ -129,9 +145,34 @@ pub fn home_zoom(size: InterfaceSize, window: Vec2) -> f32 {
     fit_zoom(wanted, window, HOME_LEAST)
 }
 
+/// The least size of the home window itself, in points, for what is chosen: the least layout it
+/// works in ([`HOME_LEAST_LOW`]) at the smallest factor that choice draws a small window at.
+/// Automatic: 90%, so 950 × 540. A size chosen on purpose is never drawn under 100% unless it
+/// is one: 100% and more hold the window to 1056 × 600, 80% to 845 × 480.
+pub fn home_least_window(size: InterfaceSize) -> Vec2 {
+    let factor = match size {
+        InterfaceSize::Automatic => SMALLEST,
+        InterfaceSize::Percent(percent) => (f32::from(percent) / 100.0).min(1.0),
+    };
+    HOME_LEAST_LOW * factor
+}
+
+/// [`home_zoom`] for a window drawn at `was` until its size changed (`None` the first time, and
+/// when the choice or the display's scale is new): it keeps that factor while a window a little
+/// larger or smaller ([`SLACK`]) would have it, so a window at the edge of a step stays at one
+/// factor, and its keys in their places.
+pub fn home_zoom_kept(size: InterfaceSize, window: Vec2, was: Option<f32>) -> f32 {
+    let now = home_zoom(size, window);
+    let near = |was: f32, factor: f32| (home_zoom(size, window * factor) - was).abs() < 0.001;
+    match was {
+        Some(was) if near(was, 1.0 - SLACK) || near(was, 1.0 + SLACK) => was,
+        _ => now,
+    }
+}
+
 fn fit_zoom(wanted: f32, window: Vec2, least: Vec2) -> f32 {
-    // `room` is never under `SMALLEST`, the smallest that can be chosen: it never holds 80% back.
-    wanted.min(room(window, least))
+    // `room` is never under 1: it only holds back a factor over 1.
+    wanted.min(room(window, least)).max(wanted.min(1.0))
 }
 
 /// How much larger than their usual size the window's pictures of slides are drawn (thumbnails
@@ -207,6 +248,12 @@ impl Watch {
         }
     }
 
+    /// Whether `seen` differs from what the factor was last worked out from in the window's
+    /// size alone: the same display scale and the same choice.
+    pub fn same_but_size(&self, seen: Seen) -> bool {
+        self.applied.is_some_and(|applied| applied.scale == seen.scale && applied.asked == seen.asked)
+    }
+
     /// The factor has been worked out from `seen`.
     pub fn applied(&mut self, seen: Seen) {
         self.applied = Some(seen);
@@ -274,7 +321,7 @@ mod tests {
         // one smaller than that (a small display): 80% and 90% always, never held back to 100%
         // and never rounded to a step.
         for (percent, factor) in [(80, 0.8), (90, 0.9)] {
-            for (w, h) in [(1920.0, 1080.0), (1920.0, 1055.0), (2560.0, 1440.0), (1100.0, 700.0), (990.0, 630.0)] {
+            for (w, h) in [(1920.0, 1080.0), (1920.0, 1055.0), (2560.0, 1440.0), (1100.0, 700.0), (800.0, 600.0)] {
                 let window = vec2(w, h);
                 let zoom = home_zoom(InterfaceSize::Percent(percent), window);
                 assert!(close(zoom, factor), "{percent}% in {w} × {h}: {zoom}");
@@ -286,56 +333,11 @@ mod tests {
         }
         let at_80 = vec2(1920.0, 1080.0) / home_zoom(InterfaceSize::Percent(80), vec2(1920.0, 1080.0));
         assert!((at_80.x - 2400.0).abs() < 0.5 && (at_80.y - 1350.0).abs() < 0.5, "{at_80:?}");
-        // 80% is what was chosen in any window at all, and 90% wherever its layout has room.
+        // The width and height constraint also preserves smaller requested factors.
         let least = vec2(820.0, 560.0);
         for window in [vec2(1040.0, 720.0), vec2(820.0, 560.0), vec2(700.0, 500.0), vec2(2400.0, 1600.0)] {
             assert!(close(fit_zoom(0.8, window, least), 0.8), "{window:?}");
-        }
-        for window in [vec2(1040.0, 720.0), vec2(820.0, 560.0), vec2(738.0, 504.0), vec2(2400.0, 1600.0)] {
             assert!(close(fit_zoom(0.9, window, least), 0.9), "{window:?}");
-        }
-    }
-
-    #[test]
-    fn a_window_smaller_than_the_least_layout_is_drawn_smaller_down_to_80_percent() {
-        let auto = |w: f32, h: f32| home_zoom(InterfaceSize::Automatic, vec2(w, h));
-        // The windows people get (`open_home_window`): 1366 × 768, 1920 × 1080 at 150%, a
-        // 1440 × 900 MacBook, 1280 × 720, and 1366 × 768 maximised.
-        for ((w, h), factor) in [
-            ((1302.0, 632.0), 0.9),
-            ((1232.0, 600.0), 0.85),
-            ((1400.0, 692.0), 0.95),
-            ((1216.0, 584.0), 0.8),
-            ((1366.0, 689.0), 0.95),
-            // Narrow, not low: by the side it has least of.
-            ((960.0, 1032.0), 0.85),
-            // The least window, and smaller ones (a display with no more room): never under 80%.
-            ((880.0, 560.0), 0.8),
-            ((1054.0, 502.0), 0.8),
-            ((920.0, 428.0), 0.8),
-            ((800.0, 480.0), 0.8),
-        ] {
-            assert!(close(auto(w, h), factor), "{w} × {h}: {}", auto(w, h));
-        }
-        // The same whatever was chosen, where that is larger than the window has room for.
-        for percent in [90, 100, 125, 175] {
-            let zoom = home_zoom(InterfaceSize::Percent(percent), vec2(1232.0, 600.0));
-            assert!(close(zoom, 0.85), "{percent}%: {zoom}");
-        }
-        assert!(close(home_zoom(InterfaceSize::Percent(80), vec2(1232.0, 600.0)), 0.8));
-        // Every window from the least one up is laid out at least at the least layout.
-        assert!(close(HOME_SMALLEST_WINDOW.x, 880.0) && close(HOME_SMALLEST_WINDOW.y, 560.0));
-        for size in InterfaceSize::ALL {
-            for w in (880..=1500).step_by(13) {
-                for h in (560..=900).step_by(11) {
-                    let window = vec2(w as f32, h as f32);
-                    let laid_out = window / home_zoom(size, window);
-                    assert!(
-                        laid_out.x >= HOME_LEAST.x - 0.1 && laid_out.y >= HOME_LEAST.y - 0.1,
-                        "{size:?} {window:?}: {laid_out:?}"
-                    );
-                }
-            }
         }
     }
 
@@ -357,6 +359,9 @@ mod tests {
                     if size == InterfaceSize::Automatic && window.x >= HOME_LEAST.x && window.y >= HOME_LEAST.y {
                         assert!(zoom >= 1.0, "Automatic goes under 100% only in a small window: {window:?} {zoom}");
                     }
+                    if matches!(size, InterfaceSize::Percent(percent) if percent >= 100) {
+                        assert!(zoom >= 1.0, "a size chosen is never made smaller than 100%: {window:?} {zoom}");
+                    }
                     if size == InterfaceSize::Automatic && zoom > 1.0 {
                         let laid_out = window / zoom;
                         assert!(laid_out.x >= BASE.x - 0.1 && laid_out.y >= BASE.y - 0.1, "{window:?}: {zoom}");
@@ -367,14 +372,79 @@ mod tests {
     }
 
     #[test]
+    fn automatic_draws_a_window_smaller_than_the_least_layout_smaller_down_to_90_percent() {
+        let auto = |w: f32, h: f32| home_zoom(InterfaceSize::Automatic, vec2(w, h));
+        // The windows people get (`open_home_window`): a 1440 × 900 MacBook, 1366 × 768 maximised
+        // and as it opens, 1920 × 1080 at 150%, 1280 × 720, half of 1920 × 1080 (narrow, not low:
+        // by the side it has least of), and displays with less room still.
+        for ((w, h), factor) in [
+            ((1400.0, 692.0), 0.95),
+            ((1366.0, 689.0), 0.95),
+            ((1302.0, 632.0), 0.9),
+            ((1232.0, 600.0), 0.9),
+            ((1216.0, 584.0), 0.9),
+            ((960.0, 1032.0), 0.9),
+            ((950.0, 540.0), 0.9),
+            ((1054.0, 502.0), 0.9),
+            ((920.0, 428.0), 0.9),
+            ((800.0, 480.0), 0.9),
+        ] {
+            assert!(close(auto(w, h), factor), "{w} × {h}: {}", auto(w, h));
+        }
+        // A size chosen on purpose is not made smaller for it: 100% and more stay 100%, and 80%
+        // and 90% what they are.
+        for (percent, factor) in [(80, 0.8), (90, 0.9), (100, 1.0), (125, 1.0), (175, 1.0)] {
+            let zoom = home_zoom(InterfaceSize::Percent(percent), vec2(1232.0, 600.0));
+            assert!(close(zoom, factor), "{percent}%: {zoom}");
+        }
+        // The least window is the least low layout at the smallest factor the choice draws a
+        // small window at: such a window is laid out at the least low layout exactly.
+        assert_eq!(home_least_window(InterfaceSize::Automatic), HOME_SMALLEST_WINDOW);
+        for size in InterfaceSize::ALL {
+            let least = home_least_window(size);
+            let laid_out = least / home_zoom(size, least);
+            assert!(
+                close(laid_out.x, HOME_LEAST_LOW.x) && close(laid_out.y, HOME_LEAST_LOW.y),
+                "{size:?}: {laid_out:?}"
+            );
+        }
+        assert!(close(home_least_window(InterfaceSize::Percent(175)).x, 1056.0));
+        assert!(close(home_least_window(InterfaceSize::Percent(80)).y, 480.0));
+        assert!(close(HOME_SMALLEST_WINDOW.x, 950.4) && close(HOME_SMALLEST_WINDOW.y, 540.0));
+        let laid_out = HOME_SMALLEST_WINDOW / auto(HOME_SMALLEST_WINDOW.x, HOME_SMALLEST_WINDOW.y);
+        assert!(close(laid_out.x, HOME_LEAST_LOW.x) && close(laid_out.y, HOME_LEAST_LOW.y), "{laid_out:?}");
+    }
+
+    #[test]
+    fn a_window_at_the_edge_of_a_step_keeps_the_factor_it_has() {
+        let kept = |h: f32, was: f32| home_zoom_kept(InterfaceSize::Automatic, vec2(1300.0, h), Some(was));
+        // 665 points high is where 95% begins (0.95 × 700). A little either side of it, the
+        // factor the window had stays; well past it, the new one.
+        assert!(close(home_zoom(InterfaceSize::Automatic, vec2(1300.0, 664.0)), 0.9));
+        assert!(close(home_zoom(InterfaceSize::Automatic, vec2(1300.0, 666.0)), 0.95));
+        for h in [660.0, 664.0, 666.0, 670.0] {
+            assert!(close(kept(h, 0.9), 0.9), "{h} from 90%: {}", kept(h, 0.9));
+            assert!(close(kept(h, 0.95), 0.95), "{h} from 95%: {}", kept(h, 0.95));
+        }
+        assert!(close(kept(640.0, 0.95), 0.9) && close(kept(690.0, 0.9), 0.95));
+        // A factor the window is nowhere near is not kept, and the first time (a 1440 × 900
+        // MacBook's window, 1400 × 692) there is none to keep.
+        assert!(close(kept(650.0, 1.0), 0.9) && close(kept(900.0, 0.9), 1.0));
+        assert!(close(home_zoom_kept(InterfaceSize::Automatic, vec2(1400.0, 692.0), None), 0.95));
+        // A window that stays the size it is keeps its factor.
+        assert!(close(kept(692.0, 0.95), 0.95));
+        // Growing, the same: 1512 × 945 is where 105% begins.
+        let grown = |w: f32, was: f32| home_zoom_kept(InterfaceSize::Automatic, vec2(w, 1200.0), Some(was));
+        assert!(close(grown(1505.0, 1.05), 1.05) && close(grown(1520.0, 1.0), 1.0) && close(grown(1560.0, 1.0), 1.05));
+    }
+
+    #[test]
     fn the_window_fits_the_requested_zoom_as_far_as_it_has_room() {
         let least = vec2(820.0, 560.0);
         assert!(close(fit_zoom(1.6, vec2(1664.0, 1152.0), least), 1.6));
         assert!(close(fit_zoom(1.6, vec2(1040.0, 720.0), least), 1.25), "made smaller: as much as fits");
         assert!(close(fit_zoom(1.0, vec2(2000.0, 1400.0), least), 1.0), "never larger than requested");
-        assert!(close(fit_zoom(1.6, vec2(820.0, 560.0), least), 1.0));
-        assert!(close(fit_zoom(1.6, vec2(700.0, 500.0), least), 0.85), "smaller than its least size: smaller still");
-        assert!(close(fit_zoom(1.6, vec2(400.0, 300.0), least), SMALLEST), "and never under the smallest");
+        assert!(close(fit_zoom(1.6, vec2(700.0, 500.0), least), 1.0));
     }
 
     #[test]
