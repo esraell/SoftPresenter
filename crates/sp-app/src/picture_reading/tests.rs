@@ -718,6 +718,29 @@ fn only_a_png_is_said_to_be_cut_short() {
     assert!(!cut(b"") && !cut(b"words"));
 }
 
+/// A file is surely whole when it goes as far as its picture does, whatever comes after that; half of one
+/// never is, nor a JPEG cut after the small picture in its head.
+#[test]
+fn a_file_says_that_it_is_whole_only_when_it_is() {
+    let whole = |bytes: &[u8]| reaches_its_end(&mut Cursor::new(bytes)).unwrap_or(false);
+    for format in READ_HERE {
+        let picture = sample(400, 300, format);
+        assert!(whole(&picture), "{format:?}");
+        for keep in [1, 11, 40, picture.len() / 2, picture.len() - 1] {
+            assert!(!whole(&picture[..keep]), "{format:?} cut at {keep} of {}", picture.len());
+        }
+    }
+    let jpeg = sample(400, 300, ImageFormat::Jpeg);
+    assert!(whole(&[&jpeg[..], &[7; 5000][..]].concat()), "more after its end");
+    let small = sample(16, 12, ImageFormat::Jpeg);
+    let size = u16::try_from(small.len() + 2).unwrap().to_be_bytes();
+    let with_small = [&jpeg[..2], &[0xFF, 0xE1], &size[..], &small[..], &jpeg[2..]].concat();
+    assert!(whole(&with_small) && !whole(&with_small[..with_small.len() / 2]));
+    let heic = [&[0, 0, 0, 16][..], b"ftypheic\0\0\0\0", &[0, 0, 0, 20], b"mdat", &[7; 12]].concat();
+    assert!(whole(&heic) && !whole(&heic[..heic.len() - 1]) && !whole(&heic[..20]));
+    assert!(!whole(b"") && !whole(b"words that are no picture"));
+}
+
 /// Of a PNG cut so short that no row of it came, there is nothing to draw; any more of it is a part of
 /// the picture, which a Mac draws.
 #[test]
