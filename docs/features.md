@@ -236,7 +236,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `--replace`, `--keep-both`, `--skip`, skipped by default). Before any is replaced, each one's file
   is copied as it was into a new folder of the library's, "Backup before replacing" and the date,
   which the notice names (the song waiting on Reload or Keep mine too); if one can't be copied,
-  nothing comes in, and it says so. A slide action that points at a
+  nothing comes in, and it says so. A song on screen, open in the editor or with a change not in
+  its file yet (one whose save failed too) waits on Reload or Keep mine; one of these whose file
+  can't be written stays as it is, and the notice names it. A slide action that points at a
   message, prop, timer or media item this computer doesn't have is kept and counted. A pack
   is said to be saved once it is on the disk or stick itself, not only on its way there, and one
   copied only in part is told as that. A pack is

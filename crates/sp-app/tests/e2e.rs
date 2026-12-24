@@ -12501,12 +12501,12 @@ fn songs_a_pack_replaces_are_copied_first() {
     copy.quit().assert_clean(&run);
 }
 
-/// A song whose last save failed, and is being tried again, is copied before a pack replaces it
-/// both as its file is and as the app has it: the change isn't in the file yet.
+/// A song whose last save failed, and is being tried again, is changed work: a pack's Replace
+/// copies it both as its file is and as the app has it, and it waits on Reload or Keep mine. While
+/// its file can't be written at all it isn't replaced, and that is said.
 #[test]
-fn a_song_whose_save_fails_is_copied_as_the_app_has_it_before_a_pack_replaces_it() {
-    let name = "a_song_whose_save_fails_is_copied_as_the_app_has_it_before_a_pack_replaces_it";
-    let Some(run) = Run::new(name) else { return };
+fn a_song_whose_save_fails_is_copied_and_waits_when_a_pack_replaces_it() {
+    let Some(run) = Run::new("a_song_whose_save_fails_is_copied_and_waits_when_a_pack_replaces_it") else { return };
     let copy = run.start(&[]);
     let file = run.file("Harbour.txt");
     std::fs::write(&file, song_text(&[("Verse 1", "Harbour from home")])).expect("the song's file");
@@ -12517,40 +12517,64 @@ fn a_song_whose_save_fails_is_copied_as_the_app_has_it_before_a_pack_replaces_it
     wait_until(&run, "the words saved", Duration::from_secs(20), || {
         song_file_with(&run.data, "Harbour at church").is_some()
     });
-    // A folder where the save is written fails it on every system.
     let song = std::fs::read_dir(run.data.join("Songs"))
         .expect("the songs")
         .flatten()
         .map(|entry| entry.path())
         .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("Harbour at church")))
         .expect("Harbour's file");
+    // A folder where the save is written fails it on every system.
     let saving = song.with_file_name(format!(".{}.saving", song.file_name().unwrap().to_string_lossy()));
+    let words = || copy.ok(&["song", "text", "Harbour"]).text;
+    let backups = || -> Vec<PathBuf> {
+        let inside = std::fs::read_dir(&run.data).expect("the data folder").flatten().map(|entry| entry.path());
+        let mut all: Vec<PathBuf> =
+            inside.filter(|path| path.to_string_lossy().contains("Backup before replacing ")).collect();
+        all.sort();
+        all
+    };
+    let both_are_in = |folder: &Path, app: &str| {
+        let kept: Vec<String> = std::fs::read_dir(folder)
+            .expect("the copies")
+            .flatten()
+            .map(|entry| std::fs::read_to_string(entry.path()).expect("a copy"))
+            .collect();
+        assert_eq!(kept.len(), 2, "the file, and the app's own{}", run.context());
+        for words in ["Harbour at church", app] {
+            assert!(kept.iter().any(|text| text.contains(words)), "{words}: {kept:?}");
+        }
+    };
+
+    // The file can't be written, by the pack either: the song stays as it is, and is tried again.
     std::fs::create_dir_all(&saving).expect("a folder where the save is written");
     copy.ok(&["song", "words", "Harbour", "[Verse 1]\nHarbour this morning"]);
     wait_until(&run, "the failure said", Duration::from_secs(15), || {
         copy.ok(&["notices"]).data.to_string().contains("SoftPresenter tries again in a moment")
     });
-    copy.ok(&["song", "import", &pack, "--replace"]);
-    let backup = std::fs::read_dir(&run.data)
-        .expect("the data folder")
-        .flatten()
-        .map(|entry| entry.path())
-        .find(|path| path.to_string_lossy().contains("Backup before replacing "))
-        .expect("the copies");
-    let kept: Vec<String> = std::fs::read_dir(&backup)
-        .expect("the copies")
-        .flatten()
-        .map(|entry| std::fs::read_to_string(entry.path()).expect("a copy"))
-        .collect();
-    assert_eq!(kept.len(), 2, "the file, and the app's own{}", run.context());
-    for words in ["Harbour at church", "Harbour this morning"] {
-        assert!(kept.iter().any(|text| text.contains(words)), "{words}: {kept:?}");
-    }
-    // Once saves can be written again, the pack's version gets there.
+    let said = copy.refused(&["song", "import", &pack, "--replace"], "Not replaced").text;
+    assert!(!said.contains("Keep mine"), "{said}");
+    assert!(words().contains("this morning"), "{}", run.context());
+    both_are_in(&backups()[0], "Harbour this morning");
+
+    // The file can be written again before the next try (8 seconds after the fourth failure, and
+    // the pack's own began the count again): the pack's version is written, and the song waits
+    // with the change it holds, through the looks for outside changes too.
+    std::thread::sleep(Duration::from_millis(9000));
     std::fs::remove_dir(&saving).expect("the folder taken away");
-    wait_until(&run, "the pack's version written", Duration::from_secs(20), || {
-        song_file_with(&run.data, "Harbour from home").is_some()
-    });
+    let said = copy.ok(&["song", "import", &pack, "--replace"]).text;
+    assert!(said.contains("Keep mine") && !said.contains("Replaced"), "{said}{}", run.context());
+    both_are_in(&backups()[1], "Harbour this morning");
+    assert!(song_file_with(&run.data, "Harbour from home").is_some(), "the pack's is in the file{}", run.context());
+    std::thread::sleep(Duration::from_secs(6));
+    assert!(words().contains("this morning"), "not taken unasked{}", run.context());
+    assert!(song_file_with(&run.data, "Harbour from home").is_some(), "nor saved over{}", run.context());
+
+    // Reload takes the pack's, and keeps the change in "Not saved".
+    copy.ok(&["song", "reload", "Harbour", "--now"]);
+    assert!(words().contains("from home"), "{}", run.context());
+    let kept = std::fs::read_dir(run.data.join("Not saved")).expect("the folder").flatten();
+    let kept: Vec<String> = kept.filter_map(|entry| std::fs::read_to_string(entry.path()).ok()).collect();
+    assert!(kept.iter().any(|text| text.contains("Harbour this morning")), "{}", run.context());
     copy.quit().assert_clean(&run);
 }
 

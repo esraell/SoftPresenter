@@ -361,6 +361,7 @@
   "notices.pack.replaced": "Sustituidas: {names}.",
   "notices.pack.skipped": "Omitidas, ya estaban aquí: {names}.",
   "notices.pack.waiting": "Escritas, esperando Recargar o Mantener la mía (en uso o con cambios): {names}.",
+  "notices.pack.not_written": "No reemplazadas, porque no se pudo escribir el archivo: {names}.",
   "notices.pack.kept": "Las canciones como estaban están en la carpeta de la biblioteca, en {folder}.",
   "notices.pack.playlist_here": "La lista {name} ya está aquí.",
   "notices.pack.playlist_added": "Se añadió la lista {name}.",

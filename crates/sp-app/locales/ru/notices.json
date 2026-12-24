@@ -361,6 +361,7 @@
   "notices.pack.replaced": "Заменены: {names}.",
   "notices.pack.skipped": "Пропущены, так как уже есть: {names}.",
   "notices.pack.waiting": "Записаны, ждут ответа «Перечитать» или «Оставить мою» (используются или есть изменения): {names}.",
+  "notices.pack.not_written": "Не заменены, так как не удалось записать файл: {names}.",
   "notices.pack.kept": "Прежние версии песен лежат в папке библиотеки, в {folder}.",
   "notices.pack.playlist_here": "Список {name} уже есть.",
   "notices.pack.playlist_added": "Добавлен список {name}.",

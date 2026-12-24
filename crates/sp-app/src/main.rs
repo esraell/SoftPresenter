@@ -12468,6 +12468,7 @@ impl App {
         let mut added = Vec::new();
         let mut replaced = Vec::new();
         let mut waiting = Vec::new();
+        let mut not_written = Vec::new();
         for (mut song, here) in taken {
             if let Some(new) = renamed.get(&song.id) {
                 song.id = *new;
@@ -12544,19 +12545,31 @@ impl App {
                         let save = writer::Save::new(file.clone(), writer::Kind::Song, writer::Guard::Any, move || {
                             sp_model::to_library_json(&written).into_bytes()
                         });
-                        let in_use = self.song_in_use(index, true)
-                            || self.unsaved.contains(&index)
-                            || self.held_songs.contains(&index);
-                        if in_use {
+                        if self.song_in_use(index, true) || self.holds_changes(index, &file) {
                             // Not the app's own save: once written, the file reads as changed. The
                             // app's own saves of it are written first (so none waits to be merged
                             // with this one, or is left counting as on its way); a save of the
                             // song after it finds the pack's version and waits on the choice.
                             self.writer.flush(&file);
                             self.finish_saves();
+                            // A change whose save failed isn't tried again over the pack's version,
+                            // nor said to be saved once that is written: the song holds it.
+                            let failed = self.retries.done(&file).is_some();
                             self.writer.write(save);
-                            self.wait_on(outside::Waiting::Song(index));
-                            waiting.push(title);
+                            self.writer.flush(&file);
+                            self.finish_saves();
+                            if self.retries.waits(&file) {
+                                // The pack's version can't be written either. What is tried again
+                                // is the app's, so the song stays as it is here, and that is said.
+                                not_written.push(title);
+                            } else {
+                                if failed {
+                                    self.hold_song(index);
+                                } else {
+                                    self.wait_on(outside::Waiting::Song(index));
+                                }
+                                waiting.push(title);
+                            }
                         } else {
                             self.take_version(index, song, file.clone());
                             let seq = self.writer.write(save);
@@ -12716,6 +12729,13 @@ impl App {
                 "notices.pack.waiting",
                 "Written, waiting on Reload or Keep mine (in use or holding changes): {names}.",
                 &[("names", &list(&waiting))],
+            ));
+        }
+        if !not_written.is_empty() {
+            parts.push(crate::i18n::tf(
+                "notices.pack.not_written",
+                "Not replaced, as the file could not be written: {names}.",
+                &[("names", &list(&not_written))],
             ));
         }
         if let Some(folder) = &kept {
