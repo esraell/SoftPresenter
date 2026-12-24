@@ -126,6 +126,11 @@ pub fn start() {
     );
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        // A drawing that met the loss of the graphics device, which its thread catches: no crash.
+        if sp_render::panic_is_the_loss() {
+            write_line(&line("gpu", &format!("A drawing ended with the lost graphics device: {info}")));
+            return;
+        }
         // Written at once, whatever thread it is: the app may be about to stop.
         write_line(&line("crash", &info.to_string()));
         last_run::crashed();
