@@ -34,9 +34,9 @@ pub enum Carried {
 /// Something a person should know about a whole library, said in the look before and in the report.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Said {
-    /// It isn't certain which alphabet its titles are written in. `example`: one of them, as read
-    /// here (never put in the log).
-    UnsureLetters { example: String },
+    /// It doesn't say which alphabet so many of its `songs` are written in. `example`: a title or
+    /// line of one, as read here (never put in the log).
+    UnsureLetters { songs: usize, example: String },
 }
 
 /// A song, or why it can't come.

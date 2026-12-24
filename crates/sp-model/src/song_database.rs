@@ -23,7 +23,7 @@ use std::io::Cursor;
 use crate::carried::CarriedSong;
 use crate::import::{section_name, translated_lines, year_and_publisher};
 use crate::reason::Reason;
-use crate::rtf::{Paragraph, rtf_paragraphs};
+use crate::rtf::{Paragraph, Paragraphs, rtf_paragraphs};
 use crate::sqlite_read::{Database, Limits, Value};
 use crate::{Arrangement, Copyright, Group, Object, Presentation, Role, Slide, Uuid, group_color, parse_song_text};
 
@@ -115,8 +115,8 @@ pub fn read_song_database(
         let title = details.title.clone();
         let song = match values.next() {
             _ if cut => Err(NoWords::TooLong),
-            Some(Value::Text(words)) => song_of(details, words.as_bytes()),
-            Some(Value::Blob(words)) => song_of(details, &words),
+            Some(Value::Text(words)) => song_of(details, &rtf_paragraphs(words.as_bytes())),
+            Some(Value::Blob(words)) => song_of(details, &rtf_paragraphs(&words)),
             _ => Err(NoWords::Empty),
         };
         let stored = carried(id.to_string(), title, song);
@@ -210,10 +210,9 @@ struct Part {
     slides: Vec<Vec<String>>,
 }
 
-/// One song, from what is said of it and its words as they are kept, with the names of its parts
+/// One song, from what is said of it and its words as they were read, with the names of its parts
 /// that have no words (see [`CarriedSong::wordless`]).
-fn song_of(details: Details, words: &[u8]) -> Result<(Presentation, Vec<String>), NoWords> {
-    let read = rtf_paragraphs(words);
+fn song_of(details: Details, read: &Paragraphs) -> Result<(Presentation, Vec<String>), NoWords> {
     // Bytes that are no letter (in the words' code page, or the database's own encoding) come as
     // the replacement character.
     let broken = |text: &str| text.contains(char::REPLACEMENT_CHARACTER);

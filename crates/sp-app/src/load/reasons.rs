@@ -267,9 +267,11 @@ fn damage_words(damage: Damage) -> String {
 /// What a reader says of a whole library, in the language set: a whole sentence, without its end.
 pub fn said_words(said: &Said) -> String {
     match said {
-        Said::UnsureLetters { example } => tf(
+        Said::UnsureLetters { songs, example } => tn(
             "notices.import.said.unsure_letters",
-            "It isn\u{2019}t certain which alphabet the titles here are in. One of them reads \u{201c}{example}\u{201d}: check that it is right",
+            *songs as u64,
+            "It doesn\u{2019}t say which alphabet {n} of its songs is written in. That one reads \u{201c}{example}\u{201d}: check that it is right",
+            "It doesn\u{2019}t say which alphabet {n} of its songs are written in. One of them reads \u{201c}{example}\u{201d}: check that they are right",
             &[("example", example)],
         ),
     }
