@@ -2970,6 +2970,7 @@ pub(crate) mod tests {
             let list = format!("{name}\n{}{}|{name}\n", load::library::made_up::PLAYLIST, "Sunday ".repeat(100));
             tree.write(&format!("{name}/{}", load::library::made_up::LIST), list.as_bytes());
         }
+        let no_stop = || Arc::new(AtomicBool::new(false));
         let found = |lists: usize| {
             let limits = Limits { lists, ..Limits::NORMAL };
             listen(&search_within(no_stop(), at(&tree, &names), limits, || {})).0
