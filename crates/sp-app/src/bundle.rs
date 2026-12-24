@@ -659,6 +659,12 @@ impl FileMark {
         let changed = changed.and_then(|since| u64::try_from(since.as_millis()).ok());
         FileMark { size: meta.len(), changed: changed.unwrap_or(0) }
     }
+
+    /// Whether this is the same file. (A stick formatted as FAT keeps the clock's time, so at the clock change
+    /// all its files are whole hours older or newer.)
+    pub(crate) fn same(self, other: FileMark) -> bool {
+        self.size == other.size && self.changed.abs_diff(other.changed) % (60 * 60 * 1000) == 0
+    }
 }
 
 /// What a copy under way ([`copy_watched`]) is told, and whether its drive answers it.
@@ -712,8 +718,10 @@ impl Watch {
             }
             drop(told);
             let there = self.ask(|| std::fs::symlink_metadata(from)).ok();
-            if there.as_ref().map(FileMark::of) != self.seen() {
-                return Err(NotCopied::Gone);
+            match (there.as_ref().map(FileMark::of), self.seen()) {
+                (None, Some(_)) => return Err(NotCopied::Gone),
+                (Some(now), Some(seen)) if !now.same(seen) => return Err(NotCopied::Changed),
+                _ => {}
             }
         }
     }
@@ -742,7 +750,7 @@ impl Watch {
 pub(crate) enum NotCopied {
     /// The file isn't there (any more): its drive was taken out.
     Gone,
-    /// The file changed while it was read: it is being written itself.
+    /// The file changed since it was added, or while it was read: it is being written itself.
     Changed,
     /// The disk would have less left than is `kept` free: what the file needs, and what is free.
     NoRoom { needed: u64, free: u64, kept: u64 },
@@ -760,7 +768,7 @@ const ROOM_EVERY: u64 = 64;
 
 /// Copies a person's own file into `dir`, for one that may be large and may go away meanwhile: `watch` holds
 /// and stops it, and the disk always keeps `keep_free` bytes (`free` says what it has). A file there that
-/// isn't the one `known` counts as gone. The person's file is only read. Whatever goes wrong, nothing is left
+/// isn't the one `known` counts as changed. The person's file is only read. Whatever goes wrong, nothing is left
 /// of the copy.
 pub(crate) fn copy_watched(
     from: &Path,
@@ -777,8 +785,8 @@ pub(crate) fn copy_watched(
         Ok(_) => return Err(NotCopied::NoPlainFile),
         Err(_) => return Err(not_read(from, watch)),
     };
-    if known.is_some_and(|known| known != before) {
-        return Err(NotCopied::Gone);
+    if known.is_some_and(|known| !known.same(before)) {
+        return Err(NotCopied::Changed);
     }
     let _ = watch.seen.set(before);
     watch.pass(from)?;
@@ -798,7 +806,7 @@ pub(crate) fn copy_watched(
     };
     crate::bringing::window_reads("a copy put in its place");
     // (Gone by now, it was read whole all the same.)
-    if look().is_ok_and(|now| FileMark::of(&now) != before) {
+    if look().is_ok_and(|now| !FileMark::of(&now).same(before)) {
         return Err(give_up(NotCopied::Changed));
     }
     let ending = from.extension().map_or_else(String::new, |e| e.to_string_lossy().to_lowercase());
@@ -1772,11 +1780,33 @@ pub(crate) mod tests {
         assert_eq!(twin.path(), media.join("Sky 2.png"));
         drop(twin);
         assert_eq!(files_in(&media), vec![media.join("Sky.png")]);
-        // Another stick of the same name, with another file of that name: not the one that was added.
+        // One that isn't as it was when it was added: still being written, or another stick's.
         std::fs::write(&from, b"another picture").unwrap();
         let copied = copy_watched(&from, &media, watch.seen(), &Watch::default(), 100, &free(1_000_000));
-        assert!(matches!(copied, Err(NotCopied::Gone)), "{copied:?}");
+        assert!(matches!(copied, Err(NotCopied::Changed)), "{copied:?}");
         assert_eq!(files_in(&media), vec![media.join("Sky.png")]);
+        // The clock change moves the times of a FAT stick's files by an hour.
+        let (one, hour) = (FileMark { size: 7, changed: 8_000_000 }, 60 * 60 * 1000);
+        assert!(one.same(FileMark { changed: one.changed - hour, ..one }));
+        assert!(!one.same(FileMark { changed: one.changed + 2000, ..one }) && !one.same(FileMark { size: 8, ..one }));
+    }
+
+    /// One that grows while it is held (still being written) has changed: it isn't taken for gone.
+    #[test]
+    fn a_held_copy_sees_that_its_file_grows() {
+        let dir = TempDir::new("held-grows");
+        let (from, media, watch) = (dir.0.join("Sky.png"), dir.0.join("Media"), Watch::default());
+        std::fs::write(&from, picture()).unwrap();
+        watch.hold(true);
+        std::thread::scope(|scope| {
+            let copy = scope.spawn(|| copy_watched(&from, &media, None, &watch, 100, &free(1_000_000)));
+            while watch.seen().is_none() {
+                std::thread::yield_now();
+            }
+            std::fs::write(&from, [picture(), picture()].concat()).unwrap();
+            assert!(matches!(copy.join().unwrap(), Err(NotCopied::Changed)));
+        });
+        assert!(!media.exists());
     }
 
     /// One held from the start (a video is on) writes nothing, and sees all the same that its drive goes.

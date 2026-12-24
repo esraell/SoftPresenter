@@ -387,12 +387,6 @@ pub fn system_tool(program: &str) -> std::process::Command {
 pub fn helper_script_mac() -> &'static str {
     r#"#!/bin/sh
 pid="$1"; zip="$2"; app="$3"; result="$4"; from="$5"; to="$6"; how="$7"; sha="$8"; requirement="$9"
-# Whether the app still runs. One that is ending no longer does: a thread that waits for a share that has gone
-# can keep its number in the list for long, with nothing of the app left.
-runs() {
-    kill -0 "$pid" 2>/dev/null || return 1
-    case "$(/bin/ps -o stat= -p "$pid" 2>/dev/null)" in *E*|Z*) return 1 ;; esac
-}
 # Text for a JSON string: backslashes and quotes escaped, control characters left out.
 esc() { printf '%s' "$1" | /usr/bin/sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | /usr/bin/tr -d '\000-\037'; }
 say() { printf '{"from":"%s","to":"%s","ok":%s,"why":"%s"}\n' "$(esc "$from")" "$(esc "$to")" "$1" "$(esc "$2")" > "$result"; }
@@ -412,8 +406,6 @@ start() {
 open_app() {
     target="$1"
     set --
-    # (macOS may take an app that can't quite end for one that is open: then a new one is asked for.)
-    if kill -0 "$pid" 2>/dev/null && ! runs; then set -- -n; fi
     for name in $(/usr/bin/env | /usr/bin/sed -n 's/^\(SOFTPRESENTER_[A-Z0-9_]*\)=.*/\1/p'); do
         eval "value=\${$name}"
         set -- "$@" --env "$name=$value"
@@ -422,8 +414,8 @@ open_app() {
 }
 # Wait for the app to quit (a minute at the most).
 n=0
-while runs && [ "$n" -lt 300 ]; do sleep 0.2; n=$((n + 1)); done
-if runs; then say false "the app did not quit"; start "$app"; exit 1; fi
+while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 300 ]; do sleep 0.2; n=$((n + 1)); done
+if kill -0 "$pid" 2>/dev/null; then say false "the app did not quit"; start "$app"; exit 1; fi
 # The file is checked once more here, in case it was changed since the app checked it.
 got=$(/usr/bin/shasum -a 256 "$zip" | cut -d' ' -f1)
 if [ "$got" != "$sha" ]; then say false "the download changed before it was installed"; start "$app"; exit 1; fi

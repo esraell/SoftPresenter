@@ -729,16 +729,8 @@ fn test_copy_open_args(quiet: bool) -> Vec<String> {
 /// macOS 11.6). So the app is registered again with LaunchServices first, `open` is tried three
 /// times, and as a last resort the program is started directly rather than not at all.
 const WAITER: &str = r#"pid="$1"; app="$2"; shift 2
-# Whether the app still runs. One that is ending no longer does: a thread that waits for a share that has gone
-# can keep its number in the list for long, with nothing of the app left.
-runs() {
-    kill -0 "$pid" 2>/dev/null || return 1
-    case "$(/bin/ps -o stat= -p "$pid" 2>/dev/null)" in *E*|Z*) return 1 ;; esac
-}
 n=0
-while runs && [ "$n" -lt 600 ]; do sleep 0.1; n=$((n + 1)); done
-# (macOS may take an app that can't quite end for one that is open: then a new one is asked for.)
-if kill -0 "$pid" 2>/dev/null && ! runs; then set -- -n "$@"; fi
+while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 600 ]; do sleep 0.1; n=$((n + 1)); done
 lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 for try in 1 2 3; do
     [ -x "$lsregister" ] && "$lsregister" -f "$app"

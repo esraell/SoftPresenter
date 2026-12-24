@@ -6234,7 +6234,7 @@ impl crate::App {
                         if item.ndi.is_none() {
                             let there = library.as_deref().is_some_and(|l| crate::library_copies::is_in(&item.path, l));
                             said["in_library"] = there.into();
-                            said["being_copied"] = self.library_copies.to_come(item.id).is_some().into();
+                            said["being_copied"] = self.library_copies.is_to_come(item.id).into();
                         }
                         said
                     })

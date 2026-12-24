@@ -72,6 +72,8 @@ pub enum Wish {
     OnceAllowed,
     /// Somebody asked for it.
     Asked,
+    /// Whether its drive goes away isn't known yet: kept only for the next start, which looks again.
+    DriveNotKnown,
 }
 
 /// What the media list keeps of an item to be copied: why, and which file it is, once that is known.
@@ -132,6 +134,9 @@ struct Waits {
     told_of: bool,
     /// Its drive wasn't there at the last try, and it waited this long since; zero while it is.
     away: Duration,
+    /// Its drive was away, or the app was closed, since its file was last seen: another file there now is
+    /// another stick's.
+    was_away: bool,
     /// Not before this.
     after: Option<Instant>,
     /// How often its file changed while it was copied.
@@ -182,6 +187,8 @@ struct UnderWay {
 pub(crate) struct LibraryCopies {
     /// Items just added, whose drive is to be looked at.
     added: Vec<Uuid>,
+    /// Those whose drive is being looked at.
+    looked_at: Vec<Uuid>,
     waiting: Vec<Waits>,
     under_way: Option<UnderWay>,
     /// Since when a video or a live input has held the copies up, and the notice that says so.
@@ -219,6 +226,7 @@ impl LibraryCopies {
         if let Some(waits) = self.waiting.iter_mut().find(|waits| waits.id == id && waits.from == from) {
             waits.told_of = true;
             if to_come.wish == Wish::Asked {
+                waits.was_away = false;
                 (waits.to_come, waits.after, waits.away) = (to_come, None, Duration::ZERO);
             }
             return;
@@ -230,6 +238,7 @@ impl LibraryCopies {
             jobs: Vec::new(),
             told_of: true,
             away: Duration::ZERO,
+            was_away: false,
             after: None,
             changes: 0,
             notice: None,
@@ -238,9 +247,12 @@ impl LibraryCopies {
 
     /// One the last run left to be copied.
     pub(crate) fn go_on_with(&mut self, id: Uuid, from: PathBuf, to_come: ToCome) {
+        if to_come.wish == Wish::DriveNotKnown {
+            return self.added(id);
+        }
         self.add(id, from, to_come);
         if let Some(waits) = self.waiting.last_mut() {
-            waits.told_of = false;
+            (waits.told_of, waits.was_away) = (false, true);
         }
     }
 
@@ -269,7 +281,14 @@ impl LibraryCopies {
 
     /// What the media list keeps of this item, if it is still to be copied.
     pub(crate) fn to_come(&self, id: Uuid) -> Option<ToCome> {
-        self.waiting.iter().find(|waits| waits.id == id).map(|waits| waits.to_come)
+        let waits = self.waiting.iter().find(|waits| waits.id == id).map(|waits| waits.to_come);
+        let not_known = self.added.contains(&id) || self.looked_at.contains(&id);
+        waits.or_else(|| not_known.then_some(ToCome { wish: Wish::DriveNotKnown, file: None }))
+    }
+
+    /// Whether this item is still to be copied, as far as is known.
+    pub(crate) fn is_to_come(&self, id: Uuid) -> bool {
+        self.waiting.iter().any(|waits| waits.id == id)
     }
 
     /// Whether nothing is to be said or copied: the usual, at every pass of the loop.
@@ -294,7 +313,13 @@ impl LibraryCopies {
     fn note_file(&mut self) -> bool {
         let Some(copy) = &self.under_way else { return false };
         let (Some(at), Some(file)) = (self.place_of(copy), copy.watch.seen()) else { return false };
+        self.waiting[at].was_away = false;
         self.waiting[at].to_come.file.replace(file) != Some(file)
+    }
+
+    /// Whether the file found changed for the one at this place is another drive's of the same name.
+    fn is_anothers(&self, at: usize, copy: &UnderWay) -> bool {
+        self.waiting[at].was_away && copy.watch.seen().is_none()
     }
 
     /// The file of the item at this place isn't there: its drive has gone. All from that drive wait, twice as
@@ -305,7 +330,7 @@ impl LibraryCopies {
         self.waiting.push(waits);
         for waits in self.waiting.iter_mut().filter(|waits| waits.from.starts_with(&drive)) {
             waits.away = if silent { SILENT_PAUSE } else { (waits.away * 2).clamp(AGAIN_AFTER, MOST_PAUSE) };
-            waits.after = Some(now + waits.away);
+            (waits.after, waits.was_away) = (Some(now + waits.away), true);
         }
     }
 
@@ -519,7 +544,9 @@ impl App {
         }
         let next = self.library_copies.next(now).map(|waits| (waits.id, waits.from.clone(), waits.to_come));
         // (Asked only with something to hold: every pass of the loop comes by here.)
-        let held = (next.is_some() || self.library_copies.under_way.is_some()) && self.video_or_input_on();
+        let copies = &self.library_copies;
+        let any = next.is_some() || copies.under_way.is_some() || copies.waiting.iter().any(Waits::goes_on);
+        let held = any && self.video_or_input_on();
         if let Some((id, from, to_come)) = next {
             self.begin_copy(id, from, to_come, held);
         }
@@ -553,18 +580,28 @@ impl App {
             .map(|item| (item.id, item.path.clone()))
             .collect();
         if files.is_empty() {
+            self.save_media_list();
             return;
         }
-        let look = move || Ok(crate::drives::that_go(files));
+        let ids: Vec<Uuid> = files.iter().map(|(id, _)| *id).collect();
+        self.library_copies.looked_at.extend(&ids);
+        // Those not there (any more) stay not known, for the next start.
+        let look = move || {
+            let there = |(id, file): &(Uuid, PathBuf)| std::fs::symlink_metadata(file).is_ok().then_some(*id);
+            let known: Vec<Uuid> = files.iter().filter_map(there).collect();
+            Ok((crate::drives::that_go(files), known))
+        };
         // (Until the system has said it, nothing is copied from there, however long that takes.)
-        self.bringing.start(Vec::new(), look, |app, _, found: Result<Vec<(Uuid, PathBuf, FileMark)>, String>| {
-            let found = found.unwrap_or_default();
+        type Found = (Vec<(Uuid, PathBuf, FileMark)>, Vec<Uuid>);
+        self.bringing.start(Vec::new(), look, |app, _, found: Result<Found, String>| {
+            let (found, known) = found.unwrap_or_default();
+            app.library_copies.looked_at.retain(|id| !known.contains(id));
             if !found.is_empty() {
                 app.library_copies.add_by_themselves(found);
                 // (Compared with the bin at the next pass: one may have been deleted meanwhile.)
                 app.library_copies.list_seen = 0;
-                app.save_media_list();
             }
+            app.save_media_list();
         });
     }
 
@@ -692,12 +729,16 @@ impl App {
             Err(why) => why,
         };
         crate::applog::event("media", &format!("{} isn't in the library: {why:?}", copy.from.display()));
+        let anothers = why == NotCopied::Changed && self.library_copies.is_anothers(at, &copy);
+        let held = self.library_copies.held.is_some();
         let waits = &mut self.library_copies.waiting[at];
         match why {
+            NotCopied::Changed if anothers => self.went_away(at, &copy, false),
             // (Its item was gone, and is back.)
             NotCopied::Stopped => {}
-            NotCopied::Changed if waits.changes < MOST_CHANGES => {
-                waits.changes += 1;
+            NotCopied::Changed if held || waits.changes < MOST_CHANGES => {
+                // (While it is held nothing was tried yet.)
+                waits.changes += u8::from(!held);
                 waits.to_come.file = None;
                 waits.after = Some(Instant::now() + AGAIN_AFTER);
             }
@@ -920,6 +961,35 @@ mod tests {
         assert_eq!(copies.shown().put_off.len(), 3);
         copies.is_back(Path::new("/Volumes/Stick"));
         assert!(next(&copies, now).is_some() && copies.shown().put_off.is_empty());
+    }
+
+    /// A file that isn't as it was when it was added is still being written, and tried again; after its drive
+    /// was away, or a restart, it is another stick's.
+    #[test]
+    fn a_changed_file_is_anothers_only_once_its_drive_was_away() {
+        let mut copies = LibraryCopies::default();
+        copies.add(id(1), "/Volumes/Stick/a.mp4".into(), BY_ITSELF);
+        copies.go_on_with(id(2), "/Volumes/Stick/b.mp4".into(), BY_ITSELF);
+        copying(&mut copies, 1, "/Volumes/Stick/a.mp4", 7);
+        let copy = copies.under_way.take().unwrap();
+        assert!(!copies.is_anothers(0, &copy) && copies.is_anothers(1, &copy));
+        copies.put_off(1, false, Instant::now());
+        assert!(copies.is_anothers(0, &copy));
+    }
+
+    /// One whose drive wasn't known at the quit is looked at again at the next start; no other is.
+    #[test]
+    fn an_item_whose_drive_is_not_known_yet_is_kept_for_the_next_start() {
+        let (mut copies, mut next_run) = (LibraryCopies::default(), LibraryCopies::default());
+        copies.added(id(1));
+        copies.looked_at.push(id(2));
+        for number in [1, 2, 3] {
+            if let Some(to_come) = copies.to_come(id(number)) {
+                next_run.go_on_with(id(number), "/Volumes/Stick/a.mp4".into(), to_come);
+            }
+        }
+        assert!(next_run.waiting.is_empty());
+        assert_eq!(next_run.added, [id(1), id(2)]);
     }
 
     /// A share that never answers is left behind, and with it what waits on the same one; the others go on.
