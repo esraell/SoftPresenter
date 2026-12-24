@@ -752,6 +752,43 @@ mod tests {
         assert_eq!(desk.changes(), vec![mute(3, false), mute(1, true), mute(2, true)]);
     }
 
+    /// The engineer mutes a mic by hand, just before the desk's connection is lost for a moment or
+    /// while it is away, and the camera whose row opens that mic is cut to meanwhile: what is made up
+    /// for as the desk is back leaves his mic shut.
+    #[test]
+    fn a_mic_muted_by_hand_stays_shut_across_a_lost_connection() {
+        for (when, before) in [("before it was lost", true), ("while it was away", false)] {
+            let desk = idle_desk();
+            desk.set(0x00, 0x01, 0x00, 0x00); // mic 2 open, camera 1 on program
+            let atem = switcher::Fake::start(switcher::studio(1));
+            let mut gear = gear(Duration::from_millis(300));
+            three_cameras(&mut gear);
+            gear.mixer_command_here(&words("mixer allow mutes on")).expect("allow");
+            gear.mixer_command_here(&words("mixer automation on")).expect("on");
+            gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
+            gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
+            assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(1)));
+            let muted = |gear: &Gear| gear.mixer.muted(mixer::Strip::Input(2)) == Some(true);
+            if before {
+                desk.change(0x00, 0x01, 0x00, 0x01);
+                assert!(until(&mut gear, muted), "{when}: heard");
+                desk.desk().kick = true;
+            } else {
+                let mut held = desk.desk();
+                held.kick = true;
+                held.values.insert((0x00, 0x01), (0x00, 0x01));
+            }
+            assert!(until(&mut gear, |gear| !gear.mixer.holds()), "{when}: lost");
+            atem.push(&[switcher::program(0, 2)]);
+            assert!(until(&mut gear, |gear| gear.program() == Some(2)));
+            assert!(until(&mut gear, |gear| gear.mixer.holds()), "{when}: back");
+            assert!(until(&mut gear, |_| !desk.changes().is_empty()), "{when}: the cut is made up for");
+            a_while(&mut gear);
+            assert!(!desk.changes().contains(&mute(2, false)), "{when}: {:?}", desk.changes());
+            assert!(muted(&gear), "{when}: still shut");
+        }
+    }
+
     /// The switcher let go and taken up again, with another camera on program by then: nobody cut
     /// to it while the rule watched, so the mics stay as they are until the next cut.
     #[test]

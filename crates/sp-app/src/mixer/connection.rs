@@ -164,6 +164,7 @@ impl Connection {
     /// Connects to an address as typed (`192.168.1.20`, or with `:PORT`), or the one kept. Returns
     /// where it connects. The error is a sentence.
     pub fn connect(&mut self, typed: Option<&str>) -> Result<String, String> {
+        let before = self.where_to();
         let typed = typed.map(str::to_owned).unwrap_or_else(|| self.where_to());
         let (host, port) = store::address(&typed)?;
         self.settings.address = host;
@@ -173,6 +174,10 @@ impl Connection {
         self.settings.connect = true;
         self.settings.elsewhere = None;
         self.save();
+        // Another desk: what was last known of the one before says nothing of its values.
+        if self.where_to() != before {
+            self.state = Beliefs::default();
+        }
         self.open()?;
         Ok(self.where_to())
     }
@@ -257,7 +262,7 @@ impl Connection {
                     }
                 }
                 Heard::Snapshot(state) => {
-                    self.state.read(state);
+                    self.state.read(state, now);
                 }
                 Heard::Done(step) => self.state.done(*step),
                 Heard::Value { param, raw, value, by } => {

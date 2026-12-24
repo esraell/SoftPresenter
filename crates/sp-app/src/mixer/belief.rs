@@ -18,6 +18,10 @@
 //! **Steps are numbered**, and the worker says how far it has come ([`Beliefs::done`]). What it
 //! found before it came to a step says nothing about a value that step changes, however late the
 //! window reads it.
+//!
+//! **What was changed at the desk by hand** is known across a lost connection, so that a rule leaves
+//! it alone as long as it would have: when it was changed is kept, and a value found to be neither
+//! what the desk last said nor what was last sent to it was changed there meanwhile.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -54,6 +58,8 @@ struct Belief {
     source: Source,
     /// The desk has said it on this connection: it is shown.
     said: bool,
+    /// The last the desk itself said it was.
+    from_desk: Option<Value>,
     /// When it was last changed on the desk itself.
     changed: Option<Instant>,
     /// The last step that may have changed it.
@@ -61,8 +67,15 @@ struct Belief {
 }
 
 impl Belief {
-    const NONE: Belief =
-        Belief { value: None, raw: 0, source: Source::Doubtful(Doubt::Unsaid), said: false, changed: None, step: 0 };
+    const NONE: Belief = Belief {
+        value: None,
+        raw: 0,
+        source: Source::Doubtful(Doubt::Unsaid),
+        said: false,
+        from_desk: None,
+        changed: None,
+        step: 0,
+    };
 
     fn doubt(&mut self, doubt: Doubt) {
         if self.source != Source::Doubtful(Doubt::Scene) {
@@ -81,20 +94,32 @@ pub struct Beliefs {
 }
 
 impl Beliefs {
-    /// A connection was read: what the desk said on it, and nothing from before.
-    pub(super) fn read(&mut self, state: &State) {
+    /// A connection was read: what the desk said on it, and nothing from before but when each was
+    /// last changed there by hand (now, for one changed while the connection was away).
+    pub(super) fn read(&mut self, state: &State, now: Instant) {
         let mutes = state.mutes.iter().map(|(strip, on)| (Param::Mute(*strip), Value::Mute(*on), u16::from(*on)));
         let levels = state.levels.iter().map(|(fader, db)| {
             (Param::Level(*fader), Value::Level(*db), state.level_raws.get(fader).copied().unwrap_or_default())
         });
         let pans = state.pans.iter().map(|(fader, at)| (Param::Pan(*fader), Value::Pan(*at), 0));
-        self.held = mutes
-            .chain(levels)
-            .chain(pans)
-            .map(|(param, value, raw)| {
-                (param, Belief { value: Some(value), raw, source: Source::Desk, said: true, ..Belief::NONE })
-            })
-            .collect();
+        let mut before = std::mem::take(&mut self.held);
+        for (param, value, raw) in mutes.chain(levels).chain(pans) {
+            let was = before.remove(&param).unwrap_or(Belief::NONE);
+            let by_hand = was.from_desk.is_some_and(|said| said != value) && was.value != Some(value);
+            let belief = Belief {
+                value: Some(value),
+                raw,
+                source: Source::Desk,
+                said: true,
+                from_desk: Some(value),
+                changed: if by_hand { Some(now) } else { was.changed },
+                step: 0,
+            };
+            self.held.insert(param, belief);
+        }
+        // Not answered for this time: not known, but a hand on it a moment ago still counts.
+        let changed = before.into_iter().filter(|(_, was)| was.changed.is_some());
+        self.held.extend(changed.map(|(param, was)| (param, Belief { changed: was.changed, ..Belief::NONE })));
     }
 
     /// The number of the next step handed to the worker.
@@ -135,6 +160,9 @@ impl Beliefs {
             return since;
         }
         (belief.value, belief.raw, belief.said) = (Some(value), raw, true);
+        if by != By::Us {
+            belief.from_desk = Some(value);
+        }
         let scene = belief.source == Source::Doubtful(Doubt::Scene);
         belief.source = match by {
             _ if scene && (matches!(param, Param::Level(_)) || !since) => belief.source,
@@ -292,7 +320,7 @@ mod tests {
     fn read() -> Beliefs {
         let mut desk = Beliefs::default();
         let state = State { mutes: [(CH1, true)].into(), levels: [(fader(), -5.0)].into(), ..State::default() };
-        desk.read(&state);
+        desk.read(&state, Instant::now());
         desk
     }
 
@@ -441,8 +469,42 @@ mod tests {
         let mut desk = read();
         desk.lost();
         assert_eq!(both(&desk), (Err(Refused::NotRead), Err(Refused::NotRead)));
-        desk.read(&State { levels: [(fader(), -8.0)].into(), ..State::default() });
+        desk.read(&State { levels: [(fader(), -8.0)].into(), ..State::default() }, Instant::now());
         assert_eq!(both(&desk), (Err(Refused::NotRead), Ok(Some(-8.0))));
         assert_eq!(desk.muted(CH1), None, "nothing is kept from the last connection");
+    }
+
+    /// The hand on the desk is remembered across a lost connection: when it was, and, for a value
+    /// changed while the connection was away, now. A step of our own that did or didn't land before
+    /// the connection went is no hand.
+    #[test]
+    fn a_hand_on_the_desk_is_known_across_a_lost_connection() {
+        let muted = |on| State { mutes: [(CH1, on)].into(), ..State::default() };
+        let changed = |desk: &Beliefs| desk.changed(Param::Mute(CH1));
+        let (then, later) = (Instant::now(), Instant::now() + std::time::Duration::from_secs(3));
+        let mut desk = read();
+        desk.heard(Param::Mute(CH1), 0, Value::Mute(false), By::Desk, then);
+        desk.lost();
+        desk.read(&muted(false), later);
+        assert_eq!(changed(&desk), Some(then), "changed before, and the same since");
+        desk.lost();
+        desk.read(&State::default(), later);
+        assert_eq!((changed(&desk), desk.muted(CH1)), (Some(then), None), "not answered for");
+
+        for (found, by_hand) in [(true, None), (false, Some(later))] {
+            let mut desk = read();
+            desk.lost();
+            desk.read(&muted(found), later);
+            assert_eq!(changed(&desk), by_hand, "muted before, {found} after");
+        }
+        for landed in [true, false] {
+            let mut desk = read();
+            let step = desk.next_step();
+            desk.sent(Param::Mute(CH1), 0, Value::Mute(false), step);
+            desk.done(step);
+            desk.lost();
+            desk.read(&muted(!landed), later);
+            assert_eq!(changed(&desk), None, "our own step, landed {landed}");
+        }
     }
 }
