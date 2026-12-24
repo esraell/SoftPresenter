@@ -238,12 +238,29 @@ impl Stamps {
         if self.writing.contains_key(path) { Guard::AsLeft } else { Guard::Unchanged(self.seen.get(path).copied()) }
     }
 
+    /// Has the writer take files of the app's own away for good, with `job`, once everything handed over
+    /// before is done. Until that is over they count as being written, and then as gone, whatever a save
+    /// before it says after this was asked for: a song or theme that has the name again is a new file.
+    /// One that is still there then (it couldn't be deleted, or changed outside) stays as the app knew it.
+    pub fn delete(
+        &mut self,
+        writer: &crate::writer::Writer,
+        files: Vec<PathBuf>,
+        job: impl FnOnce(&crate::writer::AsLeft<'_>) -> Result<(), String> + Send + 'static,
+    ) {
+        let guarded = files.iter().map(|file| (file.clone(), self.guard(file))).collect();
+        let seq = writer.delete(guarded, job);
+        for file in &files {
+            self.writing(file, seq);
+        }
+    }
+
     /// A save of the file was handed to the writer, which numbered it `seq`.
     pub fn writing(&mut self, path: &Path, seq: u64) {
         self.writing.insert(path.to_path_buf(), seq);
     }
 
-    /// A save of the file ended: written, leaving the file as `now` says (`Some`), or not
+    /// A save of the file (or its [`Stamps::delete`]) ended: written, leaving the file as `now` says (`Some`), or not
     /// (`None`: the file is as it was). Keep successful stamps even when a newer save is
     /// pending, so that if the newer save fails, its retry uses what the earlier one wrote.
     /// The file still counts as being written until the last save handed over ends.
@@ -274,6 +291,8 @@ pub enum Waiting {
     Drop(u64),
     /// The notice offering the original layout of a two-language import.
     AsWritten(u64),
+    /// The notice that songs are still being read, with its Stop (by the work's number, `bringing`).
+    Import(u64),
     /// The notice that no camera can be used (`camera_access`).
     Camera,
     /// An AI assistant's command waiting on the person's yes (by its question's number,

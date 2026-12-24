@@ -8,16 +8,19 @@
 //! into the library and its playlist as a new playlist, asking first about songs the library
 //! has already; nothing of it goes into the list in front.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use sp_engine::Command;
-use sp_model::Uuid;
+use sp_model::{Presentation, Uuid};
 
 use crate::coming_in::Stand;
 use crate::file_drop::{self, DropTarget, Kind};
+use crate::free_songbooks_cli::Stay;
 use crate::home::{self, HomeState};
 use crate::i18n::t;
+use crate::import_report::{Stayed, Stays, Whole};
 use crate::service::Item;
 use crate::{App, AppEvent, Imported, PlaylistSpot, SongsTo, bundle, deck, dialogs, import_ahead, load, media};
 
@@ -54,6 +57,14 @@ impl Destination {
         }
     }
 
+    /// The playlist's name, if it is one that has been renamed or deleted since.
+    fn playlist_gone(&self, state: &HomeState) -> Option<String> {
+        match self {
+            Self::Playlist { spot, .. } if spot.found_in(&state.services).is_none() => Some(spot.name.clone()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn dropped(state: &HomeState, target: Option<&DropTarget>) -> Self {
         match target {
             Some(DropTarget::Library(id)) => id.map_or(Self::AllSongs, Self::Library),
@@ -84,12 +95,15 @@ pub(crate) enum Entry {
     Songs(Vec<PathBuf>),
     /// Those, in the library now.
     In(Box<Imported>),
-    Pending(PathBuf),
+    /// Songs being read or slides being made, by their key here, and what they are made from.
+    Pending {
+        key: PathBuf,
+        name: String,
+    },
     Deck(Box<Result<deck::Finished, String>>),
     Video(PathBuf),
     Bible(PathBuf),
-    /// A file of no kind the import knows by its ending, looked into as a drop's is
-    /// (`App::add_dropped_file`): a Bible, whatever its ending, is installed.
+    /// A file of no kind the import knows: the media bin says why it can't take it.
     Other(PathBuf),
 }
 
@@ -153,11 +167,11 @@ pub(crate) struct Batch {
 
 impl Batch {
     pub(crate) fn pending(&mut self, key: &Path) -> Option<&mut Entry> {
-        self.entries.iter_mut().find(|entry| matches!(entry, Entry::Pending(path) if path.as_path() == key))
+        self.entries.iter_mut().find(|entry| matches!(entry, Entry::Pending { key: have, .. } if have.as_path() == key))
     }
 
     fn ready(&self) -> bool {
-        self.entries.iter().all(|entry| !matches!(entry, Entry::Pending(_)))
+        self.entries.iter().all(|entry| !matches!(entry, Entry::Pending { .. }))
     }
 }
 
@@ -228,17 +242,14 @@ impl App {
             Destination::Playlist { .. } => running.home_state.library_shown,
         };
         let batch = Batch { destination, stood: self.stand(), entries: Vec::new() };
-        // A folder is looked through on a thread: it can have thousands of files, or be far away.
-        if paths.iter().any(|path| path.is_dir()) {
-            let names = import_ahead::names_of(&paths);
-            let look = move |_: &std::sync::atomic::AtomicBool| expand_song_folders(paths);
-            self.bringing.start_songs(names, look, move |app, _, files| match files {
-                Ok(files) => app.import_found(files, batch, pack_library),
-                Err(problem) => app.say_file_import(Err(problem)),
-            });
-        } else {
-            self.import_found(expand_song_folders(paths), batch, pack_library);
-        }
+        // What each is, is found out on a thread: a folder can have thousands of files, and a
+        // drive that has gone holds up whoever looks at it.
+        let names = import_ahead::names_of(&paths);
+        let look = move |_: &std::sync::atomic::AtomicBool| expand_song_folders(paths);
+        self.bringing.start_songs(names, look, move |app, _, files| match files {
+            Ok(files) => app.import_found(files, batch, pack_library),
+            Err(problem) => app.say_file_import(Err(problem)),
+        });
     }
 
     /// Starts importing the files found, each with its kind.
@@ -305,7 +316,7 @@ impl App {
                 ctx.request_repaint();
             }
         }) {
-            Entry::Pending(key)
+            Entry::Pending { key, name }
         } else {
             Entry::Deck(Box::new(Err(format!("Could not start making slides from {name}."))))
         }
@@ -316,13 +327,14 @@ impl App {
         let answer = key.clone();
         // Membership and selection are applied once, after all formats have contributed.
         let to = SongsTo { library: Some(None), quiet: true, ..SongsTo::default() };
-        self.read_songs(paths, to, Imported::default(), move |app, _, done| {
+        let (asked, name) = (self.as_asked(), import_ahead::names_of(&paths).join(", "));
+        self.read_songs(paths, to, Imported::default(), asked, move |app, _, done| {
             if let Some(entry) = app.file_imports.iter_mut().find_map(|batch| batch.pending(&answer)) {
                 *entry = Entry::In(Box::new(done));
             }
             app.finish_file_imports();
         });
-        Entry::Pending(key)
+        Entry::Pending { key, name }
     }
 
     pub(crate) fn finish_file_imports(&mut self) {
@@ -331,9 +343,44 @@ impl App {
         }
     }
 
+    /// The app quits: the files of these imports that nothing was begun with aren't brought in any
+    /// more. Gives their names, for the next start to say.
+    pub(crate) fn leave_files_not_begun(&mut self) -> Vec<String> {
+        self.leave_out_of_imports(|entry| match entry {
+            Entry::Bible(path) | Entry::Other(path) => Some(crate::file_name(path)),
+            _ => None,
+        })
+    }
+
+    /// The app quits: what has come of the imports that wait for slides being made goes where it was
+    /// asked for. Gives what the others are made from, for the next start to say.
+    pub(crate) fn stop_file_imports(&mut self) -> Vec<String> {
+        let lost = self.leave_out_of_imports(|entry| match entry {
+            Entry::Pending { name, .. } => Some(name.clone()),
+            _ => None,
+        });
+        self.finish_file_imports();
+        lost
+    }
+
+    /// Takes out of the imports under way what `named` gives a name for, and gives the names.
+    fn leave_out_of_imports(&mut self, named: impl Fn(&Entry) -> Option<String>) -> Vec<String> {
+        let mut out = Vec::new();
+        for batch in &mut self.file_imports {
+            batch.entries.retain(|entry| {
+                let name = named(entry);
+                let stays = name.is_none();
+                out.extend(name);
+                stays
+            });
+        }
+        out
+    }
+
     fn apply_file_import(&mut self, batch: Batch) {
         let _stall = crate::stall::inside(crate::stall::Doing::Importing);
         let Some(running) = self.running.as_ref() else { return };
+        let playlist_gone = batch.destination.playlist_gone(&running.home_state);
         let destination = batch.destination.still_there(&running.home_state);
         let moved = batch.stood != self.stand();
         self.keep_removed();
@@ -384,14 +431,22 @@ impl App {
                 }
                 Entry::Bible(path) => self.install_bible(&path),
                 Entry::Other(path) => self.add_dropped_file(&path),
-                Entry::Pending(_) | Entry::Songs(_) => unreachable!("only finished import batches are applied"),
+                Entry::Pending { .. } | Entry::Songs(_) => unreachable!("only finished import batches are applied"),
             }
         }
 
-        let mut seen = HashSet::new();
+        // Each once; and not one deleted since it came in, while the others were still being made.
+        let mut seen: HashSet<usize> = self.removed_songs().iter().copied().collect();
         landed.retain(|item| item.presentation().is_none_or(|at| seen.insert(at)));
         if landed.is_empty() {
             return;
+        }
+        if let (Some(name), Some(running)) = (playlist_gone, self.running.as_mut()) {
+            running.home_state.notices.warning(crate::i18n::tf(
+                "notices.import.playlist_gone",
+                "There is no playlist {name} any more: what was imported is in the library only.",
+                &[("name", &name)],
+            ));
         }
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
@@ -587,7 +642,7 @@ pub(crate) enum Added {
     AllSongs(Vec<usize>),
     /// The whole of an import from Find songs on this computer, with its libraries. Undone only as
     /// far as nobody touched it since (`App::take_back_import`).
-    Whole(crate::import_report::Whole),
+    Whole(Whole),
 }
 
 impl App {
@@ -617,7 +672,7 @@ impl App {
             Added::AllSongs(songs) => {
                 let staying = self.import_songs_staying(added, redo);
                 let songs: Vec<usize> = songs.iter().copied().filter(|at| !staying.contains(at)).collect();
-                self.redo_all_songs_import(&songs, redo)
+                self.redo_all_songs_import(&songs, redo, None)
             }
             // Taken back and put back in `undo_removed`, which says why where it can't be.
             Added::Whole(_) => false,
@@ -667,9 +722,10 @@ impl App {
     }
 
     /// Takes these songs an import brought out of the library, their files too, or (`redo`) puts
-    /// back those that went. A file changed outside the app meanwhile stays, and its song comes back
-    /// into the list (`App::bring_back_song`).
-    pub(crate) fn redo_all_songs_import(&mut self, songs: &[usize], redo: bool) -> bool {
+    /// back those that went. A file changed outside the app meanwhile stays, and so does one that
+    /// can't be deleted: its song comes back ([`App::import_songs_stay`]). `whole`: the import, where
+    /// it is one with a report.
+    pub(crate) fn redo_all_songs_import(&mut self, songs: &[usize], redo: bool, whole: Option<&Whole>) -> bool {
         // Undone, its songs come off the screens first, as songs deleted do.
         if !redo {
             self.take_off_screens(songs);
@@ -678,15 +734,18 @@ impl App {
         let state = &mut running.home_state;
         // What Undo took away: a Redo writes only these again. A song Undo was refused for kept
         // its file, which a write expecting none would find changed and hold the song for.
-        let taken: Vec<usize> = songs.iter().copied().filter(|at| state.removed_songs.contains(at)).collect();
-        let mut opens = None;
+        let all: HashSet<usize> = songs.iter().copied().collect();
+        let taken: HashSet<usize> = state.removed_songs.iter().copied().filter(|at| all.contains(at)).collect();
+        let (mut opens, mut files) = (None, Vec::new());
         if redo {
-            state.removed_songs.retain(|at| !songs.contains(at));
+            state.removed_songs.retain(|at| !all.contains(at));
         } else {
             let taking =
                 |_: &sp_engine::Show, state: &mut crate::home::HomeState| state.removed_songs.extend_from_slice(songs);
             opens = self.show.beside_songs(|show| state.take_songs_away(show, songs, taking));
         }
+        let prints: HashMap<usize, String> =
+            whole.iter().flat_map(|whole| &whole.songs).map(|song| (song.at, song.print.clone())).collect();
         for &at in songs {
             let (Some(Some(file)), Some(song)) =
                 (self.sources.get(at).cloned(), self.show.presentations().get(at).cloned())
@@ -707,26 +766,131 @@ impl App {
                 let seq = self.writer.write(save);
                 self.stamps.writing(&file, seq);
             } else {
-                self.unsaved.retain(|index| *index != at);
-                let (stays, waker) = (self.free_songbooks.stays(), self.waker.clone());
-                self.writer.then(vec![file.clone()], move || match std::fs::read(&file) {
-                    Ok(bytes) if bytes == sp_model::to_library_json(&song).as_bytes() => std::fs::remove_file(&file)
-                        .map_err(|error| format!("Could not undo the import of {}: {error}", song.title)),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                    _ => {
-                        let _ = stays.send(vec![file]);
-                        if let Some(waker) = waker {
-                            let _ = waker.send_event(crate::AppEvent::SongbookDone);
-                        }
-                        Err(format!("Could not undo the import of {} because its file changed.", song.title))
-                    }
-                });
+                files.push(TakenFile { at, file, song, print: prints.get(&at).cloned().unwrap_or_default() });
             }
+        }
+        if !redo {
+            self.unsaved.retain(|at| !all.contains(at));
+        }
+        if !files.is_empty() {
+            let (stays, waker, whole) = (self.free_songbooks.stays(), self.waker.clone(), whole.cloned().map(Box::new));
+            let paths = files.iter().map(|taken| taken.file.clone()).collect();
+            self.stamps.delete(&self.writer, paths, move |_| {
+                let songs = delete_files(files);
+                if !songs.is_empty() {
+                    let _ = stays.send(Stay::Import { songs, whole });
+                    if let Some(waker) = waker {
+                        let _ = waker.send_event(crate::AppEvent::SongbookDone);
+                    }
+                }
+                Ok(())
+            });
         }
         if let Some(opens) = opens {
             self.apply(vec![opens]);
         }
         true
+    }
+
+    /// Songs of an import taken back whose files stayed after all, each with why it couldn't be
+    /// deleted (`None`: it had changed outside the app), come back into the list and into their
+    /// libraries, and the import's report says so. A notice names the one, or counts them; the log
+    /// only counts.
+    pub(crate) fn import_songs_stay(&mut self, mut songs: Vec<(usize, Option<String>)>, whole: Option<Box<Whole>>) {
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
+        // One a Redo has put back meanwhile is there already.
+        let gone: HashSet<usize> = state.removed_songs.iter().copied().collect();
+        songs.retain(|(at, _)| gone.contains(at));
+        if songs.is_empty() {
+            return;
+        }
+        let places: Vec<usize> = songs.iter().map(|(at, _)| *at).collect();
+        songs_back(state, &places, whole.as_deref());
+        let stayed: Vec<Stayed> = songs
+            .iter()
+            .filter_map(|(at, why)| {
+                let song = self.show.presentations().get(*at)?;
+                let why = why.clone().map_or(Stays::Changed, Stays::File);
+                Some(Stayed { id: song.id, title: song.title.clone(), why })
+            })
+            .collect();
+        let logged = format!("{} songs of an import taken back stay: files changed or not deletable", songs.len());
+        if let Some(said) = stay_words(&stayed) {
+            state.notices.trouble_logged_as(said, &logged);
+        }
+        running.home_window.request_redraw();
+        if let Some(whole) = whole {
+            self.note_in_report(whole.report, move |report| report.stayed_after_all(&stayed));
+        }
+        // One changed is read again; the app has the others as they are.
+        for (at, _) in songs.into_iter().filter(|(_, why)| why.is_none()) {
+            self.read_song_that_stays(at);
+        }
+    }
+}
+
+/// Puts songs just taken out back into the list, and, those of an import with a report, into the
+/// libraries it had put them in.
+fn songs_back(state: &mut HomeState, songs: &[usize], whole: Option<&Whole>) {
+    let back: HashSet<usize> = songs.iter().copied().collect();
+    state.removed_songs.retain(|at| !back.contains(at));
+    if let Some(whole) = whole {
+        whole.only(songs, state).into_libraries(state);
+    }
+}
+
+/// A song of an import being taken back, whose file goes.
+struct TakenFile {
+    at: usize,
+    file: PathBuf,
+    song: Arc<Presentation>,
+    /// The print the import wrote its file with (`import_report::print_of`), where the file was found
+    /// to have it still; else empty.
+    print: String,
+}
+
+/// Deletes the files of songs taken back, each only while it holds the song as the app has it, or is
+/// byte for byte what the import wrote. Gives those that stay, each with why it couldn't be deleted
+/// (`None`: it has changed). A file already gone is no trouble.
+fn delete_files(files: Vec<TakenFile>) -> Vec<(usize, Option<String>)> {
+    let deleted = |taken: &TakenFile| -> std::io::Result<bool> {
+        let bytes = std::fs::read(&taken.file)?;
+        let as_it_was = bytes == sp_model::to_library_json(&taken.song).as_bytes()
+            || (!taken.print.is_empty() && crate::import_report::print_of(&bytes) == taken.print);
+        if as_it_was {
+            std::fs::remove_file(&taken.file)?;
+        }
+        Ok(as_it_was)
+    };
+    files
+        .into_iter()
+        .filter_map(|taken| match deleted(&taken) {
+            Ok(true) => None,
+            Ok(false) => Some((taken.at, None)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => Some((taken.at, Some(error.to_string()))),
+        })
+        .collect()
+}
+
+/// What the notice says of songs that stay after all: the one by its title and why, several by how
+/// many. `None` for none.
+fn stay_words(stayed: &[Stayed]) -> Option<String> {
+    match stayed {
+        [] => None,
+        [one] => Some(crate::i18n::tf(
+            "notices.undo.import_stays_one",
+            "{title} stays in your library: {why}.",
+            &[("title", &load::song_pair::title_words(&one.title)), ("why", &one.why.words())],
+        )),
+        many => Some(crate::i18n::tn(
+            "notices.undo.import_stay",
+            many.len() as u64,
+            "{n} song of the import stays in your library: its file was changed, or couldn\u{2019}t be deleted.",
+            "{n} songs of the import stay in your library: their files were changed, or couldn\u{2019}t be deleted.",
+            &[],
+        )),
     }
 }
 
@@ -754,6 +918,79 @@ mod tests {
             .collect()
     }
 
+    /// Undo of an import deletes only what is as the import wrote it, and gives back every song whose
+    /// file stays, whether it changed or couldn't be deleted.
+    #[test]
+    fn a_file_that_changed_or_cant_be_deleted_gives_its_song_back() {
+        let dir = std::env::temp_dir().join(format!("sp-import-undo-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let song = Arc::new(sp_model::parse_song_text("Harbour", "[Verse 1]\nOne\n"));
+        let older = b"as an older version of the app wrote it";
+        let print = crate::import_report::print_of(older);
+        let taken = |at: usize, print: &str| TakenFile {
+            at,
+            file: dir.join(format!("{at}.spsong")),
+            song: song.clone(),
+            print: print.to_owned(),
+        };
+        let files = vec![taken(0, ""), taken(1, ""), taken(2, ""), taken(3, ""), taken(4, &print), taken(5, &print)];
+        std::fs::write(&files[0].file, sp_model::to_library_json(&song)).unwrap();
+        std::fs::write(&files[1].file, b"changed").unwrap();
+        // The third's file is gone already; a folder stands in the fourth's place, which can't be read
+        // or deleted as a file.
+        std::fs::create_dir(&files[3].file).unwrap();
+        std::fs::write(&files[4].file, older).unwrap();
+        std::fs::write(&files[5].file, b"changed").unwrap();
+        let paths: Vec<PathBuf> = files.iter().map(|taken| taken.file.clone()).collect();
+        let stay = delete_files(files);
+        assert_eq!(stay.iter().map(|(at, _)| *at).collect::<Vec<_>>(), [1, 3, 5]);
+        assert!(stay[0].1.is_none() && stay[1].1.is_some() && stay[2].1.is_none(), "{stay:?}");
+        let there: Vec<bool> = paths.iter().map(|file| file.exists()).collect();
+        assert_eq!(there, [false, true, false, true, false, true]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The song is in the list and in the library the import made, which had gone with it.
+    #[test]
+    fn a_song_that_stays_after_all_is_in_its_library_again() {
+        let library = Uuid::new_v4();
+        let keys = ["one", "two"].map(str::to_owned).to_vec();
+        let mut state = HomeState { song_keys: keys.clone(), removed_songs: vec![0, 1], ..HomeState::default() };
+        let songs = ["Harbour", "Lantern"].map(|title| Arc::new(sp_model::parse_song_text(title, "One\n")));
+        let whole = Whole {
+            report: Uuid::new_v4(),
+            songs: (0..2)
+                .map(|at| crate::import_report::WholeSong { at, was: songs[at].clone(), print: String::new() })
+                .collect(),
+            libraries: vec![crate::import_report::IntoLibrary {
+                id: library,
+                name: "Youth".to_owned(),
+                made: true,
+                songs: keys,
+            }],
+        };
+        state.libraries.clear();
+        songs_back(&mut state, &[1], Some(&whole));
+        assert_eq!(state.removed_songs, [0]);
+        assert_eq!(state.libraries.len(), 1);
+        assert_eq!((state.libraries[0].id, state.libraries[0].songs.as_slice()), (library, &["two".to_owned()][..]));
+    }
+
+    /// The notice names one song and counts several; the title is never in what the log gets.
+    #[test]
+    fn a_song_that_stays_is_named_and_several_are_counted() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let stayed = |title: &str, why| Stayed { id: Uuid::new_v4(), title: title.to_owned(), why };
+            let one = stayed("Harbour", Stays::File("in use".to_owned()));
+            assert_eq!(stay_words(&[]), None);
+            let said = stay_words(std::slice::from_ref(&one)).unwrap();
+            assert_eq!(said, "Harbour stays in your library: its file can\u{2019}t be deleted (in use).");
+            let said = stay_words(&[one, stayed("Lantern", Stays::Changed)]).unwrap();
+            assert!(said.starts_with("2 songs") && !said.contains("Harbour"), "{said}");
+        });
+    }
+
     #[test]
     fn the_import_window_lets_videos_be_chosen() {
         let endings = import_endings();
@@ -769,13 +1006,13 @@ mod tests {
     fn a_batch_ready_is_applied_whatever_an_earlier_one_waits_for() {
         let batch = |entries: Vec<Entry>| Batch { destination: Destination::AllSongs, stood: None, entries };
         let songs = |name: &str| Entry::Songs(vec![PathBuf::from(name)]);
-        let waiting = |key: &str| Entry::Pending(PathBuf::from(key));
+        let waiting = |key: &str| Entry::Pending { key: PathBuf::from(key), name: String::new() };
         let names = |batches: &[Batch]| -> Vec<String> {
             batches
                 .iter()
                 .map(|batch| match &batch.entries[..] {
                     [Entry::Songs(paths), ..] => paths[0].display().to_string(),
-                    [Entry::Pending(key), ..] => format!("waiting {}", key.display()),
+                    [Entry::Pending { key, .. }, ..] => format!("waiting {}", key.display()),
                     _ => String::new(),
                 })
                 .collect()
@@ -812,8 +1049,7 @@ mod tests {
         assert_eq!(Route::of(path("Sky.png"), Kind::Media), Route::Picture);
         assert_eq!(Route::of(path("Waves.mov"), Kind::Media), Route::Video);
         assert_eq!(Route::of(path("Bible.spb"), Kind::Bible), Route::Bible);
-        // A file of no kind known by its ending is looked into as a drop's is (a Bible, whatever
-        // its ending), never taken for a song.
+        // A file of no known kind is never taken for a song.
         assert_eq!(Route::of(path("Genesis.bk"), Kind::Other), Route::Other);
     }
 

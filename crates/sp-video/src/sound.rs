@@ -822,6 +822,20 @@ fn catch_panic<T>(open: impl FnOnce() -> Result<T, String>) -> Result<T, String>
         .unwrap_or_else(|_| Err("the sound library gave up on it".to_owned()))
 }
 
+/// The time as an output's keeper and its stream take it: a test may set it.
+fn now() -> Instant {
+    #[cfg(test)]
+    if let Some(at) = tests::OWN_TIME.get() {
+        return at;
+    }
+    Instant::now()
+}
+
+#[cfg(any(not(target_os = "linux"), test))]
+fn since(at: Instant) -> Duration {
+    now().saturating_duration_since(at)
+}
+
 /// What the app does with a line about the sound outputs (it goes in its log).
 static LOG: OnceLock<fn(&str)> = OnceLock::new();
 
@@ -953,8 +967,8 @@ const ONE_PART: Duration = Duration::from_millis(2);
 /// that it goes into the mix as ever.
 const OFFERED_AHEAD: Duration = Duration::from_millis(15);
 
-/// How long an output opened to take over has to begin taking sound before the one in use leaves.
-#[cfg(any(not(target_os = "linux"), test))]
+/// How long an output opened to take over has to begin taking sound before the one in use leaves,
+/// and before a video that starts meanwhile goes by the clock, unheard.
 const STARTS_WITHIN: Duration = Duration::from_secs(1);
 
 /// How long an output that was left stays open, to play what it had already taken.
@@ -1228,7 +1242,7 @@ impl<C: Computer> Keeper<C> {
             gone: Gone::default(),
             open: None,
             default: default.clone(),
-            asked: Instant::now(),
+            asked: now(),
             tried: default.clone(),
             tried_at: None,
             apart: OPENED_AGAIN_APART,
@@ -1244,11 +1258,11 @@ impl<C: Computer> Keeper<C> {
                 let instead = if is_default { "" } else { INSTEAD };
                 say(&format!("sound output opened: {name}, {} Hz, {} channels{instead}", form.rate, form.channels));
                 keeper.open = Some(Open::new(stream, broken, default.filter(|_| is_default)));
-                keeper.tried_at = (!is_default).then(Instant::now);
+                keeper.tried_at = (!is_default).then(now);
             }
             Err(problem) => {
                 keeper.kept.nobody_reads();
-                keeper.tried_at = Some(Instant::now());
+                keeper.tried_at = Some(now());
                 keeper.said = true;
                 set_gone(&keeper.gone, true);
                 say(&format!("no sound output could be opened, so nothing is heard until one can: {problem}"));
@@ -1261,29 +1275,34 @@ impl<C: Computer> Keeper<C> {
     fn run(&mut self, held: &Receiver<()>) {
         // A stream that finds it had stopped wakes it.
         let _ = self.kept.turn.keeper.set(std::thread::current());
-        let mut looked = Instant::now();
+        let mut looked = now();
         loop {
-            if let Some(missed) = self.kept.stand_in() {
-                self.stops.say(missed);
-            }
-            if self.open.is_none() || looked.elapsed() >= KEEPER_LOOKS {
-                looked = Instant::now();
-                self.kept.turn.away.store(true, Ordering::Release);
-                self.look();
-                self.kept.turn.away.store(false, Ordering::Release);
-            }
-            let plays = self.open.is_some() && self.kept.turn.offered.load(Ordering::Relaxed) == 0;
-            std::thread::park_timeout(if plays { KEEPER_LOOKS } else { KEEPER_STANDS_IN });
+            std::thread::park_timeout(self.round(&mut looked));
             if let_go(held) {
                 return;
             }
         }
     }
 
+    /// Sees to the output once, after the last look at `looked`: gives how long it may rest then.
+    fn round(&mut self, looked: &mut Instant) -> Duration {
+        if let Some(missed) = self.kept.stand_in() {
+            self.stops.say(missed);
+        }
+        if self.open.is_none() || since(*looked) >= KEEPER_LOOKS {
+            *looked = now();
+            self.kept.turn.away.store(true, Ordering::Release);
+            self.look();
+            self.kept.turn.away.store(false, Ordering::Release);
+        }
+        let plays = self.open.is_some() && self.kept.turn.offered.load(Ordering::Relaxed) == 0;
+        if plays { KEEPER_LOOKS } else { KEEPER_STANDS_IN }
+    }
+
     fn look(&mut self) {
-        if self.asked.elapsed() >= DEFAULT_LOOKS {
+        if since(self.asked) >= DEFAULT_LOOKS {
             self.default = self.computer.default_output();
-            self.asked = Instant::now();
+            self.asked = now();
         }
         if let Some(why) = self.broke() {
             // Closed first, which ends its thread: a sound card may be open to one at a time.
@@ -1292,7 +1311,7 @@ impl<C: Computer> Keeper<C> {
             set_gone(&self.gone, true);
             // Which output the computer has now decides what is opened.
             self.default = self.computer.default_output();
-            self.asked = Instant::now();
+            self.asked = now();
             self.reopen(&why);
         } else if self.open.as_ref().is_none_or(|open| self.default.is_some() && open.default != self.default) {
             self.reopen("");
@@ -1353,7 +1372,7 @@ impl<C: Computer> Keeper<C> {
             return;
         }
         let apart = if self.tried == self.default { self.apart } else { OPENED_AGAIN_APART };
-        if self.tried_at.is_some_and(|at| at.elapsed() < apart) || !self.computer.may_open() {
+        if self.tried_at.is_some_and(|at| since(at) < apart) || !self.computer.may_open() {
             return;
         }
         let broken = Broken::default();
@@ -1384,8 +1403,7 @@ impl<C: Computer> Keeper<C> {
                     self.kept.fade_out(LEAVES_WITHIN);
                 }
                 // What the room missed is let go before anything is heard again.
-                let missed = self.kept.keep_up();
-                self.kept.offer(id);
+                let missed = self.kept.offer(id, Duration::ZERO);
                 set_gone(&self.gone, false);
                 self.open = Some(Open::new(stream, broken, self.default.clone().filter(|_| default)));
                 if let Some(old) = old {
@@ -1416,7 +1434,7 @@ impl<C: Computer> Keeper<C> {
                 }
             }
         }
-        self.tried_at = Some(Instant::now());
+        self.tried_at = Some(now());
     }
 
     fn say_opened(&mut self, moved: bool, name: &str, form: Form, wanted: Form, missed: Duration, why: &str) {
@@ -1505,6 +1523,9 @@ struct Played {
     /// How loud it is, moving to 1, or to 0 for a reader that leaves, by `step` each frame.
     level: f32,
     step: f32,
+    /// A stream opened or gone on takes the sound over by then: a video's sound that hasn't begun
+    /// doesn't begin in what the keeper takes for it until it does ([`waits_to_begin`]).
+    begins_by: Option<Instant>,
 }
 
 impl Played {
@@ -1584,7 +1605,7 @@ impl Clock {
     /// Before a frame is asked for: whether the stream had stopped. Asked at each, so that it is
     /// known at the first one after a stop, before anything is heard.
     fn look(&mut self, rate: u32) -> bool {
-        let now = Instant::now();
+        let now = now();
         // What was taken as the stream was made was asked for before it began.
         if self.frames == BEGUN && self.looks == 0 {
             self.began = now.checked_sub(Duration::from_secs_f64(BEGUN as f64 / f64::from(rate)));
@@ -1598,7 +1619,7 @@ impl Kept {
     /// The first reader ([`Kept::next_reader`]) has it from the start.
     fn new(tap: Tap, channels: u16, rate: u32) -> Kept {
         let step = 1.0 / (FADE.as_secs_f32() * rate as f32).max(1.0);
-        let played = Played { tap, at: Instant::now(), since: 0, channel: 0, level: 1.0, step };
+        let played = Played { tap, at: now(), since: 0, channel: 0, level: 1.0, step, begins_by: None };
         let turn = Turn {
             reader: AtomicU64::new(1),
             next: AtomicU64::new(1),
@@ -1606,7 +1627,7 @@ impl Kept {
             chunks: AtomicU64::new(0),
             begun: AtomicU64::new(0),
             plays_at: AtomicU64::new(0),
-            epoch: Instant::now(),
+            epoch: now(),
             stopped: AtomicU64::new(0),
             away: AtomicBool::new(false),
             keeper: OnceLock::new(),
@@ -1640,20 +1661,25 @@ impl Kept {
         self.turn.stopped.store(0, Ordering::Relaxed);
         self.turn.offered.store(0, Ordering::Relaxed);
         played.level = 0.0;
+        played.begins_by = None;
     }
 
-    /// Has the reader `id` read it from the frame its stream plays when that is due.
-    fn offer(&self, id: u64) {
+    /// Has the reader `id` read it from the frame its stream plays when that is due. What the room
+    /// missed is let go first, up to `lead` from now ([`Kept::keep_up_ahead`]): gives how much.
+    fn offer(&self, id: u64, lead: Duration) -> Duration {
         let mut played = self.lock();
+        played.begins_by = Some(now() + STARTS_WITHIN);
+        let missed = self.catch_up(&mut played, now() + lead);
         self.take_ahead(&mut played);
         self.turn.offered.store(id, Ordering::Release);
+        missed
     }
 
     /// Keeps the sound ahead of the stream it is offered to, for it to begin in, however long that
     /// takes to ask for any.
     fn take_ahead(&self, played: &mut Played) {
         let plays_at = self.turn.epoch + Duration::from_nanos(self.turn.plays_at.load(Ordering::Relaxed));
-        let next = plays_at.max(Instant::now());
+        let next = plays_at.max(now());
         if played.taken_to(self.channels, self.rate) < next {
             self.catch_up(played, next + OFFERED_AHEAD);
         }
@@ -1668,6 +1694,8 @@ impl Kept {
         let id = self.turn.reader.swap(0, Ordering::AcqRel);
         if id != 0 {
             played.level = 0.0;
+            // Nobody knows for how long: a video that begins meanwhile goes by the clock.
+            played.begins_by = None;
             self.take_ahead(&mut played);
             self.turn.offered.store(id, Ordering::Release);
         }
@@ -1679,9 +1707,7 @@ impl Kept {
     fn stand_in(&self) -> Option<Duration> {
         let stopped = self.turn.stopped.swap(0, Ordering::Acquire);
         if stopped != 0 {
-            let missed = self.keep_up();
-            self.offer(stopped);
-            return Some(missed);
+            return Some(self.offer(stopped, Duration::ZERO));
         }
         if self.turn.offered.load(Ordering::Acquire) != 0 {
             let mut played = self.lock();
@@ -1710,6 +1736,7 @@ impl Kept {
     /// pictures to keep to waits where it is ([`unheard`]). A little at a time it goes into the
     /// mix for the screens as ever; a longer stretch at once doesn't (its time has passed), nor
     /// does a video's sound begin in it ([`catching_up`]). Gives how much there was.
+    #[cfg(any(not(target_os = "linux"), test))]
     fn keep_up(&self) -> Duration {
         self.keep_up_ahead(Duration::ZERO)
     }
@@ -1717,7 +1744,7 @@ impl Kept {
     /// The same for an output known to play what it takes `lead` later: that far ahead, as it would
     /// have been taken.
     fn keep_up_ahead(&self, lead: Duration) -> Duration {
-        self.catch_up(&mut self.lock(), Instant::now() + lead)
+        self.catch_up(&mut self.lock(), now() + lead)
     }
 
     fn catch_up(&self, played: &mut Played, to: Instant) -> Duration {
@@ -1728,6 +1755,7 @@ impl Kept {
         let rest = u64::from((self.channels - played.channel) % self.channels);
         let samples = missed_samples(missed, self.rate, self.channels) + rest;
         UNHEARD.set(true);
+        SOON_HEARD.set(played.begins_by.is_some_and(|by| now() < by));
         if missed <= BEGINS_WITHIN {
             for _ in 0..samples {
                 played.next(self.channels);
@@ -1743,6 +1771,7 @@ impl Kept {
             // Of more than is let go of at once, the rest is still due: it is next time's.
             played.since += samples;
         }
+        SOON_HEARD.set(false);
         UNHEARD.set(false);
         stopped
     }
@@ -1759,6 +1788,8 @@ thread_local! {
     static CATCHING_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// True on a thread while it takes sound nobody hears, for want of an output.
     static UNHEARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// True on a thread while it takes sound for a stream that is about to take it over.
+    static SOON_HEARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Runs `catch_up` with [`catching_up`] true on this thread.
@@ -1777,6 +1808,25 @@ pub fn while_catching_up<T>(catch_up: impl FnOnce() -> T) -> T {
 #[doc(hidden)]
 pub fn catching_up() -> bool {
     CATCHING_UP.get()
+}
+
+/// Whether a video's sound that hasn't begun is to wait, as what is taken on this thread now is
+/// heard by nobody and a moment later it will be: a stretch let go of at once ([`catching_up`]),
+/// or what is taken for a stream that takes the sound over within the second. The second only if
+/// it `is_heard` then: a muted one has nothing to wait for, and its pictures move at once.
+#[doc(hidden)]
+pub fn waits_to_begin(is_heard: bool) -> bool {
+    catching_up() || (is_heard && SOON_HEARD.get())
+}
+
+/// Runs `take` as what is taken for a stream that is about to take the sound over, for the tests
+/// of what plays.
+#[cfg(test)]
+pub(crate) fn while_soon_heard<T>(take: impl FnOnce() -> T) -> T {
+    SOON_HEARD.set(true);
+    let taken = take();
+    SOON_HEARD.set(false);
+    taken
 }
 
 /// Whether the sound being taken on this thread is heard by nobody, there being no sound output
@@ -2050,6 +2100,8 @@ pub(crate) mod tests {
         part: Duration,
         /// How much more than that it takes at first, to have some in hand from then on.
         ahead: Duration,
+        /// Runs as the next opening is nearly over.
+        while_opening: Option<Box<dyn FnOnce() + Send>>,
         /// None of them takes sound just now, and none tells of anything.
         stopped: bool,
         /// The rate of an output that takes only its own.
@@ -2171,7 +2223,11 @@ pub(crate) mod tests {
                 outputs.opening = true;
                 outputs.slow
             };
-            std::thread::sleep(slow);
+            pass(slow);
+            let meanwhile = self.outputs().while_opening.take();
+            if let Some(meanwhile) = meanwhile {
+                meanwhile();
+            }
             let mut outputs = self.outputs();
             outputs.opening = false;
             let mut device = outputs.default.ok_or("there is none")?;
@@ -2189,7 +2245,7 @@ pub(crate) mod tests {
             let own = outputs.only.get(&device).map(|rate| Form { channels: 2, rate: *rate });
             let form = own.or(form).unwrap_or(Form { channels: 2, rate: RATE });
             let serial = outputs.opened.len();
-            let (broken, at) = (broken.clone(), Instant::now());
+            let (broken, at) = (broken.clone(), now());
             outputs.open.push(FakeOpen {
                 serial,
                 device,
@@ -2214,6 +2270,90 @@ pub(crate) mod tests {
         }
     }
 
+    impl Outputs {
+        /// Plays every open output up to now.
+        fn play(&mut self) {
+            let mut heard = Vec::new();
+            let (late, part, stopped) = (self.late, self.part, self.stopped);
+            let ahead = self.ahead.as_secs_f64();
+            for open in self.open.iter_mut().filter(|open| !open.dead) {
+                let due = ((since(open.at).as_secs_f64() + ahead) * f64::from(open.form.rate)) as u64;
+                let Some(reader) = open.reader.as_mut() else { continue };
+                if stopped || since(open.at) < late {
+                    // It makes nothing up later.
+                    (open.frames, open.was_stopped) = (due, stopped);
+                    continue;
+                }
+                if ((due - open.frames) as f64) < part.as_secs_f64() * f64::from(open.form.rate) {
+                    continue;
+                }
+                if std::mem::take(&mut open.was_stopped) {
+                    heard.push((open.device, STOPPED_HERE, open.serial));
+                }
+                for _ in open.frames..due {
+                    let frame = [reader.next().unwrap_or(0.0), reader.next().unwrap_or(0.0)];
+                    heard.push((open.device, frame, open.serial));
+                }
+                open.frames = due;
+            }
+            self.heard.extend(heard);
+        }
+    }
+
+    thread_local! {
+        /// The time on this thread, for a test that lets it pass itself ([`InOwnTime`]).
+        pub(super) static OWN_TIME: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Lets this much time pass.
+    fn pass(time: Duration) {
+        match OWN_TIME.get() {
+            Some(now) => OWN_TIME.set(Some(now + time)),
+            None => std::thread::sleep(time),
+        }
+    }
+
+    /// An output's keeper and its stand-in outputs on one thread, in a time of their own, so that
+    /// how busy this computer is changes nothing. Not for an output left for another: its keeper
+    /// waits for that one in the computer's time.
+    struct InOwnTime {
+        fake: Fake,
+        keeper: Keeper<Linux>,
+        mixer: rodio::mixer::Mixer,
+        looked: Instant,
+        /// When the keeper sees to the output next.
+        next: Instant,
+    }
+
+    impl InOwnTime {
+        fn new(fake: &Fake) -> InOwnTime {
+            let began = Instant::now();
+            OWN_TIME.set(Some(began));
+            let (keeper, mixer) = Keeper::start(Linux(fake.clone()));
+            InOwnTime { fake: fake.clone(), keeper, mixer, looked: began, next: began }
+        }
+
+        /// Lets `time` pass; with `held`, the keeper is held up all the while.
+        fn pass(&mut self, time: Duration, held: bool) {
+            for step in 0..time.as_millis() {
+                pass(Duration::from_millis(1));
+                if step % 5 == 0 {
+                    self.fake.outputs().play();
+                }
+                let woken = self.keeper.kept.turn.stopped.load(Ordering::Relaxed) != 0;
+                if !held && (woken || now() >= self.next) {
+                    self.next = now() + self.keeper.round(&mut self.looked);
+                }
+            }
+        }
+    }
+
+    impl Drop for InOwnTime {
+        fn drop(&mut self) {
+            OWN_TIME.set(None);
+        }
+    }
+
     impl Fake {
         /// The outputs, also after a test failed while it held them.
         fn outputs(&self) -> std::sync::MutexGuard<'_, Outputs> {
@@ -2224,34 +2364,12 @@ pub(crate) mod tests {
         pub(crate) fn play_on(&self, stop: &AtomicBool) {
             let mut before = Instant::now();
             while !stop.load(Ordering::Relaxed) {
-                let mut outputs = self.outputs();
-                let now = Instant::now();
-                outputs.longest_wait = outputs.longest_wait.max(now - std::mem::replace(&mut before, now));
-                let mut heard = Vec::new();
-                let (late, part, stopped) = (outputs.late, outputs.part, outputs.stopped);
-                let ahead = outputs.ahead.as_secs_f64();
-                for open in outputs.open.iter_mut().filter(|open| !open.dead) {
-                    let due = ((open.at.elapsed().as_secs_f64() + ahead) * f64::from(open.form.rate)) as u64;
-                    let Some(reader) = open.reader.as_mut() else { continue };
-                    if stopped || open.at.elapsed() < late {
-                        // It makes nothing up later.
-                        (open.frames, open.was_stopped) = (due, stopped);
-                        continue;
-                    }
-                    if ((due - open.frames) as f64) < part.as_secs_f64() * f64::from(open.form.rate) {
-                        continue;
-                    }
-                    if std::mem::take(&mut open.was_stopped) {
-                        heard.push((open.device, STOPPED_HERE, open.serial));
-                    }
-                    for _ in open.frames..due {
-                        let frame = [reader.next().unwrap_or(0.0), reader.next().unwrap_or(0.0)];
-                        heard.push((open.device, frame, open.serial));
-                    }
-                    open.frames = due;
+                {
+                    let mut outputs = self.outputs();
+                    let now = Instant::now();
+                    outputs.longest_wait = outputs.longest_wait.max(now - std::mem::replace(&mut before, now));
+                    outputs.play();
                 }
-                outputs.heard.extend(heard);
-                drop(outputs);
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
@@ -2274,7 +2392,7 @@ pub(crate) mod tests {
 
     /// Counts its frames in the left channel, the right a steady 1: whatever the loudness, which
     /// frame was heard can be told. A track holds its place while nobody hears it; the sound of a
-    /// video doesn't, and begins only where its clock may ([`catching_up`]).
+    /// video doesn't, and begins only where its clock may ([`waits_to_begin`]).
     pub(super) struct Counted {
         pub(super) frame: Arc<AtomicU64>,
         video: bool,
@@ -2289,11 +2407,11 @@ pub(crate) mod tests {
                 return Some(right);
             }
             let mut began = self.began.lock().unwrap();
-            if (!self.video && unheard()) || (self.video && began.is_none() && catching_up()) {
+            if (!self.video && unheard()) || (self.video && began.is_none() && waits_to_begin(true)) {
                 self.right = Some(0.0);
                 return Some(0.0);
             }
-            began.get_or_insert_with(Instant::now);
+            began.get_or_insert_with(now);
             self.right = Some(1.0);
             Some(self.frame.fetch_add(1, Ordering::Relaxed) as f32)
         }
@@ -2322,7 +2440,7 @@ pub(crate) mod tests {
         /// How far the sound is behind the clock, in seconds, as a video's pictures see it.
         pub(super) fn behind(frame: &AtomicU64, began: &Mutex<Option<Instant>>) -> f64 {
             let began = began.lock().unwrap().expect("it began");
-            began.elapsed().as_secs_f64() - frame.load(Ordering::Relaxed) as f64 / f64::from(RATE)
+            since(began).as_secs_f64() - frame.load(Ordering::Relaxed) as f64 / f64::from(RATE)
         }
 
         /// That the sound is with its clock ([`WITH_ITS_CLOCK`]) in at least 90 of a hundred looks over
@@ -2495,27 +2613,31 @@ pub(crate) mod tests {
 
     /// An output that rests and plays, again and again, longer than the keeper waits before it stands
     /// in: each time it plays it has its turn back at once, and for as long as it plays. A track
-    /// misses nothing and has nothing twice; a video's sound is with its clock.
+    /// misses nothing and has nothing twice; a video's sound is with its clock. A keeper held up as
+    /// a rest ends gives it back that much later, and nothing else is lost.
     #[test]
     fn an_output_that_rests_and_plays_again_and_again_has_its_turn_back_once_each_time() {
-        for video in [false, true] {
+        let _plays = plays_into_the_mix();
+        for (video, held) in [(false, 0), (true, 0), (false, 100), (true, 100)] {
             let fake = Fake::default();
             fake.change(Some(1), None);
-            with_keeper_on(&fake, Linux(fake.clone()), |mixer, _| {
-                let sound = Counted::new(video);
-                let (frame, began) = (sound.frame.clone(), sound.began.clone());
-                mixer.add(sound);
-                some_time();
-                for _ in 0..20 {
-                    fake.outputs().stopped = true;
-                    std::thread::sleep(Duration::from_millis(600));
-                    fake.outputs().stopped = false;
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-                if video {
-                    Counted::keeps_to_its_clock("after twenty rests", &frame, &began);
-                }
-            });
+            let mut time = InOwnTime::new(&fake);
+            let sound = Counted::new(video);
+            let (frame, began) = (sound.frame.clone(), sound.began.clone());
+            time.mixer.add(sound);
+            time.pass(Duration::from_millis(400), false);
+            for _ in 0..20 {
+                fake.outputs().stopped = true;
+                time.pass(Duration::from_millis(570), false);
+                time.pass(Duration::from_millis(30), held > 0);
+                fake.outputs().stopped = false;
+                time.pass(Duration::from_millis(held), true);
+                time.pass(Duration::from_millis(300 - held), false);
+            }
+            if video {
+                let behind = Counted::behind(&frame, &began);
+                assert!(behind.abs() < 0.02, "{behind:.3} s behind its clock after twenty rests");
+            }
             let heard = frames_heard(&fake, 1);
             if !video {
                 assert!(heard.windows(2).all(|two| two[1].1 - two[0].1 == 1), "none missing, none twice");
@@ -2523,12 +2645,53 @@ pub(crate) mod tests {
             assert!(heard.windows(2).all(|two| two[1].1 > two[0].1), "none twice");
             // Sound and silence by turns, from one rest to the next.
             let outputs = fake.outputs();
-            let plays = outputs.heard.split(|(_, frame, _)| frame[1].is_nan()).skip(1);
-            for (at, play) in plays.enumerate() {
+            let plays: Vec<_> = outputs.heard.split(|(_, frame, _)| frame[1].is_nan()).skip(1).collect();
+            assert_eq!(plays.len(), 20);
+            let within = (held as usize + 30) * RATE as usize / 1000;
+            for (at, play) in plays.into_iter().enumerate() {
                 let begins = play.iter().position(|(_, frame, _)| frame[1] > 0.0);
-                assert!(begins.is_some_and(|at| at < RATE as usize / 10), "play {at} begins at {begins:?}");
+                assert!(begins.is_some_and(|at| at < within), "held {held} ms, play {at} begins at {begins:?}");
                 let rest = &play[begins.unwrap()..];
                 assert!(rest.iter().all(|(_, frame, _)| frame[1] > 0.0), "play {at} is silent again part way");
+            }
+        }
+    }
+
+    /// A video that starts as an output is opened is heard from its first frame, however soon or
+    /// late that output begins to take sound, and with its clock. One that takes none within a
+    /// second holds it up no longer: its pictures go on, by the clock.
+    #[test]
+    fn a_video_waits_for_an_output_just_opened_and_not_for_one_that_takes_no_sound() {
+        let _plays = plays_into_the_mix();
+        for (slow, late) in [(900, 0), (10, 0), (900, 40), (10, 40), (900, 400), (900, 1500)] {
+            let fake = Fake::default();
+            let mut time = InOwnTime::new(&fake);
+            time.pass(Duration::from_millis(500), false);
+            let video = Counted::new(true);
+            let (frame, began) = (video.frame.clone(), video.began.clone());
+            {
+                let mixer = time.mixer.clone();
+                let mut outputs = fake.outputs();
+                outputs.while_opening = Some(Box::new(move || mixer.add(video)));
+                (outputs.slow, outputs.late) = (Duration::from_millis(slow), Duration::from_millis(late));
+            }
+            fake.change(Some(1), None);
+            time.pass(Duration::from_secs(5), false);
+            let opened = fake.outputs().open.first().expect("it is open").at;
+            let began_after = began.lock().unwrap().expect("it began").saturating_duration_since(opened);
+            let behind = Counted::behind(&frame, &began);
+            assert!(behind.abs() < 0.02, "{behind:.3} s behind its clock, on one {late} ms late, opened in {slow} ms");
+            let heard = frames_heard(&fake, 1);
+            assert!(
+                heard.windows(2).all(|two| two[1].1 - two[0].1 == 1),
+                "none missing, on one {late} ms late, opened in {slow} ms"
+            );
+            if late < 1000 {
+                assert_eq!(heard[0].1, 0, "heard from its first frame, on one {late} ms late, opened in {slow} ms");
+                let most = Duration::from_millis(late + 40);
+                assert!(began_after < most, "it began {began_after:?} after an opening of {slow} ms, {late} ms late");
+            } else {
+                assert!(began_after < Duration::from_millis(1050), "it waited {began_after:?}");
             }
         }
     }

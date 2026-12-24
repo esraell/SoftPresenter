@@ -163,6 +163,8 @@ static COMPUTER: AtomicU8 = AtomicU8::new(0);
 thread_local! {
     // A test's own language, for the thread it runs on, so tests never meet through the global.
     static OVERRIDE: Cell<Option<Language>> = const { Cell::new(None) };
+    // Whether this thread has set the global (looked at in tests alone).
+    static SETS_IT: Cell<bool> = const { Cell::new(false) };
 }
 
 fn number_of(language: Language) -> u8 {
@@ -185,12 +187,14 @@ pub fn set_choice(choice: Choice) {
         Choice::Is(language) => number_of(language),
     };
     CHOICE.store(number, Ordering::Relaxed);
+    SETS_IT.set(true);
 }
 
 /// The computer's preferred languages, as the system writes them (`es-ES`), once it has
 /// answered: the first is the computer's language. A language the app has no words in leaves
 /// English.
 pub fn set_computer<S: AsRef<str>>(preferred: &[S]) {
+    SETS_IT.set(true);
     let first = preferred.first().map_or("", AsRef::as_ref);
     COMPUTER.store(Language::from_tag(first).map_or(0, number_of), Ordering::Relaxed);
     *COMPUTER_TAGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
@@ -226,10 +230,14 @@ pub fn computer() -> Option<Language> {
 }
 
 /// The language the app is in now: the one chosen, or with the choice left to the computer, the
-/// computer's, or English.
+/// computer's, or English. In a test it is English unless the test says otherwise, on this thread:
+/// never what another test, running at the same time, has set the global to.
 pub fn current() -> Language {
     if let Some(language) = OVERRIDE.with(Cell::get) {
         return language;
+    }
+    if cfg!(test) && !SETS_IT.get() {
+        return Language::English;
     }
     match choice() {
         Choice::Is(language) => language,
@@ -1020,12 +1028,14 @@ mod tests {
         }
     }
 
-    // The one test that sets the global setting; nothing else reads it without an override.
+    // The one test that sets the global setting.
     #[test]
     fn a_change_of_language_shows_at_once() {
         set_choice(Choice::Computer);
         set_computer(&["es-ES"]);
         assert_eq!(current(), Language::Spanish, "the computer's language");
+        let elsewhere = std::thread::spawn(current).join().expect("another test's thread");
+        assert_eq!(elsewhere, Language::English, "other tests go on in English");
         assert_eq!(t("right.clear_all", "Clear All"), "Borrar todo");
         set_choice(Choice::Is(Language::English));
         assert_eq!(current(), Language::English);

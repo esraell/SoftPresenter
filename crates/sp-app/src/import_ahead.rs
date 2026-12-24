@@ -269,7 +269,7 @@ fn read_file(
         load::import_document_with(path, mode)
     };
     songs.push(match song {
-        Ok(read) => SongRead::Document { read, path: from, library },
+        Ok(read) => SongRead::Document { read: Box::new(read), path: from, library },
         Err(refused) => {
             done.refuse(&refused.said, path);
             done.empty += usize::from(refused.empty);
@@ -329,17 +329,19 @@ impl crate::App {
     /// Imports songs from files and folders: they are read on a thread of their own, after what
     /// `done` says of the import so far, and come into the library a little at a time
     /// (`coming_in`). `then` has what came of it, on the window's thread, with the songs in. Gives
-    /// the work's number. The songs go where new ones go now, whatever is shown then.
+    /// the work's number. The songs go where new ones went as it was asked for (`stood`), whatever
+    /// is shown then.
     pub(crate) fn read_songs(
         &mut self,
         paths: Vec<PathBuf>,
         to: SongsTo,
         done: Imported,
+        stood: crate::coming_in::Asked,
         then: impl FnOnce(&mut crate::App, u64, Imported) + 'static,
     ) -> u64 {
         let names = names_of(&paths);
         let mode = to.text_mode;
-        let mut coming = ComingIn::new(self, names.clone(), to, then);
+        let mut coming = ComingIn::new(self, names.clone(), to, stood, then);
         let asked = Asked {
             mode,
             data: crate::bible_store::data_dir(),

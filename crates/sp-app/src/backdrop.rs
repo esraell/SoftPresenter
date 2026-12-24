@@ -153,6 +153,10 @@ pub fn make_in(
             &[("name", &shown), ("error", &e.to_string())],
         )
     };
+    // A file that isn't a picture under its name is refused before it is copied, not found out by
+    // black screens; and by its own name, not the copy's. (One that isn't there is said to be gone.)
+    std::fs::metadata(source).map_err(not_kept)?;
+    crate::images::measure(source)?;
     std::fs::create_dir_all(folder).map_err(not_kept)?;
     let id = Uuid::new_v4();
     let ending = source.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -461,16 +465,7 @@ impl crate::App {
                 t("notices.backdrop.no_folder", "SoftPresenter has no folder to keep the backdrop\u{2019}s picture in.")
                     .to_owned()
             })?;
-            let made = make_in(&folder, &source, &name, item, None)?;
-            // A file that isn't a picture under its name is refused now, not found out by black
-            // screens.
-            if let Some(path) = made.path()
-                && let Err(why) = crate::images::measure(&path)
-            {
-                let _ = std::fs::remove_file(&path);
-                return Err(why);
-            }
-            Ok(made)
+            make_in(&folder, &source, &name, item, None)
         };
         let by = self.history.by.clone();
         let job = self.bringing.start(vec![called], work, move |app, job, made| {
@@ -754,6 +749,11 @@ mod tests {
         // A picture that isn't there: said, and nothing is left behind.
         let gone = make_in(&kept_in, &folder.join("Gone.png"), "Gone.png", None, None).expect_err("refused");
         assert!(gone.contains("Gone.png"), "{gone}");
+        // Nor is one that is no picture under a picture's name, which is said by that name.
+        let broken = folder.join("Broken.png");
+        std::fs::write(&broken, b"nothing a picture starts with").expect("written");
+        let refused = make_in(&kept_in, &broken, "", None, None).expect_err("refused");
+        assert!(refused.starts_with("Broken.png: not a picture"), "{refused}");
         assert_eq!(std::fs::read_dir(&kept_in).map_or(0, Iterator::count), 0);
         let _ = std::fs::remove_dir_all(&folder);
     }

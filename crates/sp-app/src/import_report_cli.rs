@@ -86,7 +86,7 @@ fn look(folder: &Path, which: Which, mut library: InLibrary) -> Result<Looked, S
         if !same {
             changed.insert(at);
         }
-        songs.push(WholeSong { at, was });
+        songs.push(WholeSong { at, was, print: String::new() });
     }
     Ok(Looked { report, songs, changed })
 }
@@ -141,7 +141,7 @@ impl crate::App {
             let _ = print.send((was.id, import_report::print_of(sp_model::to_library_json(&was).as_bytes())));
             Ok(())
         });
-        gathered.songs.push(WholeSong { at, was: song });
+        gathered.songs.push(WholeSong { at, was: song, print: String::new() });
     }
 
     /// The import has ended: its report is kept and shown on the card, and it is a step to undo when
@@ -312,7 +312,7 @@ impl crate::App {
                         None if kept == 0 => Err("No import has a report yet.".to_owned()),
                         None => Err(format!("The report {number} can't be read: {kept} are kept, 1 the newest.")),
                     };
-                    self.finish_find_job(Some(job), said);
+                    self.finish_job(Some(job), said);
                 }
                 Answer::Back { job, looked } => {
                     self.finding.going_back = false;
@@ -350,7 +350,7 @@ impl crate::App {
             running.home_state.notices.outcome(said.clone());
             running.home_window.request_redraw();
         }
-        self.finish_find_job(job, said);
+        self.finish_job(job, said);
     }
 
     /// Takes the songs of an import that are as they came out of the library again, with the
@@ -393,7 +393,7 @@ impl crate::App {
             }
             self.history.took_back(went.clone());
         }
-        self.redo_all_songs_import(&go, false);
+        self.redo_all_songs_import(&go, false, Some(&went));
         if let Some(running) = self.running.as_mut() {
             went.out_of_libraries(&mut running.home_state);
             running.home_window.request_redraw();
@@ -414,7 +414,7 @@ impl crate::App {
             return;
         }
         let back = whole.only(&songs, &running.home_state);
-        self.redo_all_songs_import(&songs, true);
+        self.redo_all_songs_import(&songs, true, None);
         if let Some(running) = self.running.as_mut() {
             back.into_libraries(&mut running.home_state);
             running.home_window.request_redraw();
@@ -424,7 +424,7 @@ impl crate::App {
     }
 
     /// Changes an import's report, as the card shows it and as it is kept.
-    fn note_in_report(&mut self, id: Uuid, change: impl Fn(&mut Report) + Send + 'static) {
+    pub(crate) fn note_in_report(&mut self, id: Uuid, change: impl Fn(&mut Report) + Send + 'static) {
         if let Some(running) = self.running.as_mut() {
             running.home_state.find_songs.last.change(id, &change);
         }

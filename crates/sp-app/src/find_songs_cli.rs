@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use crate::coming_in::Known;
+use crate::coming_in::{Known, Pace};
 use crate::control::Reply;
 use crate::find_songs::{self, Ask, Brought, Ended, Found, Phase, Source};
 use crate::i18n::{t, tf};
@@ -113,6 +113,7 @@ struct Importing {
     names: Vec<String>,
     /// The library's songs, and whether the thread has worked out what they are yet.
     known: Known,
+    pace: Pace,
     looked: bool,
     queue: VecDeque<(usize, VecDeque<find_songs::ReadSong>, Box<pack::Brought>)>,
     done: crate::Imported,
@@ -220,15 +221,6 @@ fn listing(card: &find_songs::Card, ended: Ended) -> (String, serde_json::Value)
 }
 
 impl crate::App {
-    /// Marks a job done with what it said.
-    pub(crate) fn finish_find_job(&mut self, job: Option<u64>, result: Result<String, String>) {
-        if let Some(job) = job
-            && let Some((_, kept)) = self.jobs.iter_mut().find(|(have, _)| *have == job)
-        {
-            *kept = Some(result);
-        }
-    }
-
     /// Redraw the song search while Settings or setup can show its progress.
     pub(crate) fn redraw_settings(&self) {
         if let Some(running) = &self.running
@@ -299,7 +291,7 @@ impl crate::App {
         let chosen = card.chosen();
         if let Some(job) = self.finding.find_job.take() {
             self.finding.job_data = Some((job, data));
-            self.finish_find_job(Some(job), Ok(text));
+            self.finish_job(Some(job), Ok(text));
         }
         self.redraw_settings();
         // Testing aid: SOFTPRESENTER_CAPTURE_PREFERENCES=find-songs-choose opens the songs of the
@@ -431,6 +423,7 @@ impl crate::App {
             wordless: Vec::new(),
             names: sources.iter().map(|source| source.name.clone()).collect(),
             known,
+            pace: Pace::default(),
             looked: false,
             queue: VecDeque::new(),
             done: crate::Imported::default(),
@@ -523,9 +516,10 @@ impl crate::App {
                 }
             }
         }
-        if importing.looked {
+        if importing.looked && importing.pace.not_yet().is_none() {
             let Importing {
                 known,
+                pace,
                 queue,
                 names,
                 done,
@@ -538,7 +532,10 @@ impl crate::App {
                 gathered,
                 ..
             } = &mut importing;
-            self.take_slice(known, |app, known| {
+            self.take_slice(pace, |app, until| {
+                if !app.keep_up(known, until) {
+                    return true;
+                }
                 let Some((at, songs, brought)) = queue.front_mut() else { return false };
                 let at = *at;
                 let Some((read, path)) = songs.pop_front() else {
@@ -567,6 +564,7 @@ impl crate::App {
                     brought,
                     done,
                 );
+                known.come(app);
                 // Where it landed tells a song that came in now (from another source, or earlier
                 // in this one) from one the library had before.
                 let at_now = done.landed.get(landed).copied();
@@ -597,17 +595,28 @@ impl crate::App {
             running.home_window.request_redraw();
         }
         self.redraw_settings();
-        let busy = !importing.queue.is_empty();
+        let (busy, due) = (!importing.queue.is_empty(), importing.pace.not_yet());
         self.finding.importing = Some(importing);
-        busy.then(|| Instant::now() + Duration::from_millis(4))
+        busy.then(|| due.unwrap_or_else(|| Instant::now() + Duration::from_millis(4)))
     }
 
-    /// Stops the import under way: the songs in stay in, and no more come.
-    pub(crate) fn stop_import(&mut self) {
-        let Some(mut importing) = self.finding.importing.take() else { return };
+    /// What an import of found songs that isn't done takes songs from.
+    pub(crate) fn find_import_names(&self) -> Option<String> {
+        self.finding.importing.as_ref().map(|importing| importing.names.join(", "))
+    }
+
+    /// Stops the import under way: the songs in stay in, and no more come. Gives what a quit says at
+    /// the next start of one that wasn't whole.
+    pub(crate) fn stop_import(&mut self) -> Option<String> {
+        let mut importing = self.finding.importing.take()?;
         importing.stop.store(true, Ordering::Relaxed);
-        importing.stopped = true;
+        importing.stopped = !(importing.read_all && importing.queue.is_empty());
+        let rest = importing.stopped.then(|| {
+            let all = importing.expected.max(importing.taken);
+            crate::coming_in::part_in(&importing.names.join(", "), importing.taken, all)
+        });
         self.finish_import(importing);
+        rest
     }
 
     /// The import has taken in every song: the card and a notice say what came in, from where,
@@ -656,12 +665,12 @@ impl crate::App {
             said
         });
         let job = self.finding.import_job.take();
-        self.finish_find_job(job, Ok(english));
+        self.finish_job(job, Ok(english));
         let media = (importing.done.pictures, importing.done.videos);
         self.end_gathering(importing.gathered, &brought, &importing.problems, media);
         if let Some(running) = self.running.as_mut() {
             let state = &mut running.home_state;
-            if importing.known.unsaved() {
+            if importing.pace.unsaved {
                 state.libraries_changed = true;
             }
             state.notices.imported(crate::notices::Kind::Info, said, &importing.done.as_written, Some(&logged));

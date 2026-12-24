@@ -1028,7 +1028,7 @@ pub(crate) fn add_media(app: &mut crate::App, words: &[String]) -> Result<Reply,
     let item = item.ok_or_else(|| usage_of("add"))?;
     // A video stays where it is: with its shape known, it goes in now.
     if crate::media::is_video(&item.path)
-        && let Some(video) = app.video_as_linked(&item)
+        && let Some(video) = app.video_as_linked(&item, false)
     {
         let opened = app.open_objects(asked.target.clone())?;
         let built = build(app, opened, &asked, |_| Ok(video))?;
@@ -1037,10 +1037,16 @@ pub(crate) fn add_media(app: &mut crate::App, words: &[String]) -> Result<Reply,
     // It goes where it was asked for by the ids of that, whatever they are called or numbered then.
     let slide = pin(app, &mut asked.target, place)?;
     let by = app.history.by.clone();
+    let video = crate::media::is_video(&item.path).then(|| item.clone());
     let job = app.bringing.start(
         vec![item.name.clone()],
         move || crate::images::bring(&item.path, Some(&item.name)),
         move |app, job, brought| {
+            // A video may play though no still of it could be read.
+            let brought = brought.or_else(|why| {
+                let linked = video.and_then(|video| app.video_as_linked(&video, true));
+                linked.map(crate::images::Brought::from).ok_or(why)
+            });
             let made = brought.and_then(|brought| {
                 app.take_pending_edit();
                 app.take_theme_edit();
@@ -1057,7 +1063,10 @@ pub(crate) fn add_media(app: &mut crate::App, words: &[String]) -> Result<Reply,
                     };
                     let opened = look_up(app, asked.target.clone(), song).map_err(|_| gone())?;
                     let built = build(app, opened, &asked, |_| Ok(brought.picture().clone()))?;
-                    let reply = put(app, built)?;
+                    // Its change comes after the command that asked for it, so it is named here.
+                    let before = app.revs_before();
+                    let mut reply = put(app, built)?;
+                    app.name_changes(before, &mut reply);
                     brought.keep();
                     Ok(reply)
                 })

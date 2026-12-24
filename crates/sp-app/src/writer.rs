@@ -137,6 +137,9 @@ pub enum Done {
     /// Couldn't be written. `keep_old_in` is the folder the file as it was was to be copied
     /// into first (the library tidy's backup), for a save tried again to keep it too.
     Failed { path: PathBuf, seq: u64, kind: Kind, error: std::io::Error, keep_old_in: Option<PathBuf> },
+    /// A job handed over with [`Writer::delete`] is over: `gone` when the file is, and not when it
+    /// is still there (it couldn't be deleted, or had changed outside).
+    Deleted { path: PathBuf, seq: u64, gone: bool },
     /// A job handed over with [`Writer::then`] went wrong; what to tell the operator.
     Problem(String),
 }
@@ -163,6 +166,9 @@ enum Task {
     Job {
         files: Vec<PathBuf>,
         job: Job,
+        /// For one that deletes them for good ([`Writer::delete`]): its number, and how the app had
+        /// each of them.
+        deletes: Option<(u64, Vec<Guard>)>,
     },
 }
 
@@ -182,7 +188,7 @@ struct State {
     /// Something is being done now, out of the queue: the path, for a save.
     busy: Option<Option<PathBuf>>,
     done: Vec<Done>,
-    /// The number given to the last save handed over.
+    /// The number given to the last save or [`Writer::delete`] handed over.
     seq: u64,
     closing: bool,
 }
@@ -296,8 +302,35 @@ impl Writer {
             }
             return;
         }
-        self.shared.lock().queue.push_back(Task::Job { files, job: Box::new(job) });
+        self.shared.lock().queue.push_back(Task::Job { files, job: Box::new(job), deletes: None });
         self.shared.changed.notify_all();
+    }
+
+    /// Like [`Writer::then_checking`], for a job that takes the app's own files away for good (into the
+    /// Trash, too), each with how the app has it (from [`outside::Stamps::guard`]). What became of each
+    /// is told ([`Done::Deleted`], with the number given back here), and a save of it handed over
+    /// meanwhile ([`Guard::AsLeft`]) finds it as this left it: [`outside::Stamps::delete`] is how the
+    /// app asks for it.
+    pub fn delete(
+        &self,
+        files: Vec<(PathBuf, Guard)>,
+        job: impl FnOnce(&AsLeft<'_>) -> Result<(), String> + Send + 'static,
+    ) -> u64 {
+        let (files, guards): (Vec<PathBuf>, Vec<Guard>) = files.into_iter().unzip();
+        let mut state = self.shared.lock();
+        state.seq += 1;
+        let seq = state.seq;
+        if self.thread.is_none() {
+            drop(state);
+            let mut left = HashMap::new();
+            let problem = job(&AsLeft(&left)).err().map(Done::Problem);
+            let deleted = deleted(seq, files, guards, &mut left);
+            self.shared.lock().done.extend(deleted.into_iter().chain(problem));
+            return seq;
+        }
+        state.queue.push_back(Task::Job { files, job: Box::new(job), deletes: Some((seq, guards)) });
+        self.shared.changed.notify_all();
+        seq
     }
 
     /// What became of what was handed over, since this was last asked.
@@ -555,9 +588,13 @@ fn work(shared: &Shared, wake: &dyn Fn(), slow: Option<Duration>) {
                     }
                     unflushed = folder;
                 }
-                Some(done)
+                vec![done]
             }
-            Task::Job { job, .. } => job(&AsLeft(&left)).err().map(Done::Problem),
+            Task::Job { files, job, deletes } => {
+                let problem = job(&AsLeft(&left)).err().map(Done::Problem);
+                let deleted = deletes.map(|(seq, guards)| deleted(seq, files, guards, &mut left));
+                deleted.into_iter().flatten().chain(problem).collect()
+            }
         };
         if let Some(folder) = &unflushed {
             let more_into_it = matches!(
@@ -572,7 +609,8 @@ fn work(shared: &Shared, wake: &dyn Fn(), slow: Option<Duration>) {
         let tell = {
             let mut state = shared.lock();
             state.busy = None;
-            let failed = done.as_ref().is_some_and(|done| !matches!(done, Done::Written { .. }));
+            let failed =
+                done.iter().any(|done| !matches!(done, Done::Written { .. } | Done::Deleted { gone: true, .. }));
             state.done.extend(done);
             shared.changed.notify_all();
             failed || state.queue.is_empty()
@@ -581,6 +619,21 @@ fn work(shared: &Shared, wake: &dyn Fn(), slow: Option<Duration>) {
             wake();
         }
     }
+}
+
+/// What became of the files a job was to delete, and how it left them: gone, or, one still there, as
+/// the app had it.
+fn deleted(seq: u64, files: Vec<PathBuf>, guards: Vec<Guard>, left: &mut HashMap<PathBuf, Left>) -> Vec<Done> {
+    let each = files.into_iter().zip(guards).map(|(path, guard)| {
+        let gone = std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if gone {
+            left.insert(path.clone(), Left::As(None));
+        } else if let Guard::Unchanged(then) = guard {
+            left.insert(path.clone(), Left::As(then));
+        }
+        Done::Deleted { path, seq, gone }
+    });
+    each.collect()
 }
 
 /// Whether a file changed outside the app, by its guard: `left` is how this thread's saves left
@@ -1124,6 +1177,85 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&wanted).unwrap(), "read me");
         assert!(writer.left() > 0, "the others still wait");
         writer.drain();
+    }
+
+    /// Takes in what the writer did, as the app does.
+    fn take(writer: &Writer, stamps: &mut outside::Stamps) {
+        writer.drain();
+        for done in writer.finished() {
+            match done {
+                Done::Written { path, seq, stamp } => stamps.written(&path, seq, Some(stamp)),
+                Done::Deleted { path, seq, gone } => stamps.written(&path, seq, gone.then_some(None)),
+                Done::Problem(_) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// A song or theme the app deleted and has again under the same name (a pack brings it back, or it
+    /// is made anew) is saved like any new one: whether its delete is over, still to come, or behind a
+    /// save of it still on its way.
+    #[test]
+    fn a_file_the_app_deleted_is_made_again() {
+        for (name, over) in [("song.sppres", true), ("song.sppres", false), ("look.sptheme", true)] {
+            let dir = TempDir::new("made-again");
+            let path = dir.0.join(name);
+            let (writer, mut stamps) = (quiet(), outside::Stamps::default());
+            let write = |stamps: &mut outside::Stamps, text: &str| {
+                let seq = writer.write(save(&path, text, stamps.guard(&path)));
+                stamps.writing(&path, seq);
+            };
+            write(&mut stamps, "one");
+            take(&writer, &mut stamps);
+            let go = hold(&writer);
+            write(&mut stamps, "its last save, on its way as it is deleted");
+            let gone = path.clone();
+            stamps.delete(&writer, vec![path.clone()], move |_| std::fs::remove_file(gone).map_err(|e| e.to_string()));
+            if over {
+                drop(go);
+                take(&writer, &mut stamps);
+                assert_eq!(stamps.last_seen(&path), None, "{name}: gone, though its save told of it after");
+                write(&mut stamps, "again");
+            } else {
+                write(&mut stamps, "again");
+                drop(go);
+            }
+            take(&writer, &mut stamps);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "again", "{name}, {over}");
+            assert_eq!(stamps.check(&path), outside::Now::Same);
+        }
+    }
+
+    /// One that couldn't be deleted is as the app knew it: saved over only while it still is that.
+    #[test]
+    fn a_file_that_couldnt_be_deleted_is_as_the_app_knew_it() {
+        for over in [true, false] {
+            let dir = TempDir::new("not-deleted");
+            let path = dir.0.join("song.sppres");
+            let (writer, mut stamps) = (quiet(), outside::Stamps::default());
+            std::fs::write(&path, "one").unwrap();
+            stamps.note(&path);
+            let known = stamps.last_seen(&path);
+            let go = hold(&writer);
+            let changed = path.clone();
+            stamps.delete(&writer, vec![path.clone()], move |_| {
+                std::fs::write(changed, "changed outside").unwrap();
+                Err("it can't be deleted (a test)".to_owned())
+            });
+            if over {
+                drop(go);
+                take(&writer, &mut stamps);
+                assert_eq!(stamps.last_seen(&path), known);
+                writer.write(save(&path, "again", stamps.guard(&path)));
+            } else {
+                writer.write(save(&path, "again", stamps.guard(&path)));
+                drop(go);
+            }
+            writer.drain();
+            let done = writer.finished();
+            assert!(matches!(done.last(), Some(Done::ChangedOutside { .. })), "{over}: {done:?}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "changed outside");
+        }
     }
 
     /// A song's file deleted and then made again (an import undone and redone) is there after a

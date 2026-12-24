@@ -4438,6 +4438,8 @@ dependencies = [
  "unicode-segmentation",
  "ureq",
  "webpki-roots",
+ "wgpu",
+ "wgpu-hal",
  "winit",
  "yasna",
  "zip",
