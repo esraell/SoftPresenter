@@ -625,6 +625,8 @@ pub struct HomeState {
     pub key_sheet: bool,
     /// The What's new window, over the Settings window (`whats_new.rs`).
     pub whats_new: crate::whats_new::View,
+    /// The window of the safety copies and of going back, over Settings › About.
+    pub safety: crate::safety_copy::window::View,
     /// Open the menu of the slide on screen, as its "more" button does (modifier-O): the frame
     /// it was asked in, as the slide may first need to be scrolled into view.
     pub live_menu: Option<u64>,
@@ -3282,6 +3284,7 @@ impl Default for HomeState {
             key_tags_for_capture: false,
             key_sheet: false,
             whats_new: crate::whats_new::View::default(),
+            safety: crate::safety_copy::window::View::default(),
             live_menu: None,
 
             top_timer: None,
@@ -3509,6 +3512,7 @@ impl HomeState {
         self.stream_adding = None;
         self.test_line = None;
         self.whats_new.close();
+        self.safety.close();
         crate::end_look::settings_closed(self);
         if self.report_request.shown_in(crate::report_request::Place::Settings) {
             self.report_request.close();
@@ -3521,6 +3525,7 @@ impl HomeState {
     pub fn settings_dialog_open(&self) -> bool {
         self.preferences_open
             && (self.whats_new.is_open()
+                || self.safety.is_open()
                 || self.report_request.shown
                 || self.ndi_download.shown_in().is_some()
                 || self.backdrop_choosing.is_some()

@@ -3212,6 +3212,11 @@ Updates (asked only when told to; closed to remote pages and AI assistants)
   update cancel                stop the download under way and delete what came down
   update daily on|off          check for a newer version once a day by itself, or only when
                                asked (Check once a day; not in a development build)
+  update copies                the copies of the songs and settings made before updates, numbered
+  update put-back N --yes      put copy N back and start again; everything as it is now is copied
+                               first (refused while anything is on the screens)
+  update go-back --yes         put the version before this one back in and start again; the songs
+                               and settings stay (refused while anything is on the screens)
 
 Notices (the list under the status button)
   notices                      the entries: information, trouble and questions, each with its

@@ -269,6 +269,7 @@
   "quickhelp.remote.overlays.copy": "Die Adresse kopieren, um sie in einem Browser zu öffnen.",
   "quickhelp.about.clear_install": "Die Bildschirme leeren, dann die neue Version installieren und SoftPresenter neu starten.",
   "quickhelp.about.keep_screens": "Die Bildschirme so lassen, wie sie sind. Nichts wird neu gestartet.",
+  "quickhelp.about.install_anyway": "Die neue Version installieren, ohne eine Kopie deiner Lieder und Einstellungen, zu der du zurückkannst.",
   "quickhelp.pack.videos": "Ob die Videos in die Datei kommen. Ohne sie zeigen ihre Folien nur den Text, außer der andere Computer hat sie.",
   "quickhelp.pack.save": "Wähle, wohin die Datei soll: auf einen Stick oder in einen Ordner, der den anderen Computer erreicht.",
   "quickhelp.pack.take_cancel": "Dieses Fenster schließen. Es wird keine Datei erstellt.",

@@ -138,6 +138,7 @@ mod reports;
 mod room;
 mod room_screen;
 mod running;
+mod safety_copy;
 mod samples;
 mod screen_cli;
 mod screens;
@@ -4757,6 +4758,8 @@ struct App {
     update_jobs: Vec<u64>,
     /// How the last update went, read at the start, for the notices once the window is open.
     update_outcome: Option<updates::install::Outcome>,
+    /// The copies made before updates, and going back (`safety_copy`).
+    safety: safety_copy::app::Safety,
     /// What the window has said of fetching the videos' FFmpeg, and the videos added while it
     /// was missing (see `ffmpeg_fetch`).
     ffmpeg_fetch: ffmpeg_fetch::Told,
@@ -17414,6 +17417,20 @@ impl App {
                             state.whats_new.scroll_to_end();
                         }
                     }
+                    // Testing aid: About's windows of the safety copies (`safety_copy::window`): the
+                    // list, the question before one is put back, and the one before going back
+                    // (safety-back-data: with the songs and settings too).
+                    "safety" | "safety-put-back" | "safety-back" | "safety-back-data" => {
+                        state.preferences_pane = home::Pane::About;
+                        match pane.as_str() {
+                            "safety" => state.safety.open_list(),
+                            "safety-put-back" => state.safety.open_put_back(),
+                            _ => state.safety.open_go_back(),
+                        }
+                        if pane == "safety-back-data" {
+                            state.safety.choose_data();
+                        }
+                    }
                     // Testing aid: Screens with the Choose a Backdrop window open over it.
                     "backdrop-choose" => {
                         state.preferences_pane = home::Pane::Screens;
@@ -19315,6 +19332,8 @@ impl App {
     /// has time. Once only, whichever way the app goes.
     fn leave_at_once(&mut self) {
         self.left = true;
+        // A computer shutting down puts no copy back and changes no version.
+        self.safety.leaving = None;
         let began = Instant::now();
         if self.quitting.is_none() {
             self.begin_quit();
@@ -19549,8 +19568,12 @@ impl App {
         // FFmpeg's programs end with their players (let go without waiting, see
         // `sp_video::wait_for_players_let_go`): waited for here, briefly, so none outlives the app.
         wait_for_videos_let_go();
+        // A newer version the operator said yes to goes in once the app has gone, with the songs
+        // and settings copied first, on a thread, the window still answering.
+        if !self.safety_copy_before_quit() {
+            return;
+        }
         self.delete_sent_files_left();
-        // A newer version the operator said yes to goes in once the app has gone.
         self.install_update_at_quit();
         // All done: nothing is left for `exiting` to do.
         self.left = true;
@@ -21803,6 +21826,13 @@ fn main() -> ExitCode {
     // A library a newer SoftPresenter used last has its settings copied aside before anything
     // here reads or saves them (`went_back`). Not for a list of the displays.
     if !options.list_displays {
+        // Before a newer version opens the library, its songs, playlists, themes and settings are
+        // copied; and a copy half put back is finished (`safety_copy`).
+        let quiet = options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
+        for done in safety_copy::app::at_start(quiet || options.screens_only) {
+            applog::event("safety copy", &done);
+        }
+        start_steps::mark("safety copy looked at");
         for done in went_back::at_start() {
             applog::event("library", &done);
         }
@@ -22257,6 +22287,7 @@ fn main() -> ExitCode {
         bible_jobs: Vec::new(),
         update_jobs: Vec::new(),
         update_outcome: None,
+        safety: safety_copy::app::Safety::default(),
         ffmpeg_fetch: ffmpeg_fetch::Told::default(),
         waiting: Vec::new(),
         untils: Vec::new(),
@@ -22508,12 +22539,23 @@ fn main() -> ExitCode {
     let (loop_ended, quit_began) = (Instant::now(), app.quitting);
     let moved_to = app.moved_to.take();
     let quiet = app.quiet();
+    // (None once the system ended the app instead, `leave_at_once`.)
+    let leaving = app.safety.leaving.take();
     drop(app);
     // Moved to an Applications folder: the moved copy starts once this program has ended.
     if let Some(moved) = &moved_to {
         move_app::start_moved(moved, quiet);
     }
     applog::event("quit", &one_copy::ending_words(quit_began.map(|at| at.elapsed()), loop_ended.elapsed()));
+    // A copy put back, or the version before put in, now that nothing uses the library; this
+    // copy's hold on the data folder goes last, so no other start opens it meanwhile.
+    if let Some(leaving) = leaving
+        && safety_copy::leave::leave(&leaving)
+    {
+        drop(last_run);
+        drop(hold);
+        safety_copy::leave::start_again(quiet);
+    }
     code
 }
 

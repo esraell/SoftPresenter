@@ -302,14 +302,19 @@ fn month_words(month: usize) -> &'static str {
     }
 }
 
+/// A day in the window's language ("26 November 2026"), the first month being 1.
+pub fn day_words(day: i64, month: usize, year: i64) -> String {
+    tf(
+        "settings.whats_new.date",
+        "{day} {month} {year}",
+        &[("day", &day.to_string()), ("month", month_words(month)), ("year", &year.to_string())],
+    )
+}
+
 /// A version's date in the window's language; as the changelog writes it if it can't be read.
 fn date_words(date: &str) -> String {
     match date_parts(date) {
-        Some((day, month, year)) => tf(
-            "settings.whats_new.date",
-            "{day} {month} {year}",
-            &[("day", &day.to_string()), ("month", month_words(month)), ("year", &year.to_string())],
-        ),
+        Some((day, month, year)) => day_words(i64::from(day), month, i64::from(year)),
         None => date.to_owned(),
     }
 }

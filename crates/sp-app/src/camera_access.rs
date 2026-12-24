@@ -602,7 +602,10 @@ impl crate::App {
         if !self.may_quit() {
             return;
         }
-        if !crate::updates::restart_with_agreed() {
+        // The version goes in at the end of the quit, once the songs and settings are copied.
+        if crate::updates::fetch::agreed().is_some() {
+            self.safety.open_again = true;
+        } else {
             self.moved_to = Some(crate::move_app::Moved { app, eject: None, trash: None });
         }
         crate::applog::event("camera", "restarting, as the operator asked, so the camera can be used");

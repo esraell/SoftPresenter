@@ -118,7 +118,7 @@ pub struct Job {
 
 /// Whether a file may be downloaded from `url`: GitHub's download address for this repository,
 /// or a server on this computer when the test's list of releases is one (`local`).
-fn allowed(url: &str, local: bool) -> bool {
+pub(super) fn allowed(url: &str, local: bool) -> bool {
     let plain = url.chars().all(|c| c.is_ascii_graphic()) && !url.contains("/../") && !url.contains('\\');
     plain && (url.starts_with(DOWNLOADS) || (local && super::on_this_computer(url)))
 }
@@ -163,7 +163,7 @@ static JOB: Mutex<Option<Job>> = Mutex::new(None);
 /// The version fetched and checked, and whether the operator has said yes to it.
 static READY: Mutex<Option<Ready>> = Mutex::new(None);
 /// The helper has been started (once, whichever way).
-static STARTED: AtomicBool = AtomicBool::new(false);
+pub(super) static STARTED: AtomicBool = AtomicBool::new(false);
 /// Update and Restart was pressed, for the window's thread to act on.
 static RESTART: AtomicBool = AtomicBool::new(false);
 
@@ -246,12 +246,17 @@ fn choose_for(newest: &Newest, platform: &str) -> Result<Option<Job>, Trouble> {
             Err(why) => crate::applog::event("update", &format!("the new release key couldn't be kept: {why}")),
         }
     }
-    choose(newest, &accepted.manifest, VERSION, platform, local)
+    let chosen = choose(newest, &accepted.manifest, VERSION, platform, local)?;
+    // Kept, as it came, for the day this version is the one before (`previous`).
+    if let (Some(job), Some(folder)) = (&chosen, folder()) {
+        super::previous::keep_manifest(&folder, &job.version, &bytes);
+    }
+    Ok(chosen)
 }
 
 /// A file from `url`, as it comes: https only (but for a server on this computer, in a test), a
 /// few redirects (GitHub sends a release's files on to its storage), and the User-Agent only.
-fn get(url: &str, local: bool, small: bool) -> Result<impl Read + use<>, Trouble> {
+pub(super) fn get(url: &str, local: bool, small: bool) -> Result<impl Read + use<>, Trouble> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
@@ -454,7 +459,7 @@ fn fetch_and_check<R: Read>(
 
 /// What the notice says of a refusal: not signed, or (signed, but another version than its
 /// release names) not newer than the version running.
-fn trouble_of_refusal(why: &Refusal) -> Trouble {
+pub(super) fn trouble_of_refusal(why: &Refusal) -> Trouble {
     match why {
         Refusal::Unsigned(_) => Trouble::NotSigned,
         Refusal::OtherVersion(_) => Trouble::NotNewer,
@@ -484,7 +489,7 @@ fn clear_downloads(folder: &Path, keep: impl Fn(&str) -> bool) {
 /// The system's own signature on what the download (whose SHA-256 is `sha256`) unpacks to, and
 /// that it is `version`, before it is called ready (the helper checks both again just before the
 /// swap, in case the file changed meanwhile).
-fn os_check(zip: &Path, folder: &Path, sha256: &str, version: &str) -> Result<(), Refusal> {
+pub(super) fn os_check(zip: &Path, folder: &Path, sha256: &str, version: &str) -> Result<(), Refusal> {
     let stage = folder.join(format!(".check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&stage);
     let checked = os_check_in(zip, &stage, sha256, version);
@@ -637,13 +642,24 @@ pub fn take_restart() -> bool {
     RESTART.swap(false, Relaxed)
 }
 
+/// Whether a version is going in as the app quits already.
+pub fn started() -> bool {
+    STARTED.load(Relaxed)
+}
+
+/// The version ready, whether the operator has said yes to it or not.
+pub fn ready_version() -> Option<String> {
+    lock(&READY).as_ref().map(|ready| ready.version.clone())
+}
+
 /// Starts the helper that puts the ready version in once the app has quit: with `StartAgain`
 /// (Update and Restart, the yes given by pressing it), or with `Nothing` at quit, only if the
 /// operator said yes. Never twice; never a version that isn't newer than the one running; never
-/// a file that changed since it was checked. `Ok(false)`: nothing to put in.
-pub fn start_install(then: Then) -> Result<bool, String> {
+/// a file that changed since it was checked; and never without the songs and settings
+/// `copied` first, or the operator going without (`safety_copy`). `Ok(false)`: nothing to put in, and a yes stays as it was.
+pub fn start_install(then: Then, copied: bool) -> Result<bool, String> {
     let Some(ready) = lock(&READY).clone() else { return Ok(false) };
-    if then == Then::Nothing && !ready.agreed {
+    if !may_go_in(&ready, then, copied) {
         return Ok(false);
     }
     if STARTED.swap(true, Relaxed) {
@@ -651,7 +667,7 @@ pub fn start_install(then: Then) -> Result<bool, String> {
     }
     let started = (|| {
         let folder = folder().ok_or("no folder for the helper")?;
-        let put = put_in(&ready, &folder, VERSION, then, install::start_helper);
+        let put = put_in(&ready, &folder, VERSION, (then, copied), install::start_helper);
         if !ready.zip.is_file() {
             *lock(&READY) = None;
         }
@@ -663,6 +679,12 @@ pub fn start_install(then: Then) -> Result<bool, String> {
     started
 }
 
+/// Whether the version may go in now: with the songs and settings copied (or the operator going
+/// without), and at a quit only with the operator's yes.
+fn may_go_in(ready: &Ready, then: Then, copied: bool) -> bool {
+    copied && (then != Then::Nothing || ready.agreed)
+}
+
 /// Checks once more that `ready` is newer than `own` and that its file is the one that was checked,
 /// and hands it to the `helper`. From then on it is the helper's, and the yes is used up: if that
 /// fails, the next run says so, and asks again.
@@ -670,10 +692,10 @@ fn put_in(
     ready: &Ready,
     folder: &Path,
     own: &str,
-    then: Then,
+    (then, copied): (Then, bool),
     helper: impl FnOnce(&install::Plan, &Path, Then) -> Result<(), String>,
 ) -> Result<bool, String> {
-    if then == Then::Nothing && !ready.agreed {
+    if !may_go_in(ready, then, copied) {
         return Ok(false);
     }
     if Version::parse(own).is_none_or(|own| Version::parse(&ready.version).is_none_or(|new| new <= own)) {
@@ -709,6 +731,7 @@ fn clear_earlier(folder: &Path, own: &str) {
 pub fn start_up() -> Option<install::Outcome> {
     let folder = folder()?;
     let outcome = install::finish_previous(&folder);
+    super::previous::settle(&folder, VERSION, super::previous::has_room(&folder));
     clear_earlier(&folder, VERSION);
     let _ = std::fs::remove_file(folder.join("updater.exe"));
     outcome
@@ -959,7 +982,7 @@ mod tests {
         // The first run: ready, asked about, and nothing goes in without a yes.
         let ready = fetch("1.0.2").unwrap();
         assert_eq!(ready.said(), Fetch::Ready { version: "1.0.2".to_owned() });
-        assert_eq!(put_in(&ready, &folder, "1.0.1", Then::Nothing, never), Ok(false));
+        assert_eq!(put_in(&ready, &folder, "1.0.1", (Then::Nothing, true), never), Ok(false));
         // The yes; then the log-off ends the run without its Quit.
         keep_yes(&folder, Some(&ready.version));
         drop(ready);
@@ -973,10 +996,10 @@ mod tests {
         assert_eq!(ready.said(), Fetch::Agreed { version: "1.0.2".to_owned() });
 
         // A helper that can't be started leaves the yes; one that is started has it.
-        let broken = put_in(&ready, &folder, "1.0.1", Then::Nothing, |_, _, _| Err("no".to_owned()));
+        let broken = put_in(&ready, &folder, "1.0.1", (Then::Nothing, true), |_, _, _| Err("no".to_owned()));
         assert_eq!((broken, yes_kept(&folder, "1.0.1")), (Err("no".to_owned()), Some("1.0.2".to_owned())));
         let mut put = None;
-        let went = put_in(&ready, &folder, "1.0.1", Then::Nothing, |plan, _, then| {
+        let went = put_in(&ready, &folder, "1.0.1", (Then::Nothing, true), |plan, _, then| {
             put = Some((plan.clone(), then));
             Ok(())
         });
@@ -990,7 +1013,7 @@ mod tests {
         keep_yes(&folder, Some(&"1.0.2".to_owned()));
         let other = fetch("1.0.3").unwrap();
         assert_eq!(other.said(), Fetch::Ready { version: "1.0.3".to_owned() });
-        assert_eq!(put_in(&other, &folder, "1.0.1", Then::Nothing, never), Ok(false));
+        assert_eq!(put_in(&other, &folder, "1.0.1", (Then::Nothing, true), never), Ok(false));
         assert!(!folder.join(YES).exists(), "over, now that another version is the one to ask about");
         // Nor is anything else in the file.
         for foreign in ["", "yes", "1.0.3\n1.0.3", "../1.0.3", "1.0.3 ", "v1.0.3", &"1.0.3".repeat(100)] {
@@ -1004,8 +1027,40 @@ mod tests {
         let mut changed = fetch("1.0.3").unwrap();
         changed.agreed = true;
         std::fs::write(&changed.zip, b"another file").unwrap();
-        assert!(put_in(&changed, &folder, "1.0.1", Then::Nothing, never).is_err());
+        assert!(put_in(&changed, &folder, "1.0.1", (Then::Nothing, true), never).is_err());
         assert!(!changed.zip.exists());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Update When I Quit, and the songs and settings can't be copied at the quit: the version waits,
+    /// and the next run has it said yes to still, with its download, and puts it in at its quit.
+    #[test]
+    fn a_quit_without_the_copy_keeps_the_yes_and_the_download_for_the_next_run() {
+        let folder = temp("not-copied");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = manifest::File { name: "SoftPresenter-1.0.2-mac.zip".to_owned(), size: 3, sha256: sha(b"zip") };
+        let job = Job { version: "1.0.2".to_owned(), file, url: MAC_URL.to_owned() };
+        let zip = folder.join(&job.file.name);
+        std::fs::write(&zip, b"zip").unwrap();
+        keep_yes(&folder, Some(&job.version));
+        let run = || {
+            clear_earlier(&folder, "1.0.1");
+            let get = |_: &str| -> Result<std::io::Empty, Trouble> { panic!("it is there already") };
+            let signed = |_: &Path, _: &Path, _: &str, _: &str| Ok(());
+            fetched(&job, &folder, "1.0.1", fetch_and_check(&job, &folder, get, signed, || false, |_| ())).unwrap()
+        };
+        let never = |_: &install::Plan, _: &Path, _: Then| -> Result<(), String> { panic!("there is no copy") };
+        for _ in 0..2 {
+            let ready = run();
+            assert!(ready.agreed);
+            for then in [Then::Nothing, Then::StartAgain] {
+                assert_eq!(put_in(&ready, &folder, "1.0.1", (then, false), never), Ok(false));
+            }
+            assert_eq!((zip.is_file(), yes_kept(&folder, "1.0.1").as_deref()), (true, Some("1.0.2")));
+        }
+        let ready = run();
+        assert_eq!(put_in(&ready, &folder, "1.0.1", (Then::Nothing, true), |_, _, _| Ok(())), Ok(true));
+        assert_eq!(yes_kept(&folder, "1.0.1"), None, "used up");
         std::fs::remove_dir_all(folder).unwrap();
     }
 

@@ -4033,6 +4033,21 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Check for a newer version once a day by itself, or only when asked.")
         .ex(&["update daily on", "update daily off"]),
+    // The copies made before updates, and going back (Settings › About).
+    row("update.copies", Updates, &["update", "copies"], Read, Computer)
+        .since(UNRELEASED)
+        .says("The copies of the songs, playlists, themes and settings made before updates, numbered, newest first.")
+        .ex(&["update copies"]),
+    row("update.put-back", Updates, &["update", "put-back"], Machine, Computer)
+        .params(&[Param::Number { key: "copy", min: 1.0, max: f64::MAX, unit: Unit::Place }, YES])
+        .since(UNRELEASED)
+        .says("Put one of those copies back and start again, everything as it is now copied first; refused while anything is on the screens.")
+        .ex(&["update put-back 1 --yes"]),
+    row("update.go-back", Updates, &["update", "go-back"], Machine, Computer)
+        .params(&[YES])
+        .since(UNRELEASED)
+        .says("Put the version before this one back in and start again, the songs and settings staying; refused while anything is on the screens.")
+        .ex(&["update go-back --yes"]),
     // Notices.
     row("notices", Settings, &["notices"], Read, Everyone)
         .read()

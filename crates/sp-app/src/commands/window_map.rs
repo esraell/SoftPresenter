@@ -718,6 +718,7 @@ routes! {
         UpdateAct::Install => Updates, Command("update.install");
         // part: a command never clears the screens for it: `clear`, then `update install`.
         UpdateAct::ClearAndInstall => Updates, Command("update.install");
+        UpdateAct::InstallAnyway => Updates, WindowOnly("answers the row's own question: no copy could be made, and the person at the computer goes on without one");
         UpdateAct::KeepScreens => Updates, WindowOnly("answers the row's own question: nothing changes");
         UpdateAct::Cancel => Updates, Command("update.cancel");
         UpdateAct::Agree => Updates, Command("update.agree");
@@ -1133,6 +1134,7 @@ mod tests {
             U::Check,
             U::Open("a page".to_owned()),
             U::Install,
+            U::InstallAnyway,
             U::ClearAndInstall,
             U::KeepScreens,
             U::Cancel,

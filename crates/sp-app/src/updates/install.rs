@@ -188,7 +188,7 @@ pub fn judge(system: System, exe: &Path, home: Option<&Path>, writable: &dyn Fn(
 }
 
 /// The app bundle a Mac program runs in: `X.app/Contents/MacOS/program` gives `X.app`.
-fn mac_bundle(exe: &Path) -> Option<&Path> {
+pub fn mac_bundle(exe: &Path) -> Option<&Path> {
     let macos = exe.parent()?;
     let contents = macos.parent()?;
     let bundle = contents.parent()?;

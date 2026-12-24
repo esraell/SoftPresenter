@@ -627,6 +627,17 @@ fn kind_of(path: &Path) -> Kind {
 /// be read whole; a song in `Songs/` or a theme in `Themes/` must also open as one.
 fn read_file(library: &Path, path: &Path, names: &mut Names) -> Result<(), String> {
     let failed = |why: String| format!("{} {why}", shown(library, path));
+    // A copy of the songs and settings, made before an update: what it refers to must still be
+    // there when it is put back.
+    if crate::safety_copy::is_a_zip(library, path) {
+        return crate::safety_copy::each_file(path, |bytes| {
+            note_ids(bytes, &mut names.ids);
+            if let Ok(value) = serde_json::from_slice::<Value>(bytes) {
+                names.note_value(&value, None);
+            }
+        })
+        .map_err(|why| failed(format!("could not be read ({why})")));
+    }
     let meta = std::fs::metadata(path).map_err(|e| failed(format!("could not be read ({e})")))?;
     match kind_of(path) {
         Kind::Skipped => Ok(()),
@@ -857,6 +868,27 @@ mod tests {
             moved_line(&library, &library.join(".opening-pack-1"), None),
             "moved .opening-pack-1 to the Trash; it was left over"
         );
+    }
+
+    /// A picture only a safety copy refers to must still be there when the copy is put back; a
+    /// copy that can't be read stops the tidy, as a song does.
+    #[test]
+    fn a_picture_only_a_safety_copy_uses_stays() {
+        use crate::safety_copy::{Ask, FOLDER, Why, ZIP, make};
+        let library = library("safety");
+        let song = library.join("Songs/a.sppres");
+        write(&song, &song_naming(&format!("{USED}.png")));
+        write(&library.join(format!("Images/{USED}.png")), "picture");
+        write(&library.join(format!("Images/{UNUSED}.png")), "picture");
+        let ask = Ask { why: Why::Update, from: "1.1.0", to: "1.2.0", now: 1_798_000_000 };
+        let copy = make(&library, &ask, &|_| Ok(())).unwrap();
+        std::fs::remove_file(&song).unwrap();
+        let (outcome, moved) = tidy(&library, month_on());
+        assert_eq!(moved, [format!("{UNUSED}.png")], "{outcome:?}");
+        write(&library.join(format!("Images/{UNUSED}.png")), "picture");
+        write(&library.join(FOLDER).join(&copy.name).join(ZIP), "not a zip");
+        let (outcome, moved) = tidy(&library, month_on());
+        assert!(moved.is_empty() && outcome.stopped.is_some(), "{outcome:?}");
     }
 
     #[test]

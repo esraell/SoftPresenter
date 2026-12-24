@@ -153,6 +153,7 @@ pub const TEST_COPY_ONLY: &[&str] = &[
     "SOFTPRESENTER_WEB_TEST_CERTIFICATE",
     "SOFTPRESENTER_NDI_FETCH_BY_ITSELF",
     "SOFTPRESENTER_REGION",
+    "SOFTPRESENTER_SAFETY_SHOW",
     "SOFTPRESENTER_UPDATES_SHOW",
     "SOFTPRESENTER_UPDATES_AGREE",
     // The question that chooses Full control for AI assistants, answered as the copy starts (in a

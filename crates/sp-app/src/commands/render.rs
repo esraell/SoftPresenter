@@ -1678,6 +1678,27 @@ pub const SECTIONS: &[Section] = &[
                     "asked (Check once a day; not in a development build)",
                 ],
             ),
+            line(
+                "update copies",
+                &["update.copies"],
+                &["the copies of the songs and settings made before updates, numbered"],
+            ),
+            line(
+                "update put-back N --yes",
+                &["update.put-back"],
+                &[
+                    "put copy N back and start again; everything as it is now is copied",
+                    "first (refused while anything is on the screens)",
+                ],
+            ),
+            line(
+                "update go-back --yes",
+                &["update.go-back"],
+                &[
+                    "put the version before this one back in and start again; the songs",
+                    "and settings stay (refused while anything is on the screens)",
+                ],
+            ),
         ],
     },
     Section {
