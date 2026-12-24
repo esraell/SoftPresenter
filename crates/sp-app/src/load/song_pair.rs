@@ -179,7 +179,8 @@ fn read_whole(path: &Path, until: &dyn Fn() -> bool) -> Result<Vec<u8>, Why> {
 }
 
 /// Whether an SQLite database has changes that aren't in it yet: a write-ahead log with anything in
-/// it, or a journal of a change under way (one kept from a change that ended starts with nothing).
+/// it, or a journal of a change under way (one kept from a change that ended starts with nothing). A
+/// journal that can't be read may be one.
 /// A database given as a link has them beside the file it leads to, or, where the system opens it by
 /// the link's own name (Windows), beside the link: both places are looked in.
 pub(crate) fn has_changes_waiting(database: &Path) -> bool {
@@ -199,9 +200,10 @@ fn has_changes_beside(database: &Path) -> bool {
     if other("-wal").is_some() {
         return true;
     }
+    let Some(journal) = other("-journal") else { return false };
     let mut head = Vec::new();
-    let journal = other("-journal").and_then(|journal| std::fs::File::open(journal).ok());
-    journal.is_some_and(|file| file.take(8).read_to_end(&mut head).is_ok()) && head == JOURNAL
+    let read = std::fs::File::open(journal).and_then(|file| file.take(8).read_to_end(&mut head));
+    read.is_err() || head == JOURNAL
 }
 
 /// Why a song has no words to bring, as the end of a sentence or on its own.

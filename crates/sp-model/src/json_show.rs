@@ -20,7 +20,8 @@ use serde_json::{Map, Value};
 use crate::carried::{CarriedFile, CarriedSong, LeftKind};
 use crate::pro_file::frame_of;
 use crate::reading::{
-    MOST_IN_ORDER, MOST_SLIDES, MOST_TEXT, PartNames, Tally, base_name, detail, is_on_server, one_line, short_name,
+    MOST_IN_ORDER, MOST_SLIDES, MOST_TEXT, PartNames, Tally, base_name, ccli_number, detail, is_on_server, one_line,
+    short_name,
 };
 use crate::{
     AS_SUNG, Arrangement, Group, NoWords, Object, ObjectKind, Presentation, Reason, Role, Slide, SlideRect, TextStyle,
@@ -231,8 +232,8 @@ fn details(show: &Fields, song: &mut Presentation, title: &mut String, tally: &m
     copyright.author = detail("author");
     copyright.publisher = detail("publisher");
     copyright.year = detail("year");
-    copyright.ccli_song = detail("CCLI").chars().filter(char::is_ascii_digit).take(20).collect();
-    let composer = detail("composer");
+    let (ccli, composer) = (detail("CCLI"), detail("composer"));
+    copyright.ccli_song = ccli_number(&ccli, tally);
     // The composer is an author of the song, as in the other songs read.
     if copyright.author.is_empty() {
         copyright.author = composer;

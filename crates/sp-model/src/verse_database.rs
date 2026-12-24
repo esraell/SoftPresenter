@@ -98,6 +98,9 @@ fn read_at_most(
     let mut beside = Beside::read(&mut db, until)?;
     left.add(LeftKind::Cut, beside.cut);
     for table in db.table_names().into_iter().map(str::to_owned).collect::<Vec<_>>() {
+        if until() {
+            return Ok(());
+        }
         if !TABLES.contains(&table.as_str()) && !table.starts_with("sqlite_") && holds_rows(&mut db, &table) {
             left.named(LeftKind::Unknown, &table);
         }
@@ -219,6 +222,8 @@ struct Beside {
     written_by: HashMap<i64, Vec<i64>>,
     /// How many writers a song has past the most it is joined to.
     more_writers: HashMap<i64, usize>,
+    /// The songs that say what a writer wrote: the words, the music or the translation.
+    said_what: HashSet<i64>,
     books: HashMap<i64, Named>,
     /// The songbooks a song is in, and whether it has a number there.
     in_books: HashMap<i64, Vec<(i64, bool)>>,
@@ -243,11 +248,14 @@ impl Beside {
                 beside.authors.insert(id, name);
             }
         })?;
-        cut += rows(db, "authors_songs", &["song_id", "author_id"], until, &mut |row| {
+        cut += rows(db, "authors_songs", &["song_id", "author_id", "author_type"], until, &mut |row| {
             if let (Some(song), Some(author)) = (number(row.first()), number(row.get(1))) {
                 let authors = beside.written_by.entry(song).or_default();
                 // (One who wrote the words and the music is there twice.)
                 let is_new = !authors.contains(&author);
+                if !text(row.get(2)).trim().is_empty() {
+                    beside.said_what.insert(song);
+                }
                 if is_new && authors.len() < MOST_JOINED {
                     authors.push(author);
                 } else if is_new {
@@ -382,6 +390,7 @@ impl SongRow<'_> {
         tally.add(LeftKind::Cut, usize::from(library.is_some_and(|(_, cut)| *cut)));
         let library = library.map(|(name, _)| name.clone());
 
+        tally.add(LeftKind::Notes, usize::from(beside.said_what.remove(&id)));
         let authors = beside.written_by.remove(&id).unwrap_or_default();
         let authors: Vec<&Named> = authors.iter().filter_map(|author| beside.authors.get(author)).collect();
         tally.add(LeftKind::Cut, authors.iter().filter(|(_, cut)| *cut).count());
@@ -408,7 +417,7 @@ impl SongRow<'_> {
                 // (A part of a kind the app has no name for is named as the order has it.)
                 let named = |name: &&str| {
                     let known = Mark::of_name(name).name(names);
-                    if known.is_empty() { (*name).to_owned() } else { known }
+                    if known.is_empty() { short_name(name) } else { known }
                 };
                 let missing: Vec<String> = missing.iter().map(named).collect();
                 let (song, wordless) = song_of_parts(&title, copyright, &parts, &order, until)?;
@@ -508,10 +517,14 @@ fn verses_of(lyrics: &str, tally: &mut Tally) -> Result<Vec<Verse>, NoWords> {
         Reason::DocumentTooLarge => NoWords::TooLong,
         _ => NoWords::Damaged,
     })?;
+    let is_in =
+        |node: &roxmltree::Node, name: &str| node.parent_element().is_some_and(|above| above.tag_name().name() == name);
     for node in document.root().descendants().filter(roxmltree::Node::is_element) {
         match node.tag_name().name() {
-            "song" | "lyrics" => continue,
-            "verse" => {}
+            "song" if node.parent_element().is_none() => continue,
+            "lyrics" if node.parent_element().is_none() || is_in(&node, "song") => continue,
+            // (One inside another is counted: its words are among that one's.)
+            "verse" if is_in(&node, "lyrics") => {}
             name => {
                 tally.named(LeftKind::Unknown, name);
                 continue;

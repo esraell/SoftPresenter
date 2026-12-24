@@ -111,6 +111,16 @@ fn everything_in_a_song_comes_or_is_counted() {
 }
 
 #[test]
+fn a_field_that_holds_no_ccli_number_gives_none_and_is_said() {
+    let read = |ccli: &str| {
+        let song = read(&format!("<song><title>T</title><ccli>{ccli}</ccli><lyrics>\n Boats</lyrics></song>")).unwrap();
+        (song.song.unwrap().copyright.ccli_song, song.left)
+    };
+    assert_eq!(read("CCLI 1234567"), ("1234567".to_owned(), Vec::new()));
+    assert_eq!(read("Public domain 1772"), (String::new(), vec![left(LeftKind::Notes, 1, &[])]));
+}
+
+#[test]
 fn a_style_that_holds_something_and_a_detail_twice_are_said() {
     let song = read(
         "<song>loose<title>One</title><title>Two</title><lyrics>[1]\n Words</lyrics>\

@@ -335,6 +335,18 @@ fn a_file_that_is_no_such_object_is_refused() {
 }
 
 #[test]
+fn a_field_that_holds_no_ccli_number_gives_none_and_is_said() {
+    let read = |ccli: &str| {
+        let mut show = shown(json!({ "a": slide("verse", "Boats") }), &["a"]);
+        show["meta"] = json!({ "CCLI": ccli });
+        let song = read(&show);
+        (song.song.unwrap().copyright.ccli_song, song.left)
+    };
+    assert_eq!(read("CCLI 1234567"), ("1234567".to_owned(), Vec::new()));
+    assert_eq!(read("Public domain 1772"), (String::new(), vec![left(LeftKind::Notes, 1, &[])]));
+}
+
+#[test]
 fn files_made_to_hold_up_the_reader_are_refused() {
     let refused = |text: &str| try_read(text).unwrap_err();
     assert_eq!(refused(&format!("[{}0]", "0,".repeat(MOST_VALUES))), Reason::DocumentTooLarge);

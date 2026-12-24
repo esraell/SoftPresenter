@@ -159,6 +159,9 @@ pub(crate) fn base_name(path: &str) -> &str {
 const MOST_NODES: u32 = 100_000;
 const MOST_NAMESPACES: usize = 64;
 const MOST_ATTRIBUTES: usize = 10_000;
+/// How many elements deep a song's XML goes: the forms read here go six deep. What is asked of an
+/// element and of each one above it (all the text inside, say) then stays in bounds.
+const MOST_DEEP: usize = 32;
 
 /// A song's XML, within limits. A document type is refused, so no entity of its own is expanded
 /// and nothing is fetched.
@@ -170,10 +173,37 @@ pub(crate) fn song_xml(text: &str) -> Result<roxmltree::Document<'_>, Reason> {
     }
     let options =
         roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: MOST_NODES, ..roxmltree::ParsingOptions::default() };
-    roxmltree::Document::parse_with_options(text, options).map_err(|error| match error {
+    let document = roxmltree::Document::parse_with_options(text, options).map_err(|error| match error {
         roxmltree::Error::NodesLimitReached => Reason::DocumentTooLarge,
         _ => Reason::DocumentDamaged,
-    })
+    })?;
+    if is_deeper_than(&document, MOST_DEEP) { Err(Reason::DocumentTooLarge) } else { Ok(document) }
+}
+
+/// Whether an element of the document is inside `most` others or more. One walk, without recursion,
+/// that keeps the depth as it goes and ends at the first such element.
+fn is_deeper_than(document: &roxmltree::Document, most: usize) -> bool {
+    let mut node = document.root();
+    let mut depth = 0;
+    loop {
+        if node.is_element() && depth > most {
+            return true;
+        }
+        if let Some(child) = node.first_child() {
+            node = child;
+            depth += 1;
+            continue;
+        }
+        // The next beside it, or beside the nearest one above that has another.
+        node = loop {
+            if let Some(next) = node.next_sibling() {
+                break next;
+            }
+            let Some(above) = node.parent() else { return false };
+            node = above;
+            depth -= 1;
+        };
+    }
 }
 
 /// All the text in an element, its descendants' too, in order. Walked without recursion.
@@ -266,6 +296,12 @@ mod tests {
         assert_eq!(song_xml(&many("<a/>", 200_000)).unwrap_err(), Reason::DocumentTooLarge);
         assert_eq!(song_xml(&many("<a xmlns:b='c'/>", 100)).unwrap_err(), Reason::DocumentTooLarge);
         assert_eq!(song_xml(&many("<a b='c'/>", 20_000)).unwrap_err(), Reason::DocumentTooLarge);
+        // Elements inside each other: each is asked for the text of all that is in it.
+        let nested = |times: usize| format!("<b/>{}words{}<b><c/></b>", "<a>".repeat(times), "</a>".repeat(times));
+        let nested = |times: usize| format!("<song>{}</song>", nested(times - 1));
+        assert!(song_xml(&nested(MOST_DEEP)).is_ok());
+        assert_eq!(song_xml(&nested(MOST_DEEP + 1)).unwrap_err(), Reason::DocumentTooLarge);
+        assert_eq!(song_xml(&nested(40_000)).unwrap_err(), Reason::DocumentTooLarge);
         let entity = "<!DOCTYPE song [<!ENTITY a \"aaaa\">]><song>&a;</song>";
         assert_eq!(song_xml(entity).unwrap_err(), Reason::DocumentDamaged);
     }

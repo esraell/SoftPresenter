@@ -88,6 +88,34 @@ fn an_order_names_parts_by_the_first_letters_of_their_titles_as_the_program_does
 }
 
 #[test]
+fn a_title_with_more_than_a_parts_name_keeps_its_place_and_is_no_words() {
+    let sections = [("Verse 1 repeat twice", "Boats"), ("Chorus (softly)", "Hold us"), ("Bridge over water", "Light")];
+    let named_parts = |song: &CarriedSong| groups(song).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+    let sung = one(song("Harbour", "<sequence>V1rt C( Bow C(</sequence>", &sections, "").as_bytes());
+    assert_eq!(sung.wordless, Vec::<String>::new());
+    assert_eq!(named_parts(&sung), ["Verse 1 repeat twice", "Chorus softly", "Bridge over water"]);
+    assert_eq!(order(&sung), ["Verse 1 repeat twice", "Chorus softly", "Bridge over water", "Chorus softly"]);
+    assert_eq!(groups(&sung)[2], named("Bridge over water", &["Light"]));
+    // Without an order, only what can't be words is a title.
+    let unordered = one(song("Harbour", "", &sections[1..], "").as_bytes());
+    assert_eq!(groups(&unordered), [named("Chorus softly", &["Hold us", "Bridge over water|Light"])]);
+}
+
+#[test]
+fn elements_inside_each_other_and_a_long_name_are_kept_in_bounds() {
+    let nested = |times: usize| {
+        let (open, close) = ("<i>".repeat(times), "</i>".repeat(times));
+        one(song("Harbour", "", &[("Verse 1", &format!("{open}Boats{close}"))], "").as_bytes())
+    };
+    // 32 elements deep is read, 33 isn't.
+    assert_eq!(groups(&nested(28)), [named("verse 1", &["Boats"])]);
+    assert_eq!(nested(29).song.unwrap_err(), NoWords::TooLong);
+    let long = "V".repeat(1_000);
+    let sung = one(song("Harbour", &format!("<sequence>{long}</sequence>"), &[("Verse 1", "Boats")], "").as_bytes());
+    assert_eq!(sung.wordless, [short_name(&long)]);
+}
+
+#[test]
 fn two_files_of_one_name_are_said() {
     let [boats, lamps] = ["Boats", "Lamps"].map(|title| song(title, "", &[("", title)], ""));
     let mut same = pack(&[("One.xml", boats.as_bytes()), ("Two.xml", lamps.as_bytes())]);

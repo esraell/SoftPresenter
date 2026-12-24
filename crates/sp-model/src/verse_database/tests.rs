@@ -84,6 +84,45 @@ fn a_part_of_another_kind_that_is_not_there_is_named_as_the_order_has_it() {
     let song = one(&[("v", "1", "", "Boats"), ("o", "1", "", "Words of another kind")], "v1 O1 o3");
     assert_eq!(order(&song), Vec::<String>::new(), "as they are written");
     assert_eq!(song.wordless, ["o3"]);
+    // However long it is.
+    let long = "3".repeat(1_000);
+    let song = one(&[("v", "1", "", "Boats")], &format!("v1 o{long}"));
+    assert_eq!(song.wordless, [short_name(&format!("o{long}"))]);
+}
+
+#[test]
+fn verses_inside_each_other_are_one_verse_and_too_many_are_too_long() {
+    let read = |lyrics: &str| {
+        let row = song(1, &[("title", text("Harbour")), ("lyrics", text(lyrics))]);
+        songs(&library(vec![row], Vec::new())).remove(0)
+    };
+    let nested = |name: &str, times: usize| {
+        let (open, close) = (format!("<{name}>").repeat(times), format!("</{name}>").repeat(times));
+        read(&format!("<song><lyrics><verse type=\"v\" label=\"1\">Boats{open} at rest{close}</verse></lyrics></song>"))
+    };
+    let song = nested("verse", 3);
+    assert_eq!(groups(&song), [named("verse 1", &["Boats at rest"])]);
+    assert_eq!(left(&song, LeftKind::Unknown), (3, vec!["verse"]));
+    // 32 elements deep is read, 33 isn't.
+    assert_eq!(groups(&nested("i", 29)), [named("verse 1", &["Boats at rest"])]);
+    assert_eq!(nested("i", 30).song.unwrap_err(), NoWords::TooLong);
+}
+
+#[test]
+fn stop_is_asked_for_at_each_table_that_is_not_known() {
+    let asked = |unknown: &[&'static str]| {
+        let table = |name: &&'static str| Table { name: *name, sql: "CREATE TABLE a (b)", rows: Vec::new() };
+        let row = song(1, &[("title", text("Harbour")), ("lyrics", lyrics(&[("v", "1", "", "Boats")]))]);
+        let file = library(vec![row], unknown.iter().map(table).collect());
+        let asked = std::cell::Cell::new(0);
+        let until = || {
+            asked.set(asked.get() + 1);
+            false
+        };
+        read_verse_database(&file, &part, &until, &mut |_| {}).unwrap();
+        asked.get()
+    };
+    assert_eq!(asked(&["one", "two", "three"]), asked(&[]) + 3);
 }
 
 #[test]
@@ -253,8 +292,9 @@ fn every_detail_comes_or_is_counted() {
         [&copyright.author, &copyright.year, &copyright.publisher, &copyright.ccli_song],
         ["Ann Quay, Bo Pier", "2019", "Quay Press", "1234567"]
     );
-    // Its other title, its comment, that it is a favourite, a topic, its number and its second songbook.
-    assert_eq!(left(song, LeftKind::Notes).0, 6);
+    // Its other title, its comment, that it is a favourite, a topic, its number, its second songbook,
+    // and who wrote the words and who the music.
+    assert_eq!(left(song, LeftKind::Notes).0, 7);
     assert_eq!(left(song, LeftKind::Looks).0, 1);
     assert_eq!(left(song, LeftKind::Sounds), (1, vec!["harbour.mp3"]));
     assert_eq!(left(song, LeftKind::Unknown), (1, vec!["mood"]));

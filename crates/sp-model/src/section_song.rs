@@ -13,8 +13,8 @@ use crate::bounded_zip::{ZipLimits, ZipRefusal, for_each_entry, read_entry};
 use crate::carried::{Carried, CarriedSong, LeftKind, MOST_CARRIED_SONGS};
 use crate::import::{is_chord, is_repeat_mark};
 use crate::reading::{
-    MOST_SLIDES, PartNames, Tally, base_name, ccli_number, decode_xml, detail, holds_something, one_line, song_xml,
-    text_in,
+    MOST_IN_ORDER, MOST_SLIDES, PartNames, Tally, base_name, ccli_number, decode_xml, detail, holds_something,
+    one_line, short_name, song_xml, text_in,
 };
 use crate::reason::Reason;
 use crate::sung_parts::{Lines, SungPart, once_each, order_of, song_of_parts};
@@ -231,7 +231,11 @@ fn kept_in(xml: &str, tally: &mut Tally) -> Result<Kept, Reason> {
             _ => {}
         }
     }
-    let themed = song.descendants().any(|node| node.has_tag_name("theme") && !text_in(node).trim().is_empty());
+    let themed = song.descendants().any(|node| {
+        node.is_text()
+            && node.text().is_some_and(|text| !text.trim().is_empty())
+            && node.ancestors().any(|above| above.has_tag_name("theme"))
+    });
     tally.add(LeftKind::Looks, usize::from(themed));
     Ok(kept)
 }
@@ -330,7 +334,7 @@ pub(crate) fn song_kept(
     let (order, missing) = order_of(&kept.sequence, parts.len(), stands, &mut tally);
     let (song, wordless) = match song_of_parts(&title, copyright, &parts, &order, until) {
         Ok((song, wordless)) => {
-            let missing = missing.into_iter().map(str::to_owned).collect();
+            let missing = missing.into_iter().map(short_name).collect();
             (Ok(song), once_each([wordless, missing].concat()))
         }
         Err(why) => (Err(why), Vec::new()),
@@ -363,22 +367,29 @@ fn parts_of(kept: &Kept, names: PartNames, tally: &mut Tally) -> (Vec<SungPart>,
     }
     let mut other = second.map(|(_, sections)| sections.as_slice()).unwrap_or_default().iter();
     let ordered = !kept.sequence.trim().is_empty();
+    let sung: HashSet<&str> = kept.sequence.split_whitespace().take(MOST_IN_ORDER).collect();
+    // A title apart from the words is always one to the program: here when the order names it as well.
+    let title_apart =
+        |apart: &str| title_in(apart, &sung).or_else(|| sung.contains(&*short_of(apart)).then(|| one_line(apart)));
     let mut parts: Vec<SungPart> = Vec::new();
     let mut titles: Vec<Option<String>> = Vec::new();
     let mut shorts: Vec<Option<String>> = Vec::new();
     for (apart, lines) in &kept.sections {
         // A line of words the program took for a title is one of the words again.
         let words: Vec<&String> = Some(apart)
-            .filter(|apart| !apart.is_empty() && title_in(apart).is_none())
+            .filter(|apart| !apart.is_empty() && title_apart(apart).is_none())
             .into_iter()
             .chain(lines)
             .collect();
         // With the title, the line it is from.
-        let titled = |line: &String| Some((title_in(line)?, short_of(line)));
-        let (title, short) = titled(apart).or_else(|| titled(words.first()?)).unzip();
-        let main = slides_in(words.into_iter(), tally);
+        let (title, short) = title_apart(apart)
+            .map(|title| (title, short_of(apart)))
+            .or_else(|| words.first().and_then(|line| Some((title_in(line, &sung)?, short_of(line)))))
+            .unzip();
+        let main = slides_in(words.into_iter(), &sung, tally);
         // Not counted again: its chords, if any, are the same ones.
-        let others = other.next().map(|(_, lines)| slides_in(lines.iter(), &mut Tally::default())).unwrap_or_default();
+        let others =
+            other.next().map(|(_, lines)| slides_in(lines.iter(), &sung, &mut Tally::default())).unwrap_or_default();
         let mut slides = vec![Lines::default(); main.len().max(others.len())];
         for (slide, main) in slides.iter_mut().zip(main) {
             slide.main = main;
@@ -410,19 +421,33 @@ fn parts_of(kept: &Kept, names: PartNames, tally: &mut Tally) -> (Vec<SungPart>,
 }
 
 /// The title a line gives its section, without the marks around it: one that says so at its end, or
-/// the name of a part. `None` for words.
-fn title_in(line: &str) -> Option<String> {
+/// the name of a part. `None` for words. `sung`: the names in the song's order.
+///
+/// To the program every line that begins with a part's name is a title (`checkTitle` in its
+/// `LineTypeChecker.java`), "Bridge over water" too, and is never shown. Here what follows the name has
+/// to say that it isn't words, a number or a bracket ("Verse 1 repeat twice", "Chorus (softly)"), or the
+/// order has to name it: words shown that were not are seen, and words gone are not.
+fn title_in(line: &str, sung: &HashSet<&str>) -> Option<String> {
     let bare: String = line.chars().filter(|c| !"{}[]<>()".contains(*c)).collect();
     let bare = one_line(&bare);
     if let Some(title) = without_end(&bare, "//title") {
         return (!title.is_empty()).then(|| title.to_owned());
     }
     let lower = bare.to_lowercase();
-    let kind = KINDS.iter().find_map(|(written, _)| lower.strip_prefix(written));
-    let named = kind.or(lower.strip_prefix("coda")).or(lower.strip_prefix("interlude")).is_some_and(|rest| {
+    let named = after_kind(&lower).is_some_and(|rest| {
         !rest.starts_with(char::is_alphabetic) && rest.chars().filter(|c| c.is_alphabetic()).count() <= 1
     });
-    (named || section_name(&bare).is_some()).then_some(bare)
+    let written = line.trim_start_matches(|c: char| c.is_whitespace() || "{[<(".contains(c)).to_lowercase();
+    let is_marked = after_kind(&written)
+        .is_some_and(|rest| rest.trim_start().starts_with(|c: char| c.is_ascii_digit() || "{}[]<>()".contains(c)));
+    let is_sung = || after_kind(&lower).is_some() && sung.contains(&*short_of(line));
+    (named || is_marked || is_sung() || section_name(&bare).is_some()).then_some(bare)
+}
+
+/// What follows the name of a kind of part a line (in small letters) begins with.
+fn after_kind(line: &str) -> Option<&str> {
+    let mut kinds = KINDS.iter().map(|(written, _)| *written).chain(["coda", "interlude"]);
+    kinds.find_map(|written| line.strip_prefix(written))
 }
 
 /// A line without a mark at its end, in any case of letters.
@@ -446,7 +471,7 @@ fn name_of(title: &str, names: PartNames) -> String {
 
 /// The words of a section's lines, slide by slide, without its title and its chords, which are
 /// counted. An empty line inside a section begins another slide.
-fn slides_in<'a>(lines: impl Iterator<Item = &'a String>, tally: &mut Tally) -> Vec<Vec<String>> {
+fn slides_in<'a>(lines: impl Iterator<Item = &'a String>, sung: &HashSet<&str>, tally: &mut Tally) -> Vec<Vec<String>> {
     let mut slides: Vec<Vec<String>> = vec![Vec::new()];
     for (at, line) in lines.enumerate() {
         if line.trim().is_empty() {
@@ -460,7 +485,7 @@ fn slides_in<'a>(lines: impl Iterator<Item = &'a String>, tally: &mut Tally) -> 
         let marked = without_end(line, "//lyrics");
         if marked.is_none() {
             // (The section's name isn't one of its words.)
-            if (at == 0 && title_in(line).is_some()) || without_end(line, "//title").is_some() {
+            if (at == 0 && title_in(line, sung).is_some()) || without_end(line, "//title").is_some() {
                 continue;
             }
             if is_chords(line) {
