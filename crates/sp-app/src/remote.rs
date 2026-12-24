@@ -2439,7 +2439,7 @@ impl crate::App {
                 }
             }
             ToApp::Uploaded { reply, .. } if self.safety.copying_at_quit() => {
-                let _ = reply.send(Reply::refused(Code::NotReady, "SoftPresenter is closing."));
+                let _ = reply.send(Reply::refused(Code::NotReady, crate::control::closing_words()));
             }
             ToApp::Uploaded { caller, file, placed, reply } => {
                 let answer = self.media_sent(&caller, &file, placed);

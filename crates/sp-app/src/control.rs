@@ -2253,6 +2253,11 @@ pub fn only_reads(args: &[String]) -> bool {
         .is_some_and(|parsed| parsed.spec.access == crate::commands::catalog::Access::Read && !parsed.spec.logged)
 }
 
+/// What whoever asks for something is told while the app quits.
+pub(crate) fn closing_words() -> &'static str {
+    crate::i18n::t("notices.quit.closing", "SoftPresenter is closing.")
+}
+
 /// Whether a command asks for the operator's window to be drawn again once it is done: as its row
 /// says (`touches` holds `Redraw`). A command that is no row does. Those that don't change nothing
 /// the window shows: all that only read (but `songs find`, whose search the window shows), the
@@ -6987,7 +6992,7 @@ impl crate::App {
             _ => return Err("front takes nothing after it.".to_owned()),
         };
         if self.quitting.is_some() || self.left {
-            return Err("SoftPresenter is closing.".to_owned());
+            return Err(closing_words().to_owned());
         }
         let quiet = self.quiet();
         let Some(running) = self.running.as_ref() else {

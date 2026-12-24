@@ -5182,6 +5182,8 @@ struct App {
     moved_to: Option<move_app::Moved>,
     /// How often and how long the operator window is drawn, for the log.
     home_timing: applog::Timing,
+    /// What a quit has waited long for.
+    slow_saves: writer::Slow,
     /// When quitting began. Reset after the screens stop, when the wait for Canva Sync starts.
     quitting: Option<Instant>,
     /// The screens are closing. Keep their handle until the thread has been joined.
@@ -9962,7 +9964,7 @@ impl App {
         let device = self.acting_device.take();
         // The songs and settings are being copied for a version that goes in as the app closes.
         if self.safety.copying_at_quit() && safety_copy::app::closing_refuses(args) {
-            send(control::Reply::refused(commands::codes::Code::NotReady, "SoftPresenter is closing."));
+            send(control::Reply::refused(commands::codes::Code::NotReady, control::closing_words()));
             return;
         }
         if self.remote_call && !self.song_editing() {
@@ -11907,9 +11909,19 @@ impl App {
 
     /// Waits for everything handed to the library's writer and takes in how it went: twice, as the media
     /// list written has one more file written after it (`save_settled_fits`).
+    ///
+    /// As the app ends, what stands still for longer than a quit's limit is named for the next start
+    /// meanwhile, the settings files saved apart from the writer too: the system may end the app here.
     fn wait_for_saves(&mut self) {
         for _ in 0..2 {
-            self.writer.drain();
+            if let Some(since) = self.quitting {
+                let mut slow = std::mem::take(&mut self.slow_saves);
+                let apart = || self.savers().for_each(|saver| _ = saver.holds_quit());
+                slow.drain(&self.writer, since, |path| self.plain_name(path), apart);
+                self.slow_saves = slow;
+            } else {
+                self.writer.drain();
+            }
             self.finish_saves();
         }
     }
@@ -12632,6 +12644,18 @@ impl App {
         }
     }
 
+    /// What the next start calls what is saved in this file, as [`App::keep_failed_aside`] names it.
+    fn plain_name(&self, path: &std::path::Path) -> String {
+        let title = match self.whose_file(path) {
+            Some(Saved::Song(index)) => self.show.presentations().get(index).map(|song| song.title.clone()),
+            Some(Saved::Theme(index)) => self.themes.get(index).map(|theme| theme.name.clone()),
+            None => None,
+        };
+        title.unwrap_or_else(|| {
+            path.file_stem().map_or_else(|| file_name(path), |stem| stem.to_string_lossy().into_owned())
+        })
+    }
+
     /// Hands the library's writer a save again, after one failed, made from what the app has now:
     /// a song's or theme's, keeping the file as it was in the folder the failed save was to keep
     /// it in first (the library tidy's backup: a save that can't make it is left undone); a
@@ -12757,7 +12781,11 @@ impl App {
             return;
         }
         self.kept_failed.push(path.to_path_buf());
-        match keep_in_not_saved(&title, &ending, &bytes) {
+        let kept = keep_in_not_saved(&title, &ending, &bytes);
+        if kept.is_err() {
+            self.slow_saves.forget(path);
+        }
+        match kept {
             Ok(kept) => applog::problem(
                 "saving",
                 &format!(
@@ -19608,6 +19636,12 @@ impl App {
         // there to take, a save that failed as the last one ended included (kept in Not saved),
         // never missed between the two.
         let idle = self.writer.is_idle();
+        // (A song it stands still at is named, should the app be ended.)
+        if let Some(since) = self.quitting {
+            let mut slow = std::mem::take(&mut self.slow_saves);
+            slow.look(&self.writer, since, |path| self.plain_name(path));
+            self.slow_saves = slow;
+        }
         self.finish_saves();
         // The settings files saved apart from it too: each is tried once more, then kept aside.
         self.savers().for_each(gear::here::Saver::leave);
@@ -19633,7 +19667,9 @@ impl App {
             }
             // Once some take long, which: nothing is lost while the app waits.
             static SLOW_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-            let slow: Vec<String> = self.savers().filter_map(gear::here::Saver::slow).collect();
+            let files = self.savers().filter_map(gear::here::Saver::slow).map(|file| crate::i18n::quoted(&file));
+            let slow: Vec<String> =
+                files.chain(self.slow_saves.files().filter_map(|path| self.saved_name(path))).collect();
             if !slow.is_empty()
                 && let Some(running) = self.running.as_mut()
                 && !SLOW_SAID.swap(true, std::sync::atomic::Ordering::Relaxed)
@@ -19641,7 +19677,7 @@ impl App {
                 running.home_state.notices.info(crate::i18n::tf(
                     "notices.quit.slow",
                     "Still saving: {names}. The library\u{2019}s folder is slow to answer. SoftPresenter closes as soon as everything is saved.",
-                    &[("names", &slow.join(", "))],
+                    &[("names", &writer::listed(&slow))],
                 ));
                 running.home_window.request_redraw();
             }
@@ -22663,6 +22699,7 @@ fn main() -> ExitCode {
         capture_done: false,
         moved_to: None,
         home_timing: applog::Timing::new("operator window drawings"),
+        slow_saves: writer::Slow::default(),
         quitting: None,
         stopping_output: None,
         #[cfg(target_os = "macos")]

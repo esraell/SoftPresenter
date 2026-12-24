@@ -1020,6 +1020,26 @@ pub mod tests {
         assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1, "nothing beside it");
     }
 
+    /// The same for another reason than leave (here a link that leads round to itself, which nobody can
+    /// open): the start tells it, and that no save goes over it, so the first save refused says no more.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_nobody_can_open_stays_where_it_is_and_the_start_tells_it() {
+        let dir = TestDir::new("round");
+        let path = dir.0.join("timers.json");
+        std::os::unix::fs::symlink("timers.json", &path).unwrap();
+        let error = std::fs::read(&path).expect_err("it leads nowhere");
+        assert_ne!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        let unread = read(&path, What::Timers, |_| -> Result<u32, String> { Ok(1) }).expect_err("told");
+        assert_eq!(unread.kept, Err(crate::notices::write_problem(&error)));
+        assert!(refuses(&path));
+        let done = saved(settings_save(path.clone(), What::Timers, b"[1]".to_vec()));
+        assert!(refused_as_not_read(&done, What::Timers), "{done:?}");
+        assert_eq!(std::fs::read_link(&path).unwrap(), Path::new("timers.json"), "as it was");
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1, "nothing beside it");
+        assert_eq!(refusal(&path), None, "the start's notice said so already");
+    }
+
     /// A file the app isn't allowed to open that can't be moved either (its folder can't be
     /// changed) is left as it is, and not told: no save can go over it. One that can't be opened
     /// for another reason is told, saying it couldn't be kept.
@@ -1391,6 +1411,7 @@ pub mod tests {
             let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
             let unread = read(&path, What::Screens, |_| -> Result<u32, String> { Ok(1) }).expect_err("told");
             assert_eq!(unread.kept, Err("another program has the file open".to_owned()));
+            assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1, "it stays, and nothing is beside it");
             drop(held);
             let done = saved(settings_save(path.clone(), What::Screens, b"{}".to_vec()));
             assert!(refused_as_not_read(&done, What::Screens), "{done:?}");

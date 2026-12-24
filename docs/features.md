@@ -219,10 +219,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   saved in the meantime is kept beside the file before a later try goes over it, except the
   mixer's: each computer has its own settings of its desk.
   On a Mac and Windows the screens close before SoftPresenter waits for these to be saved, however slow
-  the library's folder is. A quit waits until they are, on a Mac the Dock's Quit and a log-out too; after
-  ten seconds the log and a notice say which it still waits for, and the next start names them if the app
-  is ended before. When Windows ends the session, or the system tells the app to stop (SIGTERM), it waits
-  ten seconds for them, all four together, and the next start names what wasn't saved by then.
+  the library's folder is. A quit waits until they are, on a Mac the Dock's Quit and a log-out too. After
+  ten seconds the log says which it still waits for, a song, a theme or a list among them (fifty at
+  most); with SoftPresenter's own Quit a notice says it too, while the Dock's Quit and a log-out leave the
+  window no moment to say anything. If the app is ended before they are saved, the next start names them.
+  When Windows ends the session, or the system tells the app to stop (SIGTERM), it waits ten seconds for
+  these four, all together, and the next start names what wasn't saved by then. The next start can name
+  them only where this run's note could be written: on Windows and Linux it is in the library's folder,
+  as the log is, so nothing is named if that folder is the one that doesn't answer.
 - **A settings file that can't be read is kept** (`whole_file.rs`). If the screens, the settings
   (`preferences.json`, with the transition), the playlists, the libraries, the media bin and
   media playlists, the audio playlists, the macros, the timers, the messages, the props, the

@@ -39,6 +39,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::applog::last_run;
+use crate::gear::here::LEAVE_WITHIN;
 use crate::outside::{self, Stamp};
 
 /// What a file is, which says how its half-written copy is named and what the window says if it
@@ -388,6 +390,25 @@ impl Writer {
         }
     }
 
+    /// [`Writer::drain`], for no longer than `most`: whether everything is done.
+    fn drained_within(&self, most: Duration) -> bool {
+        let _stall = crate::stall::inside(crate::stall::Doing::Saving);
+        let left = |state: &mut State| self.thread.is_some() && (!state.queue.is_empty() || state.busy.is_some());
+        let state = self.shared.lock();
+        let waited = self.shared.changed.wait_timeout_while(state, most, left);
+        !waited.unwrap_or_else(std::sync::PoisonError::into_inner).1.timed_out()
+    }
+
+    /// The files handed over to be saved and not written yet: the one being written, then those waiting.
+    fn unwritten(&self) -> Vec<PathBuf> {
+        let state = self.shared.lock();
+        let waiting = state.queue.iter().filter_map(|task| match task {
+            Task::Save { save, .. } => Some(&save.path),
+            Task::Job { .. } => None,
+        });
+        state.busy.iter().flatten().chain(waiting).cloned().collect()
+    }
+
     /// Writes a file's waiting saves before anything else, and waits for them (and for one of it
     /// being written now): for reading the file straight after. What was handed over before them
     /// for the same file goes first, as ever (an import's undo deletes the song's file, and its
@@ -419,6 +440,94 @@ impl Writer {
             state = self.shared.wait(state);
         }
     }
+}
+
+/// The files a quit has waited for longer than [`LEAVE_WITHIN`], each named for the next start
+/// (`last_run::not_saved`), should the app be ended before it is written, until it is.
+#[derive(Default)]
+pub struct Slow {
+    named: Vec<(PathBuf, String)>,
+    looked: Option<Instant>,
+}
+
+impl Slow {
+    /// The most named at once: an import may have thousands left.
+    const MOST: usize = 50;
+    /// How often it is looked which are written by now.
+    const EVERY: Duration = Duration::from_secs(1);
+
+    /// Names what `writer` still holds of a quit that began at `since`, by `name`, and takes back what
+    /// is written by now. To be asked before what the writer did is taken in: a save that failed is
+    /// named, or kept in "Not saved", there ([`Slow::forget`]).
+    pub fn look(&mut self, writer: &Writer, since: Instant, name: impl Fn(&Path) -> String) {
+        if since.elapsed() < LEAVE_WITHIN {
+            return;
+        }
+        let idle = writer.is_idle();
+        if !idle && self.looked.is_some_and(|at| at.elapsed() < Slow::EVERY) {
+            return;
+        }
+        self.looked = Some(Instant::now());
+        let held = writer.unwritten();
+        let (named, written): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.named).into_iter().partition(|(path, _)| held.contains(path));
+        let first = named.is_empty() && written.is_empty();
+        self.named = named;
+        for (_, name) in written {
+            // (Two songs may have one title.)
+            if !self.named.iter().any(|(_, still)| *still == name) {
+                last_run::saved(&name);
+            }
+        }
+        for path in held {
+            if self.named.len() >= Slow::MOST {
+                break;
+            }
+            if !self.named.iter().any(|(named, _)| *named == path) {
+                let name = name(&path);
+                last_run::not_saved(&name);
+                self.named.push((path, name));
+            }
+        }
+        if first && let Some((_, name)) = self.named.first() {
+            let more = writer.left().saturating_sub(1);
+            crate::applog::problem("saving", &format!("quitting still waits for {name} and {more} more"));
+        }
+    }
+
+    /// Waits until `writer` has done everything, naming what it holds meanwhile ([`Slow::look`]);
+    /// `meanwhile` is done each time it has looked.
+    pub fn drain(&mut self, writer: &Writer, since: Instant, name: impl Fn(&Path) -> String, meanwhile: impl Fn()) {
+        loop {
+            let left = LEAVE_WITHIN.saturating_sub(since.elapsed());
+            let done = writer.drained_within(if left.is_zero() { Slow::EVERY } else { left });
+            self.look(writer, since, &name);
+            if done {
+                return;
+            }
+            if since.elapsed() >= LEAVE_WITHIN {
+                meanwhile();
+            }
+        }
+    }
+
+    /// A save of `path` failed for good, and what became of it is said by itself: its name isn't taken
+    /// back.
+    pub fn forget(&mut self, path: &Path) {
+        self.named.retain(|(named, _)| named != path);
+    }
+
+    /// The files named.
+    pub fn files(&self) -> impl Iterator<Item = &Path> {
+        self.named.iter().map(|(path, _)| path.as_path())
+    }
+}
+
+/// How the notices list what a quit still waits for: the first few.
+pub fn listed(names: &[String]) -> String {
+    const SHOWN: usize = 5;
+    let more = if names.len() > SHOWN { ", \u{2026}" } else { "" };
+    format!("{}{more}", names[..names.len().min(SHOWN)].join(", "))
 }
 
 /// How long song, theme and playlist edits wait for changes to pause.
@@ -828,6 +937,73 @@ mod tests {
 
     fn quiet() -> Writer {
         Writer::spawn(Box::new(|| {}), None)
+    }
+
+    /// A quit names each file the writer still holds after its limit, for the notices and for the next
+    /// start (should the app be ended before it is written), and takes each name back once it is; one
+    /// whose save failed for good keeps its name.
+    #[test]
+    fn a_quit_names_what_the_writer_still_holds_until_it_is_written() {
+        let dir = TempDir::new("slow-quit");
+        let [stuck, behind, fails] =
+            ["slow-stuck", "slow-behind", "slow-fails"].map(|name| dir.0.join(format!("{name}.sppres")));
+        let name = |path: &Path| path.file_stem().unwrap().to_string_lossy().into_owned();
+        let named =
+            || -> Vec<String> { last_run::lost().into_iter().filter(|name| name.starts_with("slow-")).collect() };
+        let writer = quiet();
+        let (answer, answers) = mpsc::channel::<()>();
+        writer.write(Save::new(stuck.clone(), Kind::Song, Guard::Any, move || {
+            let _ = answers.recv();
+            b"stuck".to_vec()
+        }));
+        writer.write(Save::new(behind.clone(), Kind::Song, Guard::Any, || b"behind".to_vec()));
+        // (A folder is in its way.)
+        std::fs::create_dir(&fails).unwrap();
+        writer.write(Save::new(fails.clone(), Kind::Song, Guard::Any, || b"fails".to_vec()));
+        writer.then(vec![], || Ok(()));
+
+        let mut slow = Slow::default();
+        slow.look(&writer, Instant::now(), name);
+        assert!(slow.files().next().is_none() && named().is_empty(), "not before its limit");
+        let since = Instant::now();
+        let looks = std::cell::Cell::new(0);
+        let seen = std::cell::RefCell::new(Vec::new());
+        std::thread::scope(|scope| {
+            let (tell, told) = mpsc::channel::<()>();
+            scope.spawn(move || {
+                let _ = told.recv();
+                drop(answer);
+            });
+            slow.drain(&writer, since, name, || {
+                looks.set(looks.get() + 1);
+                if looks.get() == 1 {
+                    seen.borrow_mut().extend(named());
+                }
+                let _ = tell.send(());
+            });
+        });
+        assert!(since.elapsed() >= LEAVE_WITHIN);
+        assert_eq!(seen.into_inner(), ["slow-stuck", "slow-behind", "slow-fails"]);
+        assert!(named().is_empty(), "all are done: {:?}", named());
+        assert!(slow.files().next().is_none());
+        assert_eq!(std::fs::read(&stuck).unwrap(), b"stuck");
+        assert_eq!(std::fs::read(&behind).unwrap(), b"behind");
+
+        // Named, then lost for good: the name stays, though the writer holds it no more.
+        last_run::not_saved("slow-fails");
+        slow.named.push((fails.clone(), "slow-fails".to_owned()));
+        slow.forget(&fails);
+        slow.look(&writer, since, name);
+        assert_eq!(named(), ["slow-fails"]);
+        last_run::saved("slow-fails");
+    }
+
+    #[test]
+    fn a_quits_notice_lists_the_first_few_it_waits_for() {
+        let names: Vec<String> = (1..=6).map(|n| n.to_string()).collect();
+        assert_eq!(listed(&names[..2]), "1, 2");
+        assert_eq!(listed(&names[..5]), "1, 2, 3, 4, 5");
+        assert_eq!(listed(&names), "1, 2, 3, 4, 5, \u{2026}");
     }
 
     #[test]
