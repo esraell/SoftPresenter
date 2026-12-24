@@ -3934,17 +3934,19 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   huge middle;
   from 1440 × 900 down to 1100 × 700 nothing changes. **A window smaller than 1100 × 700 points**
   (the layout's least size; a laptop of 1366 × 768 opens at 1302 × 632, one of 1920 × 1080 at 150%
-  at 1232 × 600) draws the whole layout smaller, in the same steps, down to 80%, whatever is
-  chosen here: 90% on the first of those laptops, 85% on the second. The window itself is never
-  smaller than 880 × 560 points, the least layout at 80%, where the display has room for that; on
-  a display that hasn't (1920 × 1080 at 175% or 200%) the right column's keys are lower and
-  closer and the preview's picture smaller, so the layer keys, Clear All and the tool tabs' keys
-  stay whole. Or a fixed **100%**, **125%**, **150%** or **175%**,
+  at 1232 × 600) is drawn smaller under Automatic, in the same steps, down to 90%: 90% on both of
+  those laptops, 95% on a 1440 × 900 MacBook. A size chosen here is never made smaller for it.
+  The names on the layer keys, the tool tabs' keys and the top bar's keys stay 10 points or more
+  on the screen. Where the layout is still lower than 700 points, the right column's keys are
+  lower and closer and the preview's picture smaller, so the tools under Clear All keep their
+  room. The window itself is never smaller than 950 × 540 points where the display has room for
+  that, as it opens and when its edge is dragged; on a display that hasn't (1920 × 1080 at 175%
+  or 200%) it is as large as the display holds, and the layer keys and Clear All stay whole. Or a fixed **100%**, **125%**, **150%** or **175%**,
   never more than keeps the window's layout at its least size (1100 × 700 points): the row says
   what it draws at now ("Now 110%, as large as the main window has room for"). Or a smaller
   **80%** or **90%**, for a window where everything looks too big (full screen on a 1080p
-  display, say): what was chosen in any window with room for its least layout at that size (80%
-  always), since the layout then has more room (a 1920 × 1080 window at 80% is laid out 2400 × 1350 points); the slides' thumbnails
+  display, say): always what was chosen, whatever the window's size, since the layout then has
+  more room (a 1920 × 1080 window at 80% is laid out 2400 × 1350 points); the slides' thumbnails
   and the previews keep their usual size, so the window shows fewer of their pixels than they
   have and they stay sharp. It is the
   toolkit's own zoom: the words are drawn afresh at the new size, never stretched, and the
