@@ -188,11 +188,17 @@ impl SongOrder {
 /// for All Songs), what was typed in the filter, the order chosen, and the kind listed.
 pub type SongListFrom = (u64, Option<Vec<String>>, String, SongOrder, ListKind);
 
+/// What the libraries' counts were made from: the songs, the keys of those whose file can't be read,
+/// and each library's songs by key.
+pub type LibraryCountsFrom = (u64, Vec<String>, Vec<Vec<String>>);
+
 /// The lists the window keeps.
 #[derive(Default)]
 pub struct Lists {
     pub songs: SongsSeen,
     pub song_list: Kept<SongListFrom, SongList>,
+    /// How many of each library's songs are here, in the libraries' order.
+    pub library_counts: Kept<LibraryCountsFrom, Vec<usize>>,
     /// The playlist in front, in the left column: for each item, the song it names (by place)
     /// and the library that song is in.
     pub playlist_rows: Kept<PlaylistRowsFrom, PlaylistRows>,
