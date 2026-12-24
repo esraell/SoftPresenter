@@ -5892,6 +5892,7 @@ mod tests {
     /// output comes at 8 s. Its pictures keep to the computer's clock throughout.
     fn plays_on_with_no_sound_output(test: &str, first: Option<u32>) {
         let Some((dir, path)) = numbered_video(test, 4, Some(4), false) else { return };
+        let _plays = crate::sound::tests::plays_into_the_mix();
         let outputs = crate::sound::tests::Fake::default();
         outputs.change(first, None);
         let stop = AtomicBool::new(false);
@@ -5922,6 +5923,7 @@ mod tests {
             gone,
         };
         let (seen, sought_at, by_first, by_second, still_gone) = std::thread::scope(|scope| {
+            let stops = crate::sound::tests::Stops(&stop);
             scope.spawn(|| outputs.play_on(&stop));
             let stand_in = outputs.clone();
             scope.spawn(move || {
@@ -5949,7 +5951,7 @@ mod tests {
             });
             let still_gone = player.told(|told| told.problem.clone());
             drop(player);
-            stop.store(true, Ordering::Relaxed);
+            drop(stops);
             (seen, sought.unwrap(), outputs.played(1), outputs.played(2), still_gone)
         });
         let _ = std::fs::remove_dir_all(&dir);

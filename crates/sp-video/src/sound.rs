@@ -1535,6 +1535,8 @@ impl rodio::Source for Tap {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::{RwLock, RwLockReadGuard};
+
     use super::*;
 
     /// The computer's outputs, for a test: which there are, which it sends sound to, which
@@ -1573,11 +1575,30 @@ pub(crate) mod tests {
         pub(crate) static STAND_IN: std::cell::RefCell<Option<Fake>> = const { std::cell::RefCell::new(None) };
     }
 
+    /// The app's one mix takes what every [`Tap`] of this program plays, whichever test's it is.
+    /// A test that plays something shares this; the one that listens to the mix has it alone.
+    static MIX: RwLock<()> = RwLock::new(());
+
+    /// For a test that plays into the app's one mix, as long as it does.
+    pub(crate) fn plays_into_the_mix() -> RwLockReadGuard<'static, ()> {
+        MIX.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Stops the stand-in's outputs ([`Fake::play_on`]) as it is dropped, so that a test that
+    /// fails says so, and doesn't wait for good for the thread playing them.
+    pub(crate) struct Stops<'a>(pub(crate) &'a AtomicBool);
+
+    impl Drop for Stops<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
     pub(super) struct FakeStream(Fake, usize);
 
     impl Drop for FakeStream {
         fn drop(&mut self) {
-            let mut outputs = self.0.0.lock().unwrap();
+            let mut outputs = self.0.outputs();
             let at = outputs.open.iter().position(|open| open.serial == self.1).expect("open");
             let closed = outputs.open.remove(at);
             outputs.closed.push(closed.device);
@@ -1591,7 +1612,7 @@ pub(crate) mod tests {
         const STALLED_LOOKS: Option<u32> = Some(20);
 
         fn default_output(&mut self) -> Option<u32> {
-            self.0.lock().unwrap().default
+            self.outputs().default
         }
 
         fn may_open(&mut self) -> bool {
@@ -1601,7 +1622,7 @@ pub(crate) mod tests {
         fn stays(&mut self) {}
 
         fn open(&mut self, form: Option<Form>, _any: bool, broken: &Broken) -> Result<Opened<FakeStream>, String> {
-            let mut outputs = self.0.lock().unwrap();
+            let mut outputs = self.outputs();
             let device = outputs.default.ok_or("there is none")?;
             outputs.opened.push((device, Instant::now()));
             if outputs.refuse.contains(&device) {
@@ -1616,7 +1637,7 @@ pub(crate) mod tests {
         }
 
         fn play(stream: &FakeStream, what: Reader) {
-            let mut outputs = stream.0.0.lock().unwrap();
+            let mut outputs = stream.0.outputs();
             let open = outputs.open.iter_mut().find(|open| open.serial == stream.1).expect("open");
             // As the sound library adds it: through its mixer, converted if it must be.
             let (mixer, mixed) = rodio::mixer::mixer(open.form.channels, open.form.rate);
@@ -1626,10 +1647,15 @@ pub(crate) mod tests {
     }
 
     impl Fake {
+        /// The outputs, also after a test failed while it held them.
+        fn outputs(&self) -> std::sync::MutexGuard<'_, Outputs> {
+            self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
         /// Plays every open output up to now, as sound cards do, until told to stop.
         pub(crate) fn play_on(&self, stop: &AtomicBool) {
             while !stop.load(Ordering::Relaxed) {
-                let mut outputs = self.0.lock().unwrap();
+                let mut outputs = self.outputs();
                 let mut heard = Vec::new();
                 for open in outputs.open.iter_mut().filter(|open| !open.dead) {
                     let due = (open.at.elapsed().as_secs_f64() * f64::from(open.form.rate)) as u64;
@@ -1718,8 +1744,10 @@ pub(crate) mod tests {
 
     /// Runs `script` with an output kept open on the computer's stand-in, its outputs playing.
     fn with_keeper(fake: &Fake, script: impl FnOnce(&rodio::mixer::Mixer, &Gone)) {
+        let _plays = plays_into_the_mix();
         let stop = AtomicBool::new(false);
         std::thread::scope(|scope| {
+            let stops = Stops(&stop);
             scope.spawn(|| fake.play_on(&stop));
             let (tell, answer) = std::sync::mpsc::sync_channel(1);
             let (hold, held) = std::sync::mpsc::sync_channel::<()>(0);
@@ -1733,10 +1761,22 @@ pub(crate) mod tests {
             script(&mixer, &gone);
             drop(hold);
             keeper.join().unwrap();
-            stop.store(true, Ordering::Relaxed);
+            drop(stops);
         });
         let outputs = fake.0.lock().unwrap();
         assert!(outputs.open.is_empty(), "let go, every output is closed");
+    }
+
+    /// A script that fails, here while it holds the outputs, ends the test and says why.
+    #[test]
+    #[should_panic(expected = "failed on purpose")]
+    fn a_script_that_fails_ends_its_test() {
+        let fake = Fake::default();
+        fake.change(Some(1), None);
+        with_keeper(&fake, |_, _| {
+            let outputs = fake.0.lock().unwrap();
+            assert!(outputs.open.is_empty(), "failed on purpose");
+        });
     }
 
     fn until(what: &str, mut done: impl FnMut() -> bool) {
@@ -1983,6 +2023,7 @@ pub(crate) mod tests {
     /// pace: ten minutes of it take ten minutes of sound, to the frame.
     #[test]
     fn sound_moved_to_an_output_of_another_rate_keeps_its_pace() {
+        let _plays = plays_into_the_mix();
         let (mixer, mixed) = rodio::mixer::mixer(2, RATE);
         let kept = Kept::new(Tap::new(mixed, 2, RATE, false), 2, RATE);
         let counted = Counted::new(false);
@@ -2019,6 +2060,7 @@ pub(crate) mod tests {
     /// with its pictures). Whole frames only, and only so much of a long gap.
     #[test]
     fn what_a_broken_output_missed_is_let_go_so_its_sound_keeps_its_place() {
+        let _plays = plays_into_the_mix();
         struct Counting(Arc<AtomicU64>);
         impl Iterator for Counting {
             type Item = f32;
@@ -2354,6 +2396,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_tap_passes_every_sample_on_as_it_is_and_plays_silence_when_nothing_does() {
+        let _plays = plays_into_the_mix();
         // What an output plays goes through the tap on its way to the sound card: the very
         // same samples come out, in order, whether or not anybody wants a copy.
         let (mixer, mixed) = rodio::mixer::mixer(2, 44_100);
@@ -2369,6 +2412,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_test_copys_speakers_get_silence_while_the_sound_still_plays_through() {
+        let _plays = plays_into_the_mix();
         // In a test copy the sound card hears nothing, though the sound plays on as before:
         // the mixer is read sample by sample, at the same pace, and nothing is left behind.
         let (mixer, mixed) = rodio::mixer::mixer(2, 44_100);
@@ -2428,7 +2472,9 @@ pub(crate) mod tests {
 
     #[test]
     fn listeners_are_handed_the_mix_while_they_want_it_and_nothing_is_copied_while_none_does() {
-        // The app's one mix, with its thread: this is the only test that uses it.
+        // The app's one mix, with its thread: this is the only test that listens to it, and
+        // nothing else may play into it meanwhile.
+        let _alone = MIX.write().unwrap_or_else(PoisonError::into_inner);
         let (on, (tx, heard)) = (Arc::new(AtomicBool::new(false)), channel());
         let feed = Feed::new();
         assert!(!Feed::wanted(), "nobody listens yet");
