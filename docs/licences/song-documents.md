@@ -13,10 +13,11 @@ definitions published by greyshirtguy at
 [github.com/greyshirtguy/ProPresenter7-Proto](https://github.com/greyshirtguy/ProPresenter7-Proto),
 under the MIT licence. Their author says that he reverse-engineered them as a user of the program,
 speaks of extracting them, and says that a tool run on the program's own files now does it more
-easily. So the numbers were, at least in part, taken out of the program, by others. SoftPresenter
-uses only the published numbers and names: no code was taken, the definitions themselves are not
-copied into this repository, and we never opened the program or took it apart ourselves. The reader
-is SoftPresenter's own code and reads only the fields it needs.
+easily. So the numbers were, at least in part, taken out of the program, by others. The reader takes
+from these definitions only the numbers and names: it is SoftPresenter's own code, and the
+definitions themselves are not copied into this repository. It was written from what is published
+and from what this page says was seen in documents and bundles; nothing in this work looked inside
+the program or its own files.
 
 The reader also reads which picture or video each slide shows and where its file is (the media
 action, its media element, what that element says it is, and its address), and the boxes on its
@@ -42,9 +43,9 @@ A `.proBundle` is an ordinary zip file holding a `.pro` document and the picture
 uses. That much, and the two ways the files inside are named (the whole path the file had on the
 computer it came from, for a bundle the program exports; a bare file name, for one other tools
 write), and that exported archives give the place of their ZIP64 end record wrongly, come from
-public descriptions by people who read the files as users: the prose format notes of the
-MIT-licensed propresenter7-php-lib project, and an open-source presentation program's notes
-that it unpacks bundles as zip files. No code was copied from either.
+public descriptions: the prose format notes of the MIT-licensed propresenter7-php-lib project, and
+an open-source presentation program's notes that it unpacks bundles as zip files. The reader takes
+only these facts from them.
 
 That a bundle can hold several `.pro` documents side by side, with folders named `Media` and
 `PDF` beside them, and no record of an order beyond the order of its entries, was learnt on
@@ -65,13 +66,13 @@ library across (the owner's decision, 23 December 2026). The field numbers are f
 definitions, looked up that day in the files `playlist`, `propresenter`, `planningCenter`, `cue` and
 `url` of the folder `Proto 19beta` on the project's branch `master`, whose last commit was 0307b58; for
 playlists `Proto 7.16` has the same numbers and lacks only the name of the order an item asks for.
-They were compared with the files as published the same day, and agree. Two other projects have the
-same numbers, propresenter7-php-lib and pro-crud, but both say they took them from this one, so they
-are no second proof of them.
+Two other projects have the same definitions, propresenter7-php-lib and pro-crud, but both say they
+took them from this one, so they are no second proof of the numbers.
 That the three files hold the same outer message is from pro-crud's notes (MIT); that an exported
-playlist's list was seen without that message, and that its songs give the order's name, from
-propresenter7-php-lib's (MIT). The two differ on the first, so both forms are read. Facts only: no
-code or text was copied, and the tests make their own files. No real file has been tried.
+playlist's list comes without that message, and that its songs give the order's name, from
+propresenter7-php-lib's (MIT). The two differ on the first, so both forms are read. The reader takes
+only these facts from them. The tests make their own files; when this was written, no playlist file
+saved by the program had been tried.
 
 ## Which library is there
 
@@ -80,10 +81,9 @@ Find songs on this computer also says which ProPresenter libraries a computer or
 and looks at names and times only; it opens none of the files, and never the database version 22
 keeps its songs in. Where each version keeps its library, and what the folders in it are called, are
 facts learnt on 23 December 2026 from the maker's own support pages (Documents up to version 19;
-the place on Windows from version 20) and from the notes and code of open-source projects whose
-authors use the program: pro-crud (MIT) and propresenter-garage (GPL version 3; facts only) for the
+the place on Windows from version 20) and from the notes and code of open-source projects: pro-crud (MIT) and propresenter-garage (GPL version 3; facts only) for the
 folders and for version 22, and Churchfront Screens (Apache-2.0), the only one found to name the
-place of versions 20 and 21 on a Mac. No code or text was copied from any of them. A place only one
+place of versions 20 and 21 on a Mac. Only these facts are taken from them. A place only one
 project names is said to be found, not confirmed.
 
 ProPresenter is a trademark of Renewed Vision, LLC. SoftPresenter is not affiliated with or
@@ -133,7 +133,7 @@ slide's part and a marked empty one starts the next slide, and where the files a
 facts about the format; none of their code or text was copied. How each of those projects learnt
 them was not looked into.
 
-We did not open or study the EasyWorship program, and no database of anyone's is in this
+Nothing in this work looked inside the EasyWorship program, and no database of anyone's is in this
 repository: the tests make their own, with words written for them. The files are read with
 SoftPresenter's own SQLite reader (above). They are only ever read; SoftPresenter never writes the
 format. EasyWorship is a trademark of its owner, which has nothing to do with SoftPresenter; it is
