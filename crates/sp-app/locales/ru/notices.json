@@ -1,5 +1,5 @@
 {
-  "_note": "Russian; see topbar.json. The notices list (its button, Clear All, Reload and Keep mine, the strip under a song changed outside), and everything put in a notice or a refusal cue: imports, song packs, bundles, presentations, themes and versions, the library's moves and saves, errors shown in the window, the Settings and Screens windows' titles. A file's name usually leads with a colon («{name}: …») so it never has to take a case; «» only where the English quotes a name (the code quotes some names itself).",
+  "_note": "Russian; see topbar.json. The notices list (its button, Clear All, Reload and Keep mine, the strip under a song changed outside), and everything put in a notice or a refusal cue: imports, song packs, bundles, presentations, themes and versions, the library's moves and saves, errors shown in the window, the Settings and Screens windows' titles. A file's name usually leads with a colon («{name}: …») so it never has to take a case; «» only where the English quotes a name (the code quotes some names itself). notices.capture.refused changed on 23 December 2026 and is not yet read by a native speaker.",
   "notices.ask.reload": "Перечитать",
   "notices.ask.keep_mine": "Оставить мою",
   "notices.button.question": "Есть вопрос: нажмите, чтобы ответить",
@@ -489,7 +489,7 @@
   "notices.capture.no_picture": "Устройство {source} не дало изображение за две секунды, и экраны продолжили без него. Оно появится, как только поступит изображение.",
   "notices.capture.open_failed": "SoftPresenter не смог открыть камеру {name}: {reason}",
   "notices.capture.in_use": "Камеру использует другое приложение. Закройте его и попробуйте снова.",
-  "notices.capture.refused": "Доступ к камере запрещён. Разрешите SoftPresenter использовать камеру в настройках конфиденциальности.",
+  "notices.capture.refused": "Доступ к камере запрещён. Разрешите SoftPresenter использовать камеру за компьютером, в настройках конфиденциальности.",
   "notices.capture.details_missing": "Windows не смогла найти сведения о камере. Закройте другие приложения, которые используют камеру, затем отключите её и подключите снова.",
   "notices.capture.keep_trying": "Камера остаётся выбранной для показа на экранах, и SoftPresenter продолжает попытки её открыть.",
   "notices.capture.keep_trying_preview": "Камера остаётся выбранной только для предпросмотра, и SoftPresenter продолжает попытки её открыть.",

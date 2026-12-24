@@ -657,6 +657,8 @@ mod tests {
         "canva disconnect --yes",
         "canva retry",
         "notices answer 3 keychain:try-again",
+        "notices answer 3 camera:settings",
+        "notices answer 3 camera:restart",
         "NOTICES ANSWER 3 Keychain:Try-Again",
         "remote certificate new",
         "update install",

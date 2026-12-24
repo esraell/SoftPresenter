@@ -470,6 +470,8 @@ pub struct HomeState {
     pub ndi_media_tiles: Vec<sp_model::Uuid>,
     /// The window that chooses a video input, while it is open.
     pub choosing_input: Option<crate::video_inputs::Choosing>,
+    /// Whether the cameras may be used, and what stands in the way (`camera_access`).
+    pub camera: crate::camera_access::Help,
     /// Cameras whose cards are in sight in Add Video Input.
     pub visible_capture_cards: Vec<String>,
     /// The video input on the Media layer, for the rows under the preview.
@@ -2781,6 +2783,7 @@ impl Default for HomeState {
             video_wanted: None,
             ndi_media_tiles: Vec::new(),
             choosing_input: None,
+            camera: crate::camera_access::Help::default(),
             move_offer: None,
             visible_capture_cards: Vec::new(),
             input_live: None,

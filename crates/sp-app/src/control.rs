@@ -1588,6 +1588,8 @@ fn camera_word(state: &sp_capture::State) -> &'static str {
         State::NotConnected | State::Failed(Problem::MissingDevice) => "not_connected",
         State::Failed(Problem::InUse) => "in_use",
         State::Failed(Problem::Refused) => "access_denied",
+        State::Failed(Problem::Restricted) => "access_restricted",
+        State::Failed(Problem::NotAnswered) => "access_asking",
         State::Failed(Problem::UnsupportedFormat) => "unsupported_format",
         State::Failed(Problem::Unavailable | Problem::NoMediaFoundation) => "not_supported",
         State::Failed(Problem::DetailsNotFound | Problem::Windows(_) | Problem::Other(_)) => "failed",
@@ -3060,8 +3062,9 @@ Notices (the list under the status button)
   notices answer N ANSWER      answer question N with one of its answers (outside:reload,
                                outside:keep, mirror:allow, mirror:deny, drop:add,
                                drop:library), as its button does; keychain:try-again is the
-                               Try Again on the entry about saved sign-ins, and agent:allow or
-                               agent:deny an AI assistant's question (at the computer)
+                               Try Again on the entry about saved sign-ins, camera:settings
+                               Open Camera Settings, and agent:allow or agent:deny an AI
+                               assistant's question (at the computer)
   notices seen | notices clear mark every entry seen, as closing the list does | Clear All
                                (a question stays until it is answered)
 
@@ -4953,7 +4956,10 @@ impl crate::App {
         match args.get(1).map(|w| w.to_lowercase()).as_deref() {
             None => {
                 let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-                let entries = state.notices.to_vec();
+                let mut entries = state.notices.to_vec();
+                if self.outside_call() {
+                    entries = entries.iter().map(crate::notices::Notice::for_elsewhere).collect();
+                }
                 let lines: Vec<String> = entries
                     .iter()
                     .map(|notice| {
@@ -4990,6 +4996,9 @@ impl crate::App {
                 };
                 if answer.eq_ignore_ascii_case(crate::notices::keychain::RETRY) {
                     return self.notices_keychain_again(id);
+                }
+                if let Some(act) = crate::camera_access::Act::of(answer) {
+                    return self.answer_camera(id, act);
                 }
                 let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
                 let (what, reload) = state

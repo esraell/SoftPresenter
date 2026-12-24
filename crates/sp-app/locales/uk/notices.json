@@ -1,5 +1,5 @@
 {
-  "_note": "Ukrainian; see topbar.json and docs/translating.md. The notices list (Сповіщення: its button, Очистити все, Перечитати and Залишити мою, the strip under a song changed outside), and everything put in a notice or a refusal cue: imports, song packs and bundles (both пакет пісень, as the import menu says), presentations, themes and versions, the library's moves and saves, errors shown in the window, the Settings and Screens windows' titles. The language names (notices.catalog.lang.*) are only ever said as «пісні {language}», so they are written in the instrumental (українською, англійською). Counts given by tf (no plural form) are put after a colon or in brackets («пісень: 12»), which reads right for any number. The Trash is Смітник, as on a Mac; System Settings pages use Apple's Ukrainian names.",
+  "_note": "Ukrainian; see topbar.json and docs/translating.md. The notices list (Сповіщення: its button, Очистити все, Перечитати and Залишити мою, the strip under a song changed outside), and everything put in a notice or a refusal cue: imports, song packs and bundles (both пакет пісень, as the import menu says), presentations, themes and versions, the library's moves and saves, errors shown in the window, the Settings and Screens windows' titles. The language names (notices.catalog.lang.*) are only ever said as «пісні {language}», so they are written in the instrumental (українською, англійською). Counts given by tf (no plural form) are put after a colon or in brackets («пісень: 12»), which reads right for any number. The Trash is Смітник, as on a Mac; System Settings pages use Apple's Ukrainian names. notices.capture.refused changed on 23 December 2026 and is not yet read by a native speaker.",
   "notices.ask.reload": "Перечитати",
   "notices.ask.keep_mine": "Залишити мою",
   "notices.button.question": "Чекає запитання: клацніть, щоб відповісти",
@@ -489,7 +489,7 @@
   "notices.capture.no_picture": "Пристрій {source} не дав зображення за дві секунди, і екрани продовжили без нього. Воно зʼявиться, щойно надійде зображення.",
   "notices.capture.open_failed": "SoftPresenter не зміг відкрити камеру {name}: {reason}",
   "notices.capture.in_use": "Камеру використовує інша програма. Закрийте її та спробуйте ще раз.",
-  "notices.capture.refused": "Доступ до камери заборонено. Дозвольте SoftPresenter використовувати камеру в налаштуваннях конфіденційності.",
+  "notices.capture.refused": "Доступ до камери заборонено. Дозвольте SoftPresenter використовувати камеру за компʼютером, у налаштуваннях конфіденційності.",
   "notices.capture.details_missing": "Windows не змогла знайти відомості про камеру. Закрийте інші програми, які використовують камеру, відʼєднайте її та підʼєднайте знову.",
   "notices.capture.keep_trying": "Камера залишається вибраною для показу на екранах, і SoftPresenter продовжує спроби її відкрити.",
   "notices.capture.keep_trying_preview": "Камера залишається вибраною лише для попереднього перегляду, і SoftPresenter продовжує спроби її відкрити.",

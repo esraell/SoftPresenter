@@ -1693,6 +1693,17 @@ fn restart_now(
     None
 }
 
+/// For a restart asked for something else than an update (the camera's permission): a version the
+/// operator said yes to goes in on the way, and its helper starts SoftPresenter again. False when
+/// there is none, or it couldn't be started: nothing starts the app again then.
+pub(crate) fn restart_with_agreed() -> bool {
+    fetch::agreed().is_some()
+        && fetch::start_install(install::Then::StartAgain).unwrap_or_else(|why| {
+            crate::applog::problem("update", &format!("the update could not be started: {why}"));
+            false
+        })
+}
+
 /// Keeps what is on the screens for every reader (`seen`); when it changed, `redraw` draws the
 /// windows that say it again.
 fn keep_on_screen(seen: &Seen, up: crate::on_screen::OnScreen, redraw: impl FnOnce()) {

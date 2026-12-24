@@ -397,8 +397,13 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   Control. `media show` shows an input tile as any other item. Its
   reply for a camera or capture card names what came of it in `data.camera`: `showing`,
   `no_picture_yet` (after 5 seconds), `not_opened` (nothing shows the media layer now), or, with
-  `ok` false, `not_connected`, `in_use`, `access_denied`, `unsupported_format`, `not_supported`,
-  `failed` or `taken_off`.
+  `ok` false, `not_connected`, `in_use`, `access_denied`, `access_restricted` (whoever manages
+  the computer doesn't allow cameras), `access_asking` (the computer is asking the person now),
+  `unsupported_format`, `not_supported`, `failed` or `taken_off`. `inputs`, `media input add` and
+  `media input set` (for a camera) say in `data.camera_access` whether SoftPresenter may use the
+  computer's cameras: `allowed`, `not_asked`, `asking`, `denied`, `restricted` or `unknown` (not
+  looked at yet, or a system that doesn't say); where it may not, the text says so too, and that
+  it is changed at the computer.
 - **The show keys, read:** `keys` lists what each key that runs the show does, the key layout
   and the click. Setting them (`keys set`, `add`, `remove`, `reset`, `layout`, `click`) is kept
   with the settings, so it needs Control.
@@ -990,8 +995,9 @@ Refused before they reach the app, with words saying so (read as the app would r
 - **keys, sign-ins and links**: `voxlive connect|disconnect|retry`, `canva
   connect|import|disconnect|retry`, `canva presentation`, and the notices' Try Again on saved
   sign-ins (`notices answer N keychain:try-again`): reading a kept sign-in again may have macOS
-  ask the person at the computer (`canva stop` is open to a page signed in with the password and
-  to a room phone);
+  ask the person at the computer; and the notice's keys about the camera (`notices answer N
+  camera:…`), which open the computer's settings or restart the app (`canva stop` is open to a
+  page signed in with the password and to a room phone);
 - **downloads and removals of the song catalog**: `catalog download|check|remove|sizes` (each
   fetches from the internet or takes songs off the computer); `catalog search`, `list`, `add`,
   `newer`, `use-newer` and `keep-mine` are open;

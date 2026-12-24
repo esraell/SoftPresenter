@@ -8205,6 +8205,9 @@ pub fn show_media_item(show: &Show, state: &mut HomeState, index: usize, command
         }
         return;
     }
+    if item.ndi_source().is_some_and(crate::ndi_in::is_capture) {
+        state.camera.asked_for();
+    }
     match crate::announcements::for_media(state, item) {
         Some(click) => state.announcement_click = Some(click),
         None => commands.push(Command::ShowMedia(index)),

@@ -1363,12 +1363,30 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     program holds it), Not allowed (the hover says where to allow the camera: System Settings,
     Privacy & Security, Camera on a Mac; Settings, Privacy & security, Camera on Windows), or
     Can't be opened. For a device on the Media layer, the operator gets a notice with the reason
-    and `sp media show` reports an opening failure. The device stays selected and is tried again
+    and `sp media show` reports an opening failure. Cameras not allowed have one notice for all of them
+    (below). The device stays selected and is tried again
     every second while it is needed. The notice goes away when the picture arrives or the device
     is no longer needed on the Media layer. A device taken out and plugged into another socket is still
     the tile's, by its name, unless two with that name are connected.
-  - **On a Mac** the system asks once whether SoftPresenter may use the camera, the first time
-    a device is opened; the app says why in its Info.plist.
+  - **On a Mac** the system asks once whether SoftPresenter may use the camera: the first time
+    a device is opened (a camera's card in Add Video Input opens it) or added, never at start.
+    The app says why in its Info.plist.
+  - **Cameras not allowed.** Once refused, no app can bring the Mac's question up again; only the
+    system's settings change the answer. So Add Video Input says it with an **Open Camera
+    Settings** key, under the cards or, with none found, in their place, and one notice says the
+    same with the same key: when a camera's tile is clicked, one is added, or a camera on the
+    screens is refused. There is one notice however many cameras there are; cleared, it comes
+    back only when a person tries a camera again. The refused camera's card says NOT ALLOWED.
+    The key opens Privacy & Security, Camera on a Mac, and Privacy & security, Camera on Windows
+    (where "Let desktop apps access your camera" decides). The answer is looked at again when the
+    window comes to the front; allowed, the notice goes and the picture comes by itself, within
+    about a second. macOS may want the app quit and opened again first: still refused after a
+    visit to the settings, **Restart SoftPresenter** stands beside the key. With something on
+    screen it names what is up and asks once (Clear and Restart, or Cancel). Nothing restarts by
+    itself. Where whoever manages the Mac doesn't allow it, that is said, with no key; Windows
+    gives the same error for both, so there the key is offered and its page says who decides. A
+    page or an assistant is told to do it at the computer. Linux has no such question for
+    SoftPresenter, and no cameras yet.
   - **The delay is measured.** While a device is on the Media layer the log has two lines every
     ten seconds, under "capture": how long its pictures took from the driver's stamp to the
     program and to be made ready, and how long from being taken to being handed to the screens'

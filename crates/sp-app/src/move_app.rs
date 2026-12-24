@@ -187,6 +187,13 @@ fn bundle_of(program: &Path) -> Option<PathBuf> {
     program.ancestors().nth(3).filter(|path| path.extension().is_some_and(|ext| ext == "app")).map(Path::to_path_buf)
 }
 
+/// The app this program runs in, on a Mac: what starting it again opens.
+pub(crate) fn running_app() -> Option<PathBuf> {
+    static APP: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    APP.get_or_init(|| std::env::current_exe().ok().filter(|_| cfg!(target_os = "macos")).and_then(|at| bundle_of(&at)))
+        .clone()
+}
+
 /// For an app macOS runs translocated (`…/AppTranslocation/<id>/d/X.app`), the folder its
 /// original is mounted at (`…/AppTranslocation/<id>`).
 fn translocation_mount(bundle: &str) -> Option<&str> {
