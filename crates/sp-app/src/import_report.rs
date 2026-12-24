@@ -703,14 +703,28 @@ fn read(file: &Path) -> Option<Report> {
     (report.format == FORMAT).then_some(report)
 }
 
-/// The report at this place, 1 the newest; and how many are kept. Reads the disk.
+/// The report at this place, 1 the newest; and how many are kept. One that waits to be written counts as
+/// the others do: without it, the import before it would be taken for the newest. Reads the disk.
 pub fn at(folder: &Path, number: usize) -> (Option<Report>, usize) {
-    let files = files(folder);
-    (number.checked_sub(1).and_then(|at| files.get(at)).and_then(|file| read(file)), files.len())
+    let mut files = files(folder);
+    files.extend(not_written().iter().map(|(path, _)| path.clone()).filter(|path| path.parent() == Some(folder)));
+    files.sort_unstable_by(|a, b| b.file_name().cmp(&a.file_name()));
+    files.dedup();
+    // (Once it is written, the oldest goes.)
+    files.truncate(KEPT);
+    let report =
+        number.checked_sub(1).and_then(|at| files.get(at)).and_then(|file| waiting(file).or_else(|| read(file)));
+    (report, files.len())
 }
 
-/// The report of this id. Reads the disk.
+/// The report of this id, one that waits to be written too. Reads the disk.
 pub fn by_id(folder: &Path, id: Uuid) -> Option<Report> {
+    let waits = |(path, report): &&(PathBuf, Report)| report.id == id && path.parent() == Some(folder);
+    let waiting = not_written().iter().find(waits).map(|(_, report)| report.clone());
+    waiting.or_else(|| in_its_file(folder, id))
+}
+
+fn in_its_file(folder: &Path, id: Uuid) -> Option<Report> {
     let is_it = |file: &PathBuf| file.file_name().and_then(|name| name.to_str()).and_then(id_in) == Some(id);
     files(folder).iter().find(|file| is_it(file)).and_then(|file| read(file))
 }
@@ -741,6 +755,11 @@ fn not_written() -> std::sync::MutexGuard<'static, Vec<(PathBuf, Report)>> {
     NOT_WRITTEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The report that waits to be written to this file.
+fn waiting(file: &Path) -> Option<Report> {
+    not_written().iter().find(|(path, _)| path == file).map(|(_, report)| report.clone())
+}
+
 /// A new report's save, for the library's writer; `finish` puts in what is known only once the songs
 /// are written, on its thread. [`after_save`] comes after it.
 pub fn to_save(folder: &Path, report: Report, finish: impl FnOnce(&mut Report) + Send + 'static) -> Save {
@@ -759,9 +778,8 @@ pub fn to_save(folder: &Path, report: Report, finish: impl FnOnce(&mut Report) +
 /// The save of a report whose last one failed, as the report is when it is written. `None`: it is in its
 /// file.
 pub fn save_again(file: &Path) -> Option<Save> {
-    let of = |file: &Path| not_written().iter().find(|(path, _)| path == file).map(|(_, report)| report.clone());
-    let (path, now) = (file.to_path_buf(), of(file)?);
-    Some(save(path.clone(), move || bytes(&of(&path).unwrap_or(now)).unwrap_or_default()))
+    let (path, now) = (file.to_path_buf(), waiting(file)?);
+    Some(save(path.clone(), move || bytes(&waiting(&path).unwrap_or(now)).unwrap_or_default()))
 }
 
 fn save(file: PathBuf, content: impl FnOnce() -> Vec<u8> + Send + 'static) -> Save {
@@ -810,7 +828,7 @@ pub fn change(folder: &Path, id: Uuid, change: impl FnOnce(&mut Report)) -> std:
         change(report);
         return Ok(());
     }
-    let Some(mut report) = by_id(folder, id) else { return Ok(()) };
+    let Some(mut report) = in_its_file(folder, id) else { return Ok(()) };
     change(&mut report);
     write(folder, &report)
 }

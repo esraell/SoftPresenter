@@ -19737,7 +19737,7 @@ impl App {
             || !self.held_songs.is_empty()
             || !self.held_themes.is_empty()
             || !self.writer.is_idle()
-            || self.retries.any()
+            || self.retries.any_change()
             || self.savers().any(gear::here::Saver::unsaved)
             || self.running.as_ref().is_some_and(|running| {
                 let state = &running.home_state;

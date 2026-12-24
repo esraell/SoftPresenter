@@ -881,6 +881,11 @@ impl Retries {
         !self.files.is_empty()
     }
 
+    /// The same of what the operator made: an import's report is nothing of theirs.
+    pub fn any_change(&self) -> bool {
+        self.files.values().any(|retry| retry.kind != Kind::ImportReport)
+    }
+
     /// The files whose next try is due at `now` (all of them, `at_once`, as a quit begins); each
     /// is counted as on its way until it is written or fails again.
     pub fn due(&mut self, now: Instant, at_once: bool) -> Vec<Due> {
@@ -1614,10 +1619,15 @@ mod tests {
         let (song, theme) = (Path::new("/l/Songs/a.sppres"), Path::new("/l/Themes/b.sptheme"));
         let mut retries = Retries::default();
         let t0 = Instant::now();
+        let report = Path::new("/l/Imports/report.json");
+        retries.failed(report, t0, Kind::ImportReport, None, true);
+        assert!(retries.any() && !retries.any_change(), "an import's report is no change of the operator's");
+        retries.done(report);
         let backup = PathBuf::from("/l/Backup before tidying 2026-11-27");
         let due =
             |path: &Path, kind: Kind, keep_old_in| Due { path: path.to_path_buf(), kind, keep_old_in, import: false };
         assert!(retries.failed(song, t0, Kind::Song, Some(backup.clone()), false), "the first failure is told");
+        assert!(retries.any_change());
         assert_eq!(retries.next(), Some(t0 + Duration::from_secs(1)));
         assert!(retries.due(t0, false).is_empty(), "not yet");
         let at = t0 + Duration::from_secs(1);

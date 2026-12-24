@@ -558,6 +558,30 @@ mod tests {
     use super::*;
     use crate::find_songs::tests::Tree;
 
+    /// The newest import is taken back also while its report waits to be written, never the one before it.
+    #[test]
+    fn the_newest_import_is_the_one_taken_back_while_its_report_waits_to_be_written() {
+        let tree = Tree::new("report-waits");
+        let folder = tree.0.join("Imports");
+        let report = |when: i64| Report { id: Uuid::new_v4(), when, ..Report::default() };
+        let before: Vec<Report> = (1..=import_report::KEPT as i64).map(report).collect();
+        before.iter().for_each(|report| import_report::keep(&folder, report).unwrap());
+        let newest = report(1000);
+        // (Its save is made, and doesn't reach the disk.)
+        let save = import_report::to_save(&folder, newest.clone(), |_| {});
+        let bytes = (save.content)();
+        let chosen = |which: Which| look(&folder, which, InLibrary::new()).ok().map(|looked| looked.report.id);
+        let choices = || [Which::Number(1), Which::Number(2), Which::Id(newest.id)].map(chosen);
+        let last = before.last().map(|report| report.id);
+        assert_eq!(choices(), [Some(newest.id), last, Some(newest.id)]);
+        assert_eq!(import_report::at(&folder, 1).1, import_report::KEPT, "as many as are kept once it is written");
+        // Written: the same, and counted once.
+        std::fs::write(&save.path, bytes).unwrap();
+        assert_eq!(choices(), [Some(newest.id), last, Some(newest.id)]);
+        import_report::after_save(&save.path);
+        assert_eq!(choices(), [Some(newest.id), last, Some(newest.id)]);
+    }
+
     #[test]
     fn a_song_deleted_while_its_import_went_on_isnt_there_for_a_playlist() {
         assert_eq!(still_here(Some(3), &[1, 4]), Some(3));
