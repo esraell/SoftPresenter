@@ -117,6 +117,13 @@ impl FileFacts {
         self.unavailable(path) == Some(Unavailable::Copying)
     }
 
+    /// Whether a video that can't be played may yet turn out not to have been copied whole: its check
+    /// goes on looking, and says when it no longer thinks so.
+    pub fn may_come_whole(&self, path: &Path) -> bool {
+        self.picture_refused(path)
+            && self.of.get(path).and_then(|facts| facts.check.as_ref()).is_some_and(|marks| marks.not_whole)
+    }
+
     /// Its check is over, and couldn't say whether it plays here.
     pub fn check_gave_up(&mut self, path: &Path) {
         self.put(path, |facts| &mut facts.plays, false);
@@ -353,6 +360,28 @@ mod tests {
         facts.check_gave_up(video);
         assert!(!facts.copying(video) && !facts.unchecked(video) && facts.to_look_at(video));
         assert!(said(&facts, video).expect("refused").contains("can't be read"));
+    }
+
+    #[test]
+    fn a_video_found_damaged_while_new_may_yet_come_whole() {
+        let mut facts = FileFacts::default();
+        let video = Path::new("/a.mp4");
+        let damaged = |not_whole| Marks { cant: Some(Cant::Unreadable), not_whole, ..Marks::default() };
+        // Its check may answer before its still has been tried.
+        facts.checked(video, damaged(true));
+        assert!(!facts.may_come_whole(video));
+        facts.no_picture(video, Unavailable::Unreadable);
+        assert!(facts.may_come_whole(video));
+        facts.being_copied(video);
+        assert!(facts.copying(video) && !facts.may_come_whole(video), "it is being copied on");
+        for over in [damaged(false), Marks::default()] {
+            facts.checked(video, damaged(true));
+            facts.checked(video, over);
+            assert!(!facts.may_come_whole(video), "damaged for long, or it plays");
+        }
+        facts.checked(video, damaged(true));
+        facts.check_gave_up(video);
+        assert!(!facts.may_come_whole(video), "nothing can be said of it");
     }
 
     /// Whatever was wrong with a file that is there, asking for it has it looked at again: it may be
