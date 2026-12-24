@@ -262,10 +262,10 @@ pub fn read_older_song_database(
     if lengths.fold(0, usize::saturating_add) > memos.len().saturating_add(songs.len()) {
         return Err(Reason::OlderDamaged);
     }
-    let kept = |row: &[u8]| memo(words.of(row), memos);
+    let kept = |at: usize| memo(words.of(rows[at]), memos);
     let titles: Vec<&[u8]> = rows.iter().map(|row| title.text(row)).collect();
     let song_words = |at: usize| {
-        let kept = kept(rows.get(at)?).filter(|kept| kept.len() as u64 <= LONGEST_WORDS)?;
+        let kept = kept(at).filter(|kept| kept.len() as u64 <= LONGEST_WORDS)?;
         Some(Words::of(kept, WESTERN, CYRILLIC))
     };
     let pages = Pages::of(&titles, &song_words, until);
@@ -275,7 +275,7 @@ pub fn read_older_song_database(
         if until() {
             break;
         }
-        let read = match kept(row) {
+        let read = match kept(number) {
             None => Err(NoWords::Damaged),
             Some(kept) if kept.len() as u64 > LONGEST_WORDS => Err(NoWords::TooLong),
             Some(kept) => Ok(Words::of(kept, pages.latin().number, pages.other().number)),
@@ -326,9 +326,17 @@ pub fn read_older_song_database(
 }
 
 /// Whether a line has a letter that tells the code pages apart: not the signs that are the same
-/// byte in Windows's pages (a curly apostrophe, a dash).
+/// byte in Windows's pages (a curly apostrophe, a dash), but where no such sign stands: a low or a
+/// closing quotation mark, a dagger, a bullet and their like within a word are letters of a DOS
+/// page ("Hören", whose second letter is Windows's closing mark), as is a low one after a word
+/// ("Café").
 fn says_a_letter(line: &[u8]) -> bool {
-    line.iter().any(|byte| tells(*byte))
+    let plain = |at: Option<usize>| at.and_then(|at| line.get(at)).is_some_and(u8::is_ascii_alphabetic);
+    line.iter().enumerate().any(|(at, byte)| match byte {
+        0x82 => plain(at.checked_sub(1)),
+        0x84 | 0x86 | 0x87 | 0x89 | 0x8b | 0x94 | 0x95 | 0x99 => plain(at.checked_sub(1)) && plain(Some(at + 1)),
+        byte => tells(*byte),
+    })
 }
 
 fn tells(byte: u8) -> bool {

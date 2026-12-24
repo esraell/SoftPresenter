@@ -160,6 +160,18 @@ fn a_curly_apostrophe_or_a_dash_is_no_letter() {
 }
 
 #[test]
+fn letters_of_dos_that_are_signs_in_windows_are_said() {
+    for title in ["Café", "Hören", "Bäche"] {
+        let named = Song { title: in_page(437, title), words: rich("Lights along the shore"), ..Song::default() };
+        assert_eq!(made(&[named]).1.map(|said| said.0), Some(1), "{title}");
+    }
+    // The signs where they stand in Windows's page are no letters.
+    for title in ["Morning’s Light", "Shore–Evening", "“Morning” – Light…", "Light™", "• Light"] {
+        assert_eq!(made(&[Song { title: in_page(1252, title), ..song("", "Light") }]).1, None, "{title}");
+    }
+}
+
+#[test]
 fn songs_of_several_languages_are_each_read_by_their_own_words_and_always_said() {
     let named = |page: i64, title: &str, words: &str| Song {
         title: in_page(page, title),
