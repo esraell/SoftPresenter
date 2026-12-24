@@ -2869,7 +2869,7 @@ pub(crate) mod tests {
             .collect();
         let hymn = load::import_file(&tree.0.join("Desktop/Hymns/River Song.txt")).unwrap();
         songs.push(Arc::new(load::as_imported(hymn, Path::new("River Song.txt"))));
-        let library = Library { ids: songs.iter().map(|song| song.id).collect(), songs };
+        let library = Library { ids: songs.iter().map(|song| song.id).collect(), songs, ..Library::default() };
         let found = search(at(&tree, &["Downloads", "Desktop"]), library, Vec::new());
         let book = found.iter().find(|source| source.name == "Zpěvník pro zkoušku").unwrap();
         assert_eq!((book.songs, book.here, book.fresh()), (7, 3, 4));
@@ -2882,7 +2882,7 @@ pub(crate) mod tests {
             .into_iter()
             .map(|(song, _)| Arc::new(load::as_imported(song, Path::new("Zkouška.sps"))))
             .collect();
-        let found = search(at(&tree, &["Downloads"]), Library { songs, ids: HashSet::new() }, Vec::new());
+        let found = search(at(&tree, &["Downloads"]), Library { songs, ..Library::default() }, Vec::new());
         let book = found.iter().find(|source| source.name == "Zpěvník pro zkoušku").unwrap();
         assert_eq!((book.here, book.fresh(), book.can_import()), (7, 0, false));
         let mut card = Card::default();
@@ -2909,7 +2909,7 @@ pub(crate) mod tests {
         let songs =
             [Arc::new(load::as_imported(written, &written_file)), Arc::new(load::as_imported(older, &older_file))];
         for (songs, expected) in [(vec![songs[0].clone()], 1), (vec![songs[1].clone()], 1), (songs.to_vec(), 2)] {
-            let library = Library { songs, ids: HashSet::new() };
+            let library = Library { songs, ..Library::default() };
             let found = search(at(&tree, &["Songs"]), library, Vec::new());
             let [source] = found.as_slice() else { panic!("one folder of songs: {found:?}") };
             assert_eq!((source.songs, source.here, source.fresh()), (2, expected, 2 - expected));
@@ -2943,7 +2943,7 @@ pub(crate) mod tests {
             &file,
         );
         here.id = sp_model::Uuid::new_v4();
-        let library = Library { songs: vec![Arc::new(here)], ids: HashSet::new() };
+        let library = Library { songs: vec![Arc::new(here)], ..Library::default() };
         let found = search(at(&tree, &["Documents"]), library, Vec::new());
         let [source] = found.as_slice() else { panic!("one library: {found:#?}") };
         assert_eq!((source.name.as_str(), source.kind), ("Worship Program", Kind::Database));
@@ -3020,7 +3020,7 @@ pub(crate) mod tests {
         let list = format!("River\nFast/Harbour\nHill\n{CLOUD}Lantern\n{sunday}\n{PLAYLIST}Evening|Hill");
         tree.write(&format!("Our Church/{LIST}"), list.as_bytes());
         let river = Arc::new(sp_model::parse_song_text("River", "[Verse 1]\nThe words of River"));
-        let have = Library { songs: vec![river], ids: HashSet::new() };
+        let have = Library { songs: vec![river], ..Library::default() };
         let found = search(at(&tree, &["Our Church"]), have, Vec::new());
         let [source] = found.as_slice() else { panic!("one library: {found:#?}") };
         let lists: Vec<(usize, usize)> = source.playlists.iter().map(|list| (list.new.len(), list.missing)).collect();
