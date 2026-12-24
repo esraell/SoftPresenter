@@ -14218,9 +14218,9 @@ impl App {
             .collect()
     }
 
-    /// Where the media bin's files are, to know the library's songs without words by what they show.
+    /// What the media bin's files are called and where they are, to know the library's songs without words by what they show.
     fn import_bin(&self) -> load::Bin {
-        self.show.media().iter().map(|item| (item.id, item.path.clone())).collect()
+        self.show.media().iter().map(|item| (item.id, (item.name.clone(), item.path.clone()))).collect()
     }
 
     /// Every id the library has given out, a deleted song's included: its id stays taken, so a

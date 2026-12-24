@@ -60,6 +60,8 @@ pub struct Shown {
     pub boxes: Vec<(Uuid, Found)>,
     /// What it holds that doesn't come across.
     pub left_out: ProLeftOut,
+    /// What tells it from another document with files of the same lengths (`load::Settled`).
+    pub apart: Option<u64>,
 }
 
 impl Shown {

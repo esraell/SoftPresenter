@@ -31,7 +31,7 @@ pub mod song_pair;
 pub mod verse_library;
 pub(crate) use library_folder::add as add_left;
 pub use song_key::{Bin, Files, import_key};
-pub(crate) use song_key::{Marks, has_words};
+pub(crate) use song_key::{Lookup, Marks, has_words};
 
 /// The song shown when the program is started without any files.
 pub const SAMPLE_SONG: &str = include_str!("../../../samples/sample-song.txt");

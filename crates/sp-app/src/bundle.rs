@@ -77,7 +77,8 @@ pub struct Staged {
     pub name: String,
     pub video: bool,
     pub looping: bool,
-    /// What tells it from another file (`load::Marks`), once a song without words shows it.
+    /// What tells it from another file (`load::Marks`), once a song without words shows it; empty
+    /// for one that doesn't come in ([`comes_in`]).
     pub mark: String,
 }
 
@@ -90,6 +91,8 @@ pub struct Song {
     pub slides: Vec<(Uuid, usize)>,
     /// The pictures and videos it shows that the bundle doesn't hold, by file name.
     pub missing: Vec<String>,
+    /// What tells it from another with files of the same lengths (`load::Settled`).
+    pub apart: Option<u64>,
 }
 
 /// A bundle read and checked, its pictures and videos put in a folder of the app's own.
@@ -241,7 +244,7 @@ pub fn open_with(path: &Path, staging: &Path, limits: &Limits, until: &dyn Fn() 
                 &[("title", &document.song.title)],
             ));
         }
-        let mut song = Song { song: document.song, slides: Vec::new(), missing: Vec::new() };
+        let mut song = Song { song: document.song, slides: Vec::new(), missing: Vec::new(), apart: None };
         for (slide, media) in &document.media {
             if until() {
                 return Err(stopped());
@@ -288,12 +291,18 @@ pub fn open_with(path: &Path, staging: &Path, limits: &Limits, until: &dyn Fn() 
     let mut marks = crate::load::Marks::default();
     for read in opened.songs.iter().filter(|read| !crate::load::has_words(&read.song)) {
         for (_, at) in &read.slides {
-            if let Some(file) = opened.files.get_mut(*at) {
+            if let Some(file) = opened.files.get_mut(*at).filter(|file| comes_in(&file.file)) {
                 file.mark = marks.of(&file.file);
             }
         }
     }
     Ok(opened)
+}
+
+/// Whether a file taken out of a bundle comes in with its songs: a picture that opens here, and any
+/// video (one that can't be played here comes in, marked).
+pub(crate) fn comes_in(file: &Path) -> bool {
+    crate::media::is_video(file) || crate::media::picture_opens_here(file)
 }
 
 /// A song's boxes of pictures, videos and web pages, as a bundle's song brings them: the picture

@@ -18,9 +18,9 @@ use sp_model::{
 };
 
 use crate::coming_in::ComingIn;
-use crate::load::{self, Files, import_key};
+use crate::load::{self, Files, Lookup};
 use crate::pack::{self, Brought};
-use crate::{Imported, SongRead, SongsTo, already_here, bundle, i18n, pro_media, service};
+use crate::{Imported, SongRead, SongsTo, bundle, i18n, pro_media, service};
 
 /// The largest picture or video a song document shows that is copied into the library as its
 /// song comes in. A larger one (a long video) is shown from where it is, and the notice says so.
@@ -116,11 +116,9 @@ impl Ahead {
         for read in opened.songs.iter().take_while(|_| !until()) {
             // The songs themselves are taken in on the window's thread: this is a copy.
             let mut song = read.song.clone();
-            // As for a song pack's: a video that can't be played here comes in, marked.
-            let opens = |path: &Path| crate::media::is_video(path) || crate::media::picture_opens_here(path);
             let brought = &mut self.brought;
             bundle::bring(&mut song, &read.slides, opened, &mut placed, data, brought, |path, _| {
-                opens(path).then(Uuid::new_v4)
+                bundle::comes_in(path).then(Uuid::new_v4)
             });
         }
         let _ = std::fs::remove_dir_all(&opened.staging);
@@ -367,8 +365,7 @@ fn read_within(asked: Asked, until: &dyn Fn() -> bool, mut room: Room) -> Read {
     let Asked { paths, mode, data, songs: library, ids, bin, copies, mut done } = asked;
     let files = load::files_to_import(&paths);
     let mut ahead = Ahead::new(data.as_deref(), copies);
-    let bin = Files::Library(&bin);
-    let have: HashMap<_, _> = library.iter().map(|(at, song)| (import_key(song, &bin), *at)).collect();
+    let mut lookup = Lookup::new(library, bin);
     let mut songs = Vec::new();
     for (path, folder) in &files {
         if until() {
@@ -386,24 +383,38 @@ fn read_within(asked: Asked, until: &dyn Fn() -> bool, mut room: Room) -> Read {
                 done.refused += 1;
                 return;
             }
-            for read in &songs[first..] {
+            for read in &mut songs[first..] {
                 match read {
                     SongRead::Document { read, path, .. } => {
+                        if read.shown.is_none() && load::has_words(&read.song) {
+                            continue;
+                        }
+                        let settled = lookup.settle_read(read, path, until);
                         let Some(shown) = &read.shown else { continue };
                         // What a song shows that the library has already isn't copied.
-                        let song = load::as_imported(read.song.clone(), path);
-                        let look = import_key(&song, &read.files());
-                        if ids.contains(&song.id)
-                            || already_here(&look, song.id, &read.other_keys, &have, &ids, &[]).is_some()
+                        if settled.at.is_some()
+                            || ids.contains(&read.song.id)
+                            || read.other_keys.iter().any(|key| lookup.keys.contains_key(key))
                         {
                             continue;
                         }
                         ahead.document(shown);
                     }
-                    SongRead::Bundle { opened, .. } => {
+                    SongRead::Bundle { opened, path, .. } => {
+                        // (Before its files are moved into the library.)
+                        for at in 0..opened.songs.len() {
+                            let read = &opened.songs[at];
+                            let song = load::as_imported(read.song.clone(), path);
+                            let apart = lookup.settle(&song, &Files::Bundle(read, &opened.files), until).apart;
+                            opened.songs[at].apart = apart;
+                        }
                         if let Some(data) = &data {
                             ahead.bundle(opened, data, until);
                         }
+                    }
+                    // (The library's of its title are looked at, for the window's thread to find.)
+                    SongRead::Song { song: Ok(song), path, .. } if !load::has_words(song) => {
+                        lookup.settle(&load::as_imported(song.clone(), path), &Files::Untold, until);
                     }
                     SongRead::Song { .. } => {}
                 }
@@ -419,7 +430,7 @@ fn read_within(asked: Asked, until: &dyn Fn() -> bool, mut room: Room) -> Read {
     }
     // First, as the notice says only the first problem.
     crate::find_songs::tell_first(&mut done.problems, room.said());
-    Read { songs, done, files: files.len(), began, brought: ahead.hand_over(), have: Some(have) }
+    Read { songs, done, files: files.len(), began, brought: ahead.hand_over(), have: Some(lookup.keys) }
 }
 
 /// A folder a bundle is opened in, taken away again if that came to nothing (a panic too).
@@ -709,6 +720,58 @@ mod tests {
         let until = || times.replace(times.get() + 1) >= 2;
         let read = read_within(asked(&tree.0.join("Hymns")), &until, Room::here());
         assert_eq!((titles(&read), read.done.problems.len()), (vec!["A", "B"], 0));
+    }
+
+    /// A picture that doesn't open here stays out, so a bundle's song without words comes in without
+    /// it, and is known as it came in when the bundle is imported again.
+    #[test]
+    fn a_bundle_whose_picture_doesnt_open_is_here_when_it_comes_again() {
+        use sp_model::pro_example::{PICTURE, item, presentation_of, slide_of, typed_media_action};
+        let tree = Tree::new("bundle-again");
+        let data = tree.0.join("Data");
+        std::fs::create_dir_all(&data).unwrap();
+        let shows = [typed_media_action(&item("Slide1.png", PICTURE, &[]))];
+        let welcome = presentation_of("Welcome", &[("a", slide_of("a", &[], [1920.0, 1080.0], &shows))]);
+        let bundle = tree.0.join("Sunday.proBundle");
+        let entries: [(&str, &[u8]); 2] = [("Welcome.pro", &welcome), ("Slide1.png", b"no picture that opens")];
+        crate::bundle::tests::zip_of(&bundle, &entries);
+        // (`have`: the library's song as the first import left it, showing nothing.)
+        let read = |songs: Vec<(usize, Arc<Presentation>)>| {
+            let asked = Asked { data: Some(data.clone()), songs, ..asked(&bundle) };
+            let mut read = read_within(asked, &|| false, Room::here());
+            let Some(SongRead::Bundle { opened, .. }) = read.songs.pop() else { panic!("a bundle") };
+            let song = &opened.songs[0];
+            assert_eq!((song.slides.len(), opened.files[0].mark.as_str()), (1, ""));
+            let came = load::as_imported(song.song.clone(), &bundle);
+            let key = load::import_key(&came, &Files::Bundle(song, &opened.files));
+            (came, read.have.unwrap().get(&key).copied())
+        };
+        let (song, here) = read(Vec::new());
+        assert_eq!(here, None);
+        assert_eq!(read(vec![(3, Arc::new(song))]).1, Some(3));
+    }
+
+    /// Imported by its file, a presentation whose pictures are gone names the library's to the
+    /// window's thread, which looks at no file.
+    #[test]
+    fn a_document_found_by_the_names_of_its_files_says_which_song_of_the_library_it_is() {
+        use sp_model::pro_example::{PICTURE, item, presentation_of, slide_of, typed_media_action};
+        let tree = Tree::new("document-again");
+        let shows = [typed_media_action(&item("Slide1.png", PICTURE, &[]))];
+        let welcome = presentation_of("Welcome", &[("a", slide_of("a", &[], [1920.0, 1080.0], &shows))]);
+        let file = tree.write("Hall/Welcome.pro", &welcome);
+        let song = load::import_document_with(&file, SongTextMode::AsWritten).unwrap().song;
+        let mut song = load::as_imported(song, &file);
+        let id = Uuid::new_v4();
+        song.groups[0].slides[0].actions = vec![ShowAction::Media { id }];
+        let copy = tree.write("Media/Slide1 2.png", b"the hall");
+        let bin = load::Bin::from([(id, ("Slide1 2.png".to_owned(), copy))]);
+        let read =
+            read_within(Asked { songs: vec![(3, Arc::new(song))], bin, ..asked(&file) }, &|| false, Room::here());
+        let have = read.have.unwrap();
+        let [SongRead::Document { read, .. }] = read.songs.as_slice() else { panic!("a document") };
+        let found: Vec<_> = read.other_keys.iter().filter_map(|key| have.get(key)).collect();
+        assert_eq!(found, [&3]);
     }
 
     /// A song of this many slides of one box each, as a lyric file holds it.

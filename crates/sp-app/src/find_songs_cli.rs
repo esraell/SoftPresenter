@@ -481,11 +481,10 @@ impl crate::App {
                 // A panic in reading a file (ours, or a library's) ends the import as failed,
                 // never the app, and never as if every song had come in.
                 let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let bin = crate::load::Files::Library(&bin);
-                    let have: HashMap<_, _> =
-                        compare.iter().map(|(at, song)| (crate::load::import_key(song, &bin), *at)).collect();
-                    let _ = tx.send(Taken::Have(have.clone()));
                     let ids = compare.iter().map(|(at, song)| (song.id, *at)).collect();
+                    let have = crate::load::Lookup::new(compare, bin);
+                    // (Of those without words, the ones here already aren't handed over.)
+                    let _ = tx.send(Taken::Have(have.keys.clone()));
                     let mut look = find_songs::Wanted { have, ids, without, ..Default::default() };
                     wake();
                     let mut room = crate::import_ahead::Room::here();

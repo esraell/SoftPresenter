@@ -18737,6 +18737,15 @@ fn a_library_found_again_brings_its_playlists_with_the_songs_here_already() {
     let kinds: Vec<&str> = rows.iter().filter_map(|row| row["kind"].as_str()).collect();
     assert_eq!(kinds, ["song"; 3], "{playlist}{}", run.context());
     assert_ne!(rows[0]["id"], rows[2]["id"], "each Welcome is its own: {playlist}");
+    // Its pictures moved away, it is here all the same, however often it is looked for.
+    for library in ["Main", "Youth"] {
+        std::fs::remove_file(church.join(format!("Libraries/{library}/Slide1.png"))).expect("the picture removed");
+    }
+    for _ in 0..2 {
+        find();
+        copy.refused(&["songs", "find", "--import", "1"], "everything here is already in your library");
+    }
+    assert_eq!(titles_like(&copy, "Welcome"), 2);
     copy.quit().assert_clean(&run);
 }
 
