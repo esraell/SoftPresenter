@@ -8052,7 +8052,7 @@ fn a_window_refused_its_picture_at_once_is_asked_again() {
 }
 
 /// Clears the words as a window is given no picture, `after_ms` after it asked.
-fn a_window_given_no_picture_is_asked_again(name: &str, after_ms: u32) {
+fn a_window_given_no_picture_is_asked_again(name: &'static str, after_ms: u32) {
     let Some(run) = Run::new(name) else { return };
     let copy = run.start(&[("SOFTPRESENTER_HOLD_WINDOW_PICTURE", &format!("{after_ms}@6:none"))]);
     let file = run.file("Hill Road.txt");
