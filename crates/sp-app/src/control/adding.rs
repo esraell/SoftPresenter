@@ -147,6 +147,14 @@ pub(crate) fn still_read(reply: Reply, more: bool) -> Reply {
     said
 }
 
+const LET_GO: &str =
+    "The picture isn't shown: before it had been read, something else was asked for or the media was cleared.";
+
+/// The reply of a command that did more, and whose picture isn't to go on the screens any more.
+pub(crate) fn let_go(reply: Reply) -> Reply {
+    beside(reply, LET_GO, "not_shown")
+}
+
 /// The reply of a command that did more: that its picture isn't on the screens comes first, as a
 /// script may look no further, then the command's own words. `media` says it as data.
 fn beside(mut reply: Reply, picture: &str, media: &str) -> Reply {
@@ -188,14 +196,12 @@ fn told(mut reply: Reply, state: Option<serde_json::Value>) -> Reply {
 fn picture_reply(reply: Reply, ended: Ended) -> Reply {
     let Ended { refused, waited, done, state } = ended;
     let problem = refused.into_iter().next().map(|(_, problem)| problem);
-    const LET_GO: &str =
-        "The picture isn't shown: before it had been read, something else was asked for or the media was cleared.";
     let reply = match (problem, waited) {
         (Some(problem), _) if done => beside(reply, &problem, "not_read"),
         (Some(problem), _) => return Reply::failed(problem),
         (None, Waited::Read) => reply,
         (None, Waited::TooLong) => still_read(reply, done),
-        (None, Waited::LetGo) if done => beside(reply, LET_GO, "not_shown"),
+        (None, Waited::LetGo) if done => let_go(reply),
         // (Nothing of what the command's own reply told: it isn't so any more.)
         (None, Waited::LetGo) => Reply::with(LET_GO, serde_json::json!({"media": "not_shown"})),
     };

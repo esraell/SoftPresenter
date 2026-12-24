@@ -5688,6 +5688,10 @@ impl App {
                     keeping = Some(item.name.clone());
                     return false;
                 }
+                // A video that is up and playing isn't refused for having failed in another place.
+                if live == Some(*at) && self.video.as_ref().is_some_and(|(id, _)| *id == item.id) {
+                    return true;
+                }
                 if let Some(why) = state.media_refusal(item) {
                     refused = Some(why);
                     look_at = Some(*at);
@@ -9124,9 +9128,14 @@ impl App {
         let mut picture = picture.map(|id| (id, self.did_besides(args, id)));
         // A page isn't kept waiting: its next command (Next) comes after this reply.
         if from.is_some()
-            && let Some((_, besides)) = picture.take()
+            && let Some((id, besides)) = picture.take()
         {
-            reply = control::adding::still_read(reply, besides != control::adding::Besides::Nothing);
+            // (A later step of the same macro may have asked for something else.)
+            reply = if self.asked_picture().is_some_and(|asked| asked.id == id) {
+                control::adding::still_read(reply, besides != control::adding::Besides::Nothing)
+            } else {
+                control::adding::let_go(reply)
+            };
         }
         if let Some((picture, besides)) = picture {
             let (args, from) = (args.to_vec(), from.map(str::to_owned));

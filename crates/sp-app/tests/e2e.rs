@@ -4402,6 +4402,13 @@ fn a_video_failing_in_a_box_plays_on_where_a_layer_plays_it() {
     assert!(announced.starts_with("Alone (Long.mkv)"), "so do the announcements: {announced}{}", run.context());
     let after = [place("media"), place("announcements")];
     assert!(after[0] > before[0] + 5.0 && after[1] > before[1] + 5.0, "{before:?} then {after:?}{}", run.context());
+    // Its playlist comes to it again: it plays on, and isn't said to have failed nor tried in the box anew.
+    let from = run.log().len();
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(place("media") > after[0], "it plays on from {}{}", after[0], run.context());
+    assert!(!run.log()[from..].contains("[refused]"), "nothing was refused{}", run.context());
+    assert_eq!(failed_in_a_box(&run, "Long.mkv"), 1, "{}", run.context());
     copy.quit().assert_clean(&run);
 }
 
@@ -17802,7 +17809,7 @@ fn adding<'s>(scope: &'s std::thread::Scope<'s, '_>, run: &'s Run, names: &[&str
 fn a_picture_asked_for_while_it_is_read_leaves_the_screens_as_they_are_until_it_is_there() {
     let name = "a_picture_asked_for_while_it_is_read_leaves_the_screens_as_they_are_until_it_is_there";
     let Some(run) = Run::new(name) else { return };
-    for name in ["Blue.png", "Slow 1.png", "Slow 2.png", "Slow 3.png"] {
+    for name in ["Blue.png", "Slow 1.png", "Slow 2.png", "Slow 3.png", "Slow 4.png"] {
         write_png(&run.file(name), [30, 90, 200]);
     }
     let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "4000:Slow")]);
@@ -17844,6 +17851,16 @@ fn a_picture_asked_for_while_it_is_read_leaves_the_screens_as_they_are_until_it_
             }
         });
     }
+    // A macro that asks for one and then for another: the page isn't told that the first is to come.
+    std::thread::scope(|scope| {
+        adding(scope, &run, &["Slow 4.png"]);
+        copy.ok(&["macro", "new", "Both"]);
+        copy.ok(&["macro", "add", "Both", "media", "Slow 4.png"]);
+        copy.ok(&["macro", "add", "Both", "media", "Blue.png"]);
+        let reply = page.command(&mut socket, 2, &["macro", "run", "Both"]);
+        assert_eq!((&reply["ok"], &reply["data"]["media"]), (&true.into(), &"not_shown".into()), "{reply}");
+        assert_eq!(copy.status()["media"], "Blue.png", "{}", run.context());
+    });
     copy.quit().assert_clean(&run);
 }
 
