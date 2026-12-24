@@ -8067,6 +8067,16 @@ impl Output {
         }
         let (id, (w, h)) = (over.to.id, over.to.size);
         let Some((picture, _)) = self.input_alone(id, frame, w, h).filter(|(_, under)| *under == over.to.under) else {
+            // It goes on painted from its two slides: the one before keeps the input's last
+            // picture, not the one it had as the fade began. (Nothing of an AirPlay device is
+            // kept once another is let in.)
+            if over.from.is_split() {
+                let airplay = frame.ndi_media.as_deref().is_some_and(crate::ndi_in::is_airplay);
+                let another = airplay && self.input_now(&over.to.under).is_none();
+                let last = over.to.side.under().filter(|_| !another).cloned();
+                over.from.set_under(last.unwrap_or_else(|| over.to.under.without_input()));
+                fade.from = over.from.scene().clone();
+            }
             return false;
         };
         if !over.to.video.same_as(&picture) {
@@ -8076,6 +8086,11 @@ impl Output {
             fade.to = self.faded_to(None, Some(&*over), (id, w, h), frame);
         }
         true
+    }
+
+    /// The newest picture of the live input behind a slide, and whether it is at full strength.
+    fn input_now(&self, of: &sp_render::UnderOf) -> Option<(Picture, bool)> {
+        sp_render::with_capture_pictures(self.lent_pictures(), || of.input_now())
     }
 
     /// Keeps the slide a fade over a playing video ended at as the slide drawn over each of the
@@ -8105,14 +8120,20 @@ impl Output {
                 "the fade's pictures are not the size of what they are drawn into".to_owned(),
             ));
         };
-        let behind = if of.is_input() {
-            sp_render::with_capture_pictures(self.lent_pictures(), || of.input_now())
+        // (An input may lose its picture between the step's look for new ones and here, as another
+        // AirPlay device is let in: `under` still holds the last one's, which is shown no more.
+        // One that only pauses keeps its picture.)
+        let (behind, bare) = if of.is_input() {
+            match self.input_now(of) {
+                Some((picture, whole)) => (whole.then_some(picture), None),
+                None => (None, Some(of.without_input())),
+            }
         } else {
-            self.video_picture.clone()
+            (self.video_picture.clone(), None)
         };
         if !behind.is_some_and(|picture| self.lay_media(&picture, of, target, what)) {
             let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-            self.paint(under, &view, w, h, false, what)?;
+            self.paint(bare.as_ref().unwrap_or(under), &view, w, h, false, what)?;
         }
         let blending = Instant::now();
         if let Some(blend) = &self.blend {
@@ -11269,8 +11290,9 @@ impl Output {
                     let over = self.video_comes_on_plane(index, &frame);
                     #[cfg(not(target_os = "linux"))]
                     let over: Option<OverVideo> = None;
-                    // A live input whose first picture came after the fade began: the fade goes on
-                    // over it as one that began with it does.
+                    // A live input whose first picture came after the fade began: a window's fade
+                    // goes on over it as one that began with it does. (The preview's and NDI's go on
+                    // painted from their two slides.)
                     let late = over.is_none() && !drawn.over && frame.ndi_media.is_some();
                     let fade = self.targets[index].fade.as_ref().filter(|_| late);
                     let over = match fade.map(|fade| fade.from.clone()) {
@@ -14964,6 +14986,199 @@ mod tests {
         output.step_fade();
         assert!(!over(&output), "a picture that is cut");
         sp_render::forget_ndi(source);
+    }
+
+    /// A Dissolve to the next slide over a live input of its own, `seconds` in, with the input's
+    /// newest picture of this shade shown.
+    fn in_a_dissolve_over(source: &str, seconds: f32, shade: u8) -> Option<(Output, wgpu::Device)> {
+        let (mut output, device) = with_a_live_input(source)?;
+        output.look = slow_dissolve();
+        output.frame.slide = Some(slide_saying("The next words"));
+        output.draw(true);
+        input_gives(source, shade);
+        put_fade_at(&mut output, seconds);
+        output.step_fade();
+        assert!(fade_over(&output).is_some(), "over the input");
+        Some((output, device))
+    }
+
+    fn fade_over(output: &Output) -> Option<&OverVideo> {
+        output.targets[0].fade.as_ref().expect("the fade").over.as_ref()
+    }
+
+    /// Whether the first colour of these pixels, in a corner no words reach, is about this one.
+    fn corner_is(pixels: &[u8], want: [u8; 3], far: u8) -> bool {
+        let same = pixels.iter().zip(want).all(|(seen, want)| seen.abs_diff(want) <= far);
+        if !same {
+            println!("{:?} is not {want:?}", &pixels[..3]);
+        }
+        same
+    }
+
+    /// Everything cleared in mid-fade over a live input: the Clear fades from the input's newest
+    /// picture, from textures, and nothing of the input is left at its end.
+    #[test]
+    fn a_clear_in_mid_fade_over_a_live_input_starts_from_its_newest_picture() {
+        let source = "a_clear_in_mid_fade_over_a_live_input_starts_from_its_newest_picture";
+        let Some((mut output, _)) = in_a_dissolve_over(source, 5.0, 200) else { return };
+        (output.frame.ndi_media, output.frame.slide) = (None, None);
+        output.draw(true);
+        assert!(fade_over(&output).is_none());
+        assert!(output.targets[0].fade.as_ref().is_some_and(|fade| fade.cache.is_some()), "from two textures");
+        put_fade_at(&mut output, 0.0);
+        output.step_fade();
+        assert!(corner_is(&picture_in(&output, 0), [200, 90, 55], 6), "the newest picture");
+        put_fade_at(&mut output, 10.0);
+        fade_to_its_end(&mut output);
+        let ended = picture_in(&output, 0);
+        output.draw(false);
+        let far = ended.iter().zip(&picture_in(&output, 0)).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(far.is_some_and(|far| far <= 3), "as drawn with no input at all, but {far:?}");
+        assert!(!corner_is(&ended, [200, 90, 55], 20), "the input is gone");
+        sp_render::forget_ndi(source);
+    }
+
+    /// Next again in mid-fade over a live input: the fade starts from the slide the first was
+    /// going to, in its texture, and only the newest slide is painted.
+    #[test]
+    fn a_second_next_in_mid_fade_over_a_live_input_paints_one_slide() {
+        let source = "a_second_next_in_mid_fade_over_a_live_input_paints_one_slide";
+        let Some((mut output, _)) = in_a_dissolve_over(source, 5.0, 120) else { return };
+        input_gives(source, 180);
+        output.frame.slide = Some(slide_saying("And the last"));
+        let paints = output.painter.paints();
+        output.draw(true);
+        assert!(output.painter.paints() <= paints + 1, "only the newest slide");
+        assert!(fade_over(&output).is_some_and(|over| over.from.is_split()), "from the slide kept over the input");
+        input_gives(source, 240);
+        put_fade_at(&mut output, 4.0);
+        step_as_painted(&mut output, "the second fade");
+        sp_render::forget_ndi(source);
+    }
+
+    /// A live input lost in mid-fade: the fade goes on painted from its slides, and the one before
+    /// keeps the input's last picture, not the one it had as the fade began.
+    #[test]
+    fn a_live_input_lost_in_mid_fade_leaves_its_last_picture_to_the_slide_before() {
+        let source = "a_live_input_lost_in_mid_fade_leaves_its_last_picture_to_the_slide_before";
+        let Some((mut output, _)) = in_a_dissolve_over(source, 3.0, 200) else { return };
+        let last = fade_over(&output).expect("over the input").to.video.clone();
+        sp_render::forget_ndi(source);
+        let paints = output.painter.paints();
+        output.step_fade();
+        assert!(fade_over(&output).is_none() && output.painter.paints() > paints, "painted from the slides");
+        let (from, to) = sides_of_the_fade(&output);
+        assert!(sp_render::draws_picture(&from, &last), "the slide before keeps the last picture");
+        assert!(!sp_render::draws_picture(&to, &last), "the new one has none");
+    }
+
+    /// Another AirPlay device let in during a fade, before the renderer has forgotten the one
+    /// before: no step shows that one's picture any more, and nor does the fade after it.
+    #[test]
+    fn no_step_of_a_fade_shows_an_airplay_device_once_another_is_let_in() {
+        let test = "no_step_of_a_fade_shows_an_airplay_device_once_another_is_let_in";
+        let _turn = capture_frames::AIRPLAY_TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some((mut output, _)) = with_a_live_input(test) else { return };
+        sp_render::forget_ndi(test);
+        capture_frames::next_device();
+        sp_render::forget_mirror();
+        output.frame.ndi_media = Some(sp_model::AIRPLAY_SOURCE.to_owned());
+        output.frame.media_fit = sp_model::ImageFit::Stretch;
+        airplay_picture_comes(235);
+        output.take_video_picture();
+        output.draw(true);
+        output.draw_with(false, Which::Moving);
+        output.look = slow_dissolve();
+        output.frame.slide = Some(slide_saying("The next words"));
+        output.draw(true);
+        put_fade_at(&mut output, 5.0);
+        output.step_fade();
+        assert!(fade_over(&output).is_some_and(|over| over.from.is_split()), "over the device's picture");
+        let shown = picture_in(&output, 0);
+        assert!(shown[0] > 200, "its picture");
+        capture_frames::next_device();
+        output.step_fade();
+        let between = picture_in(&output, 0);
+        assert!(!corner_is(&between, [shown[0], shown[1], shown[2]], 40), "the device before");
+        sp_render::forget_mirror();
+        output.step_fade();
+        assert!(fade_over(&output).is_none(), "its picture is gone");
+        assert!(corner_is(&picture_in(&output, 0), [between[0], between[1], between[2]], 3), "nor afterwards");
+    }
+
+    /// A camera's pictures all go into one texture, and so are one picture to the fade: two slides
+    /// over it fade with the camera moving under both; where the slide before was not kept over
+    /// it, the camera would stand still in it, and the fade is painted from the slides.
+    #[test]
+    fn a_dissolve_over_a_camera_moves_under_both_slides() {
+        let test = "a_dissolve_over_a_camera_moves_under_both_slides";
+        let Some((mut output, device)) = with_a_live_input(test) else { return };
+        sp_render::forget_ndi(test);
+        let source = sp_model::capture_source("usb", "Camera", test);
+        let moving = output.painter.moving_picture(&device, 64, 36, sp_render::PixelOrder::Rgba).expect("a picture");
+        let gives = |output: &mut Output, shade: u8| {
+            let rows = [shade, 90, 255 - shade, 255].repeat(64 * 36);
+            let queue = output.queue.clone();
+            assert!(output.painter.show_rows(&queue, &moving, &rows, 64 * 4));
+            sp_render::note_input_picture(&source, None);
+        };
+        output.frame.ndi_media = Some(source.clone());
+        let drawn = CaptureDrawn { picture: Some(moving.picture()), ..CaptureDrawn::default() };
+        output.capture_pictures.insert(source.clone(), drawn);
+        gives(&mut output, 20);
+        output.draw(true);
+        output.draw_with(false, Which::Moving);
+        assert_eq!(output.steady.len(), 1, "the slide is kept over the camera");
+        output.look = slow_dissolve();
+        output.frame.slide = Some(slide_saying("The next words"));
+        output.draw(true);
+        assert!(fade_over(&output).is_some_and(|over| over.from.is_split()));
+        for (seconds, shade) in [(2.0, 120), (6.0, 240)] {
+            gives(&mut output, shade);
+            put_fade_at(&mut output, seconds);
+            step_as_painted(&mut output, &format!("{seconds} s in"));
+        }
+        put_fade_at(&mut output, 10.0);
+        fade_to_its_end(&mut output);
+        output.steady.clear();
+        output.frame.slide = Some(slide_saying("And the last"));
+        output.draw(true);
+        assert!(fade_over(&output).is_none(), "the slide before was not kept");
+        sp_render::forget_ndi(&source);
+    }
+
+    /// The same fade in a picture for NDI that is no window's: its steps lay the input's newest
+    /// picture, and it goes on painted from the slides once the input is lost.
+    #[test]
+    fn a_dissolve_to_a_live_input_goes_out_over_ndi_without_the_renderer() {
+        let source = "a_dissolve_to_a_live_input_goes_out_over_ndi_without_the_renderer";
+        let Some((mut output, device)) = with_a_live_input(source) else { return };
+        output.look = slow_dissolve();
+        let (of, frame, empty) = (output.targets[0].id, output.frame.clone(), vello::Scene::new());
+        let (w, h) = output.ndi_size(of);
+        input_gives(source, 20);
+        let before = Before { scene: &empty, painted: None };
+        let over = output.sides_over_video(For::Ndi(of), of, &frame, None, before, (w, h)).expect("over the input");
+        let to = over.to.side.scene().clone();
+        let fade = Fade { from: empty, to, cache: None, over: Some(over), leaves: None, waits_for_video: false };
+        output.ndi_fades.push(NdiFade { of, fade, built: output.video_moves, to_come: false });
+        output.fading = Some((Instant::now(), output.look));
+        let target = target_texture(&device, w, h);
+        let paints = output.painter.paints();
+        for (seconds, shade, want) in [(5.0, 200, [100, 45, 28]), (10.0, 240, [240, 90, 15])] {
+            input_gives(source, shade);
+            assert!(output.take_video_picture(), "a new picture");
+            put_fade_at(&mut output, seconds);
+            output.paint_ndi_fade(0, &frame, &target).expect("a step");
+            let pixels = read_pixels(&device, &output.queue, &target).expect("read back");
+            assert!(corner_is(&pixels, want, 8), "{seconds} s in");
+        }
+        assert_eq!(output.painter.paints(), paints, "nothing is painted");
+        sp_render::forget_ndi(source);
+        assert!(output.take_video_picture(), "it is lost");
+        put_fade_at(&mut output, 5.0);
+        output.paint_ndi_fade(0, &frame, &target).expect("a step");
+        assert!(output.ndi_fades[0].fade.over.is_none() && output.painter.paints() > paints, "from the slides");
     }
 
     /// Kinds that move or cut a picture are painted from the slides over a live input, as before.

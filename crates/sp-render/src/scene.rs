@@ -260,9 +260,22 @@ impl UnderOf {
         self.ndi.is_some()
     }
 
-    /// The newest picture of the live input that is the media, as [`input_behind`] gives it.
-    pub fn input_now(&self) -> Option<Picture> {
-        self.ndi.as_ref().and_then(|(source, _)| whole_input(source))
+    /// The newest picture of the live input that is the media, and whether it is shown at full
+    /// strength; `None` when it has none.
+    pub fn input_now(&self) -> Option<(Picture, bool)> {
+        let shown = crate::pictures::ndi_shown(&self.ndi.as_ref()?.0);
+        let whole = shown.visible >= 1.0;
+        shown.picture.map(|picture| (picture, whole))
+    }
+
+    /// The lower part as it is while its live input has no picture, where the input's is laid by
+    /// one pass ([`UnderOf::lone_media`]): nothing else is there but one colour.
+    pub fn without_input(&self) -> Scene {
+        let mut scene = Scene::new();
+        let whole = Rect::new(0.0, 0.0, f64::from(self.size.0), f64::from(self.size.1));
+        let base = self.colour.or(self.backdrop).unwrap_or(Rgba::BLACK);
+        scene.fill(Fill::NonZero, Affine::IDENTITY, color(base), None, &whole);
+        scene
     }
 
     /// How the media is fitted, when all that is seen of the lower part is the media, on
@@ -369,11 +382,7 @@ fn fitted(slide: Area, size: (u32, u32), fit: ImageFit) -> Area {
 /// The newest picture of the live input that is these layers' media, while it is shown at full
 /// strength: one that fades out, or back in, is the renderer's to draw.
 pub fn input_behind(layers: &Layers) -> Option<Picture> {
-    whole_input(layers.ndi_media?)
-}
-
-fn whole_input(source: &str) -> Option<Picture> {
-    let shown = crate::pictures::ndi_shown(source);
+    let shown = crate::pictures::ndi_shown(layers.ndi_media?);
     shown.picture.filter(|_| shown.visible >= 1.0)
 }
 
