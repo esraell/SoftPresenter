@@ -49,9 +49,9 @@ pub struct InspectorState {
     pub tab: InspectorTab,
     /// The look taken by Copy Style, for Paste Style.
     pub copied_style: Option<TextStyle>,
-    /// The words' settings chosen in the frame being drawn, also those the box shown had already
-    /// (see [`crate::editor::Chosen`]).
-    pub chosen_look: TextStyle,
+    /// The words' look with what was chosen in the frame being drawn, also what the box shown had
+    /// already (see [`crate::editor::Chosen`]). `None`: nothing was.
+    pub chosen_look: Option<BoxStyle>,
     /// Keep the shape of the box when its width or height is typed.
     pub lock_shape: bool,
     /// True while the slide's notes are open under the inspector.
@@ -444,6 +444,18 @@ fn note_used(ui: &egui::Ui, salt: &str) {
     ui.data_mut(|data| data.get_temp_mut_or_default::<Vec<String>>(controls_used_id()).push(salt.to_owned()));
 }
 
+/// Where a choice made in the frame being drawn is noted, for Undo.
+fn choice_made_id() -> egui::Id {
+    egui::Id::unique("inspector choice made")
+}
+
+/// [`note_used`] for a choice of a few, such as Left or an entry of a list: a step of its own for
+/// Undo, where the dragging of a colour is one run.
+fn note_chosen(ui: &egui::Ui, salt: &str) {
+    note_used(ui, salt);
+    ui.data_mut(|data| data.insert_temp(choice_made_id(), true));
+}
+
 /// A pop-up list showing its current choice.
 fn choice<T: PartialEq + Copy>(
     ui: &mut egui::Ui,
@@ -461,7 +473,7 @@ fn choice<T: PartialEq + Copy>(
     })
     .hint(hint);
     if picked {
-        note_used(ui, salt);
+        note_chosen(ui, salt);
     }
 }
 
@@ -1209,13 +1221,17 @@ fn gradient_panel(ui: &mut egui::Ui, salt: &str, filled: bool, gradient: &mut sp
     let captions = [t("inspector.row.kind", "Kind"), t("inspector.shadow.angle", "Angle"), t("inspector.row.to", "To")];
     let column = caption_column(ui, &captions);
     let room = panel_room(column);
+    let kind_salt = format!("{salt} kind");
     row(ui, column, captions[0], |ui| {
         ui.add_enabled_ui(filled, |ui| {
             let options: Vec<(sp_model::GradientKind, &str)> =
                 sp_model::GradientKind::ALL.iter().map(|kind| (*kind, gradient_name(*kind))).collect();
             choice(
                 ui,
-                (salt, t("quickhelp.inspector.fill_kind", "A plain colour, or one that fades to another.")),
+                (
+                    kind_salt.as_str(),
+                    t("quickhelp.inspector.fill_kind", "A plain colour, or one that fades to another."),
+                ),
                 room,
                 &mut gradient.kind,
                 &options,
@@ -1470,7 +1486,10 @@ pub fn inspector(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme, media:
                             InspectorTab::Animation => build_tab(ui, state),
                         }
                         let controls = ui.data_mut(|data| data.remove_temp(controls_used_id())).unwrap_or_default();
-                        let look = std::mem::take(&mut state.inspector.chosen_look);
+                        let look = state.inspector.chosen_look.take();
+                        if ui.data_mut(|data| data.remove_temp(choice_made_id())).unwrap_or(false) {
+                            state.inspector.new_step = true;
+                        }
                         if let (Some(before), Some(draft)) = (before, state.editing.as_mut()) {
                             draft.share_change(theme, &before, &crate::editor::Chosen { look, controls });
                         }
@@ -2412,7 +2431,7 @@ fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme, media: &[Me
                     for shape in sp_model::Shape::ALL {
                         let named = (crate::icons::shape_atom(shape), crate::editor::shape_name(shape));
                         if ui.selectable_value(&mut chosen, shape, named).clicked() {
-                            note_used(ui, "which shape");
+                            note_chosen(ui, "which shape");
                         }
                     }
                 },
@@ -3246,8 +3265,8 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     let recoloured = text_look(ui, column, &mut wanted, &base, lists, inspector, (mix, picked.is_some()));
     // (What is chosen for a few words is theirs, and goes to no other box.)
     if picked.is_none() {
-        let used: Vec<String> = ui.data(|data| data.get_temp(controls_used_id())).unwrap_or_default();
-        inspector.chosen_look = crate::editor::Chosen::look_of(&used, &wanted);
+        let used = ui.data(|data| data.get_temp::<Vec<String>>(controls_used_id())).is_some();
+        inspector.chosen_look = used.then(|| wanted.clone());
     }
     if wanted != shown || recoloured {
         let length = text.chars().count();
@@ -3855,7 +3874,7 @@ fn text_look(
                 .clicked()
             {
                 wanted.align = align;
-                note_used(ui, "align");
+                note_chosen(ui, "align");
             }
         }
         let (line, _) = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
@@ -3883,7 +3902,7 @@ fn text_look(
                 .clicked()
             {
                 wanted.valign = align;
-                note_used(ui, "align down");
+                note_chosen(ui, "align down");
             }
         }
     });
@@ -6193,12 +6212,16 @@ mod tests {
             assert_eq!(keys.len(), 7, "{keys:?}");
             click_point(&ctx, &mut time, &mut state, &theme, keys[1].center());
             assert_eq!(look(&state, second), (TextAlign::Center, VAlign::Top, Scaling::None));
+            assert!(std::mem::take(&mut state.inspector.new_step), "a step of its own for Undo");
             click_point(&ctx, &mut time, &mut state, &theme, keys[5].center());
+            assert!(std::mem::take(&mut state.inspector.new_step), "and Middle another");
             assert_eq!(look(&state, second), (TextAlign::Center, VAlign::Middle, Scaling::None));
             // The list opens, and the choice it shows is chosen again.
             click_in(&ctx, &mut time, &mut state, &theme, "Text down");
             assert_eq!(look(&state, second).2, Scaling::None, "opening the list chooses nothing");
+            assert!(!state.inspector.new_step);
             click_in(&ctx, &mut time, &mut state, &theme, "Text down");
+            assert!(state.inspector.new_step, "nor is a choice from a list one step with another");
             assert_eq!(look(&state, second), had);
             assert_eq!(look(&state, first), had, "the first is as it was");
         });
