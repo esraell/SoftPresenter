@@ -17918,6 +17918,40 @@ fn a_media_playlist_whose_picture_is_refused_doesnt_take_the_place_of_one_asked_
     copy.quit().assert_clean(&run);
 }
 
+/// A video goes up while its still is being read. Its file turns out to be missing, so it is taken off,
+/// and a picture asked for since still comes.
+#[test]
+fn a_picture_asked_for_still_comes_when_the_video_before_it_is_taken_off_as_missing() {
+    // (Windows doesn't let a file go that is being played.)
+    if cfg!(windows) {
+        return;
+    }
+    let name = "a_picture_asked_for_still_comes_when_the_video_before_it_is_taken_off_as_missing";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Slow grey.mkv", 60) else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.quit().assert_clean(&run);
+    write_png(&run.file("Slow.png"), [30, 90, 200]);
+    let aids = [("SOFTPRESENTER_SLOW_PICTURES", "15000:Slow"), ("SOFTPRESENTER_VIDEO_WAIT", "60000")];
+    let copy = run.start(&aids);
+    copy.ok(&["media", "show", "Slow grey"]);
+    std::thread::scope(|scope| {
+        // (Added after the start, so it is read last.)
+        adding(scope, &run, &["Slow.png"]);
+        scope.spawn(|| run.sp(&["media", "show", "Slow.png"]));
+        let status = copy
+            .wait_for("the picture asked for", Duration::from_secs(10), |status| status["media_coming"] == "Slow.png");
+        assert_eq!(status["media"], "Slow grey.mkv", "the video stays up meanwhile{}", run.context());
+        std::fs::remove_file(&video).expect("the video's file gone");
+        wait_until(&run, "the video found missing", Duration::from_secs(20), || {
+            run.log().contains("kept in the bin, marked Missing")
+        });
+        copy.wait_for("the picture", Duration::from_secs(20), |status| status["media"] == "Slow.png");
+    });
+    copy.quit().assert_clean(&run);
+}
+
 /// A picture asked for that turns out not to be readable changes nothing on the screens, and is said.
 #[test]
 fn a_picture_asked_for_that_cant_be_read_leaves_the_screens_as_they_were() {
