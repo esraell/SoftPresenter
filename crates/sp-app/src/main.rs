@@ -1006,6 +1006,28 @@ impl ShowHistory {
         }
     }
 
+    /// Takes a file whose item is deleted from the media bin for good out of the steps that put files back
+    /// in a media playlist. `places` is where it was in each until now (`media::leave_playlists`).
+    fn forget_media(&mut self, file: &std::path::Path, places: &HashMap<Uuid, usize>) {
+        for (steps, redo) in [(&mut self.undo, false), (&mut self.redo, true)] {
+            // The newest is taken back (or done again) first.
+            let mut places = places.clone();
+            let mut kept: Vec<_> = std::mem::take(steps)
+                .into_iter()
+                .rev()
+                .filter_map(|(mut step, when, by)| {
+                    let keep = match &mut step {
+                        ShowStep::Song(..) => true,
+                        ShowStep::Removed(removed) => removed.forget_media(file, &mut places, redo),
+                    };
+                    keep.then_some((step, when, by))
+                })
+                .collect();
+            kept.reverse();
+            *steps = kept;
+        }
+    }
+
     /// Where the history is now, for [`forget_before`](Self::forget_before).
     fn mark(&self) -> u64 {
         self.next
@@ -10400,17 +10422,13 @@ impl App {
         waiting.then_some(id)
     }
 
-    /// Files added by hand that couldn't be read leave the playlists they were put in while they
-    /// were being read: they were never let into the bin.
-    fn turn_away_from_playlists(&mut self, turned_away: &[(Uuid, std::path::PathBuf)]) {
+    /// Files added by hand that couldn't be read leave the playlists of the service they were put in while
+    /// they were being read: they were never let into the bin. (They leave the media playlists as they
+    /// leave the bin: see `delete_from_bin`.)
+    fn turn_away_from_playlists(&mut self, turned_away: &[Uuid]) {
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
-        for (id, path) in turned_away {
-            for playlist in &mut state.media_playlists {
-                if playlist.folder.is_none() && playlist.has(path) {
-                    playlist.toggle(path);
-                }
-            }
+        for id in turned_away {
             for at in 0..state.services.list.len() {
                 let places: Vec<usize> = (state.services.list[at].items.iter().enumerate())
                     .filter(|(_, item)| matches!(item, service::Item::Media { id: media, .. } if media == id))
@@ -10425,7 +10443,6 @@ impl App {
                 }
             }
         }
-        self.save_media_list();
     }
 
     /// Whether an item's video is on the Media or Announcements layer and has given pictures: whatever is
@@ -10436,9 +10453,9 @@ impl App {
             || self.layer_shows_video(followed::OnLayer::Announcements, id)
     }
 
-    /// Which of these are files added by hand that couldn't be read, with where each is. Their
+    /// Which of these are files added by hand that couldn't be read. Their
     /// reasons are kept for the replies waiting for them (`answer_adding`).
-    fn turned_away(&mut self, arrived: &[bin_pictures::Arrived]) -> Vec<(Uuid, std::path::PathBuf)> {
+    fn turned_away(&mut self, arrived: &[bin_pictures::Arrived]) -> Vec<Uuid> {
         let mut turned_away = Vec::new();
         for arrived in arrived {
             let bin_pictures::Arrived::Refused(id, problem, gone) = arrived else { continue };
@@ -10458,7 +10475,7 @@ impl App {
                 // (Not one a page sent, which is refused: see `take_media_read`.)
                 && (*gone || !media::is_video(&item.path) || self.upload_waits(*id))
             {
-                turned_away.push((*id, item.path.clone()));
+                turned_away.push(*id);
             }
         }
         turned_away
@@ -10475,7 +10492,6 @@ impl App {
         }
         let live = self.show.live_media().and_then(|index| self.show.media().get(index)).map(|item| item.id);
         let (mut refresh, mut preview, mut added) = (false, false, false);
-        // (Out of the playlists first: a file a page sent goes only once nothing uses it.)
         let turned_away = self.turned_away(&arrived);
         if !turned_away.is_empty() {
             self.turn_away_from_playlists(&turned_away);
@@ -10728,27 +10744,46 @@ impl App {
     /// Deletes items of the media bin by their places, and keeps the bin's list. A picture or
     /// video sent from a page is the bin's own (`media::UPLOADS`): its file goes with it, so a box
     /// run from a phone doesn't fill up. Both ways a tile goes come here: deleted by a person,
-    /// and added by hand but unreadable. True when that took media off the screens.
+    /// and added by hand but unreadable. Nothing puts an item back, so its file leaves the media playlists
+    /// arranged by hand too: another of the same name, sent later, isn't in them until somebody puts it
+    /// there. Not one a followed folder brought and still lists, which comes back at the next look.
+    /// True when that took media off the screens.
     fn delete_from_bin(&mut self, mut items: Vec<usize>) -> bool {
         // From the last to the first, so each place still names the same item.
         items.sort_unstable();
         items.dedup();
         let mut media_changed = false;
-        let mut files = Vec::new();
+        let (mut files, mut gone) = (Vec::new(), Vec::new());
         for index in items.into_iter().rev() {
             if let Some(item) = self.show.media().get(index) {
                 applog::event("media", &format!("deleted {} from the bin", item.path.display()));
-                if !self.followed_items.contains(&item.id) {
+                let brought = self.followed_items.contains(&item.id);
+                if !brought {
                     files.push(item.path.clone());
+                }
+                if !(brought && self.listed_by_a_folder(&item.path)) {
+                    gone.push(item.path.clone());
                 }
             }
             media_changed |= self.remove_bin_item(index);
         }
+        self.leave_media_playlists(&gone);
         self.save_media_list();
         for path in files {
             self.delete_sent_file(&path);
         }
         media_changed
+    }
+
+    /// Files whose items are deleted from the bin for good leave the media playlists arranged by hand, and
+    /// the steps of Undo and Redo that would put them back there.
+    fn leave_media_playlists(&mut self, gone: &[PathBuf]) {
+        self.keep_removed();
+        let Some(running) = self.running.as_mut() else { return };
+        for file in gone {
+            let places = media::leave_playlists(&mut running.home_state.media_playlists, file);
+            self.history.forget_media(file, &places);
+        }
     }
 
     /// Deletes a file sent from a page that nothing shows any more. Not while a bin item still
@@ -18700,6 +18735,7 @@ impl App {
             order.insert(position, self.show.add_media(entry.item()));
         }
         self.show.reorder_media(&order);
+        media::keep_to_the_bin(&mut self.media_playlists, self.show.media());
         self.bin_started = Some((Instant::now(), loaded_files));
     }
 

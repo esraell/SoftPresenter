@@ -4330,6 +4330,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   folder holds only files sent from pages, and deleting one's item from the media bin (from the
   page, the room's phone, the window or `sp`) deletes the file too, so a box run from a phone
   doesn't fill up. A file anywhere else stays where it is when its item is deleted.
+  Deleted from the bin, an item leaves the media playlists it was put in too, so another file sent
+  later under the same name isn't in them until somebody puts it there.
 - **NDI sources from the phone.** Add Video Input on the page lists the NDI sources on the
   network, by name, and adds the one chosen to the media bin, as the window's list does. A
   camera or capture card on the computer is added at the computer.

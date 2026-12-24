@@ -1032,6 +1032,32 @@ impl Removed {
         }
     }
 
+    /// Takes a file whose item is deleted from the media bin for good out of the step, so Undo (or Redo,
+    /// for a step to `redo`) doesn't put it back in a media playlist, and moves the places of its other
+    /// files past it. `places` is where the file is in each media playlist (by its id) as they are before
+    /// this step is taken, and is left as it is after it. False when nothing is left of the step.
+    pub fn forget_media(&mut self, file: &std::path::Path, places: &mut HashMap<Uuid, usize>, redo: bool) -> bool {
+        let Removed::MediaPlaylistFiles { playlist, files, .. } = self else { return true };
+        let all: Vec<usize> = files.iter().map(|(at, _)| *at).collect();
+        // Where it is while this step's files are in the playlist.
+        let own = files.iter().find(|(_, have)| have == file).map(|(at, _)| *at);
+        let at = own.or_else(|| {
+            let now = places.get(playlist).copied()?;
+            Some(if redo { now } else { place_after_putting_back(now, &all) })
+        });
+        let Some(at) = at else { return true };
+        let after = if redo { crate::service::place_after_taking_out(at, &all) } else { Some(at) };
+        match after {
+            Some(after) => places.insert(*playlist, after),
+            None => places.remove(playlist),
+        };
+        files.retain(|(_, have)| have != file);
+        for (place, _) in files.iter_mut().filter(|(place, _)| *place > at) {
+            *place -= 1;
+        }
+        !files.is_empty()
+    }
+
     /// Whether a command may put this back as it was (`back`), or do it again: refused when that
     /// would delete the prop, stage layout or template open in the editor, or the box held there.
     pub fn leaves_open(&self, state: &HomeState, themes: &[sp_model::Theme], back: bool) -> Result<(), String> {
@@ -1808,6 +1834,46 @@ mod tests {
         // Gone since: nothing to put back into.
         state.media_playlists.clear();
         assert!(!gone.redo(&mut state, true));
+    }
+
+    /// An item taken out of a media playlist and then deleted from the bin isn't put back by Undo, and the
+    /// playlist's others still go where they were, forth and back.
+    #[test]
+    fn undo_puts_no_file_deleted_from_the_bin_back_in_a_media_playlist() {
+        let paths = |names: &[&str]| names.iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
+        let mut playlist = crate::media::Playlist::new("Loop".to_owned());
+        playlist.files = paths(&["a.png", "c.png"]);
+        let id = playlist.id;
+        let mut state = HomeState { media_playlists: vec![playlist], ..HomeState::default() };
+        let taken = |files: &[(usize, &str)]| Removed::MediaPlaylistFiles {
+            playlist: id,
+            name: "Loop".to_owned(),
+            files: files.iter().map(|(at, file)| (*at, file.into())).collect(),
+        };
+        // Of a, b, c, d and e, first d was taken out, then b and e; now a is deleted, and then b.
+        let mut steps = [taken(&[(3, "d.png")]), taken(&[(1, "b.png"), (3, "e.png")])];
+        for file in ["a.png", "b.png"].map(std::path::Path::new) {
+            let mut places = crate::media::leave_playlists(&mut state.media_playlists, file);
+            for step in steps.iter_mut().rev() {
+                assert!(step.forget_media(file, &mut places, false), "it has others");
+            }
+        }
+        for (step, now) in steps.iter().rev().zip([&["c.png", "e.png"][..], &["c.png", "d.png", "e.png"]]) {
+            assert!(step.redo(&mut state, true));
+            assert_eq!(state.media_playlists[0].files, paths(now));
+        }
+        // To be done again now, d first: c is deleted, and each still finds its own.
+        let file = std::path::Path::new("c.png");
+        let mut places = crate::media::leave_playlists(&mut state.media_playlists, file);
+        for step in &mut steps {
+            assert!(step.forget_media(file, &mut places, true));
+        }
+        for (step, now) in steps.iter().zip([&["e.png"][..], &[]]) {
+            assert!(step.redo(&mut state, false));
+            assert_eq!(state.media_playlists[0].files, paths(now));
+        }
+        // Nothing is left of a step that held only the file deleted.
+        assert!(!steps[0].forget_media(std::path::Path::new("d.png"), &mut HashMap::new(), false));
     }
 
     #[test]
