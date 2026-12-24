@@ -216,7 +216,8 @@ fn load_within(folder: &Path, most: u64) -> Vec<Theme> {
         if let Err(e) = &text
             && e.kind() == std::io::ErrorKind::FileTooLarge
         {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let name = name_in_the_head(&path)
+                .unwrap_or_else(|| path.file_name().unwrap_or_default().to_string_lossy().into_owned());
             crate::whole_file::say(tf(
                 "notices.theme.unreadable",
                 "The theme {name} could not be read: {error}",
@@ -236,6 +237,21 @@ fn load_within(folder: &Path, most: u64) -> Vec<Theme> {
         }
     }
     themes
+}
+
+/// The theme's own name, from the start of its file, for one too large to read: the app writes it there,
+/// before the theme's lists. `None` when it isn't there.
+fn name_in_the_head(path: &Path) -> Option<String> {
+    let head = std::fs::File::open(path).and_then(|file| {
+        let mut head = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(file, 4096), &mut head).map(|_| head)
+    });
+    let head = String::from_utf8_lossy(&head.ok()?).into_owned();
+    let (_, theme) = head.split_once("\"theme\"")?;
+    let (before, after) = theme.split_once("\"name\"")?;
+    let value = after.trim_start().strip_prefix(':')?;
+    let name = serde_json::Deserializer::from_str(value).into_iter::<String>().next()?.ok()?;
+    (!before.contains('[') && !name.trim().is_empty()).then_some(name)
 }
 
 /// A theme's save, for the library's writer to write (`writer`): its file in the Themes folder
@@ -499,16 +515,24 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("softpresenter-test-theme-large-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        let theme = Theme { id: Uuid::new_v4(), name: "Alpha".to_owned(), ..Theme::builtin() };
+        // (A name of this test's own: the notices are shared with the others.)
+        let name = "Evening \"too large\" 7f3a";
+        let theme = Theme { id: Uuid::new_v4(), name: name.to_owned(), ..Theme::builtin() };
         let (file, json) = (folder.join(format!("{}.sptheme", theme.id)), theme.to_json());
         std::fs::write(&file, &json).unwrap();
         assert_eq!(load_within(&folder, json.len() as u64).len(), 2, "as large as may be");
         assert!(!crate::whole_file::refuses(&file));
         assert_eq!(load_within(&folder, json.len() as u64 - 1), vec![Theme::builtin()]);
         assert!(crate::whole_file::refuses(&file));
-        let id = theme.id.to_string();
-        let told = crate::whole_file::tests::take_unsaid_of(|said| said.contains(&id));
-        assert!(matches!(told.as_slice(), [said] if said.contains("too large")), "{told:?}");
+        let told = crate::whole_file::tests::take_unsaid_of(|said| said.contains(name));
+        assert!(matches!(told.as_slice(), [said] if said.contains("file is too large")), "{told:?}");
+        // With no name of its own at its start, its file's is told.
+        let nameless = folder.join("Nameless.sptheme");
+        for text in ["{\"theme\": {\"templates\": [{\"name\": \"Bible\"}]}}", "{\"theme\": {\"name\": \"Cut sh", "zzzz"]
+        {
+            std::fs::write(&nameless, text).unwrap();
+            assert_eq!(name_in_the_head(&nameless), None, "{text}");
+        }
         assert_eq!(std::fs::read_to_string(&file).unwrap(), json, "left as it was");
         crate::whole_file::read_since(&file);
         let _ = std::fs::remove_dir_all(&folder);

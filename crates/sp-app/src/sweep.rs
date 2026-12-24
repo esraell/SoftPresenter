@@ -595,7 +595,8 @@ enum Kind {
     /// Half-written by a save that was cut short, or a settings file the start couldn't read,
     /// kept aside as it was (`screens (could not be read).json`, `whole_file::set_aside`), or one
     /// changed elsewhere, kept before a save (`whole_file::keep_changed_elsewhere`): read as
-    /// far as it goes, for the ids in it, and never stops the tidy, as it is damaged.
+    /// far as it goes, for the ids in it, and never stops the tidy, as it is damaged; only one too
+    /// large to read does ([`may_name_something`]).
     Leftover,
     /// One of the app's own (a song, a theme, a settings file): must read whole.
     Own,
@@ -646,12 +647,12 @@ fn read_file(library: &Path, path: &Path, names: &mut Names) -> Result<(), Strin
             note_ids(&bytes, &mut names.ids);
             Ok(())
         }
-        // A video's, say, which names nothing. One of names (all JSON) stops the tidy: what it names stays.
         Kind::Leftover if meta.len() > LARGEST_OWN => {
-            let mut first = [0];
-            let read = std::fs::File::open(path).and_then(|mut file| std::io::Read::read_exact(&mut file, &mut first));
-            read.map_err(|e| failed(format!("could not be read ({e})")))?;
-            if matches!(first, [b'{' | b'[']) { Err(failed("is too large to read".to_owned())) } else { Ok(()) }
+            if may_name_something(path) {
+                Err(failed("is too large to read".to_owned()))
+            } else {
+                Ok(())
+            }
         }
         Kind::Leftover => {
             let bytes = std::fs::read(path).map_err(|e| failed(format!("could not be read ({e})")))?;
@@ -676,6 +677,12 @@ fn read_file(library: &Path, path: &Path, names: &mut Names) -> Result<(), Strin
             note_text(&text, names).map_err(failed)
         }
     }
+}
+
+/// Whether a leftover too large to read may name something, however its text begins (damaged, say):
+/// then it stops the tidy, and what it may name stays. A picture's or a video's names nothing.
+fn may_name_something(leftover: &Path) -> bool {
+    !becomes(leftover).is_some_and(|file| crate::media::is_media(&file))
 }
 
 /// Reads a song file for names; it must open as a song.
@@ -1037,6 +1044,19 @@ mod tests {
         assert!(library.join(format!("Images/{USED}.png")).is_file(), "named in the copy kept");
         assert!(library.join("media (could not be read).json").is_file(), "the copy kept stays");
         assert!(library.join("screens (could not be read 2).json").is_file());
+    }
+
+    /// One too large to read stops the tidy, unless it is a picture's or a video's, by its name.
+    #[test]
+    fn a_leftover_too_large_to_read_may_name_something_unless_it_is_a_medias() {
+        let changed = format!("services{}2026-12-23 23.20.05).json", crate::whole_file::CHANGED_ELSEWHERE);
+        for name in ["services.json.part", ".Song.sppres.saving", "media (could not be read).json", &changed, "a.part"]
+        {
+            assert!(kind_of(Path::new(name)) == Kind::Leftover && may_name_something(Path::new(name)), "{name}");
+        }
+        for name in ["Sermon.mp4.part", "Easter.png.part", ".Sermon.mov.4321.part"] {
+            assert!(kind_of(Path::new(name)) == Kind::Leftover && !may_name_something(Path::new(name)), "{name}");
+        }
     }
 
     #[test]

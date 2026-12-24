@@ -47,10 +47,15 @@ use std::sync::Mutex;
 use crate::i18n::{t, tf};
 use crate::outside::{self, Stamp};
 
-/// The most read of one of the app's own files (a settings file, a list, the media bin, a theme): some
-/// 100,000 media bin items or playlist items, where a large church has a few thousand. A file over
-/// it is told of, stays as it is, and isn't saved over ([`leave_unread`]).
-pub const LARGEST_OWN: u64 = 64 * 1024 * 1024;
+/// The most read of one of the app's own files (a settings file, a list, the media bin, a theme). A file
+/// over it is told of, stays as it is, and isn't saved over ([`leave_unread`]).
+///
+/// At least ten times the largest honest one, as nothing limits what the app writes: a list grown past
+/// it would save well all day, and no start after that would read it or let it be changed. Worked out
+/// from the fields each keeps, with Russian names and long paths (24 Dec 2026): the playlists of three
+/// services a week for 20 years 23 MB, 10,000 media bin items each in three playlists 14 MB, 500 props
+/// 5 MB, 10,000 audio tracks 3 MB, one large theme 2 MB.
+pub const LARGEST_OWN: u64 = 512 * 1024 * 1024;
 
 /// A file's bytes, `most` at the most, however long it says it is: a larger one isn't read, and the
 /// error (`FileTooLarge`) says so in the language set. What is no file (a pipe, a device), which may
@@ -443,7 +448,13 @@ const CHANGED_WHEN: &str = "%Y-%m-%d %H.%M.%S";
 ///
 /// A file whose date changed but not what it holds (a sync program touched it) is left at that, and
 /// so is one that holds what the app is about to write. One this run never read isn't known.
+///
+/// A file over the limit is copied without being held in memory, and always taken as changed.
 pub fn keep_changed_elsewhere(path: &Path, what: What, ours: &[u8]) {
+    keep_changed_within(path, what, ours, LARGEST_OWN);
+}
+
+fn keep_changed_within(path: &Path, what: What, ours: &[u8], most: u64) {
     let now = outside::stamp(path);
     let last = match seen().get(path) {
         Some(seen) => seen.stamp,
@@ -453,7 +464,7 @@ pub fn keep_changed_elsewhere(path: &Path, what: What, ours: &[u8]) {
     if now.is_none() || outside::same(now, last) {
         return;
     }
-    let (theirs, copied) = match read_most(path, LARGEST_OWN) {
+    let (theirs, copied) = match read_most(path, most) {
         Ok(theirs) if theirs == ours || last.is_some_and(|last| last.held(&theirs)) => {
             note_seen(path, now.map(|now| now.holding(&theirs)));
             return;
@@ -463,6 +474,10 @@ pub fn keep_changed_elsewhere(path: &Path, what: What, ours: &[u8]) {
             (Some(theirs), copied)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        // (Many network drives and exFAT disks can't give a file a second name, as below.)
+        Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => {
+            (None, keep_beside(path, |kept| copy_new_private(path, kept)))
+        }
         Err(e) => (None, Err(e)),
     };
     // With no room for a copy, or a file that can't be read, the file itself is given the copy's name
@@ -741,21 +756,36 @@ pub fn set_aside(path: &Path, bytes: Option<&[u8]>, why: &str) -> Result<PathBuf
 /// Writes `bytes` to a new file at `path`, flushed to the disk, never over a file there (one that
 /// came meanwhile). A copy that can't be finished is taken away.
 pub fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    write_new_with(path, bytes, std::fs::OpenOptions::new())
+    write_new_with(path, std::fs::OpenOptions::new(), |file| std::io::Write::write_all(file, bytes))
 }
 
 /// [`write_new`], to a file only its user may read (made so, never changed after).
 pub fn write_new_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_new_with(path, for_its_user(), |file| std::io::Write::write_all(file, bytes))
+}
+
+/// The same with what is in the file `from`, copied in pieces, however large it is.
+fn copy_new_private(from: &Path, path: &Path) -> std::io::Result<()> {
+    let mut from = std::fs::File::open(from)?;
+    write_new_with(path, for_its_user(), |file| std::io::copy(&mut from, file).map(|_| ()))
+}
+
+/// How a file only its user may read is made.
+fn for_its_user() -> std::fs::OpenOptions {
     #[cfg_attr(not(unix), expect(unused_mut, reason = "only Unix has a mode to set"))]
     let mut options = std::fs::OpenOptions::new();
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    write_new_with(path, bytes, options)
+    options
 }
 
-fn write_new_with(path: &Path, bytes: &[u8], mut options: std::fs::OpenOptions) -> std::io::Result<()> {
+fn write_new_with(
+    path: &Path,
+    mut options: std::fs::OpenOptions,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let mut file = options.write(true).create_new(true).open(path)?;
-    let written = std::io::Write::write_all(&mut file, bytes).and_then(|()| flush(&file));
+    let written = write(&mut file).and_then(|()| flush(&file));
     if written.is_err() {
         drop(file);
         let _ = std::fs::remove_file(path);
@@ -1418,6 +1448,39 @@ pub mod tests {
         let kept = dir.0.join(&copies[0]);
         std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(std::fs::read(&kept).unwrap(), b"the other computer's macros");
+    }
+
+    /// One over the limit is copied too, whole and as a file of its own: a disk that can't give a file
+    /// a second name keeps it as well. Never over a copy there.
+    #[test]
+    fn a_file_changed_elsewhere_and_over_the_limit_is_copied_too() {
+        let dir = TestDir::new("elsewhere-large");
+        let path = dir.0.join("services.json");
+        std::fs::write(&path, "as read").unwrap();
+        assert!(read(&path, What::Playlists, any).unwrap().is_some());
+        let theirs = "Sunday, made on the office computer, ".repeat(5_000);
+        std::fs::write(&path, &theirs).unwrap();
+        keep_changed_within(&path, What::Playlists, b"the app's", 8);
+        // (Written into, not replaced: with a second name on it, the copy would change as well.)
+        std::fs::write(&path, "the app's").unwrap();
+        let copies = changed_copies(&dir.0, "services");
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        let kept = dir.0.join(&copies[0]);
+        assert!(std::fs::read_to_string(&kept).unwrap() == theirs, "whole, and a file of its own");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let said = unsaid_of(&dir.0);
+        assert!(matches!(said.as_slice(), [said] if said.contains(&copies[0])), "{said:?}");
+        let refused = copy_new_private(&path, &kept).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(std::fs::read_to_string(&kept).unwrap() == theirs, "as it was");
+        // One that can't be finished (here a folder, which can't be read) leaves nothing.
+        let half = dir.0.join("half.json");
+        assert!(copy_new_private(&dir.0, &half).is_err());
+        assert!(!half.exists());
     }
 
     /// What the last saves of a quit had to tell is said at the next start, all of it, once.
