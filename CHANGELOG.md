@@ -40,7 +40,7 @@ SoftPresenter now checks each video you add and tells you of any this computer c
 - **Videos on Windows after an update.** If the FFmpeg SoftPresenter plays videos with was in use while a newer one was put in, part of it could be deleted, and videos could stop working. The older one now stays until the newer can take its place.
 - **Changes made outside SoftPresenter.** If another program changed a song or theme within a moment of SoftPresenter saving it, and the file stayed the same size, SoftPresenter could miss the change and save over it. It now notices.
 - **Song files.** A song file can no longer point SoftPresenter at files elsewhere: a picture or video that isn't on this computer shows as missing, and the import names it.
-- **Songbook files made to do harm.** A small songbook file made on purpose could take up a great deal of the computer's memory when it was found or imported. Such a file is refused now.
+- **Songbook files and song documents that take too much memory.** A file that would fill the computer's memory when it is found or imported is refused now, and SoftPresenter goes on running.
 - **Long notices.** The open list of notices grows for a longer notice instead of cutting it off.
 - **Turning anonymous reports off.** The answer to Turn off on the notice no longer says that nothing was sent, as a report could already have gone. `sp reports off` and `sp reports on` no longer answer "try again" when the choice was saved.
 - **What a background job says.** When a job was started at the computer, a remote page or an AI assistant is told only whether it is done and whether it went well. `job N` used to give them the names of its files and folders too.
