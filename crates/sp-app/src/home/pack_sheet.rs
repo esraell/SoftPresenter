@@ -6,9 +6,10 @@
 //! **Bring In**, once a pack is opened and before anything of it is in the library: what is new,
 //! what is the same and what is missing here; each song that is different here, slide by slide
 //! beside the one here, with what is to come of it (both are kept unless it is said otherwise);
-//! and BRING IT IN. Closing it any other way brings in nothing. It opens by itself only with nothing
-//! on the screens and no other window open: otherwise the pack waits in the notices, whose Look
-//! Inside opens it, so that it never comes between the operator and the show.
+//! and BRING IT IN. Closing it any other way brings in nothing. It opens by itself only when nothing
+//! has been on the screens for ten minutes, no field has the keyboard and no other window is open:
+//! otherwise the pack waits in the notices, whose Look Inside opens it, so that it never comes
+//! between the operator and the show.
 //!
 //! The app does what was answered (`App::answer_packs`); the windows only take the answer. What
 //! they say was worked out as they were opened: nothing here reads a file.
@@ -147,13 +148,17 @@ impl HomeState {
             || self.question_open()
     }
 
-    /// Opens the window of the first pack that waits, unless something is `on_screen` or another
-    /// window is open: a window that comes by itself then would take the clicks and some of the keys
-    /// from under the operator's hands. The pack waits in the notices.
-    pub(crate) fn open_a_pack_waiting(&mut self, on_screen: bool) {
-        if !on_screen
+    /// Opens the window of the first pack that waits, unless something was on the screens `lately`
+    /// (they are empty between two songs too), a field or another control has the keyboard, or
+    /// Settings, the editor or another window or menu is open: a window that comes by itself then
+    /// would take the clicks and some of the keys from under the operator's hands. The pack waits in
+    /// the notices.
+    pub(crate) fn open_a_pack_waiting(&mut self, ctx: &egui::Context, lately: bool) {
+        if !lately
+            && crate::enter_key_is_free(self, ctx)
             && !self.other_window_open()
-            && !self.pack_sheet_open()
+            && !self.show_view_overlay_open()
+            && self.version_sheet.is_none()
             && let Some(first) = self.packs_to_bring.front_mut()
         {
             first.open = true;
@@ -597,7 +602,7 @@ mod tests {
             let title = |drawn: &[(String, Rect)]| drawn.iter().any(|(said, _)| said == "BRING IN SUNDAY.SPPACK");
             let mut state = HomeState::default();
             state.packs_to_bring.extend([waiting(1), waiting(2)]);
-            state.open_a_pack_waiting(true);
+            state.open_a_pack_waiting(&ctx, true);
             assert!(!title(&settled(&ctx, &mut state)), "it waits in the notices");
             // Look Inside, for the one asked for.
             assert!(state.look_in_pack(2) && !state.look_in_pack(3));
@@ -607,10 +612,24 @@ mod tests {
             let mut state = HomeState::default();
             state.packs_to_bring.extend([waiting(1), waiting(2)]);
             state.choosing_input = Some(crate::video_inputs::Choosing { item: None });
-            state.open_a_pack_waiting(false);
+            state.open_a_pack_waiting(&ctx, false);
             assert!(!state.pack_sheet_open());
             state.choosing_input = None;
-            state.open_a_pack_waiting(false);
+            // Nor over Settings, the editor, or a field being typed in.
+            state.preferences_open = true;
+            state.open_a_pack_waiting(&ctx, false);
+            assert!(!state.pack_sheet_open(), "Settings is open");
+            state.preferences_open = false;
+            state.props_editor_open = true;
+            state.open_a_pack_waiting(&ctx, false);
+            assert!(!state.pack_sheet_open(), "the editor is open");
+            state.props_editor_open = false;
+            let field = egui::Id::unique("a field");
+            ctx.memory_mut(|memory| memory.request_focus(field));
+            state.open_a_pack_waiting(&ctx, false);
+            assert!(!state.pack_sheet_open(), "a field has the keyboard");
+            ctx.memory_mut(|memory| memory.surrender_focus(field));
+            state.open_a_pack_waiting(&ctx, false);
             assert_eq!(state.pack_looked_in().map(|pack| pack.job), Some(1));
         });
     }
@@ -623,8 +642,9 @@ mod tests {
             let look = Here::default().look(&opened);
             let mut state = HomeState::default();
             state.packs_to_bring.push_back(Bringing::new(opened, look, None, 1));
-            state.open_a_pack_waiting(false);
-            let drawn = settled(&ctx(), &mut state);
+            let ctx = ctx();
+            state.open_a_pack_waiting(&ctx, false);
+            let drawn = settled(&ctx, &mut state);
             let has = |words: &str| drawn.iter().any(|(said, _)| said == words);
             assert!(has("BRING IN SUNDAY.SPPACK") && has("1 song is new.") && has("BRING IT IN"), "{drawn:?}");
             assert!(!has("Keep Both"), "{drawn:?}");

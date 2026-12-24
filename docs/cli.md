@@ -2744,7 +2744,7 @@ SoftPresenter runs on.
   file already there with the same contents is reused.
 - Opened in the window, a pack is asked about first: `sp notices` has the question, and
   `sp notices answer N pack:bring-in` or `pack:cancel` answers it. `pack:look` opens its window, which
-  opens by itself only with nothing on the screens. Once it is in, `pack:go-to`
+  opens by itself only when nothing has been on the screens for ten minutes and nothing else is open. Once it is in, `pack:go-to`
   on its notice opens its playlist.
 - Before a pack is written, the disk is asked for room; it is read back before it takes the
   place of one there. That it reads back shows the file was written whole, not that a stick is

@@ -4838,6 +4838,8 @@ struct App {
     /// Where the show is (the slide on screen, its builds, its place in the play order) and
     /// since when, for a slide that goes on to the next by itself; and true once it has.
     live_since: Option<(AdvanceAt, Instant)>,
+    /// When something was last on the screens (`on_screen_lately`).
+    last_up: on_screen::LastUp,
     advanced: bool,
     /// Where the box's own show was as the main computer's picture took its screens (`room::
     /// follow`): that slide's Go to Next is cancelled, and it doesn't go on by itself once its
@@ -20723,6 +20725,7 @@ impl App {
         self.open_item_asked_by_a_test();
         self.put_by_a_test();
         self.tick_advance();
+        self.note_on_screen();
         self.say_if_newer_installed();
         if let Some(running) = self.running.as_ref() {
             log_late_placements(&running.home_state.displays);
@@ -22013,6 +22016,7 @@ fn main() -> ExitCode {
         edit_mark: 0,
         action_depth: None,
         live_since: None,
+        last_up: on_screen::LastUp::default(),
         advanced: false,
         step_cancelled: None,
         by_itself: false,
@@ -27011,7 +27015,7 @@ mod tests {
         let mut state = home::HomeState::default();
         state.packs_to_bring.push_back(bringing);
         // Something is on a screen: the pack stays in the notices.
-        state.open_a_pack_waiting(true);
+        state.open_a_pack_waiting(&egui::Context::default(), true);
         assert!(!state.pack_sheet_open() && !state.alert_open());
         let mut keyboard = Keyboard::new(state);
         keyboard.press(Key::Named(N::Space));

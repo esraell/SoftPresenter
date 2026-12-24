@@ -1036,13 +1036,13 @@ impl App {
     /// Asks about a pack just opened, in the notices, and in its window where that is in nobody's way
     /// (`HomeState::open_a_pack_waiting`). Nothing of it comes in before the answer.
     pub(crate) fn ask_about_pack(&mut self, opened: Opened, look: Look, library: Option<Uuid>, job: u64) {
-        let on_screen = !self.on_screen().is_empty();
+        let lately = self.on_screen_lately();
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
         let asked = tf("pack.in.asks", "{name} is ready. Bring it in?", &[("name", &look.file)]);
         state.notices.ask_about_pack(job, asked);
         state.packs_to_bring.push_back(Bringing::new(opened, look, library, job));
-        state.open_a_pack_waiting(on_screen);
+        state.open_a_pack_waiting(&running.egui_ctx, lately);
         running.home_window.request_redraw();
     }
 
@@ -1104,9 +1104,9 @@ impl App {
         }
         // The next one that waits.
         if closed {
-            let on_screen = !self.on_screen().is_empty();
+            let lately = self.on_screen_lately();
             if let Some(running) = self.running.as_mut() {
-                running.home_state.open_a_pack_waiting(on_screen);
+                running.home_state.open_a_pack_waiting(&running.egui_ctx, lately);
                 running.home_window.request_redraw();
             }
         }
