@@ -5305,6 +5305,74 @@ fn a_background_of_the_walls_own_shape_shows_whole_on_a_filled_wall() {
     }
 }
 
+/// A picture with a broad red frame.
+fn framed(w: u32, h: u32) -> sp_render::Picture {
+    let broad = (w.min(h) / 12).max(4);
+    let pixels = (0..h)
+        .flat_map(|y| (0..w).map(move |x| x.min(y).min(w - 1 - x).min(h - 1 - y)))
+        .flat_map(|from_edge| if from_edge < broad { [255, 0, 0, 255] } else { [30, 60, 160, 255] })
+        .collect();
+    sp_render::Picture::from_rgba(w, h, pixels).expect("picture")
+}
+
+/// Where a [`framed`] picture is on a target that is black beside it (left, top, right, bottom),
+/// with its frame at all four sides; `None` when a side is cut off.
+fn whole_frame(pixels: &[u8], (w, h): (u32, u32)) -> Option<[u32; 4]> {
+    let red = |x, y| is_about(pixel(pixels, w, x, y), [255, 0, 0]);
+    let lit = |x, y| pixel(pixels, w, x, y)[..3].iter().any(|part| *part > 40);
+    let across: Vec<u32> = (0..w).filter(|x| lit(*x, h / 2)).collect();
+    let down: Vec<u32> = (0..h).filter(|y| lit(w / 2, *y)).collect();
+    let (left, right) = (*across.first()?, *across.last()?);
+    let (top, bottom) = (*down.first()?, *down.last()?);
+    // (A side's last pixel may be mixed with the black beside it.)
+    let sides = red(left + 1, h / 2) && red(right - 1, h / 2) && red(w / 2, top + 1) && red(w / 2, bottom - 1);
+    sides.then_some([left, top, right, bottom])
+}
+
+/// The screen of a phone, upright, sideways and of a tablet's shape, is shown whole and in the
+/// middle, as large as fits, on a 16:9 screen and on a wall the slide fills, and stays so when the
+/// phone is turned while it is shown. A picture and a video that are shown whole are too.
+#[test]
+fn a_phones_screen_is_shown_whole_on_every_screen_and_after_it_is_turned() {
+    use sp_model::{Keep, Placing};
+    let theme = Theme::builtin();
+    let tile = sp_model::MediaItem::ndi(
+        sp_model::Uuid::new_v4(),
+        "AirPlay".to_owned(),
+        sp_model::NdiMedia { source: Some(sp_model::AIRPLAY_SOURCE.to_owned()), muted: false },
+    );
+    // (A source of the test's own: others show AirPlay's.)
+    let source = "a phone that is turned";
+    let mut placings = vec![((1920, 1080), Placing::Whole), ((1280, 720), Placing::Whole)];
+    for size in [(1920, 1080), (1920, 384), (2432, 640), (256, 1152)] {
+        placings.extend(Keep::ALL.map(|keep| (size, Placing::Fill(keep))));
+    }
+    for (size, placing) in placings {
+        let placement = sp_render::Placement { placing, screen: None };
+        // Upright, turned, upright again, and a tablet's.
+        for shape in [(9, 20), (20, 9), (9, 20), (4, 3)] {
+            let what = format!("{shape:?} on {size:?} {placing:?}");
+            let picture = framed(shape.0 * 40, shape.1 * 40);
+            sp_render::show_ndi(source, picture.clone());
+            let none = sp_render::Layers { media_fit: tile.fit, placement, ..Default::default() };
+            let live = sp_render::Layers { ndi_media: Some(source), ..none };
+            let film = sp_render::Layers { media: Some(&picture), ..none };
+            for (kind, layers) in [("the phone", live), ("a film", film)] {
+                let drawn = paint_layers(&layers, &theme, size.0, size.1);
+                let frame = whole_frame(&drawn, size);
+                let [left, top, right, bottom] = frame.unwrap_or_else(|| panic!("{kind} is cut: {what}"));
+                let (wide, tall) = (right + 1 - left, bottom + 1 - top);
+                assert!(wide.abs_diff(size.0) <= 2 || tall.abs_diff(size.1) <= 2, "{kind} is small: {what}");
+                let as_wide = f64::from(tall) * f64::from(shape.0) / f64::from(shape.1);
+                assert!((f64::from(wide) - as_wide).abs() <= 6.0, "{kind} is cut or stretched: {what}, {wide}x{tall}");
+                let off = (left.abs_diff(size.0 - 1 - right), top.abs_diff(size.1 - 1 - bottom));
+                assert!(off.0 <= 2 && off.1 <= 2, "{kind} is not in the middle: {what}, by {off:?}");
+            }
+        }
+    }
+    sp_render::forget_ndi(source);
+}
+
 /// The preview of a filled wall is the wall's own picture, small, in its own shape, with black
 /// beside it: never the whole slide, which the room does not see.
 #[test]

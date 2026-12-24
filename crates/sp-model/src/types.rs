@@ -1952,6 +1952,20 @@ pub struct NdiMedia {
     pub muted: bool,
 }
 
+impl NdiMedia {
+    /// Whether it is the screen of an iPhone, iPad or Mac.
+    pub fn is_airplay(&self) -> bool {
+        self.source.as_deref().is_some_and(|source| input_kind(source) == InputKind::AirPlay)
+    }
+
+    /// How a new one is shown until a person chooses: a camera or an NDI source fills the screen,
+    /// as a video does. The screen of a phone is shown whole: what is at its edges matters, and it
+    /// turns while it is shown.
+    pub fn first_fit(&self) -> ImageFit {
+        if self.is_airplay() { ImageFit::Fit } else { ImageFit::Fill }
+    }
+}
+
 /// What the video does after its last picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2019,6 +2033,7 @@ impl MediaItem {
     pub fn ndi(id: Uuid, name: String, settings: NdiMedia) -> MediaItem {
         MediaItem {
             id,
+            fit: settings.first_fit(),
             ndi: Some(settings),
             fit_by_shape: false,
             ..Self::new(name, std::path::PathBuf::from(format!(".ndi/{id}")))
