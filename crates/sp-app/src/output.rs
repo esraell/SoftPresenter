@@ -15639,7 +15639,14 @@ mod tests {
             reference: Some(sp_model::Role::reference()),
         }];
         let options = crate::bible::BibleOptions::default();
-        let passage = crate::bible::build_passage("John 3:1-36", &rows, &options, None).expect("John 3");
+        let passage = crate::bible::build_passage(
+            "John 3:1-36",
+            &rows,
+            &options,
+            None,
+            &mut crate::passage_split::Asking::nothing(),
+        )
+        .expect("John 3");
         let theme = sp_model::Theme::builtin_bible();
         let mut scene_of = |at: usize, picture: bool| {
             let layers = Layers {

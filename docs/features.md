@@ -2285,6 +2285,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   None), the box its verse goes in and the box its reference goes in, with its licence and ×
   to take it off; + Another translation adds one (up to four), Manage Bibles… opens the Bibles
   window, and Done folds them again. The app remembers which.
+- A passage too long for its slide is split where its words fit, measured with the Bible template
+  they are drawn with, and never set smaller than 70% of the size the template gives them (or than
+  its smallest size, when that is larger). Verses are kept whole while they fit; a verse too long
+  for one slide goes on over the next, cut at the end of a sentence, else at a comma, else between
+  two words. Two languages are cut into as many parts, so they stay side by side, and each slide
+  names its own verses. Next, a clicker, a phone and `sp` go through the parts one by one. Another
+  theme splits the passage again, as does a change to its Bible template once it rests; the slide on
+  screen keeps its words, and Next goes on from it. The whole passage on slides of several verses
+  isn't split again until it is off the screens. The split goes by the main theme's usual Bible
+  template only: a theme version, or a screen with a theme of its own, may still be too small for a
+  slide. A slide whose words still don't fit has a "!" on its picture, and in place of its dot in
+  the slides' two lists; pointed at, it says what to do.
 - Options opens a panel: what each slide shows (one verse, or the whole passage), verse numbers,
   the translation's name, where the reference goes (on every slide, the whole passage on every
   slide or the last, or none) and the theme, beside a preview of the first and last slides that

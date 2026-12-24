@@ -298,7 +298,7 @@ impl crate::App {
         };
         let (count, shown) = (passage.slide_count(), passage.title.clone());
         let asked = running.home_state.bible.asked_slides(slot);
-        self.show.beside_songs(|show| crate::place_passage(show, slot, passage, asked));
+        self.show.beside_songs(|show| crate::place_passage(show, &mut running.home_state.bible, slot, passage, asked));
         if !(1..=count).contains(&number) {
             return Err(format!("{shown} has {count} slides; there is no slide {number}."));
         }

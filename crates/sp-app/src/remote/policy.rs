@@ -343,7 +343,7 @@ mod tests {
                 assert!(part_open(role, part), "{role:?} {part}");
             }
         }
-        for part in ["live", "now", "screens", "playlist", "timers"] {
+        for part in ["live", "now", "screens", "playlist", "passages", "timers"] {
             assert!(part_open(Role::Room, part), "{part}");
         }
     }

@@ -2399,6 +2399,38 @@ pub(crate) fn place_text(
     Placed { text: drawn.text.into_owned(), layout, overflow, size, rect, left, top, spacing, block_height }
 }
 
+/// Whether any of a slide's words don't fit their box, as [`Built::overflow`] says of it drawn
+/// with the theme, drawing nothing: no picture, video or web page of the slide is asked for.
+pub fn words_overflow(fonts: &mut Fonts, slide: &Slide, theme: &Theme) -> bool {
+    let Some(template) = theme.template_for(slide) else { return false };
+    let shown = template.shown(slide);
+    let slide: &Slide = &shown;
+    if slide.words_hidden {
+        return false;
+    }
+    let plan = slide.end_mark.map(|floor| end_mark_plan(fonts, slide, template, &theme.end_look, floor, 0.0));
+    slide.objects.iter().enumerate().filter(|(_, object)| !object.hidden).any(|(at, object)| {
+        let ObjectKind::Text { text, style, spans } = &object.kind else { return false };
+        let look = if object.is_linked_text() {
+            template.object_text_base(object).map(|base| style.over(&base))
+        } else {
+            template.text_style(object.role.as_ref(), style)
+        };
+        let Some(look) = look else { return false };
+        let rect = object.frame.unwrap_or_else(|| template.place_for(object.role.as_ref()));
+        let rect = if look.scaling == Scaling::ContainerUpOrDown {
+            fitted_container(fonts, text, spans, &look, rect)
+        } else {
+            rect
+        };
+        let rect = match plan.as_ref().and_then(|plan| plan.cut_for(at)) {
+            Some(cut) => SlideRect { h: (rect.h - cut).max(1.0), ..rect },
+            None => rect,
+        };
+        measure_text_box(fonts, (text, spans), &look, rect, 0.0, object.shown_paragraphs).0
+    })
+}
+
 /// The words of one text object of a slide, fitted and placed as [`draw_objects`] draws them:
 /// in the slide's template, without the words the template has no box for, in the box fitted to
 /// its text when it is set so, and in the shorter box that makes room for the end of a song's
@@ -2630,6 +2662,48 @@ mod tests {
     use sp_model::parse_song_text;
 
     use super::*;
+
+    /// What is measured without drawing is what the drawing says, for words that fit and words
+    /// that don't, in every template of the built-in theme.
+    #[test]
+    fn words_that_do_not_fit_are_told_without_drawing_as_the_drawing_tells_them() {
+        let theme = Theme::builtin();
+        let mut fonts = Fonts::bundled_only();
+        let long = "Amazing grace how sweet the sound that saved a wretch like me\n".repeat(40);
+        let mut told = Vec::new();
+        for words in ["Amazing grace", long.trim_end()] {
+            let song = parse_song_text("Harbour", &format!("[Verse]\n{words}"));
+            let slide = song.slides().next().expect("a slide").1;
+            for template in theme.templates.iter().map(|template| Some(template.id)).chain([None]) {
+                for end_mark in [None, Some(1.0)] {
+                    let slide = Slide { template, end_mark, ..slide.clone() };
+                    let drawn = build_scene(&mut fonts, Some(&slide), &theme, 1920, 1080).overflow;
+                    assert_eq!(words_overflow(&mut fonts, &slide, &theme), drawn, "{template:?} {end_mark:?}");
+                    told.push(drawn);
+                }
+            }
+            let hidden = Slide { words_hidden: true, ..slide.clone() };
+            assert!(!words_overflow(&mut fonts, &hidden, &theme), "words not shown spill nothing");
+        }
+        assert!(told.contains(&true) && told.contains(&false), "both were tried: {told:?}");
+    }
+
+    /// In two languages, the words of either are enough for them not to fit.
+    #[test]
+    fn a_translation_that_does_not_fit_is_told_as_the_words_are() {
+        let theme = Theme::builtin();
+        let mut fonts = Fonts::bundled_only();
+        let long = "О, благодать, спасён тобой я из пучины бед\n".repeat(40);
+        for (first, second, spills) in [
+            ("Amazing grace", "О, благодать", false),
+            ("Amazing grace", long.trim_end(), true),
+            (long.trim_end(), "О, благодать", true),
+        ] {
+            let slide = slide(first, Some(second));
+            let drawn = build_scene(&mut fonts, Some(&slide), &theme, 1920, 1080).overflow;
+            assert_eq!((words_overflow(&mut fonts, &slide, &theme), drawn), (spills, spills));
+        }
+    }
 
     /// Media that fills the slide is all that is seen of the lower part whatever the slide
     /// has under it, and where the slide is not the whole screen only on a black Backdrop;
