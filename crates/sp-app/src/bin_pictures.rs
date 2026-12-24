@@ -108,6 +108,11 @@ impl Readers {
         }
     }
 
+    /// Whether every reader is at work.
+    fn busy(&self) -> bool {
+        self.queue.lock().is_ok_and(|queue| queue.1 >= self.most)
+    }
+
     /// Takes a waiting job out of the line, to be read elsewhere.
     fn take_waiting(&self, wanted: impl Fn(&Job) -> bool) -> Option<Job> {
         let mut queue = self.queue.lock().ok()?;
@@ -394,16 +399,22 @@ impl BinPictures {
         let stamp = self.new_stamp(id);
         self.stop_full_reads(id);
         self.small_coming.insert(id);
-        let job = Job { id, path: path.to_owned(), want: Want::Small, stamp };
-        self.full_reader.push(job, true, &self.done_tx, &self.wake);
+        self.push_for_a_show(Job { id, path: path.to_owned(), want: Want::Small, stamp });
     }
 
     /// Has an item's small copy, if it still waits to be read, read at once, by the reader kept for
     /// the screens: it was asked for there, and the others may be busy with a batch.
     pub fn hurry(&mut self, id: Uuid) {
         if let Some(job) = self.small_readers.take_waiting(|job| job.id == id && job.want == Want::Small) {
-            self.full_reader.push(job, true, &self.done_tx, &self.wake);
+            self.push_for_a_show(job);
         }
+    }
+
+    /// Has a small copy asked for on the screens read by the reader kept for them, unless that is at
+    /// work: its file may never answer (a drive that has gone), so the first of the others takes it.
+    fn push_for_a_show(&self, job: Job) {
+        let reader = if self.full_reader.busy() { &self.small_readers } else { &self.full_reader };
+        reader.push(job, true, &self.done_tx, &self.wake);
     }
 
     /// Has a video's length read, for an item whose small copy was read already (one just
@@ -887,6 +898,28 @@ mod tests {
         pictures.full_short = Some((id, Instant::now()));
         pictures.for_screens(Some((id, path)));
         assert!(pictures.full_coming.contains(&id), "asked for again");
+    }
+
+    /// A picture asked for goes to the reader kept for the screens, but not behind one it is at work on,
+    /// which may never end: then it is the next of the others.
+    #[test]
+    fn a_picture_asked_for_never_waits_behind_the_one_the_screens_reader_has() {
+        let mut pictures = quiet();
+        // The others are all at work, and stay so.
+        pictures.small_readers.queue.lock().unwrap().1 = SMALL_READERS;
+        let [first, second, third] = [(); 3].map(|()| Uuid::new_v4());
+        for id in [first, second, third] {
+            pictures.read(id, Path::new("/x/none.png"));
+        }
+        pictures.full_reader.queue.lock().unwrap().1 = 1;
+        pictures.hurry(third);
+        let in_line = |readers: &Readers| readers.queue.lock().unwrap().0.iter().map(|job| job.id).collect::<Vec<_>>();
+        assert_eq!(in_line(&pictures.small_readers), [third, first, second]);
+        assert!(in_line(&pictures.full_reader).is_empty());
+        // Not at work, it takes it at once.
+        pictures.full_reader.queue.lock().unwrap().1 = 0;
+        pictures.hurry(third);
+        assert_eq!(in_line(&pictures.small_readers), [first, second]);
     }
 
     /// Once the full-size picture of the item on screen has come, however it was asked for (or can

@@ -14,13 +14,26 @@ const COMMAND_WAITS: Duration = Duration::from_secs(12);
 /// Pictures that couldn't be added, with why.
 type Refusals = Vec<(Uuid, String)>;
 
-/// Sends a reply, given what became of its pictures, and whether all have been read.
-type Send = Box<dyn FnOnce(Refusals, bool)>;
+/// How the wait for a reply's pictures ended.
+#[derive(Clone, Copy, PartialEq)]
+enum Waited {
+    /// All have been read, or refused.
+    Read,
+    /// Its time is up.
+    TooLong,
+    /// The picture to be shown isn't any more: something else was asked for, or a clear.
+    LetGo,
+}
+
+/// Sends a reply, given what became of its pictures.
+type Send = Box<dyn FnOnce(Refusals, Waited)>;
 
 /// A reply waiting for pictures to be read.
 pub(crate) struct Held {
     waiting: Vec<Uuid>,
     refused: Refusals,
+    /// The picture it says is shown, if it does.
+    shows: Option<Uuid>,
     until: Instant,
     send: Send,
 }
@@ -99,21 +112,32 @@ impl crate::App {
         let waiting = added.files.iter().filter_map(|(_, reading)| *reading).collect();
         let send = move |refused: Refusals, _| send(added.reply(&refused).unwrap_or_else(Reply::failed));
         let until = Instant::now() + COMMAND_WAITS;
-        self.held_adding.push(Held { waiting, refused: Vec::new(), until, send: Box::new(send) });
+        self.held_adding.push(Held { waiting, refused: Vec::new(), shows: None, until, send: Box::new(send) });
     }
 
     /// Holds the reply to a command that shows a picture still being read, until it is known
     /// whether it could be: `reply` if it was.
     pub(crate) fn hold_picture_reply(&mut self, id: Uuid, reply: Reply, send: impl FnOnce(Reply) + 'static) {
-        let send = move |refused: Refusals, read| {
-            send(match refused.into_iter().next() {
-                Some((_, problem)) => Reply::failed(problem),
-                None if read => reply,
-                None => being_read(),
+        let send = move |refused: Refusals, waited| {
+            send(match (refused.into_iter().next(), waited) {
+                (Some((_, problem)), _) => Reply::failed(problem),
+                (None, Waited::Read) => reply,
+                (None, Waited::TooLong) => being_read(),
+                (None, Waited::LetGo) => Reply::with(
+                    "The picture isn't shown: before it had been read, something else was asked for or the media was \
+                     cleared.",
+                    serde_json::json!({"media": "not_shown"}),
+                ),
             });
         };
         let until = Instant::now() + COMMAND_WAITS;
-        self.held_adding.push(Held { waiting: vec![id], refused: Vec::new(), until, send: Box::new(send) });
+        self.held_adding.push(Held {
+            waiting: vec![id],
+            refused: Vec::new(),
+            shows: Some(id),
+            until,
+            send: Box::new(send),
+        });
     }
 
     /// Sends the replies whose pictures have all been read, or whose time is up (all of them as
@@ -121,10 +145,15 @@ impl crate::App {
     /// again). Says when to look again.
     pub(crate) fn answer_adding(&mut self, quitting: bool) -> Option<Instant> {
         let now = Instant::now();
+        let live = self.show.live_media().and_then(|at| self.show.media().get(at)).map(|item| item.id);
+        let kept = self.picture_show_kept.as_ref().map(|kept| kept.id);
         for held in std::mem::take(&mut self.held_adding) {
-            let read = !held.waiting.iter().any(|id| self.bin_pictures.reading(*id));
-            if read || quitting || now >= held.until {
-                (held.send)(held.refused, read);
+            if held.shows.is_some_and(|id| live != Some(id) && kept != Some(id)) {
+                (held.send)(held.refused, Waited::LetGo);
+            } else if !held.waiting.iter().any(|id| self.bin_pictures.reading(*id)) {
+                (held.send)(held.refused, Waited::Read);
+            } else if quitting || now >= held.until {
+                (held.send)(held.refused, Waited::TooLong);
             } else {
                 self.held_adding.push(held);
             }

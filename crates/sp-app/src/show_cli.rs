@@ -468,7 +468,8 @@ impl crate::App {
         if count == 0 {
             return Err("The media bin is empty.".to_owned());
         }
-        let next = match self.show.live_media() {
+        // (From a picture still being read, which was asked for last.)
+        let next = match self.picture_waited_for().or(self.show.live_media()) {
             Some(at) if forward => (at + 1) % count,
             Some(at) => (at + count - 1) % count,
             None => 0,
