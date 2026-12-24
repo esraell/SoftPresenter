@@ -760,11 +760,6 @@ impl Output {
     pub fn heard_after(&self) -> Option<Heard> {
         self.heard.get()
     }
-
-    /// The same, to be asked on another thread for as long as it likes.
-    pub fn heard_now(&self) -> HeardNow {
-        self.heard.clone()
-    }
 }
 
 fn gone_for(gone: &Gone) -> Option<Duration> {

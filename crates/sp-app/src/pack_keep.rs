@@ -16,8 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-use sp_model::Presentation;
-use uuid::Uuid;
+use sp_model::{Presentation, Uuid};
 
 use crate::outside::{self, Stamp};
 use crate::{App, AppEvent, PackJob, applog, load, notices, pack, tidy_cli, whole_file, writer};

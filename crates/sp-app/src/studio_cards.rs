@@ -380,9 +380,8 @@ pub fn mixer_view(mixer: &mixer::Connection, cameras: &[(u16, String)]) -> Mixer
     let holds = mixer.holds();
     let mut strips: Vec<mixer::Strip> = mixer
         .state
-        .mutes
-        .keys()
-        .copied()
+        .mutes()
+        .map(|(strip, _)| strip)
         .filter(|strip| strip.is_channel() && !matches!(strip, mixer::Strip::Fx(_)))
         .filter(|strip| mixer.controlling(*strip) == *strip)
         .collect();

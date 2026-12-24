@@ -11624,6 +11624,8 @@ impl App {
         let state = &self.running.as_ref()?.home_state;
         Some(match kind {
             Kind::Song | Kind::Theme => return None,
+            // (Each written by the thread that has it, never by the writer: `whole_file::save_now`.)
+            Kind::Settings(What::Mixer | What::Atem | What::Sources | What::Outputs) => return None,
             Kind::Playlists | Kind::Settings(What::Playlists) => service::to_save(&state.services),
             Kind::Libraries | Kind::Settings(What::Libraries) => libraries::to_save(&state.libraries),
             Kind::MediaList | Kind::Settings(What::MediaList) => self.media_list_save(),
