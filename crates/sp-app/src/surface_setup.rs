@@ -159,6 +159,12 @@ impl SetUp {
         !self.done || self.wanted(window).is_some_and(|wanted| wanted != self.size())
     }
 
+    /// True when the surface has the size a window of this size wants (whether or not its set-up
+    /// worked), and for a minimised window.
+    pub(crate) fn fits(&self, window: (u32, u32)) -> bool {
+        self.wanted(window).is_none_or(|wanted| wanted == self.size())
+    }
+
     /// How long after the last try the next may be made.
     fn wait(&self, window: (u32, u32)) -> Duration {
         match self.failures {
@@ -715,9 +721,120 @@ pub(crate) fn software_graphics(name: &str, kind: wgpu::DeviceType) -> bool {
     sp_render::vello::util::runs_on_processor(name, kind)
 }
 
+/// How long a window has to keep its size for a drag to count as at rest.
+pub(crate) const SETTLE: Duration = Duration::from_millis(120);
+/// The least time between two sizes taken on while a drag is held back (see [`takes_size_on`]).
+const STEP: Duration = Duration::from_millis(120);
+/// That time is at least this many times what the last set-up took: a set-up holds the screens'
+/// pictures up while it waits for the GPU, and on a slow computer they come first.
+const STEP_TO_SET_UP: u32 = 6;
+
+/// When the operator window's surface was last set up, and how long that took.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct LastSetUp(Option<(Instant, Duration)>);
+
+impl LastSetUp {
+    pub(crate) fn note(&mut self, ended: Instant, took: Duration) {
+        self.0 = Some((ended, took));
+    }
+
+    /// How long until a drag that is held back may have its next size taken on.
+    fn next_step_after(self, now: Instant) -> Duration {
+        self.0.map_or(Duration::ZERO, |(ended, took)| {
+            let every = STEP.max(took.saturating_mul(STEP_TO_SET_UP));
+            every.saturating_sub(now.saturating_duration_since(ended))
+        })
+    }
+}
+
+/// Whether a new size of the operator's window is taken on now. At once, unless the drag is held
+/// back because a set-up took long; then once the size has kept for [`SETTLE`]. With `steps`, a
+/// drag that is held back has a size taken on now and then as well ([`STEP`]), so the contents
+/// follow it. A size not taken on now has to be looked at again.
+pub(crate) fn takes_size_on(held_back: bool, changed: Instant, steps: Option<LastSetUp>, now: Instant) -> bool {
+    !held_back
+        || now.saturating_duration_since(changed) >= SETTLE
+        || steps.is_some_and(|last| last.next_step_after(now).is_zero())
+}
+
+/// Whether the operator's window is shown nothing while its surface has another size than it, and
+/// has sizes taken on in steps meanwhile, so that it never shows a picture of a size it no longer
+/// has: with Vulkan on Windows, where a driver may still copy such a picture into the window on a
+/// thread of its own as the size changes again.
+pub(crate) fn shown_only_when_it_fits(backend: wgpu::Backend) -> bool {
+    cfg!(windows) && backend == wgpu::Backend::Vulkan
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Drags a window for two seconds, a new size every 16 ms, each drawing coming 4 ms after
+    /// the one before, with set-ups that take `took`. Gives when each size was taken on, in
+    /// milliseconds from the start of the drag, and whether it was the last one.
+    fn dragged(took: u64, steps: bool) -> Vec<(u64, bool)> {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let (last_size, mut now, mut taken) = (2000 / 16, 0, Vec::new());
+        let (mut held_back, mut has, mut last) = (false, u64::MAX, LastSetUp::default());
+        while now < 4000 {
+            let size = (now / 16).min(last_size);
+            let changed = start + ms(size * 16);
+            if has != size && takes_size_on(held_back, changed, steps.then_some(last), start + ms(now)) {
+                taken.push((now, size == last_size));
+                has = size;
+                now += took;
+                last.note(start + ms(now), ms(took));
+                held_back = took > 8;
+            }
+            now += 4;
+        }
+        assert_eq!(has, last_size, "the last size is always taken on");
+        taken
+    }
+
+    #[test]
+    fn a_drag_that_is_held_back_has_its_size_taken_on_in_steps() {
+        // Before: the first size, and then the last once the drag rests.
+        assert_eq!(dragged(20, false).len(), 2);
+        // In steps: about seven a second, and the last soon after the drag ends.
+        let taken = dragged(20, true);
+        assert!((13..=16).contains(&taken.len()), "{taken:?}");
+        assert!(taken.windows(2).all(|two| two[1].0 - two[0].0 >= 140), "{taken:?}");
+        let (at, last) = taken[taken.len() - 1];
+        assert!(last && at <= 2000 + 130, "{taken:?}");
+        // A computer that sets up quickly takes every size on, as ever.
+        assert!(dragged(2, true).len() > 100);
+    }
+
+    #[test]
+    fn slow_set_ups_come_further_apart_and_the_last_size_still_comes_soon() {
+        for took in [45, 100, 500] {
+            let taken = dragged(took, true);
+            let during: Vec<u64> = taken.iter().map(|(at, _)| *at).filter(|at| *at < 2000).collect();
+            assert!(during.windows(2).all(|two| two[1] - two[0] >= took * 7), "{took} ms: {taken:?}");
+            let (at, last) = taken[taken.len() - 1];
+            assert!(last && at <= 2000 + 130 + took, "{took} ms: {taken:?}");
+        }
+    }
+
+    #[test]
+    fn a_window_fits_its_surface_only_at_its_own_size() {
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: wgpu::TextureFormat::Bgra8Unorm,
+            width: 800,
+            height: 600,
+            present_mode: wgpu::PresentMode::Fifo,
+            color_space: wgpu::SurfaceColorSpace::Auto,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            view_formats: vec![],
+        };
+        let set_up = SetUp::new(config, 1000, Instant::now(), |_| true);
+        assert!(set_up.fits((800, 600)) && !set_up.fits((800, 601)) && !set_up.fits((1200, 600)));
+        assert!(set_up.fits((0, 0)), "minimised: nothing to wait for");
+    }
 
     #[test]
     fn auto_vsync_becomes_relaxed_vsync_wherever_it_is_offered() {
