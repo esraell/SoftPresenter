@@ -348,7 +348,7 @@ fn title_line(line: &str) -> String {
 
 /// Text in Unicode's NFC: a letter and a combining mark that make one letter written as that
 /// letter.
-fn nfc(text: &str) -> Cow<'_, str> {
+pub(crate) fn nfc(text: &str) -> Cow<'_, str> {
     icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(text)
 }
 
@@ -379,18 +379,17 @@ fn joiner_does_nothing_beside(c: Option<char>) -> bool {
 fn plain_characters(text: &str, fixes: &mut CharFixes) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
-    let near = |from: usize, step: isize| {
-        let mut at = from as isize + step;
-        while at >= 0 && (at as usize) < chars.len() {
-            let c = chars[at as usize];
-            if !(is_invisible(c) || is_joiner(c)) {
-                return Some(c);
-            }
-            at += step;
-        }
-        None
-    };
+    let shows = |c: char| !(is_invisible(c) || is_joiner(c));
+    // The nearest letter that shows before and after the one looked at. The one after is looked for
+    // once for a whole run of joiners, however long: a made text may be nothing else.
+    let (mut before, mut after) = (None, None);
+    let mut looked_to = 0;
     for (at, &c) in chars.iter().enumerate() {
+        if is_joiner(c) && at >= looked_to {
+            let next = chars[at..].iter().position(|&c| shows(c));
+            looked_to = next.map_or(chars.len(), |next| at + next);
+            after = chars.get(looked_to).copied();
+        }
         if is_odd_space(c) {
             fixes.odd_spaces += 1;
             out.push(' ');
@@ -398,11 +397,14 @@ fn plain_characters(text: &str, fixes: &mut CharFixes) -> String {
             fixes.tabs += 1;
             out.push(' ');
         } else if is_invisible(c)
-            || (is_joiner(c) && joiner_does_nothing_beside(near(at, -1)) && joiner_does_nothing_beside(near(at, 1)))
+            || (is_joiner(c) && joiner_does_nothing_beside(before) && joiner_does_nothing_beside(after))
         {
             fixes.invisible += 1;
         } else {
             out.push(c);
+        }
+        if shows(c) {
+            before = Some(c);
         }
     }
     out
@@ -434,7 +436,7 @@ fn tidy_line(line: &str, fixes: &mut CharFixes) -> String {
 }
 
 /// A title's letters and spaces tidied, on one line.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     let mut ignored = CharFixes::default();
     let plain = plain_characters(&text.replace(['\n', '\r', '\u{2028}', '\u{2029}'], " "), &mut ignored);
     tidy_line(&plain, &mut ignored)
@@ -844,6 +846,18 @@ mod tests {
         // Zero-width characters go between letters, and stay beside an emoji.
         assert_eq!(tidy_text("д\u{200d}\u{200d}орог \u{200b}x", &mut fixes), "дорог x");
         assert_eq!(tidy_text("🙏\u{200d}🔥", &mut fixes), "🙏\u{200d}🔥");
+        assert_eq!(tidy_text("🙏\u{200b}\u{200d}🔥д\u{200d}🔥", &mut fixes), "🙏\u{200d}🔥д\u{200d}🔥");
+    }
+
+    #[test]
+    fn a_text_of_nothing_but_joiners_is_gone_through_once() {
+        // Looked through again from each of them, this would be tens of thousands of millions of
+        // steps: minutes, where once through is no time at all.
+        let joiners = "\u{200c}\u{200b}\u{200d}".repeat(100_000);
+        let mut fixes = CharFixes::default();
+        assert_eq!(plain_characters(&joiners, &mut fixes), "");
+        assert_eq!(fixes.invisible, 300_000);
+        assert_eq!(plain_characters(&format!("д{joiners}о"), &mut fixes), "до");
     }
 
     #[test]

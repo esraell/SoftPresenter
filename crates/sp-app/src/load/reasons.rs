@@ -178,6 +178,10 @@ pub fn words(reason: &Reason) -> String {
         Reason::DocumentDamaged => {
             fixed(t("notices.import.reason.document_damaged", "the file is damaged or isn't a song document"))
         }
+        Reason::NewerPlaylists => fixed(t(
+            "notices.import.reason.newer_playlists",
+            "it was saved by a newer version of its program, whose playlists SoftPresenter can't read yet",
+        )),
         Reason::NoSlides => {
             fixed(t("notices.import.reason.no_slides", "it has no slides in it, or isn't a song document"))
         }

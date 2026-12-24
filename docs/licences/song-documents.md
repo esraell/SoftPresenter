@@ -11,10 +11,13 @@ The documents are Protocol Buffers. SoftPresenter's reader
 (`crates/sp-model/src/pro_file.rs`) uses the field numbers from the unofficial `.proto`
 definitions published by greyshirtguy at
 [github.com/greyshirtguy/ProPresenter7-Proto](https://github.com/greyshirtguy/ProPresenter7-Proto),
-which their author worked out as a user of the program. Nothing in SoftPresenter comes from
-decompiling ProPresenter or from its own files. The definitions themselves are not copied into
-this repository: the reader is SoftPresenter's own code and reads only the few fields a song
-needs.
+under the MIT licence. Their author says that he reverse-engineered them as a user of the program,
+speaks of extracting them, and says that a tool run on the program's own files now does it more
+easily. So the numbers were, at least in part, taken out of the program, by others. The reader takes
+from these definitions only the numbers and names: it is SoftPresenter's own code, and the
+definitions themselves are not copied into this repository. It was written from what is published
+and from what this page says was seen in documents and bundles; nothing in this work looked inside
+the program or its own files.
 
 The reader also reads which picture or video each slide shows and where its file is (the media
 action, its media element, what that element says it is, and its address), and the boxes on its
@@ -40,9 +43,9 @@ A `.proBundle` is an ordinary zip file holding a `.pro` document and the picture
 uses. That much, and the two ways the files inside are named (the whole path the file had on the
 computer it came from, for a bundle the program exports; a bare file name, for one other tools
 write), and that exported archives give the place of their ZIP64 end record wrongly, come from
-public descriptions by people who read the files as users: the prose format notes of the
-MIT-licensed propresenter7-php-lib project, and an open-source presentation program's notes
-that it unpacks bundles as zip files. No code was copied from either.
+public descriptions: the prose format notes of the MIT-licensed propresenter7-php-lib project, and
+an open-source presentation program's notes that it unpacks bundles as zip files. The reader takes
+only these facts from them.
 
 That a bundle can hold several `.pro` documents side by side, with folders named `Media` and
 `PDF` beside them, and no record of an order beyond the order of its entries, was learnt on
@@ -55,6 +58,22 @@ the tests make their own bundles, in every layout, with words written for them. 
 takes out only the songs and the pictures and videos they show, names everything else it leaves
 out, and puts the one wrong number right as it reads.
 
+## Playlists
+
+`crates/sp-model/src/pro_file/playlists.rs` reads the file a library keeps its playlists in, and the
+ones it keeps its lists of pictures and videos and of sounds in, for a church bringing its whole
+library across (the owner's decision, 23 December 2026). The field numbers are from the same
+definitions, looked up that day in the files `playlist`, `propresenter`, `planningCenter`, `cue` and
+`url` of the folder `Proto 19beta` on the project's branch `master`, whose last commit was 0307b58; for
+playlists `Proto 7.16` has the same numbers and lacks only the name of the order an item asks for.
+Two other projects have the same definitions, propresenter7-php-lib and pro-crud, but both say they
+took them from this one, so they are no second proof of the numbers.
+That the three files hold the same outer message is from pro-crud's notes (MIT); that an exported
+playlist's list comes without that message, and that its songs give the order's name, from
+propresenter7-php-lib's (MIT). The two differ on the first, so both forms are read. The reader takes
+only these facts from them. The tests make their own files; when this was written, no playlist file
+saved by the program had been tried.
+
 ## Which library is there
 
 Find songs on this computer also says which ProPresenter libraries a computer or a folder holds
@@ -62,10 +81,9 @@ Find songs on this computer also says which ProPresenter libraries a computer or
 and looks at names and times only; it opens none of the files, and never the database version 22
 keeps its songs in. Where each version keeps its library, and what the folders in it are called, are
 facts learnt on 23 December 2026 from the maker's own support pages (Documents up to version 19;
-the place on Windows from version 20) and from the notes and code of open-source projects whose
-authors use the program: pro-crud (MIT) and propresenter-garage (GPL version 3; facts only) for the
+the place on Windows from version 20) and from the notes and code of open-source projects: pro-crud (MIT) and propresenter-garage (GPL version 3; facts only) for the
 folders and for version 22, and Churchfront Screens (Apache-2.0), the only one found to name the
-place of versions 20 and 21 on a Mac. No code or text was copied from any of them. A place only one
+place of versions 20 and 21 on a Mac. Only these facts are taken from them. A place only one
 project names is said to be found, not confirmed.
 
 ProPresenter is a trademark of Renewed Vision, LLC. SoftPresenter is not affiliated with or
@@ -81,9 +99,9 @@ the work. It is reproduced in [NOTICE.md](../../NOTICE.md).
 [AGENTS.md](../../AGENTS.md) otherwise forbids file formats taken from other products. The
 owner agreed this one exception on 2026-11-19, for reading a church's own songs only, through
 the definitions above. It does not extend to writing the format, to other files of that
-program, or to any other product. Reading the bundles songs are exported in (the same song
-documents in a zip file, with their pictures and videos) was asked for by the owner on
-2026-11-21, and bringing in the pictures, videos and web pages a church's documents show, as the
+program than those named on this page, or to any other product. Reading the bundles songs are
+exported in (the same song documents in a zip file, with their pictures and videos) was asked for
+by the owner on 2026-11-21, and bringing in the pictures, videos and web pages a church's documents show, as the
 program shows them (documents with no words among them), in December 2026.
 
 ## SoftProjector song databases and songbooks
@@ -120,7 +138,7 @@ How such a table is laid out is long published, and was checked by looking at fi
 SoftPresenter reads them with its own reader (`crates/sp-model/src/song_database/older.rs`); no
 Paradox library is linked.
 
-We did not open or study the EasyWorship program, and no database of anyone's is in this
+Nothing in this work looked inside the EasyWorship program, and no database of anyone's is in this
 repository: the tests make their own, with words written for them. The newer files are read with
 SoftPresenter's own SQLite reader (above). They are only ever read; SoftPresenter never writes the
 format. EasyWorship is a trademark of its owner, which has nothing to do with SoftPresenter; it is

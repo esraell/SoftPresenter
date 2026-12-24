@@ -401,7 +401,8 @@ process, and nextest gives each test a process of its own). One test alone:
   `.proBundle` files, a ZIP of one or more `.pro` and the pictures and videos they show, whose
   layout was learnt from the MIT-licensed propresenter7-php-lib's notes and from the owner's
   own bundles; it may name ProPresenter as a plain fact where it says what it reads, and
-  never writes those formats
+  never writes those formats; since 23 December 2026 it also reads that program's playlists, from
+  the same definitions
   ([docs/licences/song-documents.md](docs/licences/song-documents.md)); it may also say which of
   that program's libraries are there, from the names and times of folders and files alone (agreed by
   the owner on 23 December 2026), and never opens its database. A second, the same way:

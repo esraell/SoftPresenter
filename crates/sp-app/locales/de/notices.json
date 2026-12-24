@@ -580,6 +580,7 @@
   "notices.import.reason.song_too_long": "eines der Lieder darin ist zu lang",
   "notices.import.reason.document_too_large": "die Datei ist zu groß für ein Lied",
   "notices.import.reason.document_damaged": "die Datei ist beschädigt oder kein Lieddokument",
+  "notices.import.reason.newer_playlists": "sie wurde mit einer neueren Version ihres Programms gespeichert, deren Abläufe SoftPresenter noch nicht lesen kann",
   "notices.import.reason.not_openlyrics": "die Datei ist beschädigt oder keine OpenLyrics-Lieddatei",
   "notices.import.reason.no_slides": "keine Folien darin oder kein Lieddokument",
   "notices.import.reason.no_words_or_pictures": "weder Text noch Bilder darin oder kein Lieddokument",
