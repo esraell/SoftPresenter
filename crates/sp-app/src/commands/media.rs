@@ -1873,6 +1873,7 @@ mod tests {
             end_action: sp_model::VideoEnd::Stop,
             in_playlist: false,
             settings: sp_model::VideoSettings::default(),
+            start_past: None,
         };
         bench.video = Some((live, (false, 10.0, Some(24.0))));
     }

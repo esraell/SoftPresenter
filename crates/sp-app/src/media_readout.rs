@@ -235,6 +235,7 @@ mod tests {
             end_action,
             in_playlist: false,
             settings: Default::default(),
+            start_past: None,
         }
     }
 

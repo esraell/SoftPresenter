@@ -11206,6 +11206,9 @@ pub mod tests {
         assert!(seek_near(video_click(&video, on_the_groove(bar, 0.0)), 12.0));
         assert!(seek_near(video_click(&video, on_the_groove(bar, 1.0)), 20.0));
         assert_eq!(click("video points reset"), Some(VideoRequest::ResetPoints));
+        // A start point past its last picture holds nothing back.
+        let video = crate::home::VideoLive { start_past: Some(12.0), ..video };
+        assert_eq!(video_click(&video, video_place(&video, "−10 S").center()), Some(VideoRequest::Seek(5.0)));
     }
 
     #[test]
@@ -11390,6 +11393,7 @@ pub mod tests {
             end_action: sp_model::VideoEnd::Loop,
             in_playlist: false,
             settings: Default::default(),
+            start_past: None,
         }
     }
 
