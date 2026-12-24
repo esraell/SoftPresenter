@@ -2164,6 +2164,9 @@ fn over_bare(announcement: Option<&Announcement>, overlay: &Overlay) -> bool {
     announcement.is_none() && message.is_none() && props.is_empty() && copyright.is_none()
 }
 
+/// The log's line, once, where a fade is left out because the screens are drawn in software.
+const SOFTWARE_CUTS: &str = "The screens are drawn in software: a slide change or a clear is a cut, not a fade";
+
 /// What is said in the log when something taken off is sent again and left off.
 const LEFT_OFF: &str = "What the screens took off was sent to them again, and is left off until something else is \
                         shown in its place.";
@@ -3966,6 +3969,10 @@ struct Output {
     look: sp_model::Transition,
     /// After repeated panics during fades, use cuts for the rest of this run.
     cuts_only: bool,
+    /// The device draws in software (`surface_setup::software_graphics`), as Windows' own does on
+    /// a PC with no graphics driver: only cuts then too (`only_cuts`), and whether the log says so.
+    drawn_in_software: bool,
+    software_said: bool,
     /// An NDI picture that could not be drawn: said in the log once while it lasts, not for
     /// every picture. (Each window has its own.)
     ndi_trouble: crate::applog::Lasting,
@@ -5320,7 +5327,7 @@ impl Output {
             // (And its pictures are waited for again: see `Output::waited_for`.)
             (self.waits_wasted, self.no_waiting) = (0, false);
             // Builds that start with the slide wait for its transition to end.
-            let seconds = if self.cuts_only { 0.0 } else { frame.transition.duration() };
+            let seconds = if self.only_cuts() { 0.0 } else { frame.transition.duration() };
             self.slide_on = now + Duration::from_secs_f32(seconds);
             self.step_at = now;
             new = true;
@@ -5558,6 +5565,8 @@ impl Output {
             announcement: None,
             look: sp_model::Transition::of(sp_model::TransitionKind::Cut),
             cuts_only: false,
+            drawn_in_software: draws_in_software(&device),
+            software_said: false,
             ndi_trouble: crate::applog::Lasting::default(),
             ndi_debt: Debt::default(),
             preview_debts: [Debt::default(); 2],
@@ -6503,6 +6512,16 @@ fn fade_cache_wanted() -> bool {
     !crate::bible_store::data_dir().is_some_and(|folder| folder.join("fade-cache-off").exists())
 }
 
+/// Whether the screens draw with this device in software, where they only cut (see
+/// `Output::only_cuts`).
+///
+/// Testing aid: SOFTPRESENTER_FADE_IN_SOFTWARE=1 has them fade there too.
+fn draws_in_software(device: &wgpu::Device) -> bool {
+    let graphics = device.adapter_info();
+    crate::surface_setup::software_graphics(&graphics.name, graphics.device_type)
+        && crate::testing_aids::var("SOFTPRESENTER_FADE_IN_SOFTWARE").is_none_or(|asked| asked != "1")
+}
+
 /// How far in a fade is, from 0 to 1, eased so it starts and ends gently.
 fn fade_amount(started: Instant, seconds: f32) -> f32 {
     fade_amount_in(started.elapsed(), Duration::ZERO, seconds)
@@ -6871,6 +6890,7 @@ impl Output {
             self.waker.clone(),
         );
         fresh.cuts_only = cuts_only;
+        fresh.software_said = self.software_said;
         // What is drawn for each window, made anew.
         let made: Vec<_> = self
             .targets
@@ -9372,6 +9392,14 @@ impl Output {
             && (target.fade.is_some() || target.shown.is_some())
     }
 
+    /// Whether every change on the screens is a cut, whatever transition is set. In software the
+    /// steps of a fade are handed over faster than they are drawn, and the old picture stayed up
+    /// meanwhile: 3 to 4.5 s after a Clear of a picture or words on one PC, and under 1 s with a
+    /// cut. The setting stays as it was chosen.
+    fn only_cuts(&self) -> bool {
+        self.cuts_only || self.drawn_in_software
+    }
+
     fn draw_now(&mut self, new_picture: bool, which: Which<'_>) {
         if which == Which::All {
             // An ordinary frame can carry the latest value text without a second drawing.
@@ -9379,7 +9407,11 @@ impl Output {
                 self.trace_values_came(&changed);
             }
         }
-        if self.cuts_only {
+        if self.only_cuts() {
+            let would_fade = self.drawn_in_software && new_picture && self.look.duration() > 0.0;
+            if would_fade && !std::mem::replace(&mut self.software_said, true) {
+                crate::applog::event("output", SOFTWARE_CUTS);
+            }
             self.look = sp_model::Transition::of(sp_model::TransitionKind::Cut);
         }
         if which == Which::All {
@@ -13220,7 +13252,9 @@ mod tests {
         let (tell, _told) = std::sync::mpsc::channel();
         let theme = Arc::new(Theme::builtin());
         let preview = Arc::<LivePreview>::default();
-        let output = Output::new(device.clone(), queue, painter, theme, tell, Default::default(), preview, None);
+        let mut output = Output::new(device.clone(), queue, painter, theme, tell, Default::default(), preview, None);
+        // The tests of fades are run where the automatic checks draw in software too.
+        output.drawn_in_software = false;
         Some((output, device))
     }
 
@@ -14279,6 +14313,45 @@ mod tests {
         output.draw(true);
         assert!(output.targets[0].fade.is_none() && output.targets[0].shown.is_some(), "black at once");
         assert!(output.targets[1].fade.is_some(), "the other fades");
+    }
+
+    /// Drawn in software a slide change and a clear are cuts, whatever is set; on a chip they fade
+    /// as they did; and it follows the graphics as they change while the app runs.
+    #[test]
+    fn a_change_is_a_cut_while_the_screens_are_drawn_in_software_only() {
+        let test = "a_change_is_a_cut_while_the_screens_are_drawn_in_software_only";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        output.targets = vec![screen_that_refuses(&device, "Screen", [])];
+        output.targets[0].shown = Some(vello::Scene::new());
+        let set = sp_model::Transition { seconds: 5.0, ..sp_model::Transition::default() };
+        output.frame.transition = set;
+        for (software, times) in [(false, 1), (true, 2), (false, 1), (true, 1)] {
+            output.drawn_in_software = software;
+            for _ in 0..times {
+                output.look = set;
+                output.draw(true);
+                let fades = (output.fading.is_some(), output.targets[0].fade.is_some());
+                assert_eq!(fades, (!software, !software), "drawn in software: {software}");
+                assert_eq!(output.targets[0].shown.is_some(), software, "shown whole at once in software only");
+            }
+        }
+        assert_eq!(output.frame.transition, set, "the setting stays as it was chosen");
+    }
+
+    /// After the graphics were lost, the new ones say whether the screens fade, not the old ones; a
+    /// thread started over on the same ones says no second time in the log that it doesn't.
+    #[test]
+    fn new_graphics_say_whether_the_screens_fade() {
+        let test = "new_graphics_say_whether_the_screens_fade";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        let software = draws_in_software(&device);
+        (output.drawn_in_software, output.software_said) = (!software, true);
+        assert!(output.start_again(false, false));
+        assert_eq!((output.drawn_in_software, output.software_said), (software, true));
+        output.drawn_in_software = !software;
+        let (queue, painter) = (output.queue.clone(), Painter::new(&device).expect("a painter"));
+        let output = output.park().unpark(device, queue, painter, false);
+        assert_eq!((output.drawn_in_software, output.software_said), (software, false));
     }
 
     /// Every step of a fade refused, and its last picture: the steps have used up none of that

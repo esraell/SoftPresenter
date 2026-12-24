@@ -1197,7 +1197,7 @@ fn a_window_a_wayland_desktop_does_not_show_stops_nothing() {
         "SOFTPRESENTER_E2E_ONE_WINDOW_SHOWN is set, but there is no Wayland desktop here"
     );
     let run = Run::new(name).expect("a copy can be started where SOFTPRESENTER_E2E_ONE_WINDOW_SHOWN is set");
-    let copy = run.start(&[]);
+    let copy = run.start(&[("SOFTPRESENTER_FADE_IN_SOFTWARE", "1")]);
     let log = run.log();
     assert!(log.contains("this is a Wayland desktop"), "the copy's windows are a Wayland desktop's{}", run.context());
     assert!(log.contains("Screen 1: asked for a window"), "Screen 1 is a window{}", run.context());
@@ -13408,6 +13408,8 @@ fn copy_whose_screens_panic<'a>(run: &'a Run, panic: &str, more: &[(&str, &str)]
         ("SOFTPRESENTER_PRETEND_NDI", "2"),
         ("SOFTPRESENTER_NDI_SAMPLE", "560,200,800,560"),
         ("SOFTPRESENTER_OUTPUT_PANIC", panic),
+        // Software graphics only cut, and some of these panics come during a fade.
+        ("SOFTPRESENTER_FADE_IN_SOFTWARE", "1"),
     ];
     switches.extend_from_slice(more);
     let copy = run.start(&switches);
@@ -14259,6 +14261,32 @@ fn the_screens_start_again_after_a_panic_in_a_fade() {
 #[test]
 fn the_screens_cut_after_two_panics_in_fades() {
     the_screens_cut_after_two_panics("the_screens_cut_after_two_panics_in_fades", "fade:3@2");
+}
+
+/// On graphics that draw in software a slide change and a clear are cuts, though a dissolve is set,
+/// and the log says so once; on a chip or a card the same steps dissolve and it never says so. The
+/// setting is the same after either.
+#[test]
+fn slides_dissolve_on_a_graphics_chip_and_cut_in_software() {
+    let name = "slides_dissolve_on_a_graphics_chip_and_cut_in_software";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_NDI", "Watched"), ("SOFTPRESENTER_PRETEND_NDI", "2")]);
+    let software = draws_in_software(&copy);
+    copy.ok(&["settings", "set", "transition=dissolve:0.5"]);
+    let said = "The screens are drawn in software: a slide change or a clear is a cut, not a fade";
+    let awaited = if software { said } else { " fade of " };
+    for step in [&["go", "Sample song"][..], &["next"], &["clear", "all"]] {
+        copy.ok(step);
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    wait_for_log(&run, 0, awaited, Duration::from_secs(60));
+    let set = copy.ok(&["settings"]).text;
+    assert!(set.to_lowercase().contains("dissolve"), "the setting stays: {set}");
+    let quitted = copy.quit();
+    quitted.assert_clean(&run);
+    let (cuts, fades) = (quitted.log.matches(said).count(), quitted.log.matches(" fade of ").count());
+    say(&format!("{name}: in software: {software}; said {cuts} times; {fades} fades"));
+    assert_eq!((cuts, fades > 0), (usize::from(software), !software), "in software: {software}{}", run.context());
 }
 
 #[test]
@@ -27164,6 +27192,8 @@ fn a_prop_follows_live_values_over_the_slides_and_its_key() {
         ("SOFTPRESENTER_PRETEND_NDI", "2"),
         ("SOFTPRESENTER_NDI_SAMPLE", "150,910,400,40;650,910,300,40;1120,910,200,40;560,60,440,120;600,995,300,30"),
         ("SOFTPRESENTER_TRACE_LIVE", "1"),
+        // Software graphics only cut, and the prop is looked at through a dissolve.
+        ("SOFTPRESENTER_FADE_IN_SOFTWARE", "1"),
     ]);
     copy.ok(&["value", "add", "fundraiser", "kind=record", "prefix=$"]);
     let linked = copy.ok(&["prop", "link", "Fundraiser", "Raised", "fields"]);
