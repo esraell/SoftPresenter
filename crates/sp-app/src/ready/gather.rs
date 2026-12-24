@@ -12,7 +12,7 @@ use super::{
     Area, Deck, DeckUse, Facts, Fault, FileKind, FileUse, Finding, Goto, Known, Plays, Unchecked, items_words,
 };
 use crate::file_facts::FileFacts;
-use crate::home::{HomeState, Pane};
+use crate::home::{HomeState, Pane, TestPicture};
 use crate::i18n::{quoted, tf, tk, tn};
 use crate::media::{self, Unavailable};
 use crate::ndi_in::Why;
@@ -20,6 +20,7 @@ use crate::notices::Kind as Notice;
 use crate::room::link::LinkStatus;
 use crate::screens::{Health, HealthState, Kind, Output};
 use crate::service::{Item, ShowWith};
+use crate::wall_test::WallTest;
 
 /// Whether this computer plays a video, from what the app knows of the file (`file_facts`): the media
 /// bin's own look at it, and whether playing it failed. Nothing is decoded for the check: a video
@@ -27,7 +28,8 @@ use crate::service::{Item, ShowWith};
 fn plays(files: &FileFacts, path: &Path, name: &str) -> Plays {
     match (files.marks(path), files.failure(path)) {
         (Some(marks), _) if marks.cant.is_some() => Plays::No(marks.said(name)),
-        (_, Some(why)) => Plays::No(why.to_owned()),
+        // (A player's own words may name the whole path, which a reply doesn't tell.)
+        (_, Some(why)) => Plays::No(why.replace(&*path.to_string_lossy(), name)),
         (Some(marks), _) if marks.slow || marks.silent => Plays::Poorly(marks.said(name)),
         _ if files.known_to_play(path) => Plays::Yes,
         _ => Plays::Unknown,
@@ -539,7 +541,7 @@ impl Gather<'_> {
         let mut only_windows = Vec::new();
         // One that somebody is sure to see, and those switched off or sent nowhere.
         let (mut seen_out, mut put_off) = (false, Vec::new());
-        for screen in &state.screens {
+        for (at, screen) in state.screens.iter().enumerate() {
             let name = screen.name.clone();
             let audience = screen.kind == Kind::Audience;
             let Some((_, health)) = health.iter().find(|(id, _)| *id == screen.id) else {
@@ -553,6 +555,11 @@ impl Gather<'_> {
                     let named = |(key, english): (&'static str, &'static str), place: &str| {
                         tf(key, english, &[("screen", &quoted(&name)), ("place", &quoted(place))])
                     };
+                    let part = screen.used_part();
+                    let size = state.screen_sizes.get(at).copied().flatten();
+                    if part.zip(size).is_some_and(|(part, size)| !part.fits(size)) {
+                        self.found(Fault::PartDoesntFit { name: name.clone() }, Goto::Screen(screen.id));
+                    }
                     let seen = match &screen.output {
                         // With no second display it is put in a window beside the operator's own.
                         Output::Automatic => {
@@ -591,6 +598,18 @@ impl Gather<'_> {
                     };
                     going_out |= audience && screen.look.slides && screen.output != Output::Window;
                     seen_out |= going_out;
+                    // Meant so, as on a wall that takes one corner of a signal; said, for one that isn't.
+                    let seen = match part {
+                        Some(part) => {
+                            let size = crate::screens::size_words(Some((part.wide, part.high)));
+                            tf(
+                                "ready.seen.part",
+                                "{seen}, using only {size} of it",
+                                &[("seen", &seen), ("size", &size)],
+                            )
+                        }
+                        None => seen,
+                    };
                     self.facts.report.checked.push((Area::Screens, seen));
                 }
                 (HealthState::Starting, _) => {
@@ -647,10 +666,19 @@ impl Gather<'_> {
         if stage_off {
             self.found(Fault::StageOff, settings);
         }
-        if state.test_pattern.is_some() {
-            let at_the_right = crate::studio::pattern_line_shows(state);
-            let goto = if at_the_right { Goto::Window(super::Control::Playing) } else { settings };
-            self.found(Fault::TestPattern { at_the_right }, goto);
+        match state.test_picture() {
+            Some(TestPicture::Wall(WallTest::One(id))) => {
+                // (On a screen that was taken away since, nobody sees it.)
+                if let Some(screen) = state.screens.iter().find(|screen| screen.id == id) {
+                    self.found(Fault::TestPictureOn { name: screen.name.clone() }, Goto::Screen(id));
+                }
+            }
+            Some(TestPicture::Pattern(_) | TestPicture::Wall(WallTest::All)) => {
+                let at_the_right = crate::studio::pattern_line_shows(state);
+                let goto = if at_the_right { Goto::Window(super::Control::Playing) } else { settings };
+                self.found(Fault::TestPattern { at_the_right }, goto);
+            }
+            None => {}
         }
         if state.identify {
             self.found(Fault::Identify, Goto::Window(super::Control::Playing));
@@ -767,6 +795,17 @@ impl Gather<'_> {
         }
     }
 
+    /// What ends by itself, and has to before anything here counts: songs or files `coming` in, and
+    /// the app about to close for another version. (What went wrong with either is a notice.)
+    fn under_way(&mut self, coming: bool, leaving: bool) {
+        if coming || self.state.notices.pack_under_way() {
+            self.found(Fault::ComingIn, Goto::Again);
+        }
+        if leaving {
+            self.found(Fault::AboutToRestart, Goto::Again);
+        }
+    }
+
     /// The notices nobody has read, and what couldn't be saved.
     fn notices(&mut self, unsaved: bool) {
         let waits = |notice: &&crate::notices::Notice| match notice.kind {
@@ -796,7 +835,7 @@ impl crate::App {
         let mut gather = Gather::new(&self.show, state, themes);
         gather.facts.report.playlist = playlist.name.clone();
         gather.facts.report.items = playlist.items.len();
-        gather.facts.live = !up.is_empty() || state.test_pattern.is_some();
+        gather.facts.live = !up.is_empty() || state.test_picture().is_some();
         gather.facts.fonts = state.fonts.clone();
         gather.facts.access = state.camera.access();
         // Only whether anybody does: how many is no change to the answer.
@@ -816,6 +855,10 @@ impl crate::App {
         gather.sound();
         // Nothing is sent to either: only what their connections hold is read.
         gather.gear(&self.gear.mixer_part(), &self.gear.atem_part());
+        gather.under_way(
+            !self.file_imports.is_empty() || self.finding.is_importing() || self.bringing.brings_files(),
+            self.safety.about_to_leave() || crate::updates::fetch::started(),
+        );
         gather.notices(self.retries.any() || !self.held_songs.is_empty() || !self.held_themes.is_empty());
         Some(gather.facts)
     }

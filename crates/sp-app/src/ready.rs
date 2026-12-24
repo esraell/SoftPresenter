@@ -116,6 +116,8 @@ pub enum Goto {
     /// An item of the playlist checked, and a slide of it.
     Item(usize, Option<usize>),
     Settings(crate::home::Pane),
+    /// One screen's own settings.
+    Screen(Uuid),
     Audio,
     /// The Stage tab, where each stage screen's layout is chosen and changed.
     Stage,
@@ -134,7 +136,8 @@ pub enum Goto {
     SoundSettings,
     /// SoftPresenter's folder, on the disk that is full or can't be written.
     Folder,
-    /// Nowhere here: it is put right at the box in the other room, and then looked at again.
+    /// Nowhere here: it is put right at the box in the other room, or ends by itself, and then is
+    /// looked at again.
     Again,
 }
 
@@ -167,6 +170,7 @@ impl Goto {
             Goto::Again => (t("ready.again", "Check Again"), t("ready.again.hint", "Look at everything again")),
             Goto::Item(..)
             | Goto::Settings(_)
+            | Goto::Screen(_)
             | Goto::Audio
             | Goto::Stage
             | Goto::Notices
@@ -290,7 +294,7 @@ impl Report {
     pub fn reply(&self, reader: Reader) -> Reply {
         let told = self.told_to(reader);
         let text = told.reply_text();
-        let data = if reader == Reader::Page {
+        let data = if matches!(reader, Reader::Page | Reader::Program) {
             told.data(&|text| text)
         } else {
             with_language(Language::English, || told.data(&|text| english_of(&text)))
@@ -299,8 +303,8 @@ impl Report {
     }
 
     /// The report as this reader is told it: as many areas wrong or not checked, with no name or
-    /// state it may not ask for itself. What an assistant isn't told of is one line, however much
-    /// it is.
+    /// state it may not ask for itself. What an assistant or a program isn't told of is one line,
+    /// however much it is.
     fn told_to(&self, reader: Reader) -> Report {
         let mut told = self.clone();
         for finding in &mut told.findings {
@@ -1114,19 +1118,45 @@ enum Asker {
     Command(Box<dyn FnOnce(Reply)>, Reader),
 }
 
+impl Asker {
+    fn is_window(&self) -> bool {
+        matches!(self, Asker::Window)
+    }
+
+    /// Its reply, if it is a command.
+    fn answer(self, reply: Reply) {
+        if let Asker::Command(send, _) = self {
+            send(reply);
+        }
+    }
+}
+
 struct Running {
+    place: Place,
+    /// What the check began with.
+    basis: Basis,
     shared: Shared,
     wanted: Wanted,
     began: Instant,
     limit: Duration,
-    asker: Asker,
+    /// All who are given its report.
+    askers: Vec<Asker>,
 }
 
-/// How many checks may wait for the one running.
+/// How many checks may wait for the one running, and how many commands for any.
 const MOST_WAITING: usize = 8;
+const MOST_ASKING: usize = 32;
+/// A question joins a check that began no longer ago than this: one that has gone on for longer
+/// may have looked at a file before somebody put it right.
+const JUST_BEGUN: Duration = Duration::from_secs(1);
+/// After a check the next one a command asks for waits as long as that one took, and at most
+/// this: whoever asks again and again has the computer at work half the time at most. A person
+/// at the window never waits for it.
+const REST_BETWEEN: Duration = Duration::from_secs(2);
 
 /// The playlist to check: its place, and its name, by which it is found if the playlists were
 /// put in another order while the check waited.
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Place {
     at: usize,
     name: String,
@@ -1152,18 +1182,27 @@ struct Watch {
 /// The checks asked for: one at a time.
 #[derive(Default)]
 pub struct Checks {
-    /// What the check running for the window began with; then the report it shows.
-    basis: Option<(Place, Basis)>,
+    /// The report the window shows.
     watch: Option<Watch>,
     running: Option<Running>,
     /// Those that wait for the one running, the window's first.
-    waiting: VecDeque<(Place, Asker)>,
+    waiting: VecDeque<(Place, Vec<Asker>)>,
+    /// No check for a command begins before this.
+    rest: Option<Instant>,
     /// Held while the files are looked at, by a check that a drive may keep waiting for ever.
     drive: Arc<AtomicBool>,
 }
 
 impl Checks {
-    fn begin(&mut self, mut facts: Facts, tools: Tools, asker: Asker, wake: impl FnOnce() + Send + 'static) {
+    fn begin(
+        &mut self,
+        place: Place,
+        mut facts: Facts,
+        tools: Tools,
+        askers: Vec<Asker>,
+        wake: impl FnOnce() + Send + 'static,
+    ) {
+        let basis = facts.basis();
         facts.report.at = Some(crate::when::now());
         let wanted = Wanted::default();
         let shared: Shared = Arc::new(Mutex::new(Progress {
@@ -1181,12 +1220,12 @@ impl Checks {
         if started.is_err() {
             lock(&shared).done = true;
         }
-        self.running = Some(Running { shared, wanted, began: Instant::now(), limit, asker });
+        self.running = Some(Running { place, basis, shared, wanted, began: Instant::now(), limit, askers });
     }
 
-    /// The report of the check running, once it is done or its time is up, with who asked; and
-    /// when to look again otherwise.
-    fn take(&mut self, now: Instant) -> Result<(Report, Asker), Option<Instant>> {
+    /// The report of the check running, once it is done or its time is up, with the
+    /// check itself: who asked, and what it began with. When to look again otherwise.
+    fn take(&mut self, now: Instant) -> Result<(Report, Running), Option<Instant>> {
         let Some(running) = &self.running else { return Err(None) };
         let until = running.began + running.limit;
         if !lock(&running.shared).done && now < until {
@@ -1208,32 +1247,82 @@ impl Checks {
         };
         report.took = now.duration_since(running.began);
         report.sort();
-        Ok((report, running.asker))
+        self.rest = Some(now + report.took.min(REST_BETWEEN));
+        Ok((report, running))
+    }
+
+    /// Puts a command's question to a check. It is given the report of the one running, when `same`
+    /// says that this one has only just begun with everything as it is now; else that of the one
+    /// waiting for this playlist, which is the next to begin after them. Hands it back when too
+    /// many wait.
+    fn ask(&mut self, place: Place, asker: Asker, same: bool) -> Result<(), Asker> {
+        let all =
+            self.running.iter().map(|running| &running.askers).chain(self.waiting.iter().map(|(_, askers)| askers));
+        if all.map(Vec::len).sum::<usize>() >= MOST_ASKING {
+            return Err(asker);
+        }
+        if same && let Some(running) = &mut self.running {
+            running.askers.push(asker);
+        } else if let Some((_, askers)) = self.waiting.iter_mut().find(|(at, _)| *at == place) {
+            askers.push(asker);
+        } else if self.waiting.len() >= MOST_WAITING {
+            return Err(asker);
+        } else {
+            self.waiting.push_back((place, vec![asker]));
+        }
+        Ok(())
+    }
+
+    /// Whether a check of this playlist has only just begun.
+    fn just_begun(&self, place: &Place, now: Instant) -> Option<&Basis> {
+        let running = self.running.as_ref()?;
+        (running.place == *place && now.duration_since(running.began) < JUST_BEGUN).then_some(&running.basis)
+    }
+
+    /// The next check to begin now, if there is one.
+    fn next_up(&mut self, now: Instant) -> Option<(Place, Vec<Asker>)> {
+        if self.running.is_some() || self.resting(now).is_some() {
+            return None;
+        }
+        self.waiting.pop_front()
+    }
+
+    /// Until when the check that waits is held back. (The window's is always the first.)
+    fn resting(&self, now: Instant) -> Option<Instant> {
+        let (_, askers) = self.waiting.front()?;
+        self.rest.filter(|rest| now < *rest && !askers.iter().any(Asker::is_window))
     }
 
     /// Whether the window waits for a check.
     #[cfg(test)]
     fn for_window(&self) -> bool {
-        let running = self.running.iter().map(|running| &running.asker);
-        running.chain(self.waiting.iter().map(|(_, asker)| asker)).any(|asker| matches!(asker, Asker::Window))
+        let running = self.running.iter().map(|running| &running.askers);
+        running.chain(self.waiting.iter().map(|(_, askers)| askers)).flatten().any(Asker::is_window)
     }
 
-    /// The window no longer waits: its check stops. One a command asked for goes on.
+    /// The window no longer waits: its check stops. One a command waits for too goes on.
     fn stop_window(&mut self) {
-        (self.basis, self.watch) = (None, None);
-        self.waiting.retain(|(_, asker)| !matches!(asker, Asker::Window));
-        if let Some(running) = self.running.take_if(|running| matches!(running.asker, Asker::Window)) {
+        self.watch = None;
+        for askers in self.running.iter_mut().map(|running| &mut running.askers) {
+            askers.retain(|asker| !asker.is_window());
+        }
+        for (_, askers) in &mut self.waiting {
+            askers.retain(|asker| !asker.is_window());
+        }
+        self.waiting.retain(|(_, askers)| !askers.is_empty());
+        if let Some(running) = self.running.take_if(|running| running.askers.is_empty()) {
             running.wanted.let_go();
         }
     }
 
-    /// Every command that waits, as the app quits. Nothing runs any more.
+    /// Everybody who waits, as the app quits. Nothing runs any more.
     fn end(&mut self) -> Vec<Asker> {
         let running = self.running.take().map(|running| {
             running.wanted.let_go();
-            running.asker
+            running.askers
         });
-        running.into_iter().chain(std::mem::take(&mut self.waiting).into_iter().map(|(_, asker)| asker)).collect()
+        let waiting = std::mem::take(&mut self.waiting).into_iter().map(|(_, askers)| askers);
+        running.into_iter().chain(waiting).flatten().collect()
     }
 }
 
@@ -1244,25 +1333,24 @@ impl crate::App {
     pub(crate) fn ctl_ready(&mut self, args: &[String]) -> Result<Reply, String> {
         let typed = args.join(" ");
         let list = (!typed.trim().is_empty()).then_some(typed.as_str());
-        let reader = match (self.mcp_call, self.remote_call) {
-            (true, _) => Reader::Assistant,
-            (_, true) => Reader::Page,
-            _ => Reader::Computer,
-        };
+        let reader = Reader::of(self.mcp_call, self.remote_call.then(|| self.remote_from.unwrap_or_default()));
         self.ready_reply_due = Some((self.playlist_at_for_cli(list)?, reader));
         Ok(Reply::done(""))
     }
 
     /// Holds a command's reply until the check it asked for is done.
     pub(crate) fn hold_ready_reply(&mut self, (list, reader): (usize, Reader), send: impl FnOnce(Reply) + 'static) {
-        if self.ready_checks.waiting.len() >= MOST_WAITING {
+        let asker = Asker::Command(Box::new(send), reader);
+        let Some(place) = self.ready_place(list) else { return asker.answer(not_ready()) };
+        // (Everything is only gathered again when a check has just begun.)
+        let same = self
+            .ready_checks
+            .just_begun(&place, Instant::now())
+            .is_some_and(|basis| self.ready_facts_of(&place).is_some_and(|facts| facts.basis() == *basis));
+        if let Err(asker) = self.ready_checks.ask(place, asker, same) {
             let busy = t("ready.busy", "Other checks are waiting already. Ask again in a moment.");
-            send(Reply::refused(crate::commands::codes::Code::Busy, busy).retry_after(Duration::from_secs(2)));
+            asker.answer(Reply::refused(crate::commands::codes::Code::Busy, busy).retry_after(Duration::from_secs(2)));
             return;
-        }
-        match self.ready_place(list) {
-            Some(place) => self.ready_checks.waiting.push_back((place, Asker::Command(Box::new(send), reader))),
-            None => send(not_ready()),
         }
         self.next_ready();
     }
@@ -1283,25 +1371,21 @@ impl crate::App {
     /// Begins the next check that waits, when none runs: with everything as it is now, not as it
     /// was when it was asked for.
     fn next_ready(&mut self) {
-        while self.ready_checks.running.is_none() {
-            let Some((place, asker)) = self.ready_checks.waiting.pop_front() else { return };
+        while let Some((place, askers)) = self.ready_checks.next_up(Instant::now()) {
+            let window = askers.iter().any(Asker::is_window);
             let Some(facts) = self.ready_facts_of(&place) else {
-                match asker {
-                    Asker::Command(send, _) => send(not_ready()),
-                    Asker::Window => {
-                        if let Some(sheet) = self.running.as_mut().and_then(|now| now.home_state.ready_sheet.as_mut()) {
-                            sheet.stopped();
-                        }
-                    }
+                askers.into_iter().for_each(|asker| asker.answer(not_ready()));
+                if window && let Some(sheet) = self.running.as_mut().and_then(|now| now.home_state.ready_sheet.as_mut())
+                {
+                    sheet.stopped();
                 }
                 continue;
             };
-            if matches!(asker, Asker::Window) {
+            if window {
                 self.ready_checks.watch = None;
-                self.ready_checks.basis = Some((place, facts.basis()));
             }
             let waker = self.waker.clone();
-            self.ready_checks.begin(facts, Tools::real(), asker, move || {
+            self.ready_checks.begin(place, facts, Tools::real(), askers, move || {
                 if let Some(waker) = waker {
                     let _ = waker.send_event(crate::AppEvent::ReadyChecked);
                 }
@@ -1368,9 +1452,7 @@ impl crate::App {
     pub(crate) fn tick_ready(&mut self, quitting: bool) -> Option<Instant> {
         if quitting {
             for asker in self.ready_checks.end() {
-                if let Asker::Command(send, _) = asker {
-                    send(Reply::failed(t("ready.quit", "The check was stopped: SoftPresenter is quitting.")));
-                }
+                asker.answer(Reply::failed(t("ready.quit", "The check was stopped: SoftPresenter is quitting.")));
             }
             return None;
         }
@@ -1382,7 +1464,7 @@ impl crate::App {
             Some(Some(crate::home::ReadyAsk::Check(list))) => {
                 self.ready_checks.stop_window();
                 if let Some(place) = self.ready_place(list) {
-                    self.ready_checks.waiting.push_front((place, Asker::Window));
+                    self.ready_checks.waiting.push_front((place, vec![Asker::Window]));
                 }
             }
             // The person's own press; the answer changes what the report stands on.
@@ -1401,7 +1483,7 @@ impl crate::App {
             // (A command's check, with the window's own report still watched.)
             Err(Some(again)) => return self.watch_ready(Instant::now()).into_iter().chain([again]).min(),
             Err(None) => {}
-            Ok((report, asker)) => {
+            Ok((report, Running { place: at, basis, askers, .. })) => {
                 let (found, unchecked) = (report.findings.len(), report.not_checked().len());
                 crate::applog::event(
                     "ready",
@@ -1411,33 +1493,36 @@ impl crate::App {
                         report.took.as_millis()
                     ),
                 );
-                match asker {
-                    Asker::Command(send, reader) => send(report.reply(reader)),
-                    Asker::Window => {
-                        if let Some((at, basis)) = self.ready_checks.basis.take() {
-                            let now = Instant::now();
-                            let (heard, listening) = Default::default();
-                            let (next, listen, sound) = (now, now + LISTEN_AGAIN, report.sound.clone());
-                            self.ready_checks.watch = Some(Watch { at, basis, sound, heard, listening, next, listen });
+                let mut window = false;
+                for asker in askers {
+                    match asker {
+                        Asker::Command(send, reader) => send(report.reply(reader)),
+                        Asker::Window => window = true,
+                    }
+                }
+                if window {
+                    let now = Instant::now();
+                    let (heard, listening) = Default::default();
+                    let (next, listen, sound) = (now, now + LISTEN_AGAIN, report.sound.clone());
+                    self.ready_checks.watch = Some(Watch { at, basis, sound, heard, listening, next, listen });
+                    if let Some(running) = self.running.as_mut() {
+                        let state = &mut running.home_state;
+                        let time = report.at.as_ref().map_or_else(String::new, |at| {
+                            let [hour, minute, _] = crate::when::hms(at.time()).map(|n| n as u8);
+                            state.clock.known().time_of_day(hour, minute, 0)
+                        });
+                        if let Some(sheet) = state.ready_sheet.as_mut() {
+                            sheet.done(report, time);
                         }
-                        if let Some(running) = self.running.as_mut() {
-                            let state = &mut running.home_state;
-                            let time = report.at.as_ref().map_or_else(String::new, |at| {
-                                let [hour, minute, _] = crate::when::hms(at.time()).map(|n| n as u8);
-                                state.clock.known().time_of_day(hour, minute, 0)
-                            });
-                            if let Some(sheet) = state.ready_sheet.as_mut() {
-                                sheet.done(report, time);
-                            }
-                            running.home_window.request_redraw();
-                        }
+                        running.home_window.request_redraw();
                     }
                 }
             }
         }
         self.next_ready();
         let until = self.ready_checks.running.as_ref().map(|running| running.began + running.limit);
-        self.watch_ready(Instant::now()).into_iter().chain(until).min()
+        let rested = self.ready_checks.resting(Instant::now());
+        self.watch_ready(Instant::now()).into_iter().chain(until).chain(rested).min()
     }
 }
 

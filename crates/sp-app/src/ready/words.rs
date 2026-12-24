@@ -4,6 +4,7 @@
 use super::Area;
 use crate::i18n::{quoted, t, tf, tk, tn};
 use crate::media_check::Marks;
+use crate::remote::policy::{Role, Via};
 
 /// How much a fault matters. The worse one first: the lines are listed in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -208,7 +209,19 @@ pub enum Fault {
     },
     DeskOff,
     SwitcherOff,
-    /// For an AI assistant, in place of a fault of something it isn't told of ([`Reader`]).
+    /// The wall test picture on one screen.
+    TestPictureOn {
+        name: String,
+    },
+    /// A screen that uses a part of its display, which hasn't room for it as it was set.
+    PartDoesntFit {
+        name: String,
+    },
+    /// Songs or files on their way into the library.
+    ComingIn,
+    /// The app is about to close for another version.
+    AboutToRestart,
+    /// For an AI assistant or a program, in place of a fault of something it isn't told of ([`Reader`]).
     AtTheComputer,
 }
 
@@ -217,10 +230,30 @@ pub enum Fault {
 pub enum Reader {
     /// `sp`, at the computer.
     Computer,
-    /// A page, or a program that has its rights: `room` is closed to it, and so are the rooms' names.
+    /// A page, or a device paired to run the show: `room` is closed to it, and so are the rooms' names.
     Page,
+    /// A program paired only to read, or a key of a Stream Deck: told as little as an assistant.
+    Program,
     /// An AI assistant: `room`, `atem` and `inputs` are closed to it.
     Assistant,
+}
+
+impl Reader {
+    /// Who sent a command: an assistant, or a page or device by its role and how it came in.
+    pub fn of(assistant: bool, from: Option<(Role, Via)>) -> Reader {
+        match (assistant, from) {
+            (true, _) => Reader::Assistant,
+            (_, Some((Role::Read, _) | (_, Via::Deck))) => Reader::Program,
+            (_, Some(_)) => Reader::Page,
+            (_, None) => Reader::Computer,
+        }
+    }
+
+    /// Whether it is told neither of the rooms' boxes nor of the switcher, and no camera's or
+    /// input's name.
+    fn told_little(self) -> bool {
+        matches!(self, Reader::Program | Reader::Assistant)
+    }
 }
 
 impl Fault {
@@ -229,14 +262,20 @@ impl Fault {
         match (reader, self) {
             (Reader::Page, Fault::RoomNotConnected { .. }) => Fault::RoomNotConnected { name: String::new() },
             (Reader::Page, Fault::RoomLacks { .. }) => Fault::RoomLacks { name: String::new() },
-            (Reader::Assistant, Fault::RoomNotConnected { .. } | Fault::RoomLacks { .. } | Fault::SwitcherOff) => {
+            (little, Fault::RoomNotConnected { .. } | Fault::RoomLacks { .. } | Fault::SwitcherOff)
+                if little.told_little() =>
+            {
                 Fault::AtTheComputer
             }
-            (Reader::Assistant, Fault::InputGone { .. }) => Fault::InputGone { name: an_input() },
-            (Reader::Assistant, Fault::NdiMissing { .. }) => Fault::NdiMissing { name: an_input() },
-            (Reader::Assistant, Fault::CameraRefused { .. }) => Fault::CameraRefused { name: an_input() },
-            (Reader::Assistant, Fault::CameraRestricted { .. }) => Fault::CameraRestricted { name: an_input() },
-            (Reader::Assistant, Fault::CameraNotAsked { .. }) => Fault::CameraNotAsked { name: an_input() },
+            (little, Fault::InputGone { .. }) if little.told_little() => Fault::InputGone { name: an_input() },
+            (little, Fault::NdiMissing { .. }) if little.told_little() => Fault::NdiMissing { name: an_input() },
+            (little, Fault::CameraRefused { .. }) if little.told_little() => Fault::CameraRefused { name: an_input() },
+            (little, Fault::CameraRestricted { .. }) if little.told_little() => {
+                Fault::CameraRestricted { name: an_input() }
+            }
+            (little, Fault::CameraNotAsked { .. }) if little.told_little() => {
+                Fault::CameraNotAsked { name: an_input() }
+            }
             (_, fault) => fault,
         }
     }
@@ -255,6 +294,10 @@ impl Fault {
             Fault::RoomLacks { .. } => "room_lacks_files",
             Fault::StillOn { .. } => "still_on_screen",
             Fault::TestPattern { .. } => "test_pattern",
+            Fault::TestPictureOn { .. } => "test_picture_on",
+            Fault::PartDoesntFit { .. } => "part_doesnt_fit",
+            Fault::ComingIn => "coming_in",
+            Fault::AboutToRestart => "about_to_restart",
             Fault::Identify => "identify",
             Fault::NoSound => "no_sound_output",
             Fault::SoundMuted { .. } => "sound_muted",
@@ -306,6 +349,7 @@ impl Fault {
     pub fn area(&self) -> Area {
         match self {
             Fault::PlaylistEmpty
+            | Fault::ComingIn
             | Fault::SongGone { .. }
             | Fault::MediaGone { .. }
             | Fault::ListGone { .. }
@@ -327,6 +371,8 @@ impl Fault {
             | Fault::RoomLacks { .. }
             | Fault::StillOn { .. }
             | Fault::TestPattern { .. }
+            | Fault::TestPictureOn { .. }
+            | Fault::PartDoesntFit { .. }
             | Fault::Identify
             | Fault::AtTheComputer
             | Fault::SwitcherOff => Area::Screens,
@@ -356,7 +402,11 @@ impl Fault {
             | Fault::PassageTooLong { .. }
             | Fault::PassageTooLongOn { .. }
             | Fault::FontMissing { .. } => Area::Words,
-            Fault::DiskFull { .. } | Fault::DiskLow { .. } | Fault::CantSave { .. } | Fault::NotSaved => Area::Saving,
+            Fault::DiskFull { .. }
+            | Fault::DiskLow { .. }
+            | Fault::CantSave { .. }
+            | Fault::NotSaved
+            | Fault::AboutToRestart => Area::Saving,
             Fault::Notices { .. } => Area::Notices,
         }
     }
@@ -365,6 +415,9 @@ impl Fault {
         match self {
             Fault::Screen { reason: "switched_off" | "no_output" | "sending_black", .. }
             | Fault::StageOff
+            | Fault::PartDoesntFit { .. }
+            | Fault::ComingIn
+            | Fault::AboutToRestart
             | Fault::StillOn { .. }
             | Fault::NothingToShow { .. }
             | Fault::PlaceLeft { .. }
@@ -464,6 +517,26 @@ impl Fault {
                 t("ready.test_pattern", "The test pattern is on the screens. Take it off at the right of the window.")
                     .to_owned()
             }
+            Fault::TestPictureOn { name } => named(
+                tk("ready.test_picture_on", "The test picture is on {name}. Turn it off in this screen's settings."),
+                name,
+            ),
+            Fault::PartDoesntFit { name } => named(
+                tk(
+                    "ready.part_doesnt_fit",
+                    "The part of its display that {name} uses doesn't fit there, so its picture is moved or made smaller. Change the numbers in this screen's settings.",
+                ),
+                name,
+            ),
+            Fault::ComingIn => {
+                t("ready.coming_in", "Songs or files are still coming in. Wait until they are in, then check again.")
+                    .to_owned()
+            }
+            Fault::AboutToRestart => t(
+                "ready.about_to_restart",
+                "SoftPresenter is about to close and start again with another version. Wait until it has, then check again.",
+            )
+            .to_owned(),
             Fault::Identify => {
                 t("ready.identify", "The screens are showing their names. Turn that off at the right of the window.")
                     .to_owned()
@@ -869,7 +942,7 @@ impl Fault {
     }
 }
 
-/// What an AI assistant is told in place of a camera's or an input's name.
+/// What an AI assistant or a reading program is told in place of a camera's or an input's name.
 fn an_input() -> String {
     t("ready.an_input", "a camera or input").to_owned()
 }
@@ -975,7 +1048,7 @@ pub enum Unchecked {
     NotLooked {
         area: Area,
     },
-    /// For an AI assistant, in place of something it isn't told of.
+    /// For an AI assistant or a program, in place of something it isn't told of.
     AtTheComputer,
 }
 
@@ -985,11 +1058,15 @@ impl Unchecked {
         match (reader, self) {
             (Reader::Page, Unchecked::RoomDisplay { .. }) => Unchecked::RoomDisplay { name: String::new() },
             (Reader::Page, Unchecked::RoomLetGo { .. }) => Unchecked::RoomLetGo { name: String::new() },
-            (Reader::Assistant, Unchecked::RoomDisplay { .. } | Unchecked::RoomLetGo { .. }) => {
+            (little, Unchecked::RoomDisplay { .. } | Unchecked::RoomLetGo { .. }) if little.told_little() => {
                 Unchecked::AtTheComputer
             }
-            (Reader::Assistant, Unchecked::InputNotLooked { .. }) => Unchecked::InputNotLooked { name: an_input() },
-            (Reader::Assistant, Unchecked::InputPicture { .. }) => Unchecked::InputPicture { name: an_input() },
+            (little, Unchecked::InputNotLooked { .. }) if little.told_little() => {
+                Unchecked::InputNotLooked { name: an_input() }
+            }
+            (little, Unchecked::InputPicture { .. }) if little.told_little() => {
+                Unchecked::InputPicture { name: an_input() }
+            }
             (_, unchecked) => unchecked,
         }
     }

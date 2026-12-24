@@ -362,6 +362,12 @@ impl Safety {
     pub fn may_install_at_quit(&self) -> bool {
         self.leaving.is_none() && !matches!(self.at_quit, AtQuit::Not)
     }
+
+    /// Whether the app is about to close for another version: the copy before it is being made, or
+    /// it is made.
+    pub fn about_to_leave(&self) -> bool {
+        self.work.is_some() || self.leaving.is_some()
+    }
 }
 
 /// Makes a copy on a thread of its own, stopped by `stop` or after `allowed`.

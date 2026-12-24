@@ -127,6 +127,11 @@ impl Bringing {
         }
     }
 
+    /// Whether files are being brought in that somebody asked for.
+    pub(crate) fn brings_files(&self) -> bool {
+        self.waiting.values().any(|job| !job.names.is_empty())
+    }
+
     /// Does `work` on a thread of its own, and `then` with what came of it on the window's.
     /// Each piece has its own thread: one waiting for a drive that has gone holds up no other.
     /// `names` are the files it brings, as they are called. The number given is the piece's.

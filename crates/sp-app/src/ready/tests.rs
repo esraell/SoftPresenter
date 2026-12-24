@@ -30,14 +30,18 @@ fn not_good(report: &Report, what: &str) {
     assert_eq!(report.data(&|text| text)["all_good"], false, "{what}");
 }
 
+fn here() -> Place {
+    Place { at: 0, name: "Sunday".to_owned() }
+}
+
 /// The whole check on a thread of its own, as the app runs it, to its report.
 fn checked(facts: Facts, tools: Tools) -> Report {
     let mut checks = Checks::default();
     let (woke, wakes) = std::sync::mpsc::channel();
-    checks.begin(facts, tools, Asker::Window, move || woke.send(()).unwrap());
+    checks.begin(here(), facts, tools, vec![Asker::Window], move || woke.send(()).unwrap());
     wakes.recv_timeout(Duration::from_secs(60)).expect("the check is done");
     match checks.take(Instant::now()) {
-        Ok((report, Asker::Window)) => report,
+        Ok((report, running)) if matches!(running.askers[..], [Asker::Window]) => report,
         _ => panic!("no report"),
     }
 }
@@ -375,6 +379,18 @@ fn a_reply_tells_no_more_than_its_reader_may_ask_for() {
     for word in ["overflow", "pulpit", "switcher", "room"] {
         assert!(!assistant.replace("disk_room", "").contains(word), "{word}: {assistant}");
     }
+    // A program paired to read, and a key of a Stream Deck, are told the same; a page and a device
+    // that runs the show are told more.
+    use crate::remote::policy::{Role, Via};
+    for from in [(Role::Read, Via::Paired), (Role::Control, Via::Deck), (Role::Buttons, Via::Deck)] {
+        assert_eq!(Reader::of(false, Some(from)), Reader::Program, "{from:?}");
+    }
+    for from in [(Role::Control, Via::Password), (Role::Control, Via::Paired)] {
+        assert_eq!(Reader::of(false, Some(from)), Reader::Page, "{from:?}");
+        assert_eq!(Reader::of(true, Some(from)), Reader::Assistant);
+    }
+    assert_eq!(Reader::of(false, None), Reader::Computer);
+    assert_eq!(all.told_to(Reader::Program), all.told_to(Reader::Assistant));
     // The switcher off, or a room: an assistant can't tell which, and doesn't hear that all is good.
     let one = |fault| report(vec![gear(fault)], vec![]);
     let switcher = one(Fault::SwitcherOff);
@@ -565,7 +581,7 @@ fn a_drive_that_does_not_answer_leaves_the_files_unchecked_never_the_check_waiti
         ..well()
     };
     let facts = || Facts { files: vec![file("a.png", FileKind::Picture, Known::Nothing)], ..seen() };
-    checks.begin(facts(), tools, Asker::Window, || {});
+    checks.begin(here(), facts(), tools, vec![Asker::Window], || {});
     reached.recv_timeout(Duration::from_secs(60)).expect("it asks for the file");
     let Err(Some(until)) = checks.take(Instant::now()) else { panic!("not done, and not out of time") };
     let Ok((report, _)) = checks.take(until) else { panic!("out of time") };
@@ -575,7 +591,7 @@ fn a_drive_that_does_not_answer_leaves_the_files_unchecked_never_the_check_waiti
     not_good(&report, "a drive that doesn't answer");
 
     let (woke, wakes) = std::sync::mpsc::channel();
-    checks.begin(facts(), well(), Asker::Window, move || woke.send(()).unwrap());
+    checks.begin(here(), facts(), well(), vec![Asker::Window], move || woke.send(()).unwrap());
     wakes.recv_timeout(Duration::from_secs(60)).unwrap();
     let Ok((report, _)) = checks.take(Instant::now()) else { panic!("done") };
     assert_eq!(report.unchecked, [Unchecked::FilesWaiting]);
@@ -601,7 +617,7 @@ fn stop_ends_the_windows_check_at_its_next_step_and_leaves_a_commands() {
     let files = ["a", "b", "c"].map(|name| file(name, FileKind::Picture, Known::Nothing)).to_vec();
     let mut checks = Checks::default();
     let (woke, wakes) = std::sync::mpsc::channel();
-    checks.begin(Facts { files, ..seen() }, tools, Asker::Window, move || woke.send(()).unwrap());
+    checks.begin(here(), Facts { files, ..seen() }, tools, vec![Asker::Window], move || woke.send(()).unwrap());
     reached.recv_timeout(Duration::from_secs(60)).unwrap();
     checks.stop_window();
     assert!(checks.running.is_none() && !checks.for_window());
@@ -610,9 +626,49 @@ fn stop_ends_the_windows_check_at_its_next_step_and_leaves_a_commands() {
     assert!(!checks.drive.load(Ordering::Acquire), "the files are free for the next check");
     assert_eq!(looked.load(Ordering::SeqCst), 1, "the files after it weren't looked at");
 
-    checks.begin(seen(), well(), Asker::Command(Box::new(|_| {}), Reader::Computer), || {});
+    checks.begin(here(), seen(), well(), vec![Asker::Command(Box::new(|_| {}), Reader::Computer)], || {});
     checks.stop_window();
     assert!(checks.running.is_some(), "closing the window leaves a command its answer");
+}
+
+/// Whoever asks again and again has one check at work, not one for each question: a question joins
+/// the check that has only just begun, or the one that waits for the same playlist, and a check
+/// for a command begins only after a rest. The window's stop leaves those who joined their
+/// answer, and the window itself never waits for the rest.
+#[test]
+fn a_question_joins_a_check_and_the_next_one_waits_for_a_rest() {
+    let command = || Asker::Command(Box::new(|_| {}), Reader::Page);
+    let waiting = |checks: &Checks| checks.waiting.iter().map(|(_, askers)| askers.len()).collect::<Vec<_>>();
+    let mut checks = Checks::default();
+    checks.begin(here(), seen(), well(), vec![Asker::Window], || {});
+    let began = checks.running.as_ref().unwrap().began;
+    assert!(checks.just_begun(&here(), began).is_some_and(|basis| *basis == seen().basis()));
+    let other = Place { at: 1, ..here() };
+    assert!(checks.just_begun(&other, began).is_none(), "another playlist");
+    assert!(checks.just_begun(&here(), began + JUST_BEGUN).is_none(), "it may have looked at the files already");
+
+    assert!(checks.ask(here(), command(), true).is_ok());
+    assert_eq!(waiting(&checks), [0; 0], "it joined the one running");
+    for _ in 0..3 {
+        assert!(checks.ask(here(), command(), false).is_ok());
+    }
+    assert!(checks.ask(other, command(), false).is_ok());
+    assert_eq!(waiting(&checks), [3, 1]);
+
+    checks.stop_window();
+    assert!(!checks.for_window());
+    let now = began + LIMIT;
+    let Ok((_, done)) = checks.take(now) else { panic!("out of time") };
+    assert_eq!(done.askers.len(), 1, "the one that joined has its answer");
+    assert!(checks.next_up(now).is_none());
+    assert_eq!(checks.resting(now), Some(now + REST_BETWEEN));
+    checks.waiting.push_front((here(), vec![Asker::Window]));
+    assert!(checks.next_up(now).is_some_and(|(_, askers)| askers[0].is_window()), "a person doesn't wait");
+    assert!(checks.next_up(now).is_none());
+    assert_eq!(checks.next_up(now + REST_BETWEEN).map(|(_, askers)| askers.len()), Some(3));
+
+    let refused = (0..2 * MOST_ASKING).filter(|_| checks.ask(here(), command(), false).is_err()).count();
+    assert_eq!(refused, MOST_ASKING + 1, "with the one for the other playlist, no more than so many wait");
 }
 
 /// The worst first, several of one kind in one line of the window, and all of them in the reply.
