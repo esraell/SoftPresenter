@@ -10217,6 +10217,89 @@ fn status_shows_the_stage_message_until_it_is_cleared() {
     copy.quit().assert_clean(&run);
 }
 
+/// Two audience screens of ordinary look on (stand-ins for) NDI, `off` switched off in the middle
+/// of a song and switched on again: the other goes on being sent the slides, the next one too,
+/// and the one switched off is sent black until it is on again.
+fn one_ndi_screen_is_switched_off(name: &'static str, off: &str, live: &str) {
+    let Some(run) = Run::new(name) else { return };
+    let ids = [("One", "6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e31"), ("Two", "6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e32")];
+    let screens = ids.map(|(name, id)| format!(r#"{{"id":"{id}","name":"{name}","output":{{"ndi":"Test {name}"}}}}"#));
+    let screens = format!(r#"{{"format":"softpresenter-screens","version":1,"screens":[{}]}}"#, screens.join(","));
+    std::fs::create_dir_all(&run.data).expect("the copy's data folder");
+    std::fs::write(run.data.join("screens.json"), screens).expect("the screens' file");
+    let file = run.file("Brighter.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "MMM"), ("Verse 2", "MMMMMM\nMMMMMM\nMMMMMM")])).expect("the song");
+    let copy = run.start(&[("SOFTPRESENTER_PRETEND_NDI", "2"), ("SOFTPRESENTER_NDI_SAMPLE", "560,200,800,560")]);
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["settings", "set", "transition=cut"]);
+    let id = |wanted: &str| ids.iter().find(|(name, _)| *name == wanted).expect("a screen of the test").1;
+    // What `off` and `live` were each sent last from a place in the log on, once that is `right`;
+    // what it was in the end, if it never is.
+    let sent = |from: usize, right: &dyn Fn(f64, f64) -> bool| {
+        let began = Instant::now();
+        loop {
+            let log = run.log();
+            let last: std::collections::BTreeMap<String, f64> =
+                sent_pictures(log.get(from..).unwrap_or_default()).into_iter().collect();
+            let pair = last.get(id(off)).copied().zip(last.get(id(live)).copied());
+            if pair.is_some_and(|(off, live)| right(off, live)) || began.elapsed() > Duration::from_secs(20) {
+                return pair;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let both = |off: f64, live: f64| off > 1.0 && (off - live).abs() < 0.5;
+    let from = run.log().len();
+    copy.ok(&["go", "Brighter"]);
+    let first = sent(from, &both);
+    let Some((_, slide)) = first.filter(|(off, live)| both(*off, *live)) else {
+        panic!("the first slide went to both screens: {first:?}{}", run.context());
+    };
+
+    let from = run.log().len();
+    copy.ok(&["screen", "set", off, "output=off"]);
+    assert!(copy.ok(&["screens"]).text.contains("sending black"), "{off} is not off{}", run.context());
+    let right = |off: f64, live: f64| off < 0.5 && (live - slide).abs() < 0.5;
+    let now = sent(from, &right);
+    assert!(
+        now.is_some_and(|(off, live)| right(off, live)),
+        "{off} off, {live} live on a slide of {slide:.3}: they were sent {now:?}{}",
+        run.context()
+    );
+    // (Counted from the switching off: the one that is off needn't be sent its black again.)
+    copy.ok(&["next"]);
+    let right = |off: f64, live: f64| off < 0.5 && live > slide + 1.0;
+    let now = sent(from, &right);
+    assert!(
+        now.is_some_and(|(off, live)| right(off, live)),
+        "{off} off, {live} live on a slide brighter than {slide:.3}: they were sent {now:?}{}",
+        run.context()
+    );
+
+    let from = run.log().len();
+    copy.ok(&["screen", "set", off, &format!("output=ndi:Test {off}")]);
+    let right = |off: f64, live: f64| both(off, live) && live > slide + 1.0;
+    let now = sent(from, &right);
+    assert!(
+        now.is_some_and(|(off, live)| right(off, live)),
+        "{off} on again beside {live}: they were sent {now:?}{}",
+        run.context()
+    );
+    copy.quit().assert_clean(&run);
+}
+
+/// The first of two NDI screens switched off never takes the second to black with it.
+#[test]
+fn the_first_ndi_screen_switched_off_leaves_the_second_its_slides() {
+    one_ndi_screen_is_switched_off("the_first_ndi_screen_switched_off_leaves_the_second_its_slides", "One", "Two");
+}
+
+/// The second of two NDI screens switched off is sent black, not the slides the first goes on with.
+#[test]
+fn the_second_ndi_screen_switched_off_is_sent_black_beside_the_first() {
+    one_ndi_screen_is_switched_off("the_second_ndi_screen_switched_off_is_sent_black_beside_the_first", "Two", "One");
+}
+
 /// A take-off leaves the stage its countdown: a stage screen on NDI whose layout shows the
 /// timer shows it before the slide is taken off and after. (The timers reach the screens with
 /// the props and messages, which a take-off removes; the window sends them again only when
