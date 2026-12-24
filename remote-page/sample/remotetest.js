@@ -321,7 +321,7 @@
       change({ inputs: air({ let_in: true }) }); ok('at a room’s own box a device that asks can be answered from here', remoteAsks().length === 1 && remoteAsks()[0].actions.map(x => x[0]).join('|') === 'Allow|Don’t Allow');
       const warns = () => /will show at once/.test(asked());
       ok('with nothing up that would show it, nothing more is said', !warns());
-      change({ inputs: air({ let_in: true, at_once: true }) }); ok('with an AirPlay box on the screens it says before the tap that the picture shows at once', warns());
+      change({ inputs: air({ let_in: true, at_once: true }) }); ok('with an AirPlay box on the screens it says before the tap that the picture shows at once, and its sound with it', warns() && /with its sound if the box has Sound on/.test(asked()));
       i = REMOTE.sent.length; A.remoteAnswer(['31', 'mirror:allow']); ok('and the answer goes to the app', sentSince(i).join('|') === 'notices answer 31 mirror:allow');
     } finally { change({ bin: wasBin, inputs: wasInputs || { ndi: 'looking', sources: [] }, notices: wasAsks || [] }); if (state.sheet) closeSheet(); }
   });
