@@ -123,7 +123,10 @@ impl PassageToMake {
         };
         let numbering = self.saved.numbering.as_deref().and_then(Numbering::from_name).unwrap_or(first.info.numbering);
         let lookup = renumbered(&self.saved.lookup, numbering, &in_use);
-        build_passage(&lookup, &choices, &self.options, self.template)
+        // TRIAL JOIN, for the time being: made as if it all fitted. The ready check's own mend says
+        // how a passage that is split over slides is checked away from the window's thread.
+        let mut asking = crate::passage_split::Asking::nothing();
+        build_passage(&lookup, &choices, &self.options, self.template, &mut asking)
     }
 }
 
