@@ -5998,6 +5998,14 @@ mod tests {
                 .expect("FFmpeg runs");
             let picture = &out.stdout[..(size.0 * size.1 * 4) as usize];
             assert_eq!(ends(picture, size, size.1 > size.0), colours, "{path:?}: playing");
+            // A Mac's own decoder leaves the pixels as they are stored, and gives pictures before they are
+            // turned: it is asked for square ones, in the shape they have then.
+            #[cfg(target_os = "macos")]
+            assert_eq!(
+                crate::mac::Loaded::read_now(&path).smaller,
+                (from == &wide).then_some((320, 180)),
+                "{path:?}: what the system's decoder is asked for"
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

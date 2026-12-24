@@ -2029,6 +2029,21 @@ fn smaller_than_wide(width: f64, height: f64, most: f64) -> Option<(u32, u32)> {
     Some((((width / by).round() as u32).max(1), ((height / by).round() as u32).max(1)))
 }
 
+/// The size to ask a decoder for that gives pictures as they are `stored`, when the whole of them is
+/// `square` with its pixels made square (the same height, wider or narrower, as FFmpeg gives them too):
+/// that size, made to fit `most` wide. For pixels that are square, or as good as (less than a hundredth
+/// off), see [`smaller_than_wide`]: `None` leaves such pictures as they come.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn asked_size(stored: (f64, f64), square: (f64, f64), most: f64) -> Option<(u32, u32)> {
+    let shape = square.0 / stored.0;
+    // (A shape no camera or disc has is taken for a mistake in the file, as for FFmpeg's pictures.)
+    if !(0.1..=10.0).contains(&shape) || (shape - 1.0).abs() < 0.01 {
+        return smaller_than_wide(stored.0, stored.1, most);
+    }
+    let by = (square.0 / most).max(1.0);
+    Some((((square.0 / by).round() as u32).max(1), ((square.1 / by).round() as u32).max(1)))
+}
+
 /// A test that can't check something here (no FFmpeg, say) says so where it is seen, and on a
 /// Linux GitHub run, which installs FFmpeg, it fails instead: a job that lost its FFmpeg must
 /// not pass green having tested nothing. The line is written straight to the process's standard
@@ -2797,6 +2812,28 @@ mod tests {
         assert_eq!(smaller_than_wide(f64::NAN, 720.0, 2048.0), None);
         assert_eq!(smaller_than_wide(f64::INFINITY, 720.0, 2048.0), None);
         assert_eq!(smaller_than_wide(3840.0, 0.0, 2048.0), None);
+    }
+
+    /// A video whose pixels aren't square is asked for in the shape it is shown in, never wider than the
+    /// screens need; one whose pixels are square is asked for as it always was.
+    #[test]
+    fn a_video_whose_pixels_arent_square_is_asked_for_in_the_shape_it_is_shown_in() {
+        let asked = |stored, square| asked_size(stored, square, 2048.0);
+        assert_eq!(asked((180.0, 240.0), (360.0, 240.0)), Some((360, 240)));
+        assert_eq!(asked((720.0, 576.0), (1024.0, 576.0)), Some((1024, 576)), "a wide disc");
+        assert_eq!(asked((720.0, 480.0), (654.545, 480.0)), Some((655, 480)), "narrow pixels");
+        assert_eq!(asked((1440.0, 1080.0), (1920.0, 1080.0)), Some((1920, 1080)), "a camera's");
+        assert_eq!(asked((1920.0, 1080.0), (3840.0, 1080.0)), Some((2048, 576)), "too wide once it is square");
+        assert_eq!(asked((2880.0, 2160.0), (3840.0, 2160.0)), Some((2048, 1152)), "too wide before too");
+        // Square pixels, or as good as, or a shape that can't be: as before.
+        assert_eq!(asked((1920.0, 1080.0), (1920.0, 1080.0)), None);
+        assert_eq!(asked((641.0, 480.0), (641.0, 480.0)), None);
+        assert_eq!(asked((640.0, 480.0), (639.36, 480.0)), None);
+        assert_eq!(asked((3840.0, 2160.0), (3840.0, 2160.0)), Some((1920, 1080)));
+        for wrong in [0.0, -720.0, 720_000.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(asked((720.0, 480.0), (wrong, 480.0)), None, "{wrong}");
+        }
+        assert_eq!(asked((0.0, 0.0), (0.0, 0.0)), None);
     }
 
     #[test]
