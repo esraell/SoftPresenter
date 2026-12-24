@@ -118,6 +118,7 @@ mod pictures;
 mod placing;
 #[cfg(target_os = "linux")]
 mod planes;
+mod playlists_in;
 mod pptx;
 mod private_folder;
 mod pro_media;
@@ -11919,9 +11920,9 @@ impl App {
                 self.put_import_back(whole);
                 Ok(())
             } else {
-                self.take_back_import(whole, &std::collections::HashSet::new(), true).map(|(taken, stayed)| {
+                self.take_back_import(whole, &std::collections::HashSet::new(), true).map(|went| {
                     if let Some(running) = self.running.as_mut() {
-                        running.home_state.notices.info(import_report::back_words(taken, stayed.len()));
+                        running.home_state.notices.info(went.words());
                     }
                 })
             };
@@ -18885,7 +18886,6 @@ impl App {
         let began = Instant::now();
         self.hand_over_all();
         self.say_saving_to_windows();
-        self.finish_saves();
         self.wait_for_saves();
         self.stop_saying_saving_to_windows();
         applog::event(
@@ -19059,7 +19059,6 @@ impl App {
         self.hand_over_choices(Instant::now(), true);
         self.hand_over_lists(true);
         self.paced.flush(&self.writer);
-        self.finish_saves();
         self.wait_for_saves();
         // (Songs whose files stay after all are in their libraries again: see `quit`.)
         if self.take_in_stays() {
@@ -23677,7 +23676,7 @@ mod tests {
     #[test]
     fn an_import_taken_back_from_its_report_is_the_next_to_redo() {
         let import = |report| {
-            let whole = import_report::Whole { report, songs: Vec::new(), libraries: Vec::new() };
+            let whole = import_report::Whole { report, songs: Vec::new(), libraries: Vec::new(), lists: Vec::new() };
             removed::Removed::Import(Box::new(file_import::Added::Whole(whole)))
         };
         let timer = removed::Removed::Timer { at: 0, timer: timers::Timer::new("Countdown".to_owned()) };
@@ -23686,7 +23685,12 @@ mod tests {
         for step in [import(other), import(taken), timer.clone()] {
             history.remember_removed(step);
         }
-        history.took_back(import_report::Whole { report: taken, songs: Vec::new(), libraries: Vec::new() });
+        history.took_back(import_report::Whole {
+            report: taken,
+            songs: Vec::new(),
+            libraries: Vec::new(),
+            lists: Vec::new(),
+        });
         assert_eq!(history.undo.len(), 2);
         assert_eq!(history.step_removed(true), Some(import(taken)), "Redo puts it back");
         assert_eq!(history.step_removed(false), Some(import(taken)), "and Undo then takes it away again");

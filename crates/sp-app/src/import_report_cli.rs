@@ -18,8 +18,10 @@ use sp_model::{Presentation, Uuid};
 
 use crate::find_songs::{Brought, Source};
 use crate::i18n::{Language, t, tf, with_language};
-use crate::import_report::{self, Came, Report, Stayed, Whole, WholeSong};
+use crate::import_report::{self, Came, Report, Stayed, Went, Whole, WholeSong};
+use crate::playlists_in::{self, CameList, Found};
 use crate::removed::Gone;
+use crate::service::Item;
 
 /// What was read of the reports kept, for the app to go on with.
 pub(crate) enum Answer {
@@ -48,12 +50,17 @@ pub(crate) enum Which {
 
 /// What an import under way notes for its report.
 pub(crate) struct Gathered {
+    /// The report's id, which its playlists are marked with.
+    id: Uuid,
     /// The libraries there were before it.
     before: HashSet<Uuid>,
     came: Vec<Came>,
     songs: Vec<WholeSong>,
     /// What was said of its sources as a whole.
     said: Vec<String>,
+    lists: Vec<CameList>,
+    /// What else they had that doesn't come ([`Report::behind`]).
+    behind: Vec<(String, usize, Vec<String>)>,
     /// The prints of the songs' files, worked out on the library writer's thread as each is
     /// written.
     print: Sender<(Uuid, String)>,
@@ -122,7 +129,9 @@ impl crate::App {
     pub(crate) fn gather_import(&self, sources: &[Source]) -> Gathered {
         let (print, prints) = channel();
         let libraries = self.running.iter().flat_map(|running| &running.home_state.libraries);
+        let left = sources.iter().flat_map(|source| &source.left);
         Gathered {
+            id: Uuid::new_v4(),
             before: libraries.map(|library| library.id).collect(),
             came: Vec::new(),
             songs: Vec::new(),
@@ -131,9 +140,31 @@ impl crate::App {
                 .flat_map(|source| source.said.iter().map(move |said| (source, crate::load::said_words(said))))
                 .map(|(source, said)| format!("{}: {said}.", source.name))
                 .collect(),
+            lists: Vec::new(),
+            behind: left.map(|left| (left.kind.name().to_owned(), left.count, left.names.clone())).collect(),
             print,
             prints,
         }
+    }
+
+    /// Makes a playlist of one chosen, the import's `at`th, of the songs that are in the library
+    /// now: `place` says where a song is by its key there. Notes it for the report.
+    pub(crate) fn take_list(
+        &mut self,
+        found: &Found,
+        at: usize,
+        gathered: &mut Gathered,
+        place: impl Fn(&str) -> Option<usize>,
+    ) {
+        let Some(running) = self.running.as_mut() else { return };
+        let (songs, state) = (self.show.presentations(), &mut running.home_state);
+        let song = |key: &str| {
+            let at = place(key)?;
+            Some(Item::song(state.song_keys.get(at)?.clone(), songs.get(at)?.title.clone()))
+        };
+        let (list, mut came) = playlists_in::made(&found.list, playlists_in::mark(gathered.id, at, &found.list), song);
+        playlists_in::put(&mut state.services, list, &mut came);
+        gathered.lists.push(came);
     }
 
     /// Notes a song that came in now, at this place among the app's songs, into the library of this
@@ -165,15 +196,16 @@ impl crate::App {
         problems: &[String],
         (pictures, videos): (usize, usize),
     ) {
-        let Gathered { before, came, songs, said, print, prints } = gathered;
+        let Gathered { id, before, came, songs, said, lists, behind, print, prints } = gathered;
         drop(print);
-        if came.is_empty() && brought.out.is_empty() && problems.is_empty() && !brought.failed && !brought.stopped {
+        let nothing_wrong = brought.out.is_empty() && problems.is_empty() && !brought.failed && !brought.stopped;
+        if came.is_empty() && lists.is_empty() && nothing_wrong {
             return;
         }
         let used: HashSet<Uuid> = came.iter().filter_map(|song| song.library).collect();
         let libraries = self.running.iter().flat_map(|running| &running.home_state.libraries);
         let mut report = Report {
-            id: Uuid::new_v4(),
+            id,
             when: crate::when::unix_now(),
             from: brought.from.clone(),
             here: brought.left_out,
@@ -194,11 +226,14 @@ impl crate::App {
                 .collect(),
             pictures,
             videos,
+            lists,
+            lists_out: brought.lists_out,
+            behind,
             ..Report::default()
         };
         self.keep_removed();
         if let Some(running) = self.running.as_mut() {
-            if !songs.is_empty() {
+            if !songs.is_empty() || !report.lists.is_empty() {
                 let whole = Whole::of(&report, songs, &running.home_state);
                 self.history.remember_removed(crate::removed::Removed::Import(Box::new(
                     crate::file_import::Added::Whole(whole),
@@ -346,10 +381,10 @@ impl crate::App {
         let said = looked.and_then(|Looked { report, songs, changed }| {
             let state = &self.running.as_ref().ok_or_else(went_wrong)?.home_state;
             let whole = Whole::of(&report, songs, state);
-            for_whom(job, || self.take_back_import(&whole, &changed, false)).map(|(taken, stayed)| {
+            for_whom(job, || self.take_back_import(&whole, &changed, false)).map(|went| {
                 for_whom(job, || {
-                    let mut said = import_report::back_words(taken, stayed.len());
-                    for song in stayed.iter().filter(|_| job.is_some()) {
+                    let mut said = went.words();
+                    for song in went.stayed.iter().filter(|_| job.is_some()) {
                         said.push_str(&format!("\n  {}  \u{2014}  {}", song.title, song.why.words()));
                     }
                     said
@@ -366,7 +401,8 @@ impl crate::App {
     }
 
     /// Takes the songs of an import that are as they came out of the library again, with the
-    /// libraries it made once they are empty: how many went, and what stays and why. What
+    /// playlists it made that nobody changed (never the one in front) and the libraries it made once
+    /// they are empty: how many went, and what stays and why. What
     /// was found on another thread to have `changed` stays, and so does what is on the screens,
     /// which this never touches. Its pictures and videos stay in the media bin. `undo`: a step of
     /// the history being undone; else Undo Import, which leaves the history a step to redo.
@@ -375,7 +411,7 @@ impl crate::App {
         whole: &Whole,
         changed: &HashSet<usize>,
         undo: bool,
-    ) -> Result<(usize, Vec<Stayed>), String> {
+    ) -> Result<Went, String> {
         let Some(running) = self.running.as_ref() else { return Err(went_wrong()) };
         let state = &running.home_state;
         let unsaved: HashSet<usize> = self.unsaved.iter().copied().collect();
@@ -388,53 +424,92 @@ impl crate::App {
             .into_iter()
             .map(|(at, why)| Stayed { id: songs[at].id, title: songs[at].title.clone(), why })
             .collect();
-        if go.is_empty() {
+        let lists_go = playlists_in::that_go(&state.services, &whole.lists);
+        let went = Went {
+            songs: go.len(),
+            stayed,
+            lists: lists_go.iter().map(|at| state.services.list[*at].name.clone()).collect(),
+            lists_stayed: playlists_in::that_stay(&state.services, whole.report, &lists_go),
+        };
+        if go.is_empty() && lists_go.is_empty() {
             // Its songs went in a try before, cut short: a library it made may still be there.
-            if stayed.is_empty()
+            if went.stayed.is_empty()
                 && let Some(running) = self.running.as_mut()
             {
                 whole.out_of_libraries(&mut running.home_state);
             }
-            return Err(import_report::nothing_back_words(stayed.len()));
+            return Err(went.words());
         }
         let taken: Vec<Uuid> = go.iter().map(|at| songs[*at].id).collect();
-        let went = whole.only(&go, state);
+        let mut back = whole.only(&go, state);
+        back.lists = lists_go.iter().map(|at| state.services.list[*at].clone()).collect();
+        if !undo {
+            self.keep_removed();
+        }
+        if !lists_go.is_empty()
+            && let Some(running) = self.running.as_mut()
+        {
+            let state = &mut running.home_state;
+            for at in lists_go.iter().rev() {
+                state.services.remove_at(*at);
+            }
+            state.playlists_moved(|place| crate::service::place_after_taking_out(place, &lists_go));
+        }
         if !undo {
             // A later Undo steps to none of the songs gone, and Redo puts these back.
-            self.keep_removed();
-            if let Some(running) = self.running.as_ref() {
+            if !go.is_empty()
+                && let Some(running) = self.running.as_ref()
+            {
                 let gone = crate::removed::GoneSongs::new(&self.show, &running.home_state, &go);
-                // No playlist has them, so no item's place changes.
+                // No playlist left has them, so no item's place changes.
                 let mut places = gone.places_in(&running.home_state.services);
                 places.iter_mut().for_each(|list| list.at.clear());
                 self.history.forget_gone(&gone, &places);
             }
-            self.history.took_back(went.clone());
+            self.history.took_back(back.clone());
         }
-        self.redo_all_songs_import(&go, false, Some(&went));
+        if !go.is_empty() {
+            self.redo_all_songs_import(&go, false, Some(&back));
+        }
         if let Some(running) = self.running.as_mut() {
-            went.out_of_libraries(&mut running.home_state);
+            back.out_of_libraries(&mut running.home_state);
             running.home_window.request_redraw();
         }
-        crate::applog::event("find", &format!("took back an import: {} songs gone, {} stay", go.len(), stayed.len()));
-        let (when, staying) = (crate::when::unix_now(), stayed.clone());
-        self.note_in_report(whole.report, move |report| report.taken_back(when, &taken, staying.clone()));
-        Ok((go.len(), stayed))
+        let (lists, stay) = (went.lists.len(), (went.stayed.len(), went.lists_stayed.len()));
+        crate::applog::event(
+            "find",
+            &format!(
+                "took back an import: {} songs gone, {} stay; {lists} playlists gone, {} stay",
+                go.len(),
+                stay.0,
+                stay.1
+            ),
+        );
+        let (when, said) = (crate::when::unix_now(), went.clone());
+        self.note_in_report(whole.report, move |report| {
+            report.taken_back(when, &taken, said.stayed.clone());
+            report.lists_taken_back(said.lists.clone(), said.lists_stayed.clone());
+        });
+        Ok(went)
     }
 
-    /// Puts back what was taken back of an import (Redo), into its libraries, made again if they went.
+    /// Puts back what was taken back of an import (Redo), into its libraries, made again if they went,
+    /// and its playlists, after the others.
     pub(crate) fn put_import_back(&mut self, whole: &Whole) {
         let Some(running) = self.running.as_ref() else { return };
         // Only what went: a song that stayed is there, and its file is its own.
         let gone: HashSet<usize> = running.home_state.removed_songs.iter().copied().collect();
         let songs: Vec<usize> = whole.songs.iter().map(|song| song.at).filter(|at| gone.contains(at)).collect();
-        if songs.is_empty() {
+        if songs.is_empty() && whole.lists.is_empty() {
             return;
         }
         let back = whole.only(&songs, &running.home_state);
-        self.redo_all_songs_import(&songs, true, None);
+        if !songs.is_empty() {
+            self.redo_all_songs_import(&songs, true, None);
+        }
         if let Some(running) = self.running.as_mut() {
             back.into_libraries(&mut running.home_state);
+            playlists_in::put_back(&mut running.home_state.services, &back.lists);
             running.home_window.request_redraw();
         }
         let ids: Vec<Uuid> = back.songs.iter().map(|song| song.was.id).collect();

@@ -16,12 +16,14 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sp_engine::Show;
+use sp_model::carried::LeftKind;
 use sp_model::{NoWords, Presentation, ProKind, ProLeftOut, ShowAction, Uuid};
 
 use crate::home::HomeState;
 use crate::i18n::{Language, count, t, tf, tn};
 use crate::libraries::Library;
-use crate::service::Item;
+use crate::playlists_in::{self, CameList};
+use crate::service::{Item, Service};
 
 /// How many reports are kept: the newest ones.
 pub const KEPT: usize = 5;
@@ -59,6 +61,12 @@ pub struct Report {
     /// Pictures and videos put into the media bin.
     pub pictures: usize,
     pub videos: usize,
+    /// The playlists that came in, and how many chosen ones didn't, as it ended before.
+    pub lists: Vec<CameList>,
+    pub lists_out: usize,
+    /// What else the libraries had that didn't come: each kind ([`LeftKind::name`]), how many, and
+    /// the first few by name.
+    pub behind: Vec<(String, usize, Vec<String>)>,
     /// What was taken back of it.
     pub back: Option<Back>,
 }
@@ -95,6 +103,45 @@ pub struct Back {
     /// The songs that went, by id.
     pub taken: Vec<Uuid>,
     pub stayed: Vec<Stayed>,
+    /// The playlists that went, and those that stayed, by name.
+    pub lists: Vec<String>,
+    pub lists_stayed: Vec<String>,
+}
+
+/// What came of taking an import back now.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Went {
+    pub songs: usize,
+    pub stayed: Vec<Stayed>,
+    pub lists: Vec<String>,
+    pub lists_stayed: Vec<String>,
+}
+
+impl Went {
+    /// What the notice says of it: how many went and how many stay. The report names them: a
+    /// notice goes into the log.
+    pub fn words(&self) -> String {
+        let mut said = Vec::new();
+        if self.songs > 0 {
+            said.push(back_words(self.songs));
+        }
+        if !self.lists.is_empty() {
+            said.push(playlists_in::back_words(self.lists.len()));
+        }
+        if !self.stayed.is_empty() {
+            said.push(stayed_words(self.stayed.len()));
+        }
+        if !self.lists_stayed.is_empty() {
+            said.push(playlists_in::stay_words(self.lists_stayed.len()));
+        }
+        if said.is_empty() {
+            said.push(
+                t("settings.import_report.none_left", "None of the import\u{2019}s songs are in the library any more.")
+                    .to_owned(),
+            );
+        }
+        said.join(" ")
+    }
 }
 
 /// A song that stayed, and why.
@@ -221,6 +268,31 @@ fn kind_words(kind: &str) -> &'static str {
     }
 }
 
+/// What a kind of thing a whole library held is called ([`LeftKind::name`]).
+fn behind_words(kind: &str) -> &'static str {
+    use LeftKind as L;
+    let like = |kind: ProKind| kind_words(kind.name());
+    match L::ALL.into_iter().find(|have| have.name() == kind).unwrap_or(L::Unknown) {
+        L::Bibles => t("settings.import_report.kind.bibles", "Bibles"),
+        L::Languages => t("settings.import_report.kind.languages", "words in more languages"),
+        L::Looks => t("settings.import_report.kind.looks", "themes, and how slides look"),
+        L::Cut => t("settings.import_report.kind.more", "more than can be read at once"),
+        L::Cameras => like(ProKind::Cameras),
+        L::Timers => like(ProKind::Timers),
+        L::WebPages => like(ProKind::WebPages),
+        L::Sounds => like(ProKind::Sounds),
+        L::Media => like(ProKind::NoFile),
+        L::Playback => like(ProKind::Playback),
+        L::Boxes => like(ProKind::Shapes),
+        L::Movement => like(ProKind::Transitions),
+        L::Chords => like(ProKind::Chords),
+        L::Notes => like(ProKind::SongNotes),
+        L::Shortcuts => like(ProKind::SlideKeys),
+        L::Actions => like(ProKind::Macros),
+        L::Unknown => like(ProKind::Unknown),
+    }
+}
+
 /// One part of the report as it is shown: a sentence with its count, and the names behind it,
 /// each with what is said of it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -232,10 +304,11 @@ pub struct Part {
 }
 
 impl Report {
-    /// Whether there may be anything to take back: songs came in, and no taking back has yet left
-    /// none of them.
+    /// Whether there may be anything to take back: songs or playlists came in, and no taking back
+    /// has yet left none of them.
     pub fn can_go_back(&self) -> bool {
-        self.back.as_ref().map_or(!self.songs.is_empty(), |back| !back.stayed.is_empty())
+        let came = !self.songs.is_empty() || !self.lists.is_empty();
+        self.back.as_ref().map_or(came, |back| !back.stayed.is_empty() || !back.lists_stayed.is_empty())
     }
 
     /// When it was, in the language set.
@@ -283,6 +356,12 @@ impl Report {
                     care: false,
                 });
             }
+            let went = (&back.lists, playlists_in::back_words(back.lists.len()));
+            let stayed = (&back.lists_stayed, playlists_in::stay_words(back.lists_stayed.len()));
+            for (lists, said) in [went, stayed].into_iter().filter(|(lists, _)| !lists.is_empty()) {
+                let names = lists.iter().map(|name| (name.clone(), String::new())).collect();
+                parts.push(Part { said, names, care: false });
+            }
         }
         let from: Vec<String> = self.from.iter().filter(|(_, songs)| *songs > 0).map(from_words).collect();
         let mut said =
@@ -300,6 +379,7 @@ impl Report {
             said.push_str(&tf("settings.import_report.from", "From: {list}.", &[("list", &from.join(", "))]));
         }
         parts.push(Part { said, names: self.songs.iter().map(|song| named(&song.title, "")).collect(), care: false });
+        parts.extend(playlists_in::parts(&self.lists));
         for said in &self.said {
             parts.push(Part { said: said.clone(), names: Vec::new(), care: true });
         }
@@ -326,6 +406,23 @@ impl Report {
         }
         if let Some(part) = self.left_behind() {
             parts.push(part);
+        }
+        if !self.behind.is_empty() {
+            let mut kinds: BTreeMap<&'static str, usize> = BTreeMap::new();
+            let mut names = Vec::new();
+            for (kind, all, some) in &self.behind {
+                let kind = behind_words(kind);
+                *kinds.entry(kind).or_default() += all;
+                names.extend(some.iter().map(|name| named(name, kind)));
+            }
+            let list: Vec<String> =
+                kinds.into_iter().map(|(kind, all)| format!("{kind} ({})", count(all as u64))).collect();
+            let said = tf(
+                "settings.import_report.behind",
+                "Also there, and not brought in: {list}.",
+                &[("list", &list.join(", "))],
+            );
+            parts.push(Part { said, names, care: false });
         }
         if !self.out.is_empty() {
             parts.push(Part {
@@ -365,6 +462,9 @@ impl Report {
         }
         if self.failed {
             parts.push(alone(crate::find_songs::import_failed_words().to_owned(), true));
+        }
+        if self.lists_out > 0 {
+            parts.push(alone(playlists_in::out_words(self.lists_out), true));
         }
         parts
     }
@@ -423,10 +523,17 @@ impl Report {
     /// Notes what was taken back now: those that went before stay among them, and those that stay
     /// are the ones of this time.
     pub fn taken_back(&mut self, when: i64, taken: &[Uuid], stayed: Vec<Stayed>) {
-        let mut all = self.back.take().map(|back| back.taken).unwrap_or_default();
+        let Back { taken: mut all, lists, lists_stayed, .. } = self.back.take().unwrap_or_default();
         let had: HashSet<Uuid> = all.iter().copied().collect();
         all.extend(taken.iter().filter(|id| !had.contains(*id)));
-        self.back = Some(Back { when, taken: all, stayed });
+        self.back = Some(Back { when, taken: all, stayed, lists, lists_stayed });
+    }
+
+    /// Notes the playlists that went with them, and those that stay now.
+    pub fn lists_taken_back(&mut self, went: Vec<String>, stayed: Vec<String>) {
+        let back = self.back.get_or_insert_default();
+        back.lists.extend(went);
+        back.lists_stayed = stayed;
     }
 
     /// Notes that these, said to be taken back, stay after all.
@@ -443,6 +550,7 @@ impl Report {
         let songs: HashSet<Uuid> = songs.iter().copied().collect();
         if let Some(back) = &mut self.back {
             back.taken.retain(|id| !songs.contains(id));
+            back.lists.clear();
             if back.taken.is_empty() {
                 self.back = None;
             }
@@ -524,27 +632,15 @@ fn stayed_words(songs: usize) -> String {
     )
 }
 
-/// What the notice says once an import was taken back: how many went and how many stay. The
-/// report names them: a notice goes into the log.
-pub fn back_words(taken: usize, stayed: usize) -> String {
-    let said = tn(
+/// How many songs an import taken back took with it.
+fn back_words(taken: usize) -> String {
+    tn(
         "settings.import_report.back",
         taken as u64,
         "{n} song of the import was taken back.",
         "{n} songs of the import were taken back.",
         &[],
-    );
-    if stayed == 0 { said } else { format!("{said} {}", stayed_words(stayed)) }
-}
-
-/// Said when nothing of an import can go: every song of it stays, or none is left.
-pub fn nothing_back_words(stayed: usize) -> String {
-    if stayed == 0 {
-        t("settings.import_report.none_left", "None of the import\u{2019}s songs are in the library any more.")
-            .to_owned()
-    } else {
-        stayed_words(stayed)
-    }
+    )
 }
 
 fn named(title: &str, note: &str) -> (String, String) {
@@ -555,7 +651,7 @@ fn from_words((name, songs): &(String, usize)) -> String {
     tf("settings.find.came_from", "{name} ({n})", &[("name", name), ("n", &count(*songs as u64))])
 }
 
-fn day(when: i64) -> String {
+pub(crate) fn day(when: i64) -> String {
     crate::when::local_at(when).map_or_else(String::new, |at| {
         crate::when::written(t("settings.import_report.day_format", "%-d %B %Y, %-I:%M %p"), &at)
     })
@@ -641,6 +737,8 @@ pub struct Whole {
     pub songs: Vec<WholeSong>,
     /// The libraries it put songs into, each with the songs' keys; empty of any other song.
     pub libraries: Vec<IntoLibrary>,
+    /// The playlists it made that nobody has changed.
+    pub lists: Vec<Service>,
 }
 
 /// A song of an import, as it was brought in.
@@ -698,7 +796,7 @@ impl Whole {
                 libraries[*into].gone.push(key);
             }
         }
-        Whole { report: report.id, songs, libraries }
+        Whole { report: report.id, songs, libraries, lists: playlists_in::of_import(&state.services, report.id) }
     }
 
     /// The same import with only the songs at these places: those that went, for Redo.
@@ -752,12 +850,12 @@ impl Whole {
     pub fn forget(&mut self, gone: impl Fn(usize) -> bool, named: impl Fn(&str) -> bool) -> bool {
         self.songs.retain(|song| !gone(song.at));
         self.libraries.iter_mut().for_each(|library| library.songs.retain(|key| !named(key)));
-        !self.songs.is_empty()
+        !self.songs.is_empty() || !self.lists.is_empty()
     }
 
     /// What of it can go now, and what stays, each with why: a song goes only while it is as it
-    /// came in, in no playlist nor library but the one it came into, not on the screens, open
-    /// nowhere and played by nothing. `changed`: what the app knows of a song's file or waiting
+    /// came in, in no playlist (but one of the import's that goes too) nor library but the one it
+    /// came into, not on the screens, open nowhere and played by nothing. `changed`: what the app knows of a song's file or waiting
     /// saves; `announced`: the song on the Announcements layer. Songs no longer in the library are
     /// in neither.
     pub fn judge(
@@ -769,7 +867,7 @@ impl Whole {
     ) -> (Vec<usize>, Vec<(usize, Stays)>) {
         let songs = show.presentations();
         let finder = crate::studio::SongFinder::new(show, state);
-        let (playlists, titles) = in_playlists(&finder, state);
+        let (playlists, titles) = in_playlists(&finder, state, &playlists_in::that_go(&state.services, &self.lists));
         let played = played(show, state, &finder);
         let mut own: HashMap<&str, HashSet<Uuid>> = HashMap::new();
         for library in &self.libraries {
@@ -820,13 +918,15 @@ impl Whole {
 }
 
 /// The songs playlists have, each with the first playlist's name; and the titles of items saved
-/// under a title alone, which may mean any song of that title.
+/// under a title alone, which may mean any song of that title. Playlists at the places `but` are
+/// passed over.
 fn in_playlists<'a>(
     finder: &crate::studio::SongFinder<'_>,
     state: &'a HomeState,
+    but: &[usize],
 ) -> (HashMap<usize, &'a str>, HashMap<&'a str, &'a str>) {
     let (mut songs, mut titles) = (HashMap::new(), HashMap::new());
-    for playlist in &state.services.list {
+    for (_, playlist) in state.services.list.iter().enumerate().filter(|(at, _)| !but.contains(at)) {
         for item in &playlist.items {
             let Item::Song { key, .. } = item else { continue };
             if let Some(at) = finder.find(key) {
@@ -921,6 +1021,7 @@ pub(crate) mod tests {
                 songs: youth.songs.clone(),
                 gone: Vec::new(),
             }],
+            lists: Vec::new(),
         };
         state.libraries = vec![youth];
         (Show::new(songs), state, whole)
@@ -962,6 +1063,41 @@ pub(crate) mod tests {
         assert_eq!(go, [4, 5]);
         let sunday = || Stays::Playlist("Sunday".to_owned());
         assert_eq!(stay, [(1, sunday()), (2, sunday()), (3, Stays::Library("Hymns".to_owned()))]);
+    }
+
+    #[test]
+    fn a_playlist_of_the_import_holds_its_songs_only_when_it_stays() {
+        let (show, mut state, mut whole) = library();
+        let own = |key: &str| (key == "River").then(|| Item::song(state.song_keys[1].clone(), "Harbour"));
+        let carried = playlists_in::tests::carried();
+        let key = playlists_in::mark(whole.report, 1, &carried);
+        let (list, mut came) = playlists_in::made(&carried, key, own);
+        playlists_in::put(&mut state.services, list, &mut came);
+        whole.lists = playlists_in::of_import(&state.services, whole.report);
+        assert_eq!(judge(&show, &state, &whole), (vec![1, 2, 3, 4, 5], Vec::new()), "it goes with them");
+        // Somebody put another song in: it stays, and so do the songs in it.
+        let lantern = Item::song(state.song_keys[2].clone(), "Lantern");
+        state.services.list[1].items.push(lantern);
+        let sunday = || Stays::Playlist("Sunday".to_owned());
+        assert_eq!(judge(&show, &state, &whole), (vec![3, 4, 5], vec![(1, sunday()), (2, sunday())]));
+        with_language(Language::English, || {
+            let behind = vec![("bibles".to_owned(), 2, vec!["One".to_owned()])];
+            let mut report = Report { lists: vec![came], behind, ..Report::default() };
+            assert!(report.can_go_back());
+            assert!(
+                report.text(false).contains("Also there, and not brought in: Bibles (2)."),
+                "{}",
+                report.text(true)
+            );
+            report.taken_back(1_766_500_000, &[], Vec::new());
+            report.lists_taken_back(Vec::new(), vec!["Sunday".to_owned()]);
+            assert!(report.can_go_back(), "it may go another time");
+            report.lists_taken_back(vec!["Sunday".to_owned()], Vec::new());
+            assert!(!report.can_go_back());
+            // Redo puts it back.
+            report.put_back(&[]);
+            assert!(report.can_go_back());
+        });
     }
 
     #[test]

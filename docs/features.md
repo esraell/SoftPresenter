@@ -586,7 +586,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   title, those that can't come first, each new one with a tick, the others saying why not ("Already
   here", "Found twice, comes in once", "its words are empty"), with a field to search the titles,
   how many are ticked, Tick All and Untick All (of the songs shown) and Done. A song unticked stays
-  out of every source it is in. Then
+  out of every source it is in. A library with playlists has Choose Playlists… too, none of them
+  ticked: each with the folders it is in there, its day, how many items it has and how many of its
+  songs aren't there. One ticked comes in with its songs, ticked or not, as a new playlist after
+  the others, never in place of one of the same name ("Sunday (2)"); the playlist in front stays in
+  front. An item that can't come (a song that isn't there, a picture, a passage) keeps its place as
+  a placeholder with its name, and the report counts and names it, as it does a song found by the
+  name of its file only, and one with an order of its own there. (No library has playlists yet: the
+  readers for them are being written.) Then
   each ticked source then comes in through the import's own path, as a library of its name with
   only its new songs (a song already here stays where it is), read on a thread of its own and
   taken in a few milliseconds at a time, with a bar, so neither the window nor the screens wait
@@ -608,7 +615,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Check, parts without words); what stayed behind, by kind ("timers (3)") and in how many songs;
   what could not come in; the files that had a problem. Show Names lists the songs of a count, with
   what is said of each. The newest five are kept, in the data folder's Imports folder, never in the log.
-  Undo Import, or Undo right after the import, takes out the songs that are as they came, their
+  Undo Import, or Undo right after the import, takes out the playlists it made that nobody changed
+  (never the one in front), and the songs that are as they came, their
   files, and a library the import made once it is empty. A song changed since, open, on the
   screens, in a playlist or another library, or played by a macro or a slide stays, and the report
   names it with why; nothing on the screens changes, and Redo puts the others back. Its pictures and videos stay in the media

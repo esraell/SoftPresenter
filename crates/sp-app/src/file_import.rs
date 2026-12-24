@@ -970,6 +970,7 @@ mod tests {
                 songs: keys,
                 gone: Vec::new(),
             }],
+            lists: Vec::new(),
         };
         state.libraries.clear();
         songs_back(&mut state, &[1], Some(&whole));

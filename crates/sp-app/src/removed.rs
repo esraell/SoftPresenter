@@ -1143,7 +1143,22 @@ impl Removed {
                     songs.retain(|at| !gone.has_song(*at));
                     !songs.is_empty()
                 }
-                Added::Whole(whole) => whole.forget(|at| gone.has_song(at), |key| gone.names_key(key)),
+                Added::Whole(whole) => {
+                    // Its playlists come after the others, and are there only once it is in.
+                    if redo {
+                        places.extend(whole.lists.iter().map(|list| gone.places_of(list)));
+                    } else {
+                        for list in whole.lists.iter().rev() {
+                            if let Some(at) = places.iter().rposition(|have| have.name == list.name) {
+                                places.remove(at);
+                            }
+                        }
+                    }
+                    for list in &mut whole.lists {
+                        list.edit(|items| items.retain(|(item, _)| !gone.names(item)));
+                    }
+                    whole.forget(|at| gone.has_song(at), |key| gone.names_key(key))
+                }
             },
             _ => true,
         }
@@ -1858,7 +1873,12 @@ mod tests {
             let song = |at: &usize| WholeSong { at: *at, was: show.presentations()[*at].clone(), print: String::new() };
             let (name, songs) = ("Youth".to_owned(), keys(&["b", "c"]));
             let into = IntoLibrary { id, name, made: true, songs, gone: Vec::new() };
-            Added::Whole(Whole { report: id, songs: at.iter().map(song).collect(), libraries: vec![into] })
+            Added::Whole(Whole {
+                report: id,
+                songs: at.iter().map(song).collect(),
+                libraries: vec![into],
+                lists: Vec::new(),
+            })
         };
         for (added, others) in [
             (Added::Library { id, songs: keys(&["a", "b"]) }, true),

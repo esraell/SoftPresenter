@@ -18,7 +18,7 @@ use crate::studio::{CARD, CARE, PANEL, READY, TEXT, TEXT_DIM, TEXT_FAINT, semibo
 /// True when songs found on this computer are ticked to come in: the step's key then reads
 /// Bring In and Continue, and brings them in.
 pub fn bringing(state: &HomeState) -> bool {
-    state.find_songs.phase == Phase::Found && state.find_songs.new_ticked() > 0
+    state.find_songs.phase == Phase::Found && state.find_songs.brings_any()
 }
 
 /// The step was passed with its key: the songbooks ticked start downloading (and are what
@@ -77,6 +77,15 @@ pub fn coming_words(new: usize, again: bool) -> String {
         words.push_str(t("setup.songs.stay_out", "Songs already in your library stay out."));
     }
     words
+}
+
+/// The same, with the playlists ticked.
+fn coming_with_lists(new: usize, lists: usize, again: bool) -> String {
+    match (new, lists) {
+        (_, 0) => coming_words(new, again),
+        (0, _) => crate::playlists_in::coming_words(lists),
+        _ => format!("{} {}", coming_words(new, again), crate::playlists_in::coming_words(lists)),
+    }
 }
 
 /// What the card says a Mac will ask when it looks.
@@ -242,7 +251,7 @@ fn already_here(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env
             let height = list(ui, 118.0 + 8.0 + 2.0 * 17.0);
             find_card::choose_songs(ui, card, height);
             ui.add_space(8.0);
-            super::small(ui, &coming_words(card.new_ticked(), setup.again()), 2);
+            super::small(ui, &coming_with_lists(card.new_ticked(), card.lists.len(), setup.again()), 2);
         }
         Phase::Found => {
             // Two lines' room for the line under the rows, in every language.
@@ -259,7 +268,7 @@ fn already_here(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env
                     }
                 });
             ui.add_space(8.0);
-            super::small(ui, &coming_words(card.new_ticked(), setup.again()), 2);
+            super::small(ui, &coming_with_lists(card.new_ticked(), card.lists.len(), setup.again()), 2);
         }
         Phase::Importing => {
             let percent = (card.progress.clamp(0.0, 1.0) * 100.0).floor() as u64;

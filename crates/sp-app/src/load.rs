@@ -646,11 +646,21 @@ pub struct ImportedFile {
     pub wordless: Vec<String>,
     /// The library it goes into, where the one it comes from says so for each song.
     pub library: Option<String>,
+    /// Its key in the library it comes from, by which that one's playlists name it.
+    pub key: Option<String>,
 }
 
 impl ImportedFile {
     pub fn words(song: Presentation) -> Self {
-        Self { song, shown: None, as_written: None, other_keys: Vec::new(), wordless: Vec::new(), library: None }
+        Self {
+            song,
+            shown: None,
+            as_written: None,
+            other_keys: Vec::new(),
+            wordless: Vec::new(),
+            library: None,
+            key: None,
+        }
     }
 }
 

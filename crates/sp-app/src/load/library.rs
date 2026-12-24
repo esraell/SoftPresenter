@@ -14,7 +14,8 @@ type ReadEach = fn(&Path, &dyn Fn() -> bool, &mut dyn FnMut(Carried)) -> Result<
 struct Reader {
     /// It is a folder, not a file.
     folder: bool,
-    /// Tells it by names and a few first bytes; false when it isn't sure.
+    /// Tells it by names alone, opening nothing: it is asked before anybody knows whether a file is
+    /// only in the cloud, or a link. False when it isn't sure.
     is_one: fn(&Path) -> bool,
     /// Hands over what is in it, until it is told to stop. A folder's looks as deep and at as many
     /// files as a search does at most, follows no link, and opens no file kept in the cloud.
@@ -31,16 +32,22 @@ const READERS: &[Reader] = &[
 /// themselves. Never a whole drive, nor a home folder or what holds it, whatever is in it.
 pub fn is_folder(folder: &Path) -> bool {
     let is_one = |reader: &Reader| reader.folder && (reader.is_one)(folder);
-    READERS.iter().any(is_one) && !holds_too_much(folder, home().as_deref())
+    !is_link(folder) && READERS.iter().any(is_one) && !holds_too_much(folder, home().as_deref())
 }
 
-/// Everything in the library this file or folder is, handed to `each` as it is read.
+/// Whether it is a link to another file or folder, which may be anywhere.
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+/// Everything in the library this file or folder is, handed to `each` as it is read. A link is
+/// refused: a search lists none, so it was put there since.
 pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Carried)) -> Result<(), Refused> {
-    let folder = path.is_dir();
-    match READERS.iter().find(|reader| reader.folder == folder && (reader.is_one)(path)) {
+    let (folder, link) = (path.is_dir(), is_link(path));
+    match READERS.iter().find(|reader| !link && reader.folder == folder && (reader.is_one)(path)) {
         Some(reader) => (reader.read_each)(path, until, each),
         // One of the pair is gone, or can't be reached: its reader says which.
-        None if song_pair::is_one(path) => song_pair::read_each(path, until, each),
+        None if !link && song_pair::is_one(path) => song_pair::read_each(path, until, each),
         None => Err(Refused {
             said: tf("notices.import.no_songs", "{name} has no songs in it.", &[("name", &file_name(path))]),
             why: Why::NoSongs,
@@ -82,13 +89,16 @@ pub(crate) mod made_up {
     use std::path::Path;
 
     use sp_model::NoWords;
-    use sp_model::carried::{Carried, CarriedSong};
+    use sp_model::carried::{Carried, CarriedItem, CarriedPlaylist, CarriedSong, LeftBehind, LeftKind};
 
     use super::Refused;
 
     pub const LIST: &str = "library.made-up";
     /// In front of the title of a song that is only in the cloud.
     pub const CLOUD: &str = "cloud:";
+    /// In front of a playlist: its name, then the keys of its songs, with `|` between. Each comes
+    /// with a timer that is left behind.
+    pub const PLAYLIST: &str = "playlist:";
 
     pub fn is_one(folder: &Path) -> bool {
         folder.join(LIST).is_file()
@@ -98,6 +108,15 @@ pub(crate) mod made_up {
         for line in std::fs::read_to_string(folder.join(LIST)).unwrap().lines() {
             if until() {
                 return Ok(());
+            }
+            if let Some(list) = line.strip_prefix(PLAYLIST) {
+                let mut words = list.split('|');
+                let name = words.next().unwrap_or_default().to_owned();
+                let song = |key: &str| CarriedItem::Song { key: key.into(), title: key.into(), arrangement: None };
+                let items = words.map(song).collect();
+                each(Carried::Playlist(CarriedPlaylist { id: name.clone(), name, items, ..Default::default() }));
+                each(Carried::Left(LeftBehind { kind: LeftKind::Timers, count: 1, names: Vec::new() }));
+                continue;
             }
             let (library, title) =
                 line.split_once('/').map_or((None, line), |(at, title)| (Some(at.to_owned()), title));
@@ -134,6 +153,17 @@ mod tests {
             (home.ancestors().last().unwrap().to_owned(), true),
         ] {
             assert_eq!(holds_too_much(&at, Some(&home)), too_much, "{}", at.display());
+        }
+        // A link to a library is none: not found, and refused when it was put there since.
+        #[cfg(unix)]
+        {
+            let (songs, link) = (home.join("Songs"), home.join("Link"));
+            std::fs::write(songs.join(made_up::LIST), "River").unwrap();
+            std::os::unix::fs::symlink(&songs, &link).unwrap();
+            assert_eq!((is_folder(&songs), is_folder(&link)), (true, false));
+            let mut read = 0;
+            assert!(read_each(&link, &|| false, &mut |_| read += 1).is_err());
+            assert_eq!(read, 0);
         }
         std::fs::remove_dir_all(&folder).unwrap();
     }
