@@ -2979,6 +2979,12 @@ impl Default for HomeState {
     }
 }
 
+/// Whether the slide with this id holds the same words in both versions of a song.
+fn same_words(now: &sp_model::Presentation, after: &sp_model::Presentation, id: sp_model::Uuid) -> bool {
+    let words = |song: &sp_model::Presentation| song.slides().find(|(_, s)| s.id == id).map(|(_, s)| s.texts());
+    words(now) == words(after)
+}
+
 impl HomeState {
     /// What the theme at `at` (in the order of `theme_names`) is called in the window: the
     /// built-in theme in the language set while it keeps the app's name for it
@@ -3066,13 +3072,49 @@ impl HomeState {
         if after.is_some_and(|after| after.slides().any(|(_, slide)| slide.id == open.slide.id)) {
             return Ok(());
         }
+        Err(Self::open_slide_refused(open, now))
+    }
+
+    /// The same for a command that replaces the words of the song at `song` as text (`song words`,
+    /// `song text`): refused too when the slide open in the editor would hold other words than
+    /// now. Slides keep their places in such a change, so a verse put in at the front moves
+    /// every slide's words on to the next.
+    pub fn keeps_open_words(
+        &self,
+        song: usize,
+        now: &sp_model::Presentation,
+        after: &sp_model::Presentation,
+    ) -> Result<(), String> {
+        self.leaves_open_slide(song, now, Some(after))?;
+        match self.editing.as_ref().filter(|open| open.at.presentation == song) {
+            Some(open) if !same_words(now, after, open.slide.id) => Err(Self::open_slide_refused(open, now)),
+            _ => Ok(()),
+        }
+    }
+
+    /// The refusal of a command for the slide `open` in the editor, one of the song `now`, with
+    /// its code noted.
+    fn open_slide_refused(open: &EditDraft, now: &sp_model::Presentation) -> String {
         let refused = format!(
             "Slide {} of {} is open in the editor at the computer, so nothing was changed.",
             open.at.slide + 1,
             now.title
         );
         crate::control::note_refusal(&refused, crate::commands::codes::Code::EditingAtComputer, serde_json::json!({}));
-        Err(refused)
+        refused
+    }
+
+    /// Before a command replaces the words of the song at `song` as text (`now` by `after`): its
+    /// slides picked out, and the one a menu or Enter acts on, are let go where their words
+    /// change, so Delete never takes words that weren't picked.
+    pub fn picks_keep_words(&mut self, song: usize, now: &sp_model::Presentation, after: &sp_model::Presentation) {
+        let stays = |at: &SlideRef| {
+            at.presentation != song || now.slide(at.slide).is_some_and(|(_, slide)| same_words(now, after, slide.id))
+        };
+        self.picked_slides.retain(stays);
+        self.selected_slide = self.selected_slide.filter(stays);
+        self.spotlight = self.spotlight.filter(|(at, _)| stays(at));
+        self.picked = self.picked.take().filter(|picked| stays(&picked.at));
     }
 
     /// After a command changed the slides of the song at `song`, which was `was`: the slides picked
