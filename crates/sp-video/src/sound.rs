@@ -933,7 +933,7 @@ impl Computer for System {
         // The other ways and the other outputs, as the sound library's own opening of "the
         // default output" goes.
         let (mut stream, name) = opened.or_else(|first| {
-            let devices = any.then(|| host.output_devices().ok()).flatten().into_iter().flatten();
+            let mut devices = any.then(|| host.output_devices().ok()).flatten().into_iter().flatten();
             devices
                 .find_map(|device| {
                     let builder = OutputStreamBuilder::from_device(device.clone()).ok()?;
