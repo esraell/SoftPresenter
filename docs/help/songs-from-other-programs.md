@@ -16,4 +16,4 @@ SoftPresenter can import songs from EasyWorship, OpenLP, Quelea and SoftProjecto
 
 Press **Undo Import** under **Find songs on this computer**. It works after a restart too. Songs you have changed since, or that are in use, stay, and the report names them.
 
-You can also import a file or a folder you know with the **Import files** key at the top of the left column (**File › Import…** on a Mac). Its notice has **Undo** until you change something else, but not after more than 30 songs into a playlist at once.
+You can also import a file or a folder you know with the **Import files** key at the top of the left column (**File › Import…** on a Mac). Its notice has **Undo** until you change something else, but not when more than 30 songs went into a playlist at once.

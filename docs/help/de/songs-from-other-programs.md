@@ -16,4 +16,4 @@ SoftPresenter kann Lieder aus EasyWorship, OpenLP, Quelea und SoftProjector impo
 
 Klicke unter **Lieder auf diesem Computer finden** auf **Import zurücknehmen**. Das geht auch nach einem Neustart. Lieder, die du seitdem geändert hast oder die in Gebrauch sind, bleiben, und der Bericht nennt sie.
 
-Eine Datei oder einen Ordner, den du kennst, kannst du auch mit der Taste **Dateien importieren** oben in der linken Spalte importieren (auf einem Mac **Ablage › Importieren…**). Die Meldung dazu hat **Widerrufen**, bis du etwas anderes änderst, aber nicht nach mehr als 30 Liedern auf einmal in einen Ablauf.
+Eine Datei oder einen Ordner, den du kennst, kannst du auch mit der Taste **Dateien importieren** oben in der linken Spalte importieren (auf einem Mac **Ablage › Importieren…**). Die Meldung dazu hat **Widerrufen**, bis du etwas anderes änderst, aber nicht, wenn mehr als 30 Lieder auf einmal in einen Ablauf kamen.
