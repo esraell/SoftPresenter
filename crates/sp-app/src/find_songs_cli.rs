@@ -666,7 +666,8 @@ impl crate::App {
                 }
             }
         }
-        if importing.looked && importing.pace.not_yet().is_none() {
+        // (Not once they are all in: a pass with none to take would put off the playlists' own, every time.)
+        if importing.looked && !importing.songs_in() && importing.pace.not_yet().is_none() {
             let Importing {
                 known,
                 pace,
