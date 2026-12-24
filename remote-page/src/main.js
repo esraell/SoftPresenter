@@ -138,8 +138,8 @@ const PH_SET = ['Screens', 'AirPlay', 'Sound', 'Slides', 'Language', 'Integratio
 function phSetMark() { for (const b of document.querySelectorAll('#left [data-a^="section:"]')) b.classList.toggle('ph-not', !PH_SET.includes(b.dataset.a.slice(8))); for (const g of document.querySelectorAll('#left .st-navg')) g.classList.toggle('ph-not', !g.querySelector('[data-a^="section:"]:not(.ph-not)')); }
 A.phSetBack = () => { if (state.phTab === 'slides') { phGo('playlist'); phSetBackKey(); } else { phSetLeave(); phGo('live'); } };
 { const sec0 = A.section; A.section = (args, el, ev) => { sec0(args, el, ev); if (document.body.classList.contains('ph-set')) { phGo('slides'); phSetBackKey(); const c = document.querySelector('.center'); if (c) c.querySelectorAll('*').forEach(e => { if (e.scrollTop) e.scrollTop = 0; }); } }; }
-// Reorder or Remove: the service's items as rows with Up, Down and Remove. Undo takes a change back, and the row says so.
-A.phEdit = () => { if (phAtComputer()) return; state.phEdit = !state.phEdit; document.body.classList.toggle('ph-editing', !!state.phEdit); state.phEditUndo = 0; phEditDraw(); };
+// Reorder or Remove: the service's items as rows with Up, Down and Remove. Undo takes a change back (in the sample).
+A.phEdit = () => { if (onApp() && !remoteMay('change') && phAtComputer()) return; state.phEdit = !state.phEdit; document.body.classList.toggle('ph-editing', !!state.phEdit); state.phEditUndo = 0; phEditDraw(); };
 function phEditDraw() {
   document.body.classList.toggle('ph-editing', !!state.phEdit && state.src.type === 'pl');
   if (!state.phEdit || state.src.type !== 'pl') { const e = $('phEdit'); if (e) e.remove(); return; }
@@ -149,8 +149,10 @@ function phEditDraw() {
     ${items.length ? items.map((it, n) => html`<div class="ph-ed-row ${it.kind === 'header' ? 'head' : ''}"><span class="t rm-content">${nameOf(it)}</span>
       <button data-a="phMove:${it.id},-1" aria-label="Move up" ${{ disabled: n === 0 }}><span aria-hidden="true">↑</span></button><button class="dn" data-a="phMove:${it.id},1" aria-label="Move down" ${{ disabled: n === items.length - 1 }}><span aria-hidden="true">↓</span></button><button class="rm" data-a="phRemove:${it.id}">Remove</button></div>`) : html`<p class="ui-p">Nothing in this service yet.</p>`}`);
 }
-A.phMove = ([id, by]) => { const L = playlist().items, i = L.findIndex(x => x.id === id), j = i + +by; if (i < 0 || j < 0 || j >= L.length) return; mutate(() => { const [x] = L.splice(i, 1); L.splice(j, 0, x); }); state.phEditUndo = (state.phEditUndo || 0) + 1; phEditDraw(); };
-A.phRemove = ([id]) => { removeItems([id]); state.itemPick = []; state.phEditUndo = (state.phEditUndo || 0) + 1; render(); phEditDraw(); };      // never the song itself: it stays in the library
+// (On a page that runs the app nothing here takes a change back, so there is no Undo and the app is asked before one is taken out.)
+const phEditDid = () => { if (!onApp()) state.phEditUndo = (state.phEditUndo || 0) + 1; };
+A.phMove = ([id, by]) => { const L = playlist().items, i = L.findIndex(x => x.id === id), j = i + +by; if (i < 0 || j < 0 || j >= L.length) return; moveItems([id], j); phEditDid(); phEditDraw(); };
+A.phRemove = ([id]) => { removeItems([id]); if (onApp()) return; state.itemPick = []; phEditDid(); render(); phEditDraw(); };      // never the song itself: it stays in the library
 A.phEditUndo = () => { if (!state.phEditUndo) return; A.undo(); state.phEditUndo--; render(); phEditDraw(); };
 // Edit on the slides page: while it is on, tapping a slide opens its words to change and nothing goes on screen.
 A.phWords = () => { if (!state.phWords && phAtComputer()) return; state.phWords = !state.phWords; document.body.classList.toggle('ph-words-edit', !!state.phWords); const k = document.querySelector('.ph-edkey'); if (k) { k.classList.toggle('on', !!state.phWords); k.setAttribute('aria-pressed', String(!!state.phWords)); k.textContent = state.phWords ? 'Done' : 'Edit'; } };
@@ -443,6 +445,7 @@ const PH_NARROW = matchMedia(PH_QUERY);
 
 /* ───────── typing ───────── */
 const TYPED = {
+  pickFilter: v => { if (!$('pickList')) return; state.sheet.filter = v; put('pickList', pickRows()); },
   quickDraft: v => { state.quickDraft = v; }, stageDraft: v => { state.stageDraft = v; },      // words half typed on the Messages plate are kept through a redraw (on the remote page the app's changes redraw it at any moment)
   find: () => renderFind(),
   filter: (v, el) => { state.filter = v; renderShowLeft(); const f = document.querySelector('[data-i="filter"]'); f.focus(); f.setSelectionRange(v.length, v.length); },

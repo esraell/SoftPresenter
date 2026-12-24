@@ -184,6 +184,9 @@ A.menuPick = ([n]) => {
 };
 A.menu = ([kind, ...args], el) => { const r = el.getBoundingClientRect(); openMenu(M[kind](args), r.left, r.bottom + 4); };
 
+// What a sheet asks for can be kept: said by whoever opens it ({ app: true }), since on a page that runs the app most of what could
+// be asked for is done at the computer, and a form that can't be kept is not opened there (remote.js).
+const APP_KEEPS = { app: true };
 // A sheet: a small window over the page. { title, body, buttons: [{ t, f, primary }], wide }
 // sh.key: a sheet drawn again under the same key is the same sheet changed, so it keeps its scroll and focus
 function openSheet(sh) { const again = !!(sh.key && state.sheet && state.sheet.key === sh.key); state.sheet = sh; renderSheet(again); if (again) return; const first = $('sheet').querySelector('input, textarea, select'); if (first) first.focus(); }
@@ -202,9 +205,10 @@ function renderSheet(keep = false) {
 }
 A.sheetClose = () => closeSheet();
 A.sheetBtn = ([n]) => { const b = (state.sheet.buttons || [{ t: 'Done' }])[+n]; if (b.f && b.f() === false) return; if (!b.keep) closeSheet(); };
+// (done: what is done with the answer; false keeps the sheet open, with what was typed)
 function ask(title, label, value, done, more = {}) {
   openSheet({ title, body: html`<label class="ui-f"><span class="cap">${label}</span><input class="field" id="askVal" value="${value}" ${{ placeholder: more.placeholder || null }}></label>${more.extra || ''}`,
-    note: more.note, buttons: [{ t: 'Cancel' }, { t: more.ok || 'OK', primary: true, f: () => { const v = $('askVal').value.trim(); if (!v && !more.allowEmpty) return false; done(v); } }] });
+    note: more.note, buttons: [{ t: 'Cancel' }, { t: more.ok || 'OK', primary: true, f: () => { const v = $('askVal').value.trim(); if (!v && !more.allowEmpty) return false; return done(v); } }] });
 }
 // Undo covers it, so it goes at once: no question and no notice. (Only what can't be undone asks, with confirmDo.)
 const undoable = (_q, _w, _b, done) => done();
@@ -897,7 +901,8 @@ function renameInPlace(el, now, done) {
 // cell; only the current one is seen (class steady). With a cap (a class giving max-width), the longest names end in … instead.
 const keepWidth = (now, all, cls = '') => { const n = Math.max(0, now); return html`<span class="steady ${cls}">${all.map((t, i) => html`<span class="${i === n ? 'now' : 'alt'}">${t}</span>`)}</span>`; };
 const keepWidthOf = (now, all, cls) => { const list = all.includes(now) ? all : [...all, now]; return keepWidth(list.indexOf(now), list, cls); };
-const renameAt = (el, now, done, title, label = 'Name') => { if (!renameInPlace(typeof el === 'string' ? document.querySelector(el) : el, now, done)) ask(title, label, now, done); };
+// (On a page that runs the app always the sheet: what the app sends redraws the lists while a name is typed.)
+const renameAt = (el, now, done, title, label = 'Name', more) => { if (onApp() || !renameInPlace(typeof el === 'string' ? document.querySelector(el) : el, now, done)) ask(title, label, now, done, more); };
 
 // A media file's label in the media bin and in a playlist (the owner's README pictures, 23 November): its name without the
 // extension (the VIDEO badge and the kind's mark say what it is), unless another file in the bin has the same name in another

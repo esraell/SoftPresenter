@@ -4057,7 +4057,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 #left .sh-panel .sect-h .iconbtn .ph-word { display: inline; font: 600 14px/1 var(--font); }
   /* The remote page (15 December): what the app cannot yet take from a page is not shown, so nothing there ends in
      "done at the computer". Each comes back when the app has its command. */
-  body.ph2.ph-app .ph-svc [data-a="phImport"], body.ph2.ph-app .ph-svc [data-a="phEdit"], body.ph2.ph-app .ph-svc [data-a="menu:addItem"],
+  body.ph2.ph-app .ph-svc [data-a="phImport"], body.ph2.ph-app .ph-svc [data-a="menu:addItem"],
   body.ph2.ph-app [data-a="phSettings"], body.ph2.ph-app .ph-view .ph-edkey, body.ph2.ph-app #left .sh-panel .sect-h .iconbtn { display: none !important; }
 }
 

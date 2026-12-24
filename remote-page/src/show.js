@@ -46,7 +46,7 @@ function renderShowLeft() {
         <span class="num mono">${two(n)}${ver ? html`<i class="sh-vbadge ${verLive(d) ? 'on' : ''}" title="Shows with the ${ver.name} version">${I.theme}</i>` : ''}</span><span class="t"><span class="tt">${d.title}</span>${d.slot ? html`<i class="sh-slot">${d.slot}</i>` : ''}${d.kind === 'missing' ? html` <i class="sh-slot">missing</i>` : ''}</span>
         ${ic[d.kind] ? html`<span class="ico" title="${{ passage: 'A Bible passage', media: d.media && !d.media.video ? 'A picture' : 'A video', mediaPlaylist: 'A media playlist, played in turn', placeholder: 'An empty place' }[d.kind]}">${d.kind === 'media' && d.media && !d.media.video && ic.picture || ic[d.kind]}</span>` : ''}${itemMore(d.key)}</button></div>`;
     });
-    add = html`<button class="btn sh-add" data-a="menu:addItem">${I.plus} Add to playlist</button>`;
+    add = hasMenu('addItem') ? html`<button class="btn sh-add" data-a="menu:addItem">${I.plus} Add to playlist</button>` : '';
   } else if (state.src.type === 'lib') {
     const order = state.songOrder || 'listed', listed = librarySongs().filter(s => hit(s.title) || s.slides.some(sl => hit(allWords(sl))));
     if (order === 'az') listed.sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' })); if (order === 'slides') listed.sort((a, b) => b.slides.length - a.slides.length);
@@ -140,15 +140,31 @@ A.openSong = ([id], el, ev) => {
   state.songPick = []; state.openSong = id; deckCache = null; if (el === 'key') cueFirst('lib-' + id); if (state.phTab === 'playlist' && typeof phGo === 'function') phGo('slides'); render();      // on the phone a library's song opens its slides, as a service's item does
 };
 A.newLibrary = () => ask('New library', 'Name', '', v => mutate(() => { const l = { id: newId('lib'), name: v, songs: [] }; DOC.libraries.push(l); state.src = { type: 'lib', id: l.id }; state.srcMenu = false; }), { placeholder: 'Christmas' });
-A.newPlaylist = () => ask('New playlist', 'Name', '', v => mutate(() => { const p = { id: newId('pl'), name: v, items: [] }; DOC.playlists.push(p); state.src = { type: 'pl', id: p.id }; state.srcMenu = false; state.openItem = null; }), { placeholder: 'Sunday Morning' });
+/* ───────── what is done to the playlists ───────── */
+// Each change to a playlist is one of these, wherever it comes from: a menu, a drag, a key or the phone's page. Here they change the
+// sample; on a page that runs the app remote.js sends the app its command in place of each.
+const itemOf = it => ({ id: newId('it'), ...it });
+const afterOpen = (p = playlist()) => { const items = p.items, at = items.findIndex(i => i.id === state.openItem); return at < 0 ? items.length : at + 1; };      // right after the open item, else at the end
+function playlistNew(name) { mutate(() => { const p = { id: newId('pl'), name, items: [] }; DOC.playlists.push(p); state.src = { type: 'pl', id: p.id }; state.srcMenu = false; state.openItem = null; }); }
+function playlistNewWith(name, songs) { mutate(() => { DOC.playlists.push({ id: newId('pl'), name, items: songs.map(song => itemOf({ kind: 'song', song })) }); }); toast(`Added ${songs.length > 1 ? songs.length + ' songs' : songById(songs[0]).title} to ${name}.`); }
+function playlistRename(id, name) { mutate(() => { byId(DOC.playlists, id).name = name; }); }
+function playlistDelete(id) { mutate(() => { const p = byId(DOC.playlists, id), k = DOC.playlists.indexOf(p); DOC.playlists.splice(k, 1); if (state.src.type === 'pl' && state.src.id === id) state.src = { type: 'pl', id: (DOC.playlists[k - 1] || DOC.playlists[k] || DOC.playlists[0]).id }; }); }      // the one in front: the one before it opens, or the next if it was first
+function songsInto(id, songs) { const p = byId(DOC.playlists, id); mutate(() => { songs.forEach(song => p.items.push(itemOf({ kind: 'song', song }))); }); toast(songs.length > 1 ? `Added ${songs.length} songs to ${p.name}.` : `Added ${songById(songs[0]).title} to ${p.name}.`); }
+// Into a playlist (the one listed), at a place (0 the first; right after its open item, unless told)
+function addItem(it, into = playlist().id, at = into === state.src.id ? afterOpen() : Infinity) { mutate(() => { const x = itemOf(it); byId(DOC.playlists, into).items.splice(at, 0, x); dropFlash(x.id); }); }
+// The items together, in their order, so that the first of them ends up at `to`
+function moveItems(ids, to) { mutate(() => { const L = playlist().items, moving = L.filter(i => ids.includes(i.id)), rest = L.filter(i => !ids.includes(i.id)); rest.splice(to, 0, ...moving); L.splice(0, L.length, ...rest); }); }
+function fillItem(id, { song, media }) { mutate(() => { const it = itemById(id); if (media) { it.kind = 'media'; it.media = media; delete it.song; } else it.song = song; }); dropFlash(id); }
+const newName = more => ({ placeholder: 'Sunday Morning', ...more, ...APP_KEEPS });
+A.newPlaylist = () => ask('New playlist', 'Name', '', v => playlistNew(v), newName());
 M.lib = ([id]) => { const l = byId(DOC.libraries, id); return [
   { t: 'Rename', f: () => renameAt(state.src.type === 'lib' && state.src.id === l.id ? '.plbtn > span' : `[data-a="src:lib,${l.id}"] .t`, l.name, v => mutate(() => { l.name = v; }), 'Rename library') },
   { sep: true }, { t: 'Delete Library', f: () => undoable(`Delete “${l.name}”?`, 'The songs stay in All Songs.', 'Delete', () => mutate(() => { DOC.libraries.splice(DOC.libraries.indexOf(l), 1); if (state.src.id === id) state.src = { type: 'lib', id: 'all' }; })) }]; };
 M.pl = ([id]) => { const p = byId(DOC.playlists, id); return [
-  { t: 'Rename', f: () => renameAt(state.src.type === 'pl' && state.src.id === p.id ? '.plbtn > span' : `[data-a="src:pl,${p.id}"] .t`, p.name, v => mutate(() => { p.name = v; }), 'Rename playlist') },
+  { t: 'Rename', app: 'change', f: () => renameAt(state.src.type === 'pl' && state.src.id === p.id ? '.plbtn > span' : `[data-a="src:pl,${p.id}"] .t`, p.name, v => playlistRename(id, v), 'Rename playlist', 'Name', APP_KEEPS) },
   { t: 'Duplicate', f: () => mutate(() => { const c = clone(p); c.id = newId('pl'); c.name += ' copy'; c.items.forEach(i => { i.id = newId('it'); }); DOC.playlists.push(c); }) },
   { t: 'Export…', f: () => exportSheet(p.name, p.items.filter(i => i.song).map(i => i.song)) },
-  { sep: true }, { t: 'Delete Playlist', dim: DOC.playlists.length === 1, f: () => undoable(`Delete “${p.name}”?`, 'Its songs stay in the library.', 'Delete', () => mutate(() => { const k = DOC.playlists.indexOf(p); DOC.playlists.splice(k, 1); if (state.src.type === 'pl' && state.src.id === id) state.src = { type: 'pl', id: (DOC.playlists[k - 1] || DOC.playlists[k] || DOC.playlists[0]).id }; })) }]; };      // the one in front: the one before it opens, or the next if it was first
+  { sep: true }, { t: 'Delete Playlist', app: 'password', dim: DOC.playlists.length === 1, f: () => playlistDelete(id) }]; };
 
 /* ───────── playlist items ───────── */
 const itemById = id => byId(playlist().items, id);
@@ -160,37 +176,41 @@ const verPill = d => d.item && d.item.version && byId(DOC.versions, d.item.versi
 // A screen that is touched, not clicked (a phone or a tablet; 22 December, the review of the phone view): its keys say Tap.
 const touchSay = (click, tap) => matchMedia('(hover: none)').matches ? tap : click;
 const verTool = d => !DOC.versions.length || !d.item ? '' : html`<button class="iconbtn ${d.item.version ? 'vset' : ''} ${verLive(d) ? 'vlive' : ''}" data-a="menu:itemVersion,${d.key}" title="${d.item.version ? `Shows with the ${versionName(d.item.version)} version${d.item.versionKeep ? ', kept after it' : ''}. Click to change` : 'Show this with a theme version, such as ' + DOC.versions[0].name}" aria-label="Theme version">${I.theme}</button>`;
+const pickable = () => onApp() ? DOC.songs.filter(s => s.appId && !s.notInLibrary) : DOC.songs;
+const pickRows = () => { const f = state.sheet.filter.trim().toLowerCase(), list = pickable().filter(s => !f || s.title.toLowerCase().includes(f)), here = state.src.type === 'pl' ? playlist().items : [];
+  return list.length ? list.map(s => html`<button class="rowbtn" data-a="pickSongRow:${s.id}"><span class="ico">${I.song}</span><span class="t"><span class="tt">${s.title}</span></span><span class="meta mono">${here.some(x => x.song === s.id) ? 'In this playlist · ' : ''}${onApp() ? '' : `${s.slides.length} slides`}</span></button>`) : html`<div class="sh-none">No songs match</div>`; };
 function pickSong(title, done) {
-  openSheet({ title, body: html`<div class="ui-list">${DOC.songs.map(s => html`<button class="rowbtn" data-a="pickSongRow:${s.id}"><span class="ico">${I.song}</span><span class="t">${s.title}</span><span class="meta mono">${state.src.type === 'pl' && playlist().items.some(x => x.song === s.id) ? 'In this playlist · ' : ''}${s.slides.length} slides</span></button>`)}</div>`, buttons: [{ t: 'Cancel' }] });
-  state.sheet.done = done;
+  openSheet({ title, filter: '', done, body: html`<input class="search" placeholder="Filter" data-i="pickFilter"><div class="ui-list" id="pickList"></div>`, buttons: [{ t: 'Cancel' }] });
+  put('pickList', pickRows());
 }
 A.pickSongRow = ([id]) => { const done = state.sheet.done; closeSheet(); done(id); };
-const addItem = it => mutate(() => { const items = playlist().items, at = items.findIndex(i => i.id === state.openItem); items.splice(at < 0 ? items.length : at + 1, 0, { id: newId('it'), ...it }); });
-M.addItem = () => [
-  { t: 'A song…', f: () => pickSong('Add a song', id => addItem({ kind: 'song', song: id })) },
+M.addItem = () => { const into = playlist().id; return [
+  { t: 'A song…', app: 'change', f: () => pickSong('Add a song', id => addItem({ kind: 'song', song: id }, into), APP_KEEPS) },
   /* not on the phone: it leads to the Bible page, which the phone does not have yet */
   document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches ? null : { t: 'A Bible passage…', f: () => { state.mode = 'bible'; render(); refuse('Look a passage up, then Add to playlist'); } },
-  { t: 'A header…', f: () => ask('New header', 'Name', '', v => addItem({ kind: 'header', name: v }), { placeholder: 'Worship' }) },
-  { t: 'A placeholder…', f: () => ask('New placeholder', 'What it keeps a place for', '', v => addItem({ kind: 'placeholder', name: v, song: null }), { placeholder: 'Sermon slides' }) },
-  { t: 'A picture or video', sub: DOC.media.map(m => ({ t: m.name + (playlist().items.some(x => x.media === m.id) ? ' · in this playlist' : ''), f: () => addItem({ kind: 'media', media: m.id }) })) },
-  { t: 'A media playlist', sub: DOC.mediaPlaylists.map(m => ({ t: m.name + (playlist().items.some(x => x.mp === m.id) ? ' · in this playlist' : ''), f: () => addItem({ kind: 'mediaPlaylist', mp: m.id }) })) }];
+  { t: 'A header…', app: 'change', f: () => ask('New header', 'Name', '', v => addItem({ kind: 'header', name: v }, into), { placeholder: 'Worship', ...APP_KEEPS }) },
+  { t: 'A placeholder…', app: 'change', f: () => ask('New placeholder', 'What it keeps a place for', '', v => addItem({ kind: 'placeholder', name: v, song: null }, into), { placeholder: 'Sermon slides', ...APP_KEEPS }) },
+  { t: 'A picture or video', sub: DOC.media.map(m => ({ t: m.name + (playlist().items.some(x => x.media === m.id) ? ' · in this playlist' : ''), app: 'change', f: () => addItem({ kind: 'media', media: m.id }, into) })) },
+  { t: 'A media playlist', sub: DOC.mediaPlaylists.map(m => ({ t: m.name + (playlist().items.some(x => x.mp === m.id) ? ' · in this playlist' : ''), app: 'change', f: () => addItem({ kind: 'mediaPlaylist', mp: m.id }, into) })) }] };
 M.item = ([id]) => {
   const items = playlist().items, it = itemById(id), n = items.indexOf(it), s = it.song && songById(it.song);
   const pk = itemSel().includes(id) ? itemSel() : [id], sorted = items.filter(x => pk.includes(x.id));      // with several picked, the menu acts on all of them
-  const move = by => mutate(() => { const L = playlist().items, order = by < 0 ? sorted : [...sorted].reverse();
-    for (const x of order) { const i = L.indexOf(x), j = i + by; if (j < 0 || j >= L.length || pk.includes(L[j].id)) continue; L.splice(i, 1); L.splice(j, 0, x); } });
-  const edgeUp = items.indexOf(sorted[0]) === 0, edgeDown = items.indexOf(sorted[sorted.length - 1]) === items.length - 1;
+  const first = items.indexOf(sorted[0]), apart = items.indexOf(sorted[sorted.length - 1]) - first >= sorted.length;      // picked with others between them
+  const move = by => { if (!apart) return moveItems(pk, first + by);
+    mutate(() => { const L = playlist().items, order = by < 0 ? sorted : [...sorted].reverse();      // each by one, and the ones between stay between
+      for (const x of order) { const i = L.indexOf(x), j = i + by; if (j < 0 || j >= L.length || pk.includes(L[j].id)) continue; L.splice(i, 1); L.splice(j, 0, x); } }); };
+  const edgeUp = first === 0, edgeDown = items.indexOf(sorted[sorted.length - 1]) === items.length - 1, moves = apart ? '' : 'change';      // the app moves several to one place, together
   return [
     s && { t: 'Add Slide', f: () => mutate(() => { const last = s.slides[s.slides.length - 1]; s.slides.push(slide(last ? last.group : 'Verse 1', 'New slide', '')); }) },
-    s && { t: 'Song', sub: M.song([s.id, playlist().id, id]) },
+    s && !s.passage && { t: 'Song', sub: M.song([s.id, playlist().id, id]) },
     (it.kind === 'header' || it.kind === 'placeholder') && { t: 'Rename', f: () => renameAt(it.kind === 'header' ? `#left .sh-hrow[data-drag="item:${id}"] .hn` : `#left [data-drag="item:${id}"] .t`, it.name, v => mutate(() => { it.name = v; }), 'Rename') },
-    it.kind === 'placeholder' && { t: 'Fill with Song…', f: () => A.fillSlot([id]) },
+    it.kind === 'placeholder' && { t: 'Fill with Song…', app: 'change', f: () => A.fillSlot([id]) },
     it.kind === 'passage' && { t: 'Open on the Bible Page', f: () => { lookUp({ ...it.passage }); state.mode = 'bible'; render(); } },
     it.kind === 'placeholder' && it.song && { t: 'Empty It', f: () => mutate(() => { it.song = null; }) },
     // the owner: "clicking the three buttons and have a 'version' section in the dropdown": the versions right in the menu, one click
     ...(DOC.versions.length > 0 && (it.kind === 'song' || it.kind === 'passage' || (it.kind === 'placeholder' && it.song)) ? [{ head: 'Version' }, ...M.itemVersion([id]).slice(1, -1).filter(i => !i.sep), { sep: true }] : []),
-    { t: pk.length > 1 ? `Move ${pk.length} Up` : 'Move Up', dim: edgeUp, f: () => !edgeUp && move(-1) }, { t: pk.length > 1 ? `Move ${pk.length} Down` : 'Move Down', dim: edgeDown, f: () => !edgeDown && move(1) },
-    { sep: true }, (() => { const all = itemSel().includes(id) ? itemSel() : [id]; return { t: all.length > 1 ? `Remove ${all.length} Items from Playlist` : 'Remove from Playlist', f: () => removeItems(all) }; })(),
+    { t: pk.length > 1 ? `Move ${pk.length} Up` : 'Move Up', dim: edgeUp, app: moves, f: () => !edgeUp && move(-1) }, { t: pk.length > 1 ? `Move ${pk.length} Down` : 'Move Down', dim: edgeDown, app: moves, f: () => !edgeDown && move(1) },
+    { sep: true }, (() => { const all = itemSel().includes(id) ? itemSel() : [id]; return { t: all.length > 1 ? `Remove ${all.length} Items from Playlist` : 'Remove from Playlist', app: 'change', f: () => removeItems(all) }; })(),
     s && { t: 'Delete Song from Library…', f: () => { const live = state.live && state.on && decks().some(d => d.key === state.live.deck && d.song === s);
       confirmDo(`Delete “${s.title}”?`, `${live ? 'It’s on the screens now; it comes off. ' : ''}It leaves every library; playlists keep its place and show it as missing. This can’t be undone.`, 'Delete', () => mutate(() => { DOC.songs.splice(DOC.songs.indexOf(s), 1); DOC.libraries.forEach(l => { l.songs = l.songs.filter(x => x !== s.id); }); if (live) clear('slide'); })); } }];
 };
@@ -200,7 +220,7 @@ function removeItems(ids) { const p = playlist(), gone = p.items.filter(i => ids
   if (state.live && ids.includes(state.live.deck)) state.heldDeck = deckByKey(state.live.deck);      // it stays on screen, and Space and the arrows go on through it
   mutate(() => { p.items = p.items.filter(i => !ids.includes(i.id)); if (ids.includes(state.openItem)) state.openItem = null; }); state.itemPick = gone.map(i => i.id);
    }
-A.fillSlot = ([id]) => pickSong('Choose a song', sid => { if (playlist().items.some(x => x.song === sid && x.id !== id)) return refuse(`${songById(sid).title} is already in ${playlist().name}.`); mutate(() => { itemById(id).song = sid; }); });
+A.fillSlot = ([id]) => pickSong('Choose a song', sid => { if (playlist().items.some(x => x.song === sid && x.id !== id)) return refuse(`${songById(sid).title} is already in ${playlist().name}.`); fillItem(id, { song: sid }); }, APP_KEEPS);
 
 /* ───────── songs ───────── */
 function parseSongText(text) {
@@ -316,9 +336,9 @@ function songLook(s) { return [
 // From a playlist's item, the song's menu leaves that playlist out of Add to Playlist (the owner: "there shouldnt be an option
 // to add it to the playlist its already in"); from a library, every playlist is offered.
 M.song = ([id, inPl, itemId]) => { const s = songById(id), pk = itemId && itemSel().includes(itemId) ? itemSel().map(x => (itemById(x) || {}).song).filter(Boolean) : [id]; return [
-  DOC.playlists.every(p => p.id === inPl) ? { t: 'Add to New Playlist…', f: () => ask('New playlist', 'Name', '', v => { mutate(() => { DOC.playlists.push({ id: newId('pl'), name: v, items: pk.map(sid => ({ id: newId('it'), kind: 'song', song: sid })) }); }); toast(`Added ${pk.length > 1 ? pk.length + ' songs' : s.title} to ${v}.`); }, { placeholder: 'Sunday Evening' }) } :
-  { t: 'Add to Playlist', sub: [...DOC.playlists.filter(p => p.id !== inPl).map(p => ({ t: p.name + (p.items.some(x => x.song === id) ? ' · in it already' : ''), f: () => { mutate(() => { pk.forEach(sid => p.items.push({ id: newId('it'), kind: 'song', song: sid })); }); toast(pk.length > 1 ? `Added ${pk.length} songs to ${p.name}.` : `Added ${s.title} to ${p.name}.`); } })), { sep: true },
-    { t: 'New Playlist…', f: () => ask('New playlist', 'Name', '', v => mutate(() => { DOC.playlists.push({ id: newId('pl'), name: v, items: [{ id: newId('it'), kind: 'song', song: id }] }); toast(`Made ${v} with ${s.title} in it`); }), { placeholder: 'Sunday Evening' }) }] },
+  DOC.playlists.every(p => p.id === inPl) ? { t: 'Add to New Playlist…', app: 'change', f: () => ask('New playlist', 'Name', '', v => playlistNewWith(v, pk), newName({ placeholder: 'Sunday Evening' })) } :
+  { t: 'Add to Playlist', sub: [...DOC.playlists.filter(p => p.id !== inPl).map(p => ({ t: p.name + (p.items.some(x => x.song === id) ? ' · in it already' : ''), app: 'change', f: () => songsInto(p.id, pk) })), { sep: true },
+    { t: 'New Playlist…', app: 'change', f: () => ask('New playlist', 'Name', '', v => playlistNewWith(v, [id]), newName({ placeholder: 'Sunday Evening' })) }] },
   { t: 'Libraries', sub: DOC.libraries.map(l => ({ t: l.name, on: l.songs.includes(id), f: () => mutate(() => { l.songs.includes(id) ? l.songs.splice(l.songs.indexOf(id), 1) : l.songs.push(id); }) })) },
   { sep: true },
   { t: 'Rename', f: () => { const d = decks().find(x => x.song && x.song.id === s.id && x.key === state.openItem) || decks().find(x => x.song && x.song.id === s.id);      // on its title bar, else its row in the list
@@ -501,7 +521,7 @@ function renderShowCentre() {
   const ds = decks();
   put('slides', ds.length ? [ds.map(deckHTML), html`<i class="sh-tail" aria-hidden="true"></i>`] : state.src.type === 'pl'
     ? html`<div class="sh-empty"><b>${playlist().name} is empty</b><span>A playlist is the running order of a service: songs, Bible passages, pictures and videos, in the order they come.</span>
-        <div><button class="btn primary" data-a="emptyAdd:song">${I.plus} Add a song</button>${onApp() ? '' : html`<button class="btn" data-a="emptyAdd:passage">Add a Bible passage</button>`}<button class="btn" data-a="emptyAdd:header">Add a header</button>${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div></div>`
+        ${!hasMenu('addItem') ? '' : html`<div><button class="btn primary" data-a="emptyAdd:song">${I.plus} Add a song</button>${onApp() ? '' : html`<button class="btn" data-a="emptyAdd:passage">Add a Bible passage</button>`}<button class="btn" data-a="emptyAdd:header">Add a header</button>${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div>`}</div>`
     : html`<div class="sh-empty"><b>No song is open</b><span>${librarySongs().length ? 'Pick a song on the left to see its slides.' : 'This library has no songs yet.'}</span><div><button class="btn primary" data-a="newSong">${I.plus} New song</button>${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div></div>`);
   sizeTail();
   if (state.mediaLook === 3) put('foot', '');
@@ -648,7 +668,7 @@ M.media = ([id]) => { const m = mediaById(id), d = decks().find(x => x.key === s
   m.video && state.vidLook === 'c' && state.mediaOn === m.id && { t: `End Here Every Time (${mmss(state.video.pos)})`, f: () => A.vidMark(['out']) },
   m.video && state.vidLook === 'c' && (m.in || m.out) && { t: `Play the Whole Video (now ${mmss(m.in || 0)} to ${mmss(m.out || m.length)})`, f: () => mutate(() => { m.in = 0; m.out = 0; }) },
   !(typeof REMOTE_MODE !== 'undefined' && REMOTE_MODE) && { t: `When It Starts and Ends…${(m.starts || []).length + (m.ends || []).length ? ` (${(m.starts || []).length + (m.ends || []).length})` : ''}`, f: () => mediaActsSheet(id) },
-  state.src.type === 'pl' && { t: `Add to Playlist “${playlist().name}”`, f: () => addItem({ kind: 'media', media: id }) },
+  state.src.type === 'pl' && { t: `Add to Playlist “${playlist().name}”`, app: 'change', f: (into => () => addItem({ kind: 'media', media: id }, into))(playlist().id) },
   d && { t: `Add to “${d.song.title}” as a Slide`, f: () => mutate(() => { d.song.slides.push(slide('', '', '', { media: id, label: m.name, objects: [] })); }) },
   { t: 'Media Playlists', sub: DOC.mediaPlaylists.map(p => ({ t: p.name, on: p.items.includes(id), f: () => mutate(() => { p.items.includes(id) ? p.items.splice(p.items.indexOf(id), 1) : p.items.push(id); }) })) },
   // by keyboard or menu, the same move as a drag: one place at a time, greyed at either end

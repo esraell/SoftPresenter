@@ -617,6 +617,9 @@ A.menuPick = ([n]) => {
 };
 A.menu = ([kind, ...args], el) => { const r = el.getBoundingClientRect(); openMenu(M[kind](args), r.left, r.bottom + 4); };
 
+// What a sheet asks for can be kept: said by whoever opens it ({ app: true }), since on a page that runs the app most of what could
+// be asked for is done at the computer, and a form that can't be kept is not opened there (remote.js).
+const APP_KEEPS = { app: true };
 // A sheet: a small window over the page. { title, body, buttons: [{ t, f, primary }], wide }
 // sh.key: a sheet drawn again under the same key is the same sheet changed, so it keeps its scroll and focus
 function openSheet(sh) { const again = !!(sh.key && state.sheet && state.sheet.key === sh.key); state.sheet = sh; renderSheet(again); if (again) return; const first = $('sheet').querySelector('input, textarea, select'); if (first) first.focus(); }
@@ -635,9 +638,10 @@ function renderSheet(keep = false) {
 }
 A.sheetClose = () => closeSheet();
 A.sheetBtn = ([n]) => { const b = (state.sheet.buttons || [{ t: 'Done' }])[+n]; if (b.f && b.f() === false) return; if (!b.keep) closeSheet(); };
+// (done: what is done with the answer; false keeps the sheet open, with what was typed)
 function ask(title, label, value, done, more = {}) {
   openSheet({ title, body: html`<label class="ui-f"><span class="cap">${label}</span><input class="field" id="askVal" value="${value}" ${{ placeholder: more.placeholder || null }}></label>${more.extra || ''}`,
-    note: more.note, buttons: [{ t: 'Cancel' }, { t: more.ok || 'OK', primary: true, f: () => { const v = $('askVal').value.trim(); if (!v && !more.allowEmpty) return false; done(v); } }] });
+    note: more.note, buttons: [{ t: 'Cancel' }, { t: more.ok || 'OK', primary: true, f: () => { const v = $('askVal').value.trim(); if (!v && !more.allowEmpty) return false; return done(v); } }] });
 }
 // Undo covers it, so it goes at once: no question and no notice. (Only what can't be undone asks, with confirmDo.)
 const undoable = (_q, _w, _b, done) => done();
@@ -1330,7 +1334,8 @@ function renameInPlace(el, now, done) {
 // cell; only the current one is seen (class steady). With a cap (a class giving max-width), the longest names end in … instead.
 const keepWidth = (now, all, cls = '') => { const n = Math.max(0, now); return html`<span class="steady ${cls}">${all.map((t, i) => html`<span class="${i === n ? 'now' : 'alt'}">${t}</span>`)}</span>`; };
 const keepWidthOf = (now, all, cls) => { const list = all.includes(now) ? all : [...all, now]; return keepWidth(list.indexOf(now), list, cls); };
-const renameAt = (el, now, done, title, label = 'Name') => { if (!renameInPlace(typeof el === 'string' ? document.querySelector(el) : el, now, done)) ask(title, label, now, done); };
+// (On a page that runs the app always the sheet: what the app sends redraws the lists while a name is typed.)
+const renameAt = (el, now, done, title, label = 'Name', more) => { if (onApp() || !renameInPlace(typeof el === 'string' ? document.querySelector(el) : el, now, done)) ask(title, label, now, done, more); };
 
 // A media file's label in the media bin and in a playlist (the owner's README pictures, 23 November): its name without the
 // extension (the VIDEO badge and the kind's mark say what it is), unless another file in the bin has the same name in another
@@ -1426,7 +1431,7 @@ function renderShowLeft() {
         <span class="num mono">${two(n)}${ver ? html`<i class="sh-vbadge ${verLive(d) ? 'on' : ''}" title="Shows with the ${ver.name} version">${I.theme}</i>` : ''}</span><span class="t"><span class="tt">${d.title}</span>${d.slot ? html`<i class="sh-slot">${d.slot}</i>` : ''}${d.kind === 'missing' ? html` <i class="sh-slot">missing</i>` : ''}</span>
         ${ic[d.kind] ? html`<span class="ico" title="${{ passage: 'A Bible passage', media: d.media && !d.media.video ? 'A picture' : 'A video', mediaPlaylist: 'A media playlist, played in turn', placeholder: 'An empty place' }[d.kind]}">${d.kind === 'media' && d.media && !d.media.video && ic.picture || ic[d.kind]}</span>` : ''}${itemMore(d.key)}</button></div>`;
     });
-    add = html`<button class="btn sh-add" data-a="menu:addItem">${I.plus} Add to playlist</button>`;
+    add = hasMenu('addItem') ? html`<button class="btn sh-add" data-a="menu:addItem">${I.plus} Add to playlist</button>` : '';
   } else if (state.src.type === 'lib') {
     const order = state.songOrder || 'listed', listed = librarySongs().filter(s => hit(s.title) || s.slides.some(sl => hit(allWords(sl))));
     if (order === 'az') listed.sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' })); if (order === 'slides') listed.sort((a, b) => b.slides.length - a.slides.length);
@@ -1520,15 +1525,31 @@ A.openSong = ([id], el, ev) => {
   state.songPick = []; state.openSong = id; deckCache = null; if (el === 'key') cueFirst('lib-' + id); if (state.phTab === 'playlist' && typeof phGo === 'function') phGo('slides'); render();      // on the phone a library's song opens its slides, as a service's item does
 };
 A.newLibrary = () => ask('New library', 'Name', '', v => mutate(() => { const l = { id: newId('lib'), name: v, songs: [] }; DOC.libraries.push(l); state.src = { type: 'lib', id: l.id }; state.srcMenu = false; }), { placeholder: 'Christmas' });
-A.newPlaylist = () => ask('New playlist', 'Name', '', v => mutate(() => { const p = { id: newId('pl'), name: v, items: [] }; DOC.playlists.push(p); state.src = { type: 'pl', id: p.id }; state.srcMenu = false; state.openItem = null; }), { placeholder: 'Sunday Morning' });
+/* ───────── what is done to the playlists ───────── */
+// Each change to a playlist is one of these, wherever it comes from: a menu, a drag, a key or the phone's page. Here they change the
+// sample; on a page that runs the app remote.js sends the app its command in place of each.
+const itemOf = it => ({ id: newId('it'), ...it });
+const afterOpen = (p = playlist()) => { const items = p.items, at = items.findIndex(i => i.id === state.openItem); return at < 0 ? items.length : at + 1; };      // right after the open item, else at the end
+function playlistNew(name) { mutate(() => { const p = { id: newId('pl'), name, items: [] }; DOC.playlists.push(p); state.src = { type: 'pl', id: p.id }; state.srcMenu = false; state.openItem = null; }); }
+function playlistNewWith(name, songs) { mutate(() => { DOC.playlists.push({ id: newId('pl'), name, items: songs.map(song => itemOf({ kind: 'song', song })) }); }); toast(`Added ${songs.length > 1 ? songs.length + ' songs' : songById(songs[0]).title} to ${name}.`); }
+function playlistRename(id, name) { mutate(() => { byId(DOC.playlists, id).name = name; }); }
+function playlistDelete(id) { mutate(() => { const p = byId(DOC.playlists, id), k = DOC.playlists.indexOf(p); DOC.playlists.splice(k, 1); if (state.src.type === 'pl' && state.src.id === id) state.src = { type: 'pl', id: (DOC.playlists[k - 1] || DOC.playlists[k] || DOC.playlists[0]).id }; }); }      // the one in front: the one before it opens, or the next if it was first
+function songsInto(id, songs) { const p = byId(DOC.playlists, id); mutate(() => { songs.forEach(song => p.items.push(itemOf({ kind: 'song', song }))); }); toast(songs.length > 1 ? `Added ${songs.length} songs to ${p.name}.` : `Added ${songById(songs[0]).title} to ${p.name}.`); }
+// Into a playlist (the one listed), at a place (0 the first; right after its open item, unless told)
+function addItem(it, into = playlist().id, at = into === state.src.id ? afterOpen() : Infinity) { mutate(() => { const x = itemOf(it); byId(DOC.playlists, into).items.splice(at, 0, x); dropFlash(x.id); }); }
+// The items together, in their order, so that the first of them ends up at `to`
+function moveItems(ids, to) { mutate(() => { const L = playlist().items, moving = L.filter(i => ids.includes(i.id)), rest = L.filter(i => !ids.includes(i.id)); rest.splice(to, 0, ...moving); L.splice(0, L.length, ...rest); }); }
+function fillItem(id, { song, media }) { mutate(() => { const it = itemById(id); if (media) { it.kind = 'media'; it.media = media; delete it.song; } else it.song = song; }); dropFlash(id); }
+const newName = more => ({ placeholder: 'Sunday Morning', ...more, ...APP_KEEPS });
+A.newPlaylist = () => ask('New playlist', 'Name', '', v => playlistNew(v), newName());
 M.lib = ([id]) => { const l = byId(DOC.libraries, id); return [
   { t: 'Rename', f: () => renameAt(state.src.type === 'lib' && state.src.id === l.id ? '.plbtn > span' : `[data-a="src:lib,${l.id}"] .t`, l.name, v => mutate(() => { l.name = v; }), 'Rename library') },
   { sep: true }, { t: 'Delete Library', f: () => undoable(`Delete “${l.name}”?`, 'The songs stay in All Songs.', 'Delete', () => mutate(() => { DOC.libraries.splice(DOC.libraries.indexOf(l), 1); if (state.src.id === id) state.src = { type: 'lib', id: 'all' }; })) }]; };
 M.pl = ([id]) => { const p = byId(DOC.playlists, id); return [
-  { t: 'Rename', f: () => renameAt(state.src.type === 'pl' && state.src.id === p.id ? '.plbtn > span' : `[data-a="src:pl,${p.id}"] .t`, p.name, v => mutate(() => { p.name = v; }), 'Rename playlist') },
+  { t: 'Rename', app: 'change', f: () => renameAt(state.src.type === 'pl' && state.src.id === p.id ? '.plbtn > span' : `[data-a="src:pl,${p.id}"] .t`, p.name, v => playlistRename(id, v), 'Rename playlist', 'Name', APP_KEEPS) },
   { t: 'Duplicate', f: () => mutate(() => { const c = clone(p); c.id = newId('pl'); c.name += ' copy'; c.items.forEach(i => { i.id = newId('it'); }); DOC.playlists.push(c); }) },
   { t: 'Export…', f: () => exportSheet(p.name, p.items.filter(i => i.song).map(i => i.song)) },
-  { sep: true }, { t: 'Delete Playlist', dim: DOC.playlists.length === 1, f: () => undoable(`Delete “${p.name}”?`, 'Its songs stay in the library.', 'Delete', () => mutate(() => { const k = DOC.playlists.indexOf(p); DOC.playlists.splice(k, 1); if (state.src.type === 'pl' && state.src.id === id) state.src = { type: 'pl', id: (DOC.playlists[k - 1] || DOC.playlists[k] || DOC.playlists[0]).id }; })) }]; };      // the one in front: the one before it opens, or the next if it was first
+  { sep: true }, { t: 'Delete Playlist', app: 'password', dim: DOC.playlists.length === 1, f: () => playlistDelete(id) }]; };
 
 /* ───────── playlist items ───────── */
 const itemById = id => byId(playlist().items, id);
@@ -1540,37 +1561,41 @@ const verPill = d => d.item && d.item.version && byId(DOC.versions, d.item.versi
 // A screen that is touched, not clicked (a phone or a tablet; 22 December, the review of the phone view): its keys say Tap.
 const touchSay = (click, tap) => matchMedia('(hover: none)').matches ? tap : click;
 const verTool = d => !DOC.versions.length || !d.item ? '' : html`<button class="iconbtn ${d.item.version ? 'vset' : ''} ${verLive(d) ? 'vlive' : ''}" data-a="menu:itemVersion,${d.key}" title="${d.item.version ? `Shows with the ${versionName(d.item.version)} version${d.item.versionKeep ? ', kept after it' : ''}. Click to change` : 'Show this with a theme version, such as ' + DOC.versions[0].name}" aria-label="Theme version">${I.theme}</button>`;
+const pickable = () => onApp() ? DOC.songs.filter(s => s.appId && !s.notInLibrary) : DOC.songs;
+const pickRows = () => { const f = state.sheet.filter.trim().toLowerCase(), list = pickable().filter(s => !f || s.title.toLowerCase().includes(f)), here = state.src.type === 'pl' ? playlist().items : [];
+  return list.length ? list.map(s => html`<button class="rowbtn" data-a="pickSongRow:${s.id}"><span class="ico">${I.song}</span><span class="t"><span class="tt">${s.title}</span></span><span class="meta mono">${here.some(x => x.song === s.id) ? 'In this playlist · ' : ''}${onApp() ? '' : `${s.slides.length} slides`}</span></button>`) : html`<div class="sh-none">No songs match</div>`; };
 function pickSong(title, done) {
-  openSheet({ title, body: html`<div class="ui-list">${DOC.songs.map(s => html`<button class="rowbtn" data-a="pickSongRow:${s.id}"><span class="ico">${I.song}</span><span class="t">${s.title}</span><span class="meta mono">${state.src.type === 'pl' && playlist().items.some(x => x.song === s.id) ? 'In this playlist · ' : ''}${s.slides.length} slides</span></button>`)}</div>`, buttons: [{ t: 'Cancel' }] });
-  state.sheet.done = done;
+  openSheet({ title, filter: '', done, body: html`<input class="search" placeholder="Filter" data-i="pickFilter"><div class="ui-list" id="pickList"></div>`, buttons: [{ t: 'Cancel' }] });
+  put('pickList', pickRows());
 }
 A.pickSongRow = ([id]) => { const done = state.sheet.done; closeSheet(); done(id); };
-const addItem = it => mutate(() => { const items = playlist().items, at = items.findIndex(i => i.id === state.openItem); items.splice(at < 0 ? items.length : at + 1, 0, { id: newId('it'), ...it }); });
-M.addItem = () => [
-  { t: 'A song…', f: () => pickSong('Add a song', id => addItem({ kind: 'song', song: id })) },
+M.addItem = () => { const into = playlist().id; return [
+  { t: 'A song…', app: 'change', f: () => pickSong('Add a song', id => addItem({ kind: 'song', song: id }, into), APP_KEEPS) },
   /* not on the phone: it leads to the Bible page, which the phone does not have yet */
   document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches ? null : { t: 'A Bible passage…', f: () => { state.mode = 'bible'; render(); refuse('Look a passage up, then Add to playlist'); } },
-  { t: 'A header…', f: () => ask('New header', 'Name', '', v => addItem({ kind: 'header', name: v }), { placeholder: 'Worship' }) },
-  { t: 'A placeholder…', f: () => ask('New placeholder', 'What it keeps a place for', '', v => addItem({ kind: 'placeholder', name: v, song: null }), { placeholder: 'Sermon slides' }) },
-  { t: 'A picture or video', sub: DOC.media.map(m => ({ t: m.name + (playlist().items.some(x => x.media === m.id) ? ' · in this playlist' : ''), f: () => addItem({ kind: 'media', media: m.id }) })) },
-  { t: 'A media playlist', sub: DOC.mediaPlaylists.map(m => ({ t: m.name + (playlist().items.some(x => x.mp === m.id) ? ' · in this playlist' : ''), f: () => addItem({ kind: 'mediaPlaylist', mp: m.id }) })) }];
+  { t: 'A header…', app: 'change', f: () => ask('New header', 'Name', '', v => addItem({ kind: 'header', name: v }, into), { placeholder: 'Worship', ...APP_KEEPS }) },
+  { t: 'A placeholder…', app: 'change', f: () => ask('New placeholder', 'What it keeps a place for', '', v => addItem({ kind: 'placeholder', name: v, song: null }, into), { placeholder: 'Sermon slides', ...APP_KEEPS }) },
+  { t: 'A picture or video', sub: DOC.media.map(m => ({ t: m.name + (playlist().items.some(x => x.media === m.id) ? ' · in this playlist' : ''), app: 'change', f: () => addItem({ kind: 'media', media: m.id }, into) })) },
+  { t: 'A media playlist', sub: DOC.mediaPlaylists.map(m => ({ t: m.name + (playlist().items.some(x => x.mp === m.id) ? ' · in this playlist' : ''), app: 'change', f: () => addItem({ kind: 'mediaPlaylist', mp: m.id }, into) })) }] };
 M.item = ([id]) => {
   const items = playlist().items, it = itemById(id), n = items.indexOf(it), s = it.song && songById(it.song);
   const pk = itemSel().includes(id) ? itemSel() : [id], sorted = items.filter(x => pk.includes(x.id));      // with several picked, the menu acts on all of them
-  const move = by => mutate(() => { const L = playlist().items, order = by < 0 ? sorted : [...sorted].reverse();
-    for (const x of order) { const i = L.indexOf(x), j = i + by; if (j < 0 || j >= L.length || pk.includes(L[j].id)) continue; L.splice(i, 1); L.splice(j, 0, x); } });
-  const edgeUp = items.indexOf(sorted[0]) === 0, edgeDown = items.indexOf(sorted[sorted.length - 1]) === items.length - 1;
+  const first = items.indexOf(sorted[0]), apart = items.indexOf(sorted[sorted.length - 1]) - first >= sorted.length;      // picked with others between them
+  const move = by => { if (!apart) return moveItems(pk, first + by);
+    mutate(() => { const L = playlist().items, order = by < 0 ? sorted : [...sorted].reverse();      // each by one, and the ones between stay between
+      for (const x of order) { const i = L.indexOf(x), j = i + by; if (j < 0 || j >= L.length || pk.includes(L[j].id)) continue; L.splice(i, 1); L.splice(j, 0, x); } }); };
+  const edgeUp = first === 0, edgeDown = items.indexOf(sorted[sorted.length - 1]) === items.length - 1, moves = apart ? '' : 'change';      // the app moves several to one place, together
   return [
     s && { t: 'Add Slide', f: () => mutate(() => { const last = s.slides[s.slides.length - 1]; s.slides.push(slide(last ? last.group : 'Verse 1', 'New slide', '')); }) },
-    s && { t: 'Song', sub: M.song([s.id, playlist().id, id]) },
+    s && !s.passage && { t: 'Song', sub: M.song([s.id, playlist().id, id]) },
     (it.kind === 'header' || it.kind === 'placeholder') && { t: 'Rename', f: () => renameAt(it.kind === 'header' ? `#left .sh-hrow[data-drag="item:${id}"] .hn` : `#left [data-drag="item:${id}"] .t`, it.name, v => mutate(() => { it.name = v; }), 'Rename') },
-    it.kind === 'placeholder' && { t: 'Fill with Song…', f: () => A.fillSlot([id]) },
+    it.kind === 'placeholder' && { t: 'Fill with Song…', app: 'change', f: () => A.fillSlot([id]) },
     it.kind === 'passage' && { t: 'Open on the Bible Page', f: () => { lookUp({ ...it.passage }); state.mode = 'bible'; render(); } },
     it.kind === 'placeholder' && it.song && { t: 'Empty It', f: () => mutate(() => { it.song = null; }) },
     // the owner: "clicking the three buttons and have a 'version' section in the dropdown": the versions right in the menu, one click
     ...(DOC.versions.length > 0 && (it.kind === 'song' || it.kind === 'passage' || (it.kind === 'placeholder' && it.song)) ? [{ head: 'Version' }, ...M.itemVersion([id]).slice(1, -1).filter(i => !i.sep), { sep: true }] : []),
-    { t: pk.length > 1 ? `Move ${pk.length} Up` : 'Move Up', dim: edgeUp, f: () => !edgeUp && move(-1) }, { t: pk.length > 1 ? `Move ${pk.length} Down` : 'Move Down', dim: edgeDown, f: () => !edgeDown && move(1) },
-    { sep: true }, (() => { const all = itemSel().includes(id) ? itemSel() : [id]; return { t: all.length > 1 ? `Remove ${all.length} Items from Playlist` : 'Remove from Playlist', f: () => removeItems(all) }; })(),
+    { t: pk.length > 1 ? `Move ${pk.length} Up` : 'Move Up', dim: edgeUp, app: moves, f: () => !edgeUp && move(-1) }, { t: pk.length > 1 ? `Move ${pk.length} Down` : 'Move Down', dim: edgeDown, app: moves, f: () => !edgeDown && move(1) },
+    { sep: true }, (() => { const all = itemSel().includes(id) ? itemSel() : [id]; return { t: all.length > 1 ? `Remove ${all.length} Items from Playlist` : 'Remove from Playlist', app: 'change', f: () => removeItems(all) }; })(),
     s && { t: 'Delete Song from Library…', f: () => { const live = state.live && state.on && decks().some(d => d.key === state.live.deck && d.song === s);
       confirmDo(`Delete “${s.title}”?`, `${live ? 'It’s on the screens now; it comes off. ' : ''}It leaves every library; playlists keep its place and show it as missing. This can’t be undone.`, 'Delete', () => mutate(() => { DOC.songs.splice(DOC.songs.indexOf(s), 1); DOC.libraries.forEach(l => { l.songs = l.songs.filter(x => x !== s.id); }); if (live) clear('slide'); })); } }];
 };
@@ -1580,7 +1605,7 @@ function removeItems(ids) { const p = playlist(), gone = p.items.filter(i => ids
   if (state.live && ids.includes(state.live.deck)) state.heldDeck = deckByKey(state.live.deck);      // it stays on screen, and Space and the arrows go on through it
   mutate(() => { p.items = p.items.filter(i => !ids.includes(i.id)); if (ids.includes(state.openItem)) state.openItem = null; }); state.itemPick = gone.map(i => i.id);
    }
-A.fillSlot = ([id]) => pickSong('Choose a song', sid => { if (playlist().items.some(x => x.song === sid && x.id !== id)) return refuse(`${songById(sid).title} is already in ${playlist().name}.`); mutate(() => { itemById(id).song = sid; }); });
+A.fillSlot = ([id]) => pickSong('Choose a song', sid => { if (playlist().items.some(x => x.song === sid && x.id !== id)) return refuse(`${songById(sid).title} is already in ${playlist().name}.`); fillItem(id, { song: sid }); }, APP_KEEPS);
 
 /* ───────── songs ───────── */
 function parseSongText(text) {
@@ -1696,9 +1721,9 @@ function songLook(s) { return [
 // From a playlist's item, the song's menu leaves that playlist out of Add to Playlist (the owner: "there shouldnt be an option
 // to add it to the playlist its already in"); from a library, every playlist is offered.
 M.song = ([id, inPl, itemId]) => { const s = songById(id), pk = itemId && itemSel().includes(itemId) ? itemSel().map(x => (itemById(x) || {}).song).filter(Boolean) : [id]; return [
-  DOC.playlists.every(p => p.id === inPl) ? { t: 'Add to New Playlist…', f: () => ask('New playlist', 'Name', '', v => { mutate(() => { DOC.playlists.push({ id: newId('pl'), name: v, items: pk.map(sid => ({ id: newId('it'), kind: 'song', song: sid })) }); }); toast(`Added ${pk.length > 1 ? pk.length + ' songs' : s.title} to ${v}.`); }, { placeholder: 'Sunday Evening' }) } :
-  { t: 'Add to Playlist', sub: [...DOC.playlists.filter(p => p.id !== inPl).map(p => ({ t: p.name + (p.items.some(x => x.song === id) ? ' · in it already' : ''), f: () => { mutate(() => { pk.forEach(sid => p.items.push({ id: newId('it'), kind: 'song', song: sid })); }); toast(pk.length > 1 ? `Added ${pk.length} songs to ${p.name}.` : `Added ${s.title} to ${p.name}.`); } })), { sep: true },
-    { t: 'New Playlist…', f: () => ask('New playlist', 'Name', '', v => mutate(() => { DOC.playlists.push({ id: newId('pl'), name: v, items: [{ id: newId('it'), kind: 'song', song: id }] }); toast(`Made ${v} with ${s.title} in it`); }), { placeholder: 'Sunday Evening' }) }] },
+  DOC.playlists.every(p => p.id === inPl) ? { t: 'Add to New Playlist…', app: 'change', f: () => ask('New playlist', 'Name', '', v => playlistNewWith(v, pk), newName({ placeholder: 'Sunday Evening' })) } :
+  { t: 'Add to Playlist', sub: [...DOC.playlists.filter(p => p.id !== inPl).map(p => ({ t: p.name + (p.items.some(x => x.song === id) ? ' · in it already' : ''), app: 'change', f: () => songsInto(p.id, pk) })), { sep: true },
+    { t: 'New Playlist…', app: 'change', f: () => ask('New playlist', 'Name', '', v => playlistNewWith(v, [id]), newName({ placeholder: 'Sunday Evening' })) }] },
   { t: 'Libraries', sub: DOC.libraries.map(l => ({ t: l.name, on: l.songs.includes(id), f: () => mutate(() => { l.songs.includes(id) ? l.songs.splice(l.songs.indexOf(id), 1) : l.songs.push(id); }) })) },
   { sep: true },
   { t: 'Rename', f: () => { const d = decks().find(x => x.song && x.song.id === s.id && x.key === state.openItem) || decks().find(x => x.song && x.song.id === s.id);      // on its title bar, else its row in the list
@@ -1881,7 +1906,7 @@ function renderShowCentre() {
   const ds = decks();
   put('slides', ds.length ? [ds.map(deckHTML), html`<i class="sh-tail" aria-hidden="true"></i>`] : state.src.type === 'pl'
     ? html`<div class="sh-empty"><b>${playlist().name} is empty</b><span>A playlist is the running order of a service: songs, Bible passages, pictures and videos, in the order they come.</span>
-        <div><button class="btn primary" data-a="emptyAdd:song">${I.plus} Add a song</button>${onApp() ? '' : html`<button class="btn" data-a="emptyAdd:passage">Add a Bible passage</button>`}<button class="btn" data-a="emptyAdd:header">Add a header</button>${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div></div>`
+        ${!hasMenu('addItem') ? '' : html`<div><button class="btn primary" data-a="emptyAdd:song">${I.plus} Add a song</button>${onApp() ? '' : html`<button class="btn" data-a="emptyAdd:passage">Add a Bible passage</button>`}<button class="btn" data-a="emptyAdd:header">Add a header</button>${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div>`}</div>`
     : html`<div class="sh-empty"><b>No song is open</b><span>${librarySongs().length ? 'Pick a song on the left to see its slides.' : 'This library has no songs yet.'}</span><div><button class="btn primary" data-a="newSong">${I.plus} New song</button>${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div></div>`);
   sizeTail();
   if (state.mediaLook === 3) put('foot', '');
@@ -2028,7 +2053,7 @@ M.media = ([id]) => { const m = mediaById(id), d = decks().find(x => x.key === s
   m.video && state.vidLook === 'c' && state.mediaOn === m.id && { t: `End Here Every Time (${mmss(state.video.pos)})`, f: () => A.vidMark(['out']) },
   m.video && state.vidLook === 'c' && (m.in || m.out) && { t: `Play the Whole Video (now ${mmss(m.in || 0)} to ${mmss(m.out || m.length)})`, f: () => mutate(() => { m.in = 0; m.out = 0; }) },
   !(typeof REMOTE_MODE !== 'undefined' && REMOTE_MODE) && { t: `When It Starts and Ends…${(m.starts || []).length + (m.ends || []).length ? ` (${(m.starts || []).length + (m.ends || []).length})` : ''}`, f: () => mediaActsSheet(id) },
-  state.src.type === 'pl' && { t: `Add to Playlist “${playlist().name}”`, f: () => addItem({ kind: 'media', media: id }) },
+  state.src.type === 'pl' && { t: `Add to Playlist “${playlist().name}”`, app: 'change', f: (into => () => addItem({ kind: 'media', media: id }, into))(playlist().id) },
   d && { t: `Add to “${d.song.title}” as a Slide`, f: () => mutate(() => { d.song.slides.push(slide('', '', '', { media: id, label: m.name, objects: [] })); }) },
   { t: 'Media Playlists', sub: DOC.mediaPlaylists.map(p => ({ t: p.name, on: p.items.includes(id), f: () => mutate(() => { p.items.includes(id) ? p.items.splice(p.items.indexOf(id), 1) : p.items.push(id); }) })) },
   // by keyboard or menu, the same move as a drag: one place at a time, greyed at either end
@@ -5613,28 +5638,35 @@ document.addEventListener('dragend', e => {
   if (d && Math.hypot(e.clientX - d.x, e.clientY - d.y) > 10) return;      // it really was dragged, then brought back: that is a change of mind, not a click
   if (d && d.home && d.el.isConnected && d.el.dataset.a) act(d.el.dataset.a, d.el, e);      // a sloppy click: it ended on the thing it started on
 });
+// A drop that changes a playlist is one of its changes (show.js); true when it was one. A song from the catalog joins the library first.
+function listDrop(t, d) {
+  const items = state.src.type === 'pl' ? playlist().items : [], at = id => items.findIndex(i => i.id === id) + (t.after ? 1 : 0), joined = key => { let j; mutate(() => { j = catJoin(key); }); return j; };
+  if (t.what === 'moveItem') { const ids = itemSel().includes(d.args[0]) ? itemSel() : [d.args[0]];      // the picked items move together, in their order, to the one line
+    if (!ids.includes(t.to)) moveItems(ids, items.slice(0, at(t.to)).filter(i => !ids.includes(i.id)).length); return true; }
+  if (t.what === 'songTo' && t.type === 'pl') { const ids = state.songPick.includes(d.args[0]) ? state.songPick : [d.args[0]]; state.songPick = [];
+    songsInto(t.id, ids.map(id => id.startsWith('wla-') ? joined(id.slice(4)).id : id)); return true; }
+  if (t.what === 'mediaAfterItem') { addItem({ kind: 'media', media: d.args[0] }, undefined, at(t.to) + 1); return true; }
+  if (t.what === 'mediaInSlot') { fillItem(t.id, { media: d.args[0] }); return true; }
+  if (t.what === 'findToItem' || t.what === 'findInSlot') {      // a slide found by its words brings its whole song. The search and its results stay, for the next one, and the
+    // view stays on what is open: the new item flashes where it landed and opens when clicked (the owner, 26 November)
+    let [kind, ...a] = d.args; if (kind === 'cat') { const j = joined(a[0]); kind = 'song'; a = [j.id]; if (j.from.with) toast(`“${j.title}” is in your library now, with its ${CATALOG.langs[j.from.with].en} version below`); }
+    if (t.what === 'findInSlot') fillItem(t.to, { song: a[0] });
+    else addItem(kind === 'song' ? { kind: 'song', song: a[0] } : { kind: 'passage', passage: { book: a[0], chapter: +a[1], from: +a[2], to: +a[3] } }, undefined, at(t.to));
+    renderFind(); $('find').blur(); return true; }      // the words and results stay, but the box gives up the keyboard: Space, the arrows and a clicker run the show at once (the app, 27 November)
+  return false;
+}
 document.addEventListener('drop', e => {
   const t = dropFor(e.target, e), d = dragging; if (!t) return; if (t.what === 'stay') return e.preventDefault();      // not a place to drop: the drag's end decides what happens
   dragging = null; clearDropMarks(); if (d) d.el.classList.remove('drag-src'); document.body.classList.remove('is-dragging', 'is-dragging-song', 'is-dragging-find'); pointerHeld = false; e.preventDefault();
+  if (listDrop(t, d)) return flushRender();
   mutate(() => {
     if (t.what === 'moveSlide') {       // the picked slides move together, in their order; the slide on screen stays on screen
       const key = d.args[0], from = +d.args[1], sl = deckByKey(key).song.slides, idx = targets(key, from), moving = idx.map(i => sl[i]), before = sl[t.to];
       if (moving.includes(before)) return;
       [...idx].reverse().forEach(i => sl.splice(i, 1)); sl.splice(sl.indexOf(before) + (t.after ? 1 : 0), 0, ...moving); state.picked = { deck: null, set: [] };
     }
-    if (t.what === 'moveItem') {      // the picked items move together, in their order, to the one line
-      const items = playlist().items, ids = itemSel().includes(d.args[0]) ? itemSel() : [d.args[0]], moving = items.filter(i => ids.includes(i.id)), before = byId(items, t.to);
-      if (moving.includes(before)) return; moving.forEach(it => items.splice(items.indexOf(it), 1)); items.splice(items.indexOf(before) + (t.after ? 1 : 0), 0, ...moving); }
-    if (t.what.startsWith('find')) {      // a slide found by its words brings its whole song. The search and its results stay, for the next one, and the
-      // view stays on what is open: the new item flashes where it landed and opens when clicked (the owner, 26 November)
-      let [kind, ...a] = d.args; if (kind === 'cat') { const j = catJoin(a[0]); kind = 'song'; a = [j.id]; if (j.from.with) toast(`“${j.title}” is in your library now, with its ${CATALOG.langs[j.from.with].en} version below`); }      // from the catalog: it joins the library as it goes in
-      const item = () => kind === 'song' ? { id: newId('it'), kind: 'song', song: a[0] } : { id: newId('it'), kind: 'passage', passage: { book: a[0], chapter: +a[1], from: +a[2], to: +a[3] } };
-      const name = kind === 'song' ? songById(a[0]).title : `${a[0]} ${a[1]}:${a[2]}${a[3] !== a[2] ? '-' + a[3] : ''}`;
-      if (t.what === 'findToItem') { const items = playlist().items, it = item(); items.splice(items.indexOf(byId(items, t.to)) + (t.after ? 1 : 0), 0, it); dropFlash(it.id); }
-      if (t.what === 'findInSlot') { const it = byId(playlist().items, t.to); it.song = a[0]; dropFlash(it.id); }
-      if (t.what === 'findTo' && t.type === 'pl') { const p = byId(DOC.playlists, t.id); p.items.push(item()); toast(`Added ${name} to ${p.name}.`); }
-      if (t.what === 'findTo' && t.type === 'lib') { const l = byId(DOC.libraries, t.id); if (!l.songs.includes(a[0])) l.songs.push(a[0]); toast(`Added ${name} to ${l.name}.`); }
-      renderFind(); $('find').blur(); }      // the words and results stay, but the box gives up the keyboard: Space, the arrows and a clicker run the show at once (the app, 27 November)
+    if (t.what === 'findTo') { let [kind, id] = d.args; if (kind === 'cat') id = catJoin(id).id;      // into the library listed
+      const l = byId(DOC.libraries, t.id); if (!l.songs.includes(id)) l.songs.push(id); toast(`Added ${songById(id).title} to ${l.name}.`); renderFind(); $('find').blur(); }
     if (t.what === 'moveEdTile') {      // templates (within the set shown), props, stage layouts and themes, as slides are
       const [kind, id] = d.args, th = edTarget().theme, L = { tpl: th && th.templates, prop: DOC.props, layout: DOC.stageLayouts, theme: DOC.themes }[kind];
       if (L) { const it = byId(L, id), before = byId(L, t.to); if (kind === 'theme' && before && before.builtIn && !t.after) return; if (it && before && it !== before) { L.splice(L.indexOf(it), 1); L.splice(L.indexOf(before) + (t.after ? 1 : 0), 0, it); } } }
@@ -5644,14 +5676,11 @@ document.addEventListener('drop', e => {
     if (t.what === 'moveStep') { const st = byId(DOC.macros, d.args[0]).steps, from = +d.args[1]; let to = t.to + (t.after ? 1 : 0); if (from < to) to--; st.splice(to, 0, st.splice(from, 1)[0]); }
     if (t.what === 'moveTrack') { const pl = byId(DOC.audio, d.args[0]), from = +d.args[1]; let to = t.to + (t.after ? 1 : 0); if (from < to) to--; trackMove(pl, from, to); }
     if (t.what === 'songTo') { const ids = (state.songPick.includes(d.args[0]) ? state.songPick : [d.args[0]]).map(id => id.startsWith('wla-') ? catJoin(id.slice(4)).id : id);      // a catalog song joins the library as it goes
-      if (t.type === 'pl') { const p = byId(DOC.playlists, t.id); ids.forEach(id => p.items.push({ id: newId('it'), kind: 'song', song: id })); toast(ids.length > 1 ? `Added ${ids.length} songs to ${p.name}.` : `Added ${songById(ids[0]).title} to ${p.name}.`); }
-      else { const l = byId(DOC.libraries, t.id); ids.forEach(id => { if (!l.songs.includes(id)) l.songs.push(id); }); toast(ids.length > 1 ? `Added ${ids.length} songs to ${l.name}.` : `Added ${songById(ids[0]).title} to ${l.name}.`); }
+      const l = byId(DOC.libraries, t.id); ids.forEach(id => { if (!l.songs.includes(id)) l.songs.push(id); }); toast(ids.length > 1 ? `Added ${ids.length} songs to ${l.name}.` : `Added ${songById(ids[0]).title} to ${l.name}.`);
       state.songPick = []; }
     if (t.what === 'mediaOnSlide') targets(t.key, t.s).forEach(i => { deckByKey(t.key).song.slides[i].media = d.args[0]; });
     if (t.what === 'mediaSlideAt') { const m = mediaById(d.args[0]), sl = deckByKey(t.key).song.slides, by = sl[t.s], ns = slide(by.group, '', '', { media: m.id, label: mediaLabel(m), objects: [] });      // it joins the group of the slide it lands beside, so an arrangement sings it there
       sl.splice(t.s + (t.after ? 1 : 0), 0, ns); state.picked = { deck: null, set: [] }; state.flash = ns.id; setTimeout(() => { if (state.flash === ns.id) { state.flash = null; render(); } }, 1400); }
-    if (t.what === 'mediaAfterItem') { const items = playlist().items; items.splice(items.indexOf(byId(items, t.to)) + 1, 0, { id: newId('it'), kind: 'media', media: d.args[0] }); }
-    if (t.what === 'mediaInSlot') { const it = byId(playlist().items, t.id); it.kind = 'media'; it.media = d.args[0]; delete it.song; }
     if (t.what === 'mediaAsSlide') { const m = mediaById(d.args[0]); deckByKey(t.key).song.slides.push(slide('', '', '', { media: m.id, label: m.name, objects: [] })); }
   });
 });
@@ -9253,8 +9282,9 @@ UI.set(window.SP_LANGUAGE || new URLSearchParams(location.search).get('uilang') 
 // Served by the app, the page starts here (window.SP_REMOTE). In the prototype, ?remote=fixture plays the app's captured
 // samples through a stand-in socket, so the checks can run it without an app.
 //
-// Running the show works from here. Changing songs, playlists or settings is done at the computer for now: the app's Undo
-// doesn't cover changes from a page yet (step 2 of the API), and this page never changes the app's data behind its back.
+// Running the show works from here, and so does arranging the playlists; a song's words and the settings are changed at the
+// computer for now. Every change goes to the app through remoteChange, and this page shows it once the app has made it. The page
+// has no Undo of its own yet, so what takes something away asks first.
 
 const REMOTE_MODE = window.SP_REMOTE === true ? 'app' : window.SP_REMOTE === 'fixture' || new URLSearchParams(location.search).get('remote') === 'fixture' ? 'fixture' : null;
 const REMOTE = { uploads: [], queue: [], lastStep: 0, libs: {}, on: false, mode: null, socket: null, epoch: null, version: 0, parts: {}, you: null, offset: 0, nextId: 1, waiting: new Map(), overdue: new Set(), clock: null, heard: 0, since: 0, retry: 500,
@@ -9564,6 +9594,7 @@ function remotePlaylists() {
   // same through a language switch; commands name it by its number (the app refuses the stored name while it shows another)
   const shown = x => (typeof x.label === 'string' && x.label) || x.name;
   DOC.playlists = (P.playlists || []).map(p => ({ id: nameId('rpl', p.name), name: shown(p), num: p.number, rev: p.rev, orderRev: p.order_rev, front: !!p.front, items: p.front ? frontItems : [], count: !p.front && Number.isInteger(p.items) ? p.items : undefined }));      // count: for a playlist that is not open, what the app says is in it (headers counted too: the app sends one number); the open one counts its own rows
+  REMOTE.listNames = { ...REMOTE.listNames, ...Object.fromEntries(DOC.playlists.map(p => [p.id, p.name])) };      // one renamed or deleted since is still named to the app, which says what became of it
   DOC.songCount = Number.isInteger((P.library || {}).songs) ? P.library.songs : undefined;      // and how many songs the library has, however many the page has read
   if (!DOC.playlists.length) DOC.playlists = [{ id: nameId('rpl', front.name || ''), name: shown(front) || 'Playlist', front: true, items: frontItems }];
   const libSongs = remoteLibrarySongs();
@@ -9756,7 +9787,7 @@ function remoteSliders() { if (remoteSliders.done) return; remoteSliders.done = 
 // All Songs: the app's list, each song with its own id (asked for when All Songs is opened, and again when the library changes)
 function remoteFetchSongs() {
   const rev = (REMOTE.parts.library || {}).rev;
-  remoteSend(['songs'], true).then(r => {
+  return remoteSend(['songs'], true).then(r => {
     if (!r.ok || !Array.isArray(r.data)) return;
     REMOTE.library = { rev, songs: r.data.filter(x => x && okId(x.id)).map(x => ({ id: x.id, num: x.number, title: x.title })) };
     remotePlaylists(); fixState(); render();
@@ -9862,8 +9893,11 @@ remoteWrap('toast', (orig, ...a) => { if (!REMOTE.refusedNow) return orig(...a);
 // A sheet that could only end in that sentence says it at once, instead of asking for a name first (14 December: the app's
 // test found the import sheet; these are its kin). None of them leads to anything the app is sent. The page's own
 // question, signing out, asks through the real one.
-const remoteConfirm = confirmDo, remoteAsk = ask;
-for (const name of ['ask', 'confirmDo', 'pickSong']) remoteWrap(name, () => refuse(AT_THE_COMPUTER));
+// One whose answer the app is sent says so itself (APP_KEEPS, its last argument).
+const remoteConfirm = confirmDo, remoteAsk = ask, appKeeps = a => !!a.length && !!a[a.length - 1] && a[a.length - 1].app === true;
+for (const name of ['ask', 'confirmDo']) remoteWrap(name, (orig, ...a) => appKeeps(a) && remoteMay('change') ? orig(...a) : refuse(AT_THE_COMPUTER));
+remoteWrap('pickSong', (orig, ...a) => { if (!appKeeps(a) || !remoteMay('change')) return refuse(AT_THE_COMPUTER); if (REMOTE.library) return orig(...a);      // every song of the library, read first if it wasn't yet
+  remoteFetchSongs().then(() => REMOTE.library ? orig(...a) : refuse('SoftPresenter said no.')); });
 remoteWrap('renameInPlace', () => { refuse(AT_THE_COMPUTER); return true; });      // a name is not opened for typing either (true: it was dealt with, so no sheet is asked for)
 remoteWrap('slideOp', () => refuse(AT_THE_COMPUTER));      // a slide's words aren't all here, so it isn't copied from here either
 remoteWrap('exportSheet', () => refuse('Exporting is done at the computer for now.'));
@@ -9912,11 +9946,49 @@ function remoteLines(items) {
   return out;
 }
 // The things that have a menu here (their ⋯ shows). Of the others every line is done at the computer.
-const remoteHasMenu = kind => kind === 'media' || (kind === 'importMenu' ? atBox() : ['song', 'item'].includes(kind) && pageRole() !== 'buttons');
+const remoteHasMenu = kind => kind === 'media' || (kind === 'importMenu' ? atBox() : ['song', 'item', 'pl', 'addItem'].includes(kind) && pageRole() !== 'buttons');
 // (wrapped when the page starts as a remote: some are defined after this file)
 function remoteMenus() { if (remoteMenus.done) return; remoteMenus.done = true;
   for (const kind of ['song', 'item', 'slide', 'pl', 'lib', 'addItem', 'media', 'mediaSrc', 'transAll', 'version', 'importMenu', 'track', 'audioPl', 'message', 'prop', 'timer', 'macro']) {
     const orig = M[kind]; M[kind] = args => REMOTE.on ? remoteLines(orig(args)) : orig(args); } }
+/* ───────── the playlists ───────── */
+// What show.js does to a playlist is a command of the app's here. An item goes by its own id, so it is that item wherever it has
+// been moved to; a playlist by its name, or by its number and the order it was read in when two share a name; a place is counted in
+// the playlist as this page shows it, and the app refuses it when that has changed.
+const remoteItem = id => { const it = byId((frontPl() || {}).items || [], id); return it ? it.uid || String(it.num) : /^ru/.test(id) ? id.slice(2) : ''; };
+const remoteItems = ids => ids.length === 1 ? [remoteItem(ids[0])] : ids.map(remoteItem).map(x => /^\d{1,5}$/.test(x) ? x : '#' + x);
+const remoteList = id => { const p = byId(DOC.playlists, id); if (!p) return { name: (REMOTE.listNames || {})[id] || '', rev: [] };      // gone since: the app says so
+  const same = DOC.playlists.filter(x => x.name.trim().toLowerCase() === p.name.trim().toLowerCase()).length > 1 && Number.isSafeInteger(p.num) && okId(p.orderRev);
+  return same ? { name: String(p.num), rev: ['--rev', p.orderRev] } : { name: p.name, rev: [] }; };
+const remoteSongIds = songs => songs.map(id => songById(id)).map(s => s && (s.appId || s.num)).filter(Boolean).map(String);
+// A sheet that asked for a name stays, with what was typed, until the app has taken it (false: see ask).
+const remoteFromSheet = change => { const sheet = state.sheet; change.then(r => { if (r.ok && sheet && state.sheet === sheet) closeSheet(); }); return false; };
+remoteWrap('playlistNew', (orig, name) => remoteFromSheet(remoteChange(['playlist', 'new', name])));      // it isn't opened: that would put it in front at the computer too
+remoteWrap('playlistRename', (orig, id, name) => { const p = byId(DOC.playlists, id), l = remoteList(id); if (p && p.name === name) return; return remoteFromSheet(remoteChange(['playlist', 'rename', l.name, 'to', name, ...l.rev], ['playlists'])); });
+remoteWrap('playlistDelete', (orig, id) => { const p = byId(DOC.playlists, id), seen = remoteSeen(['playlists']); if (!p) return; if (!remoteMay('password')) return refuse(AT_THE_COMPUTER);
+  remoteConfirm(`Delete “${p.name}”?`, 'Its songs stay in the library.', 'Delete', () => { const now = byId(DOC.playlists, id), l = remoteList(id); remoteChange(['playlist', 'delete', l.name, ...l.rev], now && now.rev === p.rev ? ['playlists'] : seen); }); });      // changed while it was asked: refused, and looked at again
+async function remoteSongsInto(name, songs) { const said = []; let r = { ok: true };
+  for (const song of songs) { const l = name(); r = await remoteChange(['playlist', 'add', song, 'to', l.name, ...l.rev], ['playlists']); if (!r.ok) break; if (r.text) said.push(r.text); }
+  if (said.length) toast(said.join(' ')); return r; }
+remoteWrap('songsInto', (orig, id, songs) => { const ids = remoteSongIds(songs); if (!ids.length) return refuse(AT_THE_COMPUTER); remoteSongsInto(() => remoteList(id), ids); });
+remoteWrap('playlistNewWith', (orig, name, songs) => { const ids = remoteSongIds(songs); if (!ids.length) return refuse(AT_THE_COMPUTER);
+  return remoteFromSheet(remoteChange(['playlist', 'new', name]).then(r => { if (r.ok) remoteSongsInto(() => ({ name, rev: [] }), ids); return r; })); });
+// Into the playlist in front, at its place; or, when another has been put in front while a sheet was open, at the end of the one meant
+remoteWrap('addItem', (orig, it, into = (playlist() || {}).id, at) => {
+  const f = frontPl() || {}, front = f.id === into, l = remoteList(into), where = front ? ['at', String((at == null ? afterOpen(f) : at) + 1)] : [], mp = it.mp && byId(DOC.mediaPlaylists, it.mp), m = it.media && mediaById(it.media);
+  const what = it.kind === 'song' ? ['add', ...remoteSongIds([it.song])] : it.kind === 'media' ? ['media', m && (REMOTE.mediaById ? m.id : String(m.num || m.name))] : it.kind === 'mediaPlaylist' ? ['media-playlist', mp && mp.id] : ['header', 'placeholder'].includes(it.kind) ? [it.kind, it.name] : [];
+  if (!what[1]) return refuse(AT_THE_COMPUTER);
+  return remoteFromSheet(remoteChange(['playlist', ...what, ...where, ...(front ? [] : [it.kind === 'song' ? 'to' : 'in', l.name, ...l.rev])], [front ? 'playlist' : 'playlists'])); });
+remoteWrap('moveItems', (orig, ids, to) => { remoteChange(['playlist', 'move', ...remoteItems(ids), 'to', String(to + 1)], ['playlist']); });
+remoteWrap('fillItem', (orig, id, { song, media }) => { const m = media && mediaById(media), what = media ? ['media', m && (REMOTE.mediaById ? m.id : String(m.num || m.name))] : remoteSongIds([song]);
+  if (!what[what.length - 1]) return refuse(AT_THE_COMPUTER); remoteChange(['playlist', 'fill', remoteItem(id), 'with', ...what]); });
+// The computer takes items out at once, since its Undo puts them back; here it is asked
+remoteWrap('removeItems', (orig, ids) => { if (!remoteMay('change')) return refuse(AT_THE_COMPUTER);
+  const gone = playlist().items.filter(i => ids.includes(i.id)), named = gone.map(i => (decks().find(d => d.key === i.id) || {}).title || i.name || ''); if (!gone.length) return;
+  remoteConfirm('Remove from Playlist', html`<span class="rm-content">${named.join(', ')}</span>`, 'Remove', () => { remoteChange(['playlist', 'remove', ...remoteItems(gone.map(i => i.id))]); }); });
+// Only what these take can be dropped: items and songs, pictures and videos, in the playlists
+remoteWrap('dropFor', (orig, ...a) => { const t = orig(...a); if (!t || t.what === 'stay' || !remoteMay('change')) return null;
+  return ['moveItem', 'mediaAfterItem', 'mediaInSlot'].includes(t.what) || (t.what === 'songTo' && t.type === 'pl') || (['findToItem', 'findInSlot'].includes(t.what) && dragging.args[0] === 'song') ? t : null; });
 /* What a Room box takes from its phone, and from a page signed in with its password, though nobody is at its computer to do it: how loud
    videos play, a song's theme, transition and loop, a new song and a new audio playlist. The app says which it is (you.room_box) and
    decides; at an ordinary computer each still says where it is done. */
@@ -10262,8 +10334,8 @@ const PH_SET = ['Screens', 'AirPlay', 'Sound', 'Slides', 'Language', 'Integratio
 function phSetMark() { for (const b of document.querySelectorAll('#left [data-a^="section:"]')) b.classList.toggle('ph-not', !PH_SET.includes(b.dataset.a.slice(8))); for (const g of document.querySelectorAll('#left .st-navg')) g.classList.toggle('ph-not', !g.querySelector('[data-a^="section:"]:not(.ph-not)')); }
 A.phSetBack = () => { if (state.phTab === 'slides') { phGo('playlist'); phSetBackKey(); } else { phSetLeave(); phGo('live'); } };
 { const sec0 = A.section; A.section = (args, el, ev) => { sec0(args, el, ev); if (document.body.classList.contains('ph-set')) { phGo('slides'); phSetBackKey(); const c = document.querySelector('.center'); if (c) c.querySelectorAll('*').forEach(e => { if (e.scrollTop) e.scrollTop = 0; }); } }; }
-// Reorder or Remove: the service's items as rows with Up, Down and Remove. Undo takes a change back, and the row says so.
-A.phEdit = () => { if (phAtComputer()) return; state.phEdit = !state.phEdit; document.body.classList.toggle('ph-editing', !!state.phEdit); state.phEditUndo = 0; phEditDraw(); };
+// Reorder or Remove: the service's items as rows with Up, Down and Remove. Undo takes a change back (in the sample).
+A.phEdit = () => { if (onApp() && !remoteMay('change') && phAtComputer()) return; state.phEdit = !state.phEdit; document.body.classList.toggle('ph-editing', !!state.phEdit); state.phEditUndo = 0; phEditDraw(); };
 function phEditDraw() {
   document.body.classList.toggle('ph-editing', !!state.phEdit && state.src.type === 'pl');
   if (!state.phEdit || state.src.type !== 'pl') { const e = $('phEdit'); if (e) e.remove(); return; }
@@ -10273,8 +10345,10 @@ function phEditDraw() {
     ${items.length ? items.map((it, n) => html`<div class="ph-ed-row ${it.kind === 'header' ? 'head' : ''}"><span class="t rm-content">${nameOf(it)}</span>
       <button data-a="phMove:${it.id},-1" aria-label="Move up" ${{ disabled: n === 0 }}><span aria-hidden="true">↑</span></button><button class="dn" data-a="phMove:${it.id},1" aria-label="Move down" ${{ disabled: n === items.length - 1 }}><span aria-hidden="true">↓</span></button><button class="rm" data-a="phRemove:${it.id}">Remove</button></div>`) : html`<p class="ui-p">Nothing in this service yet.</p>`}`);
 }
-A.phMove = ([id, by]) => { const L = playlist().items, i = L.findIndex(x => x.id === id), j = i + +by; if (i < 0 || j < 0 || j >= L.length) return; mutate(() => { const [x] = L.splice(i, 1); L.splice(j, 0, x); }); state.phEditUndo = (state.phEditUndo || 0) + 1; phEditDraw(); };
-A.phRemove = ([id]) => { removeItems([id]); state.itemPick = []; state.phEditUndo = (state.phEditUndo || 0) + 1; render(); phEditDraw(); };      // never the song itself: it stays in the library
+// (On a page that runs the app nothing here takes a change back, so there is no Undo and the app is asked before one is taken out.)
+const phEditDid = () => { if (!onApp()) state.phEditUndo = (state.phEditUndo || 0) + 1; };
+A.phMove = ([id, by]) => { const L = playlist().items, i = L.findIndex(x => x.id === id), j = i + +by; if (i < 0 || j < 0 || j >= L.length) return; moveItems([id], j); phEditDid(); phEditDraw(); };
+A.phRemove = ([id]) => { removeItems([id]); if (onApp()) return; state.itemPick = []; phEditDid(); render(); phEditDraw(); };      // never the song itself: it stays in the library
 A.phEditUndo = () => { if (!state.phEditUndo) return; A.undo(); state.phEditUndo--; render(); phEditDraw(); };
 // Edit on the slides page: while it is on, tapping a slide opens its words to change and nothing goes on screen.
 A.phWords = () => { if (!state.phWords && phAtComputer()) return; state.phWords = !state.phWords; document.body.classList.toggle('ph-words-edit', !!state.phWords); const k = document.querySelector('.ph-edkey'); if (k) { k.classList.toggle('on', !!state.phWords); k.setAttribute('aria-pressed', String(!!state.phWords)); k.textContent = state.phWords ? 'Done' : 'Edit'; } };
@@ -10567,6 +10641,7 @@ const PH_NARROW = matchMedia(PH_QUERY);
 
 /* ───────── typing ───────── */
 const TYPED = {
+  pickFilter: v => { if (!$('pickList')) return; state.sheet.filter = v; put('pickList', pickRows()); },
   quickDraft: v => { state.quickDraft = v; }, stageDraft: v => { state.stageDraft = v; },      // words half typed on the Messages plate are kept through a redraw (on the remote page the app's changes redraw it at any moment)
   find: () => renderFind(),
   filter: (v, el) => { state.filter = v; renderShowLeft(); const f = document.querySelector('[data-i="filter"]'); f.focus(); f.setSelectionRange(v.length, v.length); },

@@ -574,6 +574,79 @@
       NOTES.shift(); renderNote();
     } finally { delete sock.send; if (state.sheet) closeSheet(); }
   });
+  await run('The playlists', async () => {
+    const was = { playlist: REMOTE.parts.playlist, playlists: REMOTE.parts.playlists, bin: REMOTE.parts.bin, live: REMOTE.parts.live }, P = was.playlist, uid = n => P.items[n - 1].uid, key = n => 'ru' + uid(n), rev = '00aa00aa00aa00aa';
+    const change = parts => remoteTake({ type: 'change', version: REMOTE.version + 1, parts }), sock = REMOTE.socket, real = sock.send.bind(sock), got = [], hint = () => (q('#hint') || {}).textContent || '';
+    const pls = more => [...was.playlists.map(p => ({ ...p, order_rev: rev })), { front: false, items: 2, name: 'Friday to Sunday, at 7', number: 3, rev: 'f1', order_rev: rev }, ...(more || [])];
+    let answer = null;      // what the app says next; without one, that it is done, after sending what it changed
+    sock.send = text => { const m = JSON.parse(text); if (m.type !== 'command' || m.args[0] !== 'playlist' || m.args.length < 3 || m.args[1] === 'open') return real(text); got.push(m); if (answer !== 'wait') remoteTake({ type: 'reply', id: m.id, reply: answer || { ok: true, text: `Done: ${m.args.join(' ')}` } }); };
+    const line = (items, name) => items.find(i => i && i.t && i.t.startsWith(name)), sent = async f => { const i = got.length; f(); await wait(20); return got.slice(i); }, words = ms => ms.map(m => m.args.join(' ')).join(' | '), counts = m => m.expect ? m.expect.parts.join() : '';
+    const button = name => all('#sheet button').find(b => b.textContent.trim() === name), type = v => { $('askVal').value = v; click(button('OK')); }, on = () => JSON.stringify([state.live, state.on && state.on.title, state.mediaOn]);
+    const made = () => JSON.stringify(DOC.playlists.map(p => [p.name, p.items.map(i => i.id)])), other = () => DOC.playlists.find(p => p.name === 'Friday to Sunday, at 7'), n0 = NOTES.length;
+    try {
+      change({ playlists: pls() }); await until(() => !!REMOTE.library || (remoteFetchSongs(), false)); const page0 = made(), shown = on(); let s;
+      // moving: a place counted in the playlist as this page shows it
+      s = await sent(() => line(M.item([key(3)]), 'Move Up').f()); ok('Move Up sends the item, by its own id, to the place before', words(s) === `playlist move ${uid(3)} to 2` && counts(s[0]) === 'playlist');
+      s = await sent(() => line(M.item([key(3)]), 'Move Down').f()); ok('Move Down to the one after', words(s) === `playlist move ${uid(3)} to 4`);
+      ok('the first goes no higher and the last no lower', line(M.item([key(1)]), 'Move Up').dim && line(M.item([key(6)]), 'Move Down').dim);
+      state.itemPick = [key(2), key(3)]; s = await sent(() => line(M.item([key(2)]), 'Move 2 Down').f()); ok('two picked move together', words(s) === `playlist move #${uid(2)} #${uid(3)} to 3`);
+      state.itemPick = [key(2), key(5)]; ok('two with others between them aren’t pushed together by one press', !line(M.item([key(2)]), 'Move 2')); state.itemPick = [];
+      // dragging
+      const drop = (from, to, after) => listDrop({ what: 'moveItem', to, after }, { args: [from] });
+      s = await sent(() => drop(key(2), key(5), true)); ok('an item dragged down lands where the line showed', words(s) === `playlist move ${uid(2)} to 5`);
+      s = await sent(() => drop(key(5), key(2), false)); ok('and up', words(s) === `playlist move ${uid(5)} to 2`);
+      s = await sent(() => listDrop({ what: 'mediaAfterItem', to: key(2) }, { args: [DOC.media[0].id] })); ok('a picture dropped on an item goes in after it', words(s) === `playlist media ${REMOTE.mediaById ? DOC.media[0].id : DOC.media[0].num} at 3` && counts(s[0]) === 'playlist');
+      { const row = q(`#left [data-drag="item:${key(5)}"]`), tile = q(`#slides [data-drag="slide:${HK()},1"]`), from = el => ({ ...dragOf(el), el }); if (row && tile) {
+        dragging = from(q(`#left [data-drag="item:${key(2)}"]`)); const a = dropFor(row, { clientY: 0 }); dragging = from(q(`#slides [data-drag="slide:${HK()},0"]`)); const b = dropFor(tile, {}); dragging = null;
+        ok('an item can be dropped among the items, and a slide nowhere: its order isn’t changed from here', !!a && a.what === 'moveItem' && b === null); } }
+      // adding, right after the open item
+      state.openItem = key(2); ok('Add to Playlist offers what the app takes from here', M.addItem().filter(i => i.t).map(i => i.t).filter(x => x !== 'A media playlist').join('|') === 'A song…|A header…|A placeholder…|A picture or video');
+      line(M.addItem(), 'A song').f(); await until(() => !!state.sheet); ok('a song is picked from the whole library', all('#pickList .rowbtn').length === REMOTE.library.songs.length && !/0 slides/.test(q('#sheet').textContent));
+      { const f = q('#sheet .search'); f.value = 'harb'; f.dispatchEvent(new Event('input', { bubbles: true })); ok('narrowed by what is typed', all('#pickList .rowbtn').length === 1 && /Harbour Lights/.test(q('#pickList').textContent)); }
+      s = await sent(() => click(q('#pickList .rowbtn'))); ok('and goes in right after the open item', words(s) === `playlist add ${P.items[1].id} at 3` && counts(s[0]) === 'playlist' && !state.sheet);
+      line(M.addItem(), 'A header').f(); s = await sent(() => type('Offering, at 5')); ok('a header is one name, whatever is in it', s.length === 1 && s[0].args.length === 5 && s[0].args[2] === 'Offering, at 5' && words(s) === 'playlist header Offering, at 5 at 3' && !state.sheet);
+      line(M.addItem(), 'A placeholder').f(); s = await sent(() => type('Sermon')); ok('a placeholder', words(s) === 'playlist placeholder Sermon at 3');
+      s = await sent(() => line(line(M.addItem(), 'A picture or video').sub, DOC.media[0].name).f()); ok('a picture', words(s) === `playlist media ${REMOTE.mediaById ? DOC.media[0].id : DOC.media[0].num} at 3`);
+      s = await sent(() => line(M.media([DOC.media[0].id]), 'Add to Playlist').f()); ok('and the same from the picture’s own menu', words(s) === `playlist media ${REMOTE.mediaById ? DOC.media[0].id : DOC.media[0].num} at 3`);
+      line(M.addItem(), 'A header').f(); change({ playlists: pls().map(p => ({ ...p, front: p.number === 3 })), playlist: { ...P, name: 'Friday to Sunday, at 7', items: [], rev: 'f1' } });
+      s = await sent(() => type('Late')); ok('another playlist put in front meanwhile: it still goes into the one it was meant for', words(s) === 'playlist header Late in Sunday Morning' && counts(s[0]) === 'playlists');
+      change({ playlists: pls(), playlist: P }); state.openItem = key(2);
+      // a placeholder
+      A.fillSlot([key(6)]); await until(() => !!state.sheet); s = await sent(() => click(all('#pickList .rowbtn').find(b => /Morning Hills/.test(b.textContent)))); ok('a placeholder is filled by its own id', words(s) === `playlist fill ${uid(6)} with ${P.items[2].id}`);
+      s = await sent(() => listDrop({ what: 'mediaInSlot', id: key(6) }, { args: [DOC.media[0].id] })); ok('with a picture too', words(s) === `playlist fill ${uid(6)} with media ${REMOTE.mediaById ? DOC.media[0].id : DOC.media[0].num}`);
+      // taking out asks, since this page has no Undo
+      s = await sent(() => line(M.item([key(3)]), 'Remove from Playlist').f()); ok('Remove asks first, naming the item', !s.length && !!state.sheet && /Morning Hills/.test(q('#sheet').textContent));
+      s = await sent(() => click(button('Cancel'))); ok('Cancel sends nothing', !s.length && !state.sheet);
+      removeItems([key(3), key(4)]); s = await sent(() => click(button('Remove'))); ok('Remove takes out what was named, by each one’s id', words(s) === `playlist remove #${uid(3)} #${uid(4)}`);
+      // another playlist
+      s = await sent(() => line(line(M.song([HARB().song, frontPl().id, HK()]), 'Add to Playlist').sub, 'Friday').f()); ok('a song goes into another playlist by that one’s name, as one word', s.length === 1 && s[0].args.length === 5 && words(s) === `playlist add ${P.items[1].id} to Friday to Sunday, at 7` && counts(s[0]) === 'playlists');
+      ok('and the app’s word of it is in the notices', NOTES.length > n0 && /^Done: playlist add/.test(NOTES[0].text));
+      line(line(M.song([HARB().song, frontPl().id, HK()]), 'Add to Playlist').sub, 'New Playlist').f(); s = await sent(() => type('Easter')); ok('a new playlist with the song in it', words(s) === `playlist new Easter | playlist add ${P.items[1].id} to Easter`);
+      // new, rename, delete
+      A.newPlaylist(); s = await sent(() => type('Christmas')); ok('New Playlist makes it and puts nothing in front', words(s) === 'playlist new Christmas' && !state.sheet && playlist().name === 'Sunday Morning');
+      answer = { ok: false, text: 'There is already a playlist called Friday.' }; A.newPlaylist(); s = await sent(() => type('Friday')); ok('one the app refuses keeps the sheet and what was typed, with the app’s words', !!state.sheet && $('askVal').value === 'Friday' && hint() === answer.text); closeSheet(); answer = null;
+      line(M.pl([other().id]), 'Rename').f(); ok('Rename opens a sheet with the name', !!state.sheet && $('askVal').value === 'Friday to Sunday, at 7'); s = await sent(() => type('Youth to Friday')); ok('and sends the old name and the new, each one word', s.length === 1 && s[0].args.length === 5 && words(s) === 'playlist rename Friday to Sunday, at 7 to Youth to Friday' && counts(s[0]) === 'playlists' && made() === page0);
+      s = await sent(() => line(M.pl([other().id]), 'Delete Playlist').f()); ok('Delete Playlist asks first, by its name', !s.length && /Friday to Sunday, at 7/.test(q('#sheet .ui-sh').textContent)); s = await sent(() => click(button('Delete'))); ok('and then deletes it', words(s) === 'playlist delete Friday to Sunday, at 7' && counts(s[0]) === 'playlists');
+      { line(M.pl([other().id]), 'Delete Playlist').f(); const v = REMOTE.version; change({ playlists: pls().map(p => p.number === 3 ? { ...p, items: 5, rev: 'f2' } : p) }); s = await sent(() => click(button('Delete'))); ok('added to by somebody else while it was asked, it is counted on as it was, so the app refuses', s.length === 1 && s[0].expect.version === v); change({ playlists: pls() }); }
+      change({ playlists: pls([{ front: false, items: 0, name: 'Sunday morning', number: 4, rev: 'e1', order_rev: rev }]) });
+      line(M.pl([DOC.playlists[3].id]), 'Delete Playlist').f(); s = await sent(() => click(button('Delete'))); ok('two of one name: the number, with the order it was read in', words(s) === `playlist delete 4 --rev ${rev}`); change({ playlists: pls() });
+      // somebody else changed it
+      const moved = 'That changed since this page last showed it. Look again, then try.'; answer = { ok: false, code: 'changed', text: moved, data: { moved: ['playlist'] } };
+      s = await sent(() => line(M.item([key(3)]), 'Move Up').f()); ok('moved by somebody else meanwhile, the app’s words say so and the page stays as the app has it', hint() === moved && made() === page0); answer = null;
+      ok('nothing here changed the page’s copy, or what the congregation sees', made() === page0 && on() === shown);
+      // who may
+      const you = REMOTE.you, role = pageRole; try { pageRole = () => 'room'; ok('a phone in a room isn’t offered to delete a playlist', !line(M.pl([other().id]), 'Delete') && !!line(M.pl([other().id]), 'Rename')); } catch (_) { /* a page's role can't be put on here */ }
+      finally { try { pageRole = role; } catch (_) {} REMOTE.you = you; }
+      if (phApp()) { click('phTab:playlist'); await wait(80); const k = q('.ph-svc [data-a="phEdit"]'); ok('the phone has Reorder or Remove', !!k && k.getClientRects().length > 0); click(k); await wait(30);
+        ok('its rows are the playlist’s items, with no Undo it can’t keep', all('#phEdit .ph-ed-row').length === 6 && !q('#phEdit [data-a="phEditUndo"]'));
+        s = await sent(() => click(`phMove:${key(3)},-1`)); ok('Up moves an item up', words(s) === `playlist move ${uid(3)} to 2` && !q('#phEdit [data-a="phEditUndo"]'));
+        s = await sent(() => click(`phRemove:${key(3)}`)); ok('Remove asks', !s.length && !!state.sheet); s = await sent(() => click(button('Remove'))); ok('and takes it out', words(s) === `playlist remove ${uid(3)}`);
+        change({ playlist: { ...P, items: P.items.filter(i => i.uid !== uid(3)).map((i, n) => ({ ...i, item: n + 1 })), rev: 'f3' } }); await wait(80); ok('and the page follows the app', all('#phEdit .ph-ed-row').length === 5);
+        change({ playlist: P }); await wait(60); click('#phEdit [data-a="phEdit"]'); click('phTab:remote'); await wait(30); }
+      else { ok('the computer’s page has New Playlist and each playlist’s ⋯', !!q('#left [data-a="newPlaylist"]') && all('#left .sh-dots[data-a^="menu:pl,"]').length === DOC.playlists.length);
+        state.itemPick = [key(4)]; document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true })); ok('the Delete key asks too', !!state.sheet && /John 3:16/.test(q('#sheet').textContent)); closeSheet(); state.itemPick = []; }
+    } finally { delete sock.send; dragging = null; if (state.sheet) closeSheet(); NOTES.splice(0, NOTES.length - n0); renderNote(); change(was); state.openItem = HK(); render(); await wait(60); }
+  });
   await run('Disconnected', async () => {
     REMOTE.socket.close(4000); await wait(60);
     ok('disconnected at the computer, it stays so and says how to connect again', REMOTE.status === 'stopped' && !REMOTE.socket && q('#connBtn span').textContent === 'Connect');
@@ -672,8 +745,8 @@
     ok(`no menu line run (${window.REMOTE_MENUWALK}) opens a file chooser or makes something here${bad.length ? ': ' + bad.slice(0, 8).join(', ') : ''}`, lines > 20 && !bad.length);
     // 4b. sheets that could only end in the sentence say it at once; Export claims nothing; signing out still asks
     { const hintNow = () => (q('#hint') || {}).textContent || '', n0 = NOTES.length; $('hint') && ($('hint').textContent = '');
-      A.newPlaylist(); ok('New Playlist says its sentence at once, with no sheet to fill in first', !state.sheet && hintNow() === REASON.edit);
-      $('hint').textContent = ''; M.pl([playlist().id]).find(i => i && i.t === 'Rename').f(); ok('Rename opens no name for typing: it says the sentence', !state.sheet && !q('.renaming, [contenteditable]') && hintNow() === REASON.edit);
+      A.newLibrary(); ok('New Library says its sentence at once, with no sheet to fill in first', !state.sheet && hintNow() === REASON.edit);
+      $('hint').textContent = ''; pickSong('A song for something the app can’t keep', () => {}); ok('nor is a song asked for in vain', !state.sheet && hintNow() === REASON.edit);
       $('hint').textContent = ''; exportSheet('Service', []); ok('Export says it is done at the computer, and no notice claims a pack was made', !state.sheet && /Exporting is done at the computer/.test(hintNow()) && NOTES.length === n0);
       $('hint').textContent = ''; mutate(() => {}); toast('Added 2 songs'); ok('a notice that would follow a refused change is not shown', NOTES.length === n0); await wait(10);
       M.link().find(i => i && i.t && i.t.startsWith('Sign Out')).f(); ok('Sign Out of This Device still asks first', !!state.sheet && /Sign out of this device/.test(q('#sheet .ui-sh b').textContent)); closeSheet(); }
