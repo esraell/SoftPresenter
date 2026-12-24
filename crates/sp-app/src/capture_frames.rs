@@ -1,5 +1,5 @@
-//! The latest capture frame for each source. The receiver owns the copy of the NV12 planes,
-//! or keeps Core Video's buffer alive. The screens borrow it just as they borrow video planes.
+//! The latest capture frame for each source, and an AirPlay device's for the boxes of a slide. The
+//! receiver owns the copy of the NV12 planes, or keeps Core Video's buffer alive. The screens borrow it just as they borrow video planes.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -95,6 +95,18 @@ impl Frame {
         Some(Self { arrived: video.arrived, fallback: video.fallback, pixels })
     }
 
+    /// A copy of a picture that comes as a video's two planes side by side (NV12).
+    pub(crate) fn of_planes(planes: &Planes<'_>) -> Option<Self> {
+        let Chroma::Interleaved(chroma) = planes.chroma else { return None };
+        let (width, height) = (planes.width, planes.height);
+        let bright = width as usize * height as usize;
+        let mut bytes = Vec::with_capacity(Planes::bytes(width, height));
+        bytes.extend_from_slice(planes.luma.get(..bright)?);
+        bytes.extend_from_slice(chroma.get(..Planes::bytes(width, height) - bright)?);
+        let pixels = FramePixels::Nv12(Nv12 { width, height, bytes, colours: planes.colours });
+        Some(Self { arrived: Instant::now(), fallback: None, pixels })
+    }
+
     /// The operator's tiles and editor use small CPU pictures. Sample at the thumbnail's
     /// resolution, so their worker only converts as many pixels as it needs.
     pub(crate) fn thumbnail(&self) -> Option<Picture> {
@@ -152,6 +164,10 @@ pub(crate) fn forget(source: &str) {
     let removed = FRAMES.lock().ok().and_then(|mut frames| frames.remove(source));
     drop(removed);
 }
+
+/// The AirPlay input is one source for the whole program: its tests take turns.
+#[cfg(test)]
+pub(crate) static AIRPLAY_TEST: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 mod tests {
