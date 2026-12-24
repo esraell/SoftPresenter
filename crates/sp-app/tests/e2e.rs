@@ -15722,11 +15722,14 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
         std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
     });
     let listed = || copy.ok(&["media-playlist", "items", "Walk-in"]).data.to_string();
+    // (Under a name of its own: the list still names Sent.png, deleted from the bin above.)
+    let mut headers = headers;
+    headers[3] = ("X-SP-Name", "Later.png");
     let added = page.post_bytes("/api/media/upload", &headers, &bytes);
     assert_eq!(added.status, 200, "{}", added.body);
     copy.ok(&["media", "add", &mine.to_string_lossy()]);
     assert!(listed().contains("Mine.png"), "the playlist is the one open in the window: {}", listed());
-    assert!(!listed().contains("Sent.png"), "a file sent from a page joined it: {}", listed());
+    assert!(!listed().contains("Later.png"), "a file sent from a page joined it: {}", listed());
 }
 
 #[test]
@@ -22970,7 +22973,7 @@ fn a_rename_or_a_move_at_a_room_box_leaves_the_mains_picture() {
     assert_eq!(page.receive_type(&mut phone, "snapshot")["you"]["role"], "room");
 
     // Up only now: a phone joins while the screens are clear.
-    boxed.ok(&["go", "Own Hymn", "1"]);
+    boxed.ok(&["playlist", "go", "1", "1", "in", "Own List"]);
     boxed.ok(&["prop", "show", "Own Logo"]);
     boxed.ok(&["media", "show", "Lectern"]);
     let opened = boxed.ok(&["remote", "pair", "--main"]).data;
