@@ -261,6 +261,9 @@ struct CameIn {
     step: Option<(u64, Vec<WholeSong>)>,
 }
 
+/// What [`Notices::songs_of`] gives: the notice's words, its songs, and those that stayed.
+pub type SongsOf<'a> = (String, &'a [(Uuid, String)], &'a [Stayed]);
+
 /// The list of notices, newest first, and the cue of the last refusal.
 #[derive(Debug, Default)]
 pub struct Notices {
@@ -592,7 +595,7 @@ impl Notices {
 
     /// What a notice says, the songs it has See Songs for, where the import has no report, and those of
     /// them that stayed as it was taken back.
-    pub fn songs_of(&self, id: u64) -> Option<(String, &[(Uuid, String)], &[Stayed])> {
+    pub fn songs_of(&self, id: u64) -> Option<SongsOf<'_>> {
         let notice = self.list.iter().find(|notice| notice.id == id)?;
         let came = self.came.get(&id)?;
         Some((notice.text.clone(), &came.songs, &came.stayed))
