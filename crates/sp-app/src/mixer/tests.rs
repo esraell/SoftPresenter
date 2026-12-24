@@ -924,6 +924,46 @@ fn after_a_scene_a_level_to_an_output_is_read_again_too() {
     );
 }
 
+/// A level the desk says for the first time just after a scene is in doubt like the others: one it
+/// didn't answer for as the connection opened, and one to an output moved at the desk meanwhile,
+/// which is asked for again though it isn't on connecting.
+#[test]
+fn a_level_first_heard_just_after_a_scene_waits_for_the_second_reading() {
+    // Room for the reading on connecting before the first, and between the two for a slow computer.
+    const APART: &[Duration] = &[Duration::from_secs(1), Duration::from_secs(3)];
+    let fake = Fake::start(Mode::Answer);
+    let (main, send) = ((0x40, 0x00), (0x40, 0x44)); // ch1 to the main mix, and to out1
+    let (coarse, fine) = level_bytes(-3.0);
+    fake.set(main.0, main.1, coarse, fine);
+    {
+        let mut desk = fake.desk();
+        desk.slow_scenes = true;
+        desk.scenes.insert(2, vec![(main, level_bytes(-20.0))]);
+        desk.never_answers = vec![main];
+    }
+    let mut mixer = Connection::with(None, Timing { answer: Duration::from_millis(100), scene: APART, ..quick() });
+    (mixer.settings.allow.scenes, mixer.settings.allow.levels) = (true, true);
+    let mut seen = Vec::new();
+    mixer.connect(Some(&fake.typed())).expect("connect");
+    assert!(until(&mut mixer, &mut seen, Connection::holds), "{:?}", mixer.status);
+    let to_main = Fader::of(ch(1));
+    let to_out = Fader::Send { from: ch(1), to: super::Bus::Out(1) };
+    assert_eq!((mixer.level(to_main), mixer.level(to_out)), (None, None), "not heard on connecting");
+    mixer.act(Action::Scene(3), Origin::Person).expect("the scene");
+    fake.desk().never_answers.clear();
+    fake.change(send.0, send.1, coarse, fine);
+    let down = |fader| Action::Level { fader, to: super::LevelTo::Down };
+    for fader in [to_out, to_main] {
+        assert!(until(&mut mixer, &mut seen, |mixer| mixer.level(fader) == Some(-3.0)), "{fader:?}: heard");
+        assert_eq!(mixer.act(down(fader), Origin::Person), Err(Refused::AfterScene), "{fader:?}");
+    }
+    for (fader, db) in [(to_main, -21.0), (to_out, -4.0)] {
+        assert!(until(&mut mixer, &mut seen, |mixer| mixer.settled(fader)), "{fader:?}: read again");
+        let sent = Action::Level { fader, to: super::LevelTo::Db(db) };
+        assert_eq!(mixer.act(down(fader), Origin::Person), Ok(sent), "{fader:?}");
+    }
+}
+
 /// A connection opened just after a scene, whichever way: the line dropped, the desk was let go and
 /// taken again by hand, or the app was started again (which knows of no scene, as when one was
 /// recalled at the desk while nobody was connected). What is read may still be from before it, so

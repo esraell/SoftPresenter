@@ -159,13 +159,16 @@ impl Beliefs {
         if !kept(param) {
             return since;
         }
+        // A level first heard on a connection may be from before a scene too: every connection counts
+        // as one, and the worker says when the level is settled, whenever that is.
+        let level = matches!(param, Param::Level(_));
+        let scene = belief.source == Source::Doubtful(Doubt::Scene) || (level && !belief.said);
         (belief.value, belief.raw, belief.said) = (Some(value), raw, true);
         if by != By::Us {
             belief.from_desk = Some(value);
         }
-        let scene = belief.source == Source::Doubtful(Doubt::Scene);
         belief.source = match by {
-            _ if scene && (matches!(param, Param::Level(_)) || !since) => belief.source,
+            _ if scene && (level || !since) => Source::Doubtful(Doubt::Scene),
             By::Us => Source::Sent,
             By::Answer | By::Desk => Source::Desk,
         };
@@ -390,6 +393,19 @@ mod tests {
         desk.heard(other, 0, Value::Level(0.0), By::Answer, Instant::now());
         desk.settled(other);
         assert_eq!(both(&desk), NEITHER, "another's answer says nothing of it");
+    }
+
+    /// It didn't answer as the connection opened, and does after a scene: that answer may be from
+    /// before the scene like any other's.
+    #[test]
+    fn a_level_first_heard_after_a_scene_is_in_doubt_until_it_is_settled() {
+        let mut desk = read();
+        scene(&mut desk);
+        let late = Fader::of(Strip::Input(2));
+        desk.heard(Param::Level(late), 0, Value::Level(-3.0), By::Answer, Instant::now());
+        assert_eq!((desk.level(late), desk.sure().level(late)), (Some(-3.0), Err(Refused::AfterScene)));
+        desk.settled(Param::Level(late));
+        assert_eq!(desk.sure().level(late), Ok(Some(-3.0)));
     }
 
     #[test]

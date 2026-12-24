@@ -194,8 +194,9 @@ pub enum Heard {
     /// A scene, or a soft key, was sent, or a connection was opened and read, which counts as one.
     /// No value said before is known to be the desk's, until it is said again.
     SceneSent,
-    /// The level said just before this was asked for the last time after a scene: it is the
-    /// scene's by now, not from before it.
+    /// The level said just before this was asked for, or came unasked, late enough after a scene:
+    /// it is the scene's by now, not from before it. Said once for each level after each scene,
+    /// also for one first heard of long after.
     Settled(Param),
     /// The desk answered a step's read-back with another value.
     NotTaken(Param),
@@ -792,15 +793,6 @@ impl Session<'_> {
         self.timing.scene.last().copied().unwrap_or_default()
     }
 
-    /// After a scene at `recalled`: when a level is settled by being said, and every level the
-    /// desk has said on this connection.
-    fn settling_after_a_scene(&self, recalled: Instant) -> (Instant, HashSet<Param>) {
-        (
-            recalled + self.settling_time(),
-            self.known.iter().filter(|param| matches!(param, Param::Level(_))).copied().collect(),
-        )
-    }
-
     /// Sends what it is handed, and passes on what the desk says, until the connection ends.
     fn live(&mut self) -> Ended {
         let confirm = self.timing.confirm;
@@ -812,9 +804,10 @@ impl Session<'_> {
         let mut sent: Vec<(Param, u16, Instant)> = Vec::new();
         // What is asked for again after a scene, and when, the soonest first.
         let mut again = self.everything_after_a_scene(self.recalled);
-        // The levels a scene may still be changing, and from when on what the desk says of one is
-        // the scene's.
-        let (mut settles, mut settling) = self.settling_after_a_scene(self.recalled);
+        // From when on what the desk says of a level is the last scene's, and the levels it has
+        // said since. Any other is still in doubt, one never heard of too.
+        let mut settles = self.recalled + self.settling_time();
+        let mut settled: HashSet<Param> = HashSet::new();
         let mut last_heard = Instant::now();
         let mut last_sent = Instant::now();
         loop {
@@ -824,7 +817,7 @@ impl Session<'_> {
                 // A step being read back is asked for by itself; a level not settled yet, again
                 // once that is over.
                 if pending.contains_key(&param) {
-                    if now >= settles && settling.contains(&param) {
+                    if now >= settles && matches!(param, Param::Level(_)) && !settled.contains(&param) {
                         again.push_back((now + self.timing.check, param));
                     }
                     continue;
@@ -930,11 +923,15 @@ impl Session<'_> {
                         // (After one dropped too: the window took it for sent.)
                         if job.scene {
                             again = self.everything_after_a_scene(now);
-                            (settles, settling) = self.settling_after_a_scene(now);
+                            settles = now + self.settling_time();
+                            settled.clear();
                             not_before_a_scene(&mut asked, &mut pending);
                             self.say(Heard::SceneSent);
                         }
                         let Some((param, wanted)) = job.check else { continue };
+                        // The window passes over what was said of it before this step, that it was
+                        // settled too: said again with the answer to come.
+                        settled.remove(&param);
                         if dropped {
                             // What the desk has instead of it is asked for.
                             again.push_front((now, param));
@@ -971,7 +968,8 @@ impl Session<'_> {
                                 Reading::Value { param, raw, value } => (param, raw, value),
                                 Reading::Scene(number) => {
                                     again = self.everything_after_a_scene(now);
-                                    (settles, settling) = self.settling_after_a_scene(now);
+                                    settles = now + self.settling_time();
+                                    settled.clear();
                                     not_before_a_scene(&mut asked, &mut pending);
                                     self.say(Heard::Scene(number));
                                     continue;
@@ -1021,8 +1019,18 @@ impl Session<'_> {
                                 }
                             };
                             self.say(Heard::Value { param, raw, value, by });
-                            if as_of >= settles && settling.remove(&param) {
-                                self.say(Heard::Settled(param));
+                            if matches!(param, Param::Level(_)) && !settled.contains(&param) {
+                                let asks = |ask: &Ask| !ask.stale && ask.at >= settles;
+                                if as_of >= settles {
+                                    settled.insert(param);
+                                    self.say(Heard::Settled(param));
+                                } else if !again.iter().any(|(_, next)| *next == param)
+                                    && !asked.get(&param).is_some_and(|waiting| waiting.iter().any(asks))
+                                {
+                                    // Nothing yet to come would settle it (a level to an output,
+                                    // first heard of just now): asked for once it can be.
+                                    again.push_back((settles.max(now), param));
+                                }
                             }
                             // Said after the desk's value, so the window has it by then.
                             if not_taken {
