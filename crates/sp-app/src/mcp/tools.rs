@@ -1130,7 +1130,7 @@ fn optional_number(args: &Args, key: &str, low: u64, high: u64) -> Result<Option
 /// isolates, zero-width spaces and joiners, the soft hyphen, the byte order mark), or is never
 /// shown at all (the tag letters, which can carry words nobody sees): Unicode's format
 /// characters, which could make words in a question read otherwise than they are.
-pub(super) fn formats_text(c: char) -> bool {
+pub(crate) fn formats_text(c: char) -> bool {
     matches!(
         c,
         '\u{ad}'

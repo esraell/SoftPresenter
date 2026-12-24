@@ -295,6 +295,18 @@ fn paired_scripts(sections: &[Section]) -> Option<(Script, Vec<Vec<Script>>)> {
     Some((main, resolved))
 }
 
+/// Which lines of a song's sections are a translation, when Latin and Cyrillic lines pair as they
+/// do in plain text (see [`import_song_text`]): for each section, whether each of its lines is.
+/// `None` when they don't.
+pub(crate) fn translated_lines(sections: &[Vec<&str>]) -> Option<Vec<Vec<bool>>> {
+    let sections: Vec<Section> = sections
+        .iter()
+        .map(|lines| (None, lines.iter().map(|line| Line::Words((*line).to_owned())).collect()))
+        .collect();
+    let (main, scripts) = paired_scripts(&sections)?;
+    Some(scripts.into_iter().map(|lines| lines.into_iter().map(|script| script != main).collect()).collect())
+}
+
 fn write_paired(out: &mut String, lines: &[Line], scripts: &[Script], main: Script) {
     let mut scripts = scripts.iter().copied();
     let mut runs: Vec<(Script, Vec<String>)> = Vec::new();

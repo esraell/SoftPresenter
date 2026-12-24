@@ -18,6 +18,7 @@
 *.hevc binary
 *.sps binary
 *.sqlite binary
+*.db binary
 *.spbible binary
 packaging/macos/dmg/DS_Store binary
 

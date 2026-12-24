@@ -67,7 +67,9 @@ pub fn load_at(file: &str, max_side: u32) -> Option<sp_render::Picture> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Imported {
     pub file: String,
+    /// What the object is called: never with the ending of its file, whichever way it comes.
     pub name: String,
+    /// What its file is called: the name in the media bin, for one that comes from there.
     pub file_name: Option<String>,
     pub width: u32,
     pub height: u32,
@@ -218,6 +220,17 @@ pub fn bring(path: &Path, bin_name: Option<&str>) -> Result<Brought, String> {
     bring_into(path, bin_name, folder)
 }
 
+/// What an object made of an item of the media bin is called: the item's name without the ending
+/// of a picture or a video, as one made of a file is. Any other dot is part of the name
+/// (`Psalm 1.5`).
+fn object_name(bin_name: &str) -> String {
+    let name = Path::new(bin_name);
+    match name.file_stem().filter(|_| crate::media::is_media(name)) {
+        Some(stem) => stem.to_string_lossy().into_owned(),
+        None => bin_name.to_owned(),
+    }
+}
+
 /// A video of the media bin for a box of its own, in the shape of its still, or, when it plays
 /// though none could be read, in the shape most videos have: it stays where it is, so nothing of
 /// it is read.
@@ -225,7 +238,7 @@ pub fn linked_video(item: &sp_model::MediaItem, still: Option<&sp_render::Pictur
     let (width, height) = still.map_or((1920, 1080), |still| (still.width(), still.height()));
     Imported {
         file: item.path.to_string_lossy().into_owned(),
-        name: item.name.clone(),
+        name: object_name(&item.name),
         file_name: Some(item.name.clone()),
         width,
         height,
@@ -281,7 +294,7 @@ fn bring_into(
     let name = |fallback: &str| {
         bin_name.map_or_else(
             || path.file_stem().map_or_else(|| fallback.to_owned(), |stem| stem.to_string_lossy().into_owned()),
-            str::to_owned,
+            object_name,
         )
     };
     // A video stays where it is (they can be large) and is named by its whole path; its still
@@ -388,6 +401,29 @@ mod tests {
             assert!(dir.join("Images").join(file).is_file());
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A picture or a video is called the same on a slide whichever way it comes there: by its
+    /// name without the ending. What its file is called stays whole.
+    #[test]
+    fn an_object_is_called_the_same_whichever_way_its_file_comes() {
+        let dir = std::env::temp_dir().join(format!("sp-image-called-{}", sp_model::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Green.png");
+        image::RgbImage::from_pixel(16, 9, image::Rgb([20, 200, 20])).save(&path).unwrap();
+        for bin_name in [None, Some("Green.png")] {
+            let picture = bring_into(&path, bin_name, || Some(dir.join("Images"))).unwrap().keep();
+            assert_eq!((picture.name.as_str(), picture.file_name.as_deref()), ("Green", Some("Green.png")));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+        let item = sp_model::MediaItem::new("Waves.mp4".to_owned(), PathBuf::from("/nowhere/Waves.mp4"));
+        let video = linked_video(&item, None);
+        assert_eq!((video.name.as_str(), video.file_name.as_deref()), ("Waves", Some("Waves.mp4")));
+        // A name given in the bin is kept whole, with a dot of its own.
+        assert_eq!(
+            ["Welcome screen", "Psalm 1.5", "Dawn.JPG"].map(object_name),
+            ["Welcome screen", "Psalm 1.5", "Dawn"]
+        );
     }
 
     /// A copy that nothing shows yet is deleted again if what it is for has gone, so a second add

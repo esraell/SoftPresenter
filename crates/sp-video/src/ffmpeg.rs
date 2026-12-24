@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use crate::behind::{Behind, Light, ON_PI, Verdict, light_at_start, stays_with_sound};
 use crate::room::Room;
+use crate::sound::STARTS_WITHIN;
 use crate::{Begin, Chroma, Colours, Frame, Lending, Matrix, Planes};
 
 mod linux_decoder;
@@ -1635,6 +1636,11 @@ fn input(command: &mut Command, path: &Path, from: Option<f64>, goes_round: bool
     #[cfg(test)]
     if path.file_name().is_some_and(|name| name.to_string_lossy().contains(tests::ON_A_SLOW_DISK)) {
         command.arg("-re");
+        // The app's own number above 1080p there: with as many as r1 has processors, the films' sixteen
+        // reference pictures need more surfaces than NVIDIA's decoder has (32), and it refuses them.
+        if cfg!(target_os = "linux") {
+            command.args(["-threads", "4"]);
+        }
     }
     command.arg("-i").arg(path).stdin(Stdio::null());
 }
@@ -1879,10 +1885,22 @@ fn still_with(path: &Path, max_side: u32, at: f64, hardware: Option<&'static str
 /// The time a run of the video has played for: started by the first sound played, which waits
 /// for the run's first picture (see [`sound_may_start`]), or, with no sound, by the first
 /// picture ready; stopped while paused. The sound and the pictures both go by it, so its zero
-/// is the same instant for both.
+/// is the same instant for both. Played on after a pause it goes on as it started: with the first
+/// sample the output takes, at that sample's place. (The output takes its sound a block at a time:
+/// going on at once, the clock was up to a block off the sound after each pause, one way or the
+/// other, and that added up from pause to pause.)
+///
+/// It doesn't wait for the sound for ever, as nobody takes any while the system opens another
+/// output, which can take seconds: after [`PLAYS_ON_WITHIN`], or [`STARTS_WITHIN`] at its start, it
+/// goes by itself, and the sound joins it where it is by then ([`Clock::meet`]).
 #[derive(Default)]
 struct Clock {
     state: Mutex<ClockState>,
+    /// The sound is to say its place with its next sample ([`Clock::meet`]): the clock was played
+    /// on and waits for it, or went by itself meanwhile.
+    asks: AtomicBool,
+    /// The run's first picture is out, put where the screens take it ([`Clock::picture_is_out`]).
+    has_picture: AtomicBool,
     /// Where the sound card's delay is known (a Room box): how far the clock was past the sound
     /// handed to the card as the card took each block of it, smoothed, in microseconds, with
     /// `handed_known` set once it has been (see [`SoundSource::note_block`]).
@@ -1894,20 +1912,153 @@ struct Clock {
 struct ClockState {
     started: Option<Instant>,
     paused: bool,
+    /// Since when it stands: paused, or played on and waiting for the sound.
     paused_at: Option<Instant>,
     paused_for: Duration,
+    /// Sound that has begun is played by it, until the source of it ends.
+    has_sound: bool,
+    /// Since when it waits for the sound, to go on or to start.
+    waits_since: Option<Instant>,
+    /// It waited long enough and went by itself; the sound hasn't joined it yet.
+    alone: bool,
+}
+
+/// How long a video played on after a pause waits for its sound at most (see [`Clock`]): far
+/// longer than an output's blocks last, and too short to be taken for a Play that did nothing.
+const PLAYS_ON_WITHIN: Duration = Duration::from_millis(250);
+
+impl ClockState {
+    fn start(&mut self) {
+        if self.started.is_none() {
+            self.waits_since = None;
+            let now = crate::sound::now();
+            self.started = Some(now);
+            if self.paused {
+                self.paused_at = Some(now);
+            }
+        }
+    }
+
+    fn elapsed(&self) -> Option<Duration> {
+        let now = self.paused_at.unwrap_or_else(crate::sound::now);
+        Some(now.saturating_duration_since(self.started?).saturating_sub(self.paused_for))
+    }
+
+    /// Goes on from where it stands, as of `when`.
+    fn goes_on(&mut self, when: Instant) {
+        if let Some(at) = self.paused_at.take() {
+            self.paused_for += when.saturating_duration_since(at);
+        }
+    }
+
+    /// Goes by itself if it has waited for the sound long enough: whether it does so just now. It
+    /// has the longer time for its start, as the first of the sound is lost then.
+    fn waited_enough(&mut self) -> bool {
+        let within = if self.started.is_some() { PLAYS_ON_WITHIN } else { STARTS_WITHIN };
+        let Some(until) = self.waits_since.map(|since| since + within) else { return false };
+        if crate::sound::now() < until {
+            return false;
+        }
+        self.waits_since = None;
+        self.alone = true;
+        self.started.get_or_insert(until);
+        self.goes_on(until);
+        true
+    }
 }
 
 impl Clock {
+    /// Its state, once it has gone by itself if it is time to.
+    fn state(&self) -> Option<std::sync::MutexGuard<'_, ClockState>> {
+        let mut state = self.state.lock().ok()?;
+        if state.waited_enough() {
+            self.asks.store(true, Ordering::Relaxed);
+        }
+        Some(state)
+    }
+
     fn start(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.start();
+        }
+    }
+
+    /// Starts it with the first sample of the sound, which it goes by from here on.
+    fn start_with_sound(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.has_sound = true;
+            state.start();
+        }
+    }
+
+    /// The run's first picture is out: the sound may start, and the clock with it. For whichever
+    /// thread puts the pictures out, the pipe's reader or the computer's own decoder's.
+    fn picture_is_out(&self) {
+        if self.has_picture.swap(true, Ordering::AcqRel) {
+            return;
+        }
         if let Ok(mut state) = self.state.lock()
             && state.started.is_none()
+            && !state.paused
         {
-            let now = Instant::now();
-            state.started = Some(now);
-            if state.paused {
-                state.paused_at = Some(now);
-            }
+            state.waits_since = Some(crate::sound::now());
+        }
+    }
+
+    /// One whose run has its first picture out already.
+    #[cfg(test)]
+    fn with_picture() -> Arc<Clock> {
+        let clock = Arc::new(Clock::default());
+        clock.picture_is_out();
+        clock
+    }
+
+    fn has_picture(&self) -> bool {
+        self.has_picture.load(Ordering::Acquire)
+    }
+
+    /// Before its start: the output takes the run's sound, which has a reason of its own not to
+    /// begin yet (see [`SoundSource`]). The clock waits on. Said on the sound card's thread, a few
+    /// hundred times a second: where another thread has the lock, the next time does.
+    fn sound_is_asked_for(&self) {
+        if let Ok(mut state) = self.state.try_lock()
+            && state.started.is_none()
+            && let Some(since) = &mut state.waits_since
+        {
+            *since = crate::sound::now();
+        }
+    }
+
+    /// The output takes the next sample, `place` seconds into the sound, and the clock had waited
+    /// for it, or gone by itself: it goes on from that place, but never back. Gives how much of the
+    /// sound is to be skipped, for it to be where the clock is: after a clock that went by itself,
+    /// or where it comes `from_silence`. (Else it was still heard, and stays whole.)
+    fn meet(&self, place: f64, from_silence: bool) -> Duration {
+        let Some(mut state) = self.state() else { return Duration::ZERO };
+        // Paused again meanwhile, or not.
+        if state.paused || !self.asks.swap(false, Ordering::Relaxed) {
+            return Duration::ZERO;
+        }
+        state.has_sound = true;
+        state.waits_since = None;
+        let alone = std::mem::take(&mut state.alone);
+        let (Some(started), Some(stood)) = (state.started, state.elapsed()) else { return Duration::ZERO };
+        let place = Duration::try_from_secs_f64(place).unwrap_or_default();
+        let from = stood.max(place);
+        state.paused_at = None;
+        state.paused_for = crate::sound::now().saturating_duration_since(started).saturating_sub(from);
+        // The card's blocks were measured against the clock as it went before.
+        self.handed_known.store(false, Ordering::Relaxed);
+        if alone || from_silence { from - place } else { Duration::ZERO }
+    }
+
+    /// The sound has ended, or its output is gone: it goes on by itself.
+    fn sound_ended(&self) {
+        let Some(mut state) = self.state() else { return };
+        (state.has_sound, state.alone) = (false, false);
+        self.asks.store(false, Ordering::Relaxed);
+        if state.started.is_some() && state.waits_since.take().is_some() {
+            state.goes_on(crate::sound::now());
         }
     }
 
@@ -1918,6 +2069,16 @@ impl Clock {
         self.handed_known.load(Ordering::Relaxed).then(|| self.handed_behind.load(Ordering::Relaxed) as f64 / 1e6)
     }
 
+    /// How long after its time on the clock a picture is put out as things stand (see
+    /// [`picture_wait`]), and whether one may be called late by that. It may not while the sound
+    /// plays and how far the clock is past it isn't known yet, as after a Play until the first of
+    /// the sound is there: the wait is short by that much then.
+    fn picture_timing(&self, heard_after: Option<Duration>, shown_after: Option<Duration>) -> (f64, bool) {
+        let behind = self.handed_behind();
+        let known = heard_after.is_none() || behind.is_some() || !self.state.lock().is_ok_and(|state| state.has_sound);
+        (picture_wait(heard_after, behind, shown_after), known)
+    }
+
     /// True while paused.
     fn paused(&self) -> bool {
         self.state.lock().is_ok_and(|state| state.paused)
@@ -1925,24 +2086,28 @@ impl Clock {
 
     /// Seconds played, or `None` before it starts.
     fn elapsed(&self) -> Option<f64> {
-        let state = self.state.lock().ok()?;
-        let started = state.started?;
-        let now = state.paused_at.unwrap_or_else(Instant::now);
-        Some(now.saturating_duration_since(started).saturating_sub(state.paused_for).as_secs_f64())
+        Some(self.state()?.elapsed()?.as_secs_f64())
     }
 
     fn set_paused(&self, paused: bool) {
-        let Ok(mut state) = self.state.lock() else { return };
+        let Some(mut state) = self.state() else { return };
         if state.paused == paused {
             return;
         }
         state.paused = paused;
+        let now = crate::sound::now();
         if paused {
+            state.waits_since = None;
             if state.started.is_some() {
-                state.paused_at = Some(Instant::now());
+                state.paused_at.get_or_insert(now);
             }
-        } else if let Some(at) = state.paused_at.take() {
-            state.paused_for += at.elapsed();
+        } else if state.started.is_none() {
+            state.waits_since = self.has_picture().then_some(now);
+        } else if state.has_sound {
+            state.waits_since = Some(now);
+            self.asks.store(true, Ordering::Relaxed);
+        } else {
+            state.goes_on(now);
         }
     }
 }
@@ -1958,8 +2123,6 @@ struct Sound {
     paused: AtomicBool,
     volume: AtomicU32,
     clock: Arc<Clock>,
-    /// The run's first picture is out (put where the screens take it).
-    picture_out: Arc<AtomicBool>,
     /// A DRM attempt may be restarted from the same place, so hold its sound until it has a picture.
     #[cfg(target_os = "linux")]
     drm_attempt: bool,
@@ -2015,15 +2178,7 @@ fn pass_begins(pass: u64, length: f64, rate: u32) -> u64 {
 }
 
 impl Sound {
-    fn new(
-        rate: u32,
-        clock: Arc<Clock>,
-        picture_out: Arc<AtomicBool>,
-        began: Instant,
-        stop: Arc<AtomicBool>,
-        paused: bool,
-        volume: f32,
-    ) -> Self {
+    fn new(rate: u32, clock: Arc<Clock>, began: Instant, stop: Arc<AtomicBool>, paused: bool, volume: f32) -> Self {
         Self {
             rate,
             waiting: Mutex::new(VecDeque::with_capacity(Self::ahead(rate))),
@@ -2033,7 +2188,6 @@ impl Sound {
             paused: AtomicBool::new(paused),
             volume: AtomicU32::new(volume.to_bits()),
             clock,
-            picture_out,
             #[cfg(target_os = "linux")]
             drm_attempt: false,
             began,
@@ -2320,7 +2474,7 @@ impl Sound {
 
     /// Whether the run's sound may start now (see [`sound_may_start`]).
     fn may_start(&self) -> bool {
-        let picture_out = self.picture_out.load(Ordering::Acquire);
+        let picture_out = self.clock.has_picture();
         #[cfg(target_os = "linux")]
         if self.drm_attempt {
             return picture_out;
@@ -2395,6 +2549,11 @@ struct SoundSource {
     started: bool,
     /// The second sample of the stereo frame, with the same silence or gain as the first.
     right: Option<f32>,
+    /// How loud it is beside its volume: paused, it goes to 0 within [`crate::sound::FADE`], and
+    /// played on back to 1, so that neither clicks.
+    level: f32,
+    /// How many frames were asked for before it began.
+    asked_early: u32,
     /// Decoded frames played.
     frames_played: u64,
     /// Frames of silence played since the start because FFmpeg's sound hadn't come, and not yet
@@ -2444,6 +2603,8 @@ impl SoundSource {
             taken: VecDeque::new(),
             started: false,
             right: None,
+            level: 1.0,
+            asked_early: 0,
             frames_played: 0,
             owed: 0,
             skipped: 0,
@@ -2563,7 +2724,7 @@ impl SoundSource {
     /// usually does: so the clock and the sound handed over stand apart by up to a block or two
     /// for the whole run (9 ms on the Raspberry Pi 4 at one start).
     fn note_block(&mut self) {
-        let now = Instant::now();
+        let now = crate::sound::now();
         let begins = self.asked.replace(now).is_none_or(|last| now.duration_since(last) > BLOCK_PAUSE);
         if !begins || self.frames_played == 0 {
             return;
@@ -2579,9 +2740,43 @@ impl SoundSource {
         clock.handed_known.store(true, Ordering::Relaxed);
     }
 
+    /// The next frame's loudness, on its way to silence or back.
+    fn fade(&mut self, paused: bool) {
+        let step = 1.0 / (crate::sound::FADE.as_secs_f32() * self.sound.rate as f32).max(1.0);
+        self.level = if paused { (self.level - step).max(0.0) } else { (self.level + step).min(1.0) };
+    }
+
     /// How far into the run's sound it is: played, and skipped to make up for silence.
     fn played_seconds(&self) -> f64 {
         (self.frames_played + self.skipped) as f64 / f64::from(self.sound.rate)
+    }
+
+    /// Before it begins: tells the clock now and then that the output takes it (see
+    /// [`Clock::sound_is_asked_for`]).
+    fn note_asked_early(&mut self) {
+        if self.asked_early.is_multiple_of(128) {
+            self.sound.clock.sound_is_asked_for();
+        }
+        self.asked_early = self.asked_early.wrapping_add(1);
+    }
+
+    /// With its next sample it meets a clock that waited for it, or went by itself: what it is
+    /// behind that one by is skipped, and it comes in from silence.
+    fn meets_clock(&mut self) {
+        let rate = f64::from(self.sound.rate);
+        // (With what is still owed: the clock counted that silence.)
+        let behind = self.sound.clock.meet(self.played_seconds() + self.owed as f64 / rate, self.level <= 0.0);
+        self.started = true;
+        if behind.is_zero() {
+            return;
+        }
+        self.level = 0.0;
+        self.owed += (behind.as_secs_f64() * rate).round() as u64;
+        let channels = usize::from(CHANNELS);
+        let skip = (self.taken.len() / channels).min(usize::try_from(self.owed).unwrap_or(usize::MAX));
+        self.taken.drain(..skip * channels);
+        self.owed -= skip as u64;
+        self.skipped += skip as u64;
     }
 
     /// Skips as much of what waits as the silence played for want of it (see [`SoundSource`]).
@@ -2675,12 +2870,28 @@ impl Iterator for SoundSource {
             return None;
         }
         let block_begins = !self.started && self.heard_block.is_some() && self.note_silence();
-        if self.sound.paused.load(Ordering::Relaxed)
-            || (!self.started
-                && (!self.sound.may_start() || self.waits_to_begin() || !self.starts_in_step(block_begins)))
-        {
+        let paused = self.sound.paused.load(Ordering::Relaxed);
+        let silent = if self.started {
+            paused && self.level <= 0.0
+        } else {
+            paused || !self.sound.may_start() || self.waits_to_begin() || !self.starts_in_step(block_begins)
+        };
+        // Played on, it begins as it did at first: not in what nobody hears.
+        let asks = !paused && self.sound.clock.asks.load(Ordering::Relaxed);
+        if silent || (asks && self.waits_to_begin()) {
+            if self.started {
+                self.level = 0.0;
+            } else if !paused {
+                self.note_asked_early();
+            }
             self.right = Some(0.0);
             return Some(0.0);
+        }
+        if asks {
+            self.meets_clock();
+        }
+        if self.started {
+            self.fade(paused);
         }
         if self.taken.is_empty() {
             // Its own handle, so that what waits can be held while what was owed is skipped.
@@ -2701,7 +2912,7 @@ impl Iterator for SoundSource {
             Some(sample) => {
                 if !self.started {
                     self.started = true;
-                    self.sound.clock.start();
+                    self.sound.clock.start_with_sound();
                     // On a Room box, the blocks of silence say when the card takes this frame:
                     // the clock, which starts now, is that far past the sound handed over
                     // (`note_block` goes on from it), and the pictures are timed by it from
@@ -2713,7 +2924,7 @@ impl Iterator for SoundSource {
                         self.sound.clock.handed_known.store(true, Ordering::Relaxed);
                     }
                 }
-                let volume = f32::from_bits(self.sound.volume.load(Ordering::Relaxed));
+                let volume = f32::from_bits(self.sound.volume.load(Ordering::Relaxed)) * self.level;
                 self.right = Some(self.taken.pop_front().unwrap_or(0.0) * volume);
                 if tracing() {
                     self.trace_block_start();
@@ -2727,11 +2938,23 @@ impl Iterator for SoundSource {
             None => {
                 if self.started {
                     self.owed += 1;
+                    // Coming in from silence, it still does once there is some.
+                    if self.level < 1.0 {
+                        self.level = 0.0;
+                    }
+                } else {
+                    self.note_asked_early();
                 }
                 self.right = Some(0.0);
                 Some(0.0)
             }
         }
+    }
+}
+
+impl Drop for SoundSource {
+    fn drop(&mut self) {
+        self.sound.clock.sound_ended();
     }
 }
 
@@ -3461,8 +3684,6 @@ struct Run {
     /// Decoding on the processor, FFmpeg gives no pictures of a video that has given none (see
     /// [`Fruitless`]): it is stopped, with a problem.
     given_up: Arc<AtomicBool>,
-    /// The run has given a picture.
-    gave: Arc<AtomicBool>,
     /// It goes on without a decoder that gave up in the middle of the video (see
     /// `Direct::went_on`).
     went_on: bool,
@@ -3708,8 +3929,6 @@ impl Direct {
         let hardware_failed = Arc::new(AtomicBool::new(false));
         let chip_refused = Arc::new(AtomicBool::new(false));
         let given_up = Arc::new(AtomicBool::new(false));
-        // The run's first picture is out: its sound may start (see `sound_may_start`).
-        let picture_out = Arc::new(AtomicBool::new(false));
         // Goes on without the chip's decoder in the middle of the video.
         let went_on = std::mem::take(&mut self.went_on);
         // Such a one that ends there (a file cut short) has only ended, as has one another player
@@ -3744,7 +3963,6 @@ impl Direct {
             on_own_decoder: chip::own(self.hardware).is_some(),
             own: chip::own(self.hardware),
             given_up: given_up.clone(),
-            gave: picture_out.clone(),
             went_on,
             device: device_words.clone(),
             scale_start: scale_start.clone(),
@@ -3828,7 +4046,7 @@ impl Direct {
         let on_hardware = self.hardware.is_some();
         let fruitless = Fruitless::of_a_run(decoded_here.is_some());
         let (fruitless_errors, given_up_v) = (fruitless.clone(), given_up.clone());
-        let (gave, played) = (picture_out.clone(), self.played);
+        let (clock_e, played) = (clock.clone(), self.played);
         let (failed_errors, problem_errors, first_picture) =
             (hardware_failed.clone(), problem.clone(), self.first.clone());
         let drained = std::thread::spawn(move || {
@@ -3857,7 +4075,7 @@ impl Direct {
                         Instant::now(),
                         Fruitless::most(
                             on_hardware,
-                            (played || first_picture.get().is_some()) && (!goes_round || gave.load(Ordering::Relaxed)),
+                            (played || first_picture.get().is_some()) && (!goes_round || clock_e.has_picture()),
                         ),
                     )
                 {
@@ -3904,7 +4122,6 @@ impl Direct {
         // start with the same decoder it would show its first part over and over.
         let end = limit.map(|limit| from + limit).or(self.info.pictures);
         let began = Instant::now();
-        let picture_out_v = picture_out.clone();
         let later = from > start_point;
         let gave_before = self.first.get().is_some();
         let near_end = begins_at_their_end(from, self.info.pictures, fps);
@@ -3921,7 +4138,6 @@ impl Direct {
                 slot,
                 pace,
                 first,
-                picture_out: picture_out_v,
                 heard_after,
                 sound_drives,
                 from,
@@ -4265,7 +4481,7 @@ impl Direct {
                             }
                             // The picture on the screens is its last: what is left of its sound, and
                             // its time, go on from here.
-                            picture_out_v.store(true, Ordering::Release);
+                            clock_v.picture_is_out();
                             if !sound_drives {
                                 clock_v.start();
                             }
@@ -4325,8 +4541,9 @@ impl Direct {
                     // the clock starts (with the sound, which waits for this picture): a paused video
                     // shows it, and one lined up to follow another has it ready when it takes over.
                     let due = begins + given as f64 / fps;
-                    wait = picture_wait(heard_after, clock_v.handed_behind(), crate::live::shown_after(false));
-                    if let Some(at) = came.map(|at| at - wait) {
+                    let mut known;
+                    (wait, known) = clock_v.picture_timing(heard_after, crate::live::shown_after(false));
+                    if let Some(at) = came.filter(|_| known).map(|at| at - wait) {
                         behind.came(due, at);
                         // The pictures shown come late while fuller ones are tried: no more of that.
                         if at > due && starting.as_ref().is_some_and(|start| start.trial) {
@@ -4348,7 +4565,7 @@ impl Direct {
                         // (As it stands now: the sound, as it starts, says how far the clock
                         // is past the sound handed over, and for which refreshes the pictures
                         // are put out.)
-                        wait = picture_wait(heard_after, clock_v.handed_behind(), crate::live::shown_after(false));
+                        (wait, known) = clock_v.picture_timing(heard_after, crate::live::shown_after(false));
                         match clock_v.elapsed() {
                             _ if due <= 0.0 => break,
                             Some(now) if now + 0.002 >= due + wait => break,
@@ -4373,9 +4590,10 @@ impl Direct {
                     {
                         ahead = again(behind.light(), (0.0, true, None), true);
                     }
-                    // While others are being started, the pictures are shown as they come.
+                    // While others are being started, the pictures are shown as they come; and while the
+                    // wait isn't known, none is late.
                     let verdict = now
-                        .filter(|_| shown > 1 && starting.is_none())
+                        .filter(|_| shown > 1 && starting.is_none() && known)
                         .map_or(Verdict::Show, |now| behind.picture(due, now));
                     match (verdict, now) {
                         (Verdict::Show, _) => {}
@@ -4486,7 +4704,7 @@ impl Direct {
                         let _ = slot.put_counted(picture, &pace);
                     }
                     if shown == 1 {
-                        picture_out_v.store(true, Ordering::Release);
+                        clock_v.picture_is_out();
                         #[cfg(target_os = "linux")]
                         if let Some((told, name)) = &drm_retry
                             && !DRM_FAILED.swap(true, Ordering::Relaxed)
@@ -4508,7 +4726,7 @@ impl Direct {
         // advertise a different rate before its first sound and trigger resampling.
         if let Some(stream) = self.stream.as_ref().filter(|_| self.info.sound) {
             #[cfg_attr(not(target_os = "linux"), expect(unused_mut))]
-            let mut sound = Sound::new(stream.rate(), clock, picture_out, began, stop, self.paused, self.volume);
+            let mut sound = Sound::new(stream.rate(), clock, began, stop, self.paused, self.volume);
             #[cfg(target_os = "linux")]
             {
                 sound.drm_attempt = self.hardware == Some(DRM);
@@ -4780,7 +4998,7 @@ impl Direct {
             self.run.as_ref().filter(|run| run.hardware_failed.load(Ordering::Relaxed) || stopped.is_some())
         {
             // From where it is, once its clock has started; from the run's start before that.
-            let gave = run.gave.load(Ordering::Relaxed);
+            let gave = run.clock.has_picture();
             self.went_on = gave || run.went_on;
             let from = if run.clock.elapsed().is_some() { self.position() } else { run.from };
             let refused = run.chip_refused.load(Ordering::Relaxed);
@@ -7003,14 +7221,22 @@ pub(crate) mod tests {
         (pictures, player)
     }
 
-    /// Says so when a video never went from the chip's decoder to the processor's, by the notes of its
-    /// player: the test of that then only shows that it plays.
+    /// Says so, and why, when a video didn't go from the chip's decoder to the processor's, by the notes
+    /// of its player: the test of that then only shows that it plays.
     fn left_the_chip(what: &str, said: &[String]) {
-        if !said.iter().any(|note| note.contains("it decodes on the processor instead")) {
-            crate::skipped_in_part(&format!(
-                "{what}: this computer's chip wasn't asked for it (it has no AV1, or refused such a video before)"
-            ));
-        }
+        let has = |words: &str| said.iter().any(|note| note.contains(words));
+        let why = if has("FFmpeg couldn't use the graphics chip") {
+            "FFmpeg decoded it on the processor though it was asked for the chip"
+        } else if has("it decodes on the processor instead") {
+            return;
+        } else if has("decoding was asked of the graphics chip") {
+            "it stayed with the chip"
+        } else if cfg!(target_os = "linux") {
+            "the chip wasn't asked for it (in a test on Linux it is only by its name, where FFmpeg can set it up)"
+        } else {
+            "the chip wasn't asked for it (it refused such a video before)"
+        };
+        crate::skipped_in_part(&format!("{what}: {why}"));
     }
 
     /// A looping video the graphics chip's decoder refuses plays on the processor. FFmpeg, asked
@@ -7078,6 +7304,23 @@ pub(crate) mod tests {
     /// graphics chip (`-xerror`, see [`Pictures::command`]): a run that ends part way with errors.
     pub(super) const STOPS_ON_THE_CHIP: &str = "stops on the chip";
 
+    /// The graphics chip's decoder a test asks for. On Linux the graphics that draw choose it, and none
+    /// draw in a test: there it is the first that FFmpeg can set up, by its name.
+    fn chips_decoder() -> Option<&'static str> {
+        static FOUND: OnceLock<Option<&str>> = OnceLock::new();
+        let find = || linux_decoder::DECODERS.into_iter().find(sets_up);
+        if cfg!(target_os = "linux") { *FOUND.get_or_init(find) } else { HARDWARE }
+    }
+
+    /// Whether FFmpeg can set `decoder` up on this computer.
+    fn sets_up(decoder: &&'static str) -> bool {
+        let Some(ffmpeg) = tool("ffmpeg") else { return false };
+        let mut command = Command::new(ffmpeg);
+        command.args(["-v", "error", "-init_hw_device", *decoder, "-f", "lavfi", "-i", "color=s=64x36:d=0.1"]);
+        command.args(["-f", "null", "-"]).stdin(Stdio::null());
+        command.output().is_ok_and(|out| out.status.success())
+    }
+
     /// A video that loops from its start, and that FFmpeg gives up on the chip part way through, goes on
     /// on the processor from there: its first part isn't shown over and over.
     #[test]
@@ -7088,13 +7331,18 @@ pub(crate) mod tests {
             crate::skipped("FFmpeg isn't on this computer: a looping video the chip gives up wasn't checked");
             return;
         }
+        let chip = chips_decoder();
+        if chip.is_none() {
+            crate::skipped_in_part(
+                "a looping video the graphics chip gives up in the middle: FFmpeg can set up no chip's decoder here",
+            );
+            return;
+        }
         let dir = std::env::temp_dir().join(format!("softpresenter-loop-given-up-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("Loop that {STOPS_ON_THE_CHIP}.mkv"));
         std::fs::write(&path, DAMAGED).unwrap();
         let begin = Begin { looping: true, ..Begin::default() };
-        // Each system's own: Linux's is chosen by the graphics that draw, so any will do there.
-        let chip = HARDWARE.or(Some("vaapi"));
         let mut player =
             Player::open_with(&path, false, Arc::default(), begin, chip, Duration::ZERO).expect("it opens");
         player.play();
@@ -7235,7 +7483,7 @@ pub(crate) mod tests {
         let path = dir.join(format!("Film {disk}.mkv"));
         std::fs::write(&path, film).unwrap();
         let mut player =
-            Player::open_with(&path, false, Arc::default(), begin, HARDWARE, Duration::ZERO).expect("it opens");
+            Player::open_with(&path, false, Arc::default(), begin, chips_decoder(), Duration::ZERO).expect("it opens");
         player.set_volume(0.0);
         player.play();
         let (started, mut pictures) = (Instant::now(), Vec::new());
@@ -7346,6 +7594,7 @@ pub(crate) mod tests {
         let begin = Begin { looping: true, ..Begin::default() };
         let played = damaged_film(DAMAGED_TO_THE_END, ON_A_SLOW_DISK, begin, Duration::from_secs(20));
         let Some(played) = played else { return };
+        left_the_chip("a looping film damaged to its end", &played.said);
         assert_eq!(played.problem, None);
         // FFmpeg takes it round by itself, or is started again from its start.
         assert!(!played.in_order() || played.last() > 11.5, "it showed its good part again: {played}");
@@ -8892,15 +9141,7 @@ pub(crate) mod tests {
             return;
         }
         for rate in [44_100, 48_000, 96_000] {
-            let sound = Arc::new(Sound::new(
-                rate,
-                Arc::default(),
-                Arc::new(AtomicBool::new(true)),
-                Instant::now(),
-                Arc::default(),
-                false,
-                1.0,
-            ));
+            let sound = Arc::new(Sound::new(rate, Clock::with_picture(), Instant::now(), Arc::default(), false, 1.0));
             let (mut child, mut decoded) = sound.decode(&ffmpeg, &path, 0.0, false, None).unwrap();
             let mut source = SoundSource::new(sound.clone());
             assert_eq!(rodio::Source::sample_rate(&source), rate);
@@ -9051,8 +9292,7 @@ pub(crate) mod tests {
             let length = info.pictures.expect("its pictures' length");
             assert!((length - 1.001).abs() < 0.0005, "{length} s of pictures");
             let stop = Arc::new(AtomicBool::new(false));
-            let sound =
-                Arc::new(Sound::new(rate, Arc::default(), Arc::default(), Instant::now(), stop.clone(), false, 1.0));
+            let sound = Arc::new(Sound::new(rate, Arc::default(), Instant::now(), stop.clone(), false, 1.0));
             let (child, first) = sound.decode(&ffmpeg, &path, 0.0, false, Some(length)).expect("FFmpeg starts");
             sound.passes.lock().unwrap().push(child);
             let reader = sound.clone();
@@ -9125,8 +9365,7 @@ pub(crate) mod tests {
         );
         let later = dir.join(if cfg!(windows) { "later.exe" } else { "later" });
         let stop = Arc::new(AtomicBool::new(false));
-        let sound =
-            Arc::new(Sound::new(rate, Arc::default(), Arc::default(), Instant::now(), stop.clone(), false, 1.0));
+        let sound = Arc::new(Sound::new(rate, Arc::default(), Instant::now(), stop.clone(), false, 1.0));
         let (child, first) = sound.decode(&ffmpeg, &path, 0.0, false, Some(length)).expect("FFmpeg starts");
         sound.passes.lock().unwrap().push(child);
         let reader = sound.clone();
@@ -9248,8 +9487,7 @@ pub(crate) mod tests {
             "{length} s passes are played again"
         );
         let stop = Arc::new(AtomicBool::new(false));
-        let sound =
-            Arc::new(Sound::new(rate, Arc::default(), Arc::default(), Instant::now(), stop.clone(), false, 1.0));
+        let sound = Arc::new(Sound::new(rate, Arc::default(), Instant::now(), stop.clone(), false, 1.0));
         let (child, first) = sound.decode(&ffmpeg, &path, 0.0, false, Some(length)).expect("FFmpeg starts");
         sound.passes.lock().unwrap().push(child);
         let reader = sound.clone();
@@ -9344,7 +9582,7 @@ pub(crate) mod tests {
     #[test]
     fn held_sound_takes_nothing_and_starts_no_clock_until_the_first_picture_is_out() {
         let source = |began: Instant| {
-            let sound = Arc::new(Sound::new(48_000, Arc::default(), Arc::default(), began, Arc::default(), false, 1.0));
+            let sound = Arc::new(Sound::new(48_000, Arc::default(), began, Arc::default(), false, 1.0));
             sound.waiting.lock().unwrap().extend([0.25, -0.25, 0.5, -0.5]);
             (SoundSource::new(sound.clone()), sound)
         };
@@ -9354,7 +9592,7 @@ pub(crate) mod tests {
         }
         assert_eq!(sound.clock.elapsed(), None, "no clock yet");
         assert_eq!(sound.waiting.lock().unwrap().len(), 4, "nothing taken");
-        sound.picture_out.store(true, Ordering::Release);
+        sound.clock.picture_is_out();
         assert_eq!(held.next(), Some(0.25), "the first decoded is the first played");
         assert!(sound.clock.elapsed().is_some(), "and starts the clock");
         assert_eq!((held.next(), held.next(), held.next()), (Some(-0.25), Some(0.5), Some(-0.5)));
@@ -9370,10 +9608,9 @@ pub(crate) mod tests {
     /// already playing is taken on through the gap, as its pictures were.
     #[test]
     fn a_runs_sound_does_not_begin_while_a_broken_outputs_gap_is_let_go() {
-        let sound =
-            Arc::new(Sound::new(48_000, Arc::default(), Arc::default(), Instant::now(), Arc::default(), false, 1.0));
+        let sound = Arc::new(Sound::new(48_000, Arc::default(), Instant::now(), Arc::default(), false, 1.0));
         sound.waiting.lock().unwrap().extend([0.25, -0.25, 0.5, -0.5]);
-        sound.picture_out.store(true, Ordering::Release);
+        sound.clock.picture_is_out();
         let mut source = SoundSource::new(sound.clone());
         crate::sound::while_catching_up(|| {
             for _ in 0..100 {
@@ -9392,11 +9629,10 @@ pub(crate) mod tests {
     #[test]
     fn a_runs_sound_waits_for_an_output_about_to_play_it_unless_it_is_muted() {
         for (volume, waits) in [(1.0, true), (0.0, false)] {
-            let sound =
-                Sound::new(48_000, Arc::default(), Arc::default(), Instant::now(), Arc::default(), false, volume);
+            let sound = Sound::new(48_000, Arc::default(), Instant::now(), Arc::default(), false, volume);
             let sound = Arc::new(sound);
             sound.waiting.lock().unwrap().extend([0.25, -0.25, 0.5, -0.5]);
-            sound.picture_out.store(true, Ordering::Release);
+            sound.clock.picture_is_out();
             let mut source = SoundSource::new(sound.clone());
             crate::sound::while_soon_heard(|| assert_eq!(source.next(), Some(0.0)));
             assert_eq!(sound.clock.elapsed().is_none(), waits, "at volume {volume}");
@@ -9411,15 +9647,7 @@ pub(crate) mod tests {
     /// much of the sound that comes after it is skipped, so it is where the clock is again.
     #[test]
     fn silence_played_while_a_videos_sound_had_not_come_is_made_up_for() {
-        let sound = Arc::new(Sound::new(
-            48_000,
-            Arc::default(),
-            Arc::new(AtomicBool::new(true)),
-            Instant::now(),
-            Arc::default(),
-            false,
-            1.0,
-        ));
+        let sound = Arc::new(Sound::new(48_000, Clock::with_picture(), Instant::now(), Arc::default(), false, 1.0));
         sound.waiting.lock().unwrap().extend([0.1, -0.1, 0.2, -0.2]);
         let mut source = SoundSource::new(sound.clone());
         let mut frame = || (source.next(), source.next());
@@ -9446,18 +9674,327 @@ pub(crate) mod tests {
         assert_eq!(frame(), (Some(0.75), Some(-0.75)));
     }
 
+    /// A video's sound taken by an output a block of 10 ms at a time, in a time of its own: how
+    /// far its clock is past its sound, and how loud each frame was.
+    struct Taken {
+        sound: Arc<Sound>,
+        source: SoundSource,
+        /// Milliseconds since it was made: a block is taken at each tenth.
+        time: u64,
+        heard: Vec<f32>,
+        /// The clock at the last look.
+        clock: f64,
+    }
+
+    impl Taken {
+        const BLOCK: usize = 480;
+
+        fn new(paused: bool) -> Taken {
+            let own = &crate::sound::tests::OWN_TIME;
+            own.set(own.get().or_else(|| Some(Instant::now())));
+            let clock = Arc::new(Clock::default());
+            clock.set_paused(paused);
+            clock.picture_is_out();
+            let sound = Arc::new(Sound::new(48_000, clock, Instant::now(), Arc::default(), paused, 1.0));
+            // Ten seconds of it, a steady 1.
+            sound.waiting.lock().unwrap().extend(std::iter::repeat_n(1.0, 2 * 480_000));
+            Taken { source: SoundSource::new(sound.clone()), sound, time: 0, heard: Vec::new(), clock: 0.0 }
+        }
+
+        /// As [`Direct::set_paused`] does it.
+        fn set_paused(&self, paused: bool) {
+            self.sound.clock.set_paused(paused);
+            self.sound.paused.store(paused, Ordering::Relaxed);
+        }
+
+        /// Lets `ms` pass, and then what is left until `part` ms into a block.
+        fn pass(&mut self, ms: u64, part: u64) {
+            let to = self.time + ms;
+            while self.time < to || self.time % 10 != part {
+                crate::sound::tests::pass(Duration::from_millis(1));
+                self.time += 1;
+                if self.time.is_multiple_of(10) {
+                    for _ in 0..Self::BLOCK {
+                        let frame = (self.source.next().unwrap(), self.source.next().unwrap());
+                        assert_eq!(frame.0, frame.1);
+                        self.heard.push(frame.0);
+                    }
+                }
+                let clock = self.sound.clock.elapsed().unwrap_or(0.0);
+                assert!(clock >= self.clock, "the clock went back from {} to {clock}", self.clock);
+                self.clock = clock;
+            }
+        }
+
+        /// The system opens another output for `ms`: nobody takes any sound. Then what was missed
+        /// is let go of, and for 40 ms it is taken for the output about to play it.
+        fn opening(&mut self, ms: u64) -> f64 {
+            let stood = self.clock;
+            let mut went_after = None;
+            for at in 1..=ms {
+                crate::sound::tests::pass(Duration::from_millis(1));
+                self.time += 1;
+                self.clock = self.sound.clock.elapsed().unwrap_or(0.0);
+                if self.clock > stood {
+                    went_after.get_or_insert(at);
+                }
+            }
+            let frames = ms as usize * 48;
+            let missed = |source: &mut SoundSource| source.by_ref().take(2 * frames).all(|sample| sample == 0.0);
+            assert!(crate::sound::while_catching_up(|| missed(&mut self.source)), "none of it is lost unheard");
+            for _ in 0..4 {
+                crate::sound::tests::pass(Duration::from_millis(10));
+                self.time += 10;
+                let early = |source: &mut SoundSource| source.by_ref().take(960).all(|sample| sample == 0.0);
+                assert!(crate::sound::while_soon_heard(|| early(&mut self.source)), "nor any of this");
+            }
+            went_after.map_or(f64::INFINITY, |at| at as f64 / 1000.0)
+        }
+
+        /// How far the clock is past the sound, in ms, as a block has just been taken.
+        fn off(&self) -> f64 {
+            assert!(self.time.is_multiple_of(10));
+            let begins = self.source.played_seconds() - Self::BLOCK as f64 / 48_000.0;
+            (self.sound.clock.elapsed().expect("it plays") - begins) * 1000.0
+        }
+
+        fn no_click(&self) {
+            let begins = self.heard.iter().position(|loud| *loud > 0.0).expect("it is heard");
+            let most = 1.5 / (crate::sound::FADE.as_secs_f32() * 48_000.0);
+            let click = self.heard[begins..].windows(2).position(|two| (two[1] - two[0]).abs() > most);
+            assert_eq!(click, None, "a click, frames after it begins");
+        }
+    }
+
+    /// Paused and played on ten times, anywhere between two blocks of the output: the sound stays
+    /// with the clock its pictures go by, and nothing clicks.
+    #[test]
+    fn a_videos_sound_stays_with_its_clock_however_often_it_is_paused() {
+        // How far into a block it is paused, and played on.
+        let early: [(u64, u64); 10] = [(1, 9), (2, 9), (1, 8), (1, 7), (3, 9), (1, 9), (2, 8), (1, 9), (2, 9), (1, 8)];
+        let late = early.map(|(pause, play)| (play, pause));
+        let mixed = [(3, 7), (9, 2), (5, 5), (1, 6), (8, 8), (4, 9), (7, 1), (2, 3), (6, 4), (9, 9)];
+        for pauses in [early, late, mixed] {
+            let mut taken = Taken::new(false);
+            for (n, (pause, play)) in (0..).zip(pauses) {
+                taken.pass(130 + 13 * n, pause);
+                taken.set_paused(true);
+                taken.pass(50 + 7 * n, play);
+                taken.set_paused(false);
+                taken.pass(10, 0);
+                let off = taken.off();
+                assert!(off.abs() <= 1.0, "after pause {}: the clock is {off:.1} ms past the sound", n + 1);
+            }
+            taken.no_click();
+        }
+    }
+
+    /// Play is pressed, or a video starts, while the system takes 3 s to open another output: the
+    /// pictures don't stand still for that long, and the sound joins them where they are, from
+    /// silence. Also paused and played on again before it has.
+    #[test]
+    fn a_video_played_while_another_output_opens_does_not_wait_for_it() {
+        for again in [false, true] {
+            let mut taken = Taken::new(false);
+            taken.pass(400, 4);
+            taken.set_paused(true);
+            taken.pass(100, 7);
+            taken.set_paused(false);
+            let waited = taken.opening(3000);
+            assert!(waited <= 0.3, "played on, the pictures stand still for {waited} s");
+            if again {
+                taken.set_paused(true);
+                taken.set_paused(false);
+            }
+            taken.pass(1, 0);
+            taken.pass(100, 0);
+            assert!(taken.off().abs() <= 1.0, "played on: the clock is {:.1} ms past the sound", taken.off());
+            assert!(taken.sound.clock.elapsed().unwrap() > 3.0, "the pictures' time went on");
+            taken.no_click();
+        }
+        // The output is gone for 2 s before the pause, and back soon after Play: what was missed
+        // before the pause is made up for too.
+        let mut taken = Taken::new(false);
+        taken.pass(400, 0);
+        crate::sound::tests::pass(Duration::from_secs(2));
+        taken.time += 2000;
+        taken.set_paused(true);
+        taken.set_paused(false);
+        taken.opening(100);
+        taken.pass(100, 0);
+        assert!(taken.off().abs() <= 1.0, "back soon: the clock is {:.1} ms past the sound", taken.off());
+        let mut taken = Taken::new(false);
+        let waited = taken.opening(3000);
+        assert!(waited <= 1.05, "at its start the pictures stand still for {waited} s");
+        taken.pass(1, 0);
+        taken.pass(100, 0);
+        assert!(taken.off().abs() <= 1.0, "started: the clock is {:.1} ms past the sound", taken.off());
+        taken.no_click();
+    }
+
+    /// A start whose output takes sound, but that has a reason to wait (its first sound isn't
+    /// decoded yet), isn't cut short: it begins with its first sample.
+    #[test]
+    fn a_video_waits_for_its_first_sound_while_the_output_takes_it() {
+        let mut taken = Taken::new(false);
+        let sound: VecDeque<f32> = std::mem::take(&mut *taken.sound.waiting.lock().unwrap());
+        taken.pass(1500, 0);
+        assert_eq!(taken.sound.clock.elapsed(), None);
+        taken.sound.waiting.lock().unwrap().extend(sound);
+        taken.pass(10, 0);
+        assert!(taken.off().abs() < 0.1, "{:.1} ms", taken.off());
+        assert_eq!(taken.source.skipped, 0, "heard from its first sample");
+    }
+
+    /// Paused and played on before the output has taken anything: it plays on as if nothing was.
+    #[test]
+    fn a_pause_over_before_the_output_takes_more_leaves_no_gap() {
+        let mut taken = Taken::new(false);
+        taken.pass(100, 2);
+        taken.set_paused(true);
+        taken.pass(3, 5);
+        taken.set_paused(false);
+        taken.set_paused(true);
+        taken.set_paused(false);
+        taken.pass(1, 0);
+        assert!(taken.off().abs() < 0.1, "{:.1} ms", taken.off());
+        assert!(taken.heard.iter().all(|loud| *loud == 1.0), "nothing of it is heard");
+    }
+
+    /// A looping video paused over the end of a pass, and one moved while it is paused: that one
+    /// begins with its first sample as it is played.
+    #[test]
+    fn a_looping_video_and_one_moved_while_paused_play_on_with_their_sound() {
+        let course = Course { goes_round: true, length: Some(0.25), waiting_at: 0.0 };
+        let mut taken = Taken::new(false);
+        for n in 0..10 {
+            taken.pass(230 + n, 3);
+            taken.set_paused(true);
+            taken.pass(40, 8);
+            taken.set_paused(false);
+            taken.pass(20, 0);
+            let sound = taken.source.played_seconds() - 0.01;
+            let place = course.at(0.0, &taken.sound.clock);
+            let off = (place - sound).rem_euclid(0.25);
+            assert!(off.min(0.25 - off) < 0.0101, "the pictures are at {place:.3} s, the sound at {sound:.3} s");
+        }
+        taken.set_paused(true);
+        let mut moved = Taken::new(true);
+        moved.pass(80, 4);
+        assert_eq!(moved.sound.clock.elapsed(), None, "nothing plays while it is paused");
+        moved.set_paused(false);
+        moved.pass(10, 0);
+        assert!(moved.off().abs() < 0.1, "{:.1} ms", moved.off());
+        let begins = moved.heard.iter().position(|loud| *loud > 0.0);
+        assert_eq!(begins.map(|at| at % Taken::BLOCK), Some(0), "from its first sample");
+        moved.pass(100, 0);
+        assert!(moved.heard[begins.unwrap()..].iter().all(|loud| *loud == 1.0));
+    }
+
+    /// A video whose sound is shorter than its pictures, paused after the sound has ended or as it
+    /// ends: the clock goes on without it.
+    #[test]
+    fn a_video_whose_sound_has_ended_plays_on_after_a_pause() {
+        for ended_first in [true, false] {
+            let Taken { sound, source, .. } = {
+                let mut taken = Taken::new(false);
+                taken.pass(100, 4);
+                taken
+            };
+            let at = sound.clock.elapsed().unwrap();
+            let ends = || drop(source);
+            if ended_first {
+                ends();
+                sound.clock.set_paused(true);
+                sound.clock.set_paused(false);
+            } else {
+                sound.clock.set_paused(true);
+                sound.clock.set_paused(false);
+                ends();
+            }
+            crate::sound::tests::pass(Duration::from_millis(50));
+            assert!((sound.clock.elapsed().unwrap() - at - 0.05).abs() < 0.001);
+        }
+    }
+
+    /// On a Room box the pictures are timed by how far the clock is past each block the card
+    /// takes: after a pause that is measured afresh, and not still told of as it was before.
+    #[test]
+    fn after_a_pause_the_cards_blocks_are_measured_afresh() {
+        let mut taken = Taken::new(false);
+        taken.pass(20, 0);
+        taken.source.heard_block = Some(Duration::from_millis(43));
+        taken.pass(100, 6);
+        taken.sound.clock.handed_behind.store(50_000, Ordering::Relaxed);
+        taken.set_paused(true);
+        taken.pass(60, 3);
+        taken.set_paused(false);
+        taken.pass(1, 0);
+        let behind = taken.sound.clock.handed_behind().expect("measured");
+        assert!(behind.abs() < 0.0001, "{behind:.4} s");
+    }
+
+    /// On a Room box's Pi, played on before FFmpeg has more sound, how far the clock is past the sound
+    /// isn't known until there is some, and the pictures' wait is short by that: none is left out as
+    /// late meanwhile, and from the first block of the sound on the rule goes on.
+    #[test]
+    fn no_picture_is_left_out_while_the_cards_delay_is_not_known() {
+        const FPS: f64 = 60.0;
+        let heard_after = Some(Duration::from_millis(43));
+        // The next picture, and what the rule says of each whose time has come.
+        let (mut behind, mut next) = (Behind::on(true, FPS, Light::Whole), 0u32);
+        let mut put_out = |taken: &Taken| {
+            let mut said = Vec::new();
+            loop {
+                let due = f64::from(next) / FPS;
+                let (wait, known) = taken.sound.clock.picture_timing(heard_after, None);
+                let now = taken.sound.clock.elapsed().unwrap();
+                if now + 0.002 < due + wait {
+                    return said;
+                }
+                said.push(if known { behind.picture(due, now - wait) } else { Verdict::Show });
+                next += 1;
+            }
+        };
+        let mut taken = Taken::new(false);
+        taken.pass(20, 0);
+        taken.source.heard_block = Some(Duration::from_millis(43));
+        // The card has fallen 40 ms behind the clock, as it does over a long video.
+        crate::sound::tests::pass(Duration::from_millis(40));
+        for _ in 0..400 {
+            taken.pass(1, (taken.time + 1) % 10);
+            put_out(&taken);
+        }
+        assert!(taken.sound.clock.handed_behind().is_some_and(|behind| behind > 0.035));
+        taken.set_paused(true);
+        taken.pass(60, 9);
+        put_out(&taken);
+        // Played on with no sound there: the clock goes, and the card takes silence.
+        taken.source.taken.clear();
+        let sound = std::mem::take(&mut *taken.sound.waiting.lock().unwrap());
+        taken.set_paused(false);
+        taken.pass(1, 0);
+        assert_eq!(taken.sound.clock.handed_behind(), None, "not known yet");
+        let said = put_out(&taken);
+        assert!(said.len() > 1 && said.iter().all(|verdict| *verdict == Verdict::Show), "{said:?}");
+        // The first block of the sound says it, and the rule holds again: a picture 50 ms late is left out.
+        *taken.sound.waiting.lock().unwrap() = sound;
+        taken.pass(10, 0);
+        let (wait, known) = taken.sound.clock.picture_timing(heard_after, None);
+        assert!(known && put_out(&taken).iter().all(|verdict| *verdict == Verdict::Show));
+        let now = taken.sound.clock.elapsed().unwrap() - wait;
+        assert_eq!(behind.picture(now - 0.05, now), Verdict::Skip);
+        // Nor does a sound that is over keep the rule from holding.
+        taken.sound.clock.handed_known.store(false, Ordering::Relaxed);
+        assert!(!taken.sound.clock.picture_timing(heard_after, None).1);
+        taken.sound.clock.sound_ended();
+        assert!(taken.sound.clock.picture_timing(heard_after, None).1);
+    }
+
     #[test]
     fn video_sound_pause_volume_and_stop_work_in_the_device_rate_mixer() {
         let rate = 44_100;
-        let sound = Arc::new(Sound::new(
-            rate,
-            Arc::default(),
-            Arc::new(AtomicBool::new(true)),
-            Instant::now(),
-            Arc::default(),
-            true,
-            1.0,
-        ));
+        let sound = Arc::new(Sound::new(rate, Clock::with_picture(), Instant::now(), Arc::default(), true, 1.0));
         sound.waiting.lock().unwrap().extend([0.25, -0.25, 0.5, -0.5]);
         let (mixer, mut mixed) = rodio::mixer::mixer(CHANNELS, rate);
         mixer.add(SoundSource::new(sound.clone()));

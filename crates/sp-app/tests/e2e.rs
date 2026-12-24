@@ -666,9 +666,21 @@ impl Quitted {
     /// log or on its standard error, no reply to sp left unwritten. (The log has no tag of its own for a problem: a crash is
     /// `[crash]`, and every problem logged is also written to the standard error.)
     fn assert_clean(&self, run: &Run) {
+        self.assert_clean_with(run, &self.log);
+    }
+
+    /// The same of a copy whose graphics device was lost that many times: each loss may have ended
+    /// one drawing of the operator's window that had begun before it (`drawings_the_loss_ended`).
+    fn assert_clean_after_losses(&self, run: &Run, losses: usize) {
+        let (rest, ended) = drawings_the_loss_ended(&self.log);
+        assert!(ended <= losses, "{ended} drawings ended with {losses} losses{}", run.context());
+        self.assert_clean_with(run, &rest);
+    }
+
+    fn assert_clean_with(&self, run: &Run, log: &str) {
         assert!(self.status.success(), "the copy exited with {}{}", self.status, run.context());
         for bad in ["[crash]", "panicked", "Graphics error"] {
-            assert!(!self.log.contains(bad), "the copy's log says {bad:?}{}", run.context());
+            assert!(!log.contains(bad), "the copy's log says {bad:?}{}", run.context());
             assert!(!self.stderr.contains(bad), "the copy's standard error says {bad:?}{}", run.context());
         }
         // Every reply to sp was written before it went (`control::finish_replies`).
@@ -680,6 +692,50 @@ impl Quitted {
         // The note that it was running, which says at the next start that it didn't quit.
         assert!(!run.data.join("running").exists(), "the copy left its running note behind{}", run.context());
     }
+}
+
+/// A log without the drawings of the operator's window that the loss of the graphics device ended,
+/// and how many those were. Another thread can lose the device after the window's drawing has begun
+/// and before the toolkit's renderer asks it for room for the triangles; the renderer answers that
+/// with a panic, which the app catches and logs as the loss (`sp_render::unless_lost`). Only that
+/// panic, from that place, logged that way: any other stays in the log.
+fn drawings_the_loss_ended(log: &str) -> (String, usize) {
+    const ENDED: &str = "[gpu] A drawing ended with the lost graphics device: panicked at ";
+    const NO_ROOM: [&str; 2] =
+        ["Failed to create staging buffer for index data.", "Failed to create staging buffer for vertex data."];
+    let (mut rest, mut ended) = (String::new(), 0);
+    let mut lines = log.lines().peekable();
+    while let Some(line) = lines.next() {
+        let renderers = line.split_once(ENDED).is_some_and(|(_, at)| {
+            let at = at.replace('\\', "/");
+            at.contains("/egui-wgpu-") && at.contains("/src/renderer.rs:")
+        });
+        if renderers && lines.next_if(|why| NO_ROOM.iter().any(|room| why.starts_with(room))).is_some() {
+            ended += 1;
+        } else {
+            rest.push_str(line);
+            rest.push('\n');
+        }
+    }
+    (rest, ended)
+}
+
+#[test]
+fn only_the_windows_own_drawing_may_end_with_the_lost_device() {
+    let log = |at: &str, why: &str| {
+        let ended = "1 [gpu] A drawing ended with the lost graphics device: panicked at";
+        format!("[gpu] The graphics are back\n{ended} {at}:1095:17:\n{why}\n[quit] the end\n")
+    };
+    const RENDERER: &str = "/r/egui-wgpu-0.38.1/src/renderer.rs";
+    const INDEX: &str = "Failed to create staging buffer for index data. Index count: 3.";
+    let without = "[gpu] The graphics are back\n[quit] the end\n".to_owned();
+    assert_eq!(drawings_the_loss_ended(&log(RENDERER, INDEX)), (without.clone(), 1));
+    assert_eq!(drawings_the_loss_ended(&log(r"C:\r\egui-wgpu-0.38.1\src\renderer.rs", INDEX)), (without, 1));
+    for other in [log("crates/sp-app/src/main.rs", INDEX), log(RENDERER, "index out of bounds")] {
+        assert_eq!(drawings_the_loss_ended(&other), (other.clone(), 0));
+    }
+    let crash = log(RENDERER, INDEX).replace("[gpu] A drawing ended with the lost graphics device:", "[crash]");
+    assert_eq!(drawings_the_loss_ended(&crash).1, 0, "one nobody caught is a crash");
 }
 
 /// A reply from `sp … --json`.
@@ -5056,7 +5112,7 @@ fn a_video_the_system_has_no_decoder_for_is_played_with_ffmpeg() {
 fn an_upright_video_announced_before_the_bin_has_read_it_is_whole_once_it_has() {
     let name = "an_upright_video_announced_before_the_bin_has_read_it_is_whole_once_it_has";
     let Some(run) = Run::new(name) else { return };
-    let Some(video) = video_of_shape(&run, name, "Slow tall.mp4", "scale=180:320", "0") else { return };
+    let Some(video) = video_of_shape(&run, name, "Slow tall.mp4", "scale=180:320,setsar=1", "0") else { return };
     let on_screen = run.file("on-screen.png");
     // Testing aids: SOFTPRESENTER_SLOW_PICTURES has the bin take 4 s over the video, and
     // SOFTPRESENTER_CAPTURE_OUTPUT saves the first screen's picture 15 s after the screens first drew.
@@ -5096,7 +5152,7 @@ fn an_upright_video_announced_before_the_bin_has_read_it_is_whole_once_it_has() 
 fn a_scaling_chosen_while_a_video_is_announced_is_seen_on_the_layer() {
     let name = "a_scaling_chosen_while_a_video_is_announced_is_seen_on_the_layer";
     let Some(run) = Run::new(name) else { return };
-    let Some(video) = video_of_shape(&run, name, "Tall.mp4", "scale=180:320", "0") else { return };
+    let Some(video) = video_of_shape(&run, name, "Tall.mp4", "scale=180:320,setsar=1", "0") else { return };
     let on_screen = run.file("on-screen.png");
     // Testing aid: SOFTPRESENTER_CAPTURE_OUTPUT saves the first screen's picture 15 s after the screens
     // first drew.
@@ -6083,7 +6139,7 @@ fn an_upright_video_that_takes_over_from_a_wide_one_on_the_layer_is_whole() {
     let name = "an_upright_video_that_takes_over_from_a_wide_one_on_the_layer_is_whole";
     let Some(run) = Run::new(name) else { return };
     let Some(wide) = video_of_shape(&run, name, "A wide.mp4", "null", "0") else { return };
-    let Some(tall) = video_of_shape(&run, name, "B tall.mp4", "scale=180:320", "0") else { return };
+    let Some(tall) = video_of_shape(&run, name, "B tall.mp4", "scale=180:320,setsar=1", "0") else { return };
     let folder = run.file("Lobby");
     std::fs::create_dir_all(&folder).expect("the followed folder");
     let first = folder.join("A wide.mp4");
@@ -12037,22 +12093,55 @@ fn a_slide_changed_over_a_playing_video_is_laid_out_once_for_each_place() {
         std::thread::sleep(Duration::from_millis(1500));
         copy.ok(&["settings", "set", &format!("transition={look}")]);
         std::thread::sleep(Duration::from_millis(500));
-        for _ in 0..2 {
+        // An uncovered window has everything laid out again, rightly, and on a computer running other
+        // tests their windows come and go over this one: what comes after that isn't counted. A slide
+        // whose window was uncovered before every place had it is looked at again with the next one.
+        let mut looked_at = 0;
+        for _ in 0..4 {
+            // What an uncovering just before the slide has laid out again is waited for: it isn't the slide's.
+            let laid_out = || {
+                let anew = |line: &&str| line.contains("was laid out (") || line.contains("the window is uncovered");
+                run.log().lines().filter(anew).count()
+            };
+            let mut before = laid_out();
+            for _ in 0..20 {
+                std::thread::sleep(Duration::from_millis(300));
+                let now = laid_out();
+                if now == before {
+                    break;
+                }
+                before = now;
+            }
             let from = run.log().len();
             copy.ok(&["next"]);
             std::thread::sleep(Duration::from_millis(1500));
             let log = run.log();
             let laid =
                 |line: &str| line.split_once("was laid out (")?.1.split_once(')').map(|(size, _)| size.to_owned());
-            let mut sizes: Vec<String> = log.get(from..).unwrap_or_default().lines().filter_map(laid).collect();
+            let since = log.get(from..).unwrap_or_default();
+            let (counted, uncovered) = match since.split_once("the window is uncovered") {
+                Some((before, _)) => (before, true),
+                None => (since, false),
+            };
+            let mut sizes: Vec<String> = counted.lines().filter_map(laid).collect();
             sizes.sort_unstable();
-            say(&format!("{look}, on NDI {on_ndi}: laid out for {sizes:?}"));
+            say(&format!("{look}, on NDI {on_ndi}: laid out for {sizes:?}, a window uncovered: {uncovered}"));
             let mut places = sizes.clone();
             places.dedup();
-            assert!(places.len() >= 2, "the window and the live preview: {sizes:?}{}", run.context());
-            assert!(!on_ndi || places.iter().any(|size| size == "1920 x 1080"), "NDI's: {sizes:?}{}", run.context());
             assert_eq!(sizes, places, "{look}: each once{}", run.context());
+            let on_windows = places.len() >= 2;
+            let sent = !on_ndi || places.iter().any(|size| size == "1920 x 1080");
+            if uncovered && !(on_windows && sent) {
+                continue;
+            }
+            assert!(on_windows, "the window and the live preview: {sizes:?}{}", run.context());
+            assert!(sent, "NDI's: {sizes:?}{}", run.context());
+            looked_at += 1;
+            if looked_at == 2 {
+                break;
+            }
         }
+        assert_eq!(looked_at, 2, "{look}: a window was uncovered too soon, slide after slide{}", run.context());
         copy.quit().assert_clean(&run);
     }
 }
@@ -12967,7 +13056,7 @@ fn the_same_things_come_back_after_a_lost_device(
     assert_eq!(log.matches(LOST).count(), losses, "how often the device was lost{}", run.context());
     let went_wrong = log.matches("Testing aid: the way back goes wrong here").count();
     assert_eq!(went_wrong, usize::from(!wrong.is_empty()), "what was to go wrong did{}", run.context());
-    copy.quit().assert_clean(&run);
+    copy.quit().assert_clean_after_losses(&run, losses);
 }
 
 /// Whether both NDI and DeckLink were sent a moving video from a place in the log on, within
@@ -13102,7 +13191,7 @@ fn everything_cleared_while_the_graphics_are_away_leaves_ndi_and_decklink_at_onc
     copy.ok(&["go", "Brighter"]);
     sent_leaves(&run, from, &empty, "a slide after it");
     assert!(!copy.ok(&["notices"]).text.contains(TOLD), "the window still says so{}", run.context());
-    copy.quit().assert_clean(&run);
+    copy.quit().assert_clean_after_losses(&run, 1);
 }
 
 /// A panic on the thread that draws the screens (at `place`: see `SOFTPRESENTER_OUTPUT_PANIC`)
@@ -26526,6 +26615,34 @@ fn a_picture_slow_to_copy_holds_up_neither_clear_nor_the_window() {
     copy.quit().assert_clean(&run);
 }
 
+/// A picture that takes longer to copy than a reply is held (12 s) becomes a job then, and `sp`
+/// waits for it: until it is in, or until a quit cuts it short.
+#[test]
+fn a_picture_copied_for_longer_than_a_reply_is_held_is_waited_for() {
+    let name = "a_picture_copied_for_longer_than_a_reply_is_held_is_waited_for";
+    let Some(run) = Run::new(name) else { return };
+    let (red, blue) = (run.file("Red.png"), run.file("Blue.png"));
+    write_png(&red, [220, 20, 20]);
+    write_png(&blue, [20, 20, 220]);
+    let (red, blue) = (red.to_string_lossy(), blue.to_string_lossy());
+    // Each is measured, then copied: 16 seconds at least.
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_FILES", "8000")]);
+    let made = copy.ok(&["prop", "new", "Logo", &red]);
+    assert!(made.took > Duration::from_secs(12), "{:?}", made.took);
+    assert_eq!(made.text, "Made the prop Logo, showing a picture.");
+    assert!(copy.ok(&["props"]).text.contains("Logo"));
+
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(|| run.sp(&["prop", "new", "Other", &blue]));
+        std::thread::sleep(Duration::from_secs(14));
+        assert!(!asked.is_finished(), "sp waits for it{}", run.context());
+        copy.quit().assert_clean(&run);
+        let said = asked.join().expect("its reply");
+        assert!(!said.ok, "{}", said.text);
+        assert_eq!(said.text, "SoftPresenter is quitting, so the picture didn't go in.");
+    });
+}
+
 /// Songs are read, packs written and opened, and the sample backgrounds copied while the window
 /// goes on: Clear is carried out at once meanwhile, and each command's reply comes when it is done,
 /// however long that takes.
@@ -26577,7 +26694,9 @@ fn songs_slow_to_import_hold_up_neither_clear_nor_the_window() {
     assert_eq!(said.data["changed"].as_array().map(Vec::len), Some(2), "the song and the playlist: {}", said.data);
 
     // A pack with a picture: written, and brought in again.
-    meanwhile(&["object", "add", "Star", "1", "media", &red.to_string_lossy()]);
+    copy.ok(&["media", "add", &red.to_string_lossy()]);
+    bin_read(&run);
+    copy.ok(&["object", "add", "slide", "Star", "1", "media", "Red.png"]);
     let pack = run.file("Star.sppack").to_string_lossy().into_owned();
     let said = meanwhile(&["song", "export", "Star", "--to", &pack]);
     assert!(std::fs::metadata(&pack).is_ok_and(|meta| meta.len() > 0), "{}", said.text);
@@ -26589,6 +26708,23 @@ fn songs_slow_to_import_hold_up_neither_clear_nor_the_window() {
     let log = run.log();
     assert!(!log.contains("file work on the window's thread"), "{log}");
     copy.quit().assert_clean(&run);
+}
+
+/// The sample backgrounds take longer than a reply is held (12 s), and the copy quits before they
+/// are in: `sp`, which waits for their job by then, is told so.
+#[test]
+fn sample_backgrounds_a_quit_cuts_short_are_told_of() {
+    let Some(run) = Run::new("sample_backgrounds_a_quit_cuts_short_are_told_of") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_FILES", "5000")]);
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(|| run.sp(&["media", "samples"]));
+        std::thread::sleep(Duration::from_secs(15));
+        assert!(!asked.is_finished(), "sp waits for them{}", run.context());
+        copy.quit().assert_clean(&run);
+        let said = asked.join().expect("its reply");
+        assert!(!said.ok, "{}", said.text);
+        assert_eq!(said.text, "SoftPresenter is quitting, so the sample backgrounds didn't go in.");
+    });
 }
 
 /// A big library comes in without holding up the window: its files are read on a thread, and its
@@ -27389,22 +27525,22 @@ fn a_picture_goes_where_it_was_asked_for_whatever_is_open_when_it_comes() {
     slow.until("on a prop", || !slow.pictures(&["prop", "Logo"]).is_empty());
     assert!(slow.pictures(&["prop", "Banner"]).is_empty());
     slow.hand(&["close"]);
-    let template = ["template", "Evening", "One language"];
+    // (The one a theme's editor opens with.)
+    let template = ["template", "Evening", "Two languages"];
     slow.hand(&["theme", "Evening"]);
     slow.hand(&["drop", red]);
     slow.hand(&["close"]);
-    let templates = || {
-        let listed = copy.ok(&["object", "list", "template", "Evening", "One language"]);
-        listed.text.contains("(media)")
-    };
-    slow.until("on a template", templates);
+    slow.until("on a template", || !slow.pictures(&template).is_empty());
     copy.ok(&["undo"]);
     assert!(slow.pictures(&template).is_empty(), "one step for undo");
 
     // Behind a theme, whose editor is closed meanwhile.
     let kept_behind = || {
         let themes = std::fs::read_dir(run.data.join("Themes")).into_iter().flatten().flatten();
-        themes.filter_map(|file| std::fs::read_to_string(file.path()).ok()).any(|theme| theme.contains("Red.png"))
+        let mut kept =
+            themes.filter_map(|file| serde_json::from_slice::<Value>(&std::fs::read(file.path()).ok()?).ok());
+        // (Its own picture, not one a template showed before the undo was saved.)
+        kept.any(|file| file["theme"]["background_picture_name"] == "Red.png")
     };
     slow.hand(&["theme", "Evening"]);
     slow.hand(&["behind", red]);

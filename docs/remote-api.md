@@ -773,7 +773,7 @@ for `hello` still applies, and state updates begin after it.
     {"type": "snapshot", "api": 1, "epoch": "Hk3…", "version": 41, "seq": 120, "now": 1795370000123,
      "you": {"client": 3, "device": "Safari on an iPad", "role": "control", "room": "Youth Room"},
      "takes": ["cmd", "dry_run"],
-     "parts": {"app": {…}, "live": {…}, "playlist": {…}, "playlists": […], "library": {…}, "bin": {…},
+     "parts": {"app": {…}, "live": {…}, "playlist": {…}, "passages": {…}, "playlists": […], "library": {…}, "bin": {…},
                "inputs": {…}, "media": {…}, "audio": {…}, "timers": […], "values": […], "messages": […], "props": […],
                "macros": […], "screens": {…}, "notices": […], "undo": {…}, "mixer": {…}, "atem": {…},
                "versions": {…}}}
@@ -1167,6 +1167,7 @@ relies on, up to 16 names of at most 32 bytes each.
 | Rename the playlist in front or edit its items | `playlist` |
 | Rename another playlist, reorder playlists or choose one by number | `playlists` |
 | Step from the slide on screen or from an item in the playlist in front | `live` for the slide on screen, `playlist` for the playlist item |
+| Show a slide of a Bible passage in the playlist by its number (`go --aim ITEM SLIDE`) | `passages` |
 | Edit a song from the library or add it to the playlist in front | `library`, plus `playlist` for the add |
 | Move or remove a picture or video from the bin | `bin` |
 | Change a timer, message, prop, macro or screen | `timers`, `messages`, `props`, `macros` or `screens`, respectively |
@@ -1639,7 +1640,7 @@ window calls it otherwise, `main_theme_label` ([built-in names](#built-in-names)
   `null` without a live video. The `media.video` part below also gives playback state and timing.
 
 **`playlist`** — the playlist in front: `{"name", "number", "rev", "live_item", "items": […]}`
-(and `built_in`, `label` for the untouched first playlist: [built-in names](#built-in-names)),
+(and `built_in`, `label` for the untouched first playlist: [built-in names](#built-in-names));
 the items as `sp playlist --json` lists them. Each has `item` (its place in the playlist: the
 number `--aim` takes), `uid` (the item's own id, [below](#the-pages-own-state-open-item-picks-cue)), `title`, `text` (as `sp` shows it), `kind`
 (`song|passage|header|media|media_playlist|placeholder`) and `missing`; a song adds its `id` and
@@ -1663,6 +1664,14 @@ header renamed, a theme version set) keeps its uid. Two identical items (two hea
 name) are told apart by their order only.
 
 `rev` changes whenever the items do; send it with `--aim` ([below](#the-pages-own-state-open-item-picks-cue)).
+
+**`passages`** — `{"split": 7}`: a number that goes up when the Bible passages of a playlist may be
+other slides than before (another Bible template, once a change to it rests; a long passage split
+only now; a Bible put in or taken out), and at no other time. Read a passage's slides again then,
+and send a `go` for one of them by its number with
+[`expect`](#commands-that-say-what-they-relied-on) naming `passages`: refused, the number would
+have shown another verse. It comes in the same change as `playlist`, and another item going on
+screen doesn't change it.
 
 **`playlists`** — `[{"number", "name", "items", "rev", "order_rev", "front"}]` (and `built_in`, `label` for the
 untouched first playlist). A playlist's items come on demand with `["playlist", "NAME"]`.

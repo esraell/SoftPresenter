@@ -43,6 +43,13 @@ fn lost_since(began: u32) -> bool {
     is_lost(now) || now != began
 }
 
+/// A question to keep beside a device just made: whether it has been lost since. It goes on saying
+/// so once another device has taken its place, which [`device_lost`] doesn't.
+pub fn lost_from_now_on() -> impl Fn() -> bool + Send + Sync + 'static {
+    let began = CHANGES.load(Ordering::Acquire);
+    move || lost_since(began)
+}
+
 /// Whether a panic on this thread now is only a drawing met by the loss of the device, which
 /// whoever runs the drawing catches: no crash. So it is, too, when a driver held the drawing for
 /// so long that another device is there by now.

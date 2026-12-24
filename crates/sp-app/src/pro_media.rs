@@ -29,7 +29,8 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 use sp_model::{
-    ImageFit, Object, ObjectKind, Presentation, ProDocument, ProFolder, ProLeftOut, ProMedia, ProShows, Uuid,
+    ImageFit, Object, ObjectKind, Presentation, ProCheck, ProDocument, ProFolder, ProKind, ProLeftOut, ProMedia,
+    ProShows, Uuid,
 };
 
 /// A picture or video a document shows, as found on this computer.
@@ -54,7 +55,7 @@ pub struct Shown {
     pub behind: Vec<(Uuid, Found)>,
     /// The file of each picture or video box, by the box's id.
     pub boxes: Vec<(Uuid, Found)>,
-    /// What its slides show that doesn't come across, by how many slides show it.
+    /// What it holds that doesn't come across.
     pub left_out: ProLeftOut,
 }
 
@@ -88,7 +89,8 @@ pub fn named(names: &[String]) -> String {
 /// its slides with their boxes under anything else on them, from the back to the front, and what
 /// its slides show besides, with each file found on this computer or not.
 pub fn presentation(read: ProDocument, document: &Path) -> (Presentation, Shown) {
-    let ProDocument { mut song, media, boxes, left_out, .. } = read;
+    let ProDocument { mut song, media, boxes, left_out, to_check, .. } = read;
+    mark_to_check(&mut song, &to_check);
     let mut shown = Shown { left_out, ..Shown::default() };
     // Each file looked for once, however many slides show it.
     let mut looked: HashMap<(Vec<String>, ProFolder), Option<Found>> = HashMap::new();
@@ -101,10 +103,11 @@ pub fn presentation(read: ProDocument, document: &Path) -> (Presentation, Shown)
             ..found
         })
     };
-    // One with no name a file could have here shows nothing.
+    // One with no name a file could have here shows nothing, and is counted.
     for (slide, media) in &media {
-        if let Some(found) = find(media) {
-            shown.behind.push((*slide, found));
+        match find(media) {
+            Some(found) => shown.behind.push((*slide, found)),
+            None => shown.left_out.add(ProKind::NoFile, 1),
         }
     }
     let places: HashMap<Uuid, (usize, usize)> = song
@@ -118,7 +121,10 @@ pub fn presentation(read: ProDocument, document: &Path) -> (Presentation, Shown)
         let Some(&(g, s)) = places.get(&slide) else { continue };
         let object = match placed.shows {
             ProShows::Media(media) => {
-                let Some(found) = find(&media) else { continue };
+                let Some(found) = find(&media) else {
+                    shown.left_out.add(ProKind::NoFile, 1);
+                    continue;
+                };
                 let object = picture_box(&found, placed.frame);
                 shown.boxes.push((object.id, found));
                 object
@@ -127,7 +133,7 @@ pub fn presentation(read: ProDocument, document: &Path) -> (Presentation, Shown)
                 Object { frame: Some(placed.frame), ..Object::web(address) }
             }
             ProShows::Web(_) => {
-                shown.left_out.web_pages += 1;
+                shown.left_out.add(ProKind::WebPages, 1);
                 continue;
             }
         };
@@ -137,6 +143,45 @@ pub fn presentation(read: ProDocument, document: &Path) -> (Presentation, Shown)
         *at += 1;
     }
     (song, shown)
+}
+
+/// Marks the slides that need a look before they are used (`to_check`, by their ids) with why, in
+/// the language set. The mark is kept with the slide until the person marks it as checked.
+pub fn mark_to_check(song: &mut Presentation, to_check: &[(Uuid, ProCheck)]) {
+    let why: HashMap<Uuid, String> = to_check
+        .iter()
+        .map(|(slide, check)| (*slide, check_words(*check)))
+        .filter(|(_, words)| !words.is_empty())
+        .collect();
+    for slide in song.groups.iter_mut().flat_map(|group| &mut group.slides) {
+        if let Some(words) = why.get(&slide.id) {
+            slide.check = Some(words.clone());
+        }
+    }
+}
+
+/// Why a slide needs a look, as its mark says it; empty when it needs none.
+fn check_words(check: ProCheck) -> String {
+    let mut why = Vec::new();
+    if check.text_boxes > 0 {
+        why.push(crate::i18n::tn(
+            "notices.pro.check_text",
+            check.text_boxes as u64,
+            "{n} more text box came in at its own place",
+            "{n} more text boxes came in at their own places",
+            &[],
+        ));
+    }
+    if check.pictures > 0 {
+        why.push(crate::i18n::tn(
+            "notices.pro.check_pictures",
+            check.pictures as u64,
+            "{n} more picture came in as a box under the words",
+            "{n} more pictures came in as boxes under the words",
+            &[],
+        ));
+    }
+    why.join("; ")
 }
 
 /// A box showing a picture or video at a place, named after its file.
@@ -264,7 +309,7 @@ fn file_address(address: &str, rules: Rules) -> Option<PathBuf> {
         return None;
     }
     // Its `%5C`s and the like put back first, so a server's name can't hide in them.
-    let path = crate::bundle::address_path(address);
+    let path = sp_model::address_path(address);
     // On Windows, `/C:/Users/…`.
     let bytes = path.as_bytes();
     let drive = bytes.len() > 2 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':';
@@ -347,7 +392,7 @@ fn file_name(media: &ProMedia) -> String {
         .names
         .iter()
         .enumerate()
-        .map(|(at, name)| if at == 0 { crate::bundle::address_path(name) } else { name.clone() });
+        .map(|(at, name)| if at == 0 { sp_model::address_path(name) } else { name.clone() });
     names
         .filter_map(|name| name.rsplit(['/', '\\']).next().map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned))
         .next()
@@ -542,6 +587,39 @@ mod tests {
             "1.png, 2.png, 3.png, 4.png, 5.png, 6.png, 7.png, 8.png, 9.png, 10.png and 3 more (see the log)"
         );
         assert_eq!(named(&names[..2]), "1.png, 2.png");
+    }
+
+    #[test]
+    fn a_slide_with_more_than_the_words_is_marked_to_check_and_a_file_that_cant_be_is_counted() {
+        use crate::i18n::{Language, with_language};
+        let line = |rtf: &str| text_element(rtf, [100.0, 900.0, 400.0, 60.0]);
+        let boxes =
+            [line(r"{\rtf1 \fs90 Shine on}"), line(r"{\rtf1 \fs80 Brilla}"), line(r"{\rtf1 \fs40 Sung by the choir}")];
+        let shown = |name: &str| typed_media_action(&item(name, PICTURE, &[]));
+        let doc = presentation_of(
+            "Harbour",
+            &[
+                ("a", slide_of("a", &boxes, [1920.0, 1080.0], &[shown("Sky.png"), shown("Sea.png")])),
+                // A name with a video's ending that is as often program code: never looked for.
+                ("b", slide_of("b", &boxes[..2], [1920.0, 1080.0], &[shown("Notes.ts")])),
+            ],
+        );
+        let dir = TempDir::new("check");
+        let read = || sp_model::read_pro_document(&doc, "Harbour").unwrap();
+        let bring = |language| with_language(language, || presentation(read(), &dir.0.join("Harbour.pro")));
+        let (song, shown) = bring(Language::English);
+        let slides: Vec<&sp_model::Slide> = song.slides().map(|(_, slide)| slide).collect();
+        assert_eq!(
+            slides[0].check.as_deref(),
+            Some("1 more text box came in at its own place; 1 more picture came in as a box under the words")
+        );
+        assert_eq!(slides[1].check, None);
+        let kinds: Vec<&str> = slides[0].objects.iter().map(|o| o.as_text().unwrap_or("a picture")).collect();
+        assert_eq!(kinds, ["a picture", "Shine on", "Brilla", "Sung by the choir"]);
+        assert_eq!(shown.left_out.list().collect::<Vec<_>>(), [(ProKind::NoFile, 1)]);
+        let (song, _) = bring(Language::German);
+        let said = song.slide(0).unwrap().1.check.clone().unwrap();
+        assert!(said.starts_with("1 weiteres Textfeld"), "{said}");
     }
 
     #[test]

@@ -1156,8 +1156,14 @@ mod tests {
                 row("kjv", Role::translation(), Role::translation_reference()),
             ];
             let options = crate::bible::BibleOptions::default();
-            let passage = crate::bible::build_passage("John 3:16-17", &rows, &options, Some(BIBLE_TEMPLATE))
-                .expect("the passage");
+            let passage = crate::bible::build_passage(
+                "John 3:16-17",
+                &rows,
+                &options,
+                Some(BIBLE_TEMPLATE),
+                &mut crate::passage_split::Asking::nothing(),
+            )
+            .expect("the passage");
             let mut layout = builtin_layouts().remove(0);
             for (songs, _) in layout.objects.iter_mut().filter_map(words_choice) {
                 *songs = StageWords::Main;
@@ -2127,7 +2133,14 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
             row("kjv", Role::translation(), Role::translation_reference()),
         ];
         let options = crate::bible::BibleOptions::default();
-        crate::bible::build_passage("John 3:16-17", &rows, &options, Some(BIBLE_TEMPLATE)).expect("the passage")
+        crate::bible::build_passage(
+            "John 3:16-17",
+            &rows,
+            &options,
+            Some(BIBLE_TEMPLATE),
+            &mut crate::passage_split::Asking::nothing(),
+        )
+        .expect("the passage")
     }
 
     /// Words on a slide as the words now showed them before they could be shown apart: every

@@ -292,6 +292,8 @@ pub struct PassageDecks {
 struct MadePassage {
     saved: SavedPassage,
     with: String,
+    /// The splits known when it was made without its own.
+    missed: Option<(u64, u64)>,
     deck: Result<Arc<Presentation>, String>,
     used: u64,
 }
@@ -301,7 +303,7 @@ impl PassageDecks {
     fn begin(&mut self, bible: &BiblePage) {
         self.frame += 1;
         self.waiting = false;
-        let with = (bible.template, &bible.boxes, bible.shelf.bibles.len());
+        let with = (bible.template, &bible.boxes, bible.shelf.bibles.len(), bible.splits.look());
         self.with.clear();
         use std::fmt::Write;
         let _ = write!(self.with, "{with:?}");
@@ -316,22 +318,39 @@ impl PassageDecks {
         saved: &SavedPassage,
         budget: &mut u32,
     ) -> Option<Result<Arc<Presentation>, String>> {
-        if let Some(made) = self.made.iter_mut().find(|made| made.saved == *saved && made.with == self.with) {
+        let state = bible.splits.state_for_pictures();
+        let there = self.made.iter().position(|made| made.saved == *saved && made.with == self.with);
+        if let Some(made) = there.and_then(|at| self.made.get_mut(at)) {
             made.used = self.frame;
-            return Some(made.deck.clone());
+            // Made before its split was known, and there are other splits now: made again.
+            if made.missed.is_none_or(|then| then == state) || *budget == 0 {
+                self.waiting |= made.missed.is_some_and(|then| then != state);
+                return Some(made.deck.clone());
+            }
         }
         if *budget == 0 {
             self.waiting = true;
             return None;
         }
         *budget -= 1;
+        let (deck, missed) = match bible.passage_in_passing(saved) {
+            Ok((deck, missed)) => (Ok(deck), missed),
+            Err(why) => (Err(why), false),
+        };
+        let had = there.and_then(|at| self.made.get(at)).and_then(|made| made.deck.as_ref().ok());
+        // The slides that stay alike keep their ids, and with them their pictures.
+        let deck = deck.map(|deck| match had {
+            Some(had) => Arc::new(crate::bible::carry_on(had, deck, &[]).unwrap_or_else(|| (**had).clone())),
+            None => Arc::new(deck),
+        });
+        let (saved, with, missed) = (saved.clone(), self.with.clone(), missed.then_some(state));
+        self.made.retain(|made| made.saved != saved || made.with != with);
         // Those no playlist in front has asked for lately make room.
         let frame = self.frame;
         if self.made.len() >= 64 {
             self.made.retain(|made| made.used + 1 >= frame);
         }
-        let deck = bible.passage_of(saved).map(Arc::new);
-        self.made.push(MadePassage { saved: saved.clone(), with: self.with.clone(), deck: deck.clone(), used: frame });
+        self.made.push(MadePassage { saved, with, missed, deck: deck.clone(), used: frame });
         Some(deck)
     }
 }
@@ -579,7 +598,7 @@ impl SlideDeck {
                 let here = state.bible.slots.is_some_and(|slots| slots.contains(&at))
                     || (reading.is_some() && reading == self.item);
                 let up = show.presentations().get(at).filter(|_| here)?;
-                (up.title == self.deck.title && live.slide < self.deck.slide_count()).then_some(live.slide)
+                self.tile_of(up, live.slide)
             }
         }
     }
@@ -600,7 +619,8 @@ impl SlideDeck {
                 state.bible.open_saved(saved, show.live().map(|at| at.presentation), crate::home::SlidesOf::Passage);
                 // Only if the passage was made: a slide kept waiting would go on screen with
                 // the next passage anyone looks up.
-                state.bible.go_live = state.bible.pending.is_some().then_some(slide);
+                state.bible.go_live =
+                    state.bible.pending.as_ref().map(|(_, made)| crate::bible::same_place(&self.deck, slide, made));
                 state.chosen_here();
             }
             (None, None) => {}
@@ -652,24 +672,30 @@ impl SlideDeck {
         let kept = show.live().or(show.cursor()).map(|at| at.presentation);
         state.bible.open_saved(saved, kept, crate::home::SlidesOf::Passage);
         state.bible.go_live = None;
-        let made = state.bible.pending.as_ref().map(|(slot, passage)| (*slot, passage.slide_count()));
-        if let Some((slot, _)) = made.filter(|(_, count)| slide < *count) {
+        let made = (state.bible.pending.as_ref())
+            .filter(|(_, passage)| passage.slide_count() > 0)
+            .map(|(slot, passage)| (*slot, crate::bible::same_place(&self.deck, slide, passage)));
+        if let Some((slot, slide)) = made {
             commands.push(Command::Select(slot));
             state.set_pick(show, SlideRef { presentation: slot, slide }, false);
             state.pick_scroll = 0;
         }
     }
 
-    /// Whether `at` is a slide of this deck when the deck is a playlist's Bible passage: in one
-    /// of the Bible page's places, made of the same passage (by its name, as `live_slide` knows
-    /// it on screen).
-    fn passage_holds(&self, show: &Show, state: &HomeState, at: SlideRef) -> bool {
-        self.at.is_none()
-            && state.bible.slots.is_some_and(|slots| slots.contains(&at.presentation))
-            && show
-                .presentations()
-                .get(at.presentation)
-                .is_some_and(|up| up.title == self.deck.title && at.slide < self.deck.slide_count())
+    /// The slide of this deck `at` is when the deck is a playlist's Bible passage: in one of the
+    /// Bible page's places, made of the same passage (by its name, as `live_slide` knows it on
+    /// screen).
+    fn passage_slide(&self, show: &Show, state: &HomeState, at: SlideRef) -> Option<usize> {
+        let there = self.at.is_none() && state.bible.slots.is_some_and(|slots| slots.contains(&at.presentation));
+        self.tile_of(show.presentations().get(at.presentation).filter(|_| there)?, at.slide)
+    }
+
+    /// The slide of this deck, a playlist's Bible passage, that is slide `slide` of `up`: the same
+    /// verses, which may be split another way there (a slide on screen keeps its words when the
+    /// theme changes).
+    fn tile_of(&self, up: &Presentation, slide: usize) -> Option<usize> {
+        let same = up.title == self.deck.title && slide < up.slide_count() && self.deck.slide_count() > 0;
+        same.then(|| crate::bible::same_place(up, slide, &self.deck))
     }
 }
 
@@ -1521,7 +1547,7 @@ fn draw_slides(
     // playlist's passage picked is in a Bible page's place, which its tiles know by its name;
     // a slide picked at a place in the order sung is drawn at that place.
     let cue = state.pick(show);
-    let passage_cue = cue.filter(|cue| deck.passage_holds(show, state, *cue)).map(|cue| cue.slide);
+    let passage_cue = cue.and_then(|cue| deck.passage_slide(show, state, cue));
     let cue_step = state.picked.as_ref().and_then(|picked| picked.step);
     // The tiles in the order they stand: as written, or in the order sung.
     let order = entries(song);
@@ -1769,17 +1795,17 @@ fn draw_slides(
         // Slides the app makes (a Bible passage, VoxLive's captions) have no menu: nothing in
         // it applies to them, and they are never edited.
         let has_menu = here.is_some() && !deck.made;
+        let of = match (deck.bible, deck.at, version) {
+            (true, _, Some(version)) => ThumbOf::InVersion(None, slide, version),
+            (true, _, None) => ThumbOf::BibleSlide(slide),
+            (false, Some(at), Some(version)) => ThumbOf::InVersion(Some(at), slide, version),
+            (false, Some(at), None) => ThumbOf::SongSlide(at, slide),
+            (false, None, _) => ThumbOf::Slide(slide),
+        };
         match view {
             SlideView::Grid => {
                 let picture = Rect::from_min_size(rect.min, sheet.grid.picture);
                 ui.painter().rect_filled(picture, ROUND, Color32::BLACK);
-                let of = match (deck.bible, deck.at, version) {
-                    (true, _, Some(version)) => ThumbOf::InVersion(None, slide, version),
-                    (true, _, None) => ThumbOf::BibleSlide(slide),
-                    (false, Some(at), Some(version)) => ThumbOf::InVersion(Some(at), slide, version),
-                    (false, Some(at), None) => ThumbOf::SongSlide(at, slide),
-                    (false, None, _) => ThumbOf::Slide(slide),
-                };
                 if let Some(page) = state.pages_waiting.get(&slide.id) {
                     // Its picture isn't drawn yet: the page it will be, faint on the dark.
                     ui.painter().text(
@@ -1796,10 +1822,7 @@ fn draw_slides(
                                 .corner_radius(ROUND)
                                 .paint_at(ui, picture);
                             if overflow {
-                                // Its words don't fit their box: take care.
-                                let mark = picture.right_top() + vec2(-14.0, 14.0);
-                                ui.painter().circle_filled(mark, 9.0, crate::studio::CARE);
-                                ui.painter().text(mark, Align2::CENTER_CENTER, "!", semibold(13.0), Color32::BLACK);
+                                mark_does_not_fit(ui, picture, deck.bible || deck.passage.is_some());
                             }
                         }
                         None => ui.ctx().request_repaint(),
@@ -1913,7 +1936,20 @@ fn draw_slides(
                 let ink = if is_live { TALLY } else { TEXT_DIM };
                 ui.painter().text(pos2(columns.number, middle), Align2::LEFT_CENTER, &number, fixed(13.0), ink);
                 let strength = if first || is_live { 1.0 } else { 0.45 };
-                ui.painter().circle_filled(pos2(columns.dot, middle), 4.0, dot.gamma_multiply(strength));
+                // Its picture, though not shown here, tells whether its words fit; drawn once.
+                let overflow = !state.pages_waiting.contains_key(&slide.id)
+                    && match thumb(of) {
+                        Some((_, overflow)) => overflow,
+                        None => {
+                            ui.ctx().request_repaint();
+                            false
+                        }
+                    };
+                if overflow {
+                    care_mark(ui, pos2(columns.dot, middle), deck.bible || deck.passage.is_some());
+                } else {
+                    ui.painter().circle_filled(pos2(columns.dot, middle), 4.0, dot.gamma_multiply(strength));
+                }
                 let dim = if slide.enabled { 1.0 } else { 0.45 };
                 let words = ui.painter().layout(
                     slide_words(slide, &state.timers),
@@ -2030,6 +2066,34 @@ fn draw_slides(
         });
         paint_drag_ghost(ui, texture.map(|(texture, _)| texture), drag.slides.len());
     }
+}
+
+/// The mark on a slide's picture whose words don't fit their box: take care. The same wherever
+/// a slide is pictured (the slides, the Edit view's list, the Bible's pictures). Pointed at, it
+/// says what to do: a Bible passage's words (`passage`) can't be shortened.
+pub fn mark_does_not_fit(ui: &egui::Ui, picture: Rect, passage: bool) {
+    care_mark(ui, picture.right_top() + vec2(-14.0, 14.0), passage);
+}
+
+/// The mark by itself, about `at`: also in the lists, in place of the group's dot.
+fn care_mark(ui: &egui::Ui, at: egui::Pos2, passage: bool) {
+    ui.painter().circle_filled(at, 9.0, crate::studio::CARE);
+    ui.painter().text(at, Align2::CENTER_CENTER, "!", semibold(13.0), Color32::BLACK);
+    // Only hovering: a click on the mark is still a click on the slide.
+    let place = Rect::from_center_size(at, egui::Vec2::splat(20.0));
+    let id = ui.scope_id().with(("does not fit", at.x.to_bits(), at.y.to_bits()));
+    ui.interact(place, id, Sense::hover()).full_name(does_not_fit(passage));
+}
+
+/// What to do about words that don't fit.
+fn does_not_fit(passage: bool) -> &'static str {
+    if passage {
+        return t(
+            "slides.passage_doesnt_fit",
+            "The words don't fit on this slide. Make their box larger in the theme's Bible template.",
+        );
+    }
+    t("slides.words_dont_fit", "The words don't fit on this slide. Shorten them, or split the slide.")
 }
 
 /// What a slide's strip names it: its group, and its label after a dot when it has one (the
@@ -3353,10 +3417,7 @@ pub fn found_grid(
                     Some((texture, overflow)) => {
                         egui::Image::from_texture((texture, picture.size())).corner_radius(ROUND).paint_at(ui, picture);
                         if overflow {
-                            // Its words don't fit their box: take care.
-                            let mark = picture.right_top() + vec2(-14.0, 14.0);
-                            ui.painter().circle_filled(mark, 9.0, crate::studio::CARE);
-                            ui.painter().text(mark, Align2::CENTER_CENTER, "!", semibold(13.0), Color32::BLACK);
+                            mark_does_not_fit(ui, picture, true);
                         }
                     }
                     None => ui.ctx().request_repaint(),
@@ -4290,7 +4351,7 @@ mod tests {
         assert!(asked.contains(&Command::Select(slot)), "{asked:?}");
         // As the app does next: the passage goes into its place; the verse clicked is picked.
         let asked = state.bible.asked_slides(slot);
-        crate::place_passage(&mut show, slot, passage, asked);
+        crate::place_passage(&mut show, &mut state.bible, slot, passage, asked);
         frame_applied(&ctx, &mut show, &mut state, Vec::new(), 0.55);
         let verse = SlideRef { presentation: slot, slide: 1 };
         assert_eq!(state.pick(&show), Some(verse), "John 3:17 picked");
@@ -4520,7 +4581,7 @@ mod tests {
         assert!(!state.bible_open, "the Service view stays");
         // As the app does next: the passage goes into its place and its slide on screen.
         let asked = state.bible.asked_slides(slot);
-        crate::place_passage(&mut show, slot, looked_up, asked);
+        crate::place_passage(&mut show, &mut state.bible, slot, looked_up, asked);
         show.apply(Command::GoTo(SlideRef { presentation: slot, slide: 1 }));
         let made = decks(&show, &mut state, &mut Vec::new());
         let Some(Deck::Slides(passage)) = made.get(1) else { panic!("the passage is slides") };
