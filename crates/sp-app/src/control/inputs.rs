@@ -269,6 +269,20 @@ impl crate::App {
         ))
     }
 
+    /// The reply to a tile made for this input, given it, or there already: with AirPlay still off, it says who
+    /// switches it on, in its words and as a warning, which a page shows.
+    fn saying_airplay_is_off(&self, mut reply: Reply, source: &str) -> Reply {
+        if crate::ndi_in::is_airplay(source)
+            && let Some(said) = self.airplay_still_off()
+        {
+            let english = crate::i18n::with_language(crate::i18n::Language::English, || self.airplay_still_off());
+            reply.text.push(' ');
+            reply.text.push_str(english.unwrap_or(said));
+            reply.warn(crate::commands::codes::Warning::AirplayOff, said);
+        }
+        reply
+    }
+
     /// `media input add|set`; `rename` and `mute` are carried out by plan and apply
     /// (`commands::media`).
     pub(crate) fn ctl_media_input(&mut self, args: &[String]) -> Result<Reply, String> {
@@ -287,7 +301,7 @@ impl crate::App {
                     let item = &self.show.media()[at];
                     let data = json!({"item": item.name, "number": at + 1, "id": item.id.to_string(), "source": source_name(&source)});
                     let words = format!("AirPlay is in the media bin already, as {} (number {}).", item.name, at + 1);
-                    return Ok(Reply::with(words, data));
+                    return Ok(self.saying_airplay_is_off(Reply::with(words, data), &source));
                 }
                 let before: Vec<&str> = self
                     .show
@@ -305,21 +319,16 @@ impl crate::App {
                 self.media_request(MediaRequest::AddInput(source.clone()));
                 let item = self.show.media().get(count).filter(|item| item.ndi_source() == Some(source.as_str()));
                 let item = item.ok_or("The input wasn\u{2019}t added.")?;
-                // An assistant's tile, or one made after AirPlay was switched off at the computer.
-                let off = if crate::ndi_in::is_airplay(&source) && !self.mirror.is_on() {
-                    " AirPlay is still switched off: it is switched on at the computer."
-                } else {
-                    ""
-                };
-                Ok(Reply::with(
+                let reply = Reply::with(
                     format!(
-                        "Added the video input {} to the media bin as {} (number {}).{already}{off}",
+                        "Added the video input {} to the media bin as {} (number {}).{already}",
                         source_name(&source),
                         item.name,
                         count + 1
                     ),
                     json!({"item": item.name, "number": count + 1, "id": item.id.to_string(), "source": source_name(&source)}),
-                ))
+                );
+                Ok(self.saying_airplay_is_off(reply, &source))
             }
             // Choose the input for a tile: its picture follows, on the screens too if it is
             // up; its name follows only if it was still the old input's.
@@ -344,7 +353,8 @@ impl crate::App {
                     .map(|kept| kept.name.clone())
                     .unwrap_or_default();
                 let renamed = if name == item.name { String::new() } else { format!(", named {name} after it") };
-                Ok(Reply::with(format!("{} shows {} now{renamed}.", item.name, source_name(&source)), data(&name)))
+                let said = format!("{} shows {} now{renamed}.", item.name, source_name(&source));
+                Ok(self.saying_airplay_is_off(Reply::with(said, data(&name)), &source))
             }
             _ => Err(USAGE.to_owned()),
         }

@@ -87,13 +87,8 @@ const RAN_WELL: Duration = Duration::from_secs(60);
 /// What is kept in `mirror.json` in the data folder. Nothing secret.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Saved {
-    /// Switched on: the helper runs, and (outside a quiet run) devices can find this computer.
-    #[serde(default)]
-    pub on: bool,
-    /// Switched off by somebody (not with its last tile): only the computer switches it on
-    /// again, so that a room phone can't by taking the tile away and adding it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub held_off: bool,
+    #[serde(flatten)]
+    pub switch: Switch,
     /// The name devices see; empty for "SoftPresenter — <this computer's name>".
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
@@ -110,19 +105,78 @@ fn yes() -> bool {
     true
 }
 
-/// Whether adding the tile switches AirPlay on, by who adds it.
-fn tile_switches_on(asked: crate::outputs::Asked, held_off: bool) -> bool {
-    use crate::outputs::Asked;
-    match asked {
-        Asked::Computer => true,
-        Asked::Page | Asked::Device => !held_off,
-        Asked::Assistant => false,
+/// AirPlay's one switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SwitchKept", into = "SwitchKept")]
+pub enum Switch {
+    /// The helper runs, and (outside a quiet run) devices can find this computer.
+    On,
+    /// Off, and nobody switched it off: it never was on, or it went with its last tile.
+    Resting,
+    /// Switched off by somebody at the computer: it stays off until it is switched on there.
+    SwitchedOff,
+}
+
+/// The switch as the file has it. What a file doesn't say was off by itself counts as switched
+/// off by somebody: versions before 1.1 wrote `on` alone.
+#[derive(Serialize, Deserialize)]
+struct SwitchKept {
+    #[serde(default)]
+    on: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    off_by_itself: bool,
+}
+
+impl From<SwitchKept> for Switch {
+    fn from(kept: SwitchKept) -> Switch {
+        match (kept.on, kept.off_by_itself) {
+            (true, _) => Switch::On,
+            (false, true) => Switch::Resting,
+            (false, false) => Switch::SwitchedOff,
+        }
+    }
+}
+
+impl From<Switch> for SwitchKept {
+    fn from(switch: Switch) -> SwitchKept {
+        SwitchKept { on: switch == Switch::On, off_by_itself: switch == Switch::Resting }
+    }
+}
+
+impl Saved {
+    /// What `mirror.json` holds, `None` when there is none: AirPlay was never set up here. One
+    /// that can't be read says nothing of who switched it off, so it counts as switched off.
+    fn read(file: Option<&str>) -> Saved {
+        let Some(text) = file else { return Saved::default() };
+        let mut saved = serde_json::from_str::<Saved>(text)
+            .unwrap_or_else(|_| Saved { switch: Switch::SwitchedOff, ..Saved::default() });
+        saved.name = clean_name(&saved.name);
+        if !is_device_id(&saved.device_id) {
+            saved.device_id.clear();
+        }
+        saved
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.switch == Switch::On
+    }
+
+    /// Whether a tile just added switches AirPlay on, by who adds it: the one place that says
+    /// so. A page or a phone does only while each device is asked about, so that nobody gets in
+    /// without a question because of it, and never what was switched off at the computer.
+    fn tile_switches_on(&self, asked: crate::outputs::Asked) -> bool {
+        use crate::outputs::Asked;
+        match asked {
+            Asked::Computer => true,
+            Asked::Page | Asked::Device => self.ask && self.switch != Switch::SwitchedOff,
+            Asked::Assistant => false,
+        }
     }
 }
 
 impl Default for Saved {
     fn default() -> Saved {
-        Saved { on: false, held_off: false, name: String::new(), ask: true, device_id: String::new() }
+        Saved { switch: Switch::Resting, name: String::new(), ask: true, device_id: String::new() }
     }
 }
 
@@ -995,18 +1049,13 @@ impl Mirror {
     /// helper listens on this computer only (127.0.0.1) and announces nothing, so a test copy
     /// never shows up on anyone's phone.
     pub fn open(quiet: bool) -> Mirror {
-        let saved = settings_file()
-            .and_then(|file| std::fs::read_to_string(file).ok())
-            .and_then(|text| serde_json::from_str::<Saved>(&text).ok())
-            .map(|mut saved| {
-                saved.name = clean_name(&saved.name);
-                if !is_device_id(&saved.device_id) {
-                    saved.device_id.clear();
-                }
-                saved
-            })
-            .unwrap_or_default();
-        Mirror::with(saved, quiet)
+        // A file that is there but can't be opened or isn't text is one that can't be read.
+        let file = settings_file().and_then(|file| match std::fs::read(file) {
+            Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+            Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => Some(String::new()),
+        });
+        Mirror::with(Saved::read(file.as_deref()), quiet)
     }
 
     /// One with nothing kept, for a test.
@@ -1074,7 +1123,7 @@ impl Mirror {
     pub(crate) fn input(&self) -> Option<crate::ndi_in::AirPlay> {
         self.found.then(|| crate::ndi_in::AirPlay {
             source: sp_model::AIRPLAY_SOURCE.to_owned(),
-            on: self.saved.on,
+            on: self.saved.is_on(),
             name: self.name(),
             device: self.connected().map(str::to_owned),
         })
@@ -1226,7 +1275,7 @@ impl Mirror {
 
     fn view(&self, view: &mut View) -> bool {
         let before = view.clone();
-        view.on = self.saved.on;
+        view.on = self.saved.is_on();
         view.name_now = self.name();
         if view.name.is_empty() {
             view.name = view.name_now.clone();
@@ -1243,11 +1292,6 @@ impl Mirror {
     /// The name typed for devices to see; none when they see this computer's.
     pub(crate) fn kept_name(&self) -> Option<&str> {
         Some(self.saved.name.as_str()).filter(|name| !name.is_empty())
-    }
-
-    /// Whether AirPlay is switched on.
-    pub(crate) fn is_on(&self) -> bool {
-        self.saved.on
     }
 
     /// Whether it asks before each device is let in.
@@ -1274,7 +1318,7 @@ impl Mirror {
     /// The state as `sp mirror` says it.
     fn status(&self) -> Reply {
         let name = self.name();
-        let text = match (self.saved.on, self.connected(), &self.problem) {
+        let text = match (self.saved.is_on(), self.connected(), &self.problem) {
             (false, _, _) => "AirPlay is switched off.".to_owned(),
             (true, _, Some(problem)) => format!("Switched on, but not running: {problem}"),
             (true, Some(device), _) => {
@@ -1293,7 +1337,7 @@ impl Mirror {
         let asking: Vec<serde_json::Value> =
             self.asking.iter().map(|(id, name)| serde_json::json!({ "id": id, "name": name })).collect();
         let data = serde_json::json!({
-            "on": self.saved.on,
+            "on": self.saved.is_on(),
             "name": name,
             "ask": self.saved.ask,
             "running": self.helper.is_some(),
@@ -1530,18 +1574,17 @@ impl crate::App {
             .is_some_and(|draft| wanted_in(&draft.slide.objects))
     }
 
-    /// The switch itself, pressed by somebody.
+    /// The switch itself, pressed by somebody at the computer.
     fn mirror_switched(&mut self, on: bool) -> Result<(), String> {
-        self.mirror.saved.held_off = !on;
-        self.mirror_switch(on)
+        self.mirror_switch(if on { Switch::On } else { Switch::SwitchedOff })
     }
 
-    fn mirror_switch(&mut self, on: bool) -> Result<(), String> {
-        self.mirror.saved.on = on;
+    fn mirror_switch(&mut self, to: Switch) -> Result<(), String> {
+        self.mirror.saved.switch = to;
         self.mirror.save();
         self.mirror.failures = 0;
         self.mirror.retry_at = None;
-        if on {
+        if to == Switch::On {
             crate::applog::event("mirror", "Switched on.");
             let wake = self.mirror_waker();
             self.mirror.start(&wake)
@@ -1616,17 +1659,32 @@ impl crate::App {
     }
 
     /// Switches AirPlay on for a tile just made (or given this input), when there was none
-    /// (`had`): one switched off with its tile there is switched on again only as it is
-    /// switched off, not by another tile. An AI assistant never does: the tile it makes says
-    /// that AirPlay is off, as who may connect is never an assistant's to say.
+    /// (`had`), if whoever makes it may ([`Saved::tile_switches_on`]): one switched off with its
+    /// tile there is switched on again only as it is switched off, not by another tile.
+    /// [`App::airplay_still_off`] says it when it stays off.
     pub(crate) fn airplay_for_tile(&mut self, had: bool) {
-        if had || self.mirror.saved.on || !tile_switches_on(self.asked_by(), self.mirror.saved.held_off) {
+        if had || self.mirror.saved.is_on() || !self.mirror.saved.tile_switches_on(self.asked_by()) {
             return;
         }
-        if let Err(problem) = self.mirror_switch(true)
+        if let Err(problem) = self.mirror_switch(Switch::On)
             && let Some(running) = self.running.as_mut()
         {
             running.home_state.notices.trouble(problem);
+        }
+    }
+
+    /// Said of a tile just made (or given this input) while AirPlay is off: who switches it on.
+    /// `None` when it is on.
+    pub(crate) fn airplay_still_off(&self) -> Option<&'static str> {
+        if self.mirror.saved.is_on() {
+            None
+        } else if self.remote.shared().is_some_and(|shared| shared.is_room_box()) {
+            Some(t(
+                "mirror.still_off.room",
+                "AirPlay is still switched off. Only the room\u{2019}s admin can switch it on, at the room\u{2019}s computer.",
+            ))
+        } else {
+            Some(t("mirror.still_off", "AirPlay is still switched off. It has to be switched on at the computer."))
         }
     }
 
@@ -1672,10 +1730,10 @@ impl crate::App {
         let tile = self.airplay_tile();
         if std::mem::replace(&mut self.mirror.tile, tile)
             && !tile
-            && self.mirror.saved.on
+            && self.mirror.saved.is_on()
             && !self.airplay_box_anywhere()
         {
-            let _ = self.mirror_switch(false);
+            let _ = self.mirror_switch(Switch::Resting);
         }
         if self.mirror.connected.is_none() {
             self.airplay_off_the_screens();
@@ -1837,7 +1895,7 @@ impl crate::App {
         // Left on when the app last closed: on again, once the window is there.
         if !self.mirror.started && self.running.is_some() {
             self.mirror.started = true;
-            if self.mirror.saved.on {
+            if self.mirror.saved.is_on() {
                 let wake = self.mirror_waker();
                 let _ = self.mirror.start(&wake);
             }
@@ -1862,7 +1920,8 @@ impl crate::App {
         if gone {
             self.mirror_gone(now);
         }
-        if self.mirror.saved.on && self.mirror.helper.is_none() && self.mirror.retry_at.is_some_and(|at| at <= now) {
+        if self.mirror.saved.is_on() && self.mirror.helper.is_none() && self.mirror.retry_at.is_some_and(|at| at <= now)
+        {
             self.mirror.retry_at = None;
             let wake = self.mirror_waker();
             if self.mirror.start(&wake).is_err() {
@@ -1916,7 +1975,7 @@ impl crate::App {
         self.mirror_settle_all();
         let was_showing = self.mirror.connected.take();
         self.mirror.stop();
-        if !self.mirror.saved.on {
+        if !self.mirror.saved.is_on() {
             return;
         }
         self.mirror.failures = if ran.is_some_and(|ran| ran >= RAN_WELL) { 1 } else { self.mirror.failures + 1 };
@@ -2016,20 +2075,47 @@ fn retry_after(failures: u32) -> Duration {
 mod tests {
     use super::*;
 
-    /// The Mac bundle lists the Bonjour services the app uses, and macOS blocks any it leaves
-    /// out: without NDI's, no NDI screen could be found (it happened on the church's Mac).
+    /// The computer's tile switches it on whatever was before, an assistant's never does, and a
+    /// page's or a phone's only while each device is asked about and nobody switched it off.
     #[test]
     fn a_tile_switches_airplay_on_only_for_who_may() {
         use crate::outputs::Asked;
-        for held_off in [false, true] {
-            assert!(tile_switches_on(Asked::Computer, held_off));
-            assert!(!tile_switches_on(Asked::Assistant, held_off), "never an assistant");
-            for from in [Asked::Page, Asked::Device] {
-                assert_eq!(tile_switches_on(from, held_off), !held_off, "switched off at the computer stays off");
+        for switch in [Switch::Resting, Switch::SwitchedOff] {
+            for ask in [true, false] {
+                let saved = Saved { switch, ask, ..Saved::default() };
+                assert!(saved.tile_switches_on(Asked::Computer), "{saved:?}");
+                assert!(!saved.tile_switches_on(Asked::Assistant), "{saved:?}");
+                for from in [Asked::Page, Asked::Device] {
+                    let may = ask && switch == Switch::Resting;
+                    assert_eq!(saved.tile_switches_on(from), may, "{from:?}, {saved:?}");
+                }
             }
         }
     }
 
+    /// Who switched it off is known over a restart, whichever version wrote the file: before 1.1
+    /// it said `on` alone, so its off counts as somebody's.
+    #[test]
+    fn what_was_switched_off_stays_off_whichever_version_wrote_it() {
+        for old in [r#"{"on":false,"ask":false}"#, r#"{"on":false,"ask":true,"name":"Hall"}"#, "{}", "not json", ""] {
+            let saved = Saved::read(Some(old));
+            assert_eq!(saved.switch, Switch::SwitchedOff, "{old}");
+            assert!(!saved.tile_switches_on(crate::outputs::Asked::Device), "{old}");
+        }
+        assert_eq!(Saved::read(Some(r#"{"on":true}"#)).switch, Switch::On);
+        assert_eq!(Saved::read(None), Saved::default(), "never set up here");
+        for switch in [Switch::On, Switch::Resting, Switch::SwitchedOff] {
+            let saved = Saved { switch, ..Saved::default() };
+            let text = serde_json::to_string(&saved).unwrap();
+            assert_eq!(Saved::read(Some(&text)), saved, "{text}");
+            // Versions before 1.1 read `on`.
+            let read: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(read["on"], switch == Switch::On, "{text}");
+        }
+    }
+
+    /// The Mac bundle lists the Bonjour services the app uses, and macOS blocks any it leaves
+    /// out: without NDI's, no NDI screen could be found (it happened on the church's Mac).
     #[test]
     fn the_mac_bundle_lets_every_bonjour_service_through() {
         let script = include_str!("../../../scripts/macos-app.sh");
@@ -2488,12 +2574,10 @@ mod tests {
     #[test]
     fn it_is_off_and_asks_until_someone_says_otherwise() {
         let saved = Saved::default();
-        assert!(!saved.on && saved.ask && saved.name.is_empty() && saved.device_id.is_empty());
-        let read: Saved = serde_json::from_str("{}").unwrap();
-        assert_eq!(read, saved);
+        assert!(!saved.is_on() && saved.ask && saved.name.is_empty() && saved.device_id.is_empty());
         let read: Saved =
             serde_json::from_str(r#"{"on":true,"ask":false,"name":"Hall","device_id":"02:AA:BB:CC:DD:EE"}"#).unwrap();
-        assert!(read.on && !read.ask);
+        assert!(read.is_on() && !read.ask);
         assert_eq!(serde_json::from_str::<Saved>(&serde_json::to_string(&read).unwrap()).unwrap(), read);
     }
 

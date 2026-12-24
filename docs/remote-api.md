@@ -920,7 +920,8 @@ app's own words for why (show it as the cue chip), such as "River Song has 6 sli
 slide 9.", and `code` says what kind of refusal it is ([codes](#codes)): a program acts on
 `code`, never on the words. A reply may carry `warnings`, each `{code, text}`, for what went
 through but needs attention: `not_saved` is a change made but not saved over its song's file,
-which changed outside the app (`ok: true`, `data.applied: true`; show its `text`). Next or Previous at an end is not a refusal: `ok: true`, with `data` `{"at_end": true}`,
+which changed outside the app (`ok: true`, `data.applied: true`; show its `text`), and `airplay_off` an AirPlay tile made while
+AirPlay stays off, its `text` saying who switches it on. Next or Previous at an end is not a refusal: `ok: true`, with `data` `{"at_end": true}`,
 and the window shows nothing for it, so a page shouldn't either. Every command gets exactly one reply, within 15
 seconds ("SoftPresenter did not answer in time." otherwise). A command the app gets to only after
 that is not carried out any more.

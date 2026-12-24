@@ -30,6 +30,8 @@
   "mirror.answer.denied": "{name} wurde nicht zugelassen.",
   "mirror.asks": "{name} möchte den Bildschirm übertragen.",
   "mirror.asks.at_once": "Gerade ist ein AirPlay-Feld auf den Bildschirmen, das Bild erscheint also sofort.",
+  "mirror.still_off": "AirPlay ist noch ausgeschaltet. Es muss am Computer eingeschaltet werden.",
+  "mirror.still_off.room": "AirPlay ist noch ausgeschaltet. Nur der Administrator des Raums kann es einschalten, am Computer des Raums.",
   "mirror.connected": "{name} überträgt den Bildschirm.",
   "mirror.no_sound": "Der Ton von {name} kann hier nicht wiedergegeben werden. Das Bild ist weiter zu sehen.",
   "mirror.stopped": "{name} überträgt den Bildschirm nicht mehr.",

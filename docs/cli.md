@@ -2551,7 +2551,7 @@ a remote page (a remote page can answer the question in the notices).
 | Command | Does |
 |---|---|
 | `mirror`, `mirror status` | On or off; the name devices see; who is showing a screen; who is waiting for an answer (`--json`: `on`, `name`, `ask`, `running`, `port`, `video_port`, `announced`, `connected`, `asking` (id and name), `picture` (width, height, codec), `sound` (its codec, once it comes), `heard` (whether it goes to the sound output now), `pictures` (how many have come), `problem`) |
-| `mirror on`, `mirror off` | Starts receiving (announced on the network; a quiet test copy listens on this computer only and announces nothing), or stops. Off until switched on, here, in Settings or by adding AirPlay as a video input; it stays on or off the next time the app opens. Off leaves the media bin's tile where it is. The last tile deleted switches it off, unless an AirPlay box is left on a slide, theme, prop or stage layout |
+| `mirror on`, `mirror off` | Starts receiving (announced on the network; a quiet test copy listens on this computer only and announces nothing), or stops. Off until switched on, here, in Settings or by adding AirPlay as a video input; it stays on or off the next time the app opens. A tile added from a page or a phone switches it on only while `mirror ask` is on, and never after it was switched off here or in Settings. Off leaves the media bin's tile where it is. The last tile deleted switches it off, unless an AirPlay box is left on a slide, theme, prop or stage layout |
 | `mirror name NAME` | The name devices see |
 | `mirror ask on\|off` | Whether each device is asked about before it is let in (on unless changed) |
 | `mirror allow [ID]`, `mirror deny [ID]` | Answers a device that is waiting, as Allow and Don't Allow in the notices do (`notices answer N mirror:allow` does the same); the id is needed only when several wait |
@@ -2795,7 +2795,8 @@ With `--json`, every reply is one JSON object, with the same fields whatever the
 
 `ok` is false when the command was refused or not done; `text` then says why and `code` says
 what kind of refusal it is, in a word a script can match ([below](#codes-and-exit-codes)).
-`warnings` lists what went through but needs attention, each `{code, text}`: `not_saved` when a
+`warnings` lists what went through but needs attention, each `{code, text}`: `airplay_off` when an
+AirPlay tile was made but AirPlay is still off, and `not_saved` when a
 change was made in the app but not saved over its song's file, which changed outside the app
 (the reply is ok, and `data.applied` is true: don't make the change again). A change from the
 command line also gives `data.state`: `version`, the number of the last event said (the `seq` of

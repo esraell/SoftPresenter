@@ -30,6 +30,8 @@
   "mirror.answer.denied": "No se dejó entrar a {name}.",
   "mirror.asks": "{name} quiere mostrar su pantalla.",
   "mirror.asks.at_once": "Ahora hay un cuadro de AirPlay en las pantallas, así que su imagen aparecerá enseguida.",
+  "mirror.still_off": "AirPlay sigue desactivado. Hay que activarlo en el ordenador.",
+  "mirror.still_off.room": "AirPlay sigue desactivado. Solo el administrador de la sala puede activarlo, en el ordenador de la sala.",
   "mirror.connected": "{name} está mostrando su pantalla.",
   "mirror.no_sound": "El sonido de {name} no se puede reproducir aquí. Su imagen se sigue viendo.",
   "mirror.stopped": "{name} dejó de mostrar su pantalla.",
