@@ -17,7 +17,7 @@ use super::guard::{self, Limiter, Origin, Refused, Rules};
 use super::store::{self, Settings};
 use super::worker::{self, By, BytesWaiting, Heard, Input, Job, Status, Target, Timing, Told, Wires};
 use super::{Action, Bus, Fader, LevelTo, Mixer, PanTo, Param, Strip, Value, follow};
-use crate::gear::here::{self, Elsewhere, Here};
+use crate::gear::here::{self, Here};
 use crate::whole_file::What;
 
 /// Something to say in the window's notices.
@@ -135,23 +135,17 @@ impl Connection {
         Connection::new(store::file())
     }
 
-    /// Why the mixer is left alone at this computer, though it is set up, for the notices. That
-    /// nobody has connected it here is said once, as from then on it is kept as off here; that its
-    /// address was changed elsewhere, at every start until somebody here connects, disconnects or
-    /// switches the automations.
-    pub fn take_elsewhere(&mut self) -> Option<Elsewhere> {
-        let elsewhere = self.settings.elsewhere.clone();
-        if elsewhere != Some(Elsewhere::Never) {
-            return elsewhere;
-        }
-        self.settings.elsewhere = None;
-        if let Some(file) = &self.file {
+    /// Whether the mixer is set up with this library and nobody has connected it at this computer,
+    /// for the notices: said once, as from then on it is kept as off here.
+    pub fn take_never_here(&mut self) -> bool {
+        let never_here = std::mem::take(&mut self.settings.never_here);
+        if never_here && let Some(file) = &self.file {
             let kept = here::keep(file, What::Mixer, self.computer.as_deref(), &Here::default());
             if let Err(problem) = kept {
                 crate::applog::problem("mixer", &problem);
             }
         }
-        elsewhere
+        never_here
     }
 
     /// As the app starts: connects when it was left connected at this computer.
@@ -172,7 +166,7 @@ impl Connection {
             self.settings.port = port;
         }
         self.settings.connect = true;
-        self.settings.elsewhere = None;
+        self.settings.never_here = false;
         self.save();
         // Another desk: what was last known of the one before says nothing of its values.
         if self.where_to() != before {
@@ -226,7 +220,7 @@ impl Connection {
     pub fn disconnect(&mut self) {
         self.close();
         self.settings.connect = false;
-        self.settings.elsewhere = None;
+        self.settings.never_here = false;
         self.save();
     }
 
@@ -396,7 +390,7 @@ impl Connection {
     /// longer than a moment).
     pub fn arm(&mut self, on: bool) {
         self.armed = on;
-        if self.settings.elsewhere.take().is_some() || self.settings.automations != on {
+        if std::mem::take(&mut self.settings.never_here) || self.settings.automations != on {
             self.settings.automations = on;
             self.save();
         }

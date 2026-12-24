@@ -1,16 +1,17 @@
-//! What of the studio's gear is switched on at this computer: whether the desk or the switcher is
-//! connected as the app starts, and whether the mixer's rules act.
+//! What of the studio's gear is this computer's: the address of its desk or switcher, whether that
+//! is connected as the app starts, and whether the mixer's rules act.
 //!
-//! The gear's settings (names, camera rows, addresses) lie in the library's folder, which may be
+//! The gear's settings (names, camera rows) lie in the library's folder, which may be
 //! synced to other computers. Nothing touches the gear by itself, so this is kept apart from them,
 //! in a file of this computer's own beside them (`mixer-on-HASH.json`, with the hash
 //! `mcp::this_computer` gives). On a computer where nobody switched it on it is off; and as no
 //! computer writes another's file, one saving its settings late never switches off the gear of the
 //! computer that runs the service.
 //!
-//! The address is shared, and a second room may type its own desk's. So this computer's file also
-//! keeps the address the gear was switched on for, and when the library has another by then,
-//! nothing connects and no rule acts until somebody here says so ([`standing`]).
+//! Two rooms with one library each have a desk of their own, so the address is this computer's too,
+//! from the first time the gear was switched on here. The library's settings keep one as well, the
+//! last saved at any computer: it is what a computer with none of its own is offered
+//! ([`standing`]), and connects nothing by itself.
 //!
 //! The outputs ([`crate::outputs`]) and the sources of live values ([`crate::sources`]) are kept
 //! the same way: `outputs-on-HASH.json` and `sources-on-HASH.json` name the ones that run at this
@@ -31,37 +32,29 @@ pub struct Here {
     pub connect: bool,
     /// The mixer's rules, and the steps of macros and slides, may act (the switcher has none).
     pub automations: bool,
-    /// The address these were switched on for.
+    /// This computer's own address for it; empty until it was switched on here.
     pub address: String,
 }
 
-/// Why gear set up with this library is left alone at this computer.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Elsewhere {
-    /// Nobody has switched it on or off here.
-    Never,
-    /// What was switched on here was for another address than the library has now.
-    Moved(Here),
-}
-
-/// What is on at this computer for gear at `address` (empty: none is set up), of what was `kept`
-/// here; and why nothing is, when that is to be said.
-pub fn standing(kept: Option<Here>, address: &str) -> (Here, Option<Elsewhere>) {
+/// What is on at this computer, of what was `kept` here, and at which address: its own, or else the
+/// library's (`shared`; empty: none is set up). And whether the library has gear set up that nobody
+/// has switched on or off here, which is to be said.
+pub fn standing(kept: Option<Here>, shared: &str) -> (Here, bool) {
+    let offered = |here: Here| Here { address: shared.to_owned(), ..here };
     match kept {
-        Some(here) if here.address == address || !(here.connect || here.automations) => (here, None),
-        Some(here) if !here.address.is_empty() => (Here::default(), Some(Elsewhere::Moved(here))),
-        _ => (Here::default(), (!address.is_empty()).then_some(Elsewhere::Never)),
+        Some(here) if !here.address.is_empty() => (here, false),
+        // Switched on before any computer had given an address, or off here: the library's is no
+        // more than offered.
+        Some(here) if shared.is_empty() || !(here.connect || here.automations) => (offered(here), false),
+        _ => (offered(Here::default()), !shared.is_empty()),
     }
 }
 
-/// What to keep for this computer: `now`, but while an address changed elsewhere waits for
-/// somebody here, what was switched on before, so that it is asked again at the next start, and
-/// the old address put back is connected to again.
-pub fn to_keep(now: Here, elsewhere: Option<&Elsewhere>) -> Here {
-    match elsewhere {
-        Some(Elsewhere::Moved(was)) => was.clone(),
-        _ => now,
-    }
+/// What to keep for this computer: `now`, its address only once the gear was switched on here. One
+/// merely offered by the library may change with it.
+pub fn own(now: Here, settings: &Path, computer: Option<&str>) -> Here {
+    let has_own = || load::<Here>(settings, computer).is_some_and(|kept| !kept.address.is_empty());
+    if now.connect || now.automations || has_own() { now } else { Here { address: String::new(), ..now } }
 }
 
 /// Which of the outputs, or of the sources, run at this computer: their ids, or names. One not
@@ -209,5 +202,42 @@ impl Saver {
         while pending.writing {
             pending = done.wait(pending).unwrap_or_else(PoisonError::into_inner);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whose address a computer goes by: its own once it has one, whatever the library has by then
+    /// (another, another port, none); the library's until then, and that connects nothing by itself.
+    #[test]
+    fn a_computers_own_address_wins_and_the_librarys_is_only_offered() {
+        let here = |connect, automations, address: &str| Here { connect, automations, address: address.to_owned() };
+        let own = here(true, true, "10.0.0.5:51325");
+        for shared in ["10.0.0.5:51325", "10.0.0.5:51326", "10.0.0.9:51325", ""] {
+            assert_eq!(standing(Some(own.clone()), shared), (own.clone(), false), "{shared}");
+        }
+        let shared = "10.0.0.9:51325";
+        assert_eq!(standing(None, shared), (here(false, false, shared), true));
+        assert_eq!(standing(None, ""), (here(false, false, ""), false));
+        assert_eq!(standing(Some(here(false, false, "")), shared), (here(false, false, shared), false), "told already");
+        for on in [here(true, false, ""), here(false, true, "")] {
+            assert_eq!(standing(Some(on), shared), (here(false, false, shared), true), "on for no address known");
+        }
+        assert_eq!(standing(Some(here(false, true, "")), ""), (here(false, true, ""), false), "before any address");
+
+        // An address merely offered isn't kept as this computer's; one it has stays, off too.
+        let dir = std::env::temp_dir().join(format!("sp-here-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let settings = dir.join("mixer.json");
+        let off = here(false, false, shared);
+        assert_eq!(super::own(off.clone(), &settings, Some("office")), here(false, false, ""));
+        let on = here(true, false, shared);
+        assert_eq!(super::own(on.clone(), &settings, Some("office")), on);
+        keep(&settings, What::Mixer, Some("office"), &on).expect("kept");
+        assert_eq!(super::own(off.clone(), &settings, Some("office")), off);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

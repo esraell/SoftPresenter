@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::Strip;
 use super::follow::Row;
 use super::guard::Switch;
-use crate::gear::here::{self, Elsewhere, Here};
+use crate::gear::here::{self, Here};
 use crate::whole_file::{self, Unread, What};
 
 /// The file's name in the data folder.
@@ -68,7 +68,8 @@ impl Allow {
 pub struct Settings {
     /// Which desk: `cq`.
     pub model: String,
-    /// Its address on the studio's network, as typed (an IP address, or a `.local` name).
+    /// Its address on the studio's network, as typed (an IP address, or a `.local` name). Each
+    /// computer goes by its own once it has one (`gear::here`); this file has the last one saved.
     pub address: String,
     pub port: u16,
     /// Connects as the app starts, until someone disconnects. Of this computer alone, as
@@ -91,9 +92,10 @@ pub struct Settings {
     /// on again as the app starts. Off until someone turns them on.
     #[serde(skip)]
     pub automations: bool,
-    /// Why the mixer is left alone at this computer, though it is set up: said in the notices.
+    /// The mixer is set up with this library and nobody has switched it on or off at this computer:
+    /// it is left alone, and the notices say so.
     #[serde(skip)]
-    pub elsewhere: Option<Elsewhere>,
+    pub never_here: bool,
 }
 
 impl Default for Settings {
@@ -110,7 +112,7 @@ impl Default for Settings {
             links: Vec::new(),
             follow: Vec::new(),
             automations: false,
-            elsewhere: None,
+            never_here: false,
         }
     }
 }
@@ -150,7 +152,7 @@ pub fn file() -> Option<PathBuf> {
 }
 
 /// What was kept. Nothing kept, or a file that can't be read, is the default: not connecting, and
-/// nothing allowed. Whether it connects and its rules act is what was switched on at `computer`
+/// nothing allowed. Its address, whether it connects and whether its rules act are `computer`'s
 /// (`gear::here`). A file that can't be read is kept beside itself, and is the second given, for
 /// the operator to be told (`whole_file`).
 pub fn load(path: Option<&Path>, computer: Option<&str>) -> (Settings, Option<Unread>) {
@@ -159,9 +161,15 @@ pub fn load(path: Option<&Path>, computer: Option<&str>) -> (Settings, Option<Un
         serde_json::from_str::<Settings>(text).map_err(|error| error.to_string())
     });
     let mut settings = settings.fit();
-    let (here, elsewhere) = here::standing(here::load(path, computer), &settings.where_to());
+    let (here, never_here) = here::standing(here::load(path, computer), &settings.where_to());
     (settings.connect, settings.automations) = (here.connect, here.automations);
-    settings.elsewhere = elsewhere;
+    match address(&here.address) {
+        Ok((host, port)) => (settings.address, settings.port) = (host, port.unwrap_or(super::cq::PORT)),
+        // Its own can't be read: never another room's in its place.
+        Err(_) if !here.address.is_empty() => (settings.connect, settings.automations) = (false, false),
+        Err(_) => {}
+    }
+    settings.never_here = never_here;
     (settings, unread)
 }
 
@@ -171,8 +179,7 @@ pub fn save(path: Option<&Path>, settings: &Settings, computer: Option<&str>) ->
     let json = serde_json::to_string_pretty(settings).unwrap_or_default();
     let saved = whole_file::save_now(path, What::Mixer, json.as_bytes());
     let now = Here { connect: settings.connect, automations: settings.automations, address: settings.where_to() };
-    let here = here::to_keep(now, settings.elsewhere.as_ref());
-    saved.and(here::keep(path, What::Mixer, computer, &here))
+    saved.and(here::keep(path, What::Mixer, computer, &here::own(now, path, computer)))
 }
 
 /// Whether an address is on the studio's own network: a private, loopback or link-local one.

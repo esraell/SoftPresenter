@@ -19520,7 +19520,7 @@ impl App {
                 // the usual settings: said once, in the language just set.
                 whole_file::tell(&mut running.home_state.notices, self.unread.drain(..));
                 // The studio's gear of a library synced from another computer is off here.
-                for said in self.gear.take_elsewhere() {
+                for said in self.gear.take_never_here() {
                     running.home_state.notices.info(said);
                 }
                 // So are its sources and outputs.
