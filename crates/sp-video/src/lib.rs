@@ -97,6 +97,7 @@ mod pdf_windows;
 pub use pdf_windows::{pdf_draw, pdf_sizes, powershell};
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -815,15 +816,14 @@ impl Engine {
         either!(self, engine => engine.coded())
     }
 
-    /// How many pictures the file has between two times (see [`pace::PicturesBetween`]): only the
-    /// system's player gives them as the file has them. FFmpeg is asked for them steadily.
-    fn pictures_between(&self, from: f64, to: f64, most: u64) -> Option<u64> {
+    /// Whether its file is to be asked how many pictures it has, when few are shown: only the system's
+    /// player gives them as the file has them. FFmpeg is asked for them steadily.
+    fn gives_pictures_as_filed(&self) -> bool {
         #[cfg(target_os = "macos")]
-        if let Engine::System(player) = self {
-            return player.pictures_between(from, to, most);
+        if matches!(self, Engine::System(_)) {
+            return true;
         }
-        let _ = (from, to, most);
-        None
+        false
     }
 
     /// Its pictures a second, as the file says (0 when it doesn't, or FFmpeg hasn't said yet).
@@ -1100,6 +1100,8 @@ pub struct Player {
     /// The pictures a second the pace was last told: FFmpeg says them a moment after a video
     /// is opened.
     fps_told: f64,
+    /// Where the file's answer comes (see [`Player::tick_pace`]).
+    asked: Option<Receiver<Option<bool>>>,
     /// When the file playing was opened, or took over: how long its first picture has been
     /// waited for ([`look_again`]).
     opened: Instant,
@@ -1154,6 +1156,7 @@ impl Player {
             handed_over: None,
             pace,
             fps_told,
+            asked: None,
             opened: Instant::now(),
         }
     }
@@ -1199,8 +1202,21 @@ impl Player {
         }
     }
 
-    fn tick_pace(&self, playing: bool) {
-        self.pace.tick(playing, &|from, to, most| self.engine.pictures_between(from, to, most));
+    /// Adds the time played. Where few pictures were shown the file is asked how many it has there, on a
+    /// thread of its own, as the drive can keep it waiting: a later call takes the answer.
+    fn tick_pace(&mut self, playing: bool) {
+        let answer = self.asked.as_ref().and_then(|asked| match asked.try_recv() {
+            Ok(too_few) => Some(too_few),
+            Err(TryRecvError::Disconnected) => Some(None),
+            Err(TryRecvError::Empty) => None,
+        });
+        if let Some(too_few) = answer {
+            self.asked = None;
+            self.pace.answered(too_few);
+        }
+        if let Some(runs) = self.pace.tick(playing, self.engine.gives_pictures_as_filed()) {
+            self.asked = Some(ask_about(self.path.clone(), runs));
+        }
     }
 
     /// How its pictures have reached the screens: once a minute of counting has passed, or at
@@ -1595,6 +1611,24 @@ impl Player {
         self.handed_over = Some(Ok(path));
         drop(old);
     }
+}
+
+/// Asks a file, on a thread of its own, whether the screens took too few of the pictures it has in these
+/// stretches: `None` when it can't say.
+fn ask_about(path: PathBuf, runs: pace::Runs) -> Receiver<Option<bool>> {
+    let (tell, told) = std::sync::mpsc::channel();
+    // With no thread the sender is let go, which is no answer.
+    let _ = std::thread::Builder::new().name("video-pictures".to_owned()).spawn(move || {
+        #[cfg(target_os = "macos")]
+        let there = mac::pictures_in(&path, &runs);
+        #[cfg(not(target_os = "macos"))]
+        let there = {
+            let _ = &path;
+            None
+        };
+        let _ = tell.send(there.map(|there| pace::took_too_few(&runs, there)));
+    });
+    told
 }
 
 /// A decoded picture: tightly packed RGBA rows, straight (not premultiplied) alpha.

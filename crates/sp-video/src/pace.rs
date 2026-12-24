@@ -103,6 +103,10 @@ const LOOKS: u32 = 2;
 const ENOUGH: f64 = 2.0 / 3.0;
 /// More pictures a second than this aren't missed: a 60 fps video on a 30 Hz screen is no fault.
 const SMOOTH: f64 = 30.0;
+/// The least time between two pictures of a file that both count as there to show: a little under a
+/// thirtieth of a second, as times are rounded.
+#[cfg(target_os = "macos")]
+pub(crate) const SMOOTH_APART: f64 = 1.0 / SMOOTH - 0.002;
 
 /// Whether the screens keep up with a playing video (see [`Pace::take_behind`]).
 #[derive(Debug, Default)]
@@ -116,31 +120,31 @@ struct KeepsUp {
     a_second: f64,
     /// The stretches of the video the screens took pictures of since the last look: from one
     /// picture's time to a later one's, and how many they took after the first.
-    runs: Vec<(f64, f64, u64)>,
+    runs: Runs,
+    /// A look that found too few pictures shown, and waits for what the file says.
+    question: Option<Question>,
     /// A video was being checked since the last look: this one says nothing of the video playing.
     checking: bool,
 }
 
-/// How many pictures the file has after one time in the video, up to and with another, counting no
-/// further than the last number; `None` where nobody can say, or the pictures come steadily anyway.
-pub(crate) type PicturesBetween<'a> = &'a dyn Fn(f64, f64, u64) -> Option<u64>;
+/// Stretches of a video the screens took pictures of (see [`KeepsUp::runs`]).
+pub(crate) type Runs = Vec<(f64, f64, u64)>;
 
-/// Too few pictures were shown for the video's rate: the stretches they were taken in, to see how
-/// many the file has there.
-type TooFew = Vec<(f64, f64, u64)>;
+/// A look that found too few pictures shown for the video's rate. The file may have no more there: a
+/// screen recording has one only when something moves.
+#[derive(Debug)]
+struct Question {
+    /// The pictures a second shown.
+    a_second: f64,
+    /// It still counts: no later look found that the video keeps up, and no other file took over.
+    stands: bool,
+}
 
-/// Whether the screens took as good as every picture the file has in these stretches (no more than
-/// [`SMOOTH`] a second being missed): a screen recording gives one only when something moves, so few
-/// is right for it. Without the file's word, the video's rate stands.
-fn took_what_there_was(runs: &[(f64, f64, u64)], pictures: PicturesBetween) -> bool {
-    let (mut due, mut taken) = (0.0, 0);
-    for &(from, to, took) in runs {
-        let smooth = SMOOTH * (to - from);
-        let Some(there) = pictures(from, to, smooth.ceil() as u64 + 1) else { return false };
-        due += smooth.min(there as f64);
-        taken += took;
-    }
-    taken > 0 && taken as f64 >= due * ENOUGH
+/// Whether the screens took too few of the pictures the file has in these stretches, `there` of them
+/// (no closer than the eye takes for smooth: see [`SMOOTH`]).
+pub(crate) fn took_too_few(runs: &[(f64, f64, u64)], there: u64) -> bool {
+    let taken: u64 = runs.iter().map(|(_, _, taken)| taken).sum();
+    (taken as f64) < there as f64 * ENOUGH
 }
 
 impl KeepsUp {
@@ -152,9 +156,10 @@ impl KeepsUp {
         }
     }
 
-    /// It has played for longer. When a look finds too few pictures shown, it gives what to ask the
-    /// file about (see [`KeepsUp::few_there`]).
-    fn played(&mut self, more: Duration, fps: f64) -> Option<TooFew> {
+    /// It has played for longer. When a look finds too few pictures shown and the file can be asked
+    /// (`askable`), it gives what to ask about, and says nothing until [`KeepsUp::answered`]. One
+    /// question is open at a time: a look that would ask another meanwhile says nothing.
+    fn played(&mut self, more: Duration, fps: f64, askable: bool) -> Option<Runs> {
         self.played += more;
         if self.played < LOOK_EVERY {
             return None;
@@ -167,19 +172,46 @@ impl KeepsUp {
         // Testing aid: SOFTPRESENTER_VIDEO_BEHIND=<n> takes the screens to show only n of a
         // video's pictures a second.
         let said = crate::testing_aid("SOFTPRESENTER_VIDEO_BEHIND").and_then(|n| n.trim().parse().ok());
-        self.a_second = said.unwrap_or(self.shown as f64 / self.played.as_secs_f64());
+        let a_second = said.unwrap_or(self.shown as f64 / self.played.as_secs_f64());
         // None at all is another thing: no screen is on, or the video gives no picture.
-        let behind = fps > 0.0 && self.shown > 0 && self.a_second < fps.min(SMOOTH) * ENOUGH;
-        self.behind = if behind { self.behind + 1 } else { 0 };
-        self.well = if self.shown > 0 && fps > 0.0 && !behind { self.well + 1 } else { 0 };
+        let seen = fps > 0.0 && self.shown > 0;
+        let behind = seen && a_second < fps.min(SMOOTH) * ENOUGH;
         (self.played, self.shown) = (Duration::ZERO, 0);
         let runs = std::mem::take(&mut self.runs);
-        (behind && said.is_none()).then_some(runs)
+        if behind && askable && said.is_none() {
+            if self.question.is_some() {
+                return None;
+            }
+            self.question = Some(Question { a_second, stands: true });
+            return Some(runs);
+        }
+        self.look(a_second, behind, seen && !behind);
+        None
     }
 
-    /// The file had no more pictures to show at the last look, which then says nothing of the computer.
-    fn few_there(&mut self) {
-        (self.behind, self.well) = (0, 0);
+    /// What a look found.
+    fn look(&mut self, a_second: f64, behind: bool, well: bool) {
+        self.a_second = a_second;
+        self.behind = if behind { self.behind + 1 } else { 0 };
+        self.well = if well { self.well + 1 } else { 0 };
+        if !behind {
+            self.forget_question();
+        }
+    }
+
+    /// The question asked no longer counts, but stays open until its answer comes.
+    fn forget_question(&mut self) {
+        if let Some(question) = &mut self.question {
+            question.stands = false;
+        }
+    }
+
+    /// What the file said to the question asked: whether too few of its pictures were taken; `None`
+    /// when it couldn't say. Unless they were, the look says nothing for or against the computer.
+    fn answered(&mut self, too_few: Option<bool>) {
+        if let Some(Question { a_second, stands: true }) = self.question.take() {
+            self.look(a_second, too_few == Some(true), false);
+        }
     }
 }
 
@@ -237,7 +269,11 @@ impl Pace {
     pub(crate) fn takes_over(&self, fps: f64) {
         self.set_fps(fps);
         self.break_run();
-        self.counts().keeps_up = KeepsUp::default();
+        let mut counts = self.counts();
+        // An answer still to come is about the file before.
+        counts.keeps_up.forget_question();
+        let question = counts.keeps_up.question.take();
+        counts.keeps_up = KeepsUp { question, ..KeepsUp::default() };
     }
 
     /// FFmpeg has given a picture.
@@ -328,14 +364,15 @@ impl Pace {
     }
 
     /// The player is (or isn't) playing now: the time it has played since it was last seen
-    /// playing is added. Called as it is kept going, a few times a second. `pictures` says what the
-    /// file has, asked only when too few pictures seem to have been shown.
-    pub(crate) fn tick(&self, playing: bool, pictures: PicturesBetween) {
+    /// playing is added. Called as it is kept going, a few times a second. It gives the stretches to
+    /// ask the file about, where it is `askable` and too few pictures seem to have been shown:
+    /// [`Pace::answered`] is then to be told what it said.
+    pub(crate) fn tick(&self, playing: bool, askable: bool) -> Option<Runs> {
         let since = self.counts().playing_since;
         if since.is_some_and(crate::check::under_way_since) {
             self.checking();
         }
-        self.tick_now(playing, Instant::now(), pictures);
+        self.tick_at(playing, askable, Instant::now())
     }
 
     /// Other videos are being checked as this one plays: whether it keeps up isn't judged by the time
@@ -344,29 +381,27 @@ impl Pace {
         self.counts().keeps_up.checking = true;
     }
 
-    fn tick_now(&self, playing: bool, now: Instant, pictures: PicturesBetween) {
-        // Asked with the counts let go: the screens count their pictures in them as they draw.
-        let too_few = self.add_played(playing, now);
-        if too_few.is_some_and(|runs| took_what_there_was(&runs, pictures)) {
-            self.counts().keeps_up.few_there();
-        }
-    }
-
-    fn add_played(&self, playing: bool, now: Instant) -> Option<TooFew> {
+    fn tick_at(&self, playing: bool, askable: bool, now: Instant) -> Option<Runs> {
         let mut counts = self.counts();
-        let mut too_few = None;
+        let mut ask = None;
         counts.since.get_or_insert(now);
         if let Some(since) = counts.playing_since {
             let (played, fps) = (now.saturating_duration_since(since), counts.minute.fps);
             counts.minute.played += played;
-            too_few = counts.keeps_up.played(played, fps);
+            ask = counts.keeps_up.played(played, fps, askable);
         }
         counts.playing_since = playing.then_some(now);
         if !playing {
             counts.last = None;
             counts.went_round = false;
         }
-        too_few
+        ask
+    }
+
+    /// The file's answer about the stretches [`Pace::tick`] gave (see [`took_too_few`]); `None` when
+    /// it couldn't say.
+    pub(crate) fn answered(&self, too_few: Option<bool>) {
+        self.counts().keeps_up.answered(too_few);
     }
 
     /// The pictures a second the screens show of a video that has steadily fallen behind (twenty
@@ -433,11 +468,18 @@ mod tests {
         pace
     }
 
+    impl Pace {
+        /// [`Pace::tick_at`] of a video whose file isn't asked.
+        fn tick_now(&self, playing: bool, now: Instant) {
+            assert_eq!(self.tick_at(playing, false, now), None);
+        }
+    }
+
     #[test]
     fn a_video_that_keeps_up_shows_every_picture_once_and_none_late() {
         let pace = pace(30.0);
         let start = Instant::now();
-        pace.tick_now(true, start, &|_, _, _| None);
+        pace.tick_now(true, start);
         for n in 0..300u32 {
             let due = start + Duration::from_secs_f64(f64::from(n) / 30.0);
             // Taken 5 ms after it was due, as the screens look every few milliseconds.
@@ -457,7 +499,7 @@ mod tests {
     fn screens_that_take_every_other_picture_drop_one_and_repeat_one_for_each() {
         let pace = pace(60.0);
         let start = Instant::now();
-        pace.tick_now(true, start, &|_, _, _| None);
+        pace.tick_now(true, start);
         for n in (0..120u32).step_by(2) {
             let due = start + Duration::from_secs_f64(f64::from(n) / 60.0);
             pace.taken_now(f64::from(n) / 60.0, due, due + Duration::from_millis(2));
@@ -475,14 +517,16 @@ mod tests {
         // The pictures a second the file says it has, where it says so.
         let every = std::cell::Cell::new(None);
         let look = |fps: f64, seconds: &[u32]| {
-            let there = |from: f64, to: f64, most: u64| {
-                every.get().map(|rate: f64| (((to - from) * rate).round() as u64).min(most))
+            let there = |runs: &Runs, rate: f64| {
+                runs.iter().map(|(from, to, _)| ((to - from) * rate).round() as u64).sum::<u64>()
             };
             let (pace, start) = (pace(fps), Instant::now());
             let mut said = Vec::new();
             for (second, shown) in seconds.iter().enumerate() {
                 let began = start + Duration::from_secs(second as u64);
-                pace.tick_now(true, began, &there);
+                if let Some(runs) = pace.tick_at(true, every.get().is_some(), began) {
+                    pace.answered(every.get().map(|rate| took_too_few(&runs, there(&runs, rate))));
+                }
                 for n in 0..*shown {
                     let at = second as f64 + f64::from(n) / f64::from(*shown);
                     pace.taken_now(at, start + Duration::from_secs_f64(at), start + Duration::from_secs_f64(at));
@@ -511,11 +555,59 @@ mod tests {
         assert!(!kept_up.get());
         every.set(Some(30.0));
         assert_eq!(look(30.0, &[2; 45]).first(), Some(&(2.0, 30.0)));
-        // More than the eye needs aren't missed; half of the few there are is too few.
-        every.set(Some(60.0));
-        assert_eq!(look(60.0, &[21; 45]), [], "21 of the 30 a second that are smooth");
+        // Most of the few there are is enough; half of them isn't.
+        every.set(Some(24.0));
+        assert_eq!(look(60.0, &[17; 45]), [], "17 of 24");
         every.set(Some(4.0));
         assert_eq!(look(30.0, &[2; 45]).first(), Some(&(2.0, 30.0)), "half of what there is");
+    }
+
+    /// The file is asked about a look that found too few pictures, and nothing is said before it answers:
+    /// one question at a time, and none counts about what is over by then.
+    #[test]
+    fn a_video_is_not_said_to_fall_behind_before_its_file_has_answered() {
+        let (pace, start) = (pace(30.0), Instant::now());
+        // Plays the ten seconds from this one, with so many pictures in each, and gives what the file is
+        // asked about them.
+        let look = |from: u32, shown: u32| {
+            for second in from..from + 10 {
+                for n in 0..shown {
+                    let at = f64::from(second) + f64::from(n) / f64::from(shown);
+                    let due = start + Duration::from_secs_f64(at);
+                    pace.taken_now(at, due, due);
+                }
+            }
+            pace.tick_at(true, true, start + Duration::from_secs((from + 10).into()))
+        };
+        assert_eq!(pace.tick_at(true, true, start), None);
+        assert!(look(0, 5).is_some());
+        assert_eq!(look(10, 5), None, "asked already");
+        assert_eq!(look(20, 5), None);
+        assert_eq!(pace.take_behind(), None, "not a word before the answer");
+        pace.answered(Some(true));
+        assert_eq!(pace.take_behind(), None, "one look");
+        assert!(look(30, 5).is_some());
+        pace.answered(Some(true));
+        assert_eq!(pace.take_behind(), Some((5.0, 30.0)));
+        // It kept up again before the answer came, which then says nothing.
+        for from in [40, 60] {
+            assert!(look(from, 5).is_some());
+            assert_eq!(look(from + 10, 30), None);
+            pace.answered(Some(true));
+            assert_eq!(pace.take_behind(), None);
+        }
+        // Another file took over, or the file couldn't say.
+        for from in [80, 90] {
+            assert!(look(from, 5).is_some());
+            pace.takes_over(30.0);
+            pace.answered(Some(true));
+            assert_eq!(pace.take_behind(), None);
+        }
+        for from in [100, 110] {
+            assert!(look(from, 5).is_some());
+            pace.answered(None);
+            assert_eq!(pace.take_behind(), None);
+        }
     }
 
     /// What one file did isn't held against the next, which takes over between two looks.
@@ -527,7 +619,7 @@ mod tests {
             if second == 15 {
                 pace.takes_over(30.0);
             }
-            pace.tick_now(true, start + Duration::from_secs(second.into()), &|_, _, _| None);
+            pace.tick_now(true, start + Duration::from_secs(second.into()));
             for n in 0..shown {
                 let at = f64::from(second) + f64::from(n) / f64::from(shown);
                 let due = start + Duration::from_secs_f64(at);
@@ -547,7 +639,7 @@ mod tests {
                 if checking {
                     pace.checking();
                 }
-                pace.tick_now(true, start + Duration::from_secs(second), &|_, _, _| None);
+                pace.tick_now(true, start + Duration::from_secs(second));
                 for n in 0..12 {
                     let at = second as f64 + f64::from(n) / 12.0;
                     pace.taken_now(at, start + Duration::from_secs_f64(at), start + Duration::from_secs_f64(at));
@@ -564,7 +656,7 @@ mod tests {
     fn a_decoder_that_falls_behind_makes_its_pictures_late_and_the_ones_before_repeated() {
         let pace = pace(30.0);
         let start = Instant::now();
-        pace.tick_now(true, start, &|_, _, _| None);
+        pace.tick_now(true, start);
         // Every picture comes 100 ms or more after it was due, 60 ms apart: each is late, and
         // each before it stays up for a picture's time too long.
         for n in 0..10u32 {
@@ -582,13 +674,13 @@ mod tests {
         let pace = pace(25.0);
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
-        pace.tick_now(true, start, &|_, _, _| None);
+        pace.tick_now(true, start);
         pace.taken_now(0.0, start, start);
         pace.taken_now(0.04, at(40), at(40));
         // Paused for two seconds: no time played, and the picture after it begins afresh.
-        pace.tick_now(false, at(1000), &|_, _, _| None);
-        pace.tick_now(false, at(2000), &|_, _, _| None);
-        pace.tick_now(true, at(3000), &|_, _, _| None);
+        pace.tick_now(false, at(1000));
+        pace.tick_now(false, at(2000));
+        pace.tick_now(true, at(3000));
         pace.taken_now(0.08, at(3000), at(3000));
         // Round to the start (a step back), and a seek far on: new runs.
         pace.taken_now(0.0, at(3040), at(3040));
@@ -608,7 +700,7 @@ mod tests {
         let pace = pace(25.0);
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
-        pace.tick_now(true, start, &|_, _, _| None);
+        pace.tick_now(true, start);
         // Four pictures come together and three are replaced before the screens look.
         for _ in 0..4 {
             pace.decoded();
@@ -652,7 +744,7 @@ mod tests {
         let pace = pace(25.0);
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
-        pace.tick_now(true, start, &|_, _, _| None);
+        pace.tick_now(true, start);
         pace.taken_now(3.92, start, start);
         // Started again from the start, the last picture of the pass before taken after that;
         // the next pass's first comes 360 ms after it.
@@ -676,14 +768,14 @@ mod tests {
     fn a_minute_comes_once_a_minute_and_counting_begins_again() {
         let pace = pace(30.0);
         let start = Instant::now();
-        pace.tick_now(true, start, &|_, _, _| None);
+        pace.tick_now(true, start);
         assert!(pace.take_at(false, start + Duration::from_secs(30)).is_none());
         let first = pace.take_at(false, start + Duration::from_secs(61)).expect("a minute");
         assert_eq!(first.expected, 1830);
         let second = pace.take_at(true, start + Duration::from_secs(62)).expect("it plays on");
         assert_eq!((second.played, second.expected), (Duration::from_secs(1), 30));
         // Stopped: nothing more played, so no minute.
-        pace.tick_now(false, start + Duration::from_secs(62), &|_, _, _| None);
+        pace.tick_now(false, start + Duration::from_secs(62));
         assert!(pace.take_at(true, start + Duration::from_secs(200)).is_none());
     }
 

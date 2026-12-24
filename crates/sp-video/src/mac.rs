@@ -116,10 +116,20 @@ fn coded(asset: &AVAsset) -> Option<(u32, u32, bool)> {
     Some((size.width.abs() as u32, size.height.abs() as u32, h264))
 }
 
-/// How many pictures a file has after one time in the video, up to and with another, counting no
-/// further than `most`; `None` where the system can't say. It reads the list of them that came with
-/// the file's header, not the pictures.
-fn pictures_between(asset: &AVAsset, from: f64, to: f64, most: u64) -> Option<u64> {
+/// How many pictures a file has in these stretches of the video, after the start of each and up to its
+/// end, leaving out those nearer to the one before than the eye needs ([`crate::pace::SMOOTH_APART`]).
+/// `None` when the system can't say. It reads the file, and may wait on the system: never on the main
+/// thread.
+pub fn pictures_in(path: &Path, runs: &[(f64, f64, u64)]) -> Option<u64> {
+    let url = NSURL::fileURLWithPath(&NSString::from_str(file_text(path).ok()?));
+    objc2::rc::autoreleasepool(|_| {
+        // SAFETY: a valid file URL and no options; an asset may be made and read on any thread.
+        let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
+        runs.iter().map(|&(from, to, _)| pictures_between(&asset, from, to)).sum()
+    })
+}
+
+fn pictures_between(asset: &AVAsset, from: f64, to: f64) -> Option<u64> {
     // Times this near are the same picture's, rounded.
     const SAME: f64 = 0.002;
     // SAFETY: reads a static the framework defines.
@@ -135,13 +145,15 @@ fn pictures_between(asset: &AVAsset, from: f64, to: f64, most: u64) -> Option<u6
         let own = |at: f64| seconds(track.samplePresentationTimeForTrackTime(at_seconds(at)));
         let (from, to) = (own(from)?, own(to)?);
         let cursor = track.makeSampleCursorWithPresentationTimeStamp(at_seconds(from))?;
-        let mut count = 0;
-        while count < most {
+        let (mut count, mut last) = (0, from);
+        loop {
             let at = seconds(cursor.presentationTimeStamp())?;
             if at > to + SAME {
                 break;
             }
-            count += u64::from(at > from + SAME);
+            if at - last >= crate::pace::SMOOTH_APART {
+                (count, last) = (count + 1, at);
+            }
             if cursor.stepInPresentationOrderByCount(1) != 1 {
                 break;
             }
@@ -753,12 +765,6 @@ impl Player {
     /// Its pictures a second, as the file says (0 when it doesn't).
     pub fn fps(&self) -> f64 {
         self.fps
-    }
-
-    /// How many pictures the file has between two times (see [`pictures_between`]).
-    pub fn pictures_between(&self, from: f64, to: f64, most: u64) -> Option<u64> {
-        // SAFETY: a plain getter on a live item, whose asset's tracks were read before it was made.
-        pictures_between(&unsafe { self.item.asset() }, from, to, most)
     }
 
     /// Its pictures' width and height, and whether they are H.264.
@@ -1512,7 +1518,8 @@ mod tests {
         assert!(may_carry_alpha(&[]));
     }
 
-    /// The file says how many pictures it has: thirty a second while it moves, two while it hardly does.
+    /// The file says how many pictures it has: sixty a second at first, of which thirty count, then
+    /// thirty, then two while it hardly moves.
     #[test]
     fn a_file_says_how_many_pictures_it_has_between_two_times() {
         let Some(ffmpeg) = crate::ffmpeg_program() else {
@@ -1521,18 +1528,17 @@ mod tests {
         };
         let path = std::env::temp_dir().join(format!("softpresenter-uneven-{}.mp4", std::process::id()));
         let made = std::process::Command::new(ffmpeg)
-            .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=6"])
-            .args(["-vf", "select='lt(t,2)+not(mod(n,15))'", "-fps_mode", "vfr", "-c:v", "mpeg4"])
+            .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=60:d=6"])
+            .args(["-vf", "select='lt(t,1)+lt(t,3)*not(mod(n,2))+not(mod(n,30))'", "-fps_mode", "vfr", "-c:v", "mpeg4"])
             .arg(&path)
             .status();
         assert!(made.is_ok_and(|status| status.success()));
-        let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str().unwrap()));
-        // SAFETY: a valid file URL and no options.
-        let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
-        let there = |from, to, most| pictures_between(&asset, from, to, most);
-        assert_eq!(there(0.0, 1.0, 100), Some(30));
-        assert_eq!(there(2.0, 5.0, 100), Some(6));
-        assert_eq!(there(0.0, 1.0, 10), Some(10), "no further than asked");
+        let there = |runs: &[(f64, f64, u64)]| pictures_in(&path, runs);
+        assert_eq!(there(&[(0.0, 1.0, 0)]), Some(30), "sixty a second");
+        assert_eq!(there(&[(1.0, 2.0, 0)]), Some(30), "thirty a second");
+        assert_eq!(there(&[(3.0, 5.0, 0)]), Some(4), "two a second");
+        assert_eq!(there(&[(1.0, 2.0, 0), (3.0, 5.0, 0)]), Some(34));
+        assert_eq!(pictures_in(Path::new("/no/such.mp4"), &[(0.0, 1.0, 0)]), None);
         let _ = std::fs::remove_file(&path);
     }
 
