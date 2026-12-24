@@ -12098,6 +12098,20 @@ fn a_slide_changed_over_a_playing_video_is_laid_out_once_for_each_place() {
         // whose window was uncovered before every place had it is looked at again with the next one.
         let mut looked_at = 0;
         for _ in 0..4 {
+            // What an uncovering just before the slide has laid out again is waited for: it isn't the slide's.
+            let laid_out = || {
+                let anew = |line: &&str| line.contains("was laid out (") || line.contains("the window is uncovered");
+                run.log().lines().filter(anew).count()
+            };
+            let mut before = laid_out();
+            for _ in 0..20 {
+                std::thread::sleep(Duration::from_millis(300));
+                let now = laid_out();
+                if now == before {
+                    break;
+                }
+                before = now;
+            }
             let from = run.log().len();
             copy.ok(&["next"]);
             std::thread::sleep(Duration::from_millis(1500));
