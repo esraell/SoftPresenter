@@ -334,6 +334,7 @@ impl Output {
             // Made at the screen's size when a picture is first painted into it.
             texture: target_texture(&self.device, 1, 1),
             config,
+            part: None,
             shown: None,
             fade: None,
             configured: true,
@@ -348,6 +349,7 @@ impl Output {
             close_shown: None,
             close_tries: 0,
         });
+        self.settle_parts();
     }
 
     /// Shows a picture on a screen's planes with no texture, where that can be (see the
@@ -365,7 +367,7 @@ impl Output {
         let Onto::Planes(planes) = &mut self.targets[index].onto else { return None };
         planes.screen.set_key_solid(!clear);
         let target = &self.targets[index];
-        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let (id, w, h) = (target.id, target.wide(), target.high());
         let has_keys =
             (0..self.targets.len()).any(|key| key != index && self.window_fill(self.targets[key].id) == Some(index));
         // Whether a slide kept over a video went onto the planes with the video on its own.
@@ -376,6 +378,8 @@ impl Output {
             )
         } else if has_keys {
             Err("another screen shows its key on a display of its own")
+        } else if target.part.is_some() {
+            Err("the screen uses only a part of its display")
         } else {
             // A slide kept over a video that can't go onto the video's plane is painted as any
             // scene is: on the processor, with the video's newest picture, and shown with one copy.
@@ -491,8 +495,9 @@ impl Output {
     fn clear_fade_road(&self, index: usize) -> Option<Result<(), &'static str>> {
         let target = self.targets.get(index)?;
         let Onto::Planes(planes) = &target.onto else { return None };
-        let key_from_picture =
-            (0..self.targets.len()).any(|key| key != index && self.window_fill(self.targets[key].id) == Some(index));
+        // (A picture in a part of the display is put there on the GPU, as a key's is.)
+        let key_from_picture = target.part.is_some()
+            || (0..self.targets.len()).any(|key| key != index && self.window_fill(self.targets[key].id) == Some(index));
         Some(super::fades_clear(super::ClearRoad {
             see_through: self.see_through(target.id),
             key_from_picture,
@@ -510,7 +515,7 @@ impl Output {
     pub(super) fn steps_clear_on_planes(&self, index: usize, fade: &super::Fade) -> bool {
         let Some((from, to)) = &fade.cache else { return false };
         let target = &self.targets[index];
-        let size = (target.config.width, target.config.height);
+        let size = (target.wide(), target.high());
         self.fades_clear_on_planes(index)
             && from.size() == size
             && to.size() == size
@@ -611,7 +616,7 @@ impl Output {
     /// screen.
     fn show_pixels(&mut self, index: usize, pixels: &sp_render::Pixels) -> std::io::Result<()> {
         let target = &mut self.targets[index];
-        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let (id, w, h) = (target.id, target.wide(), target.high());
         let Onto::Planes(planes) = &mut target.onto else { return Ok(()) };
         let showing = Instant::now();
         let held = pixels.held();
@@ -631,7 +636,7 @@ impl Output {
         weights: sp_render::Weights,
     ) -> Result<std::io::Result<()>, &'static str> {
         let target = &mut self.targets[index];
-        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let (id, w, h) = (target.id, target.wide(), target.high());
         let Onto::Planes(planes) = &mut target.onto else { return Err("it is a window") };
         let (Some(from_pixels), Some(to_pixels)) = (self.painter.side_pixels(from), self.painter.side_pixels(to))
         else {
@@ -670,6 +675,7 @@ impl Output {
             && self.video_room.room.is_some()
             && self.fade_cache
             && !self.round.slow
+            && target.part.is_none()
             && self.steady_allowed(target.id, frame)
     }
 
@@ -687,7 +693,7 @@ impl Output {
     /// mixed on the processor, 20 to 60 ms each on a Raspberry Pi 4, while the new video opened.
     pub(super) fn slide_stands_over_video(&mut self, index: usize, frame: &Frame, before: bool) -> bool {
         let target = &self.targets[index];
-        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let (id, w, h) = (target.id, target.wide(), target.high());
         let on_plane = matches!(&target.onto, Onto::Planes(planes) if planes.video_on_plane);
         if !on_plane || target.fade.is_some() || !self.keeps_video_on_plane(index, frame) {
             return false;
@@ -782,7 +788,7 @@ impl Output {
     /// a video that would not go onto its plane under the new slide.
     pub(super) fn video_comes_on_plane(&mut self, index: usize, frame: &Frame) -> Option<OverVideo> {
         let target = &self.targets[index];
-        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let (id, w, h) = (target.id, target.wide(), target.high());
         let dissolves = self.fading.is_some_and(|(_, look)| look.kind == sp_model::TransitionKind::Dissolve);
         let shown_whole = matches!(&target.onto, Onto::Planes(planes) if !planes.video_on_plane);
         let left = self.left.iter().position(|left| left.id == id && left.size == (w, h));
@@ -859,7 +865,7 @@ impl Output {
         let keeping = Instant::now();
         let mut screens = Vec::new();
         for target in &self.targets {
-            let size = (target.config.width, target.config.height);
+            let size = (target.wide(), target.high());
             let on_plane = matches!(&target.onto, Onto::Planes(planes) if planes.video_on_plane);
             // (A fade between two slides over the video, cut short here, hands on the slide it
             // was going to, as it does to any fade that cuts it short.)
@@ -933,7 +939,7 @@ impl Output {
     /// new video's own plane (`video_comes_on_plane`).
     pub(super) fn video_follows_on_plane(&self, index: usize, frame: &Frame) -> bool {
         let target = &self.targets[index];
-        let (id, size) = (target.id, (target.config.width, target.config.height));
+        let (id, size) = (target.id, (target.wide(), target.high()));
         let refused = matches!(&target.onto, Onto::Planes(planes) if planes.video_refused.holds(playing(frame)));
         let road = ComesRoad {
             dissolves: self.look.kind == sp_model::TransitionKind::Dissolve,
@@ -1084,7 +1090,7 @@ impl Output {
             return (kept, None);
         }
         let target = &self.targets[index];
-        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let (id, w, h) = (target.id, target.wide(), target.high());
         // (A see-through screen's new picture keeps how solid each pixel is: `leave_on_planes`.)
         let clear = self.see_through(id).is_some();
         let made = self.cache_with(For::Window(id), |painter, device, queue| match clear {
@@ -1101,7 +1107,7 @@ impl Output {
     /// in which the video goes from its plane (`video_leaves_plane`, which says when not).
     pub(super) fn video_leaves(&self, index: usize, frame: &Frame, kept: Option<&Steady>) -> bool {
         let target = &self.targets[index];
-        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let (id, w, h) = (target.id, target.wide(), target.high());
         let on_plane = matches!(&target.onto, Onto::Planes(planes)
             if planes.video_on_plane && !planes.video_refused.holds(playing(&self.frame)) && planes.screen.shows_video());
         let from_here = kept
@@ -1139,13 +1145,19 @@ impl Output {
         let (mut filling, mut fitted) = (false, false);
         for index in 0..self.targets.len() {
             let target = &self.targets[index];
-            let (id, w, h) = (target.id, target.config.width, target.config.height);
+            let (id, w, h) = (target.id, target.wide(), target.high());
             // (The colours most videos are in stand for the video's, which nobody knows yet.)
             let takes = matches!(&target.onto, Onto::Planes(planes)
                 if planes.screen.takes_video(sp_kms::Encoding::Bt709, false));
             let has_keys = (0..self.targets.len())
                 .any(|key| key != index && self.window_fill(self.targets[key].id) == Some(index));
-            if !takes || has_keys || self.is_stage(id) || self.key_of(id).is_some() || self.see_through(id).is_some() {
+            if !takes
+                || has_keys
+                || target.part.is_some()
+                || self.is_stage(id)
+                || self.key_of(id).is_some()
+                || self.see_through(id).is_some()
+            {
                 continue;
             }
             let under = self.show_with(id, frame, |_, layers, theme| sp_render::under_of(layers, theme, w, h));
@@ -1432,7 +1444,7 @@ impl Output {
         let Some((buffer, shown)) = crate::planes::video_rooms().and_then(|rooms| rooms.shown(number)) else {
             return Err("the video's picture is not in the display's memory");
         };
-        let screen = (target.config.width, target.config.height);
+        let screen = (target.wide(), target.high());
         let placed =
             video_place(size, fit, self.placement_of(target.id), screen).ok_or("the video's picture has no size")?;
         let frames = self.frame.video.as_ref();
@@ -1445,7 +1457,7 @@ impl Output {
     /// video's newest picture on the lower; why not, when the planes can't show it.
     fn laid_on_planes(&mut self, index: usize) -> Result<std::io::Result<()>, &'static str> {
         let target = &self.targets[index];
-        let (id, size) = (target.id, (target.config.width, target.config.height));
+        let (id, size) = (target.id, (target.wide(), target.high()));
         let Some(steady) = self.steady.iter().find(|steady| steady.id == id && steady.size == size) else {
             return Err("the slide over the video is not kept");
         };
@@ -1535,7 +1547,7 @@ impl Output {
         kept_below: Option<KeptBelow>,
     ) -> Result<std::io::Result<()>, &'static str> {
         let target = &self.targets[index];
-        let (id, size) = (target.id, (target.config.width, target.config.height));
+        let (id, size) = (target.id, (target.wide(), target.high()));
         let video = self.video_for_plane(index, under)?;
         let from_pixels = self.painter.over_pixels(from).or_else(|| self.painter.side_pixels(from));
         let (Some(from_pixels), Some(to_pixels)) = (from_pixels, self.painter.over_pixels(to)) else {
@@ -1617,7 +1629,7 @@ impl Output {
         weights: sp_render::Weights,
     ) -> Result<std::io::Result<()>, &'static str> {
         let target = &self.targets[index];
-        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let (id, w, h) = (target.id, target.wide(), target.high());
         let (Some(from_pixels), Some(to_pixels)) = (self.painter.over_pixels(from), self.painter.side_pixels(to))
         else {
             return Err("the fade's two pictures are kept on the GPU");
@@ -1697,7 +1709,7 @@ impl Output {
             return;
         }
         let target = &self.targets[index];
-        let screen = (target.config.width, target.config.height);
+        let screen = (target.wide(), target.high());
         let room = &mut self.video_room;
         let slide_now = Arc::as_ptr(&slide.held()).cast::<()>() as usize;
         let Some((_, video, _)) = room.room else { return };
@@ -1750,7 +1762,7 @@ pub(super) fn show_texture(
     // A fill whose key leaves beside it keeps its pixels' alphas, which the key is made of:
     // read back as painted (colours as they are), and multiplied by them here.
     let keep_alpha = solid == Some(Solid::Premultiplied) && planes.screen.pair().is_some();
-    let solid = solid.filter(|_| !keep_alpha);
+    let solid = solid.filter(|_| !keep_alpha).or(target.part.map(|_| Solid::AsIs));
     let texture = match solid {
         Some(shown) => {
             let format = wgpu::TextureFormat::Rgba8Unorm;
@@ -1772,7 +1784,11 @@ pub(super) fn show_texture(
             });
             if let Some(pass) = &target.pass {
                 let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-                pass.draw(device, &mut encoder, picture, &into.create_view(&wgpu::TextureViewDescriptor::default()));
+                let into = into.create_view(&wgpu::TextureViewDescriptor::default());
+                match target.part {
+                    Some(part) => pass.draw_in(device, &mut encoder, picture.texture(), &into, part, keep_alpha),
+                    None => pass.draw(device, &mut encoder, picture, &into),
+                }
                 queue.submit([encoder.finish()]);
             }
             into.clone()

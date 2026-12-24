@@ -202,6 +202,7 @@
   "settings.screens.tech.every_layer": "alle Ebenen",
   "settings.screens.tech.no_layers": "keine Ebenen",
   "settings.screens.tech.no_voxlive": "keine VoxLive-Untertitel",
+  "settings.screens.tech.part": "nur {size} des Monitors",
   "settings.screens.tech.filled": "füllt den Bildschirm",
   "settings.screens.tech.edges": "Ränder {edges}",
   "settings.screens.tech.colour": "Farbe {hex}",

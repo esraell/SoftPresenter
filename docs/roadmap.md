@@ -146,7 +146,7 @@ feature, but no church on Windows can use the app without them.
 - **Screen sizes, and NDI size and frame rate.** A wide lyric banner of its own shape, 720p or 4K NDI, 1080p at 60 frames a second. (started: a screen of any shape is filled by the slide or shows it whole; NDI at 1920 × 1080 and 30 frames a second) · L · Medium
 - **Colour correction per output.** Red, green, blue, gamma and black level, to match projectors and TVs. · M · Low
 - **Video delay per output.** · S–M · Low
-- **Part of a display per screen.** Send half or a quarter of a display (2×1, 2×2, 3×1 or your own split) for splitters. · S–M · Low
+- **Several screens on one display.** Two or more screens each on a part of the same display (2×1, 2×2, 3×1 or your own split), for splitters and side strips. (started: a screen can use only a part of its display) · S–M · Low
 - **Grouped screens and edge blending.** One picture across a video wall, or projectors blended into one. · L · Low
 - **Syphon output (Mac).** · M · Low
 - **Placeholder screen with a resolution.** Comes after other screen sizes. (started: a screen whose output is off stays in the list) · S · Low

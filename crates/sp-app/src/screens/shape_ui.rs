@@ -1,16 +1,21 @@
 //! The Screens window's rows for a screen of another shape than the slides, such as an LED
-//! wall: whether it shows the whole slide or is filled by it, and which part is kept.
+//! wall: the part of its display it uses, whether it shows the whole slide or is filled by it,
+//! and which part of the slide is kept.
 
-use egui::{Rect, vec2};
+use egui::{Color32, Rect, pos2, vec2};
 use sp_model::{Keep, Placing};
 
-use super::{Output, Screen};
-use crate::i18n::t;
+use super::part::{LARGEST, SMALLEST};
+use super::{Output, Part, Screen};
+use crate::i18n::{t, tf};
 use crate::quick_help::Hint;
 use crate::studio::TEXT_DIM;
 
 /// The slides' own shape, in the pixels a screen sent over NDI or DeckLink is drawn at.
 const SLIDE: (u32, u32) = (1920, 1080);
+
+/// Numbers that don't fit on the display: orange, as a warning.
+const WARNING: Color32 = Color32::from_rgb(255, 170, 120);
 
 /// How a screen's shape differs from the slides'.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,18 +66,28 @@ pub fn parse_keep(word: &str) -> Option<Keep> {
     }
 }
 
-/// A little picture of a screen inside `place`: a rectangle of the screen's own shape, and where
-/// the slide sits in it, when it does not fill it.
-pub fn little_screen(place: Rect, size: Option<(u32, u32)>, placing: Placing) -> (Rect, Option<Rect>) {
+/// A little picture of a screen inside `place`: a rectangle of its display's own shape, the part
+/// of it the screen uses (all of it, usually), and where the slide sits in that, when it does not
+/// fill it.
+pub fn little_screen(place: Rect, size: Option<(u32, u32)>, screen: &Screen) -> (Rect, Rect, Option<Rect>) {
     let inside = |over: Rect, (w, h): (u32, u32)| {
         let (w, h) = (w.max(1) as f32, h.max(1) as f32);
         let scale = (over.width() / w).min(over.height() / h);
         Rect::from_center_size(over.center(), vec2(w * scale, h * scale))
     };
     let size = size.unwrap_or(SLIDE);
-    let screen = inside(place, size);
-    let beside = placing.is_whole() && against(size) != Against::Same;
-    (screen, beside.then(|| inside(screen, SLIDE)))
+    let display = inside(place, size);
+    let used = match screen.used_part() {
+        None => display,
+        Some(part) => {
+            let scale = display.width() / size.0.max(1) as f32;
+            let [left, top, wide, high] = part.on(size).map(|number| number as f32 * scale);
+            Rect::from_min_size(pos2(display.left() + left, display.top() + top), vec2(wide, high))
+        }
+    };
+    let own = screen.picture_size(Some(size)).unwrap_or(size);
+    let beside = screen.picture.is_whole() && against(own) != Against::Same;
+    (display, used, beside.then(|| inside(used, SLIDE)))
 }
 
 fn picture_hint() -> &'static str {
@@ -89,15 +104,106 @@ fn keep_hint() -> &'static str {
     )
 }
 
-/// The rows for the screen at `index`, whose size is `size` when it is known. True when
-/// anything was changed.
+fn use_hint() -> &'static str {
+    t(
+        "screens.use.hint",
+        "Some LED walls are sent an ordinary picture and show only a part of it. Only a part of it: the picture is drawn at that part\u{2019}s own size and put there without scaling, and the rest of the display is black.",
+    )
+}
+
+fn numbers_hint() -> &'static str {
+    t(
+        "screens.use.numbers.hint",
+        "The part in the display\u{2019}s own pixels: how wide and high it is, and how far from the display\u{2019}s left and top edges it starts. Your wall\u{2019}s installer knows these numbers.",
+    )
+}
+
+/// The rows that choose the part of its display a screen uses, whose size is `size` when known.
+fn use_rows(ui: &mut egui::Ui, screen: &mut Screen, size: Option<(u32, u32)>) {
+    let why = (screen.look.key_of.is_some())
+        .then(|| t("screens.picture.of_a_key", "A key has the same picture as the screen it is the key of"));
+    let whole = Part::whole(size.unwrap_or(SLIDE));
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(t("screens.row.use", "Use")).color(TEXT_DIM)).hint(use_hint());
+        ui.add_space(8.0);
+        ui.add_enabled_ui(why.is_none(), |ui| {
+            for (part, words) in [
+                (false, t("screens.use.whole", "The whole display")),
+                (true, t("screens.use.part", "Only a part of it")),
+            ] {
+                let on = screen.used_part().is_some() == part;
+                let key = ui.add(egui::Button::selectable(on, words)).hint(use_hint());
+                if key.reason(why.unwrap_or_default()).clicked() && !on {
+                    // (Its numbers are kept while the whole is used; the first are the whole's
+                    // own, so nothing on the screen changes until a number does.)
+                    screen.part = Some(Part { used: part, ..screen.part.unwrap_or(whole) });
+                }
+            }
+        });
+    });
+    ui.add_space(4.0);
+    let used = why.is_none() && screen.used_part().is_some();
+    let not = why.unwrap_or_else(|| t("screens.use.numbers.whole", "The whole display is used"));
+    ui.horizontal_wrapped(|ui| {
+        ui.add_enabled_ui(used, |ui| {
+            let mut part = screen.part.unwrap_or(whole);
+            for (number, least, words) in [
+                (&mut part.wide, SMALLEST, t("screens.use.wide", "Wide")),
+                (&mut part.high, SMALLEST, t("screens.use.high", "High")),
+                (&mut part.left, 0, t("screens.use.left", "From the left")),
+                (&mut part.top, 0, t("screens.use.top", "From the top")),
+            ] {
+                // (A number typed is taken when it is whole, never digit by digit: each would be
+                // a picture of another size on the wall.)
+                let field = egui::DragValue::new(number)
+                    .range(least..=LARGEST)
+                    .speed(1.0)
+                    .update_while_editing(false)
+                    .prefix(format!("{words} "));
+                ui.add(field).hint(numbers_hint()).reason(not);
+            }
+            if used {
+                screen.part = Some(part);
+            }
+        });
+    });
+    // Always a line, so nothing moves: whose numbers these are, or that they don't fit.
+    ui.add_space(4.0);
+    let misfit = size.zip(screen.used_part()).filter(|(size, part)| used && !part.fits(*size));
+    let (said, color) = match misfit {
+        Some((size, _)) => {
+            let size = size_words(Some(size));
+            let words = tf(
+                "screens.use.misfit",
+                "This part doesn\u{2019}t fit on the display ({size}), so it is moved or made smaller to fit.",
+                &[("size", &size)],
+            );
+            (words, WARNING)
+        }
+        None => (
+            t(
+                "screens.use.about",
+                "For an LED wall that shows a part of the display. Its installer knows the numbers.",
+            )
+            .to_owned(),
+            TEXT_DIM,
+        ),
+    };
+    ui.label(egui::RichText::new(said).size(11.5).color(color));
+}
+
+/// The rows for the screen at `index`, whose display's (or window's) size is `size` when it is
+/// known. True when anything was changed.
 pub fn picture_rows(ui: &mut egui::Ui, screens: &mut [Screen], index: usize, size: Option<(u32, u32)>) -> bool {
     let Some(screen) = screens.get_mut(index) else { return false };
-    let before = screen.picture;
+    let before = (screen.part, screen.picture);
+    use_rows(ui, screen, size);
+    let size = screen.picture_size(size);
     // Sent out, a screen is always of the slides' shape; a key is a copy of another's picture.
     let why = if screen.look.key_of.is_some() {
         Some(t("screens.picture.of_a_key", "A key has the same picture as the screen it is the key of"))
-    } else if matches!(screen.output, Output::Ndi(_) | Output::DeckLink(_)) {
+    } else if matches!(screen.output, Output::Ndi(_) | Output::DeckLink(_)) && screen.used_part().is_none() {
         Some(t("screens.picture.sent_out", "This screen is sent out in the slides\u{2019} own shape"))
     } else {
         None
@@ -176,7 +282,7 @@ pub fn picture_rows(ui: &mut egui::Ui, screens: &mut [Screen], index: usize, siz
         }
     };
     ui.label(egui::RichText::new(said).size(11.5).color(TEXT_DIM));
-    screen.picture != before
+    (screen.part, screen.picture) != before
 }
 
 #[cfg(test)]
@@ -210,15 +316,22 @@ mod tests {
     }
 
     #[test]
-    fn the_little_screen_has_the_screens_shape_and_stays_in_its_place() {
+    fn the_little_screen_has_the_displays_shape_and_stays_in_its_place() {
         let place = Rect::from_min_size(egui::pos2(10.0, 20.0), vec2(500.0, 190.0));
+        let mut wall = Screen::new("Wall".to_owned(), Output::Window);
         for size in [(1920, 1080), (1920, 384), (3840, 1080), (256, 1152), (0, 0)] {
-            let (screen, slide) = little_screen(place, Some(size), Placing::Whole);
-            assert!(place.expand(0.01).contains_rect(screen), "{size:?}");
+            wall.picture = Placing::Whole;
+            let (display, used, slide) = little_screen(place, Some(size), &wall);
+            assert!(place.expand(0.01).contains_rect(display), "{size:?}");
+            assert_eq!(display, used);
             assert_eq!(slide.is_some(), size != (1920, 1080), "{size:?}");
-            assert!(slide.is_none_or(|slide| screen.expand(0.01).contains_rect(slide)), "{size:?}");
-            assert_eq!(little_screen(place, Some(size), Placing::Fill(Keep::Middle)).1, None);
+            assert!(slide.is_none_or(|slide| used.expand(0.01).contains_rect(slide)), "{size:?}");
+            wall.picture = Placing::Fill(Keep::Middle);
+            assert_eq!(little_screen(place, Some(size), &wall).2, None);
         }
-        assert_eq!(little_screen(place, None, Placing::Whole).0.height(), 190.0);
+        assert_eq!(little_screen(place, None, &wall).0.height(), 190.0);
+        wall.part = Some(Part { used: true, wide: 1920, high: 540, left: 0, top: 540 });
+        let (display, used, _) = little_screen(place, None, &wall);
+        assert!((used.top() - display.center().y).abs() < 0.01 && (used.bottom() - display.bottom()).abs() < 0.01);
     }
 }

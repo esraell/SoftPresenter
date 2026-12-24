@@ -2892,6 +2892,8 @@ Screens and settings
                                see-through and premultiplied unless alpha= says; off, solid)
                                kind=audience|stage layers=slides,media,… color=#RRGGBB
                                edges=L,T,R,B theme=THEME|main layout=STAGE-LAYOUT
+                               part=WIDE,HIGH,LEFT,TOP|on|off (only that part of its display,
+                               in the display's pixels; the rest is black)
                                picture=whole|fill keep=top|middle|bottom|left|right (a screen
                                of another shape: the whole slide, or filled, and what is kept)
                                background=solid|see-through alpha=straight|premultiplied
@@ -5086,8 +5088,12 @@ impl crate::App {
                     "picture": if screen.picture.is_whole() { "whole" } else { "fill" },
                     "keep": match screen.picture {
                         sp_model::Placing::Whole => None,
-                        sp_model::Placing::Fill(keep) => Some(crate::screens::keep_word(keep, size_of(at))),
+                        sp_model::Placing::Fill(keep) => Some(crate::screens::keep_word(keep, screen.picture_size(size_of(at)))),
                     },
+                    // The part of its display it uses (null: all of it), as it was given.
+                    "part": screen.used_part().map(|part| serde_json::json!({
+                        "wide": part.wide, "high": part.high, "left": part.left, "top": part.top,
+                    })),
                     "size": size_of(at).map(|(w, h)| [w, h]),
                     // Whether it shows VoxLive's captions while they are on screen (an audience
                     // screen's switch; a stage screen never does).

@@ -9,9 +9,11 @@ use crate::i18n::{t, tf, tgf};
 
 mod background_ui;
 mod decklink_ui;
+mod part;
 mod shape_ui;
 pub use background_ui::{background_rows, paint_background};
 pub use decklink_ui::decklink_rows;
+pub use part::Part;
 pub use shape_ui::{keep_word, little_screen, parse_keep, picture_rows, size_words};
 
 /// Where a screen's picture goes.
@@ -201,6 +203,10 @@ pub struct Screen {
     /// slide unless another is chosen, so only another is written.
     #[serde(default, skip_serializing_if = "Placing::is_whole")]
     pub picture: Placing,
+    /// The part of its display it uses, with its numbers kept while it uses the whole. `None`
+    /// until one is given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<Part>,
     /// For an audience screen, the theme its slides are drawn with, by its id: the same words
     /// laid out another way (a lower third for the stream, say). `None` uses the main theme, or
     /// a song's own.
@@ -588,9 +594,30 @@ pub enum Placed {
 }
 
 impl Screen {
-    /// How the slide is shown on it, for a list of the screens: nothing where it is whole, as
-    /// usual.
+    /// The part of its display it uses, when that is not all of it.
+    pub fn used_part(&self) -> Option<Part> {
+        self.part.filter(|part| part.used)
+    }
+
+    /// The size of the picture it shows, on a display or window of a size, or sent out at it.
+    pub fn picture_size(&self, size: Option<(u32, u32)>) -> Option<(u32, u32)> {
+        let Some(part) = self.used_part() else { return size };
+        let [_, _, wide, high] = part.on(size?);
+        Some((wide, high))
+    }
+
+    /// The part of its display it uses and how the slide is shown there, for a list of the
+    /// screens: nothing where all is as usual.
     pub fn picture_words(&self, size: Option<(u32, u32)>) -> Option<String> {
+        let part = self.used_part().map(|part| {
+            let Part { wide, high, left, top, .. } = part;
+            format!("uses only {wide} x {high} of its display, {left} from the left and {top} from the top")
+        });
+        let filled = self.filled_words(self.picture_size(size));
+        Some(part.into_iter().chain(filled).collect::<Vec<_>>().join("; ")).filter(|words| !words.is_empty())
+    }
+
+    fn filled_words(&self, size: Option<(u32, u32)>) -> Option<String> {
         match self.picture {
             Placing::Whole => None,
             Placing::Fill(keep) => Some(format!("the slide fills it, keeping the {}", keep_word(keep, size))),
@@ -606,6 +633,7 @@ impl Screen {
             stage_layout: None,
             look: Look::default(),
             picture: Placing::Whole,
+            part: None,
             theme: None,
             sound: true,
             rate: NdiRate::default(),
@@ -1420,6 +1448,25 @@ mod tests {
             let back: Screen = serde_json::from_str(&serde_json::to_string(&filled).unwrap()).unwrap();
             assert_eq!(back.picture, Placing::Fill(keep));
         }
+    }
+
+    /// The part of its display a screen uses is kept with the settings, its numbers too while
+    /// the whole is used; a screen saved before there was one uses the whole.
+    #[test]
+    fn a_screens_part_of_its_display_survives_its_file() {
+        let mut wall = Screen::new("Wall".to_owned(), Output::Window);
+        assert!(!serde_json::to_string(&wall).unwrap().contains("part"), "nothing new in the file");
+        let part = Part { used: true, wide: 1920, high: 384, left: 0, top: 348 };
+        for used in [true, false] {
+            wall.part = Some(Part { used, ..part });
+            let back: Screen = serde_json::from_str(&serde_json::to_string(&wall).unwrap()).unwrap();
+            assert_eq!(back.part, wall.part);
+            assert_eq!(back.used_part().is_some(), used);
+        }
+        assert_eq!(wall.picture_size(Some((1920, 1080))), Some((1920, 1080)));
+        wall.part = Some(part);
+        assert_eq!(wall.picture_size(Some((1920, 1080))), Some((1920, 384)));
+        assert_eq!(wall.picture_size(None), None);
     }
 
     #[test]

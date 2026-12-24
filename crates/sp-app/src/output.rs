@@ -2913,6 +2913,9 @@ struct Target {
     /// Where its pictures are shown: a window, or the display's own planes.
     onto: Onto,
     config: wgpu::SurfaceConfiguration,
+    /// The part of the window its picture goes into, when that is not the whole of it: left,
+    /// top, width and height, inside it (see `Output::settle_parts`).
+    part: Option<[u32; 4]>,
     /// What a see-through screen's picture, or a key, is shown through in place of the
     /// blitter: made the first time one is shown, and again if it must show another way.
     pass: Option<SolidPass>,
@@ -2954,6 +2957,16 @@ struct Target {
 }
 
 impl Target {
+    /// How wide its pictures are painted: as the window or display, or the part of it used.
+    fn wide(&self) -> u32 {
+        self.part.map_or(self.config.width, |[_, _, wide, _]| wide)
+    }
+
+    /// How high its pictures are painted.
+    fn high(&self) -> u32 {
+        self.part.map_or(self.config.height, |[_, _, _, high]| high)
+    }
+
     /// True when the window shows the picture it was last given: painted, and its window set up
     /// and not passed over. A drawing that leaves it out then leaves it right.
     fn up_to_date(&self) -> bool {
@@ -3492,6 +3505,10 @@ struct Output {
     /// shut down, and then drops the sources and this with them.)
     from_ndi: Sender<OutputMsg>,
     ndi_target: Option<wgpu::Texture>,
+    /// For a screen sent out that uses only a part of its picture: that part's own texture,
+    /// and what puts it in its place in `ndi_target`.
+    ndi_part: Option<wgpu::Texture>,
+    ndi_place: Option<SolidPass>,
     /// NDI pictures on their way back from the GPU, buffers kept to copy the next ones into,
     /// and whether a newer picture is waiting for the round under way to finish: if one is,
     /// how it may differ from the last (see `send_ndi`).
@@ -4612,6 +4629,8 @@ impl Output {
             ndi_sound: Vec::new(),
             from_ndi,
             ndi_target: None,
+            ndi_part: None,
+            ndi_place: None,
             ndi_pending: Vec::new(),
             ndi_buffers: Vec::new(),
             ndi_dirty: None,
@@ -5035,8 +5054,19 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     }
                     output.overlay = overlay;
                 }
-                OutputMsg::Looks(looks) => output.looks = looks,
-                OutputMsg::Placings(placings) => output.placings = placings,
+                OutputMsg::Looks(looks) => {
+                    output.looks = looks;
+                    output.settle_parts();
+                }
+                OutputMsg::Placings(placings) => {
+                    // An NDI picture of another size is not one to fade from.
+                    if placings.parts != output.placings.parts {
+                        output.ndi_shown.clear();
+                        output.ndi_fades.clear();
+                    }
+                    output.placings = placings;
+                    output.settle_parts();
+                }
                 OutputMsg::Backdrop(backdrop) => {
                     let same = match (&output.backdrop, &backdrop) {
                         (Some(was), Some(now)) => was.same_as(now),
@@ -5360,6 +5390,8 @@ impl NdiPictures {
 pub struct Placings {
     pub screens: Vec<(Uuid, sp_model::Placing)>,
     pub room: Option<Uuid>,
+    /// The screens that use only a part of their display.
+    pub parts: Vec<(Uuid, crate::screens::Part)>,
 }
 
 impl Placings {
@@ -5746,6 +5778,7 @@ impl Output {
             pass: None,
             texture: target_texture(&self.device, config.width, config.height),
             config,
+            part: None,
             shown: None,
             fade: None,
             configured,
@@ -5760,6 +5793,7 @@ impl Output {
             close_shown: None,
             close_tries: 0,
         });
+        self.settle_parts();
     }
 
     /// What copies a painted picture into a window of this format, and what draws its X: made
@@ -5854,7 +5888,7 @@ impl Output {
                 // picture is first painted into it: `output/planes.rs`.)
                 let in_window = matches!(window.onto, Onto::Window(_));
                 let tools = in_window.then(|| fresh.window_tools(window.config.format));
-                let (w, h) = if in_window { (window.config.width, window.config.height) } else { (1, 1) };
+                let (w, h) = if in_window { (window.wide(), window.high()) } else { (1, 1) };
                 (tools, target_texture(&self.device, w, h))
             })
             .collect();
@@ -5924,7 +5958,7 @@ impl Output {
         fresh.adapter = self.adapter.take();
         // The windows: each surface as it is, with the thread that asks for its pictures.
         for (window, (tools, texture)) in std::mem::take(&mut self.targets).into_iter().zip(made) {
-            let Target { id, name, onto, config, passed_over, passed_over_said, close, .. } = window;
+            let Target { id, name, onto, config, part, passed_over, passed_over_said, close, .. } = window;
             #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
             let mut onto = match (onto, tools) {
                 (Onto::Window(InWindow { next, .. }), Some((blitter, close_mark))) => {
@@ -5944,6 +5978,7 @@ impl Output {
                 pass: None,
                 texture,
                 config,
+                part,
                 shown: None,
                 fade: None,
                 configured: false,
@@ -5972,6 +6007,7 @@ impl Output {
     }
 
     fn resize(&mut self, id: Uuid, w: u32, h: u32) {
+        let part = self.part_of(id, (w, h));
         let Some(target) = self.targets.iter_mut().find(|target| target.id == id) else { return };
         // A minimised window reports zero; keep the last real size until it comes back.
         if w == 0 || h == 0 {
@@ -5988,6 +6024,7 @@ impl Output {
         };
         target.config.width = w;
         target.config.height = h;
+        target.part = part;
         // For a tester's log: the present modes the surface offers at its new size (another
         // display, say), and the one the window is given, as said when the window opened. For
         // each screen at most once a second, for a window being dragged larger, and not while
@@ -6012,7 +6049,7 @@ impl Output {
         // Not while a picture asked for is still to come: setting the surface up would wait for
         // it. It is set up before the next picture is shown, once that one has come.
         target.configured = !next.waiting() && configure(&self.device, next.surface(), &target.config);
-        target.texture = target_texture(&self.device, w, h);
+        target.texture = target_texture(&self.device, target.wide(), target.high());
         // Pictures built for the old size cannot be faded at the new one.
         target.shown = None;
         target.fade = None;
@@ -6089,6 +6126,7 @@ impl Output {
         self.ndi_state = Shown::default();
         self.ndi_trouble = crate::applog::Lasting::default();
         self.ndi_target = None;
+        self.ndi_part = None;
         self.ndi_pending.clear();
         self.ndi_buffers.clear();
         self.ndi_dirty = None;
@@ -6262,12 +6300,44 @@ impl Output {
         if placing.is_whole() {
             return sp_render::Placement::default();
         }
-        let screen = self
-            .targets
-            .iter()
-            .find(|target| target.id == id)
-            .map(|target| (target.config.width, target.config.height));
+        let window = self.targets.iter().find(|target| target.id == id).map(|target| (target.wide(), target.high()));
+        let screen = window.or_else(|| self.part_of(id, NDI_SIZE).map(|[_, _, wide, high]| (wide, high)));
         sp_render::Placement { placing, screen }
+    }
+
+    /// The part of a screen of a size its picture goes into, when it uses only a part (a key
+    /// follows its fill). `None` for the whole of it.
+    fn part_of(&self, id: Uuid, size: (u32, u32)) -> Option<[u32; 4]> {
+        let id = self.key_of(id).unwrap_or(id);
+        let (_, part) = self.placings.parts.iter().find(|(have, _)| *have == id)?;
+        Some(part.on(size)).filter(|part| *part != [0, 0, size.0, size.1])
+    }
+
+    /// Gives each window the part of it its picture goes into now, and a texture of that size
+    /// where it has changed. (The window keeps the picture it shows until the next is drawn.)
+    fn settle_parts(&mut self) {
+        for index in 0..self.targets.len() {
+            let target = &self.targets[index];
+            let part = self.part_of(target.id, (target.config.width, target.config.height));
+            if part == target.part {
+                continue;
+            }
+            // (A screen on planes has its texture made as a picture is painted into it.)
+            let in_window = matches!(target.onto, Onto::Window(_));
+            let target = &mut self.targets[index];
+            target.part = part;
+            if in_window {
+                target.texture = target_texture(&self.device, target.wide(), target.high());
+            }
+            target.shown = None;
+            target.fade = None;
+        }
+    }
+
+    /// The size a screen's picture for NDI and DeckLink is painted at: theirs, or that of the
+    /// part of it the screen uses.
+    fn ndi_size(&self, of: Uuid) -> (u32, u32) {
+        self.part_of(of, NDI_SIZE).map_or(NDI_SIZE, |[_, _, wide, high]| (wide, high))
     }
 
     /// The size a screen's picture is drawn at when it is made for something else to show, no
@@ -6832,7 +6902,13 @@ impl Output {
             // A see-through screen's picture is painted on clear, and goes with its alpha; its
             // keys are made from these same pixels, on their sources' own threads.
             let see_through = self.see_through(group.of);
-            let target = self.ndi_target.get_or_insert_with(|| target_texture(&self.device, w, h)).clone();
+            // One that uses only a part of its picture is painted at that part's size first.
+            let part = self.part_of(group.of, NDI_SIZE);
+            let (wide, high) = self.ndi_size(group.of);
+            let target = match part {
+                None => self.ndi_target.get_or_insert_with(|| target_texture(&self.device, w, h)).clone(),
+                Some(_) => self.ndi_part_target(wide, high),
+            };
             // A window that has just painted this step of the fade at this size holds the
             // picture already.
             let window =
@@ -6841,10 +6917,10 @@ impl Output {
                 (Some(_), _) => Ok(()),
                 (None, Some(at)) => self.paint_ndi_fade(at, frame, &target),
                 (None, None) => {
-                    let steady = if kept { self.steady_scene(group.of, frame, w, h) } else { None };
-                    let scene = steady.unwrap_or_else(|| self.scene_for(group.of, frame, w, h));
+                    let steady = if kept { self.steady_scene(group.of, frame, wide, high) } else { None };
+                    let scene = steady.unwrap_or_else(|| self.scene_for(group.of, frame, wide, high));
                     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-                    let painted = self.paint(&scene, &view, w, h, see_through.is_some(), For::Ndi(group.of));
+                    let painted = self.paint(&scene, &view, wide, high, see_through.is_some(), For::Ndi(group.of));
                     // Kept for the next picture to fade in over.
                     if painted.is_ok() {
                         self.ndi_shown.retain(|(of, _)| *of != group.of);
@@ -6866,6 +6942,10 @@ impl Output {
                 all_painted = false;
                 continue;
             }
+            let target = match part {
+                Some(part) => self.put_in_ndi_picture(&target, part, see_through.is_some()),
+                None => target,
+            };
             // The copy is queued after the drawing, so it takes this picture even though the next
             // group is drawn into the same texture straight after.
             let reading_back = Instant::now();
@@ -6931,6 +7011,31 @@ impl Output {
         }
     }
 
+    /// The texture the picture of a screen that uses only a part of what it sends is painted
+    /// into: of that part's size, made again when another is asked for.
+    fn ndi_part_target(&mut self, wide: u32, high: u32) -> wgpu::Texture {
+        if let Some(have) = self.ndi_part.as_ref().filter(|have| (have.width(), have.height()) == (wide, high)) {
+            return have.clone();
+        }
+        let made = target_texture(&self.device, wide, high);
+        self.ndi_part = Some(made.clone());
+        made
+    }
+
+    /// Puts a part's picture in its place in NDI's, pixel for pixel, with black everywhere else
+    /// (clear, for a see-through screen).
+    fn put_in_ndi_picture(&mut self, picture: &wgpu::Texture, part: [u32; 4], clear: bool) -> wgpu::Texture {
+        let (w, h) = NDI_SIZE;
+        let into = self.ndi_target.get_or_insert_with(|| target_texture(&self.device, w, h)).clone();
+        let device = &self.device;
+        let pass = self.ndi_place.get_or_insert_with(|| SolidPass::new(device, into.format(), Solid::AsIs));
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("a part of an NDI picture") });
+        pass.draw_in(device, &mut encoder, picture, &into.create_view(&Default::default()), part, clear);
+        self.queue.submit([encoder.finish()]);
+        into
+    }
+
     /// Each NDI source as a drawing finds it now.
     fn ndi_seen(&self) -> Vec<NdiSeen> {
         // The show is drawn once for every source that shows it as it is; a screen being
@@ -6945,6 +7050,7 @@ impl Output {
                 || self.is_stage(*id)
                 || self.looks.iter().any(|(have, _)| have == id)
                 || self.themes.iter().any(|(have, _)| have == id)
+                || self.placings.parts.iter().any(|(have, _)| have == id)
                 || keys.iter().any(|(_, fill)| fill == id)
         };
         let ndi = self.ndi.iter().map(|(id, ndi)| NdiSeen {
@@ -7437,7 +7543,7 @@ impl Output {
         for index in 0..self.targets.len() {
             let (id, w, h) = {
                 let target = &self.targets[index];
-                (target.id, target.config.width, target.config.height)
+                (target.id, target.wide(), target.high())
             };
             if self.window_fill(id).is_some() {
                 continue;
@@ -7600,7 +7706,7 @@ impl Output {
         let over = |fade: &Option<Fade>| fade.as_ref().is_some_and(|fade| fade.over.is_some());
         let mut places: Vec<(Uuid, u32, u32, bool, bool)> = (self.targets.iter())
             .filter(|target| !self.is_stage(target.id) && self.window_fill(target.id).is_none())
-            .map(|target| (target.id, target.config.width, target.config.height, over(&target.fade)))
+            .map(|target| (target.id, target.wide(), target.high(), over(&target.fade)))
             .map(|(id, w, h, over)| (id, w, h, self.see_through(id).is_some(), over))
             .collect();
         if self.preview_targets.len() >= 2 && !copies_preview() {
@@ -7612,7 +7718,7 @@ impl Output {
         if opening {
             let shown = self.frame.clone();
             let screens: Vec<(Uuid, u32, u32)> =
-                self.targets.iter().map(|target| (target.id, target.config.width, target.config.height)).collect();
+                self.targets.iter().map(|target| (target.id, target.wide(), target.high())).collect();
             for (id, w, h) in screens {
                 let over = self.over_part(id, &shown, w, h);
                 self.painter.prepare_ahead(&over, w, h, true);
@@ -7918,7 +8024,7 @@ impl Output {
         for index in order {
             let (id, w, h) = {
                 let target = &self.targets[index];
-                (target.id, target.config.width, target.config.height)
+                (target.id, target.wide(), target.high())
             };
             if !clock_started && self.is_stage(id) {
                 self.set_fading((fading || ndi_fading).then(|| (Instant::now(), self.look)));
@@ -8840,7 +8946,7 @@ impl Output {
                 window.filter(|index| behind.is_none_or(|behind| self.window_fades(*index, behind.new_picture)));
             let shown = window.and_then(|index| {
                 let target = &self.targets[index];
-                let (w, h) = (target.config.width, target.config.height);
+                let (w, h) = (target.wide(), target.high());
                 let scene = match (&target.fade, behind, self.fading) {
                     // Still to be drawn, and about to fade: from where the window's fade will.
                     (Some(fade), Some(behind), _) => {
@@ -8894,11 +9000,14 @@ impl Output {
                 || self.identify.iter().any(|(have, ..)| *have == id)
                 || self.looks.iter().any(|(have, _)| *have == id)
                 || self.themes.iter().any(|(have, _)| *have == id)
+                || self.placings.parts.iter().any(|(have, _)| *have == id)
         };
         // (A window showing the waiting screen never holds it: no NDI picture has that. A screen
         // on planes may have its picture in no texture: its NDI picture is painted.)
         self.waiting.is_none()
             && matches!(target.onto, Onto::Window(_))
+            && target.part.is_none()
+            && self.ndi_size(of) == NDI_SIZE
             && (target.texture.width(), target.texture.height()) == NDI_SIZE
             && same_picture(target.id, of, own_way)
     }
@@ -8926,9 +9035,9 @@ impl Output {
         if !new_picture || self.look.duration() <= 0.0 || (self.ndi.is_empty() && self.decklink.is_empty()) {
             return false;
         }
-        let (w, h) = NDI_SIZE;
         for group in ndi_groups(&self.ndi_seen()) {
             let of = group.of;
+            let (w, h) = self.ndi_size(of);
             // The people on stage need the words now; a key with no fill to follow is black.
             if self.is_stage(of) || self.key_of(of).is_some() {
                 continue;
@@ -8968,8 +9077,8 @@ impl Output {
         frame: &Frame,
         target: &wgpu::Texture,
     ) -> Result<(), sp_render::PaintError> {
-        let (w, h) = NDI_SIZE;
         let of = self.ndi_fades[at].of;
+        let (w, h) = self.ndi_size(of);
         let see_through = self.see_through(of).is_some();
         if self.ndi_fades[at].built != self.video_moves {
             let moves = self.video_moves;
@@ -9098,7 +9207,7 @@ impl Output {
         for index in 0..self.targets.len() {
             let (id, w, h) = {
                 let target = &self.targets[index];
-                (target.id, target.config.width, target.config.height)
+                (target.id, target.wide(), target.high())
             };
             if !self.is_stage(id) {
                 continue;
@@ -9193,7 +9302,7 @@ impl Output {
             for index in 0..self.targets.len() {
                 let (id, w, h) = {
                     let target = &self.targets[index];
-                    (target.id, target.config.width, target.config.height)
+                    (target.id, target.wide(), target.high())
                 };
                 // Two slides kept over the video stay as they are: its new picture is painted
                 // under them by the step below, and nothing of either slide is drawn again.
@@ -9292,8 +9401,7 @@ impl Output {
                 stepped.extend(painted.then_some(index));
                 self.targets[index].shown = Some(if painted { to } else { from });
             } else {
-                let (id, w, h) =
-                    (self.targets[index].id, self.targets[index].config.width, self.targets[index].config.height);
+                let (id, w, h) = (self.targets[index].id, self.targets[index].wide(), self.targets[index].high());
                 // On a see-through screen, a true cross-fade (see `see_through_transition`):
                 // painted, or, on a display's planes, its two kept pictures at the planes'
                 // alphas (`step_road`).
@@ -9343,7 +9451,7 @@ impl Output {
         for index in following {
             let (id, w, h) = {
                 let target = &self.targets[index];
-                (target.id, target.config.width, target.config.height)
+                (target.id, target.wide(), target.high())
             };
             let frame = self.frame.clone();
             let scene = self.scene_for(id, &frame, w, h);
@@ -9503,7 +9611,7 @@ impl Output {
     /// Paints or blends a picture and shows it in one window, as `present` says.
     fn present_draw(&mut self, index: usize, draw: Draw<'_>) -> bool {
         let Some(target) = self.targets.get(index) else { return false };
-        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let (id, w, h) = (target.id, target.wide(), target.high());
         // Not asked for after a picture the GPU was too slow with: it waits for the next try,
         // and nothing is said of it, since nothing went wrong with it.
         if self.round.slow {
@@ -9618,7 +9726,7 @@ impl Output {
             // A screen of another shape keeps its shape, with black beside it.
             let pass =
                 self.preview_place.get_or_insert_with(|| SolidPass::new(&self.device, into.format(), Solid::AsIs));
-            pass.draw_in(&self.device, &mut encoder, from, &to, place);
+            pass.draw_in(&self.device, &mut encoder, from, &to, place, false);
         }
         self.queue.submit([encoder.finish()]);
         self.held.since(Part::Paint, For::Preview, copying);
@@ -9679,7 +9787,7 @@ impl Output {
             }
             let (id, w, h) = {
                 let target = &self.targets[index];
-                (target.id, target.config.width, target.config.height)
+                (target.id, target.wide(), target.high())
             };
             let fresh = self.scene_for(id, &frame, w, h);
             if let Some(fade) = self.targets[index].fade.as_mut() {
@@ -9688,9 +9796,10 @@ impl Output {
                 fade.to = fresh;
             }
         }
-        let (w, h) = NDI_SIZE;
         for at in 0..self.ndi_fades.len() {
-            let fresh = self.scene_for(self.ndi_fades[at].of, &frame, w, h);
+            let of = self.ndi_fades[at].of;
+            let (w, h) = self.ndi_size(of);
+            let fresh = self.scene_for(of, &frame, w, h);
             let fade = &mut self.ndi_fades[at].fade;
             fade.cache = None;
             fade.over = None;
@@ -9964,6 +10073,9 @@ fn show_in_window_timed(
             return false;
         }
     }
+    // A picture for a part of the window is put there by a pass too, as it is unless it must
+    // be shown another way.
+    let solid = solid.or(target.part.map(|_| Solid::AsIs));
     if let Some(shown) = solid
         && target.pass.as_ref().is_none_or(|pass| pass.shown() != shown || pass.format() != target.config.format)
     {
@@ -10038,7 +10150,10 @@ fn show_in_window_timed(
                 let surface_view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
                 let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
                 match (solid, &target.pass) {
-                    (Some(_), Some(pass)) => pass.draw(device, &mut encoder, picture, &surface_view),
+                    (Some(_), Some(pass)) => match target.part {
+                        Some(part) => pass.draw_in(device, &mut encoder, picture.texture(), &surface_view, part, false),
+                        None => pass.draw(device, &mut encoder, picture, &surface_view),
+                    },
                     _ => blitter.copy(device, &mut encoder, picture, &surface_view),
                 }
                 // The X over it, in this window's picture only: never in the texture the

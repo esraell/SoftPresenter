@@ -596,8 +596,8 @@ fn technical(screen: &Screen, state: &HomeState) -> Vec<String> {
             .map(|layout| layout.name.clone())
             .unwrap_or_default();
         let layout = tf("settings.screens.tech.layout", "Layout: {name}", &[("name", &layout)]);
-        let filled = (!screen.picture.is_whole()).then(|| format!(" \u{b7} {}", filled_words()));
-        return vec![output, layout + &filled.unwrap_or_default()];
+        let shape: String = shape_words(screen).iter().map(|words| format!(" \u{b7} {words}")).collect();
+        return vec![output, layout + &shape];
     }
     let look = &screen.look;
     let mut parts: Vec<String> = Vec::new();
@@ -641,9 +641,7 @@ fn technical(screen: &Screen, state: &HomeState) -> Vec<String> {
     if !look.voxlive {
         parts.push(t("settings.screens.tech.no_voxlive", "no VoxLive captions").to_owned());
     }
-    if !screen.picture.is_whole() {
-        parts.push(filled_words().to_owned());
-    }
+    parts.extend(shape_words(screen));
     if look.mask.iter().any(|edge| *edge > 0.0) {
         let edges: Vec<String> = look.mask.iter().map(|edge| format!("{}", edge.round() as i32)).collect();
         parts.push(tf("settings.screens.tech.edges", "edges {edges}", &[("edges", &edges.join("\u{b7}"))]));
@@ -655,9 +653,14 @@ fn technical(screen: &Screen, state: &HomeState) -> Vec<String> {
     vec![output, parts.join(" \u{b7} ")]
 }
 
-/// Said on the card of a screen the slide fills.
-fn filled_words() -> &'static str {
-    t("settings.screens.tech.filled", "fills the screen")
+/// Said on the card of a screen that uses a part of its display, or that the slide fills.
+fn shape_words(screen: &Screen) -> Vec<String> {
+    let part = screen.used_part().map(|part| {
+        let size = crate::screens::size_words(Some((part.wide, part.high)));
+        tf("settings.screens.tech.part", "only {size} of the display", &[("size", &size)])
+    });
+    let filled = (!screen.picture.is_whole()).then(|| t("settings.screens.tech.filled", "fills the screen").to_owned());
+    part.into_iter().chain(filled).collect()
 }
 
 /// The cards, three across where there is room (fewer in a narrower window), then Add a screen.

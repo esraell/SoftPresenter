@@ -74,6 +74,8 @@ enum Change {
 /// What a screen's words are read against.
 pub(crate) struct Look<'a> {
     screens: &'a [Screen],
+    /// How large each one's display is, where it is known.
+    sizes: &'a [Option<(u32, u32)>],
     themes: Vec<(Uuid, String)>,
     layouts: Vec<(Uuid, String)>,
     /// The displays connected now, listed only for a screen that goes to one.
@@ -91,6 +93,7 @@ impl<'a> Look<'a> {
         let state = &app.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         Ok(Look {
             screens: &state.screens,
+            sizes: &state.screen_sizes,
             themes: app.themes.iter().map(|theme| (theme.id, theme.name.clone())).collect(),
             layouts: state.stage_layouts.iter().map(|layout| (layout.id, layout.name.clone())).collect(),
             connected: Box::new(|| app.connected_displays()),
@@ -295,12 +298,12 @@ fn taken(screens: &[Screen], name: &str) -> bool {
     screens.iter().any(|screen| screen.name.eq_ignore_ascii_case(name))
 }
 
-/// `screen set SCREEN key=value…`: name, output, kind, layers, voxlive, color, edges, picture,
-/// keep, theme,
+/// `screen set SCREEN key=value…`: name, output, kind, layers, voxlive, color, edges, part,
+/// picture, keep, theme,
 /// layout, background, alpha, key.
 fn set(look: &Look<'_>, words: &[String]) -> Result<Planned, String> {
     let usage = "screen set SCREEN name=… output=display:NAME|window|ndi:NAME|decklink:NAME|automatic|off mode=FORMAT keyer=off|external|internal kind=audience|stage \
-                 layers=slides,media,props,messages,announcements voxlive=on|off color=#RRGGBB edges=LEFT,TOP,RIGHT,BOTTOM picture=whole|fill keep=top|middle|bottom|left|right theme=THEME|main layout=STAGE-LAYOUT \
+                 layers=slides,media,props,messages,announcements voxlive=on|off color=#RRGGBB edges=LEFT,TOP,RIGHT,BOTTOM part=WIDE,HIGH,LEFT,TOP|on|off picture=whole|fill keep=top|middle|bottom|left|right theme=THEME|main layout=STAGE-LAYOUT \
                  background=solid|see-through alpha=straight|premultiplied key=SCREEN|none sound=on|off rate=29.97|30|59.94|60|25|50 \
                  on=on|off";
     let at = words.iter().position(|w| w.contains('=')).filter(|at| *at > 0).ok_or(usage)?;
@@ -539,6 +542,29 @@ fn set(look: &Look<'_>, words: &[String]) -> Result<Planned, String> {
                 screen.look.mask = [*left, *top, *right, *bottom];
                 said.push(format!("edges covered {left},{top},{right},{bottom}"));
             }
+            // The part of its display it uses, in the display's pixels; its numbers are kept
+            // while it is off.
+            "part" => {
+                let asked = match (value.to_lowercase().as_str(), screen.part) {
+                    ("off" | "whole", part) => part.map(|part| crate::screens::Part { used: false, ..part }),
+                    ("on", Some(part)) => Some(crate::screens::Part { used: true, ..part }),
+                    ("on", None) => {
+                        return Err(format!(
+                            "{} was never given a part of its display: say part=WIDE,HIGH,LEFT,TOP.",
+                            screen.name
+                        ));
+                    }
+                    (numbers, _) => Some(crate::screens::Part::parse(numbers)?),
+                };
+                screen.part = asked;
+                said.push(match screen.used_part() {
+                    Some(part) => format!(
+                        "uses only {} x {} of its display, {} from the left and {} from the top",
+                        part.wide, part.high, part.left, part.top
+                    ),
+                    None => "uses the whole of its display".to_owned(),
+                });
+            }
             // For a screen of another shape than the slides: the whole slide, or the screen
             // filled, and which part of the slide is then kept.
             "picture" => {
@@ -588,6 +614,20 @@ fn set(look: &Look<'_>, words: &[String]) -> Result<Planned, String> {
             ));
         }
         screen.picture = Placing::Fill(keep);
+    }
+    // A part its display has no room for is moved or made smaller: said, with where it is then.
+    // (Not on an output given in the same words, whose size isn't known yet.)
+    if screen.part != screens[index].part
+        && screen.output == screens[index].output
+        && let Some(part) = screen.used_part()
+        && let Some(size) = look.sizes.get(index).copied().flatten()
+        && !part.fits(size)
+    {
+        let [left, top, wide, high] = part.on(size);
+        said.push(format!(
+            "but that doesn't fit on its display ({} x {}), so it is {wide} x {high}, {left} from the left and {top} from the top",
+            size.0, size.1
+        ));
     }
     said.extend(weigh_background(&mut screen, keyer_given, background, alpha)?);
     if (background == Some(true) || screen.look.key_of.is_some()) && screen.kind != Kind::Audience {
@@ -729,6 +769,7 @@ mod tests {
     fn look<'a>(state: &'a HomeState, ndi_elsewhere: Option<&str>) -> Look<'a> {
         Look {
             screens: &state.screens,
+            sizes: &state.screen_sizes,
             themes: Vec::new(),
             layouts: Vec::new(),
             connected: Box::new(Vec::new),
@@ -865,6 +906,25 @@ mod tests {
         assert_eq!(set(&["picture=fill", "keep=top"]), Ok(Placing::Fill(Keep::Start)));
         assert_eq!(set(&["keep=right", "picture=fill"]), Ok(Placing::Fill(Keep::End)));
         assert_eq!(set(&["picture=whole"]), Ok(Placing::Whole));
+        assert_eq!(set(&["part=1920,384,0,348"]), Ok(Placing::Whole));
+        assert!(set(&["part=1920,384"]).unwrap_err().contains("wide,high,left,top"));
+        assert!(set(&["part=on"]).unwrap_err().contains("part=WIDE,HIGH,LEFT,TOP"));
+        assert_eq!(set(&["part=off"]), Ok(Placing::Whole));
+        // One its display has no room for is taken, and the reply says where it is then.
+        let mut state = a_state();
+        state.screen_sizes = vec![Some((1920, 1080))];
+        let said = |part: &str| {
+            let words = ["screen", "set", "Main", part];
+            match read(&look(&state, None), &resolved(&words).words).expect("planned").0 {
+                Change::Set { said, .. } => said.join(", "),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(!said("part=1920,384,0,348").contains("fit"));
+        assert!(
+            said("part=2432,640,0,800")
+                .ends_with("(1920 x 1080), so it is 1920 x 640, 0 from the left and 440 from the top")
+        );
         assert!(set(&["keep=top"]).unwrap_err().contains("picture=fill"));
         assert!(set(&["picture=wide"]).unwrap_err().contains("whole or fill"));
         assert!(set(&["picture=fill", "keep=up"]).unwrap_err().contains("top, middle or bottom"));

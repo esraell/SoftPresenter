@@ -233,8 +233,9 @@ impl SolidPass {
     }
 
     /// Records drawing `picture` into a part of `target` (left, top, width, height in its
-    /// pixels, inside it), with black everywhere else. A picture of the part's own size is
-    /// copied pixel for pixel. A part of no size leaves the target black.
+    /// pixels, inside it), with black everywhere else, or nothing at all there where `clear`
+    /// asks. A picture of the part's own size is copied pixel for pixel. A part of no size
+    /// leaves the target empty.
     pub fn draw_in(
         &self,
         device: &wgpu::Device,
@@ -242,11 +243,12 @@ impl SolidPass {
         picture: &wgpu::Texture,
         target: &wgpu::TextureView,
         part: [u32; 4],
+        clear: bool,
     ) {
         let own_size = (picture.width(), picture.height()) == (part[2], part[3]);
         let sampler = if own_size { &self.exact } else { &self.sampler };
         let picture = picture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.record(device, encoder, (&picture, sampler), target, Some(part));
+        self.record(device, encoder, (&picture, sampler), target, Some((part, clear)));
     }
 
     fn record(
@@ -255,8 +257,9 @@ impl SolidPass {
         encoder: &mut wgpu::CommandEncoder,
         (picture, sampler): (&wgpu::TextureView, &wgpu::Sampler),
         target: &wgpu::TextureView,
-        part: Option<[u32; 4]>,
+        part: Option<([u32; 4], bool)>,
     ) {
+        let around = if part.is_some_and(|(_, clear)| clear) { wgpu::Color::TRANSPARENT } else { wgpu::Color::BLACK };
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sp-render solid pass"),
             layout: &self.layout,
@@ -271,14 +274,14 @@ impl SolidPass {
                 view: target,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(around), store: wgpu::StoreOp::Store },
             })],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        if let Some([left, top, wide, tall]) = part {
+        if let Some(([left, top, wide, tall], _)) = part {
             if wide == 0 || tall == 0 {
                 return;
             }

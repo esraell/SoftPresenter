@@ -4713,13 +4713,26 @@ fn cut_out(pixels: &[u8], w: u32, at: (u32, u32), size: (u32, u32)) -> Vec<u8> {
     (at.1..at.1 + size.1).flat_map(row).copied().collect()
 }
 
-/// The two pictures are the same but for the last rounding of a colour.
+/// How many pixels of two pictures are more than a rounding apart (2 of 255), and by how much
+/// the farthest are.
+fn far_apart(one: &[u8], other: &[u8]) -> (usize, u8) {
+    let apart = |(a, b): (&[u8], &[u8])| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+    let each = || one.chunks(4).zip(other.chunks(4)).map(apart);
+    (each().filter(|by| *by > 2).count(), each().max().unwrap_or(0))
+}
+
+/// The two pictures are the same but for the last rounding of a colour, and of a few pixels at
+/// the edges of letters: a curve is cut into straight pieces a little differently at another
+/// place on the target.
+fn same_picture(one: &[u8], other: &[u8]) -> bool {
+    let (far, most) = far_apart(one, other);
+    one.len() == other.len() && most <= 8 && far * 2_000 <= one.len() / 4
+}
+
 fn assert_same(what: &str, one: &[u8], other: &[u8]) {
-    assert_eq!(one.len(), other.len(), "{what}: another size");
-    let most = one.iter().zip(other).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
-    let apart = one.chunks(4).zip(other.chunks(4)).filter(|(a, b)| a != b).count();
-    eprintln!("{what}: {apart} pixels of {} apart, by {most} at most", one.len() / 4);
-    assert!(most <= 2, "{what}: {apart} pixels apart, by up to {most}");
+    let (far, most) = far_apart(one, other);
+    eprintln!("{what}: {far} pixels of {} more than 2 apart, by {most} at most", one.len() / 4);
+    assert!(same_picture(one, other), "{what}: {far} pixels more than 2 apart, by up to {most}");
 }
 
 /// With `SP_WALL_PICTURES=<folder>`, keeps what a wall test drew, to look at.
@@ -4763,6 +4776,11 @@ fn a_filled_wall_shows_the_part_of_the_slide_that_is_kept() {
             keep_picture(&name, &filled, size);
             let expected = cut_out(&whole, covering.0, (middle.0 * times, middle.1 * times), size);
             assert_same(&name, &filled, &expected);
+            // (One row or column out of place is seen.)
+            let beside = (middle.0 * times).abs_diff(u32::from(middle.0 > 0));
+            let below = (middle.1 * times).abs_diff(u32::from(middle.1 > 0));
+            let moved = cut_out(&whole, covering.0, (beside, below), size);
+            assert!(!same_picture(&filled, &moved), "{name}: a pixel out of place is not seen");
         }
         let plain = paint_layers(&layers, &theme, size.0, size.1);
         keep_picture(&format!("wall-{}x{}-whole", size.0, size.1), &plain, size);
@@ -4849,7 +4867,16 @@ fn a_picture_is_copied_into_a_part_of_a_window_pixel_for_pixel() {
     let (device, queue) = gpu();
     let (w, h) = (300, 200);
     let picture = marked(120, 70);
-    let source = target_texture(device, 120, 70);
+    let source = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("a painted picture"),
+        size: wgpu::Extent3d { width: 120, height: 70, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
     queue.write_texture(
         source.as_image_copy(),
         picture.pixels(),
@@ -4869,7 +4896,7 @@ fn a_picture_is_copied_into_a_part_of_a_window_pixel_for_pixel() {
     let pass = sp_render::SolidPass::new(device, wgpu::TextureFormat::Rgba8Unorm, sp_render::Solid::AsIs);
     let drawn = |part: [u32; 4]| {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        pass.draw_in(device, &mut encoder, &source, &window.create_view(&Default::default()), part);
+        pass.draw_in(device, &mut encoder, &source, &window.create_view(&Default::default()), part, false);
         queue.submit([encoder.finish()]);
         read_pixels(device, queue, &window).expect("read back")
     };

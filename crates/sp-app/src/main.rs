@@ -15248,6 +15248,7 @@ impl App {
         let placings = output::Placings {
             screens: list.iter().filter(|s| !s.picture.is_whole()).map(|s| (s.id, s.picture)).collect(),
             room: screens::room_screen(&list).filter(|screen| !screen.picture.is_whole()).map(|screen| screen.id),
+            parts: list.iter().filter_map(|screen| Some((screen.id, screen.used_part()?))).collect(),
         };
         if placings != *placings_sent {
             output.send(OutputMsg::Placings(placings.clone()));

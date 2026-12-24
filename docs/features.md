@@ -3445,6 +3445,19 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   screen it is the key of, so there the choice is greyed and says so.
   `sp screen set SCREEN picture=whole|fill keep=top|middle|bottom|left|right`, and `sp screens`
   says it.
+- **Only a part of a display.** Many LED walls are sent an ordinary picture and show a part of
+  it, at a place their installer set. Each screen, audience or stage, has **Use: The whole
+  display** (as usual) or **Only a part of it**, with four numbers in the display's own pixels:
+  Wide, High, From the left and From the top. The picture is drawn at the part's own size and
+  copied there pixel for pixel; the rest of the display is black. Picture (above) then goes by
+  the part's shape, and the previews and the stage screens show the part. The numbers start as
+  the whole display, so nothing changes until one does; a typed number is taken when it is
+  finished; they are kept while the whole display is used. Numbers that don't fit are kept as
+  typed, and the picture is moved in or made smaller so that the audience always has one, with a
+  line saying so. An NDI or DeckLink output takes a part of its 1920 × 1080 picture the same way
+  (one played at 720p is made smaller by its card). A key follows the screen it is the key of. On
+  a display driven with no window system, a video is then painted with the slide, not shown on a
+  plane of its own. `sp screen set SCREEN part=1920,384,0,348` (`off`, `on`).
 - **VoxLive captions, per screen.** While VoxLive is connected and has screens, each audience
   screen's look has a line of its own under the layers in the screen editor in Settings › Screens: VoxLive captions,
   On or Off, with a sentence saying what it does ("On: this screen shows the captions while

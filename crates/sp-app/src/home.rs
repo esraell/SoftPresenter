@@ -9264,7 +9264,7 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
         let size = state.screen_sizes.get(index).copied().flatten();
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new(screen.name.as_str()).font(crate::studio::semibold(18.0)).color(TEXT));
-            let what = crate::screens::size_words(size);
+            let what = crate::screens::size_words(screen.picture_size(size));
             let what = if screen.kind == Kind::Stage {
                 tf("screens.detail.stage_size", "Stage  ·  {size}", &[("size", &what)])
             } else {
@@ -9277,9 +9277,12 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
         // Where the picture goes, as a little screen.
         let width = ui.available_width();
         let (picture, _) = ui.allocate_exact_size(vec2(width, (width * 9.0 / 16.0).min(190.0)), Sense::hover());
-        let (frame_rect, slide_rect) = crate::screens::little_screen(picture, size, screen.picture);
+        let (frame_rect, used_rect, slide_rect) = crate::screens::little_screen(picture, size, &screen);
         ui.painter().rect_filled(frame_rect, 8.0, Color32::BLACK);
-        crate::screens::paint_background(ui.painter(), frame_rect, &screen.look);
+        crate::screens::paint_background(ui.painter(), used_rect, &screen.look);
+        if used_rect != frame_rect {
+            ui.painter().rect_stroke(used_rect, 0.0, Stroke::new(1.0, TEXT_DIM), StrokeKind::Inside);
+        }
         // Where the slide sits on a screen of another shape that shows it whole.
         if let Some(slide) = slide_rect {
             ui.painter().rect_filled(slide, 0.0, CARD);
@@ -25747,6 +25750,23 @@ mod tests {
             for word in ["Show the whole slide", "Fill the screen", "Top", "Middle", "Bottom"] {
                 assert_eq!(place(&whole, word), place(&filled, word), "{word} moved");
             }
+            // Only a part of the display: at first all of it, so nothing on the wall changes.
+            let part = screens_window(&ctx, &mut state, 1100.0, click(place(&filled, "Only a part of it").center()));
+            let whole_of_it = crate::screens::Part::whole((1920, 384));
+            assert_eq!(state.screens[0].used_part(), Some(whole_of_it));
+            for word in ["The whole display", "Only a part of it", "Fill the screen", "Bottom"] {
+                assert_eq!(place(&filled, word), place(&part, word), "{word} moved");
+            }
+            // One that doesn't fit says so, in the same place.
+            state.screens[0].part = Some(crate::screens::Part { wide: 2432, ..whole_of_it });
+            let misfit = screens_window(&ctx, &mut state, 1100.0, Vec::new());
+            let fits_not =
+                "This part doesn\u{2019}t fit on the display (1920 \u{d7} 384), so it is moved or made smaller to fit.";
+            place(&misfit, fits_not);
+            assert_eq!(place(&misfit, "Bottom"), place(&part, "Bottom"));
+            screens_window(&ctx, &mut state, 1100.0, click(place(&part, "The whole display").center()));
+            assert_eq!(state.screens[0].used_part(), None);
+            assert_eq!(state.screens[0].part.map(|part| part.wide), Some(2432), "its numbers are kept");
             screens_window(&ctx, &mut state, 1100.0, click(place(&filled, "Bottom").center()));
             assert_eq!(state.screens[0].picture, Placing::Fill(Keep::End));
             assert!(state.screens[1..].iter().all(|screen| screen.picture.is_whole()), "that screen alone");
