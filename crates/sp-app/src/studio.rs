@@ -4538,6 +4538,20 @@ fn unreadable_song_rows(ui: &mut egui::Ui, state: &mut HomeState) -> usize {
     listed.len()
 }
 
+/// Lets go of the songs picked out that are no longer listed (`shown`); the others stay in the
+/// order they were picked in. Done at every drawing of the list, and Select All picks every song
+/// of it: the list is gone through once, not once for each song picked.
+fn keep_listed(picked: &mut Vec<usize>, shown: &[usize]) {
+    if picked.is_empty() {
+        return;
+    }
+    let mut listed = vec![false; shown.iter().max().map_or(0, |last| last + 1)];
+    for at in shown {
+        listed[*at] = true;
+    }
+    picked.retain(|at| listed.get(*at).is_some_and(|listed| *listed));
+}
+
 /// The songs of the library chosen (or every song): a click opens a song, its "more" button
 /// (or a right-click) opens its menu, and it can be dragged onto a playlist or a library in
 /// the chooser, which shows while songs are carried.
@@ -4553,9 +4567,7 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
     let (pointer, mods, down) =
         ui.input(|input| (input.pointer.interact_pos(), input.modifiers, input.pointer.primary_down()));
     // Songs picked out lose the ones no longer listed.
-    if !state.picked_songs.is_empty() {
-        state.picked_songs.retain(|at| shown.contains(at));
-    }
+    keep_listed(&mut state.picked_songs, shown);
     // ↑ and ↓ open the song above or below in the list, as a click on it does; with Shift they
     // pick out the songs on the way, as the Finder does. Not while typing, with the song search
     // open, editing, or on the Bible page.
@@ -9890,6 +9902,21 @@ pub mod tests {
             sweep_rows(ui, &mut state, Picking::Songs, &rows(), &all, list, Some(pos2(10.0, 40.0)), true, |_| {})
         });
         assert_eq!(state.picked_songs, vec![1, 2, 3, 4, 5, 6]);
+    }
+
+    /// Songs picked out lose the ones no longer listed, and keep the order they were picked in,
+    /// whatever order the list is in.
+    #[test]
+    fn songs_picked_out_lose_the_ones_no_longer_listed() {
+        let left = |picked: &[usize], shown: &[usize]| {
+            let mut picked = picked.to_vec();
+            keep_listed(&mut picked, shown);
+            picked
+        };
+        assert_eq!(left(&[7, 2, 9, 40, 4], &[9, 0, 4, 7, 12]), [7, 9, 4]);
+        assert_eq!(left(&[3, 1, 2], &[1, 2, 3]), [3, 1, 2], "all of them listed");
+        assert_eq!(left(&[5], &[]), [0; 0], "nothing listed");
+        assert_eq!(left(&[], &[1, 2]), [0; 0]);
     }
 
     /// Runs `body` once in a frame, with nothing pressed.
