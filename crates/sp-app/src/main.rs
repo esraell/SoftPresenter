@@ -24650,6 +24650,29 @@ mod tests {
         }
     }
 
+    /// A phone or `sp` puts an item in above a header whose name is being typed: the keys stay the
+    /// name's, and don't step the slide on screen.
+    #[test]
+    fn a_space_in_a_headers_name_steps_no_slide_when_an_item_goes_in_above_it() {
+        let header = |name: &str| crate::service::Item::Header { name: name.to_owned() };
+        let mut keyboard = Keyboard::new(alpha_and_beta_listed());
+        keyboard.state.services.put_at(2, header("Welcome"));
+        keyboard.state.renaming_header = Some((2, "Welcome".to_owned()));
+        keyboard.state.rename_started = true;
+        keyboard.draw();
+        keyboard.press(Key::Named(NamedKey::Space));
+        keyboard.draw();
+        assert_eq!(keyboard.state.renaming_header, Some((2, "Welcome ".to_owned())), "typed at the end");
+        let at = keyboard.state.services.put_at(0, header("Before"));
+        keyboard.state.item_put_in(at);
+        keyboard.draw();
+        keyboard.draw();
+        keyboard.press(Key::Named(NamedKey::Space));
+        keyboard.draw();
+        assert_eq!(keyboard.live(), Some((0, 0)), "the slide on screen stays");
+        assert_eq!(keyboard.state.renaming_header, Some((3, "Welcome  ".to_owned())), "typed on");
+    }
+
     #[test]
     fn f8_set_to_nothing_in_the_find_box_keeps_the_keyboard_and_the_words() {
         let mut keyboard = found_in_softprojector_style("beta");

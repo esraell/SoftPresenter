@@ -930,7 +930,10 @@ impl HomeState {
         if !self.services.remove_at(at) {
             return false;
         }
-        self.renaming_service = None;
+        // Another playlist's name being typed goes on: the next keys would run the show.
+        self.renaming_service = self.renaming_service.take().and_then(|(place, typed)| {
+            crate::service::place_after_taking_out(place, &[at]).map(|place| (place, typed))
+        });
         self.removed.push(Removed::Playlist { at, playlist });
         true
     }
@@ -1201,7 +1204,9 @@ mod tests {
         let mut state = three_of_each();
         let before = names(&state);
         let library = state.libraries[1].id;
+        state.renaming_service = Some((2, "Thr".to_owned()));
         assert!(state.delete_playlist(1));
+        assert_eq!(state.renaming_service.take(), Some((1, "Thr".to_owned())), "the name being typed stays Three's");
         assert!(state.delete_library(library));
         assert!(state.delete_audio_playlist(1));
         assert!(state.delete_timer(1).is_some());

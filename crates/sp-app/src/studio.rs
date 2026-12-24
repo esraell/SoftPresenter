@@ -1186,7 +1186,10 @@ impl Lettering {
 /// the same pixels: no box, no other padding; only the thin inner edge a field has while it
 /// takes the keyboard, drawn round them, and the lighter grey of a selection. `start` is where
 /// the words begin, at the middle of their line; the field reaches `right`, and words longer
-/// than that scroll inside it. It takes no room in the layout, so nothing around it moves.
+/// than that scroll inside it. It takes no room in the layout, so nothing around it moves. It is
+/// known by where in the code it is asked for, and not by its place in the window, so it keeps the
+/// keyboard when a command puts a row in above it. Without the keyboard, the keys run the show.
+#[track_caller]
 pub fn rename_field_at(
     ui: &mut egui::Ui,
     text: &mut String,
@@ -1217,8 +1220,14 @@ pub fn rename_field_at(
     child.visuals_mut().text_cursor.stroke.color = look.ink;
     child.visuals_mut().selection.bg_fill = SELECTED;
     let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| look.lay_out(ui, text.as_str());
+    let id = egui::Id::unique(("name retyped", std::panic::Location::caller()));
+    // Nothing is left of the name typed there before: the cursor starts at the end.
+    if !child.memory(|memory| memory.has_focus(id)) {
+        egui::TextEdit::store_state(child.ctx(), id, Default::default());
+    }
     child.add(
         egui::TextEdit::singleline(text)
+            .id(id)
             .font(look.font.clone())
             .frame(frame)
             .layouter(&mut layouter)
