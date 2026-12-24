@@ -10043,11 +10043,15 @@ function remoteSend(args, how, at = Date.now(), ask, parts) {
 // asks before it does it, its question is this page's sheet, and the same change goes again with the yes. One change at a time:
 // a second one pressed before the first is answered would count on what the first is about to change.
 // The answer is the app's reply; a question not answered with yes is { ok: false, no: true }.
-async function remoteChange(args, seen) {
+// `many`: one of several sent one after another. The app takes ten such commands a second; one it refused for that wasn't done, and is
+// sent again a second later, with the page still taken up by the change, so nothing pressed meanwhile comes between.
+async function remoteChange(args, seen, many = false) {
   if (pageRole() === 'buttons') { refuse(AT_THE_COMPUTER); return { ok: false }; }
   if (REMOTE.changing) { refuse(NO_ANSWER_SAID); return { ok: false, busy: true }; }
   const expect = Array.isArray(seen) ? remoteSeen(seen) : seen || null;
-  const send = async token => { REMOTE.changing = true; try { return await remoteSend(args, 'change', undefined, token, expect); } finally { REMOTE.changing = false; } };
+  const send = async token => { REMOTE.changing = true; try { let r = await remoteSend(args, 'change', undefined, token, expect);
+    for (let n = 0; many && n < 5 && !r.ok && r.code === 'rate_limited'; n++) { await new Promise(go => setTimeout(go, 1000)); r = await remoteSend(args, 'change', undefined, token, Array.isArray(seen) ? remoteSeen(seen) : expect); }
+    return r; } finally { REMOTE.changing = false; } };
   let r = await send(); const ask = !r.ok && r.data && r.data.ask;
   if (ask) {
     const q = String(ask.question || ''), at = q.lastIndexOf('?') + 1;
@@ -10545,7 +10549,7 @@ remoteWrap('playlistRename', (orig, id, name) => { const p = byId(DOC.playlists,
 remoteWrap('playlistDelete', (orig, id) => { const p = byId(DOC.playlists, id), seen = remoteSeen(['playlists']); if (!p) return; if (!remoteMay('password')) return refuse(AT_THE_COMPUTER);
   remoteConfirm(`Delete “${p.name}”?`, html`<span>Its songs stay in the library.</span>${p.front ? html` <span>It is open now, so another playlist opens in its place.</span>` : ''}`, 'Delete', () => { const now = byId(DOC.playlists, id), l = remoteList(id); remoteChange(['playlist', 'delete', l.name, ...l.rev], now && now.rev === p.rev ? ['playlists'] : seen); }); });      // changed while it was asked: refused, and looked at again
 async function remoteSongsInto(name, songs) { const said = []; let r = { ok: true };
-  for (const song of songs) { const l = name(); r = await remoteChange(['playlist', 'add', song, 'to', l.name, ...l.rev], ['playlists']); if (!r.ok) break; if (r.text) said.push(r.text); }
+  for (const song of songs) { const l = name(); r = await remoteChange(['playlist', 'add', song, 'to', l.name, ...l.rev], ['playlists'], true); if (!r.ok) break; if (r.text) said.push(r.text); }
   if (said.length) toast(said.join(' ')); return r; }
 remoteWrap('songsInto', (orig, id, songs) => { const ids = remoteSongIds(songs); if (!ids.length) return refuse(AT_THE_COMPUTER); remoteSongsInto(() => remoteList(id), ids); });
 remoteWrap('playlistNewWith', (orig, name, songs) => { const ids = remoteSongIds(songs); if (!ids.length) return refuse(AT_THE_COMPUTER);

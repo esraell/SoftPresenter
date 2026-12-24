@@ -897,6 +897,16 @@
       // another playlist
       s = await sent(() => line(line(M.song([HARB().song, frontPl().id, HK()]), 'Add to Playlist').sub, 'Friday').f()); ok('a song goes into another playlist by that one’s name, as one word', s.length === 1 && s[0].args.length === 5 && words(s) === `playlist add ${P.items[1].id} to Friday to Sunday, at 7` && counts(s[0]) === 'playlists');
       ok('and the app’s word of it is in the notices', NOTES.length > n0 && /^Done: playlist add/.test(NOTES[0].text));
+      // many songs at once: the app takes ten such commands a second, and says so
+      { const say = sock.send; let taken = 0, no = 0; const at = [];
+        sock.send = text => { const m = JSON.parse(text); if (m.type !== 'command' || m.args[1] !== 'add') return say(text); const now = Date.now(); while (at.length && now - at[0] >= 1000) at.shift(); got.push(m);
+          const full = at.length >= 10; if (full) no++; else { at.push(now); taken++; }
+          remoteTake({ type: 'reply', id: m.id, reply: full ? { ok: false, code: 'rate_limited', text: 'Too many commands at once; slow down.' } : { ok: true, text: 'Added.' } }); };
+        const many = Array.from({ length: 25 }, (_, n) => `many-${n + 1}`), i = got.length, r0 = refusals, to = other().id; let end = null; remoteSongsInto(() => remoteList(to), many).then(r => { end = r; });
+        await until(() => !!end || taken === 25, 8000); await wait(60); const went = got.slice(i).map(m => m.args[2]);
+        ok(`25 songs all go in, though the app takes ten a second (${taken} taken, ${no} sent again)`, taken === 25 && !!end && end.ok && no > 0); ok('each in its turn, the refused one again and none twice', went.filter((x, n) => x !== went[n - 1]).join() === many.join() && got.length - i === 25 + no); ok('and nothing is said of it', refusals === r0);
+        sock.send = text => { const m = JSON.parse(text); if (m.type !== 'command' || m.args[1] !== 'add') return say(text); got.push(m); remoteTake({ type: 'reply', id: m.id, reply: { ok: false, code: 'not_found', text: 'No such song.' } }); };
+        s = await sent(() => { remoteSongsInto(() => remoteList(to), many); }); ok('refused for anything else, it stops there and says why', s.length === 1 && refusals === r0 + 1); sock.send = say; }
       line(line(M.song([HARB().song, frontPl().id, HK()]), 'Add to Playlist').sub, 'New Playlist').f(); s = await sent(() => type('Easter')); ok('a new playlist with the song in it', words(s) === `playlist new Easter | playlist add ${P.items[1].id} to Easter`);
       { playlistDelete(frontPl().id); ok('the open one says that another opens in its place', /another playlist opens/.test(q('#sheet .ui-sb').textContent)); closeSheet(); }
       // new, rename, delete
