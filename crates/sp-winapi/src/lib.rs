@@ -30,6 +30,11 @@ pub use windows::network::network_interfaces;
 #[cfg(windows)]
 pub use windows::to_recycle_bin;
 
+/// Whether the output Windows sends sound to is muted, and its level from 0 to 1; `None` with no
+/// output. Only read: nothing is opened or played. Off the window's thread. Windows only.
+#[cfg(windows)]
+pub use windows::speakers;
+
 /// The app is a window program on Windows (no console opens beside it), so a command typed in
 /// a console (`SoftPresenter.exe song list`) has nowhere to print. This joins the console it
 /// was typed in, for whichever of the standard input, output and error is not already a pipe

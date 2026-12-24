@@ -63,7 +63,8 @@ use sp_model::Uuid;
 use sp_render::{Solid, SolidPass, target_texture, wgpu};
 
 use super::{
-    Draw, For, Frame, Held, KeptBelow, Onto, Output, OverVideo, Part, Steady, Target, Why, copies_preview, into_texture,
+    Draw, For, Frame, Held, KeptBelow, Onto, Output, OverVideo, Part, PreviewPixels, Steady, Target, Why,
+    copies_preview, into_texture,
 };
 
 /// A display's planes, as a screen is shown on them.
@@ -340,6 +341,7 @@ impl Output {
             // Made at the screen's size when a picture is first painted into it.
             texture: target_texture(&self.device, 1, 1),
             config,
+            part: None,
             shown: None,
             fade: None,
             configured: true,
@@ -354,6 +356,7 @@ impl Output {
             close_shown: None,
             close_tries: 0,
         });
+        self.settle_parts();
     }
 
     /// Shows a picture on a screen's planes with no texture, where that can be (see the
@@ -377,7 +380,7 @@ impl Output {
         {
             planes.screen.refuse_next();
         }
-        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let (id, w, h) = (target.id, target.wide(), target.high());
         let has_keys =
             (0..self.targets.len()).any(|key| key != index && self.window_fill(self.targets[key].id) == Some(index));
         // Whether a slide kept over a video went onto the planes with the video on its own.
@@ -388,6 +391,8 @@ impl Output {
             )
         } else if has_keys {
             Err("another screen shows its key on a display of its own")
+        } else if target.part.is_some() {
+            Err("the screen uses only a part of its display")
         } else {
             // A slide kept over a video that can't go onto the video's plane is painted as any
             // scene is: on the processor, with the video's newest picture, and shown with one copy.
@@ -499,8 +504,9 @@ impl Output {
     fn clear_fade_road(&self, index: usize) -> Option<Result<(), &'static str>> {
         let target = self.targets.get(index)?;
         let Onto::Planes(planes) = &target.onto else { return None };
-        let key_from_picture =
-            (0..self.targets.len()).any(|key| key != index && self.window_fill(self.targets[key].id) == Some(index));
+        // (A picture in a part of the display is put there on the GPU, as a key's is.)
+        let key_from_picture = target.part.is_some()
+            || (0..self.targets.len()).any(|key| key != index && self.window_fill(self.targets[key].id) == Some(index));
         Some(super::fades_clear(super::ClearRoad {
             see_through: self.see_through(target.id),
             key_from_picture,
@@ -518,7 +524,7 @@ impl Output {
     pub(super) fn steps_clear_on_planes(&self, index: usize, fade: &super::Fade) -> bool {
         let Some((from, to)) = &fade.cache else { return false };
         let target = &self.targets[index];
-        let size = (target.config.width, target.config.height);
+        let size = (target.wide(), target.high());
         self.fades_clear_on_planes(index)
             && from.size() == size
             && to.size() == size
@@ -619,7 +625,7 @@ impl Output {
     /// screen.
     fn show_pixels(&mut self, index: usize, pixels: &sp_render::Pixels) -> std::io::Result<()> {
         let target = &mut self.targets[index];
-        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let (id, w, h) = (target.id, target.wide(), target.high());
         let Onto::Planes(planes) = &mut target.onto else { return Ok(()) };
         let showing = Instant::now();
         let held = pixels.held();
@@ -639,7 +645,7 @@ impl Output {
         weights: sp_render::Weights,
     ) -> Result<std::io::Result<()>, &'static str> {
         let target = &mut self.targets[index];
-        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let (id, w, h) = (target.id, target.wide(), target.high());
         let Onto::Planes(planes) = &mut target.onto else { return Err("it is a window") };
         let (Some(from_pixels), Some(to_pixels)) = (self.painter.side_pixels(from), self.painter.side_pixels(to))
         else {
@@ -678,6 +684,7 @@ impl Output {
             && self.video_room.room.is_some()
             && self.fade_cache
             && !self.round.slow
+            && target.part.is_none()
             && self.steady_allowed(target.id, frame)
     }
 
@@ -695,7 +702,7 @@ impl Output {
     /// mixed on the processor, 20 to 60 ms each on a Raspberry Pi 4, while the new video opened.
     pub(super) fn slide_stands_over_video(&mut self, index: usize, frame: &Frame, before: bool) -> bool {
         let target = &self.targets[index];
-        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let (id, w, h) = (target.id, target.wide(), target.high());
         let on_plane = matches!(&target.onto, Onto::Planes(planes) if planes.video_on_plane);
         if !on_plane || target.fade.is_some() || !self.keeps_video_on_plane(index, frame) {
             return false;
@@ -790,7 +797,7 @@ impl Output {
     /// a video that would not go onto its plane under the new slide.
     pub(super) fn video_comes_on_plane(&mut self, index: usize, frame: &Frame) -> Option<OverVideo> {
         let target = &self.targets[index];
-        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let (id, w, h) = (target.id, target.wide(), target.high());
         let dissolves = self.fading.is_some_and(|(_, look)| look.kind == sp_model::TransitionKind::Dissolve);
         let shown_whole = matches!(&target.onto, Onto::Planes(planes) if !planes.video_on_plane);
         let left = self.left.iter().position(|left| left.id == id && left.size == (w, h));
@@ -867,7 +874,7 @@ impl Output {
         let keeping = Instant::now();
         let mut screens = Vec::new();
         for target in &self.targets {
-            let size = (target.config.width, target.config.height);
+            let size = (target.wide(), target.high());
             let on_plane = matches!(&target.onto, Onto::Planes(planes) if planes.video_on_plane);
             // (A fade between two slides over the video, cut short here, hands on the slide it
             // was going to, as it does to any fade that cuts it short.)
@@ -892,7 +899,7 @@ impl Output {
             if self.see_through(target.id).is_some() {
                 continue;
             }
-            screens.push((target.id, size, plane_fit(fit), slide));
+            screens.push((target.id, size, self.placement_of(target.id), fit, slide));
         }
         if !self.left.is_empty() {
             crate::applog::event("output", &left_on_plane_words(self.left.len()));
@@ -915,9 +922,9 @@ impl Output {
                     chroma_row: planes.chroma_row(),
                     colours: planes.colours,
                 };
-                let whole = |(id, size, fit, slide): (Uuid, (u32, u32), sp_kms::plan::Fit, sp_render::Pixels)| {
+                let whole = |(id, size, placement, fit, slide): KeptSlide| {
                     let (w, h) = (u16::try_from(size.0).ok()?, u16::try_from(size.1).ok()?);
-                    let placed = sp_kms::plan::place(video, fit, slide_area(size))?;
+                    let placed = video_place(video, fit, placement, size)?;
                     let pixels = sp_render::Pixels::filled(w, h, |into| {
                         compose_whole(&picture, placed, slide.bytes(), size, into);
                     });
@@ -941,7 +948,7 @@ impl Output {
     /// new video's own plane (`video_comes_on_plane`).
     pub(super) fn video_follows_on_plane(&self, index: usize, frame: &Frame) -> bool {
         let target = &self.targets[index];
-        let (id, size) = (target.id, (target.config.width, target.config.height));
+        let (id, size) = (target.id, (target.wide(), target.high()));
         let refused = matches!(&target.onto, Onto::Planes(planes) if planes.video_refused.holds(playing(frame)));
         let road = ComesRoad {
             dissolves: self.look.kind == sp_model::TransitionKind::Dissolve,
@@ -1092,7 +1099,7 @@ impl Output {
             return (kept, None);
         }
         let target = &self.targets[index];
-        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let (id, w, h) = (target.id, target.wide(), target.high());
         // (A see-through screen's new picture keeps how solid each pixel is: `leave_on_planes`.)
         let clear = self.see_through(id).is_some();
         let made = self.cache_with(For::Window(id), |painter, device, queue| match clear {
@@ -1109,7 +1116,7 @@ impl Output {
     /// in which the video goes from its plane (`video_leaves_plane`, which says when not).
     pub(super) fn video_leaves(&self, index: usize, frame: &Frame, kept: Option<&Steady>) -> bool {
         let target = &self.targets[index];
-        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let (id, w, h) = (target.id, target.wide(), target.high());
         let on_plane = matches!(&target.onto, Onto::Planes(planes)
             if planes.video_on_plane && !planes.video_refused.holds(playing(&self.frame)) && planes.screen.shows_video());
         let from_here = kept
@@ -1147,13 +1154,19 @@ impl Output {
         let (mut filling, mut fitted) = (false, false);
         for index in 0..self.targets.len() {
             let target = &self.targets[index];
-            let (id, w, h) = (target.id, target.config.width, target.config.height);
+            let (id, w, h) = (target.id, target.wide(), target.high());
             // (The colours most videos are in stand for the video's, which nobody knows yet.)
             let takes = matches!(&target.onto, Onto::Planes(planes)
                 if planes.screen.takes_video(sp_kms::Encoding::Bt709, false));
             let has_keys = (0..self.targets.len())
                 .any(|key| key != index && self.window_fill(self.targets[key].id) == Some(index));
-            if !takes || has_keys || self.is_stage(id) || self.key_of(id).is_some() || self.see_through(id).is_some() {
+            if !takes
+                || has_keys
+                || target.part.is_some()
+                || self.is_stage(id)
+                || self.key_of(id).is_some()
+                || self.see_through(id).is_some()
+            {
                 continue;
             }
             let under = self.show_with(id, frame, |_, layers, theme| sp_render::under_of(layers, theme, w, h));
@@ -1252,7 +1265,8 @@ impl Output {
             // set in its commits, `sp_kms::Screen::open_pair`, is white where the video is.)
             let straight = self.see_through(id) == Some(crate::screens::Alpha::Straight);
             StandInScreen {
-                on_planes: matches!(target.onto, Onto::Planes(_)),
+                // (A picture for a part of the display goes by the GPU, video and all.)
+                on_planes: matches!(target.onto, Onto::Planes(_)) && target.part.is_none(),
                 plain: !has_keys && !self.is_stage(id) && self.key_of(id).is_none() && !straight,
                 shows_media: look.media,
                 shows_layer: shows(&look),
@@ -1366,7 +1380,9 @@ impl Output {
     /// opening, and would come to what is shown now.
     pub(super) fn video_would_go_onto_planes(&self) -> bool {
         let keeps = |target: &Target| {
-            matches!(&target.onto, Onto::Planes(_)) && self.steady_allowed_with_video(target.id, &self.frame)
+            matches!(&target.onto, Onto::Planes(_))
+                && target.part.is_none()
+                && self.steady_allowed_with_video(target.id, &self.frame)
         };
         !self.targets.is_empty()
             && self.fade_cache
@@ -1440,8 +1456,9 @@ impl Output {
         let Some((buffer, shown)) = crate::planes::video_rooms().and_then(|rooms| rooms.shown(number)) else {
             return Err("the video's picture is not in the display's memory");
         };
-        let area = slide_area((target.config.width, target.config.height));
-        let placed = sp_kms::plan::place(size, plane_fit(fit), area).ok_or("the video's picture has no size")?;
+        let screen = (target.wide(), target.high());
+        let placed =
+            video_place(size, fit, self.placement_of(target.id), screen).ok_or("the video's picture has no size")?;
         let frames = self.frame.video.as_ref();
         let (feed, due) = (frames.and_then(sp_video::Frames::feed), frames.and_then(sp_video::Frames::lent_due));
         let live = frames.is_some_and(sp_video::Frames::is_live);
@@ -1452,7 +1469,7 @@ impl Output {
     /// video's newest picture on the lower; why not, when the planes can't show it.
     fn laid_on_planes(&mut self, index: usize) -> Result<std::io::Result<()>, &'static str> {
         let target = &self.targets[index];
-        let (id, size) = (target.id, (target.config.width, target.config.height));
+        let (id, size) = (target.id, (target.wide(), target.high()));
         let Some(steady) = self.steady.iter().find(|steady| steady.id == id && steady.size == size) else {
             return Err("the slide over the video is not kept");
         };
@@ -1542,7 +1559,7 @@ impl Output {
         kept_below: Option<KeptBelow>,
     ) -> Result<std::io::Result<()>, &'static str> {
         let target = &self.targets[index];
-        let (id, size) = (target.id, (target.config.width, target.config.height));
+        let (id, size) = (target.id, (target.wide(), target.high()));
         let video = self.video_for_plane(index, under)?;
         let from_pixels = self.painter.over_pixels(from).or_else(|| self.painter.side_pixels(from));
         let (Some(from_pixels), Some(to_pixels)) = (from_pixels, self.painter.over_pixels(to)) else {
@@ -1624,7 +1641,7 @@ impl Output {
         weights: sp_render::Weights,
     ) -> Result<std::io::Result<()>, &'static str> {
         let target = &self.targets[index];
-        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let (id, w, h) = (target.id, target.wide(), target.high());
         let (Some(from_pixels), Some(to_pixels)) = (self.painter.over_pixels(from), self.painter.side_pixels(to))
         else {
             return Err("the fade's two pictures are kept on the GPU");
@@ -1704,7 +1721,7 @@ impl Output {
             return;
         }
         let target = &self.targets[index];
-        let screen = (target.config.width, target.config.height);
+        let screen = (target.wide(), target.high());
         let room = &mut self.video_room;
         let slide_now = Arc::as_ptr(&slide.held()).cast::<()>() as usize;
         let Some((_, video, _)) = room.room else { return };
@@ -1718,7 +1735,7 @@ impl Output {
         compose_still(&room.small, (w, h), slide.bytes(), screen, placed, video, &mut still);
         let (Ok(wide), Ok(tall)) = (u16::try_from(w), u16::try_from(h)) else { return };
         let Some(pixels) = sp_render::Pixels::from_bytes(&still, wide, tall) else { return };
-        self.live_preview.set_pixels(Some((pixels, w, h)));
+        self.live_preview.set_pixels(Some(PreviewPixels { pixels, size: (w, h), screen }));
         self.previewed_at[0] = Instant::now();
         self.preview_debts[0] = super::Debt::default();
         let front = self.live_preview.newest().0;
@@ -1733,7 +1750,7 @@ impl Output {
         if !copies_preview() || !self.previewed(index) {
             return;
         }
-        self.live_preview.set_pixels(Some((pixels.clone(), w, h)));
+        self.live_preview.set_pixels(Some(PreviewPixels { pixels: pixels.clone(), size: (w, h), screen: (w, h) }));
         self.previewed_at[0] = Instant::now();
         self.preview_debts[0] = super::Debt::default();
         let front = self.live_preview.newest().0;
@@ -1785,7 +1802,7 @@ pub(super) fn show_texture(
     // A fill whose key leaves beside it keeps its pixels' alphas, which the key is made of:
     // read back as painted (colours as they are), and multiplied by them here.
     let keep_alpha = solid == Some(Solid::Premultiplied) && planes.screen.pair().is_some();
-    let solid = solid.filter(|_| !keep_alpha);
+    let solid = solid.filter(|_| !keep_alpha).or(target.part.map(|_| Solid::AsIs));
     let texture = match solid {
         Some(shown) => {
             let format = wgpu::TextureFormat::Rgba8Unorm;
@@ -1807,7 +1824,11 @@ pub(super) fn show_texture(
             });
             if let Some(pass) = &target.pass {
                 let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-                pass.draw(device, &mut encoder, picture, &into.create_view(&wgpu::TextureViewDescriptor::default()));
+                let into = into.create_view(&wgpu::TextureViewDescriptor::default());
+                match target.part {
+                    Some(part) => pass.draw_in(device, &mut encoder, picture.texture(), &into, part, keep_alpha),
+                    None => pass.draw(device, &mut encoder, picture, &into),
+                }
                 queue.submit([encoder.finish()]);
             }
             into.clone()
@@ -2120,6 +2141,29 @@ fn slide_area(screen: (u32, u32)) -> [u32; 4] {
     let (x, y, wide, tall) = sp_render::fit_rect(screen.0, screen.1);
     [x, y, wide, tall].map(|side| side.round().max(0.0) as u32)
 }
+
+/// Where a video behind the slide is shown on a screen, as the painter draws it there: on the
+/// slide, as it is fitted; on a screen the slide fills, by the screen's own shape, cut at its
+/// edges ([`sp_render::Placement`]).
+fn video_place(
+    video: (u32, u32),
+    fit: sp_model::ImageFit,
+    placement: sp_render::Placement,
+    screen: (u32, u32),
+) -> Option<sp_kms::plan::Placed> {
+    if placement.placing.is_whole() {
+        return sp_kms::plan::place(video, plane_fit(fit), slide_area(screen));
+    }
+    // (One stretched is stretched over the slide.)
+    let over = placement
+        .background_area(video, fit, screen.0, screen.1)
+        .unwrap_or_else(|| placement.slide_area(screen.0, screen.1));
+    sp_kms::plan::place_over(video, [over.0, over.1, over.2, over.3], screen)
+}
+
+/// The slide a screen keeps over the video on its plane, with the screen's size and how the
+/// video is placed on it.
+type KeptSlide = (Uuid, (u32, u32), sp_render::Placement, sp_model::ImageFit, sp_render::Pixels);
 
 /// What a screen showed as the video on its plane left for another, as one whole picture
 /// (`Output::keep_left_video`): what a dissolve to the next video starts from.
@@ -2572,6 +2616,45 @@ impl Refused {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A video on its own plane lies where the painter puts one behind the slide: on the slide,
+    /// as before, where the slide shows whole; over all of a screen the slide fills, less of it
+    /// kept at the top, the middle or the bottom, and one made as wide as the wall whole.
+    #[test]
+    fn a_video_on_its_plane_covers_a_screen_the_slide_fills() {
+        use sp_model::{ImageFit, Keep, Placing};
+        let fixed = |side: u32| side << 16;
+        for screen in [(1920, 1080), (3840, 2160), (1920, 384), (2432, 640), (256, 1152)] {
+            for fit in [ImageFit::Fill, ImageFit::Fit, ImageFit::Stretch] {
+                let whole = video_place((1920, 1080), fit, sp_render::Placement::default(), screen);
+                assert_eq!(whole, sp_kms::plan::place((1920, 1080), plane_fit(fit), slide_area(screen)));
+            }
+            for keep in [Keep::Start, Keep::Middle, Keep::End] {
+                let filled = sp_render::Placement { placing: Placing::Fill(keep), screen: Some(screen) };
+                let placed = video_place((1920, 1080), ImageFit::Fill, filled, screen).expect("placed");
+                assert_eq!(placed.onto, [0, 0, screen.0, screen.1], "{screen:?} {keep:?}");
+                let own = video_place(screen, ImageFit::Fill, filled, screen).expect("placed");
+                assert_eq!(own.source, [0, 0, fixed(screen.0), fixed(screen.1)], "{screen:?} {keep:?}");
+                // Shown whole, none of it is cut off, upright or sideways.
+                for video in [(886, 1920), (1920, 886), (1440, 1080)] {
+                    let placed = video_place(video, ImageFit::Fit, filled, screen).expect("placed");
+                    let [x, y, w, h] = placed.onto;
+                    assert!(x + w <= screen.0 && y + h <= screen.1, "{video:?} {screen:?} {keep:?}");
+                    // (But for the part of a pixel its place is rounded by.)
+                    for (shown, all, on) in [(placed.source[2], video.0, w), (placed.source[3], video.1, h)] {
+                        let cut = 1.0 - f64::from(shown) / f64::from(fixed(all));
+                        assert!(cut * f64::from(on) <= 1.0, "{video:?} {screen:?} {keep:?}: {cut} of it is cut off");
+                    }
+                }
+            }
+        }
+        // The top, the middle and the bottom of a wide wall's picture.
+        for (keep, first) in [(Keep::Start, 0), (Keep::Middle, 348), (Keep::End, 696)] {
+            let filled = sp_render::Placement { placing: Placing::Fill(keep), screen: Some((1920, 384)) };
+            let placed = video_place((1920, 1080), ImageFit::Fill, filled, (1920, 384)).expect("placed");
+            assert_eq!(placed.source, [0, fixed(first), fixed(1920), fixed(384)], "{keep:?}");
+        }
+    }
 
     #[test]
     fn the_refusal_aid_can_name_a_screen_or_a_leaving_video() {

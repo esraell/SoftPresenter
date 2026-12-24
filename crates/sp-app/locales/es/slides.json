@@ -78,6 +78,8 @@
   "slides.note.missing": "Esta presentación ya no está en la biblioteca.",
   "slides.group_key": "{group} (tecla {key})",
   "slides.page_waiting": "Página {page}…",
+  "slides.passage_doesnt_fit": "El texto no cabe en esta diapositiva. Agranda su cuadro en la plantilla del tema para la Biblia.",
+  "slides.words_dont_fit": "El texto no cabe en esta diapositiva. Acórtalo o divide la diapositiva.",
   "slides.arrangement.as_sung": "Como se canta",
   "slides.arrangement.as_written": "Como está escrita",
   "slides.arrangement.new": "Arreglo nuevo",

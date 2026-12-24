@@ -21,7 +21,8 @@ Who may send each:
   there, it may send many more than this column shows: [mcp.md](mcp.md) says which it never may.
 
 "Some shapes" means the role may send some of the command's shapes and not others: a playlist by
-its number but not its name, say, or a transition with no direction.
+its number but not its name, say, or a transition with no direction. "At a Room box" means it is the
+computer's alone anywhere else.
 
 ## Show
 
@@ -30,6 +31,7 @@ its number but not its name, say, or a transition with no direction.
 | `status` | `status` | What is on screen, what is next, and what is playing. | Computer, Control, Buttons, Room, Read, Assistants | Nothing |
 | `status` | `status --wait 5` | The same, once something changes, or when the seconds are up. | Computer | Nothing |
 | `until` | `until job 3` | Answered once a job is done, a track, video, screen or connection is as named, or refused with timeout. | Computer | Nothing |
+| `ready` | `ready` | Whether all is well for the service: the screens, the sound, a playlist's files and words, and saving. | Computer, Control, Read, Assistants | Nothing |
 | `next` | `next` | The next slide on screen. | Computer, Control, Buttons, Room, Assistants | What is on screen or playing |
 | `previous` | `previous` | The slide before on screen. | Computer, Control, Buttons, Room, Assistants | What is on screen or playing |
 | `first` | `first` | The open item's first slide on screen. | Computer, Control, Buttons, Room | What is on screen or playing |
@@ -211,7 +213,7 @@ its number but not its name, say, or a transition with no direction.
 | `media delete` | `media delete 2 --yes` | Delete pictures or videos from the media bin: one, or several (1,3,5, 2-4, #IDs) found first. | Computer, Control, Room | Deletes, or takes out of a list; nothing takes it back |
 | `media move` | `media move 2 earlier` | Move a picture or video earlier or later in the media bin. | Computer, Control, Room | Something kept |
 | `media move` | `media move 2 to 1` | Move a picture or video to a place in the media bin. | Computer, Control, Room | Something kept |
-| `inputs` | `inputs` | The video inputs to add: NDI sources on the network, then this computer's cameras and capture cards. | Computer, Control, Buttons, Room | Nothing |
+| `inputs` | `inputs` | The video inputs to add: NDI sources on the network, this computer's cameras and capture cards, and AirPlay. | Computer, Control, Buttons, Room | Nothing |
 | `media input add` | `media input add "Camera 1"` | A tile for a video input, at the end of the media bin, named after it. | Computer, Control, Room | Adds something new |
 | `media input set` | `media input set "Camera 1" to "STREAM-PC (Camera 2)"` | Another input for an input tile; on the screens too, if it is up. | Computer, Control, Room | Something kept |
 | `media input rename` | `media input rename "Camera 1" to Pulpit` | An input tile's name; left out, its input's own name again. | Computer, Control, Room | Something kept |
@@ -287,12 +289,13 @@ its number but not its name, say, or a transition with no direction.
 | Command | For example | What it does | Who may send it | What it changes |
 |---|---|---|---|---|
 | `screens` | `screens` | Each screen and what it is doing. | Computer, Control, Buttons, Read, Assistants | Nothing |
-| `test` | `test bars` | A test pattern on the audience screens, or none. | Computer, Control, Buttons, Room | What is on screen or playing |
+| `test` | `test bars` | A test pattern on the audience screens, the wall test picture on every screen or one, or none. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `identify` | `identify on` | Show each screen's name on it, or stop. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `displays` | `displays` | The displays connected now. | Computer, Control, Buttons | Nothing |
 | `decklink` | `decklink` | The DeckLink outputs, their formats and keying. | Computer, Control, Buttons | Nothing |
 | `screen add` | `screen add audience Main` | A new screen, on a display, in a window, or on a DeckLink output. | Computer, Control | The screens' setup |
 | `screen add` | `screen add audience Stream on ndi Stream` | A new screen sent over NDI. | Computer | The screens' setup |
+| `screen add` | `screen add stream` | A screen for the stream, sent over NDI: the words low on a see-through picture, to lay over the camera. | Computer | The screens' setup |
 | `screen set` | `screen set Main name=Front` | A screen's settings: its name, output, format, keyer, layers, theme and more. | Computer, Control, Assistants | The screens' setup |
 | `screen set` | `screen set Main output=ndi:Stream` | Send a screen over NDI, or rename its NDI output. | Computer | The screens' setup |
 | `screen` | `screen Main voxlive off` | Whether a screen shows VoxLive's captions in their place, the short way. | Computer, Control | The screens' setup |
@@ -461,7 +464,7 @@ its number but not its name, say, or a transition with no direction.
 | `front` | `front` | Bring the window to the front, restored if it was minimised. | Computer | The app or the computer |
 | `notices` | `notices` | The notices: information, trouble and questions, each with its answers. | Computer, Control, Buttons, Room, Read | Nothing |
 | `notices answer` | `notices answer 1 outside:reload` | Answer a question, as its button does. | Computer, Control, Room | Something kept |
-| `notices answer` | `notices answer 1 mirror:allow` | Let a device show its screen, or not, as the question's button does. | Computer | A setting |
+| `notices answer` | `notices answer 1 mirror:allow` | Let a device show its screen, or not, as the question's button does. | Computer, Control (at a Room box), Room (at a Room box) | A setting |
 | `notices answer` | `notices answer 1 keychain:try-again` | Read the saved sign-ins macOS kept from SoftPresenter again, as the entry's Try Again does. | Computer | The app or the computer |
 | `notices answer` | `notices answer 1 camera:settings` | Open the computer's camera settings, or restart SoftPresenter, as the notice's keys do. | Computer | The app or the computer |
 | `notices answer` | `notices answer 1 reports:on` | Send anonymous reports, or not, as the question's button does. | Computer | A setting |
@@ -578,6 +581,8 @@ its number but not its name, say, or a transition with no direction.
 | `songs report` | `songs report` | Song use totals for inclusive dates. | Computer, Control, Room, Assistants | Nothing |
 | `songs find` | `songs find` | Look for songbooks, libraries and song files on this computer; nothing comes in. | Computer | Nothing |
 | `songs find` | `songs find --import 1 2` | Bring in the new songs of those found, each into a library of its name. | Computer | Adds something new |
+| `songs find` | `songs find --report` | What the last import of songs found brought, what to look at and what stayed behind. | Computer | Nothing |
+| `songs find` | `songs find --undo` | Take that import back: the songs nobody changed or used since. | Computer | Deletes, or takes out of a list |
 | `song reload` | `song reload "Amazing Grace"` | Read a song again from its file, if changed outside the app. | Computer, Control, Room | Something kept |
 | `song reload` | `song reload` | Read every song again from its file, and the songs put in the Songs folder. | Computer | Something kept |
 | `song keep` | `song keep "Amazing Grace"` | Save SoftPresenter's version over a file changed outside it. | Computer, Control, Room | Something kept; nothing takes it back |
@@ -596,6 +601,9 @@ its number but not its name, say, or a transition with no direction.
 | `update agree` | `update agree` | Say yes to the version ready, so it goes in at quit (Update When I Quit), or take it back. | Computer | The app or the computer |
 | `update cancel` | `update cancel` | Stop the download under way and delete what came down. | Computer | The app or the computer |
 | `update daily` | `update daily on` | Check for a newer version once a day by itself, or only when asked. | Computer | A setting |
+| `update copies` | `update copies` | The copies of the songs, playlists, themes and settings made before updates, numbered, newest first. | Computer | Nothing |
+| `update put-back` | `update put-back 1 --yes` | Put one of those copies back and start again, everything as it is now copied first; refused while anything is on the screens. | Computer | The app or the computer |
+| `update go-back` | `update go-back --yes` | Put the version before this one back in and start again, the songs and settings staying; refused while anything is on the screens. | Computer | The app or the computer |
 
 ## Remote
 

@@ -1267,11 +1267,16 @@ impl EditDraft {
                     *fit = *now;
                 }
                 (
-                    ObjectKind::Mirror { scaling: was },
-                    ObjectKind::Mirror { scaling: now },
-                    ObjectKind::Mirror { scaling },
-                ) if was != now => {
-                    *scaling = *now;
+                    ObjectKind::Mirror { scaling: was, sound: was_sound },
+                    ObjectKind::Mirror { scaling: now, sound: now_sound },
+                    ObjectKind::Mirror { scaling, sound },
+                ) => {
+                    if was != now {
+                        *scaling = *now;
+                    }
+                    if was_sound != now_sound {
+                        *sound = *now_sound;
+                    }
                 }
                 (
                     ObjectKind::Ndi { scaling: was_fit, quality: was_quality, sound: was_sound, .. },

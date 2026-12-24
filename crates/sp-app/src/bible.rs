@@ -10,6 +10,7 @@ use sp_model::{Group, Object, Presentation, Rgba, Role, Slide, Uuid};
 
 use crate::home::BibleTarget;
 use crate::i18n::{t, tf, tk, tn};
+use crate::passage_split::{Asking, Piece};
 use crate::quick_help::Hint;
 
 /// Where a Bible's file is.
@@ -66,9 +67,9 @@ impl BibleReader {
     }
 
     /// The Bible, read now if it has not been. Slow the first time: not for the window's thread.
-    pub fn read(self) -> Result<Arc<Bible>, String> {
-        if let Some(bible) = self.loaded {
-            return Ok(bible);
+    pub fn read(&self) -> Result<Arc<Bible>, String> {
+        if let Some(bible) = &self.loaded {
+            return Ok(bible.clone());
         }
         match &self.kept {
             Kept::Shipped(bytes) => Bible::from_bytes(bytes).map(Arc::new),
@@ -86,10 +87,56 @@ impl BibleReader {
     }
 }
 
+/// A saved passage's slides still to be made, away from the window's thread
+/// ([`crate::home::BiblePage::passage_to_make`]).
+pub struct PassageToMake {
+    pub saved: crate::service::SavedPassage,
+    pub rows: Vec<(BibleReader, BibleTarget, BibleTarget)>,
+    pub options: BibleOptions,
+    pub template: Option<Uuid>,
+    /// The translations it was saved with that aren't on this computer, in capitals.
+    pub missing: Vec<String>,
+    /// The theme it is split by into slides its words fit on, whatever theme shows them; `None`
+    /// when passages aren't split.
+    pub splitting_by: Option<Arc<sp_model::Theme>>,
+}
+
+impl PassageToMake {
+    /// Its slides. A Bible read for them is kept in `read` for the next passage. Slow the first
+    /// time a Bible is read, and to split it (see [`Self::splitting_by`]): not for the window's
+    /// thread.
+    pub fn make(
+        &self,
+        read: &mut std::collections::HashMap<String, Result<Arc<Bible>, String>>,
+        asking: &mut Asking,
+    ) -> Result<Presentation, String> {
+        let mut choices = Vec::new();
+        for (reader, verse, reference) in &self.rows {
+            let bible = match read.get(&reader.id) {
+                Some(bible) => bible.clone(),
+                None => {
+                    let bible = reader.read();
+                    read.insert(reader.id.clone(), bible.clone());
+                    bible
+                }
+            }?;
+            choices.push(RowChoice { bible, verse: verse.clone(), reference: reference.clone() });
+        }
+        let in_use: Vec<&Bible> = choices.iter().map(|choice| choice.bible.as_ref()).collect();
+        let Some(first) = in_use.first() else {
+            return Err(t("bible.message.no_row", "Choose a Bible for at least one row.").to_owned());
+        };
+        let numbering = self.saved.numbering.as_deref().and_then(Numbering::from_name).unwrap_or(first.info.numbering);
+        let lookup = renumbered(&self.saved.lookup, numbering, &in_use);
+        build_passage(&lookup, &choices, &self.options, self.template, asking)
+    }
+}
+
 /// The Bibles installed: the ones that come with the app, then the ones added since.
 pub struct Shelf {
     pub bibles: Vec<Shelved>,
-    /// How many times a Bible was put on it, also in place of an earlier one under the same id:
+    /// How many times a Bible was put on it, also in place of an earlier one under the same id, or
+    /// taken off:
     /// what was made with them can be told to be old by it.
     pub puts: u64,
 }
@@ -219,6 +266,7 @@ impl Shelf {
             }
         }
         self.bibles.remove(index);
+        self.puts += 1;
         Ok(())
     }
 
@@ -435,6 +483,7 @@ pub struct FoundVerse {
 }
 
 /// One translation on the Bible page: its text and where its words and reference go.
+#[derive(Clone)]
 pub struct RowChoice {
     pub bible: Arc<Bible>,
     pub verse: BibleTarget,
@@ -458,89 +507,148 @@ fn raised(digit: char) -> char {
     }
 }
 
-/// Turns what was typed in Scripture Lookup into slides. The reference is read in the
-/// numbering of the first translation; the others are lined up with it. Each translation's
-/// words, and its reference, go into the theme box chosen for them; a box given both holds
-/// the words with the reference under them. Every slide is drawn with `template`, the Bible
-/// theme's template chosen for Bible slides. The error is a plain sentence.
-pub fn build_passage(
-    typed: &str,
-    rows: &[RowChoice],
-    options: &BibleOptions,
+/// What a passage's slides are made of, apart from how it is split: its verses, the translations
+/// and the choices.
+#[derive(Clone)]
+pub struct Making {
+    /// The verses, as the first translation numbers them.
+    places: Vec<VerseRef>,
+    rows: Vec<RowChoice>,
+    each_verse: bool,
+    numbers: bool,
+    short_names: bool,
+    reference: ReferenceStyle,
     template: Option<Uuid>,
-) -> Result<Presentation, String> {
-    let lead = rows.first().ok_or_else(|| t("bibles.choose_first", "Choose a Bible first.").to_owned())?;
-    // A book's short form is read in the first translation's language first: "1 Цар" is
-    // 1 Samuel to a Russian Bible and 1 Kings to a Ukrainian one.
-    let mut range = parse_reference_in(typed, &lead.bible.info.language)?;
-    // A chapter past the end of the book is read as its last chapter: "John 99" is John 21.
-    let chapters = lead.bible.chapter_count(range.start.book);
-    if chapters > 0 && range.start.chapter > chapters {
-        range.start = VerseRef { chapter: chapters, verse: 1, ..range.start };
-        range.end = VerseRef { chapter: chapters, verse: sp_bible::LAST, ..range.start };
-    }
-    build_range(range, rows, options, template)
 }
 
-/// Builds a range already read in the first translation's numbering.
-pub fn build_range(
-    range: Range,
-    rows: &[RowChoice],
-    options: &BibleOptions,
-    template: Option<Uuid>,
-) -> Result<Presentation, String> {
-    let lead = rows.first().ok_or_else(|| t("bibles.choose_first", "Choose a Bible first.").to_owned())?;
-    let places: Vec<VerseRef> = lead.bible.verses(range).into_iter().map(|(place, _)| place).collect();
-    let (Some(first), Some(last)) = (places.first().copied(), places.last().copied()) else {
-        return Err(tf(
-            "bibles.no_such_verses",
-            "The {bible} has no such verses.",
-            &[("bible", &lead.bible.info.name)],
-        ));
-    };
-    let in_row = |row: &RowChoice, place: VerseRef| convert(place, lead.bible.info.numbering, row.bible.info.numbering);
-    // As the Bible names it (each slide's name, read back to find the verse on screen), or as
-    // people read it (the reference on the slide: "Psalm 23:1").
-    let label = |row: &RowChoice, from: VerseRef, to: VerseRef, read: bool| {
-        let (from, to) = (in_row(row, from), in_row(row, to));
+impl std::fmt::Debug for Making {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Making").field("key", &self.key()).finish()
+    }
+}
+
+impl Making {
+    /// The verses of a range that the first translation has, made with these choices. The error is
+    /// a plain sentence.
+    fn new(range: Range, rows: &[RowChoice], options: &BibleOptions, template: Option<Uuid>) -> Result<Making, String> {
+        let lead = rows.first().ok_or_else(|| t("bibles.choose_first", "Choose a Bible first.").to_owned())?;
+        let places: Vec<VerseRef> = lead.bible.verses(range).into_iter().map(|(place, _)| place).collect();
+        if places.is_empty() {
+            return Err(tf(
+                "bibles.no_such_verses",
+                "The {bible} has no such verses.",
+                &[("bible", &lead.bible.info.name)],
+            ));
+        }
+        Ok(Making {
+            places,
+            rows: rows.to_vec(),
+            each_verse: options.break_on_new_verse,
+            numbers: options.show_verse_numbers,
+            short_names: options.display_translation,
+            reference: options.reference,
+            template,
+        })
+    }
+
+    /// Everything its slides depend on, as text, to know the same passage by. A Bible is told by
+    /// its place in memory too: one put in another's place is another.
+    pub fn key(&self) -> String {
+        let rows: Vec<_> = (self.rows.iter())
+            .map(|row| (&row.bible.info.id, Arc::as_ptr(&row.bible), &row.verse, &row.reference))
+            .collect();
+        format!(
+            "{:?} {} {rows:?} {} {} {} {:?} {:?}",
+            (self.places.first(), self.places.last()),
+            self.places.len(),
+            self.each_verse,
+            self.numbers,
+            self.short_names,
+            self.reference,
+            self.template
+        )
+    }
+
+    fn in_row(&self, row: &RowChoice, place: VerseRef) -> VerseRef {
+        let lead = self.rows.first().map_or(row.bible.info.numbering, |lead| lead.bible.info.numbering);
+        convert(place, lead, row.bible.info.numbering)
+    }
+
+    /// Verses as the Bible names them (each slide's name, read back to find the verse on screen),
+    /// or as people read them (`read`: the reference on the slide, "Psalm 23:1").
+    fn label(&self, row: &RowChoice, from: VerseRef, to: VerseRef, read: bool) -> String {
+        let (from, to) = (self.in_row(row, from), self.in_row(row, to));
         let text =
             if read { sp_bible::reading_label(&row.bible.info.language, from, to) } else { row.bible.label(from, to) };
-        if options.display_translation { format!("{text} ({})", row.bible.info.short) } else { text }
-    };
+        if self.short_names { format!("{text} ({})", row.bible.info.short) } else { text }
+    }
 
-    // One slide for each verse, or one for the whole passage.
-    let chunks: Vec<&[VerseRef]> =
-        if options.break_on_new_verse { places.chunks(1).collect() } else { vec![places.as_slice()] };
-    let count = chunks.len();
-    let mut groups = Vec::with_capacity(count);
-    for (index, chunk) in chunks.into_iter().enumerate() {
-        let (Some(from), Some(to)) = (chunk.first().copied(), chunk.last().copied()) else { continue };
-        let words_of = |row: &RowChoice| -> String {
-            let mut text = String::new();
-            for place in chunk {
-                let there = in_row(row, *place);
-                let Some(words) = row.bible.verse(there) else { continue };
-                if !text.is_empty() {
-                    text.push(' ');
-                }
-                if options.show_verse_numbers {
-                    // Small raised digits, as a printed Bible has them.
-                    text.extend(there.verse.to_string().chars().map(raised));
-                    text.push('\u{2009}');
-                }
-                text.push_str(words);
+    /// The words of some of the verses, in one translation.
+    fn words(&self, row: &RowChoice, verses: &[VerseRef]) -> String {
+        let mut text = String::new();
+        for place in verses {
+            let there = self.in_row(row, *place);
+            let Some(words) = row.bible.verse(there) else { continue };
+            if !text.is_empty() {
+                text.push(' ');
             }
-            text
+            if self.numbers {
+                // Small raised digits, as a printed Bible has them.
+                text.extend(there.verse.to_string().chars().map(raised));
+                text.push('\u{2009}');
+            }
+            text.push_str(words);
+        }
+        text
+    }
+
+    /// A verse's words in each translation, for a split to cut; none for one shown nowhere.
+    fn words_shown(&self, verse: usize) -> Vec<String> {
+        let verses = self.places.get(verse).map_or(&[][..], std::slice::from_ref);
+        self.rows.iter().map(|row| row.verse.as_ref().map_or_else(String::new, |_| self.words(row, verses))).collect()
+    }
+
+    /// The passage as if everything fitted: a slide for each verse, or one for the whole of it.
+    pub fn unsplit(&self) -> Vec<Piece> {
+        let count = self.places.len();
+        if self.each_verse {
+            (0..count).map(|at| Piece::whole(at..at + 1)).collect()
+        } else {
+            vec![Piece::whole(0..count)]
+        }
+    }
+
+    /// The passage split into slides that fit, by whether each does (see `passage_split`).
+    pub fn split(&self, fits: &mut dyn FnMut(&Slide) -> bool) -> Vec<Piece> {
+        let words = |verse: usize| self.words_shown(verse);
+        // A reference that doesn't fit its box, however few words are over it, isn't mended by
+        // splitting: the words are then measured without it.
+        let mut piece_fits = |piece: &Piece, part: usize| {
+            if fits(&self.slide(piece, part, true, true)) {
+                return true;
+            }
+            let reference = self.slide(piece, part, false, true);
+            !reference.objects.is_empty() && !fits(&reference) && fits(&self.slide(piece, part, true, false))
         };
-        let reference_shown = match options.reference {
-            ReferenceStyle::NoReference => false,
-            ReferenceStyle::PassageLast => index + 1 == count,
-            ReferenceStyle::VerseReferences | ReferenceStyle::PassageEach => true,
-        };
-        let reference_of = |row: &RowChoice| match options.reference {
-            ReferenceStyle::VerseReferences => label(row, from, to, true),
-            _ => label(row, first, last, true),
-        };
+        let mut pieces = Vec::new();
+        for whole in self.unsplit() {
+            pieces.extend(crate::passage_split::split(whole.verses, &words, &mut piece_fits));
+        }
+        pieces
+    }
+
+    /// The slide of one part of a piece, with its words and its reference, or without either.
+    fn slide(&self, piece: &Piece, part: usize, with_words: bool, with_reference: bool) -> Slide {
+        let verses = self.places.get(piece.verses.clone()).unwrap_or_default();
+        let last = piece.verses.end == self.places.len() && part + 1 == piece.slides();
+        let reference_shown = with_reference
+            && match self.reference {
+                ReferenceStyle::NoReference => false,
+                ReferenceStyle::PassageLast => last,
+                ReferenceStyle::VerseReferences | ReferenceStyle::PassageEach => true,
+            };
+        // The verses the reference names: the slide's own, or the whole passage's.
+        let named = if self.reference == ReferenceStyle::VerseReferences { verses } else { &self.places };
         // What goes in each box, in the order the boxes are first named: every translation's
         // words first, then the references.
         let mut boxes: Vec<(Role, Vec<String>, Vec<String>)> = Vec::new();
@@ -552,18 +660,22 @@ pub fn build_range(
             boxes[at].1.extend(words);
             boxes[at].2.extend(reference);
         };
-        for row in rows {
+        for (at, row) in self.rows.iter().enumerate().filter(|_| with_words) {
             if let Some(role) = &row.verse {
-                let words = words_of(row);
+                let words = self.words(row, verses);
+                let words = match piece.cuts.get(at) {
+                    Some(cuts) => crate::passage_split::part_of(&words, cuts, part).to_owned(),
+                    None => words,
+                };
                 if !words.is_empty() {
                     put(role, Some(words), None);
                 }
             }
         }
-        if reference_shown {
-            for row in rows {
+        if let (true, Some(from), Some(to)) = (reference_shown, named.first(), named.last()) {
+            for row in &self.rows {
                 if let Some(role) = &row.reference {
-                    put(role, None, Some(reference_of(row)));
+                    put(role, None, Some(self.label(row, *from, *to, true)));
                 }
             }
         }
@@ -578,28 +690,119 @@ pub fn build_range(
                 Object::text(role, lines.join("\n"))
             })
             .collect();
-        // Each slide is a group of its own, named by the verses on it, so the bar under
-        // every slide says where it is from.
-        groups.push(Group {
-            id: Uuid::new_v4(),
-            name: label(lead, from, to, false),
-            // A Bible slide's bar is white on black.
-            color: Rgba::rgb(0, 0, 0),
-            slides: vec![Slide { template, ..Slide::new(objects) }],
-        });
+        Slide { template: self.template, ..Slide::new(objects) }
     }
-    Ok(Presentation {
-        id: Uuid::new_v4(),
-        title: lead.bible.label(first, last),
-        groups,
-        copyright: sp_model::Copyright::default(),
-        theme: None,
-        arrangements: Vec::new(),
-        arrangement: None,
-        loops: false,
-        transition: None,
-        catalog: None,
-    })
+
+    /// The slides of the passage split so. Each piece is a group of its own, named by its verses,
+    /// so the bar under every slide says where it is from; the parts of one verse are the slides
+    /// of its group.
+    fn deck(&self, pieces: &[Piece]) -> Presentation {
+        let lead = self.rows.first();
+        let name = |verses: &[VerseRef], of_slide| match (lead, verses.first(), verses.last()) {
+            (Some(lead), Some(from), Some(to)) => {
+                if of_slide {
+                    self.label(lead, *from, *to, false)
+                } else {
+                    lead.bible.label(*from, *to)
+                }
+            }
+            _ => String::new(),
+        };
+        let groups = pieces
+            .iter()
+            .map(|piece| Group {
+                id: Uuid::new_v4(),
+                name: name(self.places.get(piece.verses.clone()).unwrap_or_default(), true),
+                // A Bible slide's bar is white on black.
+                color: Rgba::rgb(0, 0, 0),
+                slides: (0..piece.slides()).map(|part| self.slide(piece, part, true, true)).collect(),
+            })
+            .collect();
+        Presentation {
+            id: Uuid::new_v4(),
+            title: name(&self.places, false),
+            groups,
+            copyright: sp_model::Copyright::default(),
+            theme: None,
+            arrangements: Vec::new(),
+            arrangement: None,
+            loops: false,
+            transition: None,
+            catalog: None,
+        }
+    }
+
+    /// The slides, split if the split is known in time.
+    pub fn made(&self, asking: &mut Asking) -> Presentation {
+        match asking.pieces(self) {
+            Some(pieces) => self.deck(&pieces),
+            None => self.deck(&self.unsplit()),
+        }
+    }
+
+    /// Each verse and the place of its first slide among the slides made of it (`deck`), as the
+    /// groups' names say.
+    pub fn verses_in(&self, deck: &Presentation) -> Vec<(VerseRef, usize)> {
+        let mut found = Vec::with_capacity(self.places.len());
+        let mut verses = self.places.iter().copied();
+        let mut first = 0;
+        for group in &deck.groups {
+            // Every group begins where the one before ended: its last verse says how many it has.
+            let last = self.places[found.len()..]
+                .iter()
+                .position(|to| {
+                    let from = self.places[found.len()];
+                    self.rows.first().is_some_and(|lead| self.label(lead, from, *to, false) == group.name)
+                })
+                .unwrap_or(0);
+            for verse in verses.by_ref().take(last + 1) {
+                found.push((verse, first));
+            }
+            first += group.slides.len();
+        }
+        found
+    }
+}
+
+/// Turns what was typed in Scripture Lookup into slides. The reference is read in the
+/// numbering of the first translation; the others are lined up with it. Each translation's
+/// words, and its reference, go into the theme box chosen for them; a box given both holds
+/// the words with the reference under them. Every slide is drawn with `template`, the Bible
+/// theme's template chosen for Bible slides. The error is a plain sentence.
+pub fn build_passage(
+    typed: &str,
+    rows: &[RowChoice],
+    options: &BibleOptions,
+    template: Option<Uuid>,
+    asking: &mut Asking,
+) -> Result<Presentation, String> {
+    build_range(range_typed(typed, rows)?, rows, options, template, asking)
+}
+
+/// The verses typed, as the first translation numbers them.
+pub fn range_typed(typed: &str, rows: &[RowChoice]) -> Result<Range, String> {
+    let lead = rows.first().ok_or_else(|| t("bibles.choose_first", "Choose a Bible first.").to_owned())?;
+    // A book's short form is read in the first translation's language first: "1 Цар" is
+    // 1 Samuel to a Russian Bible and 1 Kings to a Ukrainian one.
+    let mut range = parse_reference_in(typed, &lead.bible.info.language)?;
+    // A chapter past the end of the book is read as its last chapter: "John 99" is John 21.
+    let chapters = lead.bible.chapter_count(range.start.book);
+    if chapters > 0 && range.start.chapter > chapters {
+        range.start = VerseRef { chapter: chapters, verse: 1, ..range.start };
+        range.end = VerseRef { chapter: chapters, verse: sp_bible::LAST, ..range.start };
+    }
+    Ok(range)
+}
+
+/// Builds a range already read in the first translation's numbering.
+pub fn build_range(
+    range: Range,
+    rows: &[RowChoice],
+    options: &BibleOptions,
+    template: Option<Uuid>,
+    asking: &mut Asking,
+) -> Result<Presentation, String> {
+    Ok(Making::new(range, rows, options, template)?.made(asking))
 }
 
 const PANE: Color32 = Color32::from_rgb(48, 48, 48);
@@ -1467,10 +1670,10 @@ impl ThemeChoice<'_> {
 
 /// What the Options panel previews: the first slide of the passage showing (or of a sample of
 /// two verses when none is), its last slide when it has more than one, and how many it has.
-/// A picture not drawn yet is `None`.
+/// A picture not drawn yet is `None`; with each, whether its words don't fit their box.
 pub struct SlidesPreview {
-    pub first: Option<egui::TextureId>,
-    pub last: Option<egui::TextureId>,
+    pub first: Option<(egui::TextureId, bool)>,
+    pub last: Option<(egui::TextureId, bool)>,
     pub count: usize,
     /// The passage's name, and whether it is the sample.
     pub name: String,
@@ -1576,9 +1779,10 @@ fn choices(
     widgets.inactive.bg_stroke = Stroke::new(1.0, Color32::from_gray(128));
     widgets.hovered.bg_fill = Color32::from_gray(84);
     heading(ui, t("bibles.options.each_slide", "EACH SLIDE SHOWS"));
-    ui.radio_value(&mut options.break_on_new_verse, true, t("bibles.options.one_verse", "One verse"));
+    ui.radio_value(&mut options.break_on_new_verse, true, t("bibles.options.one_verse", "One verse"))
+        .hint(t("bibles.options.one_verse.hint", "A verse too long for one slide goes on over the next"));
     ui.radio_value(&mut options.break_on_new_verse, false, t("bibles.options.whole", "The whole passage"))
-        .hint(t("bibles.options.whole.hint", "All its verses on one slide"));
+        .hint(t("bibles.options.whole.hint", "All its verses, on as many slides as it takes to read them"));
     ui.add_space(6.0);
     ui.checkbox(&mut options.show_verse_numbers, t("bibles.options.numbers", "Verse numbers"))
         .hint(t("bibles.options.numbers.hint", "Put each verse's number before its words"));
@@ -1677,12 +1881,15 @@ fn slides_preview(ui: &mut egui::Ui, preview: &SlidesPreview) {
         egui::Label::new(egui::RichText::new(caption).size(11.0).strong().color(Color32::from_gray(140))).truncate(),
     );
     ui.add_space(4.0);
-    let picture = |ui: &mut egui::Ui, texture: Option<egui::TextureId>, width: f32| {
+    let picture = |ui: &mut egui::Ui, texture: Option<(egui::TextureId, bool)>, width: f32| {
         let (rect, _) = ui.allocate_exact_size(vec2(width, (width * 9.0 / 16.0).round()), Sense::hover());
         ui.painter().rect_filled(rect, 4.0, Color32::BLACK);
         match texture {
-            Some(texture) => {
+            Some((texture, overflow)) => {
                 egui::Image::from_texture((texture, rect.size())).corner_radius(4).paint_at(ui, rect);
+                if overflow {
+                    crate::home::mark_does_not_fit(ui, rect, true);
+                }
             }
             // Drawn in a moment.
             None => ui.ctx().request_repaint(),
@@ -1711,43 +1918,129 @@ fn slides_preview(ui: &mut egui::Ui, preview: &SlidesPreview) {
     }
 }
 
-/// The slides the Bible page makes for a passage, from the passage's own (`passage`, made by
-/// [`build_passage`] from what was asked and titled as the first translation names it): with a
-/// slide a verse and the passage all in one chapter, the whole chapter, so any verse of it can
-/// be put on screen and Space goes on through the chapter after the passage; otherwise the
-/// passage's own. Returns the slides and the place of the passage's among them.
-pub fn page_deck(
-    passage: Presentation,
-    rows: &[RowChoice],
-    options: &BibleOptions,
-    template: Option<Uuid>,
-) -> (Presentation, std::ops::Range<usize>) {
-    let count = passage.slide_count();
-    let Some(lead) = rows.first() else { return (passage, 0..count) };
-    let Ok(range) = parse_reference_in(&passage.title, &lead.bible.info.language) else { return (passage, 0..count) };
-    let one_chapter = (range.start.book, range.start.chapter) == (range.end.book, range.end.chapter);
-    let whole = sp_bible::Range {
-        start: VerseRef { verse: 1, ..range.start },
-        end: VerseRef { verse: sp_bible::LAST, ..range.start },
-    };
-    // Already the whole chapter, or made into one slide (a chapter would overfill it).
-    if !options.break_on_new_verse || !one_chapter || lead.bible.verses(whole).len() == count {
-        return (passage, 0..count);
+/// The slides made for a passage asked for.
+#[derive(Debug)]
+pub struct Deck {
+    pub slides: Presentation,
+    /// The place of the passage's among them.
+    pub asked: std::ops::Range<usize>,
+    /// Each verse, as the first translation numbers it, and the place of its first slide.
+    pub verses: Vec<(VerseRef, usize)>,
+    pub making: DeckMaking,
+}
+
+/// What a [`Deck`] was made of, to make it again when it can be split another way.
+#[derive(Clone, Debug)]
+pub struct DeckMaking {
+    making: Making,
+    /// The first and the last verse asked for.
+    asked: (VerseRef, VerseRef),
+}
+
+impl DeckMaking {
+    /// How its verses are numbered: as the first translation numbers them.
+    pub fn numbering(&self) -> Option<Numbering> {
+        self.making.rows.first().map(|lead| lead.bible.info.numbering)
     }
-    let (chapter, first) = in_its_chapter(&lead.bible, range.start);
-    match build_passage(&chapter, rows, options, template) {
-        Ok(slides) if first + count <= slides.slide_count() => (slides, first..first + count),
-        _ => (passage, 0..count),
+
+    pub fn deck(&self, asking: &mut Asking) -> Deck {
+        self.with(self.making.made(asking))
+    }
+
+    /// These slides, made of it, with the verses' places among them.
+    pub fn with(&self, slides: Presentation) -> Deck {
+        let verses = self.making.verses_in(&slides);
+        let count = slides.slide_count();
+        let first = verses.iter().find(|(verse, _)| *verse >= self.asked.0).map_or(0, |(_, slide)| *slide);
+        let end = verses
+            .iter()
+            .find(|(verse, slide)| *verse > self.asked.1 && *slide > first)
+            .map_or(count, |(_, slide)| *slide);
+        Deck { slides, asked: first..end, verses, making: self.clone() }
     }
 }
 
-/// A verse's whole chapter, as this Bible names it for a lookup (`Genesis 1`), and the place of
-/// the verse's slide among the chapter's when they are made one a verse (the verses before it
-/// that the Bible has). The Bible is the first translation, which numbers the slides.
-pub fn in_its_chapter(bible: &Bible, verse: VerseRef) -> (String, usize) {
-    let first = VerseRef { verse: 1, ..verse };
-    let before = bible.verses(sp_bible::Range { start: first, end: verse }).len();
-    (format!("{} {}", bible.book_name(verse.book), verse.chapter), before.saturating_sub(1))
+/// The slides the Bible page makes for a passage (`range`, as the first translation numbers it):
+/// with a slide a verse and the passage all in one chapter (`around`), the whole chapter, so any
+/// verse of it can be put on screen and Space goes on through the chapter after the passage;
+/// otherwise the passage's own.
+pub fn page_deck(
+    range: Range,
+    rows: &[RowChoice],
+    options: &BibleOptions,
+    template: Option<Uuid>,
+    around: bool,
+    asking: &mut Asking,
+) -> Result<Deck, String> {
+    let own = Making::new(range, rows, options, template)?;
+    let (Some(from), Some(to)) = (own.places.first().copied(), own.places.last().copied()) else {
+        return Err(t("bibles.choose_first", "Choose a Bible first.").to_owned());
+    };
+    let one_chapter = (from.book, from.chapter) == (to.book, to.chapter);
+    // Made into one slide, a chapter round the passage would overfill it.
+    let making = if around && one_chapter && options.break_on_new_verse {
+        let whole = Range { start: VerseRef { verse: 1, ..from }, end: VerseRef { verse: sp_bible::LAST, ..from } };
+        Making::new(whole, rows, options, template)?
+    } else {
+        own
+    };
+    Ok(DeckMaking { making, asked: (from, to) }.deck(asking))
+}
+
+/// The passage's own title, as its slides made alone would have it.
+pub fn title_of(range: Range, rows: &[RowChoice]) -> Result<String, String> {
+    let own = Making::new(range, rows, &BibleOptions::default(), None)?;
+    Ok(own.rows[0].bible.label(own.places[0], own.places[own.places.len() - 1]))
+}
+
+/// The slides of `new`, the same passage split another way, keeping what `stay` names of `old`:
+/// a slide on a screen, lined up or picked keeps its words, and with it the whole group it is in,
+/// so what comes after it follows on from its last word. Slides alike in both keep their ids.
+/// `None` when such a slide is in no group of the new split (a passage shown on one slide, now
+/// split at its verses): the old slides then stay until it is gone.
+pub fn carry_on(old: &Presentation, mut new: Presentation, stay: &[Uuid]) -> Option<Presentation> {
+    let had: std::collections::HashMap<&str, &Group> =
+        old.groups.iter().map(|group| (group.name.as_str(), group)).collect();
+    for group in &mut new.groups {
+        let Some(was) = had.get(group.name.as_str()) else { continue };
+        if was.slides.iter().any(|slide| stay.contains(&slide.id)) {
+            *group = (*was).clone();
+            continue;
+        }
+        for (slide, was) in group.slides.iter_mut().zip(&was.slides) {
+            let texts = |slide: &Slide| -> Vec<(Option<Role>, Option<String>)> {
+                slide.objects.iter().map(|o| (o.role.clone(), o.as_text().map(str::to_owned))).collect()
+            };
+            if slide.template == was.template && texts(slide) == texts(was) {
+                *slide = was.clone();
+            }
+        }
+    }
+    let held = |id: &Uuid| new.groups.iter().any(|group| group.slides.iter().any(|slide| slide.id == *id));
+    stay.iter().all(held).then_some(new)
+}
+
+/// The place in `to` of a slide of `from`, the same passage split another way: the same part of the
+/// same verses, or the slide its first verse is on.
+pub fn same_place(from: &Presentation, slide: usize, to: &Presentation) -> usize {
+    let Some((group, was)) = from.slide(slide) else { return 0 };
+    let part = group.slides.iter().position(|at| at.id == was.id).unwrap_or(0);
+    let begins = |name: &str| {
+        let verses = name.rsplit_once(" (").map_or(name, |(verses, _)| verses);
+        sp_bible::parse_reference(verses).ok().map(|range| range.start)
+    };
+    let verse = begins(&group.name);
+    let (mut first, mut holds) = (0, 0);
+    for there in &to.groups {
+        if there.name == group.name {
+            return first + part.min(there.slides.len().saturating_sub(1));
+        }
+        if begins(&there.name).is_some_and(|start| verse.is_some_and(|verse| start <= verse)) {
+            holds = first;
+        }
+        first += there.slides.len();
+    }
+    holds
 }
 
 /// The id of a row in the lists: ("book", 42), ("chapter", 3u16), ("verse", 16u16) or
@@ -2232,7 +2525,7 @@ mod tests {
         let info = sp_bible::Bible::read_info(&bytes).unwrap();
         shelf.add_file(path.into(), info);
         let rows = rows(&mut shelf, &[("ukr1905", main(), reference())]);
-        let passage = build_passage("Ів 3:16", &rows, &BibleOptions::default(), None).unwrap();
+        let passage = build_passage("Ів 3:16", &rows, &BibleOptions::default(), None, &mut Asking::nothing()).unwrap();
         assert_eq!(passage.title, "Від Івана 3:16");
     }
 
@@ -2353,9 +2646,9 @@ mod tests {
         let mut shelf = Shelf::shipped();
         let rows = rows(&mut shelf, &[("kjv", main(), reference())]);
         let deck = |asked: &str, options: &BibleOptions| {
-            let passage = build_passage(asked, &rows, options, None).unwrap();
-            let (slides, among) = page_deck(passage, &rows, options, None);
-            (slides.title.clone(), slides.slide_count(), among)
+            let range = range_typed(asked, &rows).unwrap();
+            let deck = page_deck(range, &rows, options, None, true, &mut Asking::nothing()).unwrap();
+            (deck.slides.title.clone(), deck.slides.slide_count(), deck.asked)
         };
         let one_a_verse = BibleOptions::default();
         assert!(one_a_verse.break_on_new_verse);
@@ -2375,7 +2668,8 @@ mod tests {
     fn a_reference_becomes_one_slide_for_each_verse_in_both_languages() {
         let mut shelf = Shelf::shipped();
         let rows = rows(&mut shelf, &[("kjv", main(), reference()), ("syn", translation(), None)]);
-        let passage = build_passage("John 3:16-17", &rows, &BibleOptions::default(), None).unwrap();
+        let passage =
+            build_passage("John 3:16-17", &rows, &BibleOptions::default(), None, &mut Asking::nothing()).unwrap();
         assert_eq!(passage.title, "John 3:16-17");
         assert_eq!(passage.slide_count(), 2);
         // Each slide's bar names its own verse.
@@ -2391,7 +2685,9 @@ mod tests {
     fn the_russian_psalm_is_the_one_that_matches_the_english() {
         let mut shelf = Shelf::shipped();
         let english_first = rows(&mut shelf, &[("kjv", main(), reference()), ("syn", translation(), reference())]);
-        let passage = build_passage("Psalm 23:1", &english_first, &BibleOptions::default(), None).unwrap();
+        let passage =
+            build_passage("Psalm 23:1", &english_first, &BibleOptions::default(), None, &mut Asking::nothing())
+                .unwrap();
         let shown = texts(passage.slide(0).unwrap().1).join(" | ");
         assert!(shown.contains("The LORD is my shepherd") && shown.contains("Пастырь мой"), "{shown}");
         // Each reference reads as one psalm, as people write it ("Psalm 23:1", "Псалом 22:1"),
@@ -2399,15 +2695,18 @@ mod tests {
         assert!(shown.contains("Psalm 23:1  ·  Псалом 22:1"), "{shown}");
         assert_eq!(passage.groups[0].name, "Psalms 23:1");
         // Across two psalms, psalms.
-        let across = build_passage("Psalm 23:6-24:1", &english_first, &BibleOptions::default(), None).unwrap();
+        let across =
+            build_passage("Psalm 23:6-24:1", &english_first, &BibleOptions::default(), None, &mut Asking::nothing())
+                .unwrap();
         let options = BibleOptions { reference: ReferenceStyle::PassageEach, ..BibleOptions::default() };
-        let whole = build_passage("Psalm 23:6-24:1", &english_first, &options, None).unwrap();
+        let whole = build_passage("Psalm 23:6-24:1", &english_first, &options, None, &mut Asking::nothing()).unwrap();
         assert!(texts(across.slide(1).unwrap().1).join(" | ").contains("Psalm 24:1  ·  Псалом 23:1"));
         let shown = texts(whole.slide(0).unwrap().1).join(" | ");
         assert!(shown.contains("Psalms 23:6-24:1  ·  Псалтирь 22:6-23:1"), "{shown}");
         // Typed the Russian way with the Russian Bible first, it is the same psalm.
         let russian_first = rows(&mut shelf, &[("syn", main(), None), ("kjv", translation(), None)]);
-        let passage = build_passage("Пс 22:1", &russian_first, &BibleOptions::default(), None).unwrap();
+        let passage =
+            build_passage("Пс 22:1", &russian_first, &BibleOptions::default(), None, &mut Asking::nothing()).unwrap();
         let shown = texts(passage.slide(0).unwrap().1).join(" | ");
         assert!(shown.contains("Пастырь мой") && shown.contains("The LORD is my shepherd"), "{shown}");
     }
@@ -2422,7 +2721,7 @@ mod tests {
             display_translation: true,
             ..BibleOptions::default()
         };
-        let passage = build_passage("jn 3:16-17", &rows, &options, None).unwrap();
+        let passage = build_passage("jn 3:16-17", &rows, &options, None, &mut Asking::nothing()).unwrap();
         assert_eq!(passage.slide_count(), 1);
         let shown = texts(passage.slide(0).unwrap().1);
         assert!(
@@ -2433,12 +2732,12 @@ mod tests {
         assert_eq!(shown[1], "John 3:16-17 (WEB)");
 
         let last_only = BibleOptions { reference: ReferenceStyle::PassageLast, ..BibleOptions::default() };
-        let passage = build_passage("jn 3:16-17", &rows, &last_only, None).unwrap();
+        let passage = build_passage("jn 3:16-17", &rows, &last_only, None, &mut Asking::nothing()).unwrap();
         assert_eq!(texts(passage.slide(0).unwrap().1).len(), 1);
         assert_eq!(texts(passage.slide(1).unwrap().1)[1], "John 3:16-17");
 
         let none = BibleOptions { reference: ReferenceStyle::NoReference, ..BibleOptions::default() };
-        let passage = build_passage("jn 3:16", &rows, &none, None).unwrap();
+        let passage = build_passage("jn 3:16", &rows, &none, None, &mut Asking::nothing()).unwrap();
         assert_eq!(texts(passage.slide(0).unwrap().1).len(), 1);
     }
 
@@ -2446,14 +2745,16 @@ mod tests {
     fn words_and_reference_sharing_a_box_are_one_object_with_the_reference_last() {
         let mut shelf = Shelf::shipped();
         let rows = rows(&mut shelf, &[("kjv", main(), main()), ("syn", translation(), None)]);
-        let passage = build_passage("John 3:16", &rows, &BibleOptions::default(), None).unwrap();
+        let passage =
+            build_passage("John 3:16", &rows, &BibleOptions::default(), None, &mut Asking::nothing()).unwrap();
         let (_, slide) = passage.slide(0).unwrap();
         assert_eq!(slide.objects.len(), 2);
         let main_box = slide.text_for(&Role::primary()).unwrap();
         assert!(main_box.starts_with("For God so loved") && main_box.ends_with("\nJohn 3:16"), "{main_box}");
         // A translation sent nowhere is left off the slide.
         let rows = self::rows(&mut shelf, &[("kjv", main(), None), ("syn", None, None)]);
-        let passage = build_passage("John 3:16", &rows, &BibleOptions::default(), None).unwrap();
+        let passage =
+            build_passage("John 3:16", &rows, &BibleOptions::default(), None, &mut Asking::nothing()).unwrap();
         assert_eq!(passage.slide(0).unwrap().1.objects.len(), 1);
     }
 
@@ -2464,7 +2765,9 @@ mod tests {
         let chosen = theme.templates[0].id;
         // One language, on the template for two: the slide still uses the one it names.
         let one = rows(&mut shelf, &[("kjv", main(), reference())]);
-        let passage = build_passage("John 3:16-17", &one, &BibleOptions::default(), Some(chosen)).unwrap();
+        let passage =
+            build_passage("John 3:16-17", &one, &BibleOptions::default(), Some(chosen), &mut Asking::nothing())
+                .unwrap();
         for (_, slide) in passage.slides() {
             assert_eq!(slide.template, Some(chosen));
             assert_eq!(theme.template_for(slide).map(|template| template.id), Some(chosen));
@@ -2477,13 +2780,19 @@ mod tests {
         let mut shelf = Shelf::shipped();
         let rows = rows(&mut shelf, &[("kjv", main(), reference())]);
         // A chapter past the end of the book is read as its last chapter.
-        let last = build_passage("John 99", &rows, &BibleOptions::default(), None).unwrap();
+        let last = build_passage("John 99", &rows, &BibleOptions::default(), None, &mut Asking::nothing()).unwrap();
         assert!(last.title.starts_with("John 21"), "{}", last.title);
         assert!(
-            build_passage("John 3:99", &rows, &BibleOptions::default(), None).unwrap_err().contains("no such verses")
+            build_passage("John 3:99", &rows, &BibleOptions::default(), None, &mut Asking::nothing())
+                .unwrap_err()
+                .contains("no such verses")
         );
-        assert!(build_passage("Nobody 1:1", &rows, &BibleOptions::default(), None).unwrap_err().contains("No book"));
-        assert!(build_passage("John 3:16", &[], &BibleOptions::default(), None).is_err());
+        assert!(
+            build_passage("Nobody 1:1", &rows, &BibleOptions::default(), None, &mut Asking::nothing())
+                .unwrap_err()
+                .contains("No book")
+        );
+        assert!(build_passage("John 3:16", &[], &BibleOptions::default(), None, &mut Asking::nothing()).is_err());
     }
 
     #[test]

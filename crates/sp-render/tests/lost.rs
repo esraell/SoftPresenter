@@ -2,7 +2,7 @@
 
 use std::panic::catch_unwind;
 
-use sp_render::{device_lost, drawing, panic_is_the_loss, set_device_lost, unless_lost};
+use sp_render::{device_lost, drawing, lost_from_now_on, panic_is_the_loss, set_device_lost, unless_lost};
 
 #[test]
 fn a_panic_is_only_a_picture_not_drawn_while_the_device_is_lost() {
@@ -34,4 +34,13 @@ fn a_panic_is_only_a_picture_not_drawn_while_the_device_is_lost() {
     });
     assert_eq!(met, None);
     drawing(|| assert!(!panic_is_the_loss(), "a drawing begun with the new device"));
+
+    // What listens for a device's errors knows of its own device's loss, and of no other's.
+    let first = lost_from_now_on();
+    assert!(!first());
+    set_device_lost(true);
+    assert!(first());
+    set_device_lost(false);
+    let second = lost_from_now_on();
+    assert!(first() && !second(), "the first stays lost, and the second is there");
 }

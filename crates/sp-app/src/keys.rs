@@ -323,7 +323,7 @@ pub fn frame(ctx: &egui::Context, state: &mut HomeState, voxlive: bool) -> Optio
         || state.choosing_input.is_some()
         || state.move_offer.is_some()
         || !state.bible.options.details.is_empty()
-        || state.alert_open()
+        || state.list_covered()
         || state.setup.is_some()
         || (state.typing_in_find() && !state.preferences_open)
         || state.settings_dialog_open()

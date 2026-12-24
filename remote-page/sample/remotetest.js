@@ -33,6 +33,42 @@
     click('tab:Stage'); ok('a tab whose state isn’t sent yet says so, and shows nothing of the sample', /next step/.test(q('#tabbody').textContent) && !q('#tabbody [data-a^="stageLay:"]')); click('tab:Timers');
     ok('nothing half-drawn', seams(document.body).length === 0);
   });
+  // A passage's slides change in number when the theme does, or when its split comes late: they are read again, and a tap says
+  // what it was counted in, so the app never answers it with another verse.
+  await run('A passage split another way', async () => {
+    const P = REMOTE.parts.playlist, uid = '0a0a0a0a-0000-4000-8000-0000000000e8', num = P.items.length + 1, sock = REMOTE.socket, sent = [];
+    const items = [...P.items, { item: num, uid, kind: 'passage', title: 'Esther 8:9-10', text: 'Esther 8:9-10', missing: false }];
+    let parts = 1, still = 1;
+    const take = parts => remoteTake({ type: 'change', version: REMOTE.version + 1, parts });
+    // the app's own version and the one each part changed at, which this page may not have heard of yet: a go naming a part changed since is refused
+    const app = { playlist: 0, passages: 0 }, moves = part => { app[part] = REMOTE.version + 1; };
+    const refused = m => ((m.expect || {}).parts || []).filter(part => !(part in app) || app[part] > m.expect.version);
+    sock.send = text => { const m = JSON.parse(text), a = m.args || []; sent.push(m);
+      if (a[0] === 'go' && a[2] === uid) { const moved = refused(m); m.passed = !moved.length; return sock.emit(JSON.stringify({ type: 'reply', id: m.id, reply: moved.length ? { ok: false, text: 'That changed since this page last showed it. Look again, then try.', data: { moved } } : { ok: true, text: '' } })); }
+      if (a[0] === 'slides' && a[1] === 'item' && +a[2] === num && still) { still--; return sock.emit(JSON.stringify({ type: 'reply', id: m.id, reply: { ok: false, text: 'The slides of Esther 8:9-10 are still being made; try again in a moment.' } })); }
+      if (a[0] === 'slides' && a[1] === 'item' && +a[2] === num) return sock.emit(JSON.stringify({ type: 'reply', id: m.id, reply: { ok: true, text: '', data: [...Array(parts).fill('Esther 8:9'), 'Esther 8:10'].map((group, n) => ({ slide: n + 1, group, words: `${group}, part ${n + 1}` })) } }));
+      return FixtureSocket.prototype.send.call(sock, text); };
+    const deck = () => deckByKey('ru' + uid), tap = async (key, n) => { const at = sent.length; go(key, n); await wait(5); return sent.slice(at).find(m => m.args[0] === 'go'); };
+    try {
+      take({ playlist: { ...P, items }, passages: { split: 3 } });
+      ok('its slides are read, asked for again while the app is still splitting it', await until(() => deck() && deck().slides.length === 2) && still === 0);
+      const old = await tap('ru' + uid, 1);
+      ok('a tap on verse 10 is a go for slide 2, and says which state of the passages it was counted in', old && old.args.join(' ') === `go --aim ${uid} 2` && !!old.expect && old.expect.version === REMOTE.version && old.expect.epoch === REMOTE.epoch && old.expect.parts.join() === 'passages');
+      ok('and goes through', old && old.passed);
+      // a song is up and verse 9 is tapped, and before the page hears of it verse 10; Clear, then a verse; another item put up by somebody else
+      moves('playlist'); const quick = [await tap('ru' + uid, 0), await tap('ru' + uid, 1)];
+      ok('two quick taps both go through, whatever else is on screen by then', quick.every(m => m && m.passed));
+      take({ playlist: { ...P, items, live_item: num } }); ok('another item on screen leaves its slides as they are', deck().slides.length === 2);
+      take({ playlist: { ...P, items, live_item: null } }); ok('and so does Clear', deck().slides.length === 2);
+      moves('passages'); const late = await tap('ru' + uid, 1); ok('a tap just after a new split, not yet heard of, is refused', late && !late.passed);
+      parts = 3; take({ passages: { split: 4 } });
+      ok('split another way, the old slides are gone at once', deck().slides.length !== 2);
+      ok('and are read again', await until(() => deck().slides.length === 4));
+      const now = await tap('ru' + uid, 3); ok('verse 10 is slide 4 now', now && now.args.join(' ') === `go --aim ${uid} 4` && now.passed && now.expect.version > old.expect.version);
+      const song = await tap(HK(), 0); ok('a song’s slide is asked for as ever', song && !song.expect);
+    } finally { delete sock.send; remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { playlist: P, passages: null, live: REMOTE.parts.live } }); state.openItem = HK(); render(); await wait(60); }
+  });
+
   await run('The sample’s other answers', async () => {
     const at = n => REMOTE.slides.get(playlist().items[n - 1].song);
     ok('Morning Hills has slides of its own', await until(() => !!at(3)) && at(3).slides.length === 4);
@@ -264,6 +300,30 @@
     i = REMOTE.sent.length; click('.pg-ctx [data-a="video:mute"]'); ok('which goes to the app as the video’s mute', sentSince(i).includes('video mute on'));
     remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { bin: was.bin, media: was.media } }); await wait(60);
     ok('and nothing is left of them after', !state.mediaOn && !q('#vSeek') && !q('#mediaCountdown'));
+  });
+  await run('AirPlay is a video input', async () => {
+    const wasBin = REMOTE.parts.bin, wasInputs = REMOTE.parts.inputs, wasAsks = REMOTE.parts.notices, how = 'On the iPhone: Control Center, Screen Mirroring, Youth Hall';
+    const change = parts => remoteTake({ type: 'change', version: REMOTE.version + 1, parts });
+    const air = more => ({ ndi: 'none', sources: [{ id: 'in0air', source: 'AirPlay', name: 'AirPlay', computer: '', airplay: true }], airplay: { on: true, how, device: null, ...more } });
+    const tile = q => document.querySelector('.clip[data-a="media:airtile"]' + (q ? ' ' + q : '')), text = () => tile().textContent;
+    try {
+      change({ inputs: air({ on: false }) }); let i = REMOTE.sent.length; A.addInput([]); await wait(20);
+      ok('it is offered beside the others, without NDI too, and is no NDI source', all('#sheet .ndi-card').length === 1 && /AirPlay.*iPhone, iPad or Mac screen/.test(q('#sheet .ndi-card').textContent) && !NDI_SOURCES.length);
+      click('inputPick:in0air'); ok('and a click adds its tile', sentSince(i).includes('media input add in0air') && !state.sheet);
+      change({ bin: { ...wasBin, items: [...((wasBin || {}).items || []), { id: 'airtile', number: 92, name: 'AirPlay', kind: 'picture', poster: null, input: { id: 'in0air', name: 'AirPlay', computer: '' } }] } });
+      ok('switched off, the tile says so', /AirPlay is off/.test(text()) && !tile('.ap-how') && tile().classList.contains('ndi-off'));
+      change({ inputs: air({}) }); ok('on, it says how to show a screen', tile('.ap-how').textContent === how && /Waiting for a device/.test(text()));
+      change({ inputs: air({ device: 'Anna’s <b>iPhone</b>' }) }); ok('and then whose screen it is, as plain text', /Anna’s <b>iPhone<\/b>/.test(text()) && !tile('b') && !tile('.ap-how') && !tile().classList.contains('ndi-off'));
+      i = REMOTE.sent.length; click('media:airtile'); ok('a click shows it, like any other input', sentSince(i).some(x => /^media show /.test(x)));
+      change({ notices: [{ id: 31, kind: 'ask', text: 'Anna’s iPhone wants to show its screen.', actions: [{ id: 'mirror:allow', label: 'Allow' }, { id: 'mirror:deny', label: 'Don’t Allow' }] }] });
+      const asked = () => { const box = document.createElement('div'); put(box, html`${remoteAsks()[0].html || remoteAsks()[0].text}`); return box.textContent; };
+      ok('at an ordinary computer a device that asks is let in there, and no button says otherwise', remoteAsks().length === 1 && !remoteAsks()[0].actions.length && /decided at the computer/.test(asked()));
+      change({ inputs: air({ let_in: true }) }); ok('at a room’s own box a device that asks can be answered from here', remoteAsks().length === 1 && remoteAsks()[0].actions.map(x => x[0]).join('|') === 'Allow|Don’t Allow');
+      const warns = () => /will show at once/.test(asked());
+      ok('with nothing up that would show it, nothing more is said', !warns());
+      change({ inputs: air({ let_in: true, at_once: true }) }); ok('with an AirPlay box on the screens it says before the tap that the picture shows at once', warns());
+      i = REMOTE.sent.length; A.remoteAnswer(['31', 'mirror:allow']); ok('and the answer goes to the app', sentSince(i).join('|') === 'notices answer 31 mirror:allow');
+    } finally { change({ bin: wasBin, inputs: wasInputs || { ndi: 'looking', sources: [] }, notices: wasAsks || [] }); if (state.sheet) closeSheet(); }
   });
   await run('What the app’s test of the page found (14 December)', async () => {
     const was = { bin: REMOTE.parts.bin, media: REMOTE.parts.media, messages: REMOTE.parts.messages, live: REMOTE.parts.live }, none = { announcements: null, media_playlist: null, showing: null, video: null };

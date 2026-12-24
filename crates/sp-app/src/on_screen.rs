@@ -12,6 +12,8 @@
 //! Clear All takes off, and once it has, nothing is on screen. A screen switched off doesn't make
 //! what is on it not count.
 
+use std::time::{Duration, Instant};
+
 use crate::i18n::{t, tf};
 
 /// A kind of thing that can be on the screens, in the order a list of them names them.
@@ -271,7 +273,38 @@ pub fn clear_asked(state: &mut crate::home::HomeState) -> bool {
     std::mem::take(&mut state.clear_all_asked) | state.ndi_download.take_clear_asked()
 }
 
+/// With nothing on the screens for this long, no service is taken to be running: between two songs, or
+/// in a prayer, they are empty for less.
+const NO_SERVICE_AFTER: Duration = Duration::from_secs(10 * 60);
+
+/// When something was last on the screens, noted each pass of the window's loop.
+#[derive(Default)]
+pub struct LastUp {
+    up: bool,
+    at: Option<Instant>,
+}
+
+impl LastUp {
+    /// Notes whether something is up at `now`.
+    pub fn note(&mut self, up: bool, now: Instant) {
+        if up || self.up {
+            self.at = Some(now);
+        }
+        self.up = up;
+    }
+
+    /// Whether a service may be running: something is up, or was a short while ago.
+    pub fn lately(&self, now: Instant) -> bool {
+        self.up || self.at.is_some_and(|at| now.saturating_duration_since(at) < NO_SERVICE_AFTER)
+    }
+}
+
 impl crate::App {
+    /// Notes what is on the screens, for [`LastUp`]; each pass of the window's loop does.
+    pub(crate) fn note_on_screen(&mut self) {
+        self.last_up.note(!self.on_screen().is_empty(), Instant::now());
+    }
+
     /// What is on the screens now, by kind: this module's one answer. Cheap enough for every
     /// pass of the window's loop: a few looks, and the stage layout's pages only while a page
     /// is on the screens.
@@ -469,5 +502,20 @@ mod tests {
         // The stage layout's own, which Clear All leaves, as it leaves the stage's clock.
         assert!(!web_page([("https://clock.example.org 1920x1080", true)].into_iter(), &stage));
         assert!(!web_page(std::iter::empty(), &stage));
+    }
+
+    #[test]
+    fn the_screens_are_empty_between_two_songs_and_a_service_still_runs() {
+        let began = Instant::now();
+        let at = |minutes: u64| began + Duration::from_secs(minutes * 60);
+        let mut last = LastUp::default();
+        last.note(false, at(0));
+        assert!(!last.lately(at(0)), "nothing has been shown");
+        last.note(true, at(1));
+        assert!(last.lately(at(60)), "it is still up");
+        // Up until the pass that finds it gone, however long ago the pass before was.
+        last.note(false, at(60));
+        last.note(false, at(65));
+        assert!(last.lately(at(69)) && !last.lately(at(70)));
     }
 }

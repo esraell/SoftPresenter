@@ -95,6 +95,12 @@ pub fn app_part(language: Language) -> Value {
     json!({"language": language.code(), "format": crate::i18n::number_format(language)})
 }
 
+/// What a page counts the slides of the playlist's passages by: its number goes up when they may be
+/// others than it has read (`BiblePage::slides_changed`), and only then.
+pub fn passages_part(bible: &crate::home::BiblePage) -> Value {
+    json!({"split": bible.slides_changed()})
+}
+
 fn undo_part(history: &crate::ShowHistory, pending: &[crate::removed::Removed], editing: bool) -> Value {
     let next = |redo| {
         let step = match pending.last() {
@@ -470,6 +476,7 @@ impl crate::App {
             ndi_media: None,
             announcement: None,
             waiting: None,
+            placement: sp_render::Placement::default(),
         };
         let Some(texture) = running.thumbs.draw_alone(&running.gpu, &layers, &theme)? else { return Ok(None) };
         let (device, queue) = (running.gpu.device.clone(), running.gpu.queue.clone());
@@ -491,6 +498,7 @@ impl crate::App {
             ("app", app_part(crate::i18n::current())),
             ("live", self.remote_live(live_item)),
             ("playlist", self.remote_playlist(live_item)),
+            ("passages", self.running.as_ref().map_or(Value::Null, |r| passages_part(&r.home_state.bible))),
             ("media", self.remote_media()),
             ("audio", self.remote_audio()),
             ("timers", self.remote_timers()),
@@ -730,6 +738,11 @@ impl crate::App {
                 "announcements": self.announcing.is_some(),
             },
             "test_pattern": state.and_then(|s| s.test_pattern).map(|pattern| format!("{pattern:?}")),
+            // The wall test picture, on every screen (`screen` null) or one; null while it is off.
+            "wall_test": state.and_then(|s| s.wall_test).map(|test| match test {
+                crate::wall_test::WallTest::All => json!({"screen": null}),
+                crate::wall_test::WallTest::One(screen) => json!({"screen": screen}),
+            }),
             "stage_message": state.map(|s| json!({"text": s.stage_message, "on": s.stage_message_live})),
             "captions": on_screen.is_some_and(|at| at.presentation == self.voxlive_slot),
             "version_id": version_on,
@@ -1867,6 +1880,18 @@ mod tests {
         let lookup = "self.item_live_number()";
         assert_eq!(parts.matches(lookup).count(), 1);
         assert!(!live.contains(lookup) && !playlist.contains(lookup));
+    }
+
+    /// A page's tap on a passage's slide names `passages` in its `expect`: a part of its own, so
+    /// that another item going on screen doesn't refuse the tap, and sent in the same change as the
+    /// playlist, not with the slow parts.
+    #[test]
+    fn the_passages_slides_have_a_part_of_their_own_beside_the_playlist() {
+        let source = include_str!("state.rs");
+        let parts = body_of(source, "fn remote_parts(");
+        let slow = parts.find("for name in slow").expect("the slow parts");
+        assert!(parts.find("(\"passages\", ").is_some_and(|at| at < slow));
+        assert!(!body_of(source, "fn remote_playlist(").contains("bible"));
     }
 
     /// What the loop does about the state for pages is run by the app's event loop, which a test

@@ -572,6 +572,7 @@ mod tests {
         "object.build",
         "screen.add",
         "screen.add-ndi",
+        "screen.add-stream",
         "screen.set",
         "screen.set-ndi",
         "screen.voxlive",
@@ -681,11 +682,14 @@ mod tests {
         // parse the files, packs and presentations, on threads of their own; `song export`
         // writes a pack in the background; `song reload` (both shapes) takes what the file says
         // when it is read, after the library's writer has written what it holds (`&mut`).
-        // (`song keep` is on plan and apply.)
-        (Area::Import, 8),
+        // (`song keep` is on plan and apply.) `songs find --undo`: which songs are as the import
+        // wrote them is told from their files, on a thread of its own.
+        (Area::Import, 9),
         // `update check` and `update install`: what a check finds, and whether the version ready
-        // can go in, are known only once they are tried.
-        (Area::Updates, 2),
+        // can go in, are known only once they are tried. `update put-back` and `update go-back`
+        // put files back and start the app again: whether the copy or the version before is
+        // whole is known only once it is read.
+        (Area::Updates, 4),
         // `remote on|off`, `port`, `listen` and `certificate new`, `overlays on|off` and `overlays
         // port`: whether the port opens is known only once it is tried, and `certificate new`
         // makes a key. `overlays logo` and `overlays custom example` read and write files, and

@@ -21,6 +21,8 @@ use crate::i18n::{t, tf, tk, tn, ts};
 use crate::icons::{self, Icon};
 use crate::kit;
 use crate::quick_help::Hint;
+use crate::small_window::RIGHT_INSET;
+pub use crate::song_search::listed_songs;
 use crate::timers::Timer;
 
 // A dark, quiet window built like a piece of equipment: greys in steps, each thing that sits on
@@ -90,15 +92,24 @@ pub const SCREEN_DIM: Color32 = Color32::from_rgb(0xa3, 0xa3, 0x9c);
 fn layer_name(ui: &egui::Ui, key: &'static str, english: &'static str, room: f32) -> (String, f32) {
     let fits = |words: &str| {
         let wide_at = |size: f32| spaced(ui, words, fixed_bold(size), TEXT, 0.6).size().x;
-        kit::fitting_size(wide_at, LAYER_NAME, LAYER_NAME_LEAST, room)
+        // In a window drawn smaller the name is set larger, to read as it does at 100%.
+        let (usual, least) = layer_name_sizes(ui);
+        kit::fitting_size(wide_at, usual, least, room)
     };
     let usual = t(key, english).to_uppercase();
     if let Some(size) = fits(&usual) {
         return (usual, size);
     }
     let short = ts(key, english).to_uppercase();
-    let size = fits(&short).unwrap_or(LAYER_NAME_LEAST);
+    let size = fits(&short).unwrap_or(layer_name_sizes(ui).1);
     (short, size)
+}
+
+/// The size a layer key's name is usually set at, and the least: as large on the screen in a
+/// window drawn smaller as they are at 100% (`small_window::key_text`).
+fn layer_name_sizes(ui: &egui::Ui) -> (f32, f32) {
+    let set = |size: f32| crate::small_window::key_text(ui.ctx(), size);
+    (set(LAYER_NAME), set(LAYER_NAME_LEAST))
 }
 
 /// How Clear All is drawn, by how lit it is (1 while anything shows): its face and the edge it
@@ -1325,7 +1336,7 @@ fn screens_key(ui: &egui::Ui, bar: Rect, right: f32, id: &str, name: &str, on: b
     const LAMP: f32 = 7.0;
     const BETWEEN: f32 = 8.0;
     const RIGHT: f32 = 12.0;
-    let font = fixed_bold(11.0);
+    let font = fixed_bold(crate::small_window::key_text(ui.ctx(), 11.0));
     let name = name.to_uppercase();
     let name_wide = spaced(ui, &name, font.clone(), TEXT, 0.66).size().x;
     let (on_word, off_word) =
@@ -1427,7 +1438,7 @@ fn timers_on_screen(show: &Show, state: &HomeState) -> HashSet<sp_model::Uuid> {
                 let layout = stage::layout_for(&state.stage_layouts, screen.stage_layout);
                 ids.extend(stage::objects(&layout).iter().filter_map(|object| linked_timer(object, &state.timers)));
             }
-            Kind::Audience if show.output_enabled() && state.test_pattern.is_none() && screen.look.key_of.is_none() => {
+            Kind::Audience if show.output_enabled() && !state.test_covers_all() && screen.look.key_of.is_none() => {
                 messages |= screen.look.messages;
                 props |= screen.look.props;
                 slides |= screen.look.slides && (screen.look.voxlive || !captions);
@@ -1757,6 +1768,7 @@ fn toolbar_at(
         if clicked_by_pointer(&pressed) {
             commands.push(Command::SetOutputEnabled(!on));
         }
+        crate::home::point_out(ui, state, crate::ready::Control::Audience, pressed.rect, 9.0);
 
         // Stop assistants, left of Audience, only while AI assistants have full control (Settings
         // › AI assistants): one press ends it for every assistant at once, as Revoke does there.
@@ -2780,6 +2792,9 @@ struct ListRow<'a> {
     flash: Option<Flash>,
     /// What a click on it does, for Quick Help (under its whole title when that is cut short).
     hint: &'a str,
+    /// A line of its words, said under its title while the pointer rests on it: where the filter
+    /// found what is typed.
+    line: Option<&'a str>,
 }
 
 /// How far apart a title's lines are, and the room above and below them in a row.
@@ -2959,6 +2974,10 @@ fn row_shape(ctx: &egui::Context, look: &ListRow, width: f32) -> RowShape {
         _ if cut => Some(look.title.to_owned()),
         _ => None,
     };
+    let hover = match look.line {
+        Some(line) => Some(format!("{}\n{line}", hover.as_deref().unwrap_or(look.title))),
+        None => hover,
+    };
     let mut shape = RowShape { title: title_galley, lines, tag, hover, left, room, height: LIST_ROW };
     let pill = look.version.is_some();
     shape.height = if pill && shape.block_lines() == 1 {
@@ -3075,75 +3094,102 @@ fn list_row(ui: &mut egui::Ui, look: &ListRow) -> (egui::Response, Rect) {
 }
 
 /// How tall each song's row is in the song list and where each starts, kept from frame to
-/// frame: a title is laid out again only when the songs, the libraries (which give the tag
-/// in All Songs) or the list's width change.
+/// frame. Only the rows in view are laid out to know it: one that hasn't been in view since the
+/// list took its width counts as a row of one line, until it comes into view.
 #[derive(Default, Clone)]
 struct SongRowHeights {
-    key: Option<(usize, u32, bool, u64, u64)>,
-    /// Each listed song's row height.
-    heights: Vec<f32>,
+    width: f32,
+    list: Option<Arc<crate::kept::SongList>>,
+    /// The height of each song's row laid out so far, by the song's place among the songs.
+    known: HashMap<usize, f32>,
     /// Where each row starts, from the top of the list, and at the end where the list ends.
     tops: Vec<f32>,
 }
 
 impl SongRowHeights {
-    fn update(
-        &mut self,
-        ctx: &egui::Context,
-        show: &Show,
-        state: &HomeState,
-        list: &Arc<crate::kept::SongList>,
-        width: f32,
-    ) {
-        use std::hash::{Hash, Hasher};
-        let in_library = state.library_shown.is_some();
-        // Which library names a song in All Songs: all the keys, hashed, so a song moved from
-        // one library to another is noticed.
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        if !in_library {
-            for library in &state.libraries {
-                library.name.hash(&mut hasher);
-                library.songs.hash(&mut hasher);
-            }
+    /// The heights of this list's rows, this wide.
+    fn follow(&mut self, list: &Arc<crate::kept::SongList>, width: f32) {
+        let same_width = self.width.to_bits() == width.to_bits();
+        if !same_width {
+            self.width = width;
+            self.known.clear();
         }
-        // The list by what it holds, never by where it lives: a list made again can land where
-        // an old one was, and its heights would then be taken for the old list's.
-        list.shown.hash(&mut hasher);
-        let key = (list.shown.len(), width.to_bits(), in_library, hasher.finish(), state.lists.songs.epoch());
-        if self.key != Some(key) {
-            let mut first_library: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
-            if !in_library {
-                for library in state.libraries.iter().rev() {
-                    for song in &library.songs {
-                        first_library.insert(song.as_str(), library.name.as_str());
-                    }
-                }
-            }
-            self.heights = list
-                .shown
-                .iter()
-                .map(|index| {
-                    let Some(song) = show.presentations().get(*index) else { return 0.0 };
-                    let tag = state.song_keys.get(*index).and_then(|key| first_library.get(key.as_str()).copied());
-                    let look = ListRow {
-                        title: song.title.as_str(),
-                        tag,
-                        count: Some(song.slide_count()),
-                        ..ListRow::default()
-                    };
-                    row_shape(ctx, &look, width).height
-                })
-                .collect();
-            self.key = Some(key);
+        if !same_width || !self.list.as_ref().is_some_and(|had| Arc::ptr_eq(had, list)) {
+            self.list = Some(Arc::clone(list));
+            self.place();
         }
+    }
+
+    /// Works out where each row starts.
+    fn place(&mut self) {
         self.tops.clear();
-        self.tops.reserve(self.heights.len() + 1);
         let mut at = 0.0;
-        for height in &self.heights {
+        for song in self.list.iter().flat_map(|list| &list.shown) {
             self.tops.push(at);
-            at += height;
+            at += self.known.get(song).copied().unwrap_or(LIST_ROW);
         }
         self.tops.push(at);
+    }
+
+    /// Lays out the rows that show with the list scrolled to `offset` in `high`, and says whether
+    /// any was of another height than counted: the rows after it have then moved.
+    fn lay_out(&mut self, ctx: &egui::Context, show: &Show, offset: f32, high: f32) -> bool {
+        let Some(list) = self.list.clone() else { return false };
+        let (first, end) = self.in_view(offset, high);
+        let mut moved = false;
+        for (row, at) in list.shown.iter().enumerate().take(end).skip(first) {
+            let Some(song) = show.presentations().get(*at) else { continue };
+            let look = ListRow {
+                title: song.title.as_str(),
+                tag: list.tag(row),
+                count: Some(song.slide_count()),
+                ..ListRow::default()
+            };
+            let height = row_shape(ctx, &look, self.width).height;
+            let counted = self.known.insert(*at, height).unwrap_or(LIST_ROW);
+            moved |= counted.to_bits() != height.to_bits();
+        }
+        if moved {
+            self.place();
+        }
+        moved
+    }
+
+    /// The rows that show with the list scrolled to `offset` in `high` (see [`rows_in_view`]).
+    fn in_view(&self, offset: f32, high: f32) -> (usize, usize) {
+        rows_in_view(&self.tops, Rect::from_min_size(pos2(0.0, offset), vec2(1.0, high)))
+    }
+
+    /// Where a row starts and ends.
+    fn row(&self, row: usize) -> (f32, f32) {
+        let at = |row: usize| self.tops.get(row).copied().unwrap_or_default();
+        (at(row), at(row + 1))
+    }
+
+    /// Where to scroll the list, which is at `offset` now, with the rows that show there laid out:
+    /// to have the row `to` in sight, or, with none, so that the rows in view stay where they are
+    /// when the one partly above them turns out taller.
+    fn settle(&mut self, ctx: &egui::Context, show: &Show, offset: f32, high: f32, to: Option<usize>) -> f32 {
+        let mut offset = offset;
+        // Each turn lays out rows not laid out before, or is the last.
+        loop {
+            if let Some(row) = to {
+                let (top, bottom) = self.row(row);
+                if top < offset {
+                    offset = top;
+                } else if bottom > offset + high {
+                    offset = bottom - high;
+                }
+            }
+            let (first, _) = self.in_view(offset, high);
+            let (top, bottom) = self.row(first);
+            if !self.lay_out(ctx, show, offset, high) {
+                return offset;
+            }
+            if to.is_none() && top < offset {
+                offset += self.row(first).1 - bottom;
+            }
+        }
     }
 }
 
@@ -3620,11 +3666,13 @@ fn left_foot(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &m
         let list = listed_songs(show, state);
         list.songs > 0 && list.songs < list.total
     };
-    if !kinds {
+    if !kinds && !state.song_lists.waiting {
         state.list_kind = crate::kept::ListKind::All;
     }
     let row_high = |there: bool| if there { 26.8 + 8.0 } else { 0.0 };
-    let height = 8.0 + row_high(kinds) + row_high(library) + 30.0 + 10.0 + 32.0;
+    // A playlist's row for "Ready for the service?" is as tall as a library's Order row, so the
+    // foot keeps its height from one to the other.
+    let height = 8.0 + row_high(kinds) + row_high(true) + 30.0 + 10.0 + 32.0;
     let foot = egui::Panel::bottom("left foot")
         .resizable(false)
         .show_separator_line(false)
@@ -3715,6 +3763,13 @@ fn left_foot(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &m
                 "Add a presentation, a Bible passage, a header, a placeholder or media to this playlist.",
             ));
             egui::Popup::menu(&button).show(|ui| add_to_playlist_menu(ui, show, state, commands));
+            let ready = Rect::from_min_size(pos2(area.min.x, top + 30.0 + 8.0), vec2(area.width(), 26.8));
+            let id = ui.scope_id().with("ready for the service");
+            let button = labelled_button(ui, ready, id, crate::home::ready_name(), Some(Icon::Check), false);
+            if button.hint(crate::home::ready_hint()).clicked() {
+                state.ready_sheet = crate::home::ReadySheet::open(state, state.services.front_at());
+            }
+            top += 26.8 + 8.0;
         }
         // The filter: a round field, a step lighter than the panel.
         let field = Rect::from_min_size(pos2(area.min.x, top + 30.0 + 10.0), vec2(area.width(), 32.0));
@@ -3734,7 +3789,10 @@ fn left_foot(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &m
                 )
             })
             .inner
-            .hint(t("quickhelp.left.filter", "Type to show only the items whose names have these letters."));
+            .hint(t(
+                "quickhelp.left.filter",
+                "Type a number, or words of a title or a song in any order. In a playlist, only titles are searched.",
+            ));
         if typed.has_focus() {
             ui.painter().rect_stroke(field, 16.0, Stroke::new(1.5, TEXT_FAINT), StrokeKind::Inside);
         }
@@ -4073,11 +4131,15 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
                 ui.close();
             }
             if ui
-                .button(t("left.export", "Export\u{2026}"))
+                .button(t("left.playlist.take", "Take to Another Computer\u{2026}"))
                 .hint(t("left.export.hint", "Save the playlist and its songs as a song pack"))
                 .clicked()
             {
                 state.export_request = Some(crate::home::ExportRequest::Playlist(index));
+                ui.close();
+            }
+            if ui.button(crate::home::ready_name()).hint(crate::home::ready_hint()).clicked() {
+                state.ready_sheet = crate::home::ReadySheet::open(state, index);
                 ui.close();
             }
             ui.separator();
@@ -4330,65 +4392,6 @@ fn library_of<'a>(state: &'a HomeState, key: &str) -> Option<&'a str> {
     state.libraries.iter().find(|library| library.has(key)).map(|library| library.name.as_str())
 }
 
-/// The songs the left column lists: how many the library (or All Songs) has, and those whose
-/// titles have what is typed in the filter, by their place among the songs, in the order
-/// chosen. A library's own order is the order it lists its songs in (a songbook's by number),
-/// whatever order the songs were loaded in; All Songs' is the order the songs are in.
-fn song_list(show: &Show, state: &HomeState, library: Option<&crate::libraries::Library>) -> crate::kept::SongList {
-    let hidden = state.hidden_slots();
-    let listed = |index: usize| !hidden.contains(&index) && !state.removed_songs.contains(&index);
-    // The songs in the library shown, each with its place in it, found once with a map rather
-    // than row by row.
-    let in_library: Option<std::collections::HashMap<usize, usize>> = library.map(|library| {
-        let mut places = std::collections::HashMap::with_capacity(library.songs.len());
-        for (place, key) in library.songs.iter().enumerate() {
-            places.entry(key.as_str()).or_insert(place);
-        }
-        state.song_keys.iter().enumerate().filter_map(|(at, key)| Some((at, *places.get(key.as_str())?))).collect()
-    });
-    let mut total = 0;
-    let mut shown = Vec::new();
-    let filter = crate::home::TitleFilter::new(&state.filter);
-    let number = crate::home::NumberTyped::new(&state.filter);
-    let found = |title: &str| {
-        filter.matches(title) || number.as_ref().is_some_and(|number| number.place(title, false).is_some())
-    };
-    let mut songs = 0;
-    for (index, song) in show.presentations().iter().enumerate() {
-        if listed(index) && in_library.as_ref().is_none_or(|places| places.contains_key(&index)) {
-            total += 1;
-            let is_song = crate::kept::is_song(song);
-            songs += usize::from(is_song);
-            if state.list_kind.lists(is_song) && found(&song.title) {
-                shown.push(index);
-            }
-        }
-    }
-    if let Some(places) = &in_library {
-        shown.sort_by_key(|at| places.get(at).copied());
-    }
-    state.song_order.sort(show, &mut shown);
-    // In the list's own order, a copy made this run comes just after its original.
-    if state.song_order == crate::kept::SongOrder::Listed {
-        for (copy, original) in &state.copies {
-            if let (Some(from), true) = (shown.iter().position(|at| at == copy), shown.contains(original)) {
-                shown.remove(from);
-                let after = shown.iter().position(|at| at == original).map_or(shown.len(), |at| at + 1);
-                shown.insert(after, *copy);
-            }
-        }
-    }
-    // A number typed in the filter lists the songs it finds by their number first (the list
-    // is of one library, or of all with none in front).
-    if let Some(number) = &number {
-        let titles = show.presentations();
-        crate::home::NumberTyped::order(&mut shown, |at| {
-            titles.get(*at).and_then(|song| number.place(&song.title, false))
-        });
-    }
-    crate::kept::SongList { total, shown, songs }
-}
-
 /// What a song's menu asked for that changes a playlist: songs (by their places among the
 /// songs: this one, or those picked with it) added to the playlist in front, or to another
 /// playlist (`None` for a new one).
@@ -4534,37 +4537,6 @@ pub fn said_again(again: &[&str], added: usize, list: &str) -> Option<String> {
     }
 }
 
-/// The songs the left column lists for the library chosen (or every song, with none chosen),
-/// in the order chosen and through the filter. A library chosen that has gone is let go. The
-/// list is made again only when the songs, the library shown, the filter or the order change,
-/// so a library of thousands of songs doesn't slow every frame.
-pub fn listed_songs(show: &Show, state: &mut HomeState) -> std::sync::Arc<crate::kept::SongList> {
-    let library = state.library_shown.and_then(|id| state.libraries.iter().position(|library| library.id == id));
-    if library.is_none() {
-        state.library_shown = None;
-    }
-    let epoch = state.lists.songs.epoch();
-    let songs_of =
-        |at: Option<usize>| at.and_then(|at| state.libraries.get(at)).map(|library| library.songs.as_slice());
-    let order = state.song_order;
-    let kind = state.list_kind;
-    let kept = state.lists.song_list.get(|(made_in, made_of, filter, in_order, of_kind)| {
-        *made_in == epoch
-            && made_of.as_deref() == songs_of(library)
-            && *filter == state.filter
-            && *in_order == order
-            && *of_kind == kind
-    });
-    match kept {
-        Some(list) => list,
-        None => {
-            let made = song_list(show, state, library.and_then(|at| state.libraries.get(at)));
-            let made_of = songs_of(library).map(<[String]>::to_vec);
-            state.lists.song_list.keep((epoch, made_of, state.filter.clone(), order, kind), made)
-        }
-    }
-}
-
 /// The library's song files that couldn't be read at start, after the songs of the list: those
 /// the library shown has (all of them in All Songs) that the filter lets through, each a faint
 /// row marked "can't be read". Pointing at one says why, always; a click says it in a cue under
@@ -4629,12 +4601,18 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
     crate::file_drop::offer(ui, state, crate::file_drop::Place::onto(list, target.clone()).where_songs_land());
     let (pointer, mods, down) =
         ui.input(|input| (input.pointer.interact_pos(), input.modifiers, input.pointer.primary_down()));
+    state.song_lists.place = Some(list);
+    // A list on its way: what waits to be picked or gone to may be in that one only.
+    let waiting = state.song_lists.waiting;
     // Songs picked out lose the ones no longer listed.
-    keep_listed(&mut state.picked_songs, shown);
+    if !waiting {
+        keep_listed(&mut state.picked_songs, shown);
+    }
     // ↑ and ↓ open the song above or below in the list, as a click on it does; with Shift they
     // pick out the songs on the way, as the Finder does. Not while typing, with the song search
     // open, editing, or on the Bible page.
-    let mut scroll_to = state.song_scroll_to.take().and_then(|song| shown.iter().position(|at| *at == song));
+    let gone_to = if waiting { None } else { state.song_scroll_to.take() };
+    let mut scroll_to = gone_to.and_then(|song| shown.iter().position(|at| *at == song));
     if list_keys_work(ui, state) && !shown.is_empty() {
         let (up, down, shift) = ui.input(|input| {
             (input.key_pressed(egui::Key::ArrowUp), input.key_pressed(egui::Key::ArrowDown), input.modifiers.shift)
@@ -4648,7 +4626,8 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
             None if down => Some(0),
             _ => None,
         };
-        if let Some(next) = next {
+        // Never one deleted since the list was made.
+        if let Some(next) = next.filter(|next| !state.removed_songs.contains(&shown[*next])) {
             let song = shown[next];
             if shift {
                 let mods = egui::Modifiers::SHIFT;
@@ -4672,25 +4651,19 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
         state.picking = crate::home::Picking::Songs;
     }
     // Only the rows in view are laid out, so thousands of songs cost no more to draw than a few.
-    // Rows are as tall as their titles make them, so where each starts is worked out first
-    // (each title laid out once, and again only when it, the width or the libraries change).
+    // Rows are as tall as their titles make them, so those coming into view are laid out first.
     let heights_id = ui.make_persistent_id("song row heights");
     let mut heights: SongRowHeights = ui.data_mut(|data| data.remove_temp(heights_id)).unwrap_or_default();
-    heights.update(ui.ctx(), show, state, &list_of_songs, list.width());
-    let tops = std::mem::take(&mut heights.tops);
+    heights.follow(&list_of_songs, list.width());
     let mut scroll = egui::ScrollArea::vertical().id_salt("song list").auto_shrink([false, false]);
-    // The song gone to by ↑ or ↓ is kept in sight.
-    if let Some(row) = scroll_to.filter(|row| *row < shown.len()) {
-        let id = ui.make_persistent_id("song list");
-        let offset = egui::scroll_area::State::load(ui.ctx(), id).map_or(0.0, |state| state.clamped_offset().y);
-        let (top, bottom, height) =
-            (tops.get(row).copied().unwrap_or_default(), tops.get(row + 1).copied().unwrap_or_default(), list.height());
-        if top < offset {
-            scroll = scroll.vertical_scroll_offset(top);
-        } else if bottom > offset + height {
-            scroll = scroll.vertical_scroll_offset(bottom - height);
-        }
+    let id = ui.make_persistent_id("song list");
+    let offset = egui::scroll_area::State::load(ui.ctx(), id).map_or(0.0, |state| state.clamped_offset().y);
+    let scroll_to = scroll_to.filter(|row| *row < shown.len());
+    let settled = heights.settle(ui.ctx(), show, offset, list.height(), scroll_to);
+    if settled.to_bits() != offset.to_bits() {
+        scroll = scroll.vertical_scroll_offset(settled);
     }
+    let tops = std::mem::take(&mut heights.tops);
     scroll.show_viewport(ui, |ui, viewport| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let (first, end) = rows_in_view(&tops, viewport);
@@ -4701,7 +4674,13 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
         let in_view = first..end;
         let several = state.picked_songs.len() > 1;
         let mut rows: Vec<(usize, Rect)> = Vec::new();
-        for index in shown[in_view].iter().copied() {
+        for row in in_view {
+            let index = shown[row];
+            // One deleted since the list was made waits for the next list with its room empty.
+            if state.removed_songs.contains(&index) {
+                ui.add_space(tops[row + 1] - tops[row]);
+                continue;
+            }
             let Some(song) = show.presentations().get(index) else { continue };
             // Several picked out are lit together; otherwise the song shown is.
             let chosen = if several {
@@ -4709,11 +4688,15 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
             } else {
                 index == show.selected() && !state.bible_open
             };
-            // In All Songs, the first library a song is in is named after its title.
-            let tag = if in_library { None } else { state.song_keys.get(index).and_then(|key| library_of(state, key)) };
+            // A song the filter found by its words says where, with the pointer on it.
+            let here = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), tops[row + 1] - tops[row]));
+            let pointed = row + list_of_songs.by_words >= shown.len() && pointer.is_some_and(|at| here.contains(at));
+            let wanted = if pointed { crate::song_search::Wanted::new(&state.filter) } else { None };
             let look = ListRow {
                 title: song.title.as_str(),
-                tag,
+                // In All Songs, the first library a song is in is named after its title.
+                tag: list_of_songs.tag(row),
+                line: wanted.and_then(|wanted| wanted.line(song)).map(|(_, line)| line.trim()),
                 chosen,
                 live: live_in == Some(index),
                 count: Some(song.slide_count()),
@@ -4773,7 +4756,13 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
         sweep_rows(ui, state, crate::home::Picking::Songs, &rows, shown, list, pointer, down, |picked| {
             egui::DragAndDrop::set_payload(&ctx, SongDrag(picked));
         });
-        if total == 0 && unreadable_listed == 0 {
+        if state.song_lists.failed {
+            ui.add_space(12.0);
+            let failed = t("find.failed.library", "Couldn't search the library");
+            ui.label(egui::RichText::new(failed).size(12.5).color(TEXT_FAINT));
+        } else if total == 0 && waiting {
+            // The first list is on its way: nothing is said of the library yet.
+        } else if total == 0 && unreadable_listed == 0 {
             let empty = if in_library {
                 t(
                     "left.empty.library",
@@ -4929,14 +4918,16 @@ pub(crate) fn refresh_playlist_song_titles(show: &Show, state: &mut HomeState) -
     updated
 }
 
+/// Whether a playlist may name the song at this place: never a Bible passage or a catalog song being
+/// looked at (the VoxLive item has a key of its own, which playlists name), nor one taken out.
+pub fn playlist_may_name(state: &HomeState, index: usize) -> bool {
+    !state.bible.places().contains(&index) && !state.catalog.holds(index) && !state.removed_songs.contains(&index)
+}
+
 /// The song a playlist names, among the open songs: found by the name its file gave it, or by
 /// its title for one saved before it had a file. `None` when it isn't open (or is hidden).
 pub fn playlist_song(show: &Show, state: &HomeState, key: &str) -> Option<usize> {
-    // Never a Bible passage or a catalog song being looked at (the VoxLive item has a key of its
-    // own, which playlists name).
-    let hidden = state.bible.places();
-    let listed =
-        |index: usize| !hidden.contains(&index) && !state.catalog.holds(index) && !state.removed_songs.contains(&index);
+    let listed = |index: usize| playlist_may_name(state, index);
     let by_title = key.strip_prefix("title:");
     // An id finds its song even where the song is known by another key (the built-in sample,
     // which has no file, is known by its title).
@@ -5453,9 +5444,10 @@ fn rename_in_row(
     }
 }
 
-/// A search field and the songs whose titles have what is typed in them, to choose one (to
-/// fill a placeholder). Returns the song clicked, by its place among the songs.
-pub fn song_picker(ui: &mut egui::Ui, show: &Show, state: &HomeState) -> Option<usize> {
+/// A search field and the songs it finds, as the find box does (`song_search`), to choose one
+/// (to fill a placeholder); with nothing typed, the first songs there are. Returns the song
+/// clicked, by its place among the songs.
+pub fn song_picker(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) -> Option<usize> {
     let id = ui.make_persistent_id("song picker");
     let mut typed = ui.data_mut(|data| data.get_temp::<String>(id)).unwrap_or_default();
     let field = ui.add(
@@ -5466,55 +5458,68 @@ pub fn song_picker(ui: &mut egui::Ui, show: &Show, state: &HomeState) -> Option<
     if typed.is_empty() && !field.has_focus() {
         field.request_focus();
     }
-    let wanted = typed.trim().to_lowercase();
-    ui.data_mut(|data| data.insert_temp(id, typed));
-    let hidden = state.hidden_slots();
-    let mut picked = None;
-    let filter = crate::home::TitleFilter::new(&wanted);
-    // A number typed finds the songs of that number first, as every song search does.
-    let number = crate::home::NumberTyped::new(&wanted);
-    let titles = show.presentations();
-    let candidates = (0..titles.len())
-        .filter(|index| {
-            !hidden.contains(index) && !state.removed_songs.contains(index) && state.song_keys.get(*index).is_some()
-        })
-        .filter(|index| {
-            let title = &titles[*index].title;
-            wanted.is_empty()
-                || filter.matches(title)
-                || number.as_ref().is_some_and(|number| number.place(title, false).is_some())
-        });
-    // At most 40 are listed: without a number, the first 40 found are enough.
-    let found: Vec<usize> = match &number {
-        Some(number) => {
-            let mut found: Vec<usize> = candidates.collect();
-            crate::home::NumberTyped::order(&mut found, |index| number.place(&titles[*index].title, false));
-            found
+    let (epoch, hidden) = (state.lists.songs.epoch(), state.hidden_slots());
+    let picker = &mut state.song_picker;
+    let picking = picker.waiting && crate::song_search::picking(ui.ctx(), picker.place);
+    let removed = &state.removed_songs;
+    let wanted = typed.trim();
+    let found = picker.finder.rows(wanted, epoch, show, hidden, removed, None, &state.song_keys, ui.ctx());
+    let failed = found.is_err();
+    picker.waiting = false;
+    match found {
+        Ok(_) if wanted.is_empty() => {
+            let songs = 0..show.presentations().len().min(state.song_keys.len());
+            let offered = songs.filter(|at| !hidden.contains(at) && !removed.contains(at));
+            picker.found = offered.take(crate::home::SongPicker::LISTED).map(|at| (at, 0, None)).collect();
         }
-        None => candidates.take(40).collect(),
-    };
-    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-        let mut shown = 0;
-        for index in found {
-            let song = &titles[index];
+        Ok(Some(rows)) if !picking => picker.found = rows.to_vec(),
+        // The songs there were stay until the newest are there, and under a press.
+        Ok(_) => {
+            picker.waiting = true;
+            if picking && !ui.input(|input| input.pointer.primary_down()) {
+                ui.ctx().request_repaint();
+            }
+        }
+        Err(_) => picker.found.clear(),
+    }
+    let waiting = picker.waiting;
+    ui.data_mut(|data| data.insert_temp(id, typed));
+    let mut picked = None;
+    let list = egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+        for (index, _, line) in &state.song_picker.found {
+            let Some(song) = show.presentations().get(*index).filter(|_| !state.removed_songs.contains(index)) else {
+                continue;
+            };
             // A song the playlist in front has already says so, at its right.
             let mut button = egui::Button::new(song.title.as_str()).frame(false);
-            let key = state.song_keys.get(index).cloned().unwrap_or_default();
+            let key = state.song_keys.get(*index).cloned().unwrap_or_default();
             if state.services.place_of(state.services.front_at(), &crate::service::Item::song(key, "")).is_some() {
                 button = button.shortcut_text(t("left.song_picker.in_playlist", "In this playlist"));
             }
-            if ui.add(button).clicked() {
-                picked = Some(index);
+            let mut clicked = ui.add(button).clicked();
+            // The line of its words found, or its first: a click on it is one on the song.
+            let line = line.as_deref().unwrap_or_else(|| crate::song_search::first_line(song)).trim();
+            if !line.is_empty() {
+                let line = egui::RichText::new(line).size(11.5).color(TEXT_DIM);
+                let line = egui::Label::new(line).truncate().selectable(false).sense(Sense::click());
+                clicked |= ui.add(line).no_hint().clicked();
             }
-            shown += 1;
-            if shown == 40 {
-                break;
+            if clicked {
+                picked = Some(*index);
             }
         }
-        if shown == 0 {
-            ui.label(egui::RichText::new(t("left.song_picker.none", "Nothing has that in its title.")).color(TEXT_DIM));
+        if state.song_picker.found.is_empty() {
+            let nothing = if failed {
+                t("find.failed.library", "Couldn't search the library")
+            } else if waiting {
+                t("find.looking.library", "Looking in the library\u{2026}")
+            } else {
+                t("find.nothing", "Nothing found")
+            };
+            ui.label(egui::RichText::new(nothing).color(TEXT_DIM));
         }
     });
+    state.song_picker.place = Some(list.inner_rect);
     if picked.is_some() {
         ui.data_mut(|data| data.remove::<String>(id));
     }
@@ -5705,11 +5710,9 @@ fn no_slide_on() -> &'static str {
 
 /// The part of a playlist item's menu that is about its place in the playlist: filling a
 /// placeholder, renaming a header or a placeholder, moving it up or down, taking it out.
-fn item_moves(ui: &mut egui::Ui, show: &Show, state: &HomeState, index: usize, ask: &mut Option<ItemAsk>) {
+fn item_moves(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, index: usize, ask: &mut Option<ItemAsk>) {
     use crate::service::Item;
-    let items = &state.services.front().items;
-    let item = items.get(index);
-    if matches!(item, Some(Item::Placeholder { .. })) {
+    if matches!(state.services.front().items.get(index), Some(Item::Placeholder { .. })) {
         ui.menu_button(t("left.item.fill", "Fill from the Library"), |ui| {
             if let Some(song) = song_picker(ui, show, state) {
                 *ask = Some(ItemAsk::Fill(index, song));
@@ -5717,6 +5720,8 @@ fn item_moves(ui: &mut egui::Ui, show: &Show, state: &HomeState, index: usize, a
             }
         });
     }
+    let items = &state.services.front().items;
+    let item = items.get(index);
     if matches!(item, Some(Item::Passage(_))) {
         if ui
             .button(t("left.item.open_bible", "Open on the Bible Page"))
@@ -6465,17 +6470,8 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
         carry_out_item_ask(show, state, commands, ask);
     }
 }
-/// The least room kept for what is under Clear All (the tool tabs and the open one's
-/// contents). In a window too short for it the preview's picture gives up height, down to
-/// [`LEAST_PICTURE`], so the keys under it move up; this depends only on the window's height,
-/// never on what is on screen. Two rows of tab keys, their spacing and the gap before the page
-/// take 77 points, leaving 101 for the page; the room kept for the video's rows
-/// ([`VIDEO_ROOM_ADDED`]) then comes out of the page, never out of the picture.
-const LEAST_BODY: f32 = 178.0;
 /// Room for the tab keys and the top of the open tab while the video controls are open.
 const LEAST_BODY_WITH_VIDEO_CONTROLS: f32 = 150.0;
-/// The least height of the preview's picture in a short window (it is 180 in a tall one).
-const LEAST_PICTURE: f32 = 112.0;
 /// The height kept under the preview's readout for its last line (see [`next_line`]), always, so
 /// nothing moves when it says nothing.
 const NEXT_LINE: f32 = 16.0;
@@ -6484,13 +6480,9 @@ const READOUT_LINE: f32 = 17.0;
 /// How wide the readout's figure is kept, whatever it says: a slide's place, a video's time
 /// left, a video input's time on screen.
 const READOUT_FIGURE: f32 = 64.0;
-/// A window less tall than this is a short one: the right column's keys are less tall in it.
-pub const SHORT_WINDOW: f32 = 780.0;
 /// The size of a layer key's name, and the least it is set at to fit its key.
 const LAYER_NAME: f32 = 11.0;
 const LAYER_NAME_LEAST: f32 = 8.5;
-/// How far in from the right column's panel what is in it stands, on every side.
-const RIGHT_INSET: f32 = 10.0;
 
 /// Whether anything is on the audience screens: one of the five layers they show (a slide, held
 /// even with its words hidden; media; props; a message; an announcement). The sixth layer, the
@@ -6528,16 +6520,13 @@ pub fn right_column(
     let shown = right_panel().show(ui, |ui| {
         let viewport = ui.max_rect();
         let fold = video_fold_room(state);
-        // In a short window the keys are less tall and the picture gives up some height.
-        // Base this on the closed layout so opening the fold moves the keys by its full height.
-        let short = ui.ctx().content_rect().height() < SHORT_WINDOW;
-        let (key_tall, clear_tall, above_tabs) = if short { (36.0, 40.0, 12.0) } else { (44.0, 50.0, 18.0) };
-        let fixed_height =
-            10.0 + PREVIEW_HEIGHT + NEXT_LINE + 12.0 + key_tall + 10.0 + key_tall + 13.0 + clear_tall + above_tabs;
-        let body_room = viewport.height() - RIGHT_INSET - fixed_height;
-        // The picture gives up the height it would without the video's rows: their room comes
-        // out of the page under the tab keys.
-        let short_by = (LEAST_BODY - (body_room + VIDEO_ROOM_ADDED)).clamp(0.0, 180.0 - LEAST_PICTURE);
+        // In a short window the keys are less tall and the picture gives up some height, by the
+        // window's height alone (`small_window`). It is worked out with the fold closed, so
+        // opening the fold moves the keys by its full height.
+        let window_tall = ui.ctx().content_rect().height();
+        let form = crate::small_window::right_column(window_tall, viewport.height(), PREVIEW_HEIGHT + NEXT_LINE);
+        let (key_tall, clear_tall, above_tabs) = (form.key, form.clear, form.over_tabs);
+        let short_by = form.picture_less;
         let contents = |ui: &mut egui::Ui, column: Rect| {
             ui.allocate_rect(column, Sense::hover());
             const SIDE: f32 = RIGHT_INSET;
@@ -6545,7 +6534,7 @@ pub fn right_column(
             let width = column.width() - 2.0 * SIDE;
             let block = Rect::from_min_size(
                 pos2(left, column.min.y + 10.0),
-                vec2(width, PREVIEW_HEIGHT + NEXT_LINE - short_by),
+                vec2(width, PREVIEW_HEIGHT + NEXT_LINE - short_by - form.rows_less),
             );
             // What shows, layer by layer. The screens show five of the layers; the sixth is heard.
             // A slide whose words are hidden (Hide the Words) is still held, to show again: its
@@ -6562,12 +6551,13 @@ pub fn right_column(
             // go, and its lamp with it (at once with a cut, never slower than two seconds).
             let with_slides = kit::Pace::screens(crate::slide_transition(show, state.transition).duration());
             let with_media = kit::Pace::screens(state.media_transition.duration());
-            preview_block(ui, show, state, preview, block, on_screen, with_slides);
+            let room = PreviewRoom { block, rows_less: form.rows_less };
+            preview_block(ui, show, state, preview, room, on_screen, with_slides);
 
             // The six layer keys: each is lit while its layer shows, and clears that layer alone. They
             // stand in the order the screens stack the layers, from the back: the media, the slide,
             // the announcements, the props, the message on top; then the audio, which is heard.
-            let keys_top = block.max.y + fold + 12.0;
+            let keys_top = block.max.y + fold + form.over_keys;
             let each = (width - 2.0 * 7.0) / 3.0;
             // Each key's hint names the keys that clear its layer now, as Settings › Keys has them.
             let table = state.keys.clone();
@@ -6626,7 +6616,7 @@ pub fn right_column(
             for (place, ((name_key, name_english), layer, held, hint)) in layers.into_iter().enumerate() {
                 // Lit while its layer shows; a layer with something on it has something to clear.
                 let lit = if layer == Layer::Slides { slide_lit } else { held };
-                let row = keys_top + (key_tall + 10.0) * (place / 3) as f32;
+                let row = keys_top + (key_tall + form.between_keys) * (place / 3) as f32;
                 let rect =
                     Rect::from_min_size(pos2(left + (each + 7.0) * (place % 3) as f32, row), vec2(each, key_tall));
                 let id = egui::Id::unique(("layer key", place));
@@ -6672,8 +6662,10 @@ pub fn right_column(
             // does, always in its place. Pressed, what is left of its edge keeps its own colour:
             // grey when it is grey, dark orange when it is orange.
             let any_live = on_screen || audio || state.stage_message_live;
-            let rect =
-                Rect::from_min_size(pos2(left, keys_top + 2.0 * key_tall + 10.0 + 13.0), vec2(width, clear_tall));
+            let rect = Rect::from_min_size(
+                pos2(left, keys_top + 2.0 * key_tall + form.between_keys + form.over_clear),
+                vec2(width, clear_tall),
+            );
             let id = egui::Id::unique("clear all");
             let amount = kit::lit_amount(ui.ctx(), id, any_live, with_slides);
             let (response, face) = kit::key(ui, rect, id, &clear_all_look(amount));
@@ -6686,13 +6678,14 @@ pub fn right_column(
             if clicked_by_pointer(&pressed) {
                 commands.push(Command::ClearAll);
             }
+            crate::home::point_out(ui, state, crate::ready::Control::ClearAll, rect, 11.0);
 
             // Under Clear All: the tabs and the open one's contents.
             let under =
                 Rect::from_min_max(pos2(left, rect.max.y + above_tabs), pos2(left + width, column.max.y - SIDE));
             column_body(ui, under, state, body);
         };
-        let overflow = LEAST_BODY_WITH_VIDEO_CONTROLS - (body_room + short_by - fold);
+        let overflow = LEAST_BODY_WITH_VIDEO_CONTROLS - (form.body - fold);
         if fold > 0.0 && overflow > 0.0 {
             // Scroll the whole column only when the open controls leave too little room for
             // the tools. The scroll offset shifts the preview and the layer keys together.
@@ -6754,21 +6747,44 @@ fn next_line(ui: &egui::Ui, state: &mut HomeState, room: Rect, rect: Rect, words
     }
 }
 
-/// The preview block, in `block` (`anything_shows` says whether any layer the screens show has
+/// Where the preview block stands, and how much of the room for a video's two rows it is given
+/// without (none but in a low window).
+#[derive(Clone, Copy)]
+struct PreviewRoom {
+    block: Rect,
+    rows_less: f32,
+}
+
+impl PreviewRoom {
+    /// The block with all its room, as in any window high enough.
+    #[cfg(test)]
+    fn whole(block: Rect) -> Self {
+        Self { block, rows_less: 0.0 }
+    }
+}
+
+/// The preview block, in `room.block` (`anything_shows` says whether any layer the screens show has
 /// something on it): black, with a head (the on-screen light, the switch between
 /// the audience's picture and the stage's, and ON SCREEN or CLEAR), the picture, the readout
 /// (the slide's number large, and beside it its group and song, or the announcements playing,
 /// with the line saying what Next will put on screen under them, [`next_line`]), and the fixed
 /// room for the video transport and its handle.
+///
+/// In a low window the block is given without some or all of that last room (`rows_less`,
+/// see `small_window::right_column`). It is empty but while a video, a video input, a test
+/// pattern or Identify is on; then its two rows stand at the block's foot all the same, in the
+/// readout's place, and the readout is not drawn for as long: the picture, and every key under
+/// the block, stay where they are when a video starts and when it ends.
 fn preview_block(
     ui: &mut egui::Ui,
     show: &Show,
     state: &mut HomeState,
     preview: crate::home::Preview,
-    block: Rect,
+    room: PreviewRoom,
     anything_shows: bool,
     pace: kit::Pace,
 ) {
+    let PreviewRoom { block, rows_less } = room;
     let on = show.output_enabled();
     let on_screen = anything_shows && on;
     let fold = video_fold_room(state);
@@ -6782,6 +6798,12 @@ fn preview_block(
     let light = pos2(inner.min.x + 6.5, head);
     let lamp_id = egui::Id::unique("preview lamp");
     let lit = kit::lamp(ui, light, 7.0, lamp_id, on_screen.then_some(TALLY), pace);
+    // The switch's words are as large on the screen in a window drawn smaller as at 100%
+    // (`small_window::key_text`), as ON SCREEN across from it is.
+    let switch_look = SwitchLook {
+        font: fixed_semibold(crate::small_window::key_text(ui.ctx(), 10.0)),
+        ..SwitchLook::small_capitals()
+    };
     let (switch, picked) = pill_switch(
         ui,
         "preview of",
@@ -6792,7 +6814,7 @@ fn preview_block(
             t("right.preview.stage.hint", "Show what the stage screens show"),
         ],
         Some(usize::from(state.preview_stage)),
-        &SwitchLook::small_capitals(),
+        &switch_look,
     );
     // Audience or Stage goes back to what all of them see.
     if let Some(picked) = picked {
@@ -6822,12 +6844,13 @@ fn preview_block(
         (true, false) => (t("right.preview.clear", "Clear"), SCREEN_DIM),
     };
     let words = words.to_uppercase();
-    paint_spaced(ui, pos2(inner.max.x - 3.0, head), Align2::RIGHT_CENTER, &words, fixed_semibold(11.0), ink, 0.9);
+    let size = crate::small_window::key_text(ui.ctx(), 11.0);
+    paint_spaced(ui, pos2(inner.max.x - 3.0, head), Align2::RIGHT_CENTER, &words, fixed_semibold(size), ink, 0.9);
 
     // The picture: as wide as the block allows, 16 to 9, in the middle of its room.
     let room = Rect::from_min_max(
         pos2(inner.min.x, block.min.y + 46.0),
-        pos2(inner.max.x, block.max.y - (90.0 + VIDEO_ROOM_ADDED) - NEXT_LINE),
+        pos2(inner.max.x, block.max.y - (90.0 + VIDEO_ROOM_ADDED - rows_less) - NEXT_LINE),
     );
     let tall = room.height().min(room.width() * 9.0 / 16.0);
     let picture = Rect::from_center_size(room.center(), vec2((tall * 16.0 / 9.0).round(), tall));
@@ -6880,6 +6903,13 @@ fn preview_block(
         Rect::from_min_max(pos2(inner.min.x + 3.0, room.max.y + 10.0), pos2(inner.max.x - 3.0, room.max.y + 44.0));
     // A key refused is said under the readout (see `notices::paint_cue`).
     state.notices.readout = Some(readout);
+    // In a low window, with the rows in use: they stand at the foot, where the readout would be.
+    if rows_less > 0.0 && rows_in_use(show, state) {
+        let top = block.max.y - 10.0 - VIDEO_ROOM;
+        let row = Rect::from_min_max(pos2(inner.min.x + 2.0, top), pos2(inner.max.x - 2.0, top + VIDEO_ROW));
+        preview_rows(ui, show, state, row, fold);
+        return;
+    }
     let at = show.live();
     let song = at.and_then(|at| show.presentations().get(at.presentation));
     // The place in the song's play order, which an arrangement can make longer.
@@ -7032,11 +7062,28 @@ fn preview_block(
         pos2(inner.min.x + 2.0, readout.max.y + NEXT_LINE + 6.0),
         pos2(inner.max.x - 2.0, readout.max.y + NEXT_LINE + 6.0 + VIDEO_ROW),
     );
+    preview_rows(ui, show, state, row, fold);
+}
+
+/// Whether the preview block's two rows under its readout have anything in them: Identify, a
+/// video or a video input and their handle, a test pattern's line, or an input's SOUND key.
+fn rows_in_use(show: &Show, state: &HomeState) -> bool {
+    state.identify
+        || row_video(state).is_some()
+        || state.input_live.is_some()
+        || state.test_picture().is_some()
+        || show.live_media().and_then(|at| show.media().get(at)).is_some_and(|item| item.ndi.is_some())
+}
+
+/// The preview block's two rows: what plays in `row`, its handle under it, and the fold that
+/// hangs from the handle, `fold` tall, when it is open.
+fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect, fold: f32) {
     // Identify first: it covers every screen the room sees, so it can be stopped from here
     // whatever else plays, however it was started.
     if state.identify {
         if playing_line(
             ui,
+            state,
             row,
             t("right.playing.identify", "Identifying the screens:"),
             t("right.playing.identify_room", "the room sees it"),
@@ -7061,7 +7108,7 @@ fn preview_block(
         if let Some(asked) = asked {
             of.ask(state, asked);
         }
-    } else if let Some(live) = state.input_live.clone().filter(|_| state.test_pattern.is_none()) {
+    } else if let Some(live) = state.input_live.clone().filter(|_| state.test_picture().is_none()) {
         // A video input on the Media layer has the video's two rows: its sound meter and its
         // SOUND key, then the bar its stats hang from.
         let handle = Rect::from_min_size(pos2(row.min.x, row.max.y + VIDEO_GAP), vec2(row.width(), VIDEO_HANDLE));
@@ -7093,7 +7140,24 @@ fn preview_block(
             }
             rest.max.x = sound.min.x - 8.0;
         }
-        if let Some(pattern) = state.test_pattern {
+        if let Some(test) = state.wall_test {
+            let one = state.screens.iter().find(|screen| test == crate::wall_test::WallTest::One(screen.id));
+            let on = one.map_or_else(
+                || t("right.playing.wall_all", "on every screen").to_owned(),
+                |screen| screen.name.clone(),
+            );
+            if playing_line(
+                ui,
+                state,
+                rest,
+                t("right.playing.wall", "Wall test picture:"),
+                &on,
+                t("right.playing.off", "Off"),
+                t("right.playing.wall_off", "Take the wall test picture off"),
+            ) {
+                state.wall_test = None;
+            }
+        } else if let Some(pattern) = state.test_pattern {
             let name = match pattern {
                 crate::props::TestPattern::ColorBars => t("right.playing.bars", "Colour bars"),
                 crate::props::TestPattern::Grid => t("right.playing.grid", "Grid"),
@@ -7101,6 +7165,7 @@ fn preview_block(
             };
             if playing_line(
                 ui,
+                state,
                 rest,
                 t("right.playing.pattern", "Test pattern:"),
                 name,
@@ -7176,7 +7241,15 @@ fn look_at_menu(ui: &mut egui::Ui, state: &mut HomeState) {
 
 /// One line in the preview block's row for what is playing: what it is, its name, and a small
 /// key at the right that stops it. Returns true when the key was clicked.
-fn playing_line(ui: &egui::Ui, row: Rect, what: &str, name: &str, key: &str, hint: &str) -> bool {
+fn playing_line(
+    ui: &egui::Ui,
+    state: &mut HomeState,
+    row: Rect,
+    what: &str,
+    name: &str,
+    key: &str,
+    hint: &str,
+) -> bool {
     let font = FontId::proportional(12.0);
     let key_wide = ui.painter().layout_no_wrap(key.to_owned(), font.clone(), TEXT).size().x + 18.0;
     let button = Rect::from_min_size(pos2(row.max.x - key_wide, row.center().y - 13.0), vec2(key_wide, 26.0));
@@ -7184,6 +7257,7 @@ fn playing_line(ui: &egui::Ui, row: Rect, what: &str, name: &str, key: &str, hin
     let fill = if response.hovered() { BUTTON_HOVER } else { Color32::from_rgb(0x1e, 0x1e, 0x1e) };
     ui.painter().rect_filled(button, 13.0, fill);
     ui.painter().text(button.center(), Align2::CENTER_CENTER, key, font.clone(), TEXT);
+    crate::home::point_out(ui, state, crate::ready::Control::Playing, button, 13.0);
     let words = Rect::from_min_max(row.min, pos2(button.min.x - 8.0, row.max.y));
     let painter = ui.painter().with_clip_rect(words);
     let said = painter.text(words.left_center(), Align2::LEFT_CENTER, what, font, SCREEN_DIM);
@@ -7196,9 +7270,9 @@ fn playing_line(ui: &egui::Ui, row: Rect, what: &str, name: &str, key: &str, hin
 const VIDEO_ROW: f32 = 32.0;
 const VIDEO_GAP: f32 = 7.0;
 const VIDEO_HANDLE: f32 = 26.0;
-const VIDEO_ROOM: f32 = VIDEO_ROW + VIDEO_GAP + VIDEO_HANDLE;
+pub(crate) const VIDEO_ROOM: f32 = VIDEO_ROW + VIDEO_GAP + VIDEO_HANDLE;
 /// How much more the video's rows take than the one 30-point row before them.
-const VIDEO_ROOM_ADDED: f32 = VIDEO_ROOM - 30.0;
+pub(crate) const VIDEO_ROOM_ADDED: f32 = VIDEO_ROOM - 30.0;
 const PREVIEW_HEIGHT: f32 = 316.0 + VIDEO_ROOM_ADDED;
 /// The room inside the box's edge, and between its rows, as the design has them.
 const VIDEO_FOLD_PADDING: f32 = 9.0;
@@ -7240,7 +7314,7 @@ fn video_fold_room(state: &HomeState) -> f32 {
             video_fold_height(video) + VIDEO_FOLD_BELOW
         }
         // A video input's stats box, in the same place.
-        (None, Some(live)) if state.input_stats_open && !state.identify && state.test_pattern.is_none() => {
+        (None, Some(live)) if state.input_stats_open && !state.identify && state.test_picture().is_none() => {
             crate::video_inputs::stats_height(live) + VIDEO_FOLD_BELOW
         }
         _ => 0.0,
@@ -7287,6 +7361,12 @@ pub(crate) fn row_video(state: &HomeState) -> Option<(RowVideo, &crate::home::Vi
         (Some((video, false)), None) => Some((RowVideo::Announcement, video)),
         (None, None) => None,
     }
+}
+
+/// Whether the row under the preview has the test picture's line while one is on: Identify and a
+/// video take the row first.
+pub(crate) fn pattern_line_shows(state: &HomeState) -> bool {
+    !state.identify && row_video(state).is_none()
 }
 
 fn video_clock(seconds: f64) -> String {
@@ -8263,11 +8343,17 @@ pub fn show_media_item(show: &Show, state: &mut HomeState, index: usize, command
     let announced = crate::announcements::for_media(state, item);
     let refused = if announced.is_some() { state.announcement_refusal(item) } else { state.media_refusal(item) };
     if let Some(why) = refused {
-        state.asked_for_refused(item);
-        state.notices.refuse(why);
+        // AirPlay switched off with its tile left: a click switches it on again.
+        let off = state.ndi.airplay.as_ref().is_some_and(|airplay| !airplay.on);
+        if off && item.ndi_source().is_some_and(crate::ndi_in::is_airplay) {
+            state.mirror.request = Some(crate::mirror::Request::Switch(true));
+        } else {
+            state.asked_for_refused(item);
+            state.notices.refuse(why);
+        }
         return;
     }
-    if item.ndi_source().is_some_and(crate::ndi_in::is_capture) {
+    if item.ndi_source().is_some_and(crate::ndi_in::is_device) {
         state.camera.asked_for();
     }
     match announced {
@@ -8489,7 +8575,7 @@ pub fn media_strip(
                                 state.ndi_media_tiles.push(item.id);
                             }
                             let texture = if unavailable.is_none() && !dark { thumb(ThumbOf::Media(index)) } else { None };
-                            let capture = item.ndi_source().filter(|source| crate::ndi_in::is_capture(source));
+                            let capture = item.ndi_source().filter(|source| crate::ndi_in::is_device(source));
                             match (unavailable, texture) {
                                 // Its file is there and can't be played: the words have the
                                 // tile, and Locate… is in its menu.
@@ -8542,6 +8628,12 @@ pub fn media_strip(
                                     ui.painter().rect_filled(image, RADIUS, Color32::from_gray(0x0c));
                                 }
                                 crate::video_inputs::paint_badge(ui.painter(), image, words, *lit);
+                            }
+                            // AirPlay with nobody showing a screen says how to.
+                            if let Some(airplay) = state.ndi.airplay.as_ref().filter(|airplay| {
+                                airplay.on && airplay.device.is_none() && item.ndi_source() == Some(&airplay.source)
+                            }) {
+                                crate::video_inputs::paint_how(ui, image, &airplay.how());
                             }
                             if let Some(source) = capture
                                 && texture.is_none()
@@ -8657,7 +8749,7 @@ pub fn media_strip(
                             // Why it can't be shown, always, on one that can't: an input with no
                             // picture says that it comes back by itself.
                             let why = if item.ndi.is_some() {
-                                crate::video_inputs::dark_hint(&state.ndi, item).filter(|_| chosen).map(str::to_owned)
+                                crate::video_inputs::dark_hint(&state.ndi, item).filter(|_| chosen).map(std::borrow::Cow::into_owned)
                             } else {
                                 state.media_refusal(item)
                             };
@@ -9075,6 +9167,9 @@ fn add_media_place(
     (painter, if hot { TEXT } else { TEXT_DIM })
 }
 
+/// The least room on each side of the words of a key beside the empty media bin's place.
+const SIDE_KEY_PAD: f32 = 12.0;
+
 /// The empty media bin: a big place to click for the file picker (or to drop files on), and beside
 /// it a key that adds an NDI source and, while the sample backgrounds are not in it, one that adds
 /// them.
@@ -9087,7 +9182,14 @@ fn empty_media_place(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, add_
     let ndi_words = t("inputs.add_tile", "Add Video Input");
     let word_width = |label: &str| ui.painter().layout_no_wrap(label.to_owned(), semibold(13.0), TEXT).size().x;
     let samples_width = if samples { word_width(words) } else { 0.0 };
-    let beside = word_width(ndi_words).max(samples_width) + 2.0 * pad + apart;
+    // The keys beside it are as wide as their words want, but leave the place to click more than
+    // half of a narrow strip (a small window), so its words are never cut off: the sample
+    // backgrounds' words wrap then. Never narrower than the video input's key needs, nor than
+    // the longest single word of the sample backgrounds' key, so no word is broken in two.
+    let wanted = word_width(ndi_words).max(samples_width) + 2.0 * pad + apart;
+    let longest_word = if samples { words.split_whitespace().map(word_width).fold(0.0, f32::max) } else { 0.0 };
+    let least = word_width(ndi_words).max(longest_word + 1.0) + 2.0 * SIDE_KEY_PAD + apart;
+    let beside = wanted.min((whole.width() * 0.45).max(least));
     let place = Rect::from_min_max(whole.min, pos2((whole.max.x - beside).max(whole.min.x), whole.max.y));
     let response = ui.interact(place, ui.scope_id().with("add media place"), Sense::click());
     let (painter, ink) =
@@ -9150,7 +9252,12 @@ fn empty_media_place(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, add_
     let painter = ui.painter();
     painter.rect_filled(button, RADIUS_CARD, if hot { CARD } else { PANEL });
     dashed_rect(painter, button.shrink(1.0), RADIUS_CARD - 1.0, Stroke::new(1.5, if hot { TEXT_DIM } else { LINE }));
-    painter.text(button.center(), Align2::CENTER_CENTER, words, semibold(13.0), if hot { TEXT } else { TEXT_DIM });
+    let ink = if hot { TEXT } else { TEXT_DIM };
+    let mut job =
+        egui::text::LayoutJob::simple(words.to_owned(), semibold(13.0), ink, button.width() - 2.0 * SIDE_KEY_PAD);
+    job.halign = Align::Center;
+    let line = painter.layout_job(job);
+    painter.galley(pos2(button.center().x, button.center().y - line.size().y / 2.0), line, ink);
     if response
         .hint(t(
             "media.samples.hint",
@@ -9236,6 +9343,14 @@ pub mod tests {
 
     use super::*;
     use crate::home::{Picking, Sweep};
+
+    /// The song list as it is made for what the window has now, with nothing kept.
+    fn song_list(show: &Show, state: &HomeState, library: Option<&crate::libraries::Library>) -> crate::kept::SongList {
+        use crate::song_search::{ListAsked, ListFrom, SongWords};
+        let listed = library.and_then(|library| state.libraries.iter().position(|have| have.id == library.id));
+        let from = ListFrom::now(show, state, listed, None);
+        crate::song_search::song_list(&from, &SongWords::default(), &ListAsked::now(state))
+    }
 
     #[test]
     fn top_bar_prefers_a_running_timer_on_screen() {
@@ -9882,6 +9997,102 @@ pub mod tests {
     }
 
     #[test]
+    fn the_filter_finds_songs_by_their_words_after_those_found_by_their_titles() {
+        let songs = [
+            ("Zebra", "The river\nof the morning\n"),
+            ("Morning river", "Words\n"),
+            ("Evening", "A river\n"),
+            ("Amen", "Morning by\nthe river\n"),
+        ];
+        let show =
+            Show::new(songs.iter().map(|(title, words)| Arc::new(sp_model::parse_song_text(title, words))).collect());
+        let mut state = HomeState {
+            filter: "river morning".to_owned(),
+            song_keys: ["z", "m", "e", "a"].map(str::to_owned).to_vec(),
+            ..HomeState::default()
+        };
+        // A row says the first library its song is in.
+        for name in ["First", "Second"] {
+            let mut library = crate::libraries::Library::new(name.to_owned());
+            library.songs = vec!["m".to_owned()];
+            state.libraries.push(library);
+        }
+        let list = song_list(&show, &state, None);
+        assert_eq!((list.total, list.shown.as_slice(), list.by_words), (4, [1, 0, 3].as_slice(), 2));
+        assert_eq!((list.tag(0), list.tag(1)), (Some("First"), None));
+        // Each of the two in the order chosen.
+        state.song_order = crate::kept::SongOrder::AZ;
+        assert_eq!(song_list(&show, &state, None).shown, [1, 3, 0]);
+        // In a library, only its songs; with nothing typed, all of them.
+        assert_eq!(song_list(&show, &state, Some(&state.libraries[0])).shown, [1]);
+        state.filter = "  ".to_owned();
+        let list = song_list(&show, &state, None);
+        assert_eq!((list.shown.len(), list.by_words), (4, 0));
+    }
+
+    /// The list comes from a thread of its own: typing looks at no song on the window's, the
+    /// list shown stays until the newest is there, and one for words typed before is never shown.
+    #[test]
+    fn typing_in_the_filter_looks_at_no_song_on_the_windows_thread_and_lists_only_the_newest() {
+        use crate::song_search::SONGS_EXAMINED;
+        let song = |n: usize| Arc::new(sp_model::parse_song_text(&format!("Song {n}"), "Words\n"));
+        let show = Show::new((0..300).map(song).collect());
+        let mut state = HomeState::default();
+        state.song_lists.window = Some(styled());
+        assert_eq!(listed_songs(&show, &mut state).shown.len(), 300);
+        let mut answer = state.song_lists.hold_worker();
+        SONGS_EXAMINED.with(|examined| examined.set(0));
+        for typed in ["2", "29", "299"] {
+            state.filter = typed.to_owned();
+            assert_eq!(listed_songs(&show, &mut state).shown.len(), 300, "{typed}: the list there was stays");
+            assert!(state.song_lists.waiting);
+        }
+        assert_eq!(SONGS_EXAMINED.with(std::cell::Cell::get), 0);
+        for _ in ["2", "29"] {
+            answer();
+            assert_eq!(listed_songs(&show, &mut state).shown.len(), 300, "out of date: dropped");
+            assert!(state.song_lists.waiting);
+        }
+        answer();
+        assert_eq!(listed_songs(&show, &mut state).shown, [299]);
+        assert!(!state.song_lists.waiting);
+    }
+
+    #[test]
+    fn only_the_songs_in_view_are_laid_out_and_the_rows_stay_as_heights_are_learnt() {
+        let ctx = styled();
+        let title = |n: usize| format!("{n} A title long enough that a narrow list gives it a second line of words");
+        let show = Show::new((0..2_000).map(|n| Arc::new(sp_model::parse_song_text(&title(n), "Words\n"))).collect());
+        let list = Arc::new(crate::kept::SongList {
+            total: 2_000,
+            shown: (0..2_000).collect(),
+            ..crate::kept::SongList::default()
+        });
+        let high = 10.0 * LIST_ROW;
+        let mut heights = SongRowHeights::default();
+        heights.follow(&list, 160.0);
+        assert_eq!(heights.settle(&ctx, &show, 0.0, high, None), 0.0);
+        assert!((1..=11).contains(&heights.known.len()), "{} rows laid out", heights.known.len());
+        // Scrolled to where the first row in view is partly above: it may be taller than counted,
+        // and the row under it stays where it was.
+        let offset = heights.row(1_000).0 + 20.0;
+        let under = heights.row(1_001).0 - offset;
+        let settled = heights.settle(&ctx, &show, offset, high, None);
+        assert!((heights.row(1_001).0 - settled - under).abs() < 0.5);
+        // A song gone to is in sight, wherever it is, and the rows between are left alone.
+        for row in [1_999, 1_500, 0] {
+            let settled = heights.settle(&ctx, &show, settled, high, Some(row));
+            let (top, bottom) = heights.row(row);
+            assert!(top > settled - 0.5 && bottom < settled + high + 0.5, "{row}: {top} to {bottom} from {settled}");
+        }
+        assert!(heights.known.len() < 100, "{} rows laid out", heights.known.len());
+        // Another width: learnt again.
+        heights.follow(&list, 300.0);
+        assert!(heights.known.is_empty());
+        assert_eq!(heights.tops.len(), 2_001);
+    }
+
+    #[test]
     fn a_library_read_at_start_up_is_listed_in_its_own_order_not_the_order_songs_were_loaded_in() {
         // A songbook's songs, numbered, loaded in another order than their library's: by title as
         // text, so 10 comes before 2. Each is known by its id, as a song in the Songs folder is.
@@ -9943,9 +10154,13 @@ pub mod tests {
         // The filter still applies, in the library's order.
         state.song_order = crate::kept::SongOrder::Listed;
         state.filter = "0".to_owned();
-        assert_eq!(titles(&state), ["10. Song 10", "20. Song 20", "100. Song 100"]);
+        // Those whose titles have it, then those whose words do ("Line 0").
+        assert_eq!(
+            titles(&state),
+            ["10. Song 10", "20. Song 20", "100. Song 100", "1. Song 1", "2. Song 2", "3. Song 3"]
+        );
         // All Songs is as the songs were loaded.
-        assert_eq!(song_list(&show, &state, None).shown, [1, 2, 4]);
+        assert_eq!(song_list(&show, &state, None).shown, [1, 2, 4, 0, 3, 5]);
     }
 
     #[test]
@@ -10430,7 +10645,7 @@ pub mod tests {
         // The picker (A Presentation, Fill from the Library) marks Two, which the playlist has.
         let ctx = styled();
         let output = drawn(&ctx, vec![], |ui| {
-            song_picker(ui, &show, &state);
+            song_picker(ui, &show, &mut state);
         });
         let mut said = Vec::new();
         fn words(shape: &egui::Shape, into: &mut Vec<String>) {
@@ -10460,6 +10675,62 @@ pub mod tests {
         assert_eq!(state.services.front().items[2], Item::song("three", "Three"));
         assert_eq!((state.services.chosen, commands), (Some(2), vec![Command::Select(2)]));
         assert!(state.notices.newest().is_none());
+    }
+
+    /// The picker searches as the find box does, on a thread of its own: the songs there were stay
+    /// until the newest come, and a press takes the song it was made on.
+    #[test]
+    fn the_song_picker_finds_songs_by_their_words_and_keeps_its_rows_under_a_press() {
+        let songs = [("One", "Alpha\n"), ("Two", "The river of\nthe morning\n"), ("Morning river", "Omega\n")];
+        let show =
+            Show::new(songs.iter().map(|(title, words)| Arc::new(sp_model::parse_song_text(title, words))).collect());
+        let mut state =
+            HomeState { song_keys: ["one", "two", "three"].map(str::to_owned).to_vec(), ..HomeState::default() };
+        let ctx = styled();
+        let mut picked = None;
+        let mut frame = |state: &mut HomeState, typed: &str, events: Vec<Event>| {
+            let output = drawn(&ctx, events, |ui| {
+                let id = ui.make_persistent_id("song picker");
+                ui.data_mut(|data| data.insert_temp(id, typed.to_owned()));
+                picked = song_picker(ui, &show, state);
+            });
+            output.drop_without_applying_deltas();
+            picked
+        };
+        frame(&mut state, "", vec![]);
+        assert_eq!(state.song_picker.found, [(0, 0, None), (1, 0, None), (2, 0, None)]);
+        // Typed: looked for on the picker's thread, the songs there were still listed.
+        let mut answer = state.song_picker.finder.hold_worker();
+        frame(&mut state, "river morning", vec![]);
+        assert!(state.song_picker.waiting && state.song_picker.found.len() == 3);
+        // Pressed on the first song; the answer comes before the button is let go.
+        let at = state.song_picker.place.expect("drawn").left_top() + vec2(8.0, 8.0);
+        let [moved, down, up, _] = click_frames(at, PointerButton::Primary);
+        frame(&mut state, "river morning", moved);
+        frame(&mut state, "river morning", down);
+        answer();
+        frame(&mut state, "river morning", vec![]);
+        assert_eq!(state.song_picker.found.len(), 3, "the songs stay under the press");
+        assert_eq!(frame(&mut state, "river morning", up), Some(0), "the song pressed");
+        // Then the best first, each once, the other with the line that was found.
+        frame(&mut state, "river morning", vec![]);
+        assert_eq!(state.song_picker.found, [(2, 0, None), (1, 0, Some("The river of".to_owned()))]);
+        assert!(!state.song_picker.waiting);
+    }
+
+    #[test]
+    fn the_song_picker_lists_a_title_with_the_words_together_before_all_with_only_their_letters() {
+        let titles = (1..=45).map(|n| format!("{n}. The God of Love")).chain(["52. O God, Our Help".to_owned()]);
+        let show = Show::new(titles.map(|title| Arc::new(sp_model::parse_song_text(&title, "Words\n"))).collect());
+        let mut state = HomeState { song_keys: (0..46).map(|n| n.to_string()).collect(), ..HomeState::default() };
+        let output = drawn(&styled(), vec![], |ui| {
+            let id = ui.make_persistent_id("song picker");
+            ui.data_mut(|data| data.insert_temp(id, "o god".to_owned()));
+            song_picker(ui, &show, &mut state);
+        });
+        output.drop_without_applying_deltas();
+        assert_eq!(state.song_picker.found.len(), crate::home::SongPicker::LISTED);
+        assert_eq!(state.song_picker.found[0], (45, 0, None));
     }
 
     #[test]
@@ -11130,7 +11401,7 @@ pub mod tests {
             let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
             let output = ctx.run_ui(input, |ui| {
                 crate::quick_help::set_on(ui.ctx(), state.quick_help);
-                preview_block(ui, show, state, preview, block, true, kit::Pace::Lamp)
+                preview_block(ui, show, state, preview, PreviewRoom::whole(block), true, kit::Pace::Lamp)
             });
             drawn.clear();
             output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut drawn));
@@ -11159,7 +11430,9 @@ pub mod tests {
             ..RawInput::default()
         };
         let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
-        let output = ctx.run_ui(input, |ui| preview_block(ui, show, state, preview, block, true, kit::Pace::Lamp));
+        let output = ctx.run_ui(input, |ui| {
+            preview_block(ui, show, state, preview, PreviewRoom::whole(block), true, kit::Pace::Lamp)
+        });
         let mut drawn = Vec::new();
         output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut drawn));
         output.drop_without_applying_deltas();
@@ -12956,7 +13229,7 @@ pub mod tests {
             let output = frame(vec![]);
             assert!(place_on_top(&output, "Rename").is_some());
             assert!(place_on_top(&output, delete).is_some());
-            assert_eq!(place_on_top(&output, "Export\u{2026}").is_some(), export);
+            assert_eq!(place_on_top(&output, "Take to Another Computer\u{2026}").is_some(), export);
             assert!(place_on_top(&output, "Move Up").is_none());
             assert!(place_on_top(&output, "Move Down").is_none());
             output.drop_without_applying_deltas();
@@ -13671,6 +13944,37 @@ pub mod tests {
         // 101 points, less the room kept for the video's rows, which the page gives up.
         assert!((page - (101.0 - VIDEO_ROOM_ADDED)).abs() <= 1.0, "room for the open tab: {page}");
         assert_eq!(tall_preview, Some(PREVIEW_HEIGHT + NEXT_LINE));
+        // A window lower than the least layout (`small_window`): 1920 × 1080 at 150% and 1280 ×
+        // 720 as they are laid out at 90%, and 1920 × 1080 at 175%. The picture is smaller, and
+        // in the lowest the keys are lower and closer; every key is whole, in order, none over
+        // another.
+        for low in [vec2(1369.0, 667.0), vec2(1351.0, 649.0), vec2(1171.0, 558.0)] {
+            let (low_layers, low_clear, low_tabs, low_preview, _) = places(low);
+            assert!(low_layers[0].height() <= layers[0].height() && low_clear.height() <= clear.height(), "{low:?}");
+            if low.y < 560.0 {
+                assert!(low_layers[0].height() < layers[0].height() && low_clear.height() < clear.height(), "{low:?}");
+            }
+            assert!(low_layers[0].height() >= LEAST_CLICK, "{low:?}");
+            assert!((low_layers[0].width() - layers[0].width()).abs() < 0.01, "{low:?}");
+            assert!(low_layers[3].min.y >= low_layers[0].max.y, "{low:?}: {low_layers:?}");
+            assert!(low_clear.min.y >= low_layers[5].max.y && low_tabs[0].min.y >= low_clear.max.y, "{low:?}");
+            let foot = low_tabs.iter().map(|tab| tab.max.y).fold(0.0, f32::max);
+            assert!(foot <= low.y - GAP, "{low:?}: the tab keys end at {foot}");
+            assert!((low_tabs[0].size() - usual_tabs[0].size()).length() < 0.01, "{low:?}");
+            // The picture has given up height, and keeps its least.
+            let block = low_preview.expect("the preview block");
+            let least = PREVIEW_HEIGHT + NEXT_LINE
+                - (crate::small_window::PICTURE - crate::small_window::LEAST_PICTURE)
+                - VIDEO_ROOM;
+            assert!(block < PREVIEW_HEIGHT + NEXT_LINE && block >= least - 0.01, "{low:?}: {block}");
+        }
+        // 1920 × 1080 at 200%, laid out 476 points high: the tab keys are still whole. Lower
+        // than any display gives, Clear All and the layer keys are the last to go.
+        let (_, low_clear, low_tabs, _, _) = places(vec2(1022.0, 476.0));
+        let foot = low_tabs.iter().map(|tab| tab.max.y).fold(0.0, f32::max);
+        assert!(low_tabs[0].min.y >= low_clear.max.y && foot <= 476.0 - GAP, "the tab keys end at {foot}");
+        let (low_layers, low_clear, _, _, _) = places(vec2(1022.0, 420.0));
+        assert!(low_clear.max.y <= 420.0 - GAP && low_clear.min.y >= low_layers[5].max.y, "{low_clear:?}");
     }
 
     #[test]
@@ -13684,7 +13988,15 @@ pub mod tests {
         };
         let block = Rect::from_min_size(pos2(10.0, 10.0), vec2(320.0, 316.0 + NEXT_LINE));
         let output = ctx.run_ui(RawInput::default(), |ui| {
-            preview_block(ui, &show, &mut state, crate::home::Preview::default(), block, false, kit::Pace::Lamp);
+            preview_block(
+                ui,
+                &show,
+                &mut state,
+                crate::home::Preview::default(),
+                PreviewRoom::whole(block),
+                false,
+                kit::Pace::Lamp,
+            );
             let arrow = ctx.read_response(ui.scope_id().with("look at one screen")).expect("preview arrow");
             assert_eq!(arrow.rect.size() - vec2(0.0, kit::Key::small().depth), vec2(26.0, 24.0));
             assert_eq!(arrow.rect.min.y, block.min.y + 24.0 - 13.0);
@@ -14009,6 +14321,20 @@ pub mod tests {
             |state, asked| asked.is_empty() && state.picked_media.is_empty(),
             |_, asked| asked == [Command::ShowMedia(1)],
         );
+    }
+
+    /// The rows under the preview keep their room for the wall test picture's line, also in a low
+    /// window, as for a test pattern's.
+    #[test]
+    fn the_wall_test_picture_has_its_row() {
+        use crate::wall_test::WallTest;
+        let show = Show::new(Vec::new());
+        let mut state = HomeState::default();
+        assert!(!rows_in_use(&show, &state));
+        for test in [WallTest::All, WallTest::One(sp_model::Uuid::new_v4())] {
+            state.wall_test = Some(test);
+            assert!(rows_in_use(&show, &state), "{test:?}");
+        }
     }
 
     /// The keys that take Identify and the test pattern off the screens, under the preview, are

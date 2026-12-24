@@ -335,8 +335,14 @@ impl<R: Read + Seek> Walk<'_, R> {
         Ok(())
     }
 
-    /// The values of the columns at `wanted` (their places in the table) of one row.
-    fn values(&mut self, cell: &mut Cell, wanted: &[(usize, bool)]) -> Result<Vec<Value>, Reason> {
+    /// The values of the columns at `wanted` (their places in the table) of one row. A text or
+    /// bytes longer than `longest` isn't read: it is given as nothing, and the row as cut (true).
+    fn values(
+        &mut self,
+        cell: &mut Cell,
+        wanted: &[(usize, bool)],
+        longest: u64,
+    ) -> Result<(Vec<Value>, bool), Reason> {
         let bad = || Reason::Damaged(Damage::ValueList);
         self.count(cell.data.len() as u64)?;
         // The row starts with the length of its list of kinds, then the kind of each value.
@@ -349,6 +355,7 @@ impl<R: Read + Seek> Walk<'_, R> {
         let last_wanted = wanted.iter().map(|(place, _)| *place).max().unwrap_or(0);
         // Where each wanted value lies: its kind, its start and its length.
         let mut found: Vec<Option<(u64, u64, u64)>> = vec![None; wanted.len()];
+        let mut cut = false;
         let (mut at, mut place, mut start) = (first, 0_usize, list_length);
         while at < list.len() && place <= last_wanted {
             let (kind, after) = varint(list, at).ok_or_else(bad)?;
@@ -365,7 +372,9 @@ impl<R: Read + Seek> Walk<'_, R> {
             };
             for (slot, (wanted_place, _)) in found.iter_mut().zip(wanted) {
                 if *wanted_place == place {
-                    *slot = Some((kind, start, length));
+                    let too_long = kind >= 12 && length > longest;
+                    cut |= too_long;
+                    *slot = Some(if too_long { (0, start, 0) } else { (kind, start, length) });
                 }
             }
             start = start.checked_add(length).ok_or_else(bad)?;
@@ -374,7 +383,7 @@ impl<R: Read + Seek> Walk<'_, R> {
         let need = found.iter().flatten().map(|(_, start, length)| start.saturating_add(*length)).max().unwrap_or(0);
         self.fetch(cell, need)?;
         let encoding = self.db.encoding;
-        found
+        let values = found
             .iter()
             .zip(wanted)
             .map(|(found, (_, is_rowid))| {
@@ -405,7 +414,8 @@ impl<R: Read + Seek> Walk<'_, R> {
                     _ => Value::Text(text(bytes, encoding)),
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, Reason>>()?;
+        Ok((values, cut))
     }
 }
 
@@ -488,18 +498,38 @@ impl<R: Read + Seek> Database<R> {
 
     /// Goes through the rows of the tree starting at `root`, reading the columns at `wanted`.
     fn walk(&mut self, root: u32, wanted: &[(usize, bool)]) -> Result<Vec<Row>, Reason> {
+        let mut rows = Vec::new();
+        self.walk_each(root, wanted, u64::MAX, &mut |row, _| {
+            rows.push(row);
+            true
+        })?;
+        Ok(rows)
+    }
+
+    /// The same, each row handed to `each` as it is read and never kept, with whether a value
+    /// longer than `longest` was left out of it, until `each` says to stop (false).
+    fn walk_each(
+        &mut self,
+        root: u32,
+        wanted: &[(usize, bool)],
+        longest: u64,
+        each: &mut dyn FnMut(Row, bool) -> bool,
+    ) -> Result<(), Reason> {
         let most = self.limits.rows;
         let mut walk = Walk { db: self, visited: HashSet::new(), stack: Vec::new(), read: 0 };
         walk.enter(root)?;
-        let mut rows = Vec::new();
+        let mut rows = 0;
         while let Some(mut cell) = walk.next()? {
-            if rows.len() >= most {
+            if rows >= most {
                 return Err(Reason::TooManyRows);
             }
-            let values = walk.values(&mut cell, wanted)?;
-            rows.push(Row { rowid: cell.rowid, values });
+            rows += 1;
+            let (values, cut) = walk.values(&mut cell, wanted, longest)?;
+            if !each(Row { rowid: cell.rowid, values }, cut) {
+                break;
+            }
         }
-        Ok(rows)
+        Ok(())
     }
 
     /// The file's list of what it holds, kept as a table of its own starting on page 1: each
@@ -575,6 +605,26 @@ impl<R: Read + Seek> Database<R> {
     /// of the columns named, in the order named. Names are matched without regard to the case
     /// of English letters, as SQLite matches them.
     pub fn rows(&mut self, table: &str, columns: &[&str]) -> Result<Vec<Row>, Reason> {
+        let (root, wanted) = self.wanted(table, columns)?;
+        self.walk(root, &wanted)
+    }
+
+    /// [`Database::rows`], each row handed to `each` as it is read instead of all kept, with
+    /// whether a text or bytes longer than `longest` was left out of it (given as nothing). Stops
+    /// when `each` says so (false).
+    pub fn rows_each(
+        &mut self,
+        table: &str,
+        columns: &[&str],
+        longest: u64,
+        each: &mut dyn FnMut(Row, bool) -> bool,
+    ) -> Result<(), Reason> {
+        let (root, wanted) = self.wanted(table, columns)?;
+        self.walk_each(root, &wanted, longest, each)
+    }
+
+    /// Where a table's rows start, and the places in it of the columns named.
+    fn wanted(&self, table: &str, columns: &[&str]) -> Result<(u32, Vec<(usize, bool)>), Reason> {
         let found = self.table(table).ok_or_else(|| Reason::NoTable(table.to_owned()))?;
         let (root, all) = found.shape.as_ref().map_err(|why| unreadable_table(table, why))?;
         let wanted = columns
@@ -586,8 +636,7 @@ impl<R: Read + Seek> Database<R> {
                     .ok_or_else(|| Reason::NoColumn { table: table.to_owned(), column: (*name).to_owned() })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let root = *root;
-        self.walk(root, &wanted)
+        Ok((*root, wanted))
     }
 }
 
@@ -776,5 +825,8 @@ fn columns(sql: &str) -> Result<Vec<Column>, Reason> {
         .collect())
 }
 
+#[cfg(any(test, feature = "test-documents"))]
+#[doc(hidden)]
+pub mod make;
 #[cfg(test)]
 mod tests;

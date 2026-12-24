@@ -40,6 +40,10 @@ pub const LIVE_KEEP: Duration = Duration::from_millis(200);
 /// The room a live stream's ring has: a second, which no sender's packets come near.
 const LIVE_ROOM: Duration = Duration::from_secs(1);
 
+/// The most a device's sound is kept waiting (AirPlay): it is held until its own time, and music
+/// on its own comes two seconds before it is due.
+pub const AHEAD_KEEP: Duration = Duration::from_secs(3);
+
 /// How the track is being decoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Way {
@@ -113,10 +117,10 @@ impl Shared {
     /// is waiting, and keeps `LIVE_KEEP` waiting at most until its writer says its packets need
     /// more. The deck takes another block of about 5 ms, and the resampler holds a fraction of a
     /// millisecond at the usual rates.
-    pub fn live(rate: u32) -> Self {
+    pub fn live(rate: u32, keep: Duration) -> Self {
         let frames = |time: Duration| (time.as_secs_f64() * f64::from(rate)).round() as usize;
-        let ring = Ring::live(frames(LIVE_ROOM));
-        ring.set_cap(frames(LIVE_KEEP));
+        let ring = Ring::live(frames(LIVE_ROOM.max(keep)));
+        ring.set_cap(frames(keep));
         Shared { start_level: frames(LIVE_START), ..Self::with_ring(Duration::ZERO, rate, ring) }
     }
 
@@ -477,6 +481,23 @@ pub fn length_of(path: &Path) -> Option<Duration> {
     native(path).ok().and_then(|decoder| decoder.total_duration()).or_else(|| {
         sp_video::sound_info(path).ok().and_then(|info| info.duration).and_then(|s| Duration::try_from_secs_f64(s).ok())
     })
+}
+
+/// Whether a track's sound can be decoded here, as it is to play it: its first piece is, by the
+/// app's own decoder or else by FFmpeg. Nothing is played. It reads the file and may run a
+/// program, so never on the window's thread.
+pub fn sounds(path: &Path) -> bool {
+    if native(path).is_ok_and(|mut decoder| decoder.by_ref().take(PIECE).next().is_some()) {
+        return true;
+    }
+    if sp_video::sound_info(path).is_err() {
+        return false;
+    }
+    let Ok((mut child, mut reader)) = sp_video::decode_sound(path, 0.0, 48_000) else { return false };
+    let read = reader.read(&mut Vec::new()).is_ok_and(|read| read > 0);
+    let _ = child.kill();
+    let _ = child.wait();
+    read
 }
 
 /// The app's own decoder for a file.

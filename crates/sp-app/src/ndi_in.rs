@@ -8,13 +8,19 @@
 //! the Media layer, the wait for a first picture and the screens treat it as they do an NDI
 //! source. It has one stream and no runtime to install. Its tile samples that stream while
 //! it is running.
+//!
+//! So is the screen an iPhone, iPad or Mac shows by AirPlay (`sp_model::AIRPLAY_SOURCE`). Its
+//! pictures are received by `mirror`, for the slides' AirPlay boxes too; the connection here
+//! only looks at what came ([`crate::mirror::Shared`]). It is there while a device shows its
+//! screen, and only what someone clicked while that device did is shown: another device's
+//! screen never comes on in its place (`mirror`).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sp_model::{ObjectKind, ndi_short_name};
+use sp_model::{InputKind, ObjectKind, input_kind, ndi_short_name};
 
 use crate::capture_frames;
 use crate::i18n::{t, tf, tn};
@@ -189,6 +195,28 @@ pub struct NdiView {
     pub devices_looked: bool,
     /// The capture inputs wanted that give no picture, each with why.
     pub troubled: Vec<(String, Why)>,
+    /// The AirPlay input, where this copy has the part that receives it. The app sets it.
+    pub airplay: Option<AirPlay>,
+}
+
+/// The AirPlay input, as its tile and the window that chooses an input say it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AirPlay {
+    /// Its source: always `sp_model::AIRPLAY_SOURCE`.
+    pub source: String,
+    /// AirPlay is switched on: devices find this computer.
+    pub on: bool,
+    /// The name they find it under.
+    pub name: String,
+    /// The device showing its screen now.
+    pub device: Option<String>,
+}
+
+impl AirPlay {
+    /// How to show a screen here, for whoever holds the phone.
+    pub fn how(&self) -> String {
+        tf("inputs.airplay.how", "On the iPhone: Control Center, Screen Mirroring, {name}", &[("name", &self.name)])
+    }
 }
 
 /// Why a capture device that is wanted gives no picture.
@@ -217,9 +245,29 @@ impl Why {
     }
 }
 
-/// Whether a source is a capture input: a camera or a capture card on this computer.
-pub fn is_capture(source: &str) -> bool {
-    sp_model::capture_input(source).is_some()
+/// Whether a source is a camera or a capture card on this computer. (Where what follows
+/// differs by kind, `sp_model::input_kind` is matched whole instead.)
+pub fn is_device(source: &str) -> bool {
+    match input_kind(source) {
+        InputKind::Device(_) => true,
+        InputKind::Network | InputKind::AirPlay => false,
+    }
+}
+
+/// Whether a source comes over NDI, so nothing of it can be had without NDI here.
+pub fn needs_ndi(source: &str) -> bool {
+    match input_kind(source) {
+        InputKind::Network => true,
+        InputKind::Device(_) | InputKind::AirPlay => false,
+    }
+}
+
+/// Whether a source is the AirPlay input.
+pub fn is_airplay(source: &str) -> bool {
+    match input_kind(source) {
+        InputKind::AirPlay => true,
+        InputKind::Network | InputKind::Device(_) => false,
+    }
 }
 
 /// How long the finder looks for sources after `inputs` asks (a page asks again
@@ -275,23 +323,27 @@ impl NdiView {
     /// Whether a Show of this media item is kept until NDI is ready, rather than refused: a
     /// source on the network, while [`NdiView::getting_ready`].
     pub fn keeps_show_of(&self, item: &sp_model::MediaItem) -> bool {
-        self.getting_ready() && item.ndi_source().is_some_and(|source| !is_capture(source))
+        self.getting_ready() && item.ndi_source().is_some_and(needs_ndi)
     }
 
     pub fn unavailable(&self) -> bool {
         self.not_installed || self.finder_failure.is_some()
     }
 
-    /// Whether a source can't be had at all here: an NDI source without NDI. A capture input
-    /// needs nothing installed.
+    /// Whether a source can't be had at all here: an NDI source without NDI, or AirPlay
+    /// without the part that receives it. A capture input needs nothing installed.
     pub fn unavailable_for(&self, source: &str) -> bool {
-        !is_capture(source) && self.unavailable()
+        match input_kind(source) {
+            InputKind::Network => self.unavailable(),
+            InputKind::Device(_) => false,
+            InputKind::AirPlay => self.airplay.is_none(),
+        }
     }
 
     /// Every input the window that chooses one offers: the network's first, then this
-    /// computer's.
+    /// computer's, then AirPlay.
     pub fn inputs(&self) -> impl Iterator<Item = &String> {
-        self.sources.iter().chain(self.devices.iter())
+        self.sources.iter().chain(self.devices.iter()).chain(self.airplay.iter().map(|airplay| &airplay.source))
     }
 
     /// Lists each device under the source a tile already keeps for it (`kept`: the media
@@ -300,7 +352,7 @@ impl NdiView {
     /// input is then the tile's own input (ticked, and one receiver), not a second way into
     /// the same device, which would take the device from the first.
     pub fn list_devices_as_kept<'a>(&mut self, kept: impl Iterator<Item = &'a str>) {
-        let kept: Vec<&str> = kept.filter(|source| is_capture(source)).collect();
+        let kept: Vec<&str> = kept.filter(|source| is_device(source)).collect();
         for source in &kept {
             let Some(device) = device_of(source, &self.devices) else { continue };
             // A device listed under a tile's source already stays that tile's.
@@ -314,24 +366,28 @@ impl NdiView {
     }
 
     /// Whether a source is there now: an NDI source found on the network, or a capture input
-    /// whose device is on this computer.
+    /// whose device is on this computer. AirPlay is, whether or not anyone shows a screen.
     pub fn found(&self, source: &str) -> bool {
-        if is_capture(source) {
-            device_of(source, &self.devices).is_some()
-        } else {
-            self.sources.iter().any(|name| name == source)
+        match input_kind(source) {
+            InputKind::Network => self.sources.iter().any(|name| name == source),
+            InputKind::Device(_) => device_of(source, &self.devices).is_some(),
+            InputKind::AirPlay => self.airplay.is_some(),
         }
     }
 
     /// Whether a source's kind has been looked for long enough to say one isn't there.
     pub fn looked_for(&self, source: &str) -> bool {
-        if is_capture(source) { self.devices_looked } else { self.looked }
+        match input_kind(source) {
+            InputKind::Network => self.looked,
+            InputKind::Device(_) => self.devices_looked,
+            InputKind::AirPlay => true,
+        }
     }
 
     /// Why a capture input gives no picture now, if it gives none: what its receiver says, or,
     /// with no receiver, that its device isn't connected.
     pub fn why(&self, source: &str) -> Option<Why> {
-        if !is_capture(source) {
+        if !is_device(source) {
             return None;
         }
         let said = self.troubled.iter().find(|(name, _)| name == source).map(|(_, why)| *why);
@@ -344,11 +400,33 @@ impl NdiView {
         self.is_stopped(source) || (self.looked_for(source) && !self.found(source))
     }
 
-    pub fn media_reason(&self, item: &sp_model::MediaItem) -> Option<&'static str> {
+    /// Why a video input can't be shown now, in words. AirPlay only while a device shows its
+    /// screen: shown with none, the next device's would come on the screens by itself.
+    pub fn media_reason(&self, item: &sp_model::MediaItem) -> Option<std::borrow::Cow<'static, str>> {
         item.ndi.as_ref()?;
+        if let Some(source) = item.ndi_source() {
+            match input_kind(source) {
+                InputKind::Network => {}
+                InputKind::Device(_) => {
+                    return (self.devices_looked && !self.found(source))
+                        .then(|| t("media.capture.missing", "Not connected to this computer").into());
+                }
+                InputKind::AirPlay => {
+                    return match &self.airplay {
+                        None => Some(airplay_missing().into()),
+                        Some(airplay) if !airplay.on => Some(t("inputs.airplay.off", "AirPlay is switched off").into()),
+                        Some(airplay) if airplay.device.is_none() => Some(airplay.how().into()),
+                        Some(_) => None,
+                    };
+                }
+            }
+        }
+        self.ndi_reason(item).map(std::borrow::Cow::Borrowed)
+    }
+
+    /// The same, for an item over NDI, or with no input chosen.
+    fn ndi_reason(&self, item: &sp_model::MediaItem) -> Option<&'static str> {
         match item.ndi_source() {
-            Some(source) if is_capture(source) => (self.devices_looked && !self.found(source))
-                .then(|| t("media.capture.missing", "Not connected to this computer")),
             Some(_) if self.getting_ready() => Some(getting_ready_words()),
             _ if self.not_installed => Some(t("media.ndi.not_installed", "NDI isn’t installed on this computer")),
             _ if self.finder_failure.is_some() => {
@@ -365,6 +443,14 @@ impl NdiView {
     pub fn is_stopped(&self, source: &str) -> bool {
         self.stopped.iter().any(|name| name == source)
     }
+}
+
+/// What is said where this copy has no part that receives AirPlay.
+fn airplay_missing() -> &'static str {
+    t(
+        "mirror.problem.no_program",
+        "The part of SoftPresenter that receives AirPlay (softpresenter-mirror) isn\u{2019}t beside the app.",
+    )
 }
 
 /// Keeps the previous Media layer until a newly chosen source has a picture or time is up.
@@ -386,7 +472,7 @@ impl MediaWait {
 
     /// Takes back that no picture came in time, where another notice says why.
     pub(crate) fn hush(&mut self, notices: &mut crate::notices::Notices) {
-        if let Some((_, wait)) = self.0.as_mut().filter(|(source, _)| is_capture(source))
+        if let Some((_, wait)) = self.0.as_mut().filter(|(source, _)| is_device(source))
             && let Some(text) = wait.notice.take()
         {
             notices.withdraw(&text);
@@ -413,18 +499,22 @@ impl MediaWait {
             Change::Nothing => return false,
             Change::GaveUp => {
                 let name = crate::i18n::quoted(ndi_short_name(source));
-                let text = if is_capture(source) {
-                    tf(
+                let text = match input_kind(source) {
+                    InputKind::AirPlay => t(
+                        "notices.airplay.no_picture",
+                        "The device showing its screen hasn\u{2019}t sent a picture within two seconds, so the screens went on without it. It will show as soon as a picture arrives.",
+                    )
+                    .to_owned(),
+                    InputKind::Device(_) => tf(
                         "notices.capture.no_picture",
                         "{source} hasn’t given a picture within two seconds, so the screens went on without it. It will show as soon as a picture arrives.",
                         &[("source", &name)],
-                    )
-                } else {
-                    tf(
+                    ),
+                    InputKind::Network => tf(
                         "notices.ndi.no_picture",
                         "NDI {source} hasn’t sent a picture within two seconds, so the screens went on without it. It will show as soon as a picture arrives.",
                         &[("source", &name)],
-                    )
+                    ),
                 };
                 notices.trouble(text.clone());
                 wait.notice = Some(text);
@@ -452,6 +542,8 @@ type AudioSlot = Arc<Mutex<Option<crate::audio::live::Writer>>>;
 enum Incoming {
     Ndi(sp_ndi::Incoming),
     Capture(sp_capture::Incoming),
+    /// What `mirror` receives, looked at: letting go of it ends nothing.
+    AirPlay(Arc<crate::mirror::Shared>),
 }
 
 impl From<sp_ndi::Incoming> for Incoming {
@@ -487,6 +579,13 @@ impl Incoming {
                 sp_ndi::IncomingState::Waiting | sp_ndi::IncomingState::Failed(_) => Heard::Away(None),
             },
             Incoming::Capture(incoming) => Self::heard_of(&incoming.state()),
+            Incoming::AirPlay(shared) => {
+                if shared.has_picture() {
+                    Heard::Receiving
+                } else {
+                    Heard::Starting
+                }
+            }
         }
     }
 
@@ -507,7 +606,7 @@ impl Incoming {
     fn capture_state(&self) -> Option<sp_capture::State> {
         match self {
             Incoming::Capture(incoming) => Some(incoming.state()),
-            Incoming::Ndi(_) => None,
+            Incoming::Ndi(_) | Incoming::AirPlay(_) => None,
         }
     }
 
@@ -516,6 +615,7 @@ impl Incoming {
         match self {
             Incoming::Ndi(incoming) => incoming.pictures(),
             Incoming::Capture(_) => None,
+            Incoming::AirPlay(shared) => shared.frames().map(|frames| frames.counts()),
         }
     }
 }
@@ -569,12 +669,12 @@ impl Way {
     /// How `source` is received when the light stream would do (`light`), its pictures as a
     /// video's planes where `planes` ([`Way::on_planes`]). A capture device has one stream,
     /// whatever shows it, so it is never connected again for another; and its picture comes
-    /// without sound, never as planes.
+    /// without sound, never as planes. So with AirPlay, whose pictures come the one way
+    /// `mirror` receives them.
     fn for_source(source: &str, light: bool, planes: bool) -> Way {
-        if is_capture(source) {
-            Way { light: false, sound: false, planes: false }
-        } else {
-            Way::on_planes(light, planes)
+        match input_kind(source) {
+            InputKind::Network => Way::on_planes(light, planes),
+            InputKind::Device(_) | InputKind::AirPlay => Way { light: false, sound: false, planes: false },
         }
     }
 
@@ -618,6 +718,8 @@ struct Receiving {
     logged: Option<String>,
     /// Its pictures as a video's planes, while it is received so (`Way::planes`).
     live: Arc<LiveSource>,
+    /// AirPlay's picture the thumbnail was last made of, by its number, and when.
+    sampled: Option<(u64, Instant)>,
 }
 
 impl Receiving {
@@ -640,6 +742,32 @@ impl Receiving {
     fn way(&self) -> Option<Way> {
         let connection = self.connection.as_ref()?;
         Some(Way { light: self.light, sound: connection.audio.is_some(), planes: connection.planes })
+    }
+
+    /// Takes in what `mirror` has of the device showing its screen. A device that has gone is
+    /// no source that stopped: `mirror` says so, and takes its screen off.
+    fn look_at_airplay(&mut self, shared: &crate::mirror::Shared, worker: impl FnOnce() -> SyncSender<ThumbnailJob>) {
+        let newest = shared.newest();
+        self.had_picture = newest.is_some();
+        self.full_picture = self.had_picture;
+        if let Ok(mut signal) = self.signal.lock() {
+            signal.picture = shared.size().map(|size| (size, None));
+        }
+        let now = Instant::now();
+        let Some((number, picture)) = newest else {
+            self.sampled = None;
+            if let Ok(mut thumbnail) = self.thumbnail.newest.lock() {
+                *thumbnail = None;
+            }
+            return;
+        };
+        let due = self.sampled.is_none_or(|(last, at)| last != number && now.duration_since(at) >= THUMBNAIL_EVERY);
+        if due
+            && self.thumbnail.wanted.load(Ordering::Relaxed)
+            && worker().try_send(ThumbnailJob::Ndi(Arc::clone(&self.thumbnail), picture)).is_ok()
+        {
+            self.sampled = Some((number, now));
+        }
     }
 
     fn stopped_now(&mut self, shown: bool) -> bool {
@@ -686,6 +814,8 @@ pub struct Inputs {
     sounding: Option<(sp_model::Uuid, AudioSlot)>,
     /// Looks for this computer's cameras and capture cards, while an input is wanted or chosen.
     devices: Option<sp_capture::Finder>,
+    /// What `mirror` receives of a screen shown by AirPlay.
+    airplay: Arc<crate::mirror::Shared>,
     #[cfg(test)]
     connect_fake_capture: Option<fn(&str) -> Connection>,
 }
@@ -773,7 +903,7 @@ pub fn want_media(source: Option<&str>, into: &mut Vec<(String, bool)>) {
 /// The sources wanted by visible NDI tiles and by the Add Video Input cards. Camera tiles
 /// can sample an existing connection, but only the cards request one on their own.
 pub fn previews(mut tiles: Vec<String>, cards: Option<&[String]>) -> Vec<String> {
-    tiles.retain(|source| !is_capture(source));
+    tiles.retain(|source| !is_device(source));
     for source in cards.into_iter().flatten() {
         if !tiles.contains(source) {
             tiles.push(source.clone());
@@ -855,18 +985,21 @@ pub fn tag_words(source: Option<&str>, stopped: bool) -> String {
 
 /// What the operator is told when a source stops.
 pub fn stopped_notice(source: &str) -> String {
-    if is_capture(source) {
-        return tf(
+    let name = ndi_short_name(source);
+    match input_kind(source) {
+        InputKind::Device(_) => tf(
             "notices.capture.stopped",
             "{source} stopped giving a picture. The screens show without it until it is back.",
-            &[("source", &crate::i18n::quoted(ndi_short_name(source)))],
-        );
+            &[("source", &crate::i18n::quoted(name))],
+        ),
+        InputKind::Network => tf(
+            "notices.ndi.stopped",
+            "NDI {source} stopped sending. Its slides show without it until it is back.",
+            &[("source", &crate::i18n::quoted(name))],
+        ),
+        // (`mirror` says it, with the device's own name; this source never counts as stopped.)
+        InputKind::AirPlay => tf("mirror.stopped", "{name} stopped showing its screen.", &[("name", name)]),
     }
-    tf(
-        "notices.ndi.stopped",
-        "NDI {source} stopped sending. Its slides show without it until it is back.",
-        &[("source", &crate::i18n::quoted(ndi_short_name(source)))],
-    )
 }
 
 pub(crate) fn capture_open_notice(source: &str, reason: &str) -> String {
@@ -941,7 +1074,7 @@ fn in_use(boxes: &[(String, bool)], (live, held, next): MediaSources<'_>) -> InU
     want_media(live, &mut shown);
     want_media(held, &mut shown);
     let mut wanted = shown.clone();
-    want_media(next.filter(|source| !is_capture(source)), &mut wanted);
+    want_media(next.filter(|source| !is_device(source)), &mut wanted);
     (shown, wanted)
 }
 
@@ -1082,9 +1215,19 @@ fn connect_capture(
     connected
 }
 
-fn connect(source: &str, way: Way, kept: &Kept, worker: SyncSender<ThumbnailJob>) -> Connection {
-    if let Some(input) = sp_model::capture_input(source) {
-        return connect_capture(source, input, kept, worker);
+fn connect(
+    source: &str,
+    way: Way,
+    kept: &Kept,
+    airplay: &Arc<crate::mirror::Shared>,
+    worker: SyncSender<ThumbnailJob>,
+) -> Connection {
+    match input_kind(source) {
+        InputKind::Network => {}
+        InputKind::Device(input) => return connect_capture(source, input, kept, worker),
+        InputKind::AirPlay => {
+            return connection(way, Arc::new(Mutex::new(true)), |_| Incoming::AirPlay(Arc::clone(airplay)));
+        }
     }
     let (thumbnail, signal, live) = kept;
     let active = Arc::new(Mutex::new(true));
@@ -1205,7 +1348,7 @@ fn connection<I: Into<Incoming>>(
 /// Whether the screens are on a display's planes, with the display's memory to write a video's
 /// pictures into (a box with no window system): the only place an NDI source's pictures go as a
 /// video's planes (`Way::planes`).
-fn planes_route() -> bool {
+pub(crate) fn planes_route() -> bool {
     #[cfg(target_os = "linux")]
     return crate::planes::video_rooms().is_some();
     #[cfg(not(target_os = "linux"))]
@@ -1331,6 +1474,11 @@ impl SyncTrace {
 }
 
 impl Inputs {
+    /// Nothing received yet; `airplay` is what `mirror` will receive.
+    pub(crate) fn with_airplay(airplay: Arc<crate::mirror::Shared>) -> Inputs {
+        Inputs { airplay, ..Inputs::default() }
+    }
+
     pub fn sync_sound(&mut self, live: Option<(sp_model::Uuid, &str)>) {
         self.sound.reap();
         let target = live.and_then(|(id, name)| {
@@ -1388,10 +1536,12 @@ impl Inputs {
         let now = Instant::now();
         let boxes = shown;
         let (shown, mut wanted) = in_use(boxes, media);
-        report.showing_video = installed && shown.iter().any(|(source, _)| !is_capture(source));
+        report.showing_video = installed && shown.iter().any(|(source, _)| needs_ndi(source));
         // Discover while needed. During the linger the finder can keep its results, but
         // the window need only wake once to stop it.
-        let discovering = choosing || !wanted.is_empty() || !previews.is_empty();
+        // (AirPlay is not looked for: who shows a screen finds this computer.)
+        let sought = wanted.iter().map(|(source, _)| source).chain(previews).any(|source| !is_airplay(source));
+        let discovering = choosing || sought;
         if discovering {
             self.finder_wanted_until = Some(now + FINDER_LINGER);
         }
@@ -1430,17 +1580,19 @@ impl Inputs {
         for source in previews {
             // A chooser card's device is received while it is on this computer; one taken
             // out is found, and received again, by the finder.
-            let there = if is_capture(source) {
-                device_of(source, &devices).is_some()
-            } else {
-                sources.contains(source) || (!looked && self.receiving.iter().any(|have| have.source == *source))
+            let there = match input_kind(source) {
+                InputKind::Network => {
+                    sources.contains(source) || (!looked && self.receiving.iter().any(|have| have.source == *source))
+                }
+                InputKind::Device(_) => device_of(source, &devices).is_some(),
+                InputKind::AirPlay => true,
             };
             if there {
                 want(source, true, &mut wanted);
             }
         }
         if !installed {
-            wanted.retain(|(source, _)| is_capture(source));
+            wanted.retain(|(source, _)| !needs_ndi(source));
         }
         report.discover_at = next_look(
             (finder_wanted && finder_failure.is_none()) || self.devices.is_some(),
@@ -1454,7 +1606,7 @@ impl Inputs {
         let on_planes = planes_route();
         let (on_media, held_media, next_media) = media;
         for (source, light) in wanted {
-            let preview = is_capture(&source) || previews.contains(&source);
+            let preview = is_device(&source) || previews.contains(&source);
             let media_only = [on_media, held_media, next_media].contains(&Some(source.as_str()))
                 && !boxes.iter().any(|(name, _)| *name == source);
             let way = Way::for_source(&source, light, on_planes && media_only);
@@ -1469,14 +1621,18 @@ impl Inputs {
                     if let Ok(mut signal) = have.signal.lock() {
                         *signal = Signal::default();
                     }
-                    have.connect_again(way, in_a_box, now, || connect(&source, way, &kept, worker));
+                    let airplay = Arc::clone(&self.airplay);
+                    have.connect_again(way, in_a_box, now, || connect(&source, way, &kept, &airplay, worker));
                 }
                 continue;
             }
             let kept: Kept = Default::default();
             kept.0.wanted.store(preview, Ordering::Relaxed);
             kept.0.only.store(!used.contains(&source), Ordering::Relaxed);
-            sp_render::set_ndi_receiving(&source, true, false);
+            // (`mirror` tells the renderer of its own.)
+            if !is_airplay(&source) {
+                sp_render::set_ndi_receiving(&source, true, false);
+            }
             let connection = self.connect_new(&source, way, &kept);
             let (thumbnail, signal, live) = kept;
             self.receiving.push(Receiving {
@@ -1491,18 +1647,28 @@ impl Inputs {
                 told: false,
                 logged: None,
                 live,
+                sampled: None,
             });
         }
 
         let mut stopped = Vec::new();
         let mut troubled = Vec::new();
         for receiving in &mut self.receiving {
+            if is_airplay(&receiving.source) {
+                let had = receiving.had_picture;
+                let thumbnails = &mut self.thumbnails;
+                receiving.look_at_airplay(&self.airplay, || thumbnails.get_or_insert_with(thumbnail_worker).clone());
+                if receiving.had_picture && !had {
+                    report.first.push(receiving.source.clone());
+                }
+                continue;
+            }
             let incoming = &receiving.connection.as_ref().expect("connected source").incoming;
             let capture_state = incoming.capture_state();
             let heard = capture_state.as_ref().map_or_else(|| incoming.heard(), Incoming::heard_of);
             let sending = heard == Heard::Receiving;
             let in_grace = now.duration_since(receiving.since) < GRACE;
-            let capture = is_capture(&receiving.source);
+            let capture = is_device(&receiving.source);
             let missing = is_missing(&heard, in_grace, capture || !looked || found.contains(&receiving.source));
             if let Some(state) = capture_state {
                 receiving.report_capture_failure(&state, &mut report);
@@ -1543,18 +1709,19 @@ impl Inputs {
             devices,
             devices_looked,
             troubled,
+            airplay: None,
         };
         (view, report)
     }
 
     fn connect_new(&mut self, source: &str, way: Way, kept: &Kept) -> Connection {
         #[cfg(test)]
-        if is_capture(source)
+        if is_device(source)
             && let Some(connect_fake) = self.connect_fake_capture
         {
             return connect_fake(source);
         }
-        connect(source, way, kept, self.thumbnails.get_or_insert_with(thumbnail_worker).clone())
+        connect(source, way, kept, &self.airplay, self.thumbnails.get_or_insert_with(thumbnail_worker).clone())
     }
 
     pub(crate) fn capture_state(&self, source: &str) -> Option<sp_capture::State> {
@@ -1570,10 +1737,11 @@ impl Inputs {
             if !keep {
                 report.withdrawn.extend(have.logged.take());
                 drop(have.connection.take());
-                if is_capture(&have.source) {
-                    sp_render::forget_ndi(&have.source);
-                } else {
-                    sp_render::set_ndi_receiving(&have.source, false, false);
+                match input_kind(&have.source) {
+                    InputKind::Network => sp_render::set_ndi_receiving(&have.source, false, false),
+                    InputKind::Device(_) => sp_render::forget_ndi(&have.source),
+                    // A box may show it still: `mirror` tells the renderer.
+                    InputKind::AirPlay => {}
                 }
                 report.dropped.push(have.source.clone());
             }
@@ -1617,6 +1785,9 @@ impl Inputs {
     /// came that way. `None` everywhere else: the screens then show it as an NDI picture.
     pub fn live_frames(&self, source: &str) -> Option<sp_video::Frames> {
         let have = self.receiving.iter().find(|have| have.source == source)?;
+        if is_airplay(source) {
+            return self.airplay.frames().map(sp_video::Frames::Live);
+        }
         let planes = have.connection.as_ref().is_some_and(|connection| connection.planes);
         (planes && have.live.now.load(Ordering::Relaxed) && have.live.frames.has_picture())
             .then(|| sp_video::Frames::Live(have.live.frames.clone()))
@@ -1624,10 +1795,11 @@ impl Inputs {
 
     pub fn ready_for_screens(&self, source: &str) -> bool {
         self.receiving.iter().any(|have| have.source == source && have.full_picture)
-            && if is_capture(source) {
-                capture_frames::newest(source).is_some_and(|frame| frame.arrived.elapsed() < sp_render::NDI_HOLD)
-            } else {
-                sp_render::ndi_ready(source)
+            && match input_kind(source) {
+                InputKind::Device(_) => {
+                    capture_frames::newest(source).is_some_and(|frame| frame.arrived.elapsed() < sp_render::NDI_HOLD)
+                }
+                InputKind::Network | InputKind::AirPlay => sp_render::ndi_ready(source),
             }
     }
 
@@ -1640,6 +1812,11 @@ impl Inputs {
     pub fn look_again(&mut self) {
         self.finder = None;
         self.finder_since = None;
+    }
+
+    /// Whether a source is being received (for AirPlay: looked at).
+    pub fn receives(&self, source: &str) -> bool {
+        self.receiving.iter().any(|have| have.source == source)
     }
 
     /// True while anything is being received.
@@ -1664,6 +1841,63 @@ impl Inputs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn airplay(on: bool, device: Option<&str>) -> NdiView {
+        let airplay = AirPlay {
+            source: sp_model::AIRPLAY_SOURCE.to_owned(),
+            on,
+            name: "Youth Hall 4F".to_owned(),
+            device: device.map(str::to_owned),
+        };
+        NdiView { not_installed: true, airplay: Some(airplay), ..NdiView::default() }
+    }
+
+    fn airplay_tile() -> sp_model::MediaItem {
+        let settings =
+            sp_model::NdiMedia { source: Some(sp_model::AIRPLAY_SOURCE.to_owned()), ..sp_model::NdiMedia::default() };
+        sp_model::MediaItem::ndi(sp_model::Uuid::new_v4(), "AirPlay".to_owned(), settings)
+    }
+
+    /// AirPlay is offered once, with or without NDI, and its tile can be shown only while a
+    /// device shows its screen: until then it says how to, by the name devices see.
+    #[test]
+    fn airplays_tile_is_shown_only_while_a_device_shows_its_screen() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let item = airplay_tile();
+            let source = item.ndi_source().unwrap();
+            let waiting = airplay(true, None);
+            assert_eq!(waiting.inputs().filter(|input| *input == source).count(), 1);
+            assert!(waiting.found(source) && !waiting.gone(source) && !waiting.unavailable_for(source));
+            assert_eq!(
+                waiting.media_reason(&item).as_deref(),
+                Some("On the iPhone: Control Center, Screen Mirroring, Youth Hall 4F")
+            );
+            assert_eq!(badge(&waiting, &item), ("Waiting for a device", false));
+            let off = airplay(false, None);
+            assert_eq!(off.media_reason(&item).as_deref(), Some("AirPlay is switched off"));
+            assert_eq!(badge(&off, &item), ("AirPlay is off", false));
+            let shown = airplay(true, Some("Anna\u{2019}s iPhone"));
+            assert_eq!(shown.media_reason(&item), None);
+            assert_eq!(badge(&shown, &item), ("Anna\u{2019}s iPhone", true));
+            // A copy without the part that receives it offers nothing, and a tile says so.
+            let none = NdiView::default();
+            assert!(none.inputs().next().is_none() && none.unavailable_for(source));
+            assert!(none.media_reason(&item).is_some());
+        });
+    }
+
+    /// A tile of AirPlay looks for no NDI source, and asks for none to be installed.
+    #[test]
+    fn airplay_is_received_without_a_finder() {
+        let mut inputs = Inputs::default();
+        let source = sp_model::AIRPLAY_SOURCE.to_owned();
+        let (_, report) = inputs.sync(&[], (None, None, None), false, true, std::slice::from_ref(&source), &[]);
+        assert!(inputs.receives(&source));
+        assert!(inputs.finder.is_none() && inputs.devices.is_none() && !report.showing_video);
+        assert!(!inputs.ready_for_screens(&source), "nobody shows a screen");
+        inputs.sync(&[], (None, None, None), false, true, &[], &[]);
+        assert!(!inputs.receives(&source));
+    }
 
     #[test]
     fn a_4_2_2_picture_becomes_a_videos_two_planes() {
@@ -1759,6 +1993,7 @@ mod tests {
             full_picture: true,
             told: false,
             logged: None,
+            sampled: None,
             live: Arc::default(),
         };
         for media in [(Some(source), None, None), (None, Some(source), None), (None, None, Some(source))] {
@@ -1792,6 +2027,7 @@ mod tests {
             full_picture: !way.light,
             told: false,
             logged: None,
+            sampled: None,
             live: Arc::default(),
         };
         let slot = |inputs: &Inputs| inputs.receiving[0].connection.as_ref().and_then(|c| c.audio.clone());
@@ -1829,6 +2065,7 @@ mod tests {
             full_picture: true,
             told: false,
             logged: None,
+            sampled: None,
             live: Arc::default(),
         });
         let slot = inputs.receiving[0].connection.as_ref().and_then(|c| c.audio.clone()).expect("a slot");
@@ -1876,6 +2113,7 @@ mod tests {
             full_picture: false,
             told: false,
             logged: None,
+            sampled: None,
             live: Arc::default(),
         };
         // Its receiver's thread has a picture on its way, as `connect`'s callback publishes one:
@@ -1918,6 +2156,7 @@ mod tests {
             full_picture: false,
             told: false,
             logged: None,
+            sampled: None,
             live: Arc::default(),
         });
         sp_render::set_ndi_receiving(source, true, false);
@@ -1979,6 +2218,7 @@ mod tests {
             full_picture: false,
             told: false,
             logged: None,
+            sampled: None,
             live: Arc::default(),
         };
         let mut inputs = Inputs::default();
@@ -2016,6 +2256,7 @@ mod tests {
                 full_picture: false,
                 told: false,
                 logged: None,
+                sampled: None,
                 live: Arc::default(),
             });
         }
@@ -2108,6 +2349,7 @@ mod tests {
             full_picture: false,
             told: false,
             logged: None,
+            sampled: None,
             live: Arc::default(),
         };
         assert!(!receiving.stopped_now(false), "the tile alone raises no notice");
@@ -2202,7 +2444,7 @@ mod tests {
             assert_eq!(badge(&view, &item), ("Not connected", false));
             assert_eq!(view.why(&source), Some(Why::NotConnected));
             assert!(view.gone(&source));
-            assert_eq!(view.media_reason(&item), Some("Not connected to this computer"));
+            assert_eq!(view.media_reason(&item).as_deref(), Some("Not connected to this computer"));
             // Plugged in: there, lit, and it can be taken live. NDI not being installed, or
             // its finder not having looked, says nothing about a device of this computer.
             view.devices = vec![source.clone()];
@@ -2403,7 +2645,7 @@ mod tests {
             );
             let mut view = NdiView { devices: vec![source.clone()], devices_looked: true, ..NdiView::default() };
             let hint = |view: &NdiView| crate::video_inputs::dark_hint(view, &item).unwrap_or_default();
-            assert_eq!((badge(&view, &item), hint(&view)), (("USB", true), ""));
+            assert_eq!((badge(&view, &item), hint(&view)), (("USB", true), "".into()));
             for (why, says, tells) in [
                 (Why::InUse, "In use elsewhere", "Another program is using it."),
                 (Why::NoSignal, "No signal", "Nothing is coming in on it now."),
@@ -2428,7 +2670,7 @@ mod tests {
             }
             // Free again: nothing is said.
             view.troubled.clear();
-            assert_eq!((badge(&view, &item), hint(&view)), (("USB", true), ""));
+            assert_eq!((badge(&view, &item), hint(&view)), (("USB", true), "".into()));
         });
     }
 
@@ -2503,7 +2745,7 @@ mod tests {
             assert_eq!(badge(&view, &item), ("Looking…", false));
             assert_eq!(view.media_reason(&item), None);
             view.looked = true;
-            assert_eq!(view.media_reason(&item), Some("Not found on the network"));
+            assert_eq!(view.media_reason(&item).as_deref(), Some("Not found on the network"));
             view.sources.push("PC (Lectern)".into());
             assert_eq!(badge(&view, &item), ("NDI", true));
             view.sources.clear();
@@ -2516,10 +2758,10 @@ mod tests {
             // NDI being made ready by the app itself: a Show of it is kept, and said so.
             view.getting_ready = true;
             assert!(view.getting_ready() && view.keeps_show_of(&item));
-            assert_eq!(view.media_reason(&item), Some("Getting NDI ready…"));
+            assert_eq!(view.media_reason(&item).as_deref(), Some("Getting NDI ready…"));
             let none_chosen = sp_model::MediaItem::ndi(sp_model::Uuid::new_v4(), "None".into(), Default::default());
             assert!(!view.keeps_show_of(&none_chosen), "no source chosen: nothing to keep");
-            assert_eq!(view.media_reason(&none_chosen), Some("NDI isn’t installed on this computer"));
+            assert_eq!(view.media_reason(&none_chosen).as_deref(), Some("NDI isn’t installed on this computer"));
             // Once NDI is here, being made ready says nothing more.
             view.not_installed = false;
             assert!(!view.getting_ready() && !view.keeps_show_of(&item));

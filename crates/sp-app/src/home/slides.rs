@@ -292,6 +292,8 @@ pub struct PassageDecks {
 struct MadePassage {
     saved: SavedPassage,
     with: String,
+    /// The splits known when it was made without its own.
+    missed: Option<(u64, u64)>,
     deck: Result<Arc<Presentation>, String>,
     used: u64,
 }
@@ -301,7 +303,7 @@ impl PassageDecks {
     fn begin(&mut self, bible: &BiblePage) {
         self.frame += 1;
         self.waiting = false;
-        let with = (bible.template, &bible.boxes, bible.shelf.bibles.len());
+        let with = (bible.template, &bible.boxes, bible.shelf.bibles.len(), bible.splits.look());
         self.with.clear();
         use std::fmt::Write;
         let _ = write!(self.with, "{with:?}");
@@ -316,22 +318,39 @@ impl PassageDecks {
         saved: &SavedPassage,
         budget: &mut u32,
     ) -> Option<Result<Arc<Presentation>, String>> {
-        if let Some(made) = self.made.iter_mut().find(|made| made.saved == *saved && made.with == self.with) {
+        let state = bible.splits.state_for_pictures();
+        let there = self.made.iter().position(|made| made.saved == *saved && made.with == self.with);
+        if let Some(made) = there.and_then(|at| self.made.get_mut(at)) {
             made.used = self.frame;
-            return Some(made.deck.clone());
+            // Made before its split was known, and there are other splits now: made again.
+            if made.missed.is_none_or(|then| then == state) || *budget == 0 {
+                self.waiting |= made.missed.is_some_and(|then| then != state);
+                return Some(made.deck.clone());
+            }
         }
         if *budget == 0 {
             self.waiting = true;
             return None;
         }
         *budget -= 1;
+        let (deck, missed) = match bible.passage_in_passing(saved) {
+            Ok((deck, missed)) => (Ok(deck), missed),
+            Err(why) => (Err(why), false),
+        };
+        let had = there.and_then(|at| self.made.get(at)).and_then(|made| made.deck.as_ref().ok());
+        // The slides that stay alike keep their ids, and with them their pictures.
+        let deck = deck.map(|deck| match had {
+            Some(had) => Arc::new(crate::bible::carry_on(had, deck, &[]).unwrap_or_else(|| (**had).clone())),
+            None => Arc::new(deck),
+        });
+        let (saved, with, missed) = (saved.clone(), self.with.clone(), missed.then_some(state));
+        self.made.retain(|made| made.saved != saved || made.with != with);
         // Those no playlist in front has asked for lately make room.
         let frame = self.frame;
         if self.made.len() >= 64 {
             self.made.retain(|made| made.used + 1 >= frame);
         }
-        let deck = bible.passage_of(saved).map(Arc::new);
-        self.made.push(MadePassage { saved: saved.clone(), with: self.with.clone(), deck: deck.clone(), used: frame });
+        self.made.push(MadePassage { saved, with, missed, deck: deck.clone(), used: frame });
         Some(deck)
     }
 }
@@ -579,7 +598,7 @@ impl SlideDeck {
                 let here = state.bible.slots.is_some_and(|slots| slots.contains(&at))
                     || (reading.is_some() && reading == self.item);
                 let up = show.presentations().get(at).filter(|_| here)?;
-                (up.title == self.deck.title && live.slide < self.deck.slide_count()).then_some(live.slide)
+                self.tile_of(up, live.slide)
             }
         }
     }
@@ -600,7 +619,8 @@ impl SlideDeck {
                 state.bible.open_saved(saved, show.live().map(|at| at.presentation), crate::home::SlidesOf::Passage);
                 // Only if the passage was made: a slide kept waiting would go on screen with
                 // the next passage anyone looks up.
-                state.bible.go_live = state.bible.pending.is_some().then_some(slide);
+                state.bible.go_live =
+                    state.bible.pending.as_ref().map(|(_, made)| crate::bible::same_place(&self.deck, slide, made));
                 state.chosen_here();
             }
             (None, None) => {}
@@ -652,24 +672,30 @@ impl SlideDeck {
         let kept = show.live().or(show.cursor()).map(|at| at.presentation);
         state.bible.open_saved(saved, kept, crate::home::SlidesOf::Passage);
         state.bible.go_live = None;
-        let made = state.bible.pending.as_ref().map(|(slot, passage)| (*slot, passage.slide_count()));
-        if let Some((slot, _)) = made.filter(|(_, count)| slide < *count) {
+        let made = (state.bible.pending.as_ref())
+            .filter(|(_, passage)| passage.slide_count() > 0)
+            .map(|(slot, passage)| (*slot, crate::bible::same_place(&self.deck, slide, passage)));
+        if let Some((slot, slide)) = made {
             commands.push(Command::Select(slot));
             state.set_pick(show, SlideRef { presentation: slot, slide }, false);
             state.pick_scroll = 0;
         }
     }
 
-    /// Whether `at` is a slide of this deck when the deck is a playlist's Bible passage: in one
-    /// of the Bible page's places, made of the same passage (by its name, as `live_slide` knows
-    /// it on screen).
-    fn passage_holds(&self, show: &Show, state: &HomeState, at: SlideRef) -> bool {
-        self.at.is_none()
-            && state.bible.slots.is_some_and(|slots| slots.contains(&at.presentation))
-            && show
-                .presentations()
-                .get(at.presentation)
-                .is_some_and(|up| up.title == self.deck.title && at.slide < self.deck.slide_count())
+    /// The slide of this deck `at` is when the deck is a playlist's Bible passage: in one of the
+    /// Bible page's places, made of the same passage (by its name, as `live_slide` knows it on
+    /// screen).
+    fn passage_slide(&self, show: &Show, state: &HomeState, at: SlideRef) -> Option<usize> {
+        let there = self.at.is_none() && state.bible.slots.is_some_and(|slots| slots.contains(&at.presentation));
+        self.tile_of(show.presentations().get(at.presentation).filter(|_| there)?, at.slide)
+    }
+
+    /// The slide of this deck, a playlist's Bible passage, that is slide `slide` of `up`: the same
+    /// verses, which may be split another way there (a slide on screen keeps its words when the
+    /// theme changes).
+    fn tile_of(&self, up: &Presentation, slide: usize) -> Option<usize> {
+        let same = up.title == self.deck.title && slide < up.slide_count() && self.deck.slide_count() > 0;
+        same.then(|| crate::bible::same_place(up, slide, &self.deck))
     }
 }
 
@@ -1521,7 +1547,7 @@ fn draw_slides(
     // playlist's passage picked is in a Bible page's place, which its tiles know by its name;
     // a slide picked at a place in the order sung is drawn at that place.
     let cue = state.pick(show);
-    let passage_cue = cue.filter(|cue| deck.passage_holds(show, state, *cue)).map(|cue| cue.slide);
+    let passage_cue = cue.and_then(|cue| deck.passage_slide(show, state, cue));
     let cue_step = state.picked.as_ref().and_then(|picked| picked.step);
     // The tiles in the order they stand: as written, or in the order sung.
     let order = entries(song);
@@ -1769,17 +1795,17 @@ fn draw_slides(
         // Slides the app makes (a Bible passage, VoxLive's captions) have no menu: nothing in
         // it applies to them, and they are never edited.
         let has_menu = here.is_some() && !deck.made;
+        let of = match (deck.bible, deck.at, version) {
+            (true, _, Some(version)) => ThumbOf::InVersion(None, slide, version),
+            (true, _, None) => ThumbOf::BibleSlide(slide),
+            (false, Some(at), Some(version)) => ThumbOf::InVersion(Some(at), slide, version),
+            (false, Some(at), None) => ThumbOf::SongSlide(at, slide),
+            (false, None, _) => ThumbOf::Slide(slide),
+        };
         match view {
             SlideView::Grid => {
                 let picture = Rect::from_min_size(rect.min, sheet.grid.picture);
                 ui.painter().rect_filled(picture, ROUND, Color32::BLACK);
-                let of = match (deck.bible, deck.at, version) {
-                    (true, _, Some(version)) => ThumbOf::InVersion(None, slide, version),
-                    (true, _, None) => ThumbOf::BibleSlide(slide),
-                    (false, Some(at), Some(version)) => ThumbOf::InVersion(Some(at), slide, version),
-                    (false, Some(at), None) => ThumbOf::SongSlide(at, slide),
-                    (false, None, _) => ThumbOf::Slide(slide),
-                };
                 if let Some(page) = state.pages_waiting.get(&slide.id) {
                     // Its picture isn't drawn yet: the page it will be, faint on the dark.
                     ui.painter().text(
@@ -1796,10 +1822,7 @@ fn draw_slides(
                                 .corner_radius(ROUND)
                                 .paint_at(ui, picture);
                             if overflow {
-                                // Its words don't fit their box: take care.
-                                let mark = picture.right_top() + vec2(-14.0, 14.0);
-                                ui.painter().circle_filled(mark, 9.0, crate::studio::CARE);
-                                ui.painter().text(mark, Align2::CENTER_CENTER, "!", semibold(13.0), Color32::BLACK);
+                                mark_does_not_fit(ui, picture, deck.bible || deck.passage.is_some());
                             }
                         }
                         None => ui.ctx().request_repaint(),
@@ -1879,12 +1902,19 @@ fn draw_slides(
                     pos2(centre + crate::kit::SLIDE_LAMP / 2.0 + crate::kit::SLIDE_LAMP_ROOM + 7.0, rect.max.y - STRIP),
                     pos2(right, rect.max.y),
                 );
-                let galley = crate::studio::spaced(ui, &name.to_uppercase(), font, ink, 0.5);
+                // A name wider than its place is cut short before the tags and the pencil, never
+                // through a letter beside them; the whole of it is then in the hover text.
+                let (galley, short) = name_within(ui, &name.to_uppercase(), font, ink, 0.5, label.width().max(0.0));
                 ui.painter().with_clip_rect(label).galley(
                     pos2(label.min.x, middle - galley.size().y / 2.0),
                     galley,
                     ink,
                 );
+                if short && label.is_positive() {
+                    // Only hovering: a click on the name is still a click on the slide.
+                    let id = ui.scope_id().with(("slide name", deck.item, slide.id, entry.step));
+                    ui.interact(label, id, Sense::hover()).full_name(name.clone());
+                }
             }
             SlideView::Easy | SlideView::Table => {
                 let fill = if is_live {
@@ -1913,7 +1943,20 @@ fn draw_slides(
                 let ink = if is_live { TALLY } else { TEXT_DIM };
                 ui.painter().text(pos2(columns.number, middle), Align2::LEFT_CENTER, &number, fixed(13.0), ink);
                 let strength = if first || is_live { 1.0 } else { 0.45 };
-                ui.painter().circle_filled(pos2(columns.dot, middle), 4.0, dot.gamma_multiply(strength));
+                // Its picture, though not shown here, tells whether its words fit; drawn once.
+                let overflow = !state.pages_waiting.contains_key(&slide.id)
+                    && match thumb(of) {
+                        Some((_, overflow)) => overflow,
+                        None => {
+                            ui.ctx().request_repaint();
+                            false
+                        }
+                    };
+                if overflow {
+                    care_mark(ui, pos2(columns.dot, middle), deck.bible || deck.passage.is_some());
+                } else {
+                    ui.painter().circle_filled(pos2(columns.dot, middle), 4.0, dot.gamma_multiply(strength));
+                }
                 let dim = if slide.enabled { 1.0 } else { 0.45 };
                 let words = ui.painter().layout(
                     slide_words(slide, &state.timers),
@@ -2032,9 +2075,70 @@ fn draw_slides(
     }
 }
 
+/// The mark on a slide's picture whose words don't fit their box: take care. The same wherever
+/// a slide is pictured (the slides, the Edit view's list, the Bible's pictures). Pointed at, it
+/// says what to do: a Bible passage's words (`passage`) can't be shortened.
+pub fn mark_does_not_fit(ui: &egui::Ui, picture: Rect, passage: bool) {
+    care_mark(ui, picture.right_top() + vec2(-14.0, 14.0), passage);
+}
+
+/// The mark by itself, about `at`: also in the lists, in place of the group's dot.
+fn care_mark(ui: &egui::Ui, at: egui::Pos2, passage: bool) {
+    ui.painter().circle_filled(at, 9.0, crate::studio::CARE);
+    ui.painter().text(at, Align2::CENTER_CENTER, "!", semibold(13.0), Color32::BLACK);
+    // Only hovering: a click on the mark is still a click on the slide.
+    let place = Rect::from_center_size(at, egui::Vec2::splat(20.0));
+    let id = ui.scope_id().with(("does not fit", at.x.to_bits(), at.y.to_bits()));
+    ui.interact(place, id, Sense::hover()).full_name(does_not_fit(passage));
+}
+
+/// What to do about words that don't fit.
+fn does_not_fit(passage: bool) -> &'static str {
+    if passage {
+        return t(
+            "slides.passage_doesnt_fit",
+            "The words don't fit on this slide. Make their box larger in the theme's Bible template.",
+        );
+    }
+    t("slides.words_dont_fit", "The words don't fit on this slide. Shorten them, or split the slide.")
+}
+
 /// What a slide's strip names it: its group, and its label after a dot when it has one (the
 /// label alone in a group with no name). One of the app's own labels, which a song keeps in
 /// English, is said in the language set, as the Label menus say it.
+/// A slide's name on one line at most `room` wide, and whether it was cut short. A name that
+/// ends in a number keeps the number and gives up the end of its word ("VER… 1"), so two
+/// verses side by side never read the same; any other name ends in "…".
+fn name_within(
+    ui: &egui::Ui,
+    name: &str,
+    font: FontId,
+    ink: Color32,
+    spacing: f32,
+    room: f32,
+) -> (Arc<egui::Galley>, bool) {
+    let whole = crate::studio::spaced(ui, name, font.clone(), ink, spacing);
+    if whole.size().x <= room {
+        return (whole, false);
+    }
+    let numbered = name.rsplit_once(char::is_whitespace).filter(|(word, number)| {
+        !word.trim_end().is_empty() && !number.is_empty() && number.chars().all(char::is_numeric)
+    });
+    if let Some((word, number)) = numbered {
+        let word = word.trim_end();
+        // The longest beginning of the word that leaves the number its room.
+        let ends: Vec<usize> = word.char_indices().map(|(at, letter)| at + letter.len_utf8()).collect();
+        for end in ends.into_iter().rev() {
+            let cut = format!("{}\u{2026} {number}", word[..end].trim_end());
+            let galley = crate::studio::spaced(ui, &cut, font.clone(), ink, spacing);
+            if galley.size().x <= room {
+                return (galley, true);
+            }
+        }
+    }
+    (crate::studio::spaced_within(ui, name, font, ink, spacing, room), true)
+}
+
 pub(super) fn strip_name(group: &sp_model::Group, slide: &Slide) -> String {
     match slide.label.as_deref().filter(|label| !label.is_empty()).map(super::slide_label_words) {
         Some(label) if group.name.is_empty() => label.to_owned(),
@@ -2139,6 +2243,19 @@ pub(super) fn slide_tags(slide: &Slide) -> Vec<Tag> {
         });
     }
     tags
+}
+
+/// Rings a control for a moment, as a slide found with the find box is, when the person was just
+/// sent to it (`HomeState::pointed`). `corner`: its own, in points.
+pub(crate) fn point_out(ui: &egui::Ui, state: &mut HomeState, control: crate::ready::Control, rect: Rect, corner: f32) {
+    let Some((_, since)) = state.pointed.filter(|(at, _)| *at == control) else { return };
+    let left = SPOTLIGHT_FOR - (ui.input(|input| input.time) - since);
+    if left > 0.0 {
+        ui.painter().rect_stroke(rect, corner, Stroke::new(3.0, TEXT), StrokeKind::Outside);
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
+    } else {
+        state.pointed = None;
+    }
 }
 
 /// How strong the ring round the slides just made from media dragged into a song is now
@@ -2687,7 +2804,9 @@ fn item_bar(
                     state.lists.missing_fonts.keep((epoch, at, theme.clone(), state.fonts.clone()), missing)
                 }
             };
-            if !missing.is_empty() {
+            // The line is cut short to the room there is; with no room for a word, it is not
+            // drawn at all.
+            if !missing.is_empty() && right - x > 48.0 {
                 let room = Rect::from_min_max(pos2(x, bar.min.y), pos2(right, bar.max.y));
                 let layout = Layout::left_to_right(Align::Center);
                 let used = ui
@@ -3353,10 +3472,7 @@ pub fn found_grid(
                     Some((texture, overflow)) => {
                         egui::Image::from_texture((texture, picture.size())).corner_radius(ROUND).paint_at(ui, picture);
                         if overflow {
-                            // Its words don't fit their box: take care.
-                            let mark = picture.right_top() + vec2(-14.0, 14.0);
-                            ui.painter().circle_filled(mark, 9.0, crate::studio::CARE);
-                            ui.painter().text(mark, Align2::CENTER_CENTER, "!", semibold(13.0), Color32::BLACK);
+                            mark_does_not_fit(ui, picture, true);
                         }
                     }
                     None => ui.ctx().request_repaint(),
@@ -3422,17 +3538,68 @@ fn nothing_open(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
             t("slides.empty.no_song_open.about", "Pick a presentation on the left to see its slides."),
         )
     };
+    // The keys' names, in the order the keys stand.
+    let import = t("slides.empty.import", "Import\u{2026}");
+    let keys: Vec<&str> = if playlist {
+        vec![t("slides.empty.add_bible", "Add a Bible passage"), t("slides.empty.add_header", "Add a header"), import]
+    } else {
+        vec![t("left.new_presentation", "New presentation"), import]
+    };
+    let hint =
+        t("slides.empty.add_hint", "Presentations are added with Add to playlist, at the foot of the left column.");
     ui.vertical_centered(|ui| {
-        ui.add_space((ui.available_height() * 0.3).max(40.0));
+        // Nothing here is wider than the column: the words wrap, and the keys stand in a row as
+        // wide as they are (longer names in some languages), in the middle, or in two rows
+        // where the column is narrower than that. All of it keeps clear of the column's edges.
+        const MARGIN: f32 = 16.0;
+        let (room, tall) = ((ui.available_width() - 2.0 * MARGIN).max(0.0), ui.available_height());
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let (pad, apart) = (ui.spacing().button_padding, ui.spacing().item_spacing);
+        let key_sizes: Vec<egui::Vec2> = keys
+            .iter()
+            .map(|name| ui.painter().layout_no_wrap((*name).to_owned(), font.clone(), TEXT).size() + 2.0 * pad)
+            .collect();
+        let wide = key_sizes.iter().map(|key| key.x).sum::<f32>() + apart.x * (keys.len() - 1) as f32 + 2.0;
+        // Nothing is under the media strip either, in an area however low (a small window, the
+        // strip open): the keys always stand whole. The room over the title gives way first,
+        // then the line about the left column (the left column says the same), then the words
+        // under the title.
+        let body = egui::TextStyle::Body.resolve(ui.style()).family;
+        let lines = |words: &str, size: f32, across: f32| {
+            let font = egui::FontId::new(size, body.clone());
+            ui.painter().layout(words.to_owned(), font, TEXT, across).size().y + apart.y
+        };
+        let title_tall = ui.painter().layout(title.clone(), semibold(20.0), TEXT, ui.available_width()).size().y;
+        let key_tall = key_sizes.iter().map(|key| key.y).fold(ui.spacing().interact_size.y, f32::max);
+        let (mut rows, mut used) = (1.0_f32, 0.0_f32);
+        for key in &key_sizes {
+            if used > 0.0 && used + apart.x + key.x > wide.min(room) {
+                (rows, used) = (rows + 1.0, key.x);
+            } else {
+                used += key.x + if used > 0.0 { apart.x } else { 0.0 };
+            }
+        }
+        const LEAST_OVER: f32 = 12.0;
+        const UNDER: f32 = 8.0;
+        let must = title_tall + apart.y + 12.0 + rows * (key_tall + apart.y);
+        let words_tall = 6.0 + lines(words, 13.0, room.min(420.0));
+        let hint_tall = if playlist { 8.0 + lines(hint, 12.0, room) } else { 0.0 };
+        let left = tall - LEAST_OVER - UNDER - must;
+        let with_words = left >= words_tall;
+        let with_hint = playlist && left >= words_tall + hint_tall;
+        let all = must + if with_words { words_tall } else { 0.0 } + if with_hint { hint_tall } else { 0.0 };
+        ui.add_space((tall * 0.3).max(40.0).min((tall - UNDER - all).max(LEAST_OVER)));
         ui.label(egui::RichText::new(title).font(semibold(20.0)).color(TEXT));
-        ui.add_space(6.0);
-        ui.scope(|ui| {
-            ui.set_max_width(420.0);
-            ui.label(egui::RichText::new(words).size(13.0).color(TEXT_DIM));
-        });
+        if with_words {
+            ui.add_space(6.0);
+            ui.scope(|ui| {
+                ui.set_max_width(room.min(420.0));
+                ui.label(egui::RichText::new(words).size(13.0).color(TEXT_DIM));
+            });
+        }
         ui.add_space(12.0);
-        let wide = if playlist { 300.0 } else { 190.0 };
-        ui.allocate_ui_with_layout(vec2(wide, 30.0), Layout::left_to_right(Align::Center), |ui| {
+        let row = Layout::left_to_right(Align::Center).with_main_wrap(true);
+        ui.allocate_ui_with_layout(vec2(wide.min(room), 30.0), row, |ui| {
             if playlist {
                 if ui
                     .button(t("slides.empty.add_bible", "Add a Bible passage"))
@@ -3462,20 +3629,16 @@ fn nothing_open(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
             {
                 state.new_song = true;
             }
-            if ui.button(t("slides.empty.import", "Import\u{2026}")).hint(t("left.import", "Import files")).clicked() {
+            if ui.button(import).hint(t("left.import", "Import files")).clicked() {
                 state.menu_asked = Some(Action::Import);
             }
         });
-        if playlist {
+        if with_hint {
             ui.add_space(8.0);
-            ui.label(
-                egui::RichText::new(t(
-                    "slides.empty.add_hint",
-                    "Presentations are added with Add to playlist, at the foot of the left column.",
-                ))
-                .size(12.0)
-                .color(TEXT_FAINT),
-            );
+            ui.scope(|ui| {
+                ui.set_max_width(room);
+                ui.label(egui::RichText::new(hint).size(12.0).color(TEXT_FAINT));
+            });
         }
     });
 }
@@ -4140,6 +4303,93 @@ mod tests {
         assert!(rect_of(&state, 1, 0).min.y > rect_of(&state, 0, 49).max.y);
     }
 
+    /// Two verses cut short never read the same: the number stays and the word gives way, in
+    /// every language's letters; a name without a number ends in "…".
+    #[test]
+    fn a_numbered_slide_name_cut_short_keeps_its_number() {
+        let ctx = crate::studio::tests::styled();
+        let output = crate::studio::tests::drawn(&ctx, Vec::new(), |ui| {
+            let font = crate::studio::fixed_semibold(12.0);
+            let wide = |words: &str| crate::studio::spaced(ui, words, font.clone(), TEXT, 0.5).size().x;
+            for word in [
+                "VERSE",
+                "STROPHE",
+                "\u{41a}\u{423}\u{41f}\u{41b}\u{415}\u{422}",
+                "ESTROFA",
+                "\u{41f}\u{420}\u{418}\u{421}\u{41f}\u{406}\u{412}",
+            ] {
+                let (one, two) = (format!("{word} 1"), format!("{word} 12"));
+                let first = word.chars().next().expect("a letter");
+                // From the room one letter and the number need, up to the whole name's.
+                let least = wide(&format!("{first}\u{2026} 12"));
+                let whole = wide(&two);
+                let mut room = least;
+                while room < whole + 4.0 {
+                    let (a, a_short) = name_within(ui, &one, font.clone(), TEXT, 0.5, room);
+                    let (b, b_short) = name_within(ui, &two, font.clone(), TEXT, 0.5, room);
+                    for (name, galley, short) in [(&one, &a, a_short), (&two, &b, b_short)] {
+                        assert!(galley.size().x <= room + 0.01, "{name} in {room}: {:?}", galley.text());
+                        assert!(!galley.elided, "{name} in {room} lost its end");
+                        let number = name.rsplit(' ').next().expect("a number");
+                        assert!(galley.text().ends_with(number), "{name} in {room}: {:?}", galley.text());
+                        assert_eq!(short, galley.text() != name.as_str(), "{name} in {room}");
+                        assert!(!short || galley.text().contains('\u{2026}'), "{name} in {room}");
+                    }
+                    assert_ne!(a.text(), b.text(), "{word} in {room}");
+                    room += 1.5;
+                }
+                // Without a number: the usual end.
+                let (plain, short) = name_within(ui, word, font.clone(), TEXT, 0.5, wide(word) - 6.0);
+                assert!(short && plain.elided, "{word} alone ends in an ellipsis");
+            }
+        });
+        output.drop_without_applying_deltas();
+    }
+
+    /// A slide's name that is wider than its place under the picture ends before the pencil,
+    /// whole letters only: nothing of it is drawn under the pencil or cut through beside it.
+    #[test]
+    fn a_long_slide_name_ends_before_the_pencil() {
+        fn texts(shape: &egui::Shape, into: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => into.push((text.galley.text().to_owned(), text.visual_bounding_rect())),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, into)),
+                _ => {}
+            }
+        }
+        let long = "The refrain that everyone sings together at the very end";
+        let words = format!("[{long}]\nOne line\n\nAnother line\n\n[Verse]\nA third line\n");
+        let show = Show::new(vec![Arc::new(parse_song_text("Alpha", &words))]);
+        let mut state = HomeState { playlist_open: true, ..HomeState::default() };
+        state.services.add(Item::song("title:Alpha".to_owned(), "Alpha".to_owned()));
+        state.services.chosen = Some(0);
+        let ctx = crate::studio::tests::styled();
+        let mut drawn = Vec::new();
+        // Twice: the first frame only measures.
+        for _ in 0..2 {
+            let output = crate::studio::tests::drawn(&ctx, Vec::new(), |ui| {
+                home_ui(ui, &show, &mut state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+            });
+            drawn.clear();
+            output.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut drawn));
+            output.drop_without_applying_deltas();
+        }
+        let mut seen = 0;
+        for slide in 0..3 {
+            let tile = rect_of(&state, 0, slide);
+            let strip = Rect::from_min_max(pos2(tile.min.x, tile.max.y - STRIP), tile.max);
+            let pencil = tile.max.x - 3.0 - 2.0 * MORE_BUTTON;
+            for (said, at) in drawn.iter().filter(|(_, at)| strip.contains(at.center()) && at.is_positive()) {
+                seen += 1;
+                assert!(at.max.x <= pencil + 0.5, "{said:?} at {at:?} reaches the pencil at {pencil} (slide {slide})");
+                assert!(at.min.x >= tile.min.x - 0.5, "{said:?} at {at:?} begins before its slide");
+            }
+        }
+        // Each slide has its number at least, and the two long names are drawn.
+        assert!(seen >= 5, "only {seen} pieces of text under the three slides");
+        assert!(drawn.iter().any(|(said, _)| said == &long.to_uppercase()), "the long name is one of them");
+    }
+
     #[test]
     fn a_click_on_a_slide_shows_it_and_the_pencil_and_the_more_button_never_do() {
         let (show, mut state) = playlist(&[("Alpha", 2), ("Beta", 3)]);
@@ -4290,7 +4540,7 @@ mod tests {
         assert!(asked.contains(&Command::Select(slot)), "{asked:?}");
         // As the app does next: the passage goes into its place; the verse clicked is picked.
         let asked = state.bible.asked_slides(slot);
-        crate::place_passage(&mut show, slot, passage, asked);
+        crate::place_passage(&mut show, &mut state.bible, slot, passage, asked);
         frame_applied(&ctx, &mut show, &mut state, Vec::new(), 0.55);
         let verse = SlideRef { presentation: slot, slide: 1 };
         assert_eq!(state.pick(&show), Some(verse), "John 3:17 picked");
@@ -4520,7 +4770,7 @@ mod tests {
         assert!(!state.bible_open, "the Service view stays");
         // As the app does next: the passage goes into its place and its slide on screen.
         let asked = state.bible.asked_slides(slot);
-        crate::place_passage(&mut show, slot, looked_up, asked);
+        crate::place_passage(&mut show, &mut state.bible, slot, looked_up, asked);
         show.apply(Command::GoTo(SlideRef { presentation: slot, slide: 1 }));
         let made = decks(&show, &mut state, &mut Vec::new());
         let Some(Deck::Slides(passage)) = made.get(1) else { panic!("the passage is slides") };

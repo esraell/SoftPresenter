@@ -482,6 +482,36 @@ fn picture(name: &str) -> sp_model::MediaItem {
     sp_model::MediaItem::new(name.to_owned(), name.into())
 }
 
+/// The screen of a phone starts whole, whether its tile is new or was another input's; a fit a
+/// person chose stays, whatever the phone does. A camera fills the screen, as ever.
+#[test]
+fn a_new_airplay_tile_is_shown_whole_until_a_person_chooses() {
+    use sp_model::ImageFit::{Fill, Fit};
+    let input = |source: Option<&str>| {
+        let settings = sp_model::NdiMedia { source: source.map(str::to_owned), muted: false };
+        MediaItem::ndi(Uuid::new_v4(), "Input".to_owned(), settings)
+    };
+    let airplay = sp_model::AIRPLAY_SOURCE;
+    let mut s = show();
+    let phone = s.add_media(input(Some(airplay)));
+    let camera = s.add_media(input(Some("PC (Camera 1)")));
+    let unset = s.add_media(input(None));
+    assert_eq!([phone, camera, unset].map(|at| s.media()[at].fit), [Fit, Fill, Fill]);
+    // The operator's own choice: neither its shape nor choosing the same input again changes it.
+    s.set_media_look(phone, Some(Fill), true);
+    let id = s.media()[phone].id;
+    assert_eq!(s.fit_media_by_shape(id, (886, 1920)), None);
+    s.set_media_ndi_source(phone, airplay.to_owned(), "AirPlay".to_owned());
+    assert_eq!(s.media()[phone].fit, Fill);
+    // Another input's tile that becomes AirPlay, and one that becomes another camera's.
+    s.set_media_ndi_source(unset, airplay.to_owned(), "AirPlay".to_owned());
+    s.set_media_ndi_source(camera, "PC (Camera 2)".to_owned(), "Camera 2".to_owned());
+    assert_eq!([camera, unset].map(|at| s.media()[at].fit), [Fill, Fit]);
+    // An AirPlay tile that becomes a camera's stays as it was shown.
+    s.set_media_ndi_source(unset, "PC (Camera 3)".to_owned(), "Camera 3".to_owned());
+    assert_eq!(s.media()[unset].fit, Fit);
+}
+
 #[test]
 fn the_media_version_changes_with_each_change_of_the_list_and_only_then() {
     let mut s = show();

@@ -668,6 +668,7 @@ fn render_layers(media: Option<&sp_render::Picture>, slide: Option<&Slide>, w: u
         ndi_media: None,
         announcement: None,
         waiting: None,
+        placement: sp_render::Placement::default(),
     };
     let built = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), w, h);
     let texture = target_texture(device, w, h);
@@ -1276,6 +1277,7 @@ fn scrolling_text_starts_in_its_box_and_moves_with_time() {
             ndi_media: None,
             announcement: None,
             waiting: None,
+            placement: sp_render::Placement::default(),
         };
         let built = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), 640, 360);
         let texture = target_texture(device, 640, 360);
@@ -1315,6 +1317,7 @@ fn a_themes_picture_is_behind_its_slides_until_media_shows() {
             ndi_media: None,
             announcement: None,
             waiting: None,
+            placement: sp_render::Placement::default(),
         };
         let built = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &theme, 160, 90);
         let texture = target_texture(device, 160, 90);
@@ -1416,6 +1419,7 @@ fn a_screens_colour_fills_the_empty_room_and_its_covered_edges() {
         ndi_media: None,
         announcement: None,
         waiting: None,
+        placement: sp_render::Placement::default(),
     };
     let built = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), 160, 120);
     let texture = target_texture(device, 160, 120);
@@ -1600,6 +1604,7 @@ fn media_scene(media: &sp_render::Picture, w: u32, h: u32) -> sp_render::vello::
         ndi_media: None,
         announcement: None,
         waiting: None,
+        placement: sp_render::Placement::default(),
     };
     sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), w, h).scene
 }
@@ -3025,6 +3030,7 @@ fn layers_of<'a>(media: &'a sp_render::Picture, slide: &'a Slide) -> sp_render::
         ndi_media: None,
         announcement: None,
         waiting: None,
+        placement: sp_render::Placement::default(),
     }
 }
 
@@ -5135,4 +5141,354 @@ fn processor_paint_cost() {
             spans[spans.len() - 1]
         );
     }
+}
+
+type Size = (u32, u32);
+
+/// Screens of other shapes than the slides, as LED walls are, with the 16:9 picture that just
+/// covers each and what is cut off its top (or its left) when the middle is kept.
+const WALLS: [(Size, Size, Size); 5] = [
+    ((1920, 384), (1920, 1080), (0, 348)),
+    ((2432, 640), (2432, 1368), (0, 364)),
+    ((3840, 1080), (3840, 2160), (0, 540)),
+    ((2688, 1152), (2688, 1512), (0, 180)),
+    ((256, 1152), (2048, 1152), (896, 0)),
+];
+
+/// A picture whose every pixel says where it is, with a red edge one pixel wide all round.
+fn marked(w: u32, h: u32) -> sp_render::Picture {
+    let pixels = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .flat_map(|(x, y)| {
+            if x == 0 || y == 0 || x == w - 1 || y == h - 1 {
+                [255, 0, 0, 255]
+            } else {
+                [(x * 200 / w) as u8, (y * 200 / h) as u8, 90, 255]
+            }
+        })
+        .collect();
+    sp_render::Picture::from_rgba(w, h, pixels).expect("picture")
+}
+
+fn paint_layers(layers: &sp_render::Layers, theme: &Theme, w: u32, h: u32) -> Vec<u8> {
+    let (device, queue) = gpu();
+    let mut painter = Painter::new(device).expect("painter");
+    let built = sp_render::build_layers(&mut Fonts::bundled_only(), layers, theme, w, h);
+    let texture = target_texture(device, w, h);
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    painter.paint(device, queue, &built.scene, &view, w, h).expect("paint");
+    read_pixels(device, queue, &texture).expect("read back")
+}
+
+/// The part of a picture `w` wide that starts at `at` and is `size` large.
+fn cut_out(pixels: &[u8], w: u32, at: (u32, u32), size: (u32, u32)) -> Vec<u8> {
+    let row = |y: u32| {
+        let start = ((y * w + at.0) * 4) as usize;
+        &pixels[start..start + size.0 as usize * 4]
+    };
+    (at.1..at.1 + size.1).flat_map(row).copied().collect()
+}
+
+/// How many pixels of two pictures are more than a rounding apart (2 of 255), and by how much
+/// the farthest are.
+fn far_apart(one: &[u8], other: &[u8]) -> (usize, u8) {
+    let apart = |(a, b): (&[u8], &[u8])| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+    let each = || one.chunks(4).zip(other.chunks(4)).map(apart);
+    (each().filter(|by| *by > 2).count(), each().max().unwrap_or(0))
+}
+
+/// The two pictures are the same but for the last rounding of a colour, and of a few pixels at
+/// the edges of letters: a curve is cut into straight pieces a little differently at another
+/// place on the target.
+fn same_picture(one: &[u8], other: &[u8]) -> bool {
+    same_picture_within(8, one, other)
+}
+
+fn same_picture_within(allowed: u8, one: &[u8], other: &[u8]) -> bool {
+    let (far, most) = far_apart(one, other);
+    one.len() == other.len() && most <= allowed && far * 2_000 <= one.len() / 4
+}
+
+// An NVIDIA card through Vulkan (RTX 2080 Ti) drew 12 pixels of the 256 x 1152 wall's middle
+// up to 15 levels from the same place of the larger slide: six under each other on the edge of
+// one letter's stem and six on another's outline, a sixteenth of a pixel covered or not, with
+// every other edge the same. A picture out of place by a pixel is far more than this at every
+// edge, which the test checks as well.
+const WALL_LETTER_EDGE_DIFFERENCE: u8 = 16;
+
+fn assert_same(what: &str, one: &[u8], other: &[u8]) {
+    let (far, most) = far_apart(one, other);
+    eprintln!("{what}: {far} pixels of {} more than 2 apart, by {most} at most", one.len() / 4);
+    assert!(same_picture(one, other), "{what}: {far} pixels more than 2 apart, by up to {most}");
+}
+
+/// Where two pictures `w` wide are more than a rounding apart, with both colours: the first 40.
+fn places_apart(one: &[u8], other: &[u8], w: u32) -> String {
+    let pairs = one.chunks(4).zip(other.chunks(4)).enumerate();
+    let far = pairs.filter(|(_, (a, b))| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 2));
+    let said = far.take(40).map(|(at, (a, b))| {
+        let at = at as u32;
+        format!("({}, {}) {:?} for {:?}", at % w, at / w, &a[..3], &b[..3])
+    });
+    said.collect::<Vec<_>>().join("; ")
+}
+
+/// With `SP_WALL_PICTURES=<folder>`, keeps what a wall test drew, to look at.
+fn keep_picture(name: &str, pixels: &[u8], (w, h): (u32, u32)) {
+    if let Some(folder) = std::env::var_os("SP_WALL_PICTURES") {
+        write_png(&PathBuf::from(folder).join(format!("{name}.png")), pixels, w, h);
+    }
+}
+
+/// A screen the slide fills shows exactly a part of the slide drawn larger: every layer at the
+/// very place, whichever part is kept.
+#[test]
+fn a_filled_wall_shows_the_part_of_the_slide_that_is_kept() {
+    use sp_model::{Keep, Placing};
+    let theme = Theme::builtin();
+    let photo = marked(1920, 1080);
+    let words = slide("We lift our voices", Some("Мы поднимаем голоса"));
+    let mut message = Object::text(Role::primary(), "A message");
+    message.frame = Some(sp_model::SlideRect { x: 80.0, y: 480.0, w: 500.0, h: 90.0 });
+    let message = Slide::new(vec![message]);
+    let layers = sp_render::Layers {
+        media: Some(&photo),
+        media_fit: sp_model::ImageFit::Fill,
+        slide: Some(&words),
+        overlay: Some(&message),
+        mask: [30.0, 40.0, 50.0, 60.0],
+        backdrop: Some(sp_model::Rgba::rgb(0, 60, 120)),
+        ..Default::default()
+    };
+    // (Every wall is drawn before the test says no, so one run shows them all.)
+    let mut wrong = Vec::new();
+    for (size, covering, middle) in WALLS {
+        let whole = paint_layers(&layers, &theme, covering.0, covering.1);
+        for keep in Keep::ALL {
+            let times = match keep {
+                Keep::Start => 0,
+                Keep::Middle => 1,
+                Keep::End => 2,
+            };
+            let placement = sp_render::Placement { placing: Placing::Fill(keep), screen: None };
+            let filled = paint_layers(&sp_render::Layers { placement, ..layers }, &theme, size.0, size.1);
+            let name = format!("wall-{}x{}-fill-{keep:?}", size.0, size.1).to_lowercase();
+            keep_picture(&name, &filled, size);
+            let expected = cut_out(&whole, covering.0, (middle.0 * times, middle.1 * times), size);
+            keep_picture(&format!("{name}-expected"), &expected, size);
+            let (far, most) = far_apart(&filled, &expected);
+            eprintln!("{name}: {far} pixels of {} more than 2 apart, by {most} at most", filled.len() / 4);
+            if !same_picture_within(WALL_LETTER_EDGE_DIFFERENCE, &filled, &expected) {
+                let places = places_apart(&filled, &expected, size.0);
+                wrong.push(format!("{name}: {far} pixels more than 2 apart, by up to {most}: {places}"));
+            }
+            // (One row or column out of place is seen.)
+            let beside = (middle.0 * times).abs_diff(u32::from(middle.0 > 0));
+            let below = (middle.1 * times).abs_diff(u32::from(middle.1 > 0));
+            let moved = cut_out(&whole, covering.0, (beside, below), size);
+            let seen = !same_picture_within(WALL_LETTER_EDGE_DIFFERENCE, &filled, &moved);
+            assert!(seen, "{name}: a pixel out of place is not seen");
+        }
+        let plain = paint_layers(&layers, &theme, size.0, size.1);
+        keep_picture(&format!("wall-{}x{}-whole", size.0, size.1), &plain, size);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A background made for the wall shows whole on it, to the very edge, pixel for pixel: as
+/// media, as the Backdrop and from an NDI source. The words stay where the slide has them.
+#[test]
+fn a_background_of_the_walls_own_shape_shows_whole_on_a_filled_wall() {
+    use sp_model::{ImageFit, Keep, Placing};
+    let theme = Theme::builtin();
+    let words = slide("We lift our voices", None);
+    for size in [(2432, 640), (3840, 1080)] {
+        let photo = marked(size.0, size.1);
+        let pixels = photo.pixels().to_vec();
+        for keep in Keep::ALL {
+            let placement = sp_render::Placement { placing: Placing::Fill(keep), screen: None };
+            let none = sp_render::Layers { media_fit: ImageFit::Fill, placement, ..Default::default() };
+            let what = format!("{}x{} {keep:?}", size.0, size.1);
+            let media = sp_render::Layers { media: Some(&photo), ..none };
+            assert_same(&format!("media {what}"), &paint_layers(&media, &theme, size.0, size.1), &pixels);
+            let backdrop = sp_render::Layers { backdrop_picture: Some((&photo, ImageFit::Fill)), ..none };
+            assert_same(&format!("backdrop {what}"), &paint_layers(&backdrop, &theme, size.0, size.1), &pixels);
+            let source = format!("wall {what}");
+            sp_render::show_ndi(&source, photo.clone());
+            let ndi = sp_render::Layers { ndi_media: Some(&source), ..none };
+            let shown = paint_layers(&ndi, &theme, size.0, size.1);
+            sp_render::forget_ndi(&source);
+            assert_same(&format!("NDI {what}"), &shown, &pixels);
+        }
+        let placement = sp_render::Placement { placing: Placing::Fill(Keep::Middle), screen: None };
+        let layers = sp_render::Layers {
+            media: Some(&photo),
+            media_fit: ImageFit::Fill,
+            slide: Some(&words),
+            placement,
+            ..Default::default()
+        };
+        let drawn = paint_layers(&layers, &theme, size.0, size.1);
+        keep_picture(&format!("wall-{}x{}-own-background", size.0, size.1), &drawn, size);
+        assert!(count_lit(&drawn) > 1_000, "the words are over it");
+        for corner in [(0, 0), (size.0 - 1, 0), (0, size.1 - 1), (size.0 - 1, size.1 - 1)] {
+            assert!(is_about(pixel(&drawn, size.0, corner.0, corner.1), [255, 0, 0]), "{corner:?}");
+        }
+    }
+}
+
+/// A picture with a broad red frame.
+fn framed(w: u32, h: u32) -> sp_render::Picture {
+    let broad = (w.min(h) / 12).max(4);
+    let pixels = (0..h)
+        .flat_map(|y| (0..w).map(move |x| x.min(y).min(w - 1 - x).min(h - 1 - y)))
+        .flat_map(|from_edge| if from_edge < broad { [255, 0, 0, 255] } else { [30, 60, 160, 255] })
+        .collect();
+    sp_render::Picture::from_rgba(w, h, pixels).expect("picture")
+}
+
+/// Where a [`framed`] picture is on a target that is black beside it (left, top, right, bottom),
+/// with its frame at all four sides; `None` when a side is cut off.
+fn whole_frame(pixels: &[u8], (w, h): (u32, u32)) -> Option<[u32; 4]> {
+    let red = |x, y| is_about(pixel(pixels, w, x, y), [255, 0, 0]);
+    let lit = |x, y| pixel(pixels, w, x, y)[..3].iter().any(|part| *part > 40);
+    let across: Vec<u32> = (0..w).filter(|x| lit(*x, h / 2)).collect();
+    let down: Vec<u32> = (0..h).filter(|y| lit(w / 2, *y)).collect();
+    let (left, right) = (*across.first()?, *across.last()?);
+    let (top, bottom) = (*down.first()?, *down.last()?);
+    // (A side's last pixel may be mixed with the black beside it.)
+    let sides = red(left + 1, h / 2) && red(right - 1, h / 2) && red(w / 2, top + 1) && red(w / 2, bottom - 1);
+    sides.then_some([left, top, right, bottom])
+}
+
+/// The screen of a phone, upright, sideways and of a tablet's shape, is shown whole and in the
+/// middle, as large as fits, on a 16:9 screen and on a wall the slide fills, and stays so when the
+/// phone is turned while it is shown. A picture and a video that are shown whole are too.
+#[test]
+fn a_phones_screen_is_shown_whole_on_every_screen_and_after_it_is_turned() {
+    use sp_model::{Keep, Placing};
+    let theme = Theme::builtin();
+    let tile = sp_model::MediaItem::ndi(
+        sp_model::Uuid::new_v4(),
+        "AirPlay".to_owned(),
+        sp_model::NdiMedia { source: Some(sp_model::AIRPLAY_SOURCE.to_owned()), muted: false },
+    );
+    // (A source of the test's own: others show AirPlay's.)
+    let source = "a phone that is turned";
+    let mut placings = vec![((1920, 1080), Placing::Whole), ((1280, 720), Placing::Whole)];
+    for size in [(1920, 1080), (1920, 384), (2432, 640), (256, 1152)] {
+        placings.extend(Keep::ALL.map(|keep| (size, Placing::Fill(keep))));
+    }
+    for (size, placing) in placings {
+        let placement = sp_render::Placement { placing, screen: None };
+        // Upright, turned, upright again, and a tablet's.
+        for shape in [(9, 20), (20, 9), (9, 20), (4, 3)] {
+            let what = format!("{shape:?} on {size:?} {placing:?}");
+            let picture = framed(shape.0 * 40, shape.1 * 40);
+            sp_render::show_ndi(source, picture.clone());
+            let none = sp_render::Layers { media_fit: tile.fit, placement, ..Default::default() };
+            let live = sp_render::Layers { ndi_media: Some(source), ..none };
+            let film = sp_render::Layers { media: Some(&picture), ..none };
+            for (kind, layers) in [("the phone", live), ("a film", film)] {
+                let drawn = paint_layers(&layers, &theme, size.0, size.1);
+                let frame = whole_frame(&drawn, size);
+                let [left, top, right, bottom] = frame.unwrap_or_else(|| panic!("{kind} is cut: {what}"));
+                let (wide, tall) = (right + 1 - left, bottom + 1 - top);
+                assert!(wide.abs_diff(size.0) <= 2 || tall.abs_diff(size.1) <= 2, "{kind} is small: {what}");
+                let as_wide = f64::from(tall) * f64::from(shape.0) / f64::from(shape.1);
+                assert!((f64::from(wide) - as_wide).abs() <= 6.0, "{kind} is cut or stretched: {what}, {wide}x{tall}");
+                let off = (left.abs_diff(size.0 - 1 - right), top.abs_diff(size.1 - 1 - bottom));
+                assert!(off.0 <= 2 && off.1 <= 2, "{kind} is not in the middle: {what}, by {off:?}");
+            }
+        }
+    }
+    sp_render::forget_ndi(source);
+}
+
+/// The preview of a filled wall is the wall's own picture, small, in its own shape, with black
+/// beside it: never the whole slide, which the room does not see.
+#[test]
+fn a_filled_walls_preview_has_the_walls_shape_and_picture() {
+    use sp_model::{Keep, Placing};
+    let theme = Theme::builtin();
+    let photo = marked(1920, 1080);
+    let words = slide("We lift our voices", None);
+    let (w, h) = (640, 360);
+    for (screen, [left, top, wide, tall]) in [((1920, 384), [0, 116, 640, 128]), ((256, 1152), [280, 0, 80, 360])] {
+        let layers = |screen| sp_render::Layers {
+            media: Some(&photo),
+            media_fit: sp_model::ImageFit::Fill,
+            slide: Some(&words),
+            placement: sp_render::Placement { placing: Placing::Fill(Keep::Middle), screen },
+            ..Default::default()
+        };
+        let preview = paint_layers(&layers(Some(screen)), &theme, w, h);
+        keep_picture(&format!("preview-{}x{}-fill", screen.0, screen.1), &preview, (w, h));
+        let small = paint_layers(&layers(None), &theme, wide, tall);
+        assert_same("the wall in its preview", &cut_out(&preview, w, (left, top), (wide, tall)), &small);
+        for y in 0..h {
+            for x in 0..w {
+                if x < left || x >= left + wide || y < top || y >= top + tall {
+                    assert_eq!(pixel(&preview, w, x, y), [0, 0, 0, 255], "beside the wall at {x},{y}");
+                }
+            }
+        }
+    }
+}
+
+/// A picture copied into a part of a window is there pixel for pixel, with black everywhere
+/// else; a smaller part takes the whole picture, and one of no size leaves the window black.
+#[test]
+fn a_picture_is_copied_into_a_part_of_a_window_pixel_for_pixel() {
+    let (device, queue) = gpu();
+    let (w, h) = (300, 200);
+    let picture = marked(120, 70);
+    let source = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("a painted picture"),
+        size: wgpu::Extent3d { width: 120, height: 70, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        source.as_image_copy(),
+        picture.pixels(),
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(120 * 4), rows_per_image: None },
+        source.size(),
+    );
+    let window = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("a window's picture"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let pass = sp_render::SolidPass::new(device, wgpu::TextureFormat::Rgba8Unorm, sp_render::Solid::AsIs);
+    let drawn = |part: [u32; 4]| {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        pass.draw_in(device, &mut encoder, &source, &window.create_view(&Default::default()), part, false);
+        queue.submit([encoder.finish()]);
+        read_pixels(device, queue, &window).expect("read back")
+    };
+    for (left, top) in [(0, 0), (17, 33), (180, 130)] {
+        let px = drawn([left, top, 120, 70]);
+        assert!(cut_out(&px, w, (left, top), (120, 70)) == picture.pixels(), "at {left},{top}");
+        for y in 0..h {
+            for x in 0..w {
+                if x < left || x >= left + 120 || y < top || y >= top + 70 {
+                    assert_eq!(pixel(&px, w, x, y), [0, 0, 0, 255], "beside it at {x},{y}");
+                }
+            }
+        }
+    }
+    let half = drawn([100, 100, 60, 35]);
+    assert!(is_about(pixel(&half, w, 130, 117), [100, 100, 90]), "{:?}", pixel(&half, w, 130, 117));
+    assert_eq!(pixel(&half, w, 99, 117), [0, 0, 0, 255]);
+    assert!(drawn([5, 5, 0, 10]).chunks(4).all(|p| p == [0, 0, 0, 255]));
 }

@@ -29,7 +29,7 @@
   "inputs.tile.refused.mac": "SoftPresenter darf die Kamera nicht benutzen. Erlaube es in den Systemeinstellungen unter Datenschutz & Sicherheit, Kamera; dann zeigt die Kachel das Bild.",
   "inputs.tile.refused.windows": "Windows lässt Apps die Kamera nicht benutzen. Erlaube es in den Einstellungen unter Datenschutz und Sicherheit, Kamera; dann zeigt die Kachel das Bild.",
   "inputs.tile.failed": "Das Gerät lässt sich nicht öffnen; das Protokoll sagt, warum. Die Kachel zeigt das Bild, sobald es geht.",
-  "inputs.add_tile.hint.all": "Füge eine Live-Quelle hinzu: eine Kamera oder einen Computer, der über NDI sendet, oder eine Kamera oder Capture-Karte an diesem Computer.",
+  "inputs.add_tile.hint.all": "Füge eine Live-Quelle hinzu: eine Kamera oder einen Computer, der über NDI sendet, eine Kamera oder Capture-Karte an diesem Computer oder den Bildschirm eines iPhone, iPad oder Mac.",
   "inputs.window.lost.capture": ": Das Gerät liefert gerade kein Bild. Die Kachel zeigt es wieder, sobald es zurück ist. Du kannst auch einen anderen Eingang wählen.",
   "inputs.window.none.under.all": "Kameras und Computer, die über NDI senden, Capture-Karten und USB-Capture-Geräte erscheinen hier, sobald sie da sind.",
   "inputs.card.picture_only.hint": "Das Bild kommt ohne Ton.",
@@ -85,5 +85,12 @@
   "inputs.window.lost": ": Die Quelle sendet gerade nicht. Die Kachel zeigt ihr Bild wieder, sobald das Signal zurück ist. Du kannst auch einen anderen Eingang wählen.",
   "inputs.window.none": "Noch keine Videoeingänge",
   "inputs.window.none.looking": "Suche nach Videoeingängen …",
-  "inputs.window.not_installed": "NDI ist nicht installiert. Deshalb erscheinen Kameras und Computer aus dem Netzwerk hier nicht."
+  "inputs.window.not_installed": "NDI ist nicht installiert. Deshalb erscheinen Kameras und Computer aus dem Netzwerk hier nicht.",
+  "inputs.airplay.how": "Auf dem iPhone: Kontrollzentrum, Bildschirmsynchronisierung, {name}",
+  "inputs.airplay.off": "AirPlay ist ausgeschaltet",
+  "inputs.airplay.what": "Bildschirm von iPhone, iPad oder Mac",
+  "inputs.badge.airplay.missing": "AirPlay geht hier nicht",
+  "inputs.badge.airplay.off": "AirPlay ist aus",
+  "inputs.badge.airplay.waiting": "Wartet auf ein Gerät",
+  "inputs.tile.airplay.off": "AirPlay ist ausgeschaltet. Klicke, um es einzuschalten."
 }

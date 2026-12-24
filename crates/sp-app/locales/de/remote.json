@@ -266,6 +266,7 @@
   "remote.overlays.index.custom": "Eigene",
   "remote.overlays.index.custom.about": "Selbst gemachte Seiten: jede ein Ordner mit einer index.html, im Ordner overlays im Datenordner von SoftPresenter. Sie bekommen dieselben Live-Daten und werden nur auf diesem Computer ausgeliefert. sp remote overlays custom sagt, wo der Ordner liegt.",
   "remote.refused.passage_editing": "Am Computer ist gerade eine Bibelfolie im Editor geöffnet. Versuche es noch einmal, sobald der Editor geschlossen ist.",
+  "remote.refused.passage_splitting": "Die Folien von {title} werden noch erstellt. Versuche es gleich noch einmal.",
   "remote.refused.view_unfinished": "Die Ansicht bleibt: Am Computer ist etwas noch nicht fertig. Schließe es dort und versuche es noch einmal.",
   "remote.refused.undo_editing": "Am Computer wird gerade ein Lied bearbeitet. Mach die Änderung dort rückgängig oder warte, bis der Editor geschlossen ist.",
   "remote.media.added": "{name} wurde zur Mediathek hinzugefügt.",

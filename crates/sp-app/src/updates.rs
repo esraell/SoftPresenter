@@ -43,6 +43,7 @@ pub mod fetch;
 // The install step every updater shares (a development build's uses it too).
 pub mod install;
 pub mod manifest;
+pub mod previous;
 
 /// What a key says while a testing aid shows its state: nothing is done.
 pub(crate) use cli::STAGED as SHOWN_ONLY;
@@ -295,6 +296,39 @@ fn local_releases() -> Option<String> {
 
 /// Asks GitHub, and says what its answer means for this build, with the newer release.
 fn ask_github() -> (Found, Option<Newest>) {
+    match releases() {
+        Ok(json) => verdict_with(VERSION, &json),
+        Err(found) => (found, None),
+    }
+}
+
+/// The release of `version`, exactly, with its files.
+fn release_named(version: &str) -> Result<Newest, Trouble> {
+    let json = releases().map_err(|found| match found {
+        Found::Unreached(why) => why,
+        Found::Failed(why) => Trouble::Other(why),
+        _ => Trouble::Unreached,
+    })?;
+    release_in(&json, version).ok_or(Trouble::Unreached)
+}
+
+/// The release of `version`, exactly, in GitHub's list.
+fn release_in(json: &str, version: &str) -> Option<Newest> {
+    let releases: Vec<Release> = serde_json::from_str(json).ok()?;
+    let release = releases.into_iter().find(|release| {
+        let tag = release.tag_name.trim();
+        !release.draft && tag.strip_prefix(['v', 'V']).unwrap_or(tag) == version
+    })?;
+    Some(Newest { version: version.to_owned(), page: page_of(version), assets: release.assets })
+}
+
+/// The page of `version`'s release.
+pub(crate) fn page_of(version: &str) -> String {
+    format!("{PAGES}tag/v{version}")
+}
+
+/// GitHub's list of releases, or why there is none.
+fn releases() -> Result<String, Found> {
     let local = local_releases();
     let address = local.as_deref().unwrap_or(RELEASES);
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -312,34 +346,29 @@ fn ask_github() -> (Found, Option<Newest>) {
         .call()
     {
         Ok(response) => response,
-        Err(error) => return (Found::Unreached(trouble_of(&error)), None),
+        Err(error) => return Err(Found::Unreached(trouble_of(&error))),
     };
     match response.status().as_u16() {
         200 => {}
         403 | 429 => {
-            return (
-                Found::Failed(
-                    t("settings.updates.net.busy", "GitHub is taking fewer checks just now; try again later")
-                        .to_owned(),
-                ),
-                None,
-            );
+            return Err(Found::Failed(
+                t("settings.updates.net.busy", "GitHub is taking fewer checks just now; try again later").to_owned(),
+            ));
         }
         code => {
-            return (
-                Found::Failed(tf(
-                    "settings.updates.net.answered",
-                    "GitHub answered {code}",
-                    &[("code", &code.to_string())],
-                )),
-                None,
-            );
+            return Err(Found::Failed(tf(
+                "settings.updates.net.answered",
+                "GitHub answered {code}",
+                &[("code", &code.to_string())],
+            )));
         }
     }
-    match response.body_mut().with_config().limit(MOST_BYTES).read_to_string() {
-        Ok(json) => verdict_with(VERSION, &json),
-        Err(error) => (Found::Unreached(trouble_of(&error)), None),
-    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(MOST_BYTES)
+        .read_to_string()
+        .map_err(|error| Found::Unreached(trouble_of(&error)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -375,7 +404,7 @@ pub enum Trouble {
 impl Trouble {
     /// Why, in a few words, after "couldn't be downloaded: " (or, for a `check`, "Couldn't
     /// check: ", where it is GitHub that was asked).
-    fn why(&self, check: bool) -> String {
+    pub(crate) fn why(&self, check: bool) -> String {
         match (self, check) {
             (Trouble::NoNetwork, _) => t("settings.updates.why.no_network", "there is no internet connection"),
             (Trouble::Blocked, _) => {
@@ -589,6 +618,9 @@ pub enum Act {
     Agree,
     /// Take that yes back (Don't Update).
     Disagree,
+    /// Put the version in without the copy of the songs and settings that couldn't be made
+    /// (Update Anyway).
+    InstallAnyway,
 }
 
 /// The row's key.
@@ -647,6 +679,10 @@ fn disagree_key() -> &'static str {
     t("settings.updates.disagree", "Don\u{2019}t Update")
 }
 
+fn anyway_key() -> &'static str {
+    t("settings.updates.anyway", "Update Anyway")
+}
+
 fn clear_and_restart_key() -> &'static str {
     t("settings.updates.clear_restart", "Clear and Restart")
 }
@@ -699,8 +735,48 @@ fn advice(why: &Trouble, retries: bool, fetches: bool) -> String {
     }
 }
 
+/// The row while the songs and settings are copied before a version goes in, and when they
+/// couldn't be: the person chooses.
+fn copy_view(version: &str, copy: Copying, build: Build) -> Option<View> {
+    match copy {
+        Copying::No => None,
+        Copying::Now => Some(View {
+            sentence: t("settings.updates.copying", "Copying your songs and settings first\u{2026}").to_owned(),
+            under: tf(
+                "settings.updates.copying.under",
+                "Then {version} goes in and SoftPresenter starts again.",
+                &[("version", version)],
+            ),
+            key: Some(Key { words: install_key(), act: Act::Install, enabled: false, amber: true }),
+            ..View::default()
+        }),
+        // Pressed again with something on screen: the row asks as it does before any copy.
+        Copying::Failed(_) if build.asking() => None,
+        Copying::Failed(why) => Some(View {
+            sentence: tf(
+                "settings.updates.not_copied",
+                "Your songs and settings couldn\u{2019}t be copied first: {why}.",
+                &[("why", why.words())],
+            ),
+            under: t(
+                "settings.updates.not_copied.under",
+                "Nothing was changed. Try again, or update without a copy to go back to.",
+            )
+            .to_owned(),
+            key: key(again_key(), Act::Install),
+            quiet: key(anyway_key(), Act::InstallAnyway),
+            ..View::default()
+        }),
+    }
+}
+
 /// The row while an updater fetches a newer version: coming down, ready, failed or cancelled.
 fn fetch_view(fetch: &Fetch, build: Build) -> View {
+    if let Fetch::Ready { version } | Fetch::Agreed { version } = fetch
+        && let Some(view) = copy_view(version, build.copying, build)
+    {
+        return view;
+    }
     match fetch {
         Fetch::Downloading { version, done, total } => {
             let nothing = t("settings.updates.downloading.under", "Nothing changes until it is ready.");
@@ -766,7 +842,12 @@ fn fetch_view(fetch: &Fetch, build: Build) -> View {
                 "Update ready: SoftPresenter {version}.",
                 &[("version", version)],
             ),
-            under: t("settings.updates.ready_ask.under", "It goes in only when you say so.").to_owned(),
+            under: if build.went_back {
+                t("settings.updates.went_back", "You went back from this version. It goes in only when you say so.")
+            } else {
+                t("settings.updates.ready_ask.under", "It goes in only when you say so.")
+            }
+            .to_owned(),
             key: Some(Key { words: agree_key(), act: Act::Agree, enabled: true, amber: true }),
             quiet: check_quietly(),
             ..View::default()
@@ -840,6 +921,15 @@ fn fetch_view(fetch: &Fetch, build: Build) -> View {
     }
 }
 
+/// Where the copy of the songs and settings made before a version goes in has got to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Copying {
+    #[default]
+    No,
+    Now,
+    Failed(crate::safety_copy::Problem),
+}
+
 /// What the row's words depend on besides where the checks stand.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Build {
@@ -861,6 +951,10 @@ pub struct Build {
     pub keys: bool,
     /// Cancel was pressed, and the updater hasn't stopped yet.
     pub cancelling: bool,
+    /// The songs and settings are being copied first, or couldn't be.
+    pub copying: Copying,
+    /// The person went back from the version ready ([`previous`]).
+    pub went_back: bool,
 }
 
 impl Build {
@@ -875,6 +969,11 @@ impl Build {
             asking: staged.is_some_and(|staged| staged.asking),
             keys: CHECKS.install.get().is_some() || staged.is_some(),
             cancelling: cancel_asked(),
+            copying: staged.map_or_else(crate::safety_copy::app::copying, |staged| staged.copying),
+            went_back: staged.map_or_else(
+                || fetch::ready_version().is_some_and(|version| previous::went_back_from(&version)),
+                |staged| staged.went_back,
+            ),
         }
     }
 
@@ -1224,6 +1323,13 @@ pub fn report(fetch: Fetch) {
     }
 }
 
+/// Wakes the window, from any thread: something it shows about updates or copies changed.
+pub(crate) fn wake() {
+    if let Some(wake) = WAKER.get() {
+        wake();
+    }
+}
+
 /// Whether the row's Cancel was pressed while a version comes down. The updater looks between
 /// the pieces of its download; once it is so, it stops, deletes what came down and reports
 /// [`Fetch::Cancelled`] (which lets the asking go, as any report but a download's does).
@@ -1289,6 +1395,8 @@ struct Staged {
     asking: bool,
     asks: bool,
     cant: Option<install::Cant>,
+    copying: Copying,
+    went_back: bool,
 }
 
 /// What a testing aid's state shows on screen: a song and a picture.
@@ -1305,7 +1413,8 @@ fn made_up_screens() -> crate::on_screen::OnScreen {
 /// `found-source`; the public updater's
 /// `public-downloading`, `public-ready`, `public-agreed`, `public-agreed-live` (a song and a
 /// picture on screen), `public-agreed-ask` (and Update and Restart pressed: the row asks),
-/// `public-refused`, `public-older`; and a development build's updater's `downloading`,
+/// `public-refused`, `public-older`, `public-copying` (the songs and settings being copied first),
+/// `public-not-copied` (they couldn't be), `public-went-back` (the person went back from it); and a development build's updater's `downloading`,
 /// `ready`, `ready-live`, `ready-ask`, `failed`, `blocked`, `refused`, `cancelled`. Nothing is
 /// asked of the network for it; Cancel, Update and Restart, Clear and Restart, Update When I
 /// Quit and Don't Update do nothing.
@@ -1332,6 +1441,7 @@ fn stage(word: &str) -> Option<Staged> {
     if let Some(word) = word.strip_prefix("public-") {
         let mut staged = stage(match word {
             "downloading" | "ready" | "refused" | "cancelled" => word,
+            "copying" | "not-copied" | "went-back" => "ready",
             "agreed" | "agreed-live" | "agreed-ask" => "ready",
             "older" => "refused",
             _ => return None,
@@ -1344,6 +1454,9 @@ fn stage(word: &str) -> Option<Staged> {
                 }
                 staged.asking = word == "agreed-ask";
             }
+            "copying" => staged.copying = Copying::Now,
+            "not-copied" => staged.copying = Copying::Failed(crate::safety_copy::Problem::Full),
+            "went-back" => staged.went_back = true,
             "older" => {
                 staged.status.fetch =
                     Some(Fetch::Failed { version: "0.9.1".to_owned(), why: Trouble::NotNewer, retries: false });
@@ -1378,7 +1491,15 @@ fn stage(word: &str) -> Option<Staged> {
         _ => return None,
     };
     let up = if matches!(word, "ready-live" | "ready-ask") { made_up_screens() } else { Default::default() };
-    Some(Staged { status, up, asking: word == "ready-ask", asks: false, cant: None })
+    Some(Staged {
+        status,
+        up,
+        asking: word == "ready-ask",
+        asks: false,
+        cant: None,
+        copying: Copying::No,
+        went_back: false,
+    })
 }
 
 /// Where Check for Updates stands now. Never waits on a check.
@@ -1549,12 +1670,23 @@ fn draw_row_of(
     // saying is measured on its own, below) and asking.
     let reached = reachable(now, build, own);
     let some = OnScreen::NOTHING.with(crate::on_screen::Up::Picture);
+    // While the copy is made, and when it couldn't be, for the reason said now (the longest else).
+    let why = match build.copying {
+        Copying::Failed(why) => why,
+        _ => crate::safety_copy::Problem::Other,
+    };
+    let copying = [Copying::Now, Copying::Failed(why)]
+        .map(|copying| Build { up: OnScreen::NOTHING, asking: false, copying, ..build })
+        .into_iter()
+        .filter(|_| build.asks);
+    let build = Build { copying: Copying::No, ..build };
     let all: Vec<View> = [
         Build { up: OnScreen::NOTHING, asking: false, ..build },
         Build { up: some, asking: false, ..build },
         Build { up: some, asking: true, ..build },
     ]
     .into_iter()
+    .chain(copying)
     .flat_map(|build| reached.iter().map(|status| view(status, &form, build)).collect::<Vec<_>>())
     .collect();
     // The sentences said with something on screen, which any saying of it may be under.
@@ -1640,7 +1772,7 @@ fn draw_row_of(
     let staged = staged().is_some();
     match act {
         Act::Check => state.menu_asked = Some(crate::menubar::Action::CheckForUpdates),
-        Act::Agree | Act::Disagree | Act::ClearAndInstall if staged => {}
+        Act::Agree | Act::Disagree | Act::ClearAndInstall | Act::InstallAnyway if staged => {}
         Act::Agree => fetch::agree(true),
         Act::Disagree => fetch::agree(false),
         Act::Open(page) => {
@@ -1654,6 +1786,14 @@ fn draw_row_of(
         }
         // With something on screen, it asks first; with nothing, the window's loop puts the
         // version in at its next pass, if the screens are still clear then ([`restart_now`]).
+        Act::InstallAnyway => {
+            crate::safety_copy::app::go_without();
+            if build.up.is_empty() {
+                state.restart_asked = Some(Restart::Pressed);
+            } else {
+                state.updates_asked = Some(Instant::now());
+            }
+        }
         Act::Install if !build.up.is_empty() => state.updates_asked = Some(Instant::now()),
         Act::Install => state.restart_asked = Some(Restart::Pressed),
         // The yes: the window's own Clear All, and the restart once it is done.
@@ -1706,17 +1846,6 @@ fn restart_now(
     None
 }
 
-/// For a restart asked for something else than an update (the camera's permission): a version the
-/// operator said yes to goes in on the way, and its helper starts SoftPresenter again. False when
-/// there is none, or it couldn't be started: nothing starts the app again then.
-pub(crate) fn restart_with_agreed() -> bool {
-    fetch::agreed().is_some()
-        && fetch::start_install(install::Then::StartAgain).unwrap_or_else(|why| {
-            crate::applog::problem("update", &format!("the update could not be started: {why}"));
-            false
-        })
-}
-
 /// Keeps what is on the screens for every reader (`seen`); when it changed, `redraw` draws the
 /// windows that say it again.
 fn keep_on_screen(seen: &Seen, up: crate::on_screen::OnScreen, redraw: impl FnOnce()) {
@@ -1746,6 +1875,10 @@ fn hint_of(act: &Act) -> &'static str {
         Act::Agree => {
             t("quickhelp.about.agree", "Put the new version in when SoftPresenter quits. Nothing changes until then.")
         }
+        Act::InstallAnyway => t(
+            "quickhelp.about.install_anyway",
+            "Put the new version in without a copy of your songs and settings to go back to.",
+        ),
         Act::Disagree => t("quickhelp.about.disagree", "Keep this version: the new one doesn\u{2019}t go in at quit."),
     }
 }
@@ -1891,7 +2024,23 @@ impl crate::App {
             && let Some(outcome) = self.update_outcome.take()
             && let Some(running) = self.running.as_mut()
         {
-            if outcome.ok && outcome.to == VERSION {
+            let back = Version::parse(&outcome.to) < Version::parse(&outcome.from);
+            if back {
+                let version = [("version", outcome.to.as_str())];
+                if outcome.ok && outcome.to == VERSION {
+                    running.home_state.notices.info(tf(
+                        "settings.updates.is_back",
+                        "SoftPresenter is back at version {version}.",
+                        &version,
+                    ));
+                } else {
+                    running.home_state.notices.trouble(tf(
+                        "settings.updates.not_back",
+                        "SoftPresenter couldn\u{2019}t go back to version {version}. The program wasn\u{2019}t changed.",
+                        &version,
+                    ));
+                }
+            } else if outcome.ok && outcome.to == VERSION {
                 running.home_state.notices.info(tf(
                     "settings.updates.went_in",
                     "SoftPresenter was updated to {version}.",
@@ -1911,11 +2060,15 @@ impl crate::App {
         if asked || (cleared && fetch::on()) {
             let started = if !asked {
                 Ok(false)
+            } else if !live && self.safety_copy_first() {
+                // The songs and settings are copied first (`safety_copy::app`), and this is
+                // asked again once they are.
+                return;
             } else if live {
                 Err(t("settings.updates.clear_first", "Clear the screens first, then press Update and Restart again.")
                     .to_owned())
             } else {
-                fetch::start_install(install::Then::StartAgain).map_err(|why| {
+                fetch::start_install(install::Then::StartAgain, true).map_err(|why| {
                     crate::applog::problem("update", &format!("the update could not be started: {why}"));
                     t("settings.updates.not_started", "The update couldn\u{2019}t be started. Nothing was changed.")
                         .to_owned()
@@ -1937,6 +2090,7 @@ impl crate::App {
                 running.home_state.notices.trouble(words);
             }
         }
+        self.safety_tick(el, live);
         let daily_on = self.running.as_ref().is_some_and(|running| running.home_state.updates_daily);
         if daily_on && self.checks_by_itself() && daily::tick(crate::when::unix_now(), live) {
             crate::applog::event("update", "checking for a newer version by itself (once a day)");
@@ -1955,8 +2109,18 @@ impl crate::App {
 
     /// The app's own Quit is ending it: a version the operator said yes to is put in once it
     /// has gone (never when the system ends the app, at a log-off or a shut-down: the next run
-    /// has the yes, see `fetch`).
-    pub(crate) fn install_update_at_quit(&self) {
+    /// has the yes, see `fetch`). In a restart asked for something else (the camera's permission,
+    /// `Safety::open_again`) its helper starts SoftPresenter again; when no version goes in, this
+    /// copy does.
+    pub(crate) fn install_update_at_quit(&mut self) {
+        let goes_in = self.update_goes_in_at_quit();
+        if self.safety.open_again && !goes_in {
+            self.moved_to =
+                crate::move_app::running_app().map(|app| crate::move_app::Moved { app, eject: None, trash: None });
+        }
+    }
+
+    fn update_goes_in_at_quit(&self) -> bool {
         // Not after a quit made with something on the screens (a restart in the middle of a
         // service, say): the version waits for a quit with the screens clear.
         if on_screen() {
@@ -1966,20 +2130,30 @@ impl crate::App {
                     &format!("{version} didn't go in: something was on the screens as the app quit"),
                 );
             }
-            return;
+            return false;
         }
-        match fetch::start_install(install::Then::Nothing) {
-            Ok(true) => {}
-            // Said yes to in an earlier run, and not fetched and checked in this one.
+        // Not without the copy of the songs and settings.
+        let copied = self.safety.may_install_at_quit();
+        let then = if self.safety.open_again { install::Then::StartAgain } else { install::Then::Nothing };
+        match fetch::start_install(then, copied) {
+            Ok(true) => return true,
+            // Said yes to in an earlier run, and not fetched and checked in this one; or not copied
+            // for.
             Ok(false) => {
                 if let Some(version) = fetch::yes_waiting().filter(|_| DEV_VERSION.is_none()) {
-                    crate::applog::event("update", &format!("{version} isn't ready as the app quits: its yes is kept"));
+                    let why = if copied {
+                        "isn't ready as the app quits"
+                    } else {
+                        "doesn't go in at this quit, with no copy made for it"
+                    };
+                    crate::applog::event("update", &format!("{version} {why}: its yes is kept"));
                 }
             }
             Err(why) => {
                 crate::applog::problem("update", &format!("the update could not be started at quit: {why}"));
             }
         }
+        false
     }
 
     /// The main window and Settings drawn again, for the key and the line that follow a check.
@@ -2040,14 +2214,14 @@ impl crate::App {
                 self.update_key(planned)
             }
             Some("install") if args.len() == 2 => self.update_install(),
+            Some("copies" | "put-back" | "go-back") => self.ctl_safety(&args[1..]),
             _ => Err(USAGE.to_owned()),
         }
     }
 }
 
 /// How `update` is used.
-const USAGE: &str =
-    "update [status] | update check | update install | update agree [on|off] | update cancel | update daily on|off";
+const USAGE: &str = "update [status] | update check | update install | update agree [on|off] | update cancel | update daily on|off | update copies | update put-back N --yes | update go-back --yes";
 
 #[cfg(test)]
 mod tests {
@@ -2301,6 +2475,8 @@ mod tests {
         asking: false,
         keys: false,
         cancelling: false,
+        copying: Copying::No,
+        went_back: false,
     };
     /// A development build, whose updater fetches its versions.
     const FETCHES: Build = Build {
@@ -2311,6 +2487,8 @@ mod tests {
         asking: false,
         keys: true,
         cancelling: false,
+        copying: Copying::No,
+        went_back: false,
     };
     /// A picture on screen.
     const PICTURE: OnScreen = OnScreen::NOTHING.with(Up::Picture);
@@ -2324,6 +2502,8 @@ mod tests {
         asking: false,
         keys: true,
         cancelling: false,
+        copying: Copying::No,
+        went_back: false,
     };
     const ASKS_LIVE: Build = Build { up: PICTURE, ..ASKS };
 
@@ -2447,6 +2627,38 @@ mod tests {
                 fetching(agreed.clone()),
                 ASKS_LIVE,
                 ["SoftPresenter 0.9.1 goes in when you quit.", picture, "Update and Restart", "Don\u{2019}t Update"],
+            ),
+            // Update and Restart pressed: the songs and settings are copied first, or couldn't be.
+            (
+                fetching(agreed.clone()),
+                Build { copying: Copying::Now, ..ASKS },
+                [
+                    "Copying your songs and settings first\u{2026}",
+                    "Then 0.9.1 goes in and SoftPresenter starts again.",
+                    "Update and Restart",
+                    "",
+                ],
+            ),
+            (
+                fetching(agreed.clone()),
+                Build { copying: Copying::Failed(crate::safety_copy::Problem::Full), ..ASKS },
+                [
+                    "Your songs and settings couldn\u{2019}t be copied first: the disk is full.",
+                    "Nothing was changed. Try again, or update without a copy to go back to.",
+                    "Try Again",
+                    "Update Anyway",
+                ],
+            ),
+            // The person went back from it: it goes in only when they say so.
+            (
+                fetching(ready.clone()),
+                Build { went_back: true, ..ASKS },
+                [
+                    "Update ready: SoftPresenter 0.9.1.",
+                    "You went back from this version. It goes in only when you say so.",
+                    "Update When I Quit",
+                    check,
+                ],
             ),
             // Pressed then, the row asks.
             (fetching(agreed), Build { asking: true, ..ASKS_LIVE }, [ask, picture, "Clear and Restart", "Cancel"]),
@@ -3215,6 +3427,9 @@ mod tests {
             "public-agreed-ask",
             "public-refused",
             "public-older",
+            "public-copying",
+            "public-not-copied",
+            "public-went-back",
         ] {
             assert!(stage(word).is_some(), "{word}");
         }

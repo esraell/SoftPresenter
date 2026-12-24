@@ -576,6 +576,27 @@ pub fn place(video: (u32, u32), fit: Fit, area: [u32; 4]) -> Option<Placed> {
     Some(Placed { source: [source_x, source_y, source_w, source_h], onto: [x, y, w, h] })
 }
 
+/// Where a video of a size is shown when it is drawn over `onto` (left, top, width, height,
+/// which may hang over the display's edges), pulled to it: the part of it on the display, with
+/// the display's edges on whole pixels. `None` for a video or a place with no size, or a place
+/// beside the display.
+pub fn place_over(video: (u32, u32), onto: [f64; 4], display: (u32, u32)) -> Option<Placed> {
+    // One side at a time, as in [`place`].
+    let side = |video: u32, from: f64, length: f64, most: u32| {
+        let (start, end) = (from.max(0.0).round(), (from + length).min(f64::from(most)).round());
+        if video == 0 || length <= 0.0 || end <= start {
+            return None;
+        }
+        let whole = f64::from(video) * 65536.0;
+        let fixed = |at: f64| ((at - from) / length * whole).round().clamp(0.0, whole);
+        let (first, last) = (fixed(start), fixed(end));
+        (last > first).then_some(((first as u32, (last - first) as u32), start as u32, (end - start) as u32))
+    };
+    let ((source_x, source_w), x, w) = side(video.0, onto[0], onto[2], display.0)?;
+    let ((source_y, source_h), y, h) = side(video.1, onto[1], onto[3], display.1)?;
+    Some(Placed { source: [source_x, source_y, source_w, source_h], onto: [x, y, w, h] })
+}
+
 /// A step of a fade between two slides over a playing video, as one picture for the plane
 /// above the video: weights in 65536ths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1453,6 +1474,41 @@ mod tests {
         );
         assert_eq!(place((0, 1080), Fit::Fit, screen), None);
         assert_eq!(place((1920, 1080), Fit::Fit, [0, 0, 0, 1080]), None);
+    }
+
+    #[test]
+    fn a_video_over_all_of_a_wall_shows_the_part_that_is_on_it() {
+        let fixed = |side: u32| side << 16;
+        // A 16:9 video over a wide wall: the band kept of it, top, middle or bottom.
+        for (top, first) in [(0.0, 0), (-348.0, 348), (-696.0, 696)] {
+            assert_eq!(
+                place_over((1920, 1080), [0.0, top, 1920.0, 1080.0], (1920, 384)),
+                Some(Placed { source: [0, fixed(first), fixed(1920), fixed(384)], onto: [0, 0, 1920, 384] })
+            );
+        }
+        // One as wide as the wall, whole; a finer one, whole too.
+        for video in [(2432, 640), (4864, 1280)] {
+            assert_eq!(
+                place_over(video, [0.0, 0.0, 2432.0, 640.0], (2432, 640)),
+                Some(Placed { source: [0, 0, fixed(video.0), fixed(video.1)], onto: [0, 0, 2432, 640] })
+            );
+        }
+        // Inside the wall: whole, where it is.
+        assert_eq!(
+            place_over((100, 100), [10.0, 20.0, 50.0, 60.0], (200, 200)),
+            Some(Placed { source: [0, 0, fixed(100), fixed(100)], onto: [10, 20, 50, 60] })
+        );
+        // Whatever it is asked, the part is inside the video and the place inside the display.
+        for left in [-5000.0, -100.3, -0.4, 0.0, 0.6, 99.7, 300.0] {
+            for wide in [0.0, 0.2, 1.0, 77.7, 9000.0] {
+                let Some(placed) = place_over((640, 360), [left, -3.3, wide, 500.0], (256, 128)) else { continue };
+                let ([x, y, w, h], [to_x, to_y, to_w, to_h]) = (placed.source, placed.onto);
+                assert!(x + w <= fixed(640) && y + h <= fixed(360) && w > 0 && h > 0, "{left} {wide}");
+                assert!(to_x + to_w <= 256 && to_y + to_h <= 128 && to_w > 0 && to_h > 0, "{left} {wide}");
+            }
+        }
+        assert_eq!(place_over((0, 5), [0.0, 0.0, 9.0, 9.0], (9, 9)), None);
+        assert_eq!(place_over((5, 5), [20.0, 0.0, 9.0, 9.0], (9, 9)), None, "beside the display");
     }
 
     /// What the app's blend of two slides over a video gives for one colour value (see

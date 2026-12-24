@@ -331,6 +331,8 @@ fn dialogs(ctx: &egui::Context, state: &mut HomeState, show: &Show) {
     }
     // The What's new window, over the whole of Settings, from About.
     crate::whats_new::window(ctx, &mut state.whats_new);
+    // The safety copies and going back, from About's rows.
+    crate::safety_copy::window::window(ctx, state);
     // The Install NDI window, from NDI's card.
     crate::ndi_download::window::window(ctx, &mut state.ndi_download, crate::ndi_download::Place::Settings);
     // The Report a Problem or Ask for Something window: from Report or Request… under the list,
@@ -1332,6 +1334,7 @@ fn about_page(ui: &mut egui::Ui, state: &mut HomeState) {
                 }
             });
         }
+        crate::safety_copy::window::rows(ui, state);
         start_at_login_row(ui, state);
         // A pre-release says so under Updates, as the setup's first step does.
         if let Some((heading, about)) = crate::updates::pre_release_words(crate::updates::VERSION) {

@@ -56,8 +56,12 @@ pub use chip::{ChipDecoder, ChipDecoders, ChipPicture, decode_hevc_on_chip_with,
 mod flv;
 mod ts;
 
+mod h264_colours;
 mod live;
-pub use live::{LiveFrames, heard_after_due, put_out_late, set_shown_after, shown_after, shown_painted, stamp_instant};
+pub use h264_colours::h264_colours;
+pub use live::{
+    LiveDecoder, LiveFrames, heard_after_due, put_out_late, set_shown_after, shown_after, shown_painted, stamp_instant,
+};
 
 /// Whether the sync trace is on (`SOFTPRESENTER_TRACE_SYNC`, in any copy): once a second, how
 /// far the sound and the pictures have got, to check they keep in step.
@@ -106,7 +110,8 @@ pub mod sound;
 #[cfg(target_os = "macos")]
 pub use mac::{
     DisplayWatch, DragOffer, GpuImport, GpuNext, cover_display, display_names, drag_offer, home_folder, memory_in_all,
-    on_main_queue, pdf_draw, pdf_sizes, picture, picture_depth, picture_size, reduce_motion, terminate_app,
+    on_main_queue, output_level, pdf_draw, pdf_sizes, picture, picture_depth, picture_size, reduce_motion,
+    terminate_app,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -129,6 +134,16 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// How the output the system sends sound to stands, read without opening it. What the output
+/// doesn't tell (a display over HDMI has no level of its own on a Mac) is `None`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OutputLevel {
+    pub name: Option<String>,
+    pub muted: Option<bool>,
+    /// 0 to 1.
+    pub volume: Option<f32>,
+}
 
 /// Whether a video's pictures are coming, for the pace: playing, ready, and not waiting for the
 /// sound's output.

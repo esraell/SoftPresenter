@@ -1,16 +1,22 @@
 //! The audience screens: what each one is called and where its picture goes. The list is kept
 //! in `screens.json` in the app's folder.
 
+use std::time::Instant;
+
 use serde::{Deserialize, Serialize};
-use sp_model::{Rgba, Uuid};
+use sp_model::{Placing, Rgba, Uuid};
 
 use crate::displays::{DisplayInfo, Kept, Placement, choose_output, for_automatic, kept_for_operator};
-use crate::i18n::{t, tf, tgf};
+use crate::i18n::{t, tf, tg, tgf};
 
 mod background_ui;
 mod decklink_ui;
+mod part;
+mod shape_ui;
 pub use background_ui::{background_rows, paint_background};
 pub use decklink_ui::decklink_rows;
+pub use part::Part;
+pub use shape_ui::{keep_word, little_screen, parse_keep, picture_rows, size_words};
 
 /// Where a screen's picture goes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,6 +201,14 @@ pub struct Screen {
     /// For an audience screen, which layers it shows, its colour, and its covered edges.
     #[serde(default, skip_serializing_if = "Look::is_default")]
     pub look: Look,
+    /// How a screen of another shape than the slides shows them: whole, or filling it. The whole
+    /// slide unless another is chosen, so only another is written.
+    #[serde(default, skip_serializing_if = "Placing::is_whole")]
+    pub picture: Placing,
+    /// The part of its display it uses, with its numbers kept while it uses the whole. `None`
+    /// until one is given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<Part>,
     /// For an audience screen, the theme its slides are drawn with, by its id: the same words
     /// laid out another way (a lower third for the stream, say). `None` uses the main theme, or
     /// a song's own.
@@ -482,9 +496,13 @@ pub fn voxlive_wanted(screens: &[Screen], pictured: &[Uuid]) -> bool {
 /// switched to leave them out is never shown with them in the operator's window, whatever
 /// another screen (a stream) shows.
 pub fn room_look(screens: &[Screen]) -> Look {
-    let room =
-        screens.iter().find(|screen| screen.kind == Kind::Audience && screen.look.key_of.is_none() && !screen.is_off());
-    Look { voxlive: room.is_some_and(shows_voxlive), ..Look::default() }
+    Look { voxlive: room_screen(screens).is_some_and(shows_voxlive), ..Look::default() }
+}
+
+/// The room's screen, whose picture "What the room sees" stands for ([`room_look`]): its shape,
+/// and how it shows the slide on it, are the preview's too.
+pub fn room_screen(screens: &[Screen]) -> Option<&Screen> {
+    screens.iter().find(|screen| screen.kind == Kind::Audience && screen.look.key_of.is_none() && !screen.is_off())
 }
 
 /// Why a screen doesn't show the Backdrop (the one picture that stands where the audience
@@ -578,6 +596,36 @@ pub enum Placed {
 }
 
 impl Screen {
+    /// The part of its display it uses, when that is not all of it.
+    pub fn used_part(&self) -> Option<Part> {
+        self.part.filter(|part| part.used)
+    }
+
+    /// The size of the picture it shows, on a display or window of a size, or sent out at it.
+    pub fn picture_size(&self, size: Option<(u32, u32)>) -> Option<(u32, u32)> {
+        let Some(part) = self.used_part() else { return size };
+        let [_, _, wide, high] = part.on(size?);
+        Some((wide, high))
+    }
+
+    /// The part of its display it uses and how the slide is shown there, for a list of the
+    /// screens: nothing where all is as usual.
+    pub fn picture_words(&self, size: Option<(u32, u32)>) -> Option<String> {
+        let part = self.used_part().map(|part| {
+            let Part { wide, high, left, top, .. } = part;
+            format!("uses only {wide} x {high} of its display, {left} from the left and {top} from the top")
+        });
+        let filled = self.filled_words(self.picture_size(size));
+        Some(part.into_iter().chain(filled).collect::<Vec<_>>().join("; ")).filter(|words| !words.is_empty())
+    }
+
+    fn filled_words(&self, size: Option<(u32, u32)>) -> Option<String> {
+        match self.picture {
+            Placing::Whole => None,
+            Placing::Fill(keep) => Some(format!("the slide fills it, keeping the {}", keep_word(keep, size))),
+        }
+    }
+
     pub fn new(name: String, output: Output) -> Screen {
         Screen {
             id: Uuid::new_v4(),
@@ -586,12 +634,45 @@ impl Screen {
             kind: Kind::Audience,
             stage_layout: None,
             look: Look::default(),
+            picture: Placing::Whole,
+            part: None,
             theme: None,
             sound: true,
             rate: NdiRate::default(),
             on: true,
             format: None,
         }
+    }
+
+    /// A screen for the stream: sent over NDI as `ndi`, see-through (straight, as streaming
+    /// programs take it), drawn with the theme for it, the words low on the picture
+    /// ([`sp_model::STREAM_THEME`]). It shows the slides, the props and the messages alone: the
+    /// announcements bring their videos, which would cover the camera, and VoxLive's captions can
+    /// start a paid translation. No sound goes with it: the stream has the mixer's.
+    pub fn stream(name: String, ndi: String) -> Screen {
+        Screen {
+            look: Look {
+                media: false,
+                announcements: false,
+                voxlive: false,
+                see_through: Some(Alpha::Straight),
+                ..Look::default()
+            },
+            theme: Some(sp_model::STREAM_THEME.0),
+            sound: false,
+            ..Screen::new(name, Output::Ndi(ndi))
+        }
+    }
+
+    /// Whether this is a screen for the stream, as [`Screen::stream`] makes one: an audience screen
+    /// sent over NDI, see-through and drawn with the stream's theme, whatever it is called and
+    /// whatever else was changed on it.
+    pub fn is_stream(&self) -> bool {
+        self.kind == Kind::Audience
+            && matches!(self.output, Output::Ndi(_))
+            && self.look.see_through.is_some()
+            && self.look.key_of.is_none()
+            && self.theme == Some(sp_model::STREAM_THEME.0)
     }
 
     /// The format its display is driven at on a box with no window system (see `format`).
@@ -731,6 +812,58 @@ pub fn next_name(screens: &[Screen], kind: Kind) -> String {
     };
     let of_kind = screens.iter().filter(|screen| screen.kind == kind).count();
     (of_kind + 1..).map(named).find(|name| screens.iter().all(|screen| screen.name != *name)).unwrap_or_default()
+}
+
+/// A name no screen in the list has for a new screen for the stream: "Stream", then "Stream 2".
+pub fn next_stream_name(screens: &[Screen]) -> String {
+    let named = |n: usize| match n {
+        1 => tg("screens.name.stream", "Stream").to_owned(),
+        _ => tgf("screens.name.stream_numbered", "Stream {n}", &[("n", &n.to_string())]),
+    };
+    (1..).map(named).find(|name| screens.iter().all(|screen| !same_name(&screen.name, name))).unwrap_or_default()
+}
+
+/// The name a new screen called `name` is sent under over NDI, as the Output menu gives one
+/// ("SoftPresenter Stream"), with a number after it when a screen here has that name already: two
+/// screens can't share one ([`place_all`]).
+pub fn free_ndi_name(screens: &[Screen], name: &str) -> String {
+    let named = |n: usize| match n {
+        1 => format!("SoftPresenter {name}"),
+        _ => format!("SoftPresenter {name} {n}"),
+    };
+    let taken =
+        |ndi: &str| screens.iter().any(|screen| matches!(&screen.output, Output::Ndi(have) if same_name(have, ndi)));
+    (1..).map(named).find(|ndi| !taken(ndi)).unwrap_or_default()
+}
+
+fn same_name(one: &str, other: &str) -> bool {
+    one.trim().to_lowercase() == other.trim().to_lowercase()
+}
+
+/// What the question that deletes a theme (no main theme) adds: that a stream is drawn with it, and
+/// what the stream gets without it. Nothing for any other theme.
+pub fn theme_delete_note(screens: &[Screen], theme: Option<Uuid>) -> &'static str {
+    if theme.is_some() && screens.iter().any(|screen| screen.is_stream() && screen.theme == theme) {
+        t(
+            "dialogs.delete_theme.stream",
+            "The screen for the stream uses it: without it, the stream gets the main theme\u{2019}s words, over the whole picture.",
+        )
+    } else {
+        ""
+    }
+}
+
+/// The line a screen for the stream is being tried with, as it still stands: that screen's id and
+/// when the line goes. None once its time is up, its screen is gone, switched off or no longer one
+/// for the stream, or every screen shows its name (which covers it, and it isn't put back).
+pub fn test_line_still(
+    line: Option<(Uuid, Instant)>,
+    screens: &[Screen],
+    identify: bool,
+    now: Instant,
+) -> Option<(Uuid, Instant)> {
+    let on = |id: Uuid| screens.iter().any(|screen| screen.id == id && screen.is_stream() && !screen.is_off());
+    line.filter(|(id, until)| !identify && *until > now && on(*id))
 }
 
 /// Settles the screens' displays against the ones connected now, and says whether any changed
@@ -1332,6 +1465,75 @@ mod tests {
         assert!(everything.slides && everything.media && !everything.voxlive, "the layers back, the captions not");
     }
 
+    /// A screen for the stream, put last, is what the plan says and changes nothing about the
+    /// others: the room is still the room, whatever goes out of it, and each has a name and an
+    /// NDI name of its own.
+    #[test]
+    fn a_screen_for_the_stream_is_see_through_and_silent_and_never_the_room() {
+        let main = Screen::new("Main".to_owned(), Output::Window);
+        let mut screens = vec![main.clone()];
+        for (name, ndi) in [("Stream", "SoftPresenter Stream"), ("Stream 2", "SoftPresenter Stream 2")] {
+            let (named, sent) = crate::i18n::with_language(crate::i18n::Language::English, || {
+                let named = next_stream_name(&screens);
+                let sent = free_ndi_name(&screens, &named);
+                (named, sent)
+            });
+            assert_eq!((named.as_str(), sent.as_str()), (name, ndi));
+            screens.push(Screen::stream(named, sent));
+        }
+        let stream = &screens[1];
+        assert_eq!((stream.kind, stream.on, stream.sound), (Kind::Audience, true, false));
+        assert_eq!(stream.theme, Some(sp_model::STREAM_THEME.0));
+        let look = stream.look;
+        assert_eq!(look.see_through, Some(Alpha::Straight));
+        assert_eq!((look.slides, look.props, look.messages), (true, true, true));
+        assert_eq!((look.media, look.announcements, look.voxlive), (false, false, false));
+        assert_eq!(screens[0], main);
+        assert_eq!(room_look(&screens), room_look(&screens[..1]), "the room is the first screen, as before");
+        assert_eq!(voxlive_wanted(&screens, &[]), voxlive_wanted(&screens[..1], &[]));
+        assert_eq!(from_json(&to_json(&screens)), Ok(screens.clone()));
+        // An NDI name somebody typed already, in other capitals, is passed over.
+        let typed = [Screen::new("Web".to_owned(), Output::Ndi("softpresenter foyer".to_owned()))];
+        assert_eq!(free_ndi_name(&typed, "Foyer"), "SoftPresenter Foyer 2");
+    }
+
+    /// The question that deletes a theme says so only for the one a stream is drawn with.
+    #[test]
+    fn deleting_the_streams_theme_says_what_the_stream_gets() {
+        let own = Uuid::new_v4();
+        let main = Screen { theme: Some(own), ..Screen::new("Main".to_owned(), Output::Window) };
+        let stream = Screen::stream("Stream".to_owned(), "SoftPresenter Stream".to_owned());
+        let screens = [main.clone(), stream];
+        assert!(!theme_delete_note(&screens, Some(sp_model::STREAM_THEME.0)).is_empty());
+        for (screens, theme) in
+            [(&screens[..], Some(own)), (&screens[..1], Some(sp_model::STREAM_THEME.0)), (&screens[..], None)]
+        {
+            assert!(theme_delete_note(screens, theme).is_empty(), "{theme:?}");
+        }
+    }
+
+    /// The line a stream is tried with stands only while its time lasts and its screen is one for
+    /// the stream, going out; Identify ends it.
+    #[test]
+    fn a_test_line_ends_with_its_time_its_screen_or_identify() {
+        let now = Instant::now();
+        let until = now + std::time::Duration::from_secs(30);
+        let main = Screen::new("Main".to_owned(), Output::Window);
+        let stream = Screen::stream("Stream".to_owned(), "SoftPresenter Stream".to_owned());
+        assert!(stream.is_stream() && !main.is_stream());
+        let line = Some((stream.id, until));
+        let screens = [main.clone(), stream.clone()];
+        assert_eq!(test_line_still(line, &screens, false, now), line);
+        assert_eq!(test_line_still(line, &screens, false, until), None, "its time is up");
+        assert_eq!(test_line_still(line, &screens, true, now), None, "every screen shows its name");
+        assert_eq!(test_line_still(line, &screens[..1], false, now), None, "its screen was deleted");
+        let off = Screen { on: false, ..stream.clone() };
+        assert_eq!(test_line_still(line, &[main.clone(), off], false, now), None, "switched off");
+        let elsewhere = Screen { output: Output::Window, ..stream };
+        assert_eq!(test_line_still(line, &[main.clone(), elsewhere], false, now), None, "sent to a display");
+        assert_eq!(test_line_still(Some((main.id, until)), &screens, false, now), None, "never on the room's screen");
+    }
+
     #[test]
     fn a_screens_file_whose_look_says_translation_off_opens_without_it() {
         // Saved by a test build that had a Translation tick in a screen's look: with only the
@@ -1383,6 +1585,42 @@ mod tests {
         let key = Screen { look: Look { key_of: Some(stream.id), ..Look::default() }, ..main.clone() };
         let stage = Screen::stage("Stage".to_owned(), Output::Window);
         assert!(!voxlive_wanted(&[no_slides, key, stage, stream], &[]));
+    }
+
+    /// A screen saved before it had a Picture shows the whole slide, as it did, and is written
+    /// back without one; a filled one keeps the part it keeps.
+    #[test]
+    fn an_older_screen_shows_the_whole_slide_and_a_filled_one_survives_its_file() {
+        use sp_model::Keep;
+        let old: Screen =
+            serde_json::from_str(r#"{"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e01","name":"Main","output":"off"}"#)
+                .unwrap();
+        assert_eq!(old.picture, Placing::Whole);
+        assert!(!serde_json::to_string(&old).unwrap().contains("picture"), "nothing new in the file");
+        for keep in Keep::ALL {
+            let filled = Screen { picture: Placing::Fill(keep), ..old.clone() };
+            let back: Screen = serde_json::from_str(&serde_json::to_string(&filled).unwrap()).unwrap();
+            assert_eq!(back.picture, Placing::Fill(keep));
+        }
+    }
+
+    /// The part of its display a screen uses is kept with the settings, its numbers too while
+    /// the whole is used; a screen saved before there was one uses the whole.
+    #[test]
+    fn a_screens_part_of_its_display_survives_its_file() {
+        let mut wall = Screen::new("Wall".to_owned(), Output::Window);
+        assert!(!serde_json::to_string(&wall).unwrap().contains("part"), "nothing new in the file");
+        let part = Part { used: true, wide: 1920, high: 384, left: 0, top: 348 };
+        for used in [true, false] {
+            wall.part = Some(Part { used, ..part });
+            let back: Screen = serde_json::from_str(&serde_json::to_string(&wall).unwrap()).unwrap();
+            assert_eq!(back.part, wall.part);
+            assert_eq!(back.used_part().is_some(), used);
+        }
+        assert_eq!(wall.picture_size(Some((1920, 1080))), Some((1920, 1080)));
+        wall.part = Some(part);
+        assert_eq!(wall.picture_size(Some((1920, 1080))), Some((1920, 384)));
+        assert_eq!(wall.picture_size(None), None);
     }
 
     #[test]

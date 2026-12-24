@@ -74,6 +74,8 @@
   "slides.note.missing": "Diese Präsentation ist nicht mehr in der Bibliothek.",
   "slides.group_key": "{group} (Taste {key})",
   "slides.page_waiting": "Seite {page}…",
+  "slides.passage_doesnt_fit": "Der Text passt nicht auf diese Folie. Vergrößere sein Feld in der Vorlage des Designs für Bibelfolien.",
+  "slides.words_dont_fit": "Der Text passt nicht auf diese Folie. Kürze ihn oder teile die Folie.",
   "slides.arrangement.as_sung": "Wie gesungen",
   "slides.arrangement.as_written": "Wie geschrieben",
   "slides.arrangement.new": "Neues Arrangement",

@@ -278,6 +278,46 @@ pub fn place_home_window(wanted: (u32, u32), saved: Option<(i32, i32)>, first: R
     }
 }
 
+/// How the home window opens on a display: its outer rectangle and inner size in pixels, and
+/// its least inner size in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HomeOpening {
+    pub outer: Rect,
+    pub inner: (u32, u32),
+    pub least: (f64, f64),
+}
+
+/// The room taken for the home window's frame, in points, before the window is made (a guess:
+/// the window library says only afterwards).
+pub const HOME_FRAME: (f64, f64) = (16.0, 40.0);
+
+/// The home window's least inner size, in points, on a display of `scale` pixels a point whose
+/// work area is `work`: `least` where the display has room for it, and otherwise what the work
+/// area holds, less the margin and the frame (a display of 1920 × 1080 at 200% has 960 × 492
+/// points of work area), so the window need never reach past the screen's edge. In points, so
+/// it is the same size at another scale.
+pub fn home_least_size(least: (f64, f64), scale: f64, work: Rect) -> (f64, f64) {
+    let room = |side: u32, frame: f64| (f64::from(side.saturating_sub(2 * HOME_MARGIN)) / scale - frame).max(1.0);
+    (least.0.min(room(work.w, HOME_FRAME.0)), least.1.min(room(work.h, HOME_FRAME.1)))
+}
+
+/// How the home window opens in `work`, the work area of a display of `scale` pixels a point,
+/// asked for at `asked` points with a least size of `least` points: never under its least size
+/// where the display has room for that (the system holds a window to its least size only while
+/// its edge is dragged, on Windows and macOS, not as it is made), and never over the work area
+/// less its margin, whatever the least size ([`home_least_size`]).
+pub fn home_window_opening(asked: (f64, f64), least: (f64, f64), scale: f64, work: Rect) -> HomeOpening {
+    let pixels = |points: f64| (points * scale) as u32;
+    let frame = (pixels(HOME_FRAME.0), pixels(HOME_FRAME.1));
+    let least = home_least_size(least, scale, work);
+    // Rounded up, so that a window at its least size is not a part of a pixel under it.
+    let whole = |points: f64| (points * scale).ceil() as u32;
+    let wanted = (whole(asked.0.max(least.0)) + frame.0, whole(asked.1.max(least.1)) + frame.1);
+    let outer = place_home_window(wanted, None, work, &[work]);
+    let inner = (outer.w.saturating_sub(frame.0).max(1), outer.h.saturating_sub(frame.1).max(1));
+    HomeOpening { outer, inner, least }
+}
+
 /// The displays for the log: each one's name, size and place in pixels, and which is the main
 /// one.
 pub fn in_words(displays: &[DisplayInfo]) -> String {
@@ -358,6 +398,64 @@ mod tests {
     /// On the church's Mac the system said the displays changed 19 times in four hours with
     /// the same two displays in the same places. Such a notice is let go; any difference in a
     /// display, or a screen's window that the system moved, is a change.
+    #[test]
+    fn the_home_window_opens_at_its_least_size_or_more_and_never_past_the_work_area() {
+        const LEAST: (f64, f64) = (950.4, 540.0);
+        let inside = |opening: &HomeOpening, work: Rect| {
+            let outer = opening.outer;
+            outer.x >= work.x
+                && outer.y >= work.y
+                && outer.x + outer.w as i32 <= work.x + work.w as i32
+                && outer.y + outer.h as i32 <= work.y + work.h as i32
+        };
+        // A window asked for smaller than its least size (the testing aid's 800 × 480) opens at
+        // the least size, where the display has room.
+        let opening = home_window_opening((800.0, 480.0), LEAST, 1.0, WORK_1080);
+        assert_eq!(opening.inner, (951, 540));
+        assert_eq!(opening.least, LEAST);
+        assert!(inside(&opening, WORK_1080));
+        // The usual 1440 × 900 on the same display.
+        let opening = home_window_opening((1440.0, 900.0), LEAST, 1.0, WORK_1080);
+        assert_eq!(opening.inner, (1440, 900));
+        assert_eq!(opening.least, LEAST);
+        // Displays with less room than the least size, in pixels at their scale: 1920 × 1080 at
+        // 200% (its taskbar 96 pixels), at 175%, and 1366 × 768 at 125%. The window is inside
+        // the work area, and its least size is no more than it opened at.
+        for (scale, work) in [
+            (2.0, Rect { x: 0, y: 0, w: 1920, h: 984 }),
+            (1.75, Rect { x: 0, y: 0, w: 1920, h: 996 }),
+            (1.25, Rect { x: 0, y: 0, w: 1366, h: 708 }),
+            // A taskbar at the left, and a second display's work area off the first's corner.
+            (2.0, Rect { x: 96, y: 0, w: 1824, h: 1080 }),
+            (2.0, Rect { x: -1920, y: 200, w: 1920, h: 984 }),
+        ] {
+            let opening = home_window_opening((1440.0, 900.0), LEAST, scale, work);
+            assert!(inside(&opening, work), "{scale} {work:?}: {opening:?}");
+            let points = (f64::from(opening.inner.0) / scale, f64::from(opening.inner.1) / scale);
+            // To a pixel: the sizes in pixels are whole numbers.
+            assert!(opening.least.0 <= points.0 + 1.0 && opening.least.1 <= points.1 + 1.0, "{opening:?}");
+            assert!(opening.least.0 <= LEAST.0 && opening.least.1 <= LEAST.1, "{opening:?}");
+            assert!(points.1 < LEAST.1, "{scale} {work:?}: less room than the least size: {points:?}");
+        }
+        let opening = home_window_opening((1440.0, 900.0), LEAST, 2.0, Rect { x: 0, y: 0, w: 1920, h: 984 });
+        assert_eq!(opening.inner, (1840, 856), "920 × 428 points");
+    }
+
+    #[test]
+    fn a_window_moved_to_another_display_takes_that_display_s_least_size() {
+        const LEAST: (f64, f64) = (950.4, 540.0);
+        // From a display with room to one of 1920 × 1080 at 200%: the least size is what that
+        // one holds, so the window can be made to fit it; and back again, the usual one.
+        let small = home_least_size(LEAST, 2.0, Rect { x: 1920, y: 0, w: 1920, h: 984 });
+        assert_eq!(small, (920.0, 428.0));
+        assert_eq!(home_least_size(LEAST, 1.0, WORK_1080), LEAST);
+        // The same as a window opened there has.
+        let opened = home_window_opening((1440.0, 900.0), LEAST, 2.0, Rect { x: 1920, y: 0, w: 1920, h: 984 });
+        assert_eq!(opened.least, small);
+        // A display of no size at all (none is known for a moment as one is unplugged).
+        assert_eq!(home_least_size(LEAST, 1.0, Rect { x: 0, y: 0, w: 0, h: 0 }), (1.0, 1.0));
+    }
+
     #[test]
     fn a_displays_changed_notice_with_nothing_changed_is_told_from_a_real_change() {
         let display = |id: &str, x: i32, w: u32, h: u32, main: bool| DisplayFacts {

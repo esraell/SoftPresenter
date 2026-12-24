@@ -692,9 +692,10 @@ routes! {
     /// Find songs on this computer.
     of_find_songs, find_songs_arm, FIND_SONGS_ARMS: FindAsk {
         FindAsk::Find => Import, Command("songs.find");
-        FindAsk::Stop => Import, Missing("stop a search under way: only a new one stops it (I19)");
+        FindAsk::Stop => Import, Missing("stop a search under way: only a new one stops it (I19); or an import");
         FindAsk::AnotherFolder => Import, Command("songs.find");
         FindAsk::Import => Import, Command("songs.find-import");
+        FindAsk::TakeBack(_) => Import, Command("songs.find-undo");
     }
 }
 
@@ -717,6 +718,7 @@ routes! {
         UpdateAct::Install => Updates, Command("update.install");
         // part: a command never clears the screens for it: `clear`, then `update install`.
         UpdateAct::ClearAndInstall => Updates, Command("update.install");
+        UpdateAct::InstallAnyway => Updates, WindowOnly("answers the row's own question: no copy could be made, and the person at the computer goes on without one");
         UpdateAct::KeepScreens => Updates, WindowOnly("answers the row's own question: nothing changes");
         UpdateAct::Cancel => Updates, Command("update.cancel");
         UpdateAct::Agree => Updates, Command("update.agree");
@@ -1118,7 +1120,7 @@ mod tests {
 
     fn find_asks() -> Vec<FindAsk> {
         use FindAsk as F;
-        vec![F::Find, F::Stop, F::AnotherFolder, F::Import]
+        vec![F::Find, F::Stop, F::AnotherFolder, F::Import, F::TakeBack(ID)]
     }
 
     fn bible_choices() -> Vec<BibleChoice> {
@@ -1132,6 +1134,7 @@ mod tests {
             U::Check,
             U::Open("a page".to_owned()),
             U::Install,
+            U::InstallAnyway,
             U::ClearAndInstall,
             U::KeepScreens,
             U::Cancel,

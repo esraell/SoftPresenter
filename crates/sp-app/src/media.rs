@@ -2126,6 +2126,20 @@ mod tests {
         assert!(saved.ndi[0].settings.muted);
     }
 
+    /// A new AirPlay tile is shown whole, but one in the list already is shown as it was saved.
+    #[test]
+    fn a_saved_airplay_tile_keeps_its_fit() {
+        use sp_model::ImageFit::{Fill, Fit, Stretch};
+        for fit in [Fill, Fit, Stretch] {
+            let settings = sp_model::NdiMedia { source: Some(sp_model::AIRPLAY_SOURCE.to_owned()), muted: false };
+            let new = sp_model::MediaItem::ndi(Uuid::new_v4(), "AirPlay".into(), settings);
+            assert_eq!(new.fit, Fit);
+            let list = List::from_bin(&[new.with_fit(fit)], Vec::new(), &HashSet::new());
+            let loaded = List::from_json(&serde_json::to_string(&list).unwrap()).unwrap();
+            assert_eq!(loaded.ndi[0].clone().item().fit, fit);
+        }
+    }
+
     #[test]
     fn two_ndi_media_items_round_trip_and_an_older_reader_skips_them() {
         #[derive(serde::Deserialize)]

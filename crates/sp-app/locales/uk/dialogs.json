@@ -32,6 +32,7 @@
   "dialogs.media_used.stage_layouts": ["{n} макет сцени", "{n} макети сцени", "{n} макетів сцени"],
   "dialogs.delete_theme": "Видалити тему «{name}»?",
   "dialogs.delete_theme.main": "Це основна тема: презентації та слайди Біблії натомість використовуватимуть вбудовану тему.",
+  "dialogs.delete_theme.stream": "Її використовує екран для трансляції: без неї в трансляцію підуть слова основної теми, на всю картинку.",
   "dialogs.used_for.both": "Пісні й Біблія",
   "dialogs.used_for.songs": "Пісні",
   "dialogs.used_for.bible": "Біблія",

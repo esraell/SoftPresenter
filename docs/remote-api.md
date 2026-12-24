@@ -772,7 +772,7 @@ for `hello` still applies, and state updates begin after it.
     {"type": "snapshot", "api": 1, "epoch": "Hk3…", "version": 41, "seq": 120, "now": 1795370000123,
      "you": {"client": 3, "device": "Safari on an iPad", "role": "control", "room": "Youth Room"},
      "takes": ["cmd", "dry_run"],
-     "parts": {"app": {…}, "live": {…}, "playlist": {…}, "playlists": […], "library": {…}, "bin": {…},
+     "parts": {"app": {…}, "live": {…}, "playlist": {…}, "passages": {…}, "playlists": […], "library": {…}, "bin": {…},
                "inputs": {…}, "media": {…}, "audio": {…}, "timers": […], "values": […], "messages": […], "props": […],
                "macros": […], "screens": {…}, "notices": […], "undo": {…}, "mixer": {…}, "atem": {…},
                "versions": {…}}}
@@ -927,7 +927,8 @@ slide 9.", and `code` says what kind of refusal it is ([codes](#codes)): a progr
 `code`, never on the words. A reply may carry `warnings`, each `{code, text}`, for what went
 through but needs attention: `not_saved` is a change made but not on the disk (its song's file
 changed outside the app, or the settings of the mixer, the switcher, the sources or the outputs
-couldn't be saved; `ok: true`, `data.applied: true`; show its `text`). Next or Previous at an end is not a refusal: `ok: true`, with `data` `{"at_end": true}`,
+couldn't be saved; `ok: true`, `data.applied: true`; show its `text`), and `airplay_off` an AirPlay tile made while
+AirPlay stays off, its `text` saying who switches it on. Next or Previous at an end is not a refusal: `ok: true`, with `data` `{"at_end": true}`,
 and the window shows nothing for it, so a page shouldn't either. Every command gets exactly one reply, within 15
 seconds ("SoftPresenter did not answer in time." otherwise). A command the app gets to only after
 that is not carried out any more.
@@ -1019,7 +1020,7 @@ Refused before they reach the app, with words saying so (read as the app would r
   --json` lists it with `"kind": "ndi"`, `source`, `scaling`, `quality` and `sound`);
 - **a web page on a slide** (`slide web … URL`): a page runs its own scripts in the computer's
   web view, on the screens, so it is put up at the computer; `slide web SONG N off` is open;
-- **NDI**: `screen add … on ndi NAME`, `screen set … output=ndi:…`, and `screen set … on=on` for
+- **NDI**: `screen add … on ndi NAME`, `screen add stream`, `screen set … output=ndi:…`, and `screen set … on=on` for
   an NDI screen switched off (NDI sends to anyone on the network who asks, with no password);
   switching one off, or one already on, is open; `ndi` (`ndi status`) is the computer's only;
 - `song reload` without a song (reads every song again), and `status --wait`;
@@ -1034,8 +1035,10 @@ Refused before they reach the app, with words saying so (read as the app would r
   the command is carried out and again as each message is sent. That is set up at the computer; every device paired (whatever its role) and a Stream
   Deck's key, a room phone and an AI assistant only list them (`outputs`, `output list`), and
   their list never says where an output sends;
-- **AirPlay**: `mirror …`, and the answer to "may this device show its screen?"
-  (`notices answer N mirror:allow|mirror:deny`): a device is let onto the screens at the computer;
+- **AirPlay**: `mirror …` (switching it on or off, its name, whether each device is asked about).
+  The answer to "may this device show its screen?" (`notices answer N mirror:allow|mirror:deny`)
+  is open at a Room box only, to a page with Control and to a room phone; at any other computer
+  it is decided there (`refused_here`). `inputs.airplay.let_in` says which;
 - **the app's language**: `settings set language=…`;
 - **starting with the computer**: `settings set start_at_login=…` (Settings › About › Start when
   this computer starts, the computer's own sign-in items);
@@ -1152,6 +1155,7 @@ relies on, up to 16 names of at most 32 bytes each.
 | Rename the playlist in front or edit its items | `playlist` |
 | Rename another playlist, reorder playlists or choose one by number | `playlists` |
 | Step from the slide on screen or from an item in the playlist in front | `live` for the slide on screen, `playlist` for the playlist item |
+| Show a slide of a Bible passage in the playlist by its number (`go --aim ITEM SLIDE`) | `passages` |
 | Edit a song from the library or add it to the playlist in front | `library`, plus `playlist` for the add |
 | Move or remove a picture or video from the bin | `bin` |
 | Change a timer, message, prop, macro or screen | `timers`, `messages`, `props`, `macros` or `screens`, respectively |
@@ -1194,7 +1198,8 @@ whether or not the thing is there, with nothing of the thing in its reply.
 
 With `"preview": true` in the hello (or `{"type": "preview", "on": true}` later; `false` stops
 it), the page is sent what the audience sees as **binary messages**: one byte saying what it is,
-then the picture. Byte `1` is the live preview: a 640 × 360 JPEG. It is the picture the
+then the picture. Byte `1` is the live preview: a 640 × 360 JPEG (a screen of another shape
+keeps its own, with black beside it). It is the picture the
 operator's own Program preview shows of the audience screens, read back on the server's own
 thread, so it costs the screens nothing. It stays the audience's while the operator's preview
 looks at the stage, and while the audience screens are switched off it is what they would
@@ -1558,8 +1563,11 @@ ticks (`timers`, `audio`, `token`), plus:
      "live_item": 3, "last_item": 3, "next_item": 3, "advance_at": 1795370004000,
      "next": {"kind": "slide", "title": "River Song", "group": "Chorus", "words": "…"},
      "layers": {"slides": true, "media": true, "props": true, "messages": true, "audio": false, "announcements": false},
-     "test_pattern": "ColorBars", "stage_message": {"text": "…", "on": false}, "captions": false,
+     "test_pattern": "ColorBars", "wall_test": null, "stage_message": {"text": "…", "on": false}, "captions": false,
      "version_id": "<uuid>"}
+
+`wall_test` is null while the wall test picture is off, `{"screen": null}` while it is on every
+screen, and `{"screen": "<uuid>"}` while it is on one.
 
 `live.item`/`live.playlist` say which item of the playlist in front it was opened from (as the
 window would), `live_item` which item the slide on screen is from (also when a page started it
@@ -1624,7 +1632,7 @@ window calls it otherwise, `main_theme_label` ([built-in names](#built-in-names)
   `null` without a live video. The `media.video` part below also gives playback state and timing.
 
 **`playlist`** — the playlist in front: `{"name", "number", "rev", "live_item", "items": […]}`
-(and `built_in`, `label` for the untouched first playlist: [built-in names](#built-in-names)),
+(and `built_in`, `label` for the untouched first playlist: [built-in names](#built-in-names));
 the items as `sp playlist --json` lists them. Each has `item` (its place in the playlist: the
 number `--aim` takes), `uid` (the item's own id, [below](#the-pages-own-state-open-item-picks-cue)), `title`, `text` (as `sp` shows it), `kind`
 (`song|passage|header|media|media_playlist|placeholder`) and `missing`; a song adds its `id` and
@@ -1648,6 +1656,14 @@ header renamed, a theme version set) keeps its uid. Two identical items (two hea
 name) are told apart by their order only.
 
 `rev` changes whenever the items do; send it with `--aim` ([below](#the-pages-own-state-open-item-picks-cue)).
+
+**`passages`** — `{"split": 7}`: a number that goes up when the Bible passages of a playlist may be
+other slides than before (another Bible template, once a change to it rests; a long passage split
+only now; a Bible put in or taken out), and at no other time. Read a passage's slides again then,
+and send a `go` for one of them by its number with
+[`expect`](#commands-that-say-what-they-relied-on) naming `passages`: refused, the number would
+have shown another verse. It comes in the same change as `playlist`, and another item going on
+screen doesn't change it.
 
 **`playlists`** — `[{"number", "name", "items", "rev", "order_rev", "front"}]` (and `built_in`, `label` for the
 untouched first playlist). A playlist's items come on demand with `["playlist", "NAME"]`.

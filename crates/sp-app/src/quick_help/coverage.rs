@@ -203,6 +203,15 @@ fn cases() -> Vec<(String, Drawn)> {
         let mut state = HomeState { move_offer: Some(offer), ..HomeState::default() };
         case(&format!("Move to Applications, {name}"), home(&show, &mut state));
     }
+    // A song pack's two windows: one to be made, with a video, and one that came, with a song that
+    // is different here.
+    let export = || crate::pack::Export::plan(Vec::new(), &[], None, |_| None, &|_| None, |_| None);
+    let taking = crate::home::pack_sheet::Taking::new(export(), "Sunday".into(), Vec::new(), Some("1 GB".into()));
+    let mut state = HomeState { pack_to_take: Some(taking), ..HomeState::default() };
+    case("Take to Another Computer", home(&show, &mut state));
+    let mut state = HomeState::default();
+    state.packs_to_bring.push_back(crate::home::pack_sheet::Bringing::sample(2));
+    case("Bring In", home(&show, &mut state));
     // A video input on the screens: its meter, its SOUND key and its stats under the preview.
     let mut state = HomeState { input_stats_open: true, ..HomeState::default() };
     state.input_live = Some(crate::video_inputs::Live {
@@ -316,6 +325,19 @@ fn cases() -> Vec<(String, Drawn)> {
         let mut state = HomeState::default();
         case(&format!("Settings, {pane:?}"), settings(&show, &mut state, pane));
     }
+    // Song files: what was found, then its songs to choose from.
+    let mut state = HomeState::default();
+    state.find_songs.phase = crate::find_songs::Phase::Found;
+    state.find_songs.add(crate::home::settings::find_card::tests::library());
+    case("Settings, Songs found", settings(&show, &mut state, Pane::SongFiles));
+    state.find_songs.choosing = Some(crate::find_songs::Choosing::of(0));
+    case("Settings, Choose Songs", settings(&show, &mut state, Pane::SongFiles));
+    let mut state = HomeState::default();
+    state.find_songs.phase = crate::find_songs::Phase::Found;
+    state.find_songs.add(crate::home::settings::find_card::tests::library_with_playlists());
+    case("Settings, Playlists found", settings(&show, &mut state, Pane::SongFiles));
+    state.find_songs.choosing = Some(crate::find_songs::Choosing::lists_of(0));
+    case("Settings, Choose Playlists", settings(&show, &mut state, Pane::SongFiles));
     let mut state = HomeState::default();
     state.canva.open = true;
     state.canva.status = crate::canva::Status::NotConnected;
@@ -325,6 +347,14 @@ fn cases() -> Vec<(String, Drawn)> {
     let mut state = HomeState::default();
     state.report_request.open(None);
     case("Settings, Report a Problem or Ask for Something", settings(&show, &mut state, Pane::About));
+    // The safety copies, and the questions before one is put back or a version is gone back to.
+    let mut state = HomeState::default();
+    state.safety.open_list();
+    case("Settings, Safety copies", settings(&show, &mut state, Pane::About));
+    state.safety.open_put_back();
+    case("Settings, Put this copy back?", settings(&show, &mut state, Pane::About));
+    state.safety.open_go_back();
+    case("Settings, Go back to the last version?", settings(&show, &mut state, Pane::About));
     let mut state = HomeState::default();
     state.report_request.demo("see");
     case("Settings, Report a Problem, See What's Sent", settings(&show, &mut state, Pane::About));
@@ -359,6 +389,11 @@ fn cases() -> Vec<(String, Drawn)> {
         let mut state = HomeState { song_report_sheet: Some(sheet), ..HomeState::default() };
         case(&format!("Song Report, {name}"), home(&show, &mut state));
     }
+    // The window of "Ready for the service?", in each of its states.
+    for word in ["good", "good-but", "few", "many", "changed", "checking", "stopped"] {
+        let mut state = HomeState { ready_sheet: crate::home::ReadySheet::made_up(word), ..HomeState::default() };
+        case(&format!("Ready for the service, {word}"), home(&show, &mut state));
+    }
     // The Screens window.
     let mut state = HomeState::default();
     case("Screens window", screens(&mut state));
@@ -372,6 +407,16 @@ fn cases() -> Vec<(String, Drawn)> {
     };
     let mut state = HomeState { screens: three(), ..HomeState::default() };
     case("Settings, Screens with three screens", settings(&show, &mut state, Pane::Screens));
+    // Add a Screen for the Stream: with its screen here and sending, then with no NDI here.
+    let stream = crate::screens::Screen::stream("Stream".to_owned(), "SoftPresenter Stream".to_owned());
+    let sending = crate::output::NdiStatus::On("SoftPresenter Stream".to_owned(), Some(1));
+    let mut state =
+        HomeState { stream_status: vec![(stream.id, sending)], screens: vec![stream], ..HomeState::default() };
+    crate::home::stream_sheet::open(&mut state);
+    case("Add a Screen for the Stream", home(&show, &mut state));
+    let mut state = HomeState { ndi_available: false, ..HomeState::default() };
+    crate::home::stream_sheet::open(&mut state);
+    case("Add a Screen for the Stream, without NDI", home(&show, &mut state));
     for picked in 0..3 {
         let mut state = HomeState { screens: three(), screen_selected: picked, ..HomeState::default() };
         case(&format!("Screens window, screen {picked} of three picked"), screens(&mut state));

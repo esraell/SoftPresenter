@@ -4615,6 +4615,41 @@ fn song_source(pack: std::sync::Arc<std::sync::Mutex<Vec<u8>>>) -> String {
     address
 }
 
+/// The stream's theme deleted, and a screen for the stream added again in the same run: the theme
+/// is brought back and its file is there, not refused as one changed outside the app, and the next
+/// start has it. (Its id, and so its file's name, is always the same.)
+#[test]
+fn the_streams_theme_deleted_and_brought_back_is_saved_again() {
+    let Some(run) = Run::new("the_streams_theme_deleted_and_brought_back_is_saved_again") else { return };
+    let theme = "Over the camera";
+    let saved = || {
+        let files = std::fs::read_dir(run.data.join("Themes")).into_iter().flatten().flatten();
+        files.map(|entry| entry.path()).any(|path| {
+            path.extension().is_some_and(|ending| ending == "sptheme")
+                && std::fs::read_to_string(&path).is_ok_and(|text| text.contains(theme))
+        })
+    };
+    let until = |there: bool, when: &str| {
+        let by = Instant::now() + Duration::from_secs(20);
+        while saved() != there {
+            assert!(Instant::now() < by, "{when}: the theme's file is {}", if there { "not there" } else { "there" });
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let copy = run.start();
+    copy.ok(&["screen", "add", "stream"]);
+    until(true, "added");
+    copy.ok(&["theme", "delete", theme, "--yes"]);
+    until(false, "deleted");
+    copy.ok(&["screen", "add", "stream"]);
+    until(true, "added again");
+    copy.quit();
+    let copy = run.start();
+    let themes = copy.ok(&["themes"]);
+    assert!(themes.text().contains(theme), "{themes:?}");
+    copy.quit();
+}
+
 /// Waits until `words` answers with `said` in it.
 fn until_said(copy: &Copy<'_>, words: &[&str], said: &str) {
     let until = Instant::now() + Duration::from_secs(20);
@@ -5094,6 +5129,32 @@ fn an_assistants_session_is_its_token_and_a_forged_hello_is_another() {
     assert!(!stdout.contains(&token) && !stdout.contains(&forged), "no token in the log");
     let log = run.log();
     assert!(!log.contains(&token) && !log.contains(&forged), "no token in SoftPresenter.log");
+}
+
+/// Who may connect is never an assistant's to say, by any way round: under Full control it may
+/// add the AirPlay tile as it may any input's, but AirPlay stays off (`mirror on` is refused);
+/// added at the computer, the tile switches it on.
+#[test]
+#[cfg(unix)]
+fn an_assistants_airplay_tile_never_switches_airplay_on() {
+    let Some(run) = Run::new("an_assistants_airplay_tile_never_switches_airplay_on") else { return };
+    assistants_let_in(&run);
+    // (A helper that ends at once: only whether it is switched on is asked.)
+    let helper = ("SOFTPRESENTER_MIRROR_HELPER", "/usr/bin/true");
+    let Some(copy) = with_full_control_and(&run, &[helper]) else { return };
+    let (token, _) = hello(&copy, "claude-code");
+    let switched_on = || copy.ok(&["mirror"]).data()["on"].clone();
+    let refused = assistant(&copy, Some(&token), "run_command", &["mirror", "on"]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    let added = assistant(&copy, Some(&token), "run_command", &["media", "input", "add", "AirPlay"]);
+    assert_eq!(added["ok"], true, "{added}{}", run.context());
+    assert!(added["text"].as_str().is_some_and(|text| text.contains("still switched off")), "{added}");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(switched_on(), false, "an assistant's tile switched AirPlay on{}", run.context());
+    copy.ok(&["media", "delete", "AirPlay", "--yes"]);
+    copy.ok(&["media", "input", "add", "AirPlay"]);
+    assert_eq!(switched_on(), true, "the computer's own tile does");
+    copy.quit();
 }
 
 /// §5.6: Hold, set at the computer, refuses every change to the screens from every assistant at
@@ -7440,9 +7501,10 @@ fn the_timer_message_macro_screen_and_bible_commands_answer_as_they_always_did()
         (&["test", "white"], "White on the audience screens."),
         (&["test", "colorbars"], "Colour bars on the audience screens."),
         (&["test", "colourbars"], "Colour bars on the audience screens."),
+        (&["test", "wall"], "The wall test picture is on every screen."),
         (&["test", "off"], "The test pattern is off."),
-        (&["test", "zzz"], "usage: test bars | grid | white | off"),
-        (&["test"], "usage: test bars | grid | white | off"),
+        (&["test", "zzz"], "usage: test bars | grid | white | wall [SCREEN] | off"),
+        (&["test"], "usage: test bars | grid | white | wall [SCREEN] | off"),
         (&["identify", "on"], "Identifying the screens."),
         (&["identify", "off"], "Stopped identifying the screens."),
         (&["identify", "zzz"], "failed: Say on or off."),
@@ -7463,15 +7525,15 @@ fn the_timer_message_macro_screen_and_bible_commands_answer_as_they_always_did()
         ),
         (
             &["screen", "add", "stage"],
-            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic]",
+            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen add stream [NAME]",
         ),
         (
             &["screen", "add", "choir", "Loft"],
-            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic]",
+            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen add stream [NAME]",
         ),
         (
             &["screen", "add"],
-            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic]",
+            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen add stream [NAME]",
         ),
         (&["screen", "set", "Lobby", "name=Foyer"], "The screen Lobby: called Foyer."),
         (
@@ -7540,15 +7602,15 @@ fn the_timer_message_macro_screen_and_bible_commands_answer_as_they_always_did()
         ),
         (
             &["screen", "set", "Foyer", "dance=on"],
-            "failed: dance isn't a screen setting. screen set SCREEN name=… output=display:NAME|window|ndi:NAME|decklink:NAME|automatic|off mode=FORMAT keyer=off|external|internal kind=audience|stage layers=slides,media,props,messages,announcements voxlive=on|off color=#RRGGBB edges=LEFT,TOP,RIGHT,BOTTOM theme=THEME|main layout=STAGE-LAYOUT background=solid|see-through alpha=straight|premultiplied key=SCREEN|none sound=on|off rate=29.97|30|59.94|60|25|50 on=on|off",
+            "failed: dance isn't a screen setting. screen set SCREEN name=… output=display:NAME|window|ndi:NAME|decklink:NAME|automatic|off mode=FORMAT keyer=off|external|internal kind=audience|stage layers=slides,media,props,messages,announcements voxlive=on|off color=#RRGGBB edges=LEFT,TOP,RIGHT,BOTTOM part=WIDE,HIGH,LEFT,TOP|on|off picture=whole|fill keep=top|middle|bottom|left|right theme=THEME|main layout=STAGE-LAYOUT background=solid|see-through alpha=straight|premultiplied key=SCREEN|none sound=on|off rate=29.97|30|59.94|60|25|50 on=on|off",
         ),
         (
             &["screen", "set", "Foyer", "name=A", "nonsense"],
-            "usage: screen set SCREEN name=… output=display:NAME|window|ndi:NAME|decklink:NAME|automatic|off mode=FORMAT keyer=off|external|internal kind=audience|stage layers=slides,media,props,messages,announcements voxlive=on|off color=#RRGGBB edges=LEFT,TOP,RIGHT,BOTTOM theme=THEME|main layout=STAGE-LAYOUT background=solid|see-through alpha=straight|premultiplied key=SCREEN|none sound=on|off rate=29.97|30|59.94|60|25|50 on=on|off",
+            "usage: screen set SCREEN name=… output=display:NAME|window|ndi:NAME|decklink:NAME|automatic|off mode=FORMAT keyer=off|external|internal kind=audience|stage layers=slides,media,props,messages,announcements voxlive=on|off color=#RRGGBB edges=LEFT,TOP,RIGHT,BOTTOM part=WIDE,HIGH,LEFT,TOP|on|off picture=whole|fill keep=top|middle|bottom|left|right theme=THEME|main layout=STAGE-LAYOUT background=solid|see-through alpha=straight|premultiplied key=SCREEN|none sound=on|off rate=29.97|30|59.94|60|25|50 on=on|off",
         ),
         (
             &["screen", "set", "Foyer"],
-            "usage: screen set SCREEN name=… output=display:NAME|window|ndi:NAME|decklink:NAME|automatic|off mode=FORMAT keyer=off|external|internal kind=audience|stage layers=slides,media,props,messages,announcements voxlive=on|off color=#RRGGBB edges=LEFT,TOP,RIGHT,BOTTOM theme=THEME|main layout=STAGE-LAYOUT background=solid|see-through alpha=straight|premultiplied key=SCREEN|none sound=on|off rate=29.97|30|59.94|60|25|50 on=on|off",
+            "usage: screen set SCREEN name=… output=display:NAME|window|ndi:NAME|decklink:NAME|automatic|off mode=FORMAT keyer=off|external|internal kind=audience|stage layers=slides,media,props,messages,announcements voxlive=on|off color=#RRGGBB edges=LEFT,TOP,RIGHT,BOTTOM part=WIDE,HIGH,LEFT,TOP|on|off picture=whole|fill keep=top|middle|bottom|left|right theme=THEME|main layout=STAGE-LAYOUT background=solid|see-through alpha=straight|premultiplied key=SCREEN|none sound=on|off rate=29.97|30|59.94|60|25|50 on=on|off",
         ),
         (&["screen", "set", "nosuch", "name=X"], "not_found: No screen called “nosuch”."),
         (&["screen", "delete", "Band"], "failed: This deletes the screen Band. Add --yes to do it."),
@@ -7557,11 +7619,11 @@ fn the_timer_message_macro_screen_and_bible_commands_answer_as_they_always_did()
         (&["screen", "delete"], "usage: Which screen?"),
         (
             &["screen", "foo"],
-            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen set SCREEN key=value… | screen SCREEN voxlive on|off | screen delete SCREEN --yes",
+            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen add stream [NAME] | screen set SCREEN key=value… | screen SCREEN voxlive on|off | screen delete SCREEN --yes",
         ),
         (
             &["screen"],
-            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen set SCREEN key=value… | screen SCREEN voxlive on|off | screen delete SCREEN --yes",
+            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen add stream [NAME] | screen set SCREEN key=value… | screen SCREEN voxlive on|off | screen delete SCREEN --yes",
         ),
         (&["bible", "rows", "KJV"], "The Bible page shows KJV."),
         (&["bible", "rows", "KJV", "SYN"], "The Bible page shows KJV, then SYN."),
@@ -7699,9 +7761,11 @@ fn a_timers_messages_macros_screens_or_bibles_dry_run_names_what_the_real_call_t
     // added or changed.
     let before = copy.ok(&["screens"]).data().clone();
     let main = before[0]["name"].as_str().expect("a screen").to_owned();
-    for words in
-        [&["screen", "add", "audience", "Web", "on", "ndi", "Web"][..], &["screen", "set", &main, "output=ndi:Web"]]
-    {
+    for words in [
+        &["screen", "add", "audience", "Web", "on", "ndi", "Web"][..],
+        &["screen", "set", &main, "output=ndi:Web"],
+        &["screen", "add", "stream"],
+    ] {
         let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
         let dry = copy.sp(&dry);
         assert!(dry.ok(), "{words:?}: {}", dry.reply);

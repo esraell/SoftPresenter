@@ -88,7 +88,7 @@ pub const MOST_DOWNLOAD: u64 = 400 * 1024 * 1024;
 pub const RECORD_FILE: &str = "release-key.txt";
 
 /// The manifest's first line.
-const FIRST: &str = "softpresenter-update 1";
+pub(super) const FIRST: &str = "softpresenter-update 1";
 /// What the backup key signs to name a new release key: this, a space, the number, a space, the
 /// key. Never the start of a manifest, so neither signature can pass for the other.
 const RECORD_SIGNED: &str = "softpresenter-release-key";

@@ -565,6 +565,8 @@ struct Job {
     /// Someone waits for the answer ([`Ask::Now`]): at this look or the next, or for as long as the file
     /// may still be being copied.
     asked: bool,
+    /// The window has an answer for the file, if only that nothing can be said of it: that is said once.
+    answered: bool,
     /// A look at it came to nothing for the computer's sake, not the file's. It gets one more.
     unsure: bool,
     tries: u32,
@@ -667,7 +669,9 @@ impl Worker {
     }
 
     fn take(&mut self, ask: Ask) {
-        let job = |library| move |path| Job { path, library, asked: false, unsure: false, tries: 0, copied: None };
+        let job = |library| {
+            move |path| Job { path, library, asked: false, answered: false, unsure: false, tries: 0, copied: None }
+        };
         match ask {
             Ask::New(paths) => {
                 for path in paths {
@@ -846,14 +850,15 @@ impl Worker {
     }
 
     /// Looks whether a video plays.
-    fn look(&mut self, job: Job) {
+    fn look(&mut self, mut job: Job) {
         let Some(stamp) = Stamp::of(&job.path) else {
             // It has gone: whoever waits for its check (a slide, a tile with no picture) doesn't past the
             // second look. What was said of it before stays.
             let waited = self.no_picture.contains(&job.path);
-            let answered = self.kept.get(&job.path).is_some_and(|kept| kept.used);
+            let answered = job.answered || self.kept.get(&job.path).is_some_and(|kept| kept.used);
             if self.never_came_whole(&job) || waited && !answered && job.tries >= 1 {
                 self.say(Found::Unknown(job.path.clone()));
+                job.answered = true;
             }
             return self.look_again(job);
         };
@@ -927,10 +932,12 @@ impl Worker {
             Err(Why::Held) => return self.still_copied(job, stamp, None, true),
             Err(why) if !why.is_sure() => {
                 // There, and not to be opened for now: the window doesn't wait for an answer past the
-                // second look, or past the third for one that may yet come whole.
+                // second look, or past the third for one that may yet come whole. A look during which the
+                // file changed says nothing: the next one does. An answer it has already stays.
                 let may_come_whole = self.kept.get(&job.path).is_some_and(|kept| kept.not_whole);
-                if same && (self.never_came_whole(&job) || !may_come_whole && job.tries == 1) {
+                if same && (self.never_came_whole(&job) || !may_come_whole && !job.answered && job.tries >= 1) {
                     self.say(Found::Unknown(job.path.clone()));
+                    job.answered = true;
                 }
                 return self.look_again(job);
             }
@@ -1094,14 +1101,15 @@ impl Worker {
         }
         let still = if crate::media::is_video(&job.path) { SETTLE } else { PICTURE_STILL };
         let wait = next_look_at_a_copy(now - copied.began).max(still);
-        self.later.push((now + wait, Job { library: false, tries: 0, unsure: false, copied: Some(copied), ..job }));
+        let copied = Some(copied);
+        self.later.push((now + wait, Job { library: false, answered: false, tries: 0, unsure: false, copied, ..job }));
     }
 
     /// Goes on looking whether a file that seemed damaged has changed (a copy over a network can
     /// stand still for longer than it was waited for), or the app is let open one it wasn't.
     fn watch(&mut self, kept: &Kept, job: Job) {
         if kept.cut || matches!(kept.cant, Some(Cant::Unreadable | Cant::OnlySound | Cant::NotAllowed { .. })) {
-            self.look_again(Job { asked: false, copied: None, ..job });
+            self.look_again(Job { asked: false, answered: true, copied: None, ..job });
         }
     }
 
@@ -1602,11 +1610,12 @@ impl crate::App {
     /// A bin item's file was read anew, so it may be another than the one that was checked: it is looked at
     /// again. One that is on the screens now is looked at though a video plays: in a service one does all the
     /// time, and what is wrong with the new file would be said when nobody can mend it any more. (One added
-    /// just now and shown at once isn't looked at while it plays: `refused` is whether it couldn't be read.)
-    pub(crate) fn check_read_anew(&mut self, path: &Path, refused: bool) {
+    /// just now and shown at once isn't looked at while it plays: `known` is whether the file couldn't be
+    /// read, or its tile had a picture before, as after a start in a service, when no check has answered yet.)
+    pub(crate) fn check_read_anew(&mut self, path: &Path, known: bool) {
         self.media_check.again(path);
         let checked = self.running.as_ref().is_some_and(|running| running.home_state.files.checked_before(path));
-        if crate::media::is_video(path) && (refused || checked) && self.files_up().iter().any(|up| up == path) {
+        if crate::media::is_video(path) && (known || checked) && self.files_up().iter().any(|up| up == path) {
             self.media_check.placed(path);
         }
     }
@@ -2698,6 +2707,56 @@ mod tests {
         let found = run.all(AGAIN + QUIET);
         assert_eq!(found, [Found::Unknown(video)]);
         run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// All that is found of a new file in every look there is, each made at once, and at which look (from 0).
+    fn at_each_look(video: &Path, check: impl Fn(usize) -> Check + Send + Sync + 'static) -> Vec<(usize, Found)> {
+        let looks = std::sync::atomic::AtomicUsize::new(0);
+        let check = move |_: &Path, _: &AtomicBool| check(looks.fetch_add(1, Ordering::SeqCst));
+        let (mut worker, _flags, _asks, found) = Run::worker(tools(check, 9.0), None);
+        worker.take(Ask::New(vec![video.to_owned()]));
+        let mut all = Vec::new();
+        for look in 0..40 {
+            let Some(mut job) = worker.new.pop_front().or_else(|| worker.later.pop().map(|(_, job)| job)) else {
+                return all;
+            };
+            // Its time has come.
+            if let Some(copied) = &mut job.copied {
+                copied.since -= FRESH;
+            }
+            worker.look(job);
+            all.extend(found.try_iter().map(|found| (look, found)));
+        }
+        panic!("it never ends: {all:?}");
+    }
+
+    /// The same when the file changes during just the look that would say so: the next look does, and none
+    /// after it says it again.
+    #[test]
+    fn a_file_that_changes_during_its_second_look_has_an_answer_at_the_third_and_once() {
+        let dir = folder("busy-changing");
+        let video = old_file(&dir, "video.mp4");
+        let changing = video.clone();
+        let found = at_each_look(&video, move |look| {
+            if look == 1 {
+                std::fs::write(&changing, "longer than it was before").expect("the file");
+            }
+            cant(Why::Away)
+        });
+        assert_eq!(found, [(2, Found::Unknown(video))]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A video marked as one the app may not open, and then not to be opened for another reason, stays marked.
+    #[test]
+    fn an_answer_stays_when_a_later_look_can_say_nothing() {
+        let dir = folder("answered");
+        let video = old_file(&dir, "video.mp4");
+        // (The first look is for it to stand still.)
+        let found = at_each_look(&video, |look| cant(if look < 2 { Why::NotAllowed } else { Why::Away }));
+        assert!(found.iter().any(|(_, found)| matches!(found, Found::Video { .. })), "{found:?}");
+        assert!(!found.iter().any(|(_, found)| *found == Found::Unknown(video.clone())), "{found:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -108,6 +108,35 @@ fn repair_once(text: &str) -> Option<String> {
     None
 }
 
+/// The path in a `file://` address, with its `%20`s and the like turned back into letters; any
+/// other name as it is. Whose computer the address is of isn't looked at: whoever opens the path does.
+pub fn address_path(address: &str) -> String {
+    let Some(rest) = address.get(..7).filter(|scheme| scheme.eq_ignore_ascii_case("file://")).map(|_| &address[7..])
+    else {
+        return address.to_owned();
+    };
+    // `file:///path`, or `file://host/path`: the path starts at the first slash.
+    let path = rest.find('/').map_or(rest, |at| &rest[at..]);
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut chars = path.bytes();
+    while let Some(byte) = chars.next() {
+        if byte == b'%' {
+            let hex: Vec<u8> = chars.clone().take(2).collect();
+            if let Some(value) = std::str::from_utf8(&hex)
+                .ok()
+                .filter(|h| h.len() == 2 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+            {
+                bytes.push(value);
+                chars.nth(1);
+                continue;
+            }
+        }
+        bytes.push(byte);
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

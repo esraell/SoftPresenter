@@ -37,7 +37,7 @@ pub use policy::Switches;
 pub use protocol::serve;
 #[cfg(test)]
 pub(crate) use tools::WINDOW_MOST;
-pub(crate) use tools::{plain_line, quoted_in_window, quoted_name};
+pub(crate) use tools::{formats_text, plain_line, quoted_in_window, quoted_name};
 
 use crate::commands::codes::Code;
 use crate::control::revs::Reader;
@@ -573,6 +573,14 @@ impl crate::App {
                     }
                     None => answer,
                 };
+                if let Some(ready) = self.ready_reply_due.take() {
+                    // Reading isn't logged (as below); its reply comes when the check is done.
+                    self.hold_ready_reply(ready, move |answer: Reply| {
+                        let _ = reply.send(answer);
+                    });
+                    self.sync_screens_and_show_notices(el);
+                    return;
+                }
                 let audio = self.audio_reply_due.take();
                 let capture = self.capture_reply_due.take();
                 let muted = self.mixer_reply_due.take().filter(|_| answer.ok && reply.waits_for_audio());

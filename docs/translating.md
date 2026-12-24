@@ -125,6 +125,7 @@ start with `_` (`"_note"`) are comments.
 | `integrations` | Settings › Integrations: VoxLive, Canva Sync and their pages, states and messages |
 | `remote` | Settings › Phone remote and what Remote Control says in the window; what its server says to the phone's page (sign-in answers, refusals, errors, a playlist item's words) |
 | `screens` | Settings › Screens and a screen's editor there: the list, each screen's output, look, background, key and DeckLink rows, what each screen is doing (which `sp screens` gives in English); the NDI download on Linux |
+| `ready` | "Ready for the service?": its key and window, each thing it finds with what to do, and what couldn't be checked |
 | `inspector` | the inspector at the right of the Edit view: its tabs, sections, fields and menus |
 | `editor` | the Edit view's slide editing (`editor.rs`) and its stage layouts' parts (`stage_editor.rs`) |
 | `import` | New Presentation's choice of files: pictures as slides, or a presentation |
@@ -140,6 +141,7 @@ start with `_` (`"_note"`) are comments.
 | `mcp` | Settings › AI assistants (MCP): how much an assistant may do, the tiles that add SoftPresenter to each company's assistant apps (Add, Replace, Remove, Copy setup, where it stands, why a settings file was left alone) (what `sp mcp` says to an assistant, and the replies of `sp mcp connect`, stay English, as `sp` does); app names stay as they are |
 | `quickhelp` | Quick Help's hints: one plain sentence for each control saying what it does, keyed by area and what the control does (`quickhelp.inspector.width`) |
 | `room` | SoftPresenter Room's waiting screen on a room's TV: what to do under the code, the lines under the room's name, phone control off, no network, attaching (the design's drafts of 15 December 2026, not yet reviewed in any language) |
+| `pack` | taking a service to another computer in a song pack, and bringing one in: what is told, asked and chosen |
 | `common` | words several areas share |
 | `format` | numbers and quotation marks (not words) |
 

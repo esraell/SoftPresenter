@@ -9,13 +9,13 @@
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use sp_engine::Show;
-use sp_model::{Uuid, ndi_computer, ndi_short_name};
+use sp_model::{InputKind, Uuid, input_kind, ndi_computer, ndi_short_name};
 
 use crate::home::{HomeState, MediaRequest, ThumbOf};
 use crate::i18n::{t, tf};
 use crate::icons::{self, Icon};
 use crate::kit;
-use crate::ndi_in::Why;
+use crate::ndi_in::{Why, is_airplay, is_device, needs_ndi};
 use crate::quick_help::Hint;
 use crate::studio::{
     LINE, MEDIA_PICTURE, RADIUS, TEXT, TEXT_DIM, TEXT_FAINT, clicked_by_pointer, fixed, fixed_semibold, paint_spaced,
@@ -55,9 +55,13 @@ pub(crate) fn none_chosen() -> &'static str {
 }
 
 /// How a capture input comes in, in a word, as its badge says it: "USB". `None` for an NDI
-/// source.
+/// source, and for AirPlay.
 pub(crate) fn how_words(source: &str) -> Option<&'static str> {
-    Some(match sp_model::capture_input(source)?.how {
+    let device = match input_kind(source) {
+        InputKind::Device(device) => device,
+        InputKind::Network | InputKind::AirPlay => return None,
+    };
+    Some(match device.how {
         "usb" => "USB",
         "card" => t("inputs.how.card", "Card"),
         "builtin" => t("inputs.how.builtin", "Built in"),
@@ -115,9 +119,10 @@ pub(crate) fn comes_from(source: &str) -> String {
     if let Some(how) = how_words(source) {
         return format!("{how} \u{b7} {}", ndi_short_name(source));
     }
-    match ndi_computer(source) {
-        Some(computer) => format!("NDI \u{b7} {computer}"),
-        None => "NDI".to_owned(),
+    match (input_kind(source), ndi_computer(source)) {
+        (InputKind::AirPlay, _) => t("inputs.airplay.what", "iPhone, iPad or Mac screen").to_owned(),
+        (InputKind::Network, Some(computer)) => format!("NDI \u{b7} {computer}"),
+        (InputKind::Network | InputKind::Device(_), _) => "NDI".to_owned(),
     }
 }
 
@@ -173,6 +178,17 @@ pub(crate) fn badge(view: &crate::ndi_in::NdiView, item: &sp_model::MediaItem) -
             None => Some((how.to_owned(), true)),
         };
     }
+    if is_airplay(source) {
+        // The device showing its screen, by its own name.
+        return match &view.airplay {
+            None => dark(t("inputs.badge.airplay.missing", "AirPlay can\u{2019}t be used")),
+            Some(airplay) if !airplay.on => dark(t("inputs.badge.airplay.off", "AirPlay is off")),
+            Some(airplay) => match &airplay.device {
+                Some(device) => Some((device.clone(), true)),
+                None => dark(t("inputs.badge.airplay.waiting", "Waiting for a device")),
+            },
+        };
+    }
     if view.not_installed() {
         return dark(t("inputs.badge.not_installed", "NDI not installed"));
     }
@@ -195,14 +211,28 @@ pub(crate) fn badge(view: &crate::ndi_in::NdiView, item: &sp_model::MediaItem) -
 }
 
 /// Why a tile with a dark badge has no picture, and that it comes back by itself: its hover.
-pub(crate) fn dark_hint(view: &crate::ndi_in::NdiView, item: &sp_model::MediaItem) -> Option<&'static str> {
+pub(crate) fn dark_hint(
+    view: &crate::ndi_in::NdiView,
+    item: &sp_model::MediaItem,
+) -> Option<std::borrow::Cow<'static, str>> {
     item.ndi.as_ref()?;
     let Some(source) = item.ndi_source() else {
-        return Some(t("inputs.tile.none_chosen", "No input chosen. Click to choose one."));
+        return Some(t("inputs.tile.none_chosen", "No input chosen. Click to choose one.").into());
     };
-    if crate::ndi_in::is_capture(source) {
-        return view.why(source).map(why_hint);
+    match input_kind(source) {
+        InputKind::Device(_) => view.why(source).map(|why| why_hint(why).into()),
+        InputKind::Network => ndi_hint(view, source).map(Into::into),
+        InputKind::AirPlay => match &view.airplay {
+            Some(airplay) if !airplay.on => {
+                Some(t("inputs.tile.airplay.off", "AirPlay is switched off. Click to switch it on.").into())
+            }
+            _ => view.media_reason(item),
+        },
     }
+}
+
+/// The same for an NDI source.
+fn ndi_hint(view: &crate::ndi_in::NdiView, source: &str) -> Option<&'static str> {
     if view.not_installed() {
         return Some(t(
             "inputs.tile.not_installed",
@@ -245,6 +275,24 @@ pub(crate) fn paint_badge(painter: &egui::Painter, picture: Rect, words: &str, l
     }
     painter.galley(pos2(plate.min.x + 17.0, plate.center().y - galley.size().y / 2.0), galley, ink);
     plate
+}
+
+/// How to show a screen here, on AirPlay's tile while nobody does: over its badge, as small as
+/// it takes to be read whole.
+pub(crate) fn paint_how(ui: &egui::Ui, picture: Rect, words: &str) {
+    let room = Rect::from_min_max(picture.min + vec2(7.0, 6.0), picture.max - vec2(7.0, 26.0));
+    let galley = [11.0, 10.0, 9.0, 8.0]
+        .map(|size| {
+            let font = egui::FontId::proportional(size);
+            let mut job = egui::text::LayoutJob::simple(words.to_owned(), font, TEXT_DIM, room.width());
+            job.halign = egui::Align::Center;
+            ui.painter().layout_job(job)
+        })
+        .into_iter()
+        .reduce(|chosen, smaller| if chosen.size().y <= room.height() { chosen } else { smaller })
+        .expect("four sizes");
+    let at = pos2(room.center().x, room.center().y - galley.size().y / 2.0);
+    ui.painter().with_clip_rect(picture).galley(at, galley, TEXT_DIM);
 }
 
 /// The tile whose name is being typed (Rename…), and whether the field has been given the
@@ -353,7 +401,7 @@ pub(crate) fn card_id(source: &str) -> egui::Id {
 pub(crate) fn add_hint() -> &'static str {
     t(
         "inputs.add_tile.hint.all",
-        "Add a live video input: a camera or computer sending over NDI, or a camera or capture card on this computer.",
+        "Add a live video input: a camera or computer sending over NDI, a camera or capture card on this computer, or an iPhone, iPad or Mac screen.",
     )
 }
 
@@ -481,7 +529,7 @@ fn window_body(
         let at = pos2(line.min.x + 38.0, line.center().y - name.size().y / 2.0);
         let after = at.x + name.size().x;
         ui.painter().galley(at, name, TEXT);
-        let rest = if crate::ndi_in::is_capture(source) {
+        let rest = if is_device(source) {
             t(
                 "inputs.window.lost.capture",
                 ": it gives no picture now. The tile shows it again as soon as it is back; or choose another.",
@@ -556,7 +604,7 @@ fn window_body(
                         changing: item.is_some(),
                     };
                     let texture = if ui.is_rect_visible(rect) {
-                        if crate::ndi_in::is_capture(source) {
+                        if is_device(source) {
                             state.visible_capture_cards.push(source.clone());
                         }
                         thumb(ThumbOf::Input(source))
@@ -689,13 +737,13 @@ fn card(ui: &mut egui::Ui, rect: Rect, source: &str, texture: Option<egui::Textu
         hint.push(' ');
         hint.push_str(t("inputs.card.in_strip.hint", "A tile in the strip shows it already."));
     }
-    if crate::ndi_in::is_capture(source) {
+    if !needs_ndi(source) {
         hint.push(' ');
         hint.push_str(t("inputs.card.picture_only.hint", "Its picture comes without its sound."));
     }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     // An NDI source's whole name has its computer's too; a device's is the name already.
-    let whole = if crate::ndi_in::is_capture(source) { name } else { source };
+    let whole = if needs_ndi(source) { source } else { name };
     response.full_name_and_hint(hint, cut.then_some(whole)).clicked()
 }
 
@@ -784,7 +832,7 @@ const VOLUME_ROW: f32 = 20.0;
 /// card's row), and nothing counted while there is no picture.
 pub(crate) fn stat_rows(live: &Live) -> Vec<(&'static str, String)> {
     // An NDI source by its whole name, its computer's too; a device by its own.
-    let source = if crate::ndi_in::is_capture(&live.source) { name_of(&live.source) } else { &live.source };
+    let source = if needs_ndi(&live.source) { &live.source } else { name_of(&live.source) };
     let mut rows = vec![(t("inputs.stats.source", "Source"), source.to_owned())];
     let signal = match (live.signal, live.stream.size) {
         (Signal::Live, Some((wide, tall))) => match live.stream.rate {
@@ -1329,7 +1377,7 @@ mod tests {
             assert_eq!((item.id, item.name.as_str(), item.ndi_source()), (id, "NDI Source", None));
             let view = found(&["STREAM-PC (Camera 1)"]);
             assert_eq!(badge(&view, &item), Some(("No input chosen".to_owned(), false)));
-            assert_eq!(dark_hint(&view, &item), Some("No input chosen. Click to choose one."));
+            assert_eq!(dark_hint(&view, &item).as_deref(), Some("No input chosen. Click to choose one."));
             // Saved again it is as it was: no name of its own is written for it.
             let again = crate::media::List::from_bin(std::slice::from_ref(&item), Vec::new(), &Default::default());
             assert_eq!(again.ndi[0].name, None);

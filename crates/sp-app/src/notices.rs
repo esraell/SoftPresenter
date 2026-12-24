@@ -66,6 +66,12 @@ pub const LIBRARY_ONLY: &str = "drop:library";
 pub const AS_WRITTEN: &str = "import:as-written";
 /// The answer the notice that songs are still being read offers.
 pub const STOP_IMPORT: &str = "import:stop";
+/// The answers to a song pack opened: its window, and that window's two keys.
+pub const LOOK: &str = "pack:look";
+pub const BRING_IN: &str = "pack:bring-in";
+pub const LEAVE_OUT: &str = "pack:cancel";
+/// Opens the playlist a song pack brought.
+pub const GO_TO: &str = "pack:go-to";
 
 /// What kind of entry a notice is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -240,6 +246,10 @@ pub struct Notices {
     keychain_retrying: bool,
     keychain_retries: std::collections::VecDeque<keychain::SignIn>,
     written_versions: HashMap<u64, Vec<crate::load::WrittenVersion>>,
+    /// The playlists song packs brought, by the notice whose Go to It opens each.
+    playlists_in: HashMap<u64, String>,
+    /// What was said of song packs still on their way, by their jobs ([`Notices::under_way`]).
+    packs_said: Vec<(u64, String)>,
     next: u64,
     /// The list was open when last drawn: closing it marks everything seen.
     pub was_open: bool,
@@ -253,6 +263,8 @@ pub struct Notices {
     /// command line (and the setup's page) can say what came of something it asked for.
     said: u64,
     last_said: Option<String>,
+    /// An AirPlay box is on the screens ([`Notices::mirror_shows_at_once`]).
+    mirror_at_once: bool,
 }
 
 impl Notices {
@@ -277,10 +289,15 @@ impl Notices {
         self.push(Kind::Trouble, text.into(), None, Vec::new());
     }
 
+    /// The same, where the words name songs: the log says `logged` in their place.
+    pub fn trouble_logged_as(&mut self, text: String, logged: &str) {
+        self.push_entry(Kind::Trouble, text, None, Vec::new(), true, Some(logged));
+    }
+
     /// A DeckLink transition already tracked per screen. Each transition gets its own entry
     /// even when another screen, or an earlier outage, had the same words.
     pub fn decklink_transition(&mut self, kind: Kind, text: String) {
-        self.push_entry(kind, text, None, Vec::new(), false);
+        self.push_entry(kind, text, None, Vec::new(), false, None);
     }
 
     /// Trouble that lasts, said again each time it is tried (a screen's window that can't be
@@ -343,11 +360,18 @@ impl Notices {
         }
     }
 
-    /// Says how an import went, with the original layout available if songs were paired.
-    pub fn imported(&mut self, kind: Kind, text: String, versions: &[crate::load::WrittenVersion]) {
+    /// Says how an import went, with the original layout available if songs were paired. `logged`:
+    /// what the log says in place of words that name songs.
+    pub fn imported(
+        &mut self,
+        kind: Kind,
+        text: String,
+        versions: &[crate::load::WrittenVersion],
+        logged: Option<&str>,
+    ) {
         let paired = match versions {
             [] => {
-                self.push(kind, text, None, Vec::new());
+                self.push_entry(kind, text, None, Vec::new(), true, logged);
                 return;
             }
             [one] => {
@@ -359,7 +383,7 @@ impl Notices {
                 &[("count", &crate::i18n::count(many.len() as u64))],
             ),
         };
-        self.offer_as_written(kind, format!("{text}\n{paired}"), versions.to_vec());
+        self.offer_as_written(kind, format!("{text}\n{paired}"), versions.to_vec(), logged);
     }
 
     pub fn retry_as_written(&mut self, version: crate::load::WrittenVersion) {
@@ -368,14 +392,20 @@ impl Notices {
             "{title} is on screen. Take it off, then press Import as written again.",
             &[("title", &version.imported.title)],
         );
-        self.offer_as_written(Kind::Trouble, text, vec![version]);
+        self.offer_as_written(Kind::Trouble, text, vec![version], None);
     }
 
-    fn offer_as_written(&mut self, kind: Kind, text: String, versions: Vec<crate::load::WrittenVersion>) {
+    fn offer_as_written(
+        &mut self,
+        kind: Kind,
+        text: String,
+        versions: Vec<crate::load::WrittenVersion>,
+        logged: Option<&str>,
+    ) {
         let id = self.next + 1;
         let action =
             Action { id: AS_WRITTEN.to_owned(), label: t("notices.import.as_written", "Import as written").to_owned() };
-        self.push(kind, text, Some(Waiting::AsWritten(id)), vec![action]);
+        self.push_entry(kind, text, Some(Waiting::AsWritten(id)), vec![action], true, logged);
         self.written_versions.insert(id, versions);
     }
 
@@ -390,6 +420,67 @@ impl Notices {
 
     fn drop_cleared_versions(&mut self) {
         self.written_versions.retain(|id, _| self.list.iter().any(|notice| notice.id == *id));
+        self.playlists_in.retain(|id, _| self.list.iter().any(|notice| notice.id == *id));
+    }
+
+    /// What is said of a song pack while it is on its way (it is being opened, its songs are being
+    /// copied) is true only so long: these words go from the list when it has come that far
+    /// ([`Notices::came_that_far`]).
+    pub fn under_way(&mut self, job: u64, words: &str) {
+        self.packs_said.push((job, crate::applog::plain_paths(words.trim()).into_owned()));
+    }
+
+    /// Whether a song pack is on its way.
+    pub fn pack_under_way(&self) -> bool {
+        !self.packs_said.is_empty()
+    }
+
+    /// A song pack is ready, in, or given up: what was said of it on its way goes, unless another of
+    /// the same name is still there. Said among other words (of songs imported with it), those stay.
+    pub fn came_that_far(&mut self, job: u64) {
+        let (gone, stay): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.packs_said).into_iter().partition(|said| said.0 == job);
+        self.packs_said = stay;
+        for (_, words) in gone {
+            if self.packs_said.iter().any(|(_, others)| *others == words) {
+                continue;
+            }
+            for notice in
+                self.list.iter_mut().filter(|notice| notice.kind == Kind::Info && notice.text.contains(&words))
+            {
+                let around = notice.text.split(words.as_str()).map(str::trim).filter(|part| !part.is_empty());
+                notice.text = around.collect::<Vec<_>>().join(" ");
+            }
+            self.list.retain(|notice| !notice.text.is_empty());
+        }
+    }
+
+    /// Says that a song pack is in, with a key that opens its playlist.
+    pub fn came_in(&mut self, text: String, playlist: String) {
+        let id = self.next + 1;
+        let action = Action { id: GO_TO.to_owned(), label: t("pack.go_to", "Go to It").to_owned() };
+        self.push(Kind::Info, text, Some(Waiting::Playlist(id)), vec![action]);
+        self.playlists_in.insert(id, playlist);
+    }
+
+    /// The playlist a notice's Go to It opens. What the notice says stays; its key goes.
+    pub fn take_playlist_in(&mut self, id: u64) -> Option<String> {
+        if let Some(notice) = self.list.iter_mut().find(|notice| notice.id == id) {
+            notice.actions.clear();
+            notice.about = None;
+        }
+        self.playlists_in.remove(&id)
+    }
+
+    /// A song pack waits for an answer: it can be given here, or in its window, which Look Inside
+    /// opens.
+    pub fn ask_about_pack(&mut self, job: u64, text: String) {
+        let actions = vec![
+            Action { id: LOOK.to_owned(), label: t("pack.in.look", "Look Inside\u{2026}").to_owned() },
+            Action { id: BRING_IN.to_owned(), label: t("pack.in.bring", "Bring It In").to_owned() },
+            Action { id: LEAVE_OUT.to_owned(), label: t("dialogs.new_song.cancel", "Cancel").to_owned() },
+        ];
+        self.push(Kind::Question, text, Some(Waiting::Pack(job)), actions);
     }
 
     /// Asks whether to take a file's version of something changed outside SoftPresenter
@@ -420,6 +511,22 @@ impl Notices {
             Action { id: DONT_ALLOW.to_owned(), label: t("notices.ask.dont_allow", "Don\u{2019}t Allow").to_owned() },
         ];
         self.push(Kind::Question, text.into(), Some(about), actions);
+    }
+
+    /// Says whether an AirPlay box is on the screens, where a device let in would show at once:
+    /// told in the window with its question. `true` when that changes what a question says.
+    pub fn mirror_shows_at_once(&mut self, at_once: bool) -> bool {
+        std::mem::replace(&mut self.mirror_at_once, at_once) != at_once
+            && self.list.iter().any(|notice| matches!(notice.about, Some(Waiting::Mirror(_))))
+    }
+
+    /// An entry's words as the window shows them. (The remote page has its own line for the box.)
+    fn words(&self, notice: &Notice) -> String {
+        if self.mirror_at_once && matches!(notice.about, Some(Waiting::Mirror(_))) {
+            format!("{} {}", notice.text, crate::mirror::at_once())
+        } else {
+            notice.text.clone()
+        }
     }
 
     /// Asks whether an AI assistant's command may go on (Allow, Don't Allow): one that can't be
@@ -517,7 +624,10 @@ impl Notices {
     /// Allow, Keep on, Add). `None` when there is no such question or answer.
     pub fn answer(&self, id: u64, action: &str) -> Option<(Waiting, bool)> {
         let notice = self.list.iter().find(|notice| notice.id == id)?;
-        let about = notice.about?;
+        let about = match notice.about? {
+            Waiting::Pack(job) if action == LOOK => Waiting::LookInPack(job),
+            about => about,
+        };
         notice.actions.iter().any(|offered| offered.id == action).then_some((
             about,
             action == RELOAD
@@ -525,6 +635,9 @@ impl Notices {
                 || action == KEEP_REPORTS
                 || action == ADD_DROPPED
                 || action == AS_WRITTEN
+                || action == BRING_IN
+                || action == GO_TO
+                || action == LOOK
                 || action == AGENT_ALLOW,
         ))
     }
@@ -658,7 +771,7 @@ impl Notices {
     /// entry and one line in the log); seen, they come back as new, at the head. Past [`KEPT`],
     /// the oldest go (never a question).
     fn push(&mut self, kind: Kind, text: String, about: Option<Waiting>, actions: Vec<Action>) {
-        self.push_entry(kind, text, about, actions, true);
+        self.push_entry(kind, text, about, actions, true, None);
     }
 
     fn push_entry(
@@ -668,6 +781,7 @@ impl Notices {
         about: Option<Waiting>,
         actions: Vec<Action>,
         deduplicate: bool,
+        logged: Option<&str>,
     ) {
         let text = crate::applog::plain_paths(text.trim()).into_owned();
         if text.is_empty() {
@@ -687,7 +801,7 @@ impl Notices {
             }
             self.list.remove(at);
         }
-        crate::applog::event(if kind == Kind::Question { "question" } else { "notice" }, &text);
+        crate::applog::event(if kind == Kind::Question { "question" } else { "notice" }, logged.unwrap_or(&text));
         // A warning counts with trouble there, as it did when it was said as trouble.
         crate::reports::stats::notice(matches!(kind, Kind::Trouble | Kind::Warning));
         self.next += 1;
@@ -868,16 +982,22 @@ const KEY_LAMP: f32 = 7.0;
 const KEY_BETWEEN: f32 = 8.0;
 const KEY_RIGHT: f32 = 12.0;
 
+/// The face of the key's name and its number: as large on the screen in a window drawn
+/// smaller as the names on the keys beside it (`small_window::key_text`).
+fn key_font(ui: &egui::Ui) -> egui::FontId {
+    crate::studio::fixed_bold(crate::small_window::key_text(ui.ctx(), 11.0))
+}
+
 /// The key's name, as it is set: capitals in the fixed-width face.
 fn key_name(ui: &egui::Ui, ink: Color32) -> std::sync::Arc<egui::Galley> {
     let name = t("notices.title", "Notices").to_uppercase();
-    crate::studio::spaced(ui, &name, crate::studio::fixed_bold(11.0), ink, 0.66)
+    crate::studio::spaced(ui, &name, key_font(ui), ink, 0.66)
 }
 
 /// The room kept after the name for the number: two figures' worth, always, so the key never
 /// changes width.
 fn key_count_room(ui: &egui::Ui) -> f32 {
-    crate::studio::spaced(ui, "00", crate::studio::fixed_bold(11.0), TEXT, 0.0).size().x
+    crate::studio::spaced(ui, "00", key_font(ui), TEXT, 0.0).size().x
 }
 
 /// How wide the NOTICES key is in the language set: the same whatever it shows.
@@ -963,8 +1083,7 @@ pub fn button(ui: &mut egui::Ui, state: &mut crate::home::HomeState, rect: Rect,
     let name_ends = name_at.x + name.size().x;
     ui.painter().galley(name_at, name, ink);
     if let (Some(count), Some(colour)) = (look.count(), lit) {
-        let font = crate::studio::fixed_bold(11.0);
-        ui.painter().text(pos2(name_ends + KEY_BETWEEN, y), Align2::LEFT_CENTER, count, font, colour);
+        ui.painter().text(pos2(name_ends + KEY_BETWEEN, y), Align2::LEFT_CENTER, count, key_font(ui), colour);
     }
     let hint = match look {
         Look::Question => t("notices.button.question", "A question is waiting: click to answer it"),
@@ -1021,7 +1140,8 @@ fn list(ui: &mut egui::Ui, state: &mut crate::home::HomeState, form: &crate::clo
         state.notices.clear_all();
     }
     ui.painter().hline(head.x_range(), head.max.y - 0.5, Stroke::new(1.0, LINE));
-    let entries: Vec<Notice> = state.notices.entries().cloned().collect();
+    let shown = |notice: &Notice| Notice { text: state.notices.words(notice), ..notice.clone() };
+    let entries: Vec<Notice> = state.notices.entries().map(shown).collect();
     let mut answered = None;
     // (A popup gives its content the height it had last: without the least height, a list left open
     // stays as tall as it was and cuts off a longer notice.)
@@ -1052,9 +1172,19 @@ fn list(ui: &mut egui::Ui, state: &mut crate::home::HomeState, form: &crate::clo
         } else if let Some(act) = crate::camera_access::Act::of(&action) {
             state.camera.press(act, &mut state.clear_all_asked);
         } else if let Some(choice) = state.notices.answer(id, &action) {
+            if leads_away(&action) {
+                egui::Popup::close_id(ui.ctx(), list_id());
+            }
             state.waiting_choice = Some(choice);
         }
     }
+}
+
+/// Whether a notice's key opens something in the window (a window over the page, or a playlist in the
+/// left column): the list then closes, as it would be in front of it. Every other key is answered in the
+/// list, which stays for the next.
+fn leads_away(action: &str) -> bool {
+    action == LOOK || action == GO_TO
 }
 
 /// How long, in seconds, an assistant's question is on show where it is before its Allow takes a
@@ -1493,6 +1623,37 @@ mod tests {
         assert_eq!(sent(Kind::Update), "\"info\"");
     }
 
+    /// With an AirPlay box on the screens, Allow shows the device at once: said before the click,
+    /// also when the box comes up while the question already stands.
+    #[test]
+    fn a_devices_question_says_when_allow_would_show_it_at_once() {
+        let mut notices = Notices::default();
+        notices.info("Something else.");
+        assert!(!notices.mirror_shows_at_once(false));
+        notices.ask_to_show(7, "Anna's iPhone wants to show its screen.");
+        let words = |notices: &Notices| notices.entries().map(|notice| notices.words(notice)).collect::<Vec<_>>();
+        assert_eq!(words(&notices), ["Anna's iPhone wants to show its screen.", "Something else."]);
+        assert!(notices.mirror_shows_at_once(true), "drawn again");
+        assert!(!notices.mirror_shows_at_once(true));
+        let warned = "Anna's iPhone wants to show its screen. An AirPlay box is on the screens now, so its picture will show at once.";
+        assert_eq!(words(&notices), [warned, "Something else."]);
+        assert!(notices.mirror_shows_at_once(false));
+        assert_eq!(words(&notices)[0], "Anna's iPhone wants to show its screen.");
+    }
+
+    #[test]
+    fn a_song_pack_is_looked_into_or_answered_from_its_notice() {
+        let mut notices = Notices::default();
+        notices.ask_about_pack(4, "Sunday.sppack is ready. Bring it in?".to_owned());
+        let question = notices.entries().next().unwrap().clone();
+        assert_eq!(question.actions.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), [LOOK, BRING_IN, LEAVE_OUT]);
+        assert_eq!(notices.answer(question.id, LOOK), Some((Waiting::LookInPack(4), true)));
+        assert_eq!(notices.answer(question.id, BRING_IN), Some((Waiting::Pack(4), true)));
+        assert_eq!(notices.answer(question.id, LEAVE_OUT), Some((Waiting::Pack(4), false)));
+        // Looked into, it still waits for its answer.
+        assert!(notices.asks_about(Waiting::Pack(4)));
+    }
+
     #[test]
     fn a_device_that_wants_to_show_its_screen_is_a_question_with_allow_and_dont_allow() {
         let mut notices = Notices::default();
@@ -1603,6 +1764,78 @@ mod tests {
         // The same question moved down the list: it waits where it is now.
         frame(&other, 60.0, 3.0, away, None);
         assert_eq!(click(&other, 60.0, 3.1, allow + vec2(0.0, 60.0)), None, "moved under the pointer");
+    }
+
+    /// A key that opens something closes the list over it; one that is answered in place doesn't.
+    #[test]
+    fn a_key_that_opens_something_closes_the_list() {
+        let form = crate::clock::TimeForm::default();
+        let key = Rect::from_min_size(pos2(420.0, 10.0), vec2(120.0, 32.0));
+        // The notice, the place of the key pressed, and whether the list is open after it.
+        let open_after = |raise: fn(&mut Notices), which: usize| {
+            let ctx = egui::Context::default();
+            crate::studio::apply_style(&ctx);
+            let mut state = crate::home::HomeState::default();
+            raise(&mut state.notices);
+            let id = state.notices.entries().next().expect("a notice").id;
+            let mut frame = |step: u32, events: Vec<egui::Event>| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 800.0))),
+                    time: Some(f64::from(step) * 0.1),
+                    events,
+                    ..egui::RawInput::default()
+                };
+                ctx.run_ui(input, |ui| {
+                    if step == 1 {
+                        egui::Popup::open_id(ui.ctx(), list_id());
+                    }
+                    button(ui, &mut state, key, &form);
+                })
+                .drop_without_applying_deltas();
+            };
+            (0..4).for_each(|step| frame(step, Vec::new()));
+            assert!(list_open(&ctx));
+            let at = ctx.read_response(list_id().with((id, which))).expect("the key").rect.center();
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            frame(4, vec![egui::Event::PointerMoved(at), press(true)]);
+            frame(5, vec![press(false)]);
+            let open = list_open(&ctx);
+            assert!(state.waiting_choice.is_some(), "the key was pressed");
+            open
+        };
+        assert!(!open_after(|notices| notices.came_in("In.".to_owned(), "Sunday".to_owned()), 0), "Go to It");
+        let pack = |notices: &mut Notices| notices.ask_about_pack(1, "Sunday.sppack is ready.".to_owned());
+        assert!(!open_after(pack, 0), "Look Inside");
+        assert!(open_after(pack, 2), "Cancel: the next can be answered");
+        assert!(open_after(|notices| notices.ask(Waiting::Theme(0), "Changed."), 0), "Reload");
+    }
+
+    /// What is said of a song pack on its way goes once it is there; what else was said stays.
+    #[test]
+    fn a_pack_on_its_way_is_not_said_any_more_once_it_is_there() {
+        let texts = |notices: &Notices| notices.entries().map(|notice| notice.text.clone()).collect::<Vec<_>>();
+        let mut notices = Notices::default();
+        let (sunday, evening) = ("Opening Sunday.sppack.", "Opening Evening.sppack.");
+        for (job, words) in [(1, sunday), (2, sunday), (3, evening)] {
+            notices.under_way(job, words);
+        }
+        notices.info(sunday);
+        notices.info(format!("Imported 2 songs. {evening} Added to the playlist Service."));
+        notices.came_that_far(1);
+        assert_eq!(texts(&notices).len(), 2, "another of that name is still being opened");
+        notices.came_that_far(2);
+        assert_eq!(texts(&notices).len(), 1);
+        notices.came_that_far(3);
+        assert_eq!(texts(&notices), ["Imported 2 songs. Added to the playlist Service."]);
+        // Nothing was said of it: nothing goes.
+        notices.info(sunday);
+        notices.came_that_far(4);
+        assert_eq!(texts(&notices).len(), 2);
     }
 
     /// A list left open grows for a longer notice that comes, as tall as one opened then.

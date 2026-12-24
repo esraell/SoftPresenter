@@ -2254,9 +2254,9 @@ impl crate::App {
             let texture = textures.get(front)?;
             // A screen shown with no texture (on a display's planes) gives its picture as it
             // was painted: made as small as the preview's textures here, when a page asks.
-            if let Some((pixels, w, h)) = read_from.pixels() {
+            if let Some(shown) = read_from.pixels() {
                 let (width, height) = (texture.width(), texture.height());
-                let pixels = crate::output::scaled_down(pixels.bytes(), (w, h), (width, height))?;
+                let pixels = shown.small((width, height))?;
                 return Some(server::Rgba { width, height, pixels });
             }
             let pixels = sp_render::read_pixels_gently(&device, &queue, texture, PREVIEW_READ_WITHIN).ok()?;
@@ -2463,7 +2463,8 @@ impl crate::App {
     /// elsewhere its role may send it: what the box's admin keeps
     /// (`commands::policy::refused_by_room_box`), and changing a theme one of the audience screens draws
     /// with as its own, which is that screen's setup ([`App::edits_a_screens_own_theme`]; a room
-    /// phone's anywhere). With its reply's code; `None` when it may.
+    /// phone's anywhere). And on an ordinary computer, to every page and device, what is only a Room
+    /// box's to leave to them (`Opens::only_at_a_box`). With its reply's code; `None` when it may.
     pub(crate) fn refused_at_a_room_box(
         &self,
         role: policy::Role,

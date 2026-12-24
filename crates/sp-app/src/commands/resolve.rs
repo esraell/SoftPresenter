@@ -315,7 +315,15 @@ fn tell_apart(group: &[&'static Spec], rest: &[String], typed: &[String]) -> Opt
         } else {
             "song.import"
         }),
-        "songs find" => either(has("--import"), "songs.find-import", "songs.find"),
+        "songs find" => pick(if has("--import") {
+            "songs.find-import"
+        } else if has("--report") {
+            "songs.find-report"
+        } else if has("--undo") {
+            "songs.find-undo"
+        } else {
+            "songs.find"
+        }),
         "playlist move" => either(has("to"), "playlist.move", "playlist.move-in-list"),
         "library tidy" => either(has("--apply"), "library.tidy-apply", "library.tidy"),
         // The song alone reads its details; any word more sets them.
@@ -352,6 +360,8 @@ fn tell_apart(group: &[&'static Spec], rest: &[String], typed: &[String]) -> Opt
             "slide.web-off",
             "slide.web",
         ),
+        // The kind of screen comes first, as the handler reads it.
+        "screen add" if rest.first().is_some_and(|kind| kind == "stream") => pick("screen.add-stream"),
         // Where a screen added goes follows its first `on` (`on ndi NAME`).
         "screen add" => {
             let on_ndi =
@@ -597,6 +607,9 @@ pub(crate) mod tests {
             ("screen Stream voxlive off", "screen.voxlive"),
             ("screen set Front OUTPUT=NDI:Church", "screen.set-ndi"),
             ("screen add audience Stream on ndi Church", "screen.add-ndi"),
+            ("SCREEN Add Stream", "screen.add-stream"),
+            ("screen add stream Church on ndi Church", "screen.add-stream"),
+            ("screen add audience stream", "screen.add"),
             ("screen set NDI name=Band", "screen.set"),
             ("screen add audience NDI on window", "screen.add"),
             ("song reload --now ALL", "song.reload-all"),

@@ -62,6 +62,8 @@ mod i18n;
 mod icons;
 mod images;
 mod import_ahead;
+mod import_report;
+mod import_report_cli;
 mod inspector;
 mod integrations;
 mod interface_size;
@@ -90,6 +92,7 @@ mod media_row;
 mod menubar;
 mod messages;
 mod mirror;
+mod mirror_sound;
 mod object_cli;
 mod one_step_cli;
 // The sound desk. The app holds it in `gear`; the window and the triggers table don't use it
@@ -111,17 +114,21 @@ mod outside_changes;
 mod pack;
 mod pack_in;
 mod pack_keep;
+mod pack_look;
+mod passage_split;
 mod picture_reading;
 mod pictures;
 mod placing;
 #[cfg(target_os = "linux")]
 mod planes;
+mod playlists_in;
 mod pptx;
 mod private_folder;
 mod pro_media;
 mod props;
 mod put_song;
 mod quick_help;
+mod ready;
 mod recent_fonts;
 mod remote;
 mod removed;
@@ -132,6 +139,7 @@ mod reports;
 mod room;
 mod room_screen;
 mod running;
+mod safety_copy;
 mod samples;
 mod screen_cli;
 mod screens;
@@ -144,9 +152,11 @@ mod setup;
 mod show_cli;
 mod showstate;
 mod slide_cli;
+mod small_window;
 mod song_ids;
 mod song_pack;
 mod song_report;
+mod song_search;
 mod songbooks;
 mod sources;
 mod stage;
@@ -162,6 +172,8 @@ mod studio_cards;
 mod surface_setup;
 mod sweep;
 mod system_language;
+#[cfg(test)]
+mod test_gpu;
 mod testing_aids;
 mod theme_cli;
 mod theme_preview;
@@ -181,10 +193,12 @@ mod video_inputs;
 mod video_sound;
 mod video_wait;
 mod voxlive;
+mod wall_test;
 mod web_notices;
 mod went_back;
 mod whats_new;
 mod when;
+mod which_library;
 mod whole_file;
 mod window_plan;
 mod writer;
@@ -557,12 +571,16 @@ fn copyright_line(
 }
 
 /// What Clear All, Clear Messages and Clear Props take off: the message and the props; and
-/// Clear All alone, the message on the stage screens. Returns whether anything was showing.
+/// Clear All alone, the message on the stage screens and the line a stream is tried with. Returns
+/// whether anything was showing.
 fn clear_overlays(state: &mut home::HomeState, command: &Command) -> bool {
     let mut cleared = false;
     if matches!(command, Command::ClearAll) && std::mem::take(&mut state.stage_message_live) {
         showstate::stage_message(None);
         cleared = true;
+    }
+    if matches!(command, Command::ClearAll) {
+        cleared |= state.test_line.take().is_some();
     }
     if matches!(command, Command::ClearAll | Command::Clear(sp_engine::Layer::Messages))
         && let Some((message, _)) = state.message_live.take()
@@ -577,6 +595,12 @@ fn clear_overlays(state: &mut home::HomeState, command: &Command) -> bool {
         cleared = true;
     }
     cleared
+}
+
+/// Whether the screens' thread is still to be told that the line a stream is tried with is gone:
+/// `line` as it stands, `sent` as that thread was last told, which then says so too.
+fn test_line_gone(line: Option<(Uuid, Instant)>, sent: &mut Option<(Uuid, Instant)>) -> bool {
+    line.is_none() && sent.take().is_some()
 }
 
 /// The screen the screens' thread draws the Program preview for, as that screen draws it, or
@@ -1139,6 +1163,22 @@ impl ShowHistory {
         self.next
     }
 
+    /// An import was taken back from its report, not by Undo: no Undo steps to it any more, and Redo
+    /// puts back what went.
+    fn took_back(&mut self, went: import_report::Whole) {
+        use file_import::Added;
+        use removed::Removed;
+        let its = |step: &ShowStep| {
+            matches!(step, ShowStep::Removed(removed) if matches!(&**removed, Removed::Import(added)
+                if matches!(&**added, Added::Whole(whole) if whole.report == went.report)))
+        };
+        self.undo.retain(|(step, _, _)| !its(step));
+        self.redo.clear();
+        let step = ShowStep::Removed(Box::new(Removed::Import(Box::new(Added::Whole(went)))));
+        self.redo.push((step, self.next, self.by.clone()));
+        self.next += 1;
+    }
+
     /// Drops what could be redone, after a change the history doesn't keep.
     fn clear_redo(&mut self) {
         self.redo.clear();
@@ -1305,6 +1345,8 @@ enum AppEvent {
     /// ended on its thread: the window's next drawing takes it in, and `finish_bible_jobs`, after
     /// it, ends its job.
     BibleDownloaded,
+    /// The check behind "Ready for the service?" is done (see `ready`).
+    ReadyChecked,
     /// A thread asked the toolkit to draw the window again: what it was doing is done, and the
     /// window's next drawing takes it in (`repaints::wake_from_other_threads`).
     DrawAgain,
@@ -1377,6 +1419,7 @@ impl AppEvent {
             AppEvent::CatalogDone => "CatalogDone",
             AppEvent::SongbookDone => "SongbookDone",
             AppEvent::BibleDownloaded => "BibleDownloaded",
+            AppEvent::ReadyChecked => "ReadyChecked",
             AppEvent::DrawAgain => "DrawAgain",
             AppEvent::FindSongs => "FindSongs",
             AppEvent::OutsideFound => "OutsideFound",
@@ -1835,9 +1878,18 @@ enum PackJob {
     },
     Opened {
         job: u64,
-        result: Box<Result<pack::Opened, String>>,
-        same: Option<pack::Same>,
+        /// The pack, and how it stands to what is here.
+        result: Box<Result<(pack::Opened, pack_look::Look), String>>,
+        /// Who says what is to come of songs here already.
+        asked: pack_look::Asked,
         library: Option<Uuid>,
+    },
+    /// A pack compared again, as songs came in since it was opened (`App::answer_packs`). No look:
+    /// the comparing went wrong (a panic).
+    LookedAgain {
+        job: u64,
+        opened: Box<pack::Opened>,
+        look: Option<Box<pack_look::Look>>,
     },
     /// The songs a pack is to go over are copied (`pack_keep`): it can come in.
     Kept(Box<pack_keep::Waiting>),
@@ -2194,7 +2246,7 @@ fn turn_away(state: &mut home::HomeState, history: &mut ShowHistory, turned_away
 /// it), or a song bundle's songs (whose pictures and videos are brought in with them).
 enum SongRead {
     Song { song: Result<sp_model::Presentation, String>, path: PathBuf, library: Option<String> },
-    Document { read: load::ImportedFile, path: PathBuf, library: Option<String> },
+    Document { read: Box<load::ImportedFile>, path: PathBuf, library: Option<String> },
     Bundle { opened: bundle::Opened, path: PathBuf, library: Option<String> },
 }
 
@@ -2307,6 +2359,8 @@ struct Imported {
     playlist: Option<String>,
     /// The library a drop on it put them into.
     library: Option<String>,
+    /// Pictures and videos shown from where they were, as they couldn't be copied into the library.
+    not_copied: usize,
     /// Pictures and videos brought into the media bin from bundles.
     pictures: usize,
     videos: usize,
@@ -2403,13 +2457,14 @@ fn template_names(theme: &Theme) -> Vec<(Uuid, String)> {
 
 /// Whether Escape has something in the window to close (a pop-up, Settings, the
 /// Bible page's Options or Bibles window, the sheet asking what a Bible file is, the setup, the
-/// playlist chooser, the Reflow editor), which it closes instead of clearing the screens.
+/// playlist chooser, the Reflow editor, the check before a service), which it closes instead of clearing the screens.
 fn escape_closes_something(state: &home::HomeState, ctx: &egui::Context) -> bool {
     // A search left open after a drop gave the keys back closes too.
     state.preferences_open
         || something_over_the_window(state, ctx)
         || state.show_view_overlay_open()
         || state.library_search.is_some()
+        || state.ready_sheet.is_some()
 }
 
 /// Whether something is open over the window: a pop-up, the Bible page's
@@ -2548,7 +2603,7 @@ fn show_key_command(
     show: &Show,
     f_keys: bool,
 ) -> Option<KeyPress> {
-    if state.new_song_sheet.is_some() || state.alert_open() {
+    if state.new_song_sheet.is_some() || state.question_open() {
         return None;
     }
     let press = held_down(show_key_press(key, &state.keys, show, f_keys)?, repeat);
@@ -2765,12 +2820,13 @@ fn home_key_command(
     Some(press)
 }
 
-/// Whether the window that chooses a video input keeps `key`, pressed in the home window. It is
-/// opened while media runs, so the show goes on under it (a clicker's Page Down, the clears, the F
-/// rows): it keeps only its own keys (Escape, Return, Space, ← and →), as an open menu does
-/// (`popup_takes_show_keys`). The screens' windows don't have it, so every key runs the show there.
+/// Whether the window that chooses a video input, or a song pack's, keeps `key`, pressed in the
+/// home window. They are open while the show runs, so it goes on under them (a clicker's Page
+/// Down, the clears, the F rows): they keep only their own keys (Escape, Return, Space, ← and →),
+/// as an open menu does (`popup_takes_show_keys`). The screens' windows don't have them, so every
+/// key runs the show there.
 fn input_window_takes(state: &home::HomeState, key: &Pressed) -> bool {
-    state.choosing_input.is_some()
+    (state.choosing_input.is_some() || state.pack_sheet_open())
         && matches!(
             key.logical,
             Key::Named(
@@ -2783,30 +2839,57 @@ fn input_window_takes(state: &home::HomeState, key: &Pressed) -> bool {
 /// view's two or of the commands', never the one on screen), `asked` the slides of the passage
 /// asked for among those made (`BiblePage::asked_slides`). The slide last on screen there, kept so Next goes on from it
 /// after a clear (the show's cursor), may be a verse of what the place held before:
-/// - the same passage made again, or made longer (the same chapter's slides, the same title and
-///   as many, with the verse cleared among the verses now asked for: a verse longer at either
-///   end, other options or translations, the same passage opened again) keeps it where it was, by
-///   its place, so Next goes on from the verse cleared and its grey outline stays;
+/// - the same passage made again, or made longer (the same chapter's slides, with the verse
+///   cleared among the verses now asked for: a verse longer at either end, other options or
+///   translations, the same passage opened again) keeps it on the same verse and part of it,
+///   however many slides the verses now take, so Next goes on from the verse cleared and its grey
+///   outline stays (`BiblePage::placing`);
 /// - another passage, another verse of the same chapter included, lets go of it: its slides are
 ///   all made anew, so `replace_presentation_following`, which keeps the cursor only on the same
 ///   slide, drops it. Otherwise it would stay at the same place in the new passage, and Space or a
 ///   clicker would go on from there rather than show the verse looked up.
 ///
 /// Either way a cursor in another presentation (a song on its second chorus) keeps its place.
-fn place_passage(show: &mut Show, slot: usize, passage: sp_model::Presentation, asked: Option<std::ops::Range<usize>>) {
-    let same_chapter = show
-        .presentations()
-        .get(slot)
-        .is_some_and(|was| was.title == passage.title && was.slide_count() == passage.slide_count());
-    let cleared_asked = show
-        .cursor()
-        .filter(|cursor| cursor.presentation == slot)
-        .is_some_and(|cursor| asked.as_ref().is_some_and(|asked| asked.contains(&cursor.slide)));
-    if same_chapter && cleared_asked {
-        show.replace_presentation(slot, Arc::new(passage));
-    } else {
+fn place_passage(
+    show: &mut Show,
+    bible: &mut home::BiblePage,
+    slot: usize,
+    passage: sp_model::Presentation,
+    asked: Option<std::ops::Range<usize>>,
+) {
+    match bible.placing(show, slot, show.cursor(), asked.as_ref()) {
+        Some(slide) => show.replace_presentation_going_on(slot, Arc::new(passage), slide),
+        None => show.replace_presentation_following(slot, Arc::new(passage)),
+    };
+}
+
+/// Puts passages split another way than when they were made (a split that came late, or another
+/// Bible template) in the places of the old ones. What is on a screen, last on one, picked or
+/// open in the editor stays the same slide with the same words, found by its id wherever it now
+/// is, so nothing on a screen changes and Next goes on from it. Returns the places changed.
+fn split_passages_again(show: &mut Show, state: &mut HomeState) -> Vec<usize> {
+    let places = state.bible.places();
+    let picked = state.picked.as_ref().map(|picked| picked.at);
+    let edited = state.editing.as_ref().map(|open| open.at);
+    let stay: Vec<sp_model::Uuid> = [show.live(), show.cursor(), picked, state.selected_slide, edited]
+        .into_iter()
+        .flatten()
+        .filter(|at| places.contains(&at.presentation))
+        .filter_map(|at| show.presentations().get(at.presentation)?.slide(at.slide).map(|(_, slide)| slide.id))
+        .collect();
+    let changed = state.bible.split_again(show, &stay);
+    let slots = changed.iter().map(|(slot, _)| *slot).collect();
+    for (slot, passage) in changed {
+        let Some(was) = show.presentations().get(slot).cloned() else { continue };
+        if state.bible.slots.is_some_and(|slots| slots[state.bible.showing] == slot)
+            && let Some(centre) = state.bible.search_centre.as_mut()
+        {
+            centre.slide = bible::same_place(&was, centre.slide, &passage);
+        }
         show.replace_presentation_following(slot, Arc::new(passage));
+        state.slides_follow_song(&was, show, slot);
     }
+    slots
 }
 
 /// The presentations no passage may take the place of: on screen, or open in the editor.
@@ -2816,25 +2899,36 @@ fn in_use_by(show: &Show, state: &HomeState) -> Vec<usize> {
 }
 
 /// Puts a passage of the playlist in one of the commands' places, for a command that puts the item
-/// on screen without opening it (`BiblePage::item_for_a_command`). Returns the place and how many
-/// slides it has.
+/// on screen without opening it. Returns the place and how many slides it has.
 fn item_place_for_a_command(
     show: &mut Show,
     state: &mut HomeState,
     saved: &service::SavedPassage,
 ) -> Option<(usize, usize)> {
-    let (slot, passage) = state.bible.item_for_a_command(saved, &in_use_by(show, state))?;
+    let made = state.bible.item_made(saved, false)?;
+    place_item_for_a_command(show, state, saved, made)
+}
+
+/// The same with its slides made (`BiblePage::item_made`).
+fn place_item_for_a_command(
+    show: &mut Show,
+    state: &mut HomeState,
+    saved: &service::SavedPassage,
+    made: (bible::Deck, bool),
+) -> Option<(usize, usize)> {
+    let (slot, passage) = state.bible.item_for_a_command(saved, made, &in_use_by(show, state))?;
     let count = passage.slide_count();
     state.place_taken(slot);
     // It is the item's now, not what a command showed there by its name before.
     state.shown_by_command = state.shown_by_command.filter(|by| by.presentation != slot);
-    place_passage(show, slot, passage, Some(0..count));
+    place_passage(show, &mut state.bible, slot, passage, Some(0..count));
     Some((slot, count))
 }
 
 /// The slide a command asks for (`number`, from 1) of a passage of the playlist (`title`), in one
 /// of the commands' places. Whether the passage has it is asked before it takes the place: a
-/// command refused changes nothing, not even what Show Again brings back.
+/// command refused changes nothing, not even what Show Again brings back. The slides counted are
+/// the ones shown, and it is refused while a long passage's split isn't known.
 fn item_slide_for_a_command(
     show: &mut Show,
     state: &mut HomeState,
@@ -2843,11 +2937,15 @@ fn item_slide_for_a_command(
     number: usize,
 ) -> Result<sp_engine::SlideRef, String> {
     let could_not = || format!("Could not open {title}.");
-    let count = state.bible.passage_of(saved).map_err(|_| could_not())?.slide_count();
+    let made = state.bible.item_made(saved, true).ok_or_else(could_not)?;
+    if made.1 {
+        return Err(home::slides_still_made(title));
+    }
+    let count = made.0.slides.slide_count();
     if !(1..=count).contains(&number) {
         return Err(control::no_such_slide(title, count, &number.to_string()));
     }
-    let (presentation, _) = item_place_for_a_command(show, state, saved).ok_or_else(could_not)?;
+    let (presentation, _) = place_item_for_a_command(show, state, saved, made).ok_or_else(could_not)?;
     Ok(sp_engine::SlideRef { presentation, slide: number - 1 })
 }
 
@@ -2865,7 +2963,7 @@ fn place_for_a_command(
     let (first, passage) = made.ok_or_else(|| home::a_bible_slide_is_open(remote))?;
     state.place_taken(first.presentation);
     state.show_by_command(first.presentation);
-    place_passage(show, first.presentation, passage, None);
+    place_passage(show, &mut state.bible, first.presentation, passage, None);
     Ok(first)
 }
 
@@ -2887,7 +2985,7 @@ fn page_passage_for_a_command(show: &mut Show, state: &mut HomeState, reference:
     };
     state.place_taken(slot);
     let asked = state.bible.asked_slides(slot);
-    place_passage(show, slot, passage, asked);
+    place_passage(show, &mut state.bible, slot, passage, asked);
     Ok(())
 }
 
@@ -2975,7 +3073,7 @@ fn find_key_is_free(state: &home::HomeState, ctx: &egui::Context) -> bool {
         && state.edit_kind().is_none()
         && state.new_song_sheet.is_none()
         && state.choosing_input.is_none()
-        && !state.alert_open()
+        && !state.list_covered()
         && !egui::Popup::is_any_open(ctx)
 }
 
@@ -3742,6 +3840,18 @@ fn work_area(monitor: &winit::monitor::MonitorHandle, scale: f64) -> displays::R
     displays::Rect { x: pos.x, y: pos.y + top as i32, w: size.width, h: size.height.saturating_sub(top + bottom) }
 }
 
+/// Gives the home window its least size for the Interface size chosen
+/// (`interface_size::home_least_window`), or what the display it is on now has room for
+/// (`displays::home_least_size`): moved to a display with less room than that, it can be made
+/// to fit there, and moved back it is held to the usual one again.
+fn hold_home_least_size(window: &Window, setting: interface_size::InterfaceSize) {
+    let Some(monitor) = window.current_monitor() else { return };
+    let scale = monitor.scale_factor();
+    let least = interface_size::home_least_window(setting);
+    let least = displays::home_least_size((f64::from(least.x), f64::from(least.y)), scale, work_area(&monitor, scale));
+    window.set_min_inner_size(Some(winit::dpi::LogicalSize::new(least.0, least.1)));
+}
+
 /// The connected displays, named as the system names them (on a Mac as System Settings does, on
 /// Windows by the names the monitors give themselves, as its display settings show them), and
 /// which is the main display (`primary`, with the menu bar or the taskbar).
@@ -4160,8 +4270,12 @@ struct Running {
     decklink_notice_states: HashMap<Uuid, decklink_notices::Status>,
     /// The names the screens were last told to show while being identified.
     identify_sent: Option<Vec<(Uuid, String, sp_model::Rgba)>>,
+    /// The line a screen for the stream is being tried with, as the screens' thread was told it.
+    test_line_sent: Option<(Uuid, Instant)>,
+    wall_test_sent: Vec<wall_test::Tested>,
     /// The screen looks last sent to the output.
     looks_sent: Vec<(Uuid, screens::Look)>,
+    placings_sent: output::Placings,
     /// The stage screens the output was last told of, and whether they were on.
     stage_sent: Option<(Vec<(Uuid, sp_model::ThemeTemplate)>, bool)>,
     /// The audience screens' own themes last sent to the output.
@@ -4282,7 +4396,7 @@ fn capture_visibility(
     screen_active: impl Fn(Uuid) -> bool,
     layer_shown: impl Fn(&screens::Look) -> bool,
 ) -> CaptureVisibility {
-    if !output_enabled || state.test_pattern.is_some() {
+    if !output_enabled || state.test_covers_all() {
         return CaptureVisibility::Hidden;
     }
     let shows_layer = |screen: &screens::Screen| screen.look.key_of.is_none() && layer_shown(&screen.look);
@@ -4308,7 +4422,7 @@ fn live_slide_ndi_sources(slide: &Slide, layout: Option<&Slide>, capture_visible
         ndi_in::wanted_in(&layout.objects, &mut wanted);
     }
     if !capture_visible {
-        wanted.retain(|(source, _)| !ndi_in::is_capture(source));
+        wanted.retain(|(source, _)| !ndi_in::is_device(source));
     }
     wanted
 }
@@ -4608,6 +4722,8 @@ struct App {
     pack_rx: std::sync::mpsc::Receiver<PackJob>,
     /// Packs whose songs are being copied before they are gone over.
     packs_copying: Vec<pack_keep::Copying>,
+    /// How many imports have come in since the start (`App::library_stands`).
+    imports_in: u64,
     /// Every song pack opened whose job hasn't ended, with the file's name.
     packs_under_way: Vec<(u64, String)>,
     /// Bible files read and installed on threads of their own report here.
@@ -4645,6 +4761,8 @@ struct App {
     update_jobs: Vec<u64>,
     /// How the last update went, read at the start, for the notices once the window is open.
     update_outcome: Option<updates::install::Outcome>,
+    /// The copies made before updates, and going back (`safety_copy`).
+    safety: safety_copy::app::Safety,
     /// What the window has said of fetching the videos' FFmpeg, and the videos added while it
     /// was missing (see `ffmpeg_fetch`).
     ffmpeg_fetch: ffmpeg_fetch::Told,
@@ -4685,6 +4803,10 @@ struct App {
     /// Set while `output test` runs (the output's id, and who asked), for `run_control` to hold
     /// its reply until the test's thread is done.
     output_test_due: Option<(String, outputs::Asked)>,
+    /// The playlist `ready` asked about, by its place, and who reads the reply, which comes
+    /// when the check is done.
+    ready_reply_due: Option<(usize, ready::Reader)>,
+    ready_checks: ready::Checks,
     /// Where what is on screen is sent as it changes (OSC, a folder of files, webhooks), once the
     /// app is running (see `outputs`).
     outputs: Option<outputs::Outputs>,
@@ -4827,6 +4949,8 @@ struct App {
     /// Where the show is (the slide on screen, its builds, its place in the play order) and
     /// since when, for a slide that goes on to the next by itself; and true once it has.
     live_since: Option<(AdvanceAt, Instant)>,
+    /// When something was last on the screens (`HomeState::pack_to_go_on_with`).
+    last_up: on_screen::LastUp,
     advanced: bool,
     /// Where the box's own show was as the main computer's picture took its screens (`room::
     /// follow`): that slide's Go to Next is cancelled, and it doesn't go on by itself once its
@@ -5149,38 +5273,27 @@ impl App {
             })
             .unwrap_or((1440.0, 900.0));
         // The window opens inside the work area of the display it opens on (the part the
-        // taskbar or the menu bar leaves), no larger than it, and centred: the operating
-        // system's own place for a new window cascades down and off a small screen.
+        // taskbar or the menu bar leaves), no larger than it, never smaller than its least size
+        // where the display has room for that, and centred: the operating system's own place
+        // for a new window cascades down and off a small screen.
+        let least = interface_size::HOME_SMALLEST_WINDOW;
+        let least = (f64::from(least.x), f64::from(least.y));
         let first_monitor = el.primary_monitor().or_else(|| monitors.first().cloned());
         let scale = first_monitor.as_ref().map_or(1.0, |m| m.scale_factor());
         let work = first_monitor.as_ref().map(|m| work_area(m, scale));
-        let (frame_w, frame_h) = ((16.0 * scale) as u32, (40.0 * scale) as u32);
-        let wanted_inner = ((width * scale) as u32, (height * scale) as u32);
         let mut home_attrs = app_window(Window::default_attributes()).with_title("SoftPresenter");
-        let min_inner = (1100.0 * scale, 700.0 * scale);
         match work {
             Some(work) => {
-                let put = displays::place_home_window(
-                    (wanted_inner.0 + frame_w, wanted_inner.1 + frame_h),
-                    None,
-                    work,
-                    &[work],
-                );
+                let opening = displays::home_window_opening((width, height), least, scale, work);
                 home_attrs = home_attrs
-                    .with_inner_size(winit::dpi::PhysicalSize::new(
-                        put.w.saturating_sub(frame_w).max(1),
-                        put.h.saturating_sub(frame_h).max(1),
-                    ))
-                    .with_min_inner_size(winit::dpi::PhysicalSize::new(
-                        (min_inner.0 as u32).min(put.w.saturating_sub(frame_w).max(1)),
-                        (min_inner.1 as u32).min(put.h.saturating_sub(frame_h).max(1)),
-                    ))
-                    .with_position(winit::dpi::PhysicalPosition::new(put.x, put.y));
+                    .with_inner_size(winit::dpi::PhysicalSize::new(opening.inner.0, opening.inner.1))
+                    .with_min_inner_size(winit::dpi::LogicalSize::new(opening.least.0, opening.least.1))
+                    .with_position(winit::dpi::PhysicalPosition::new(opening.outer.x, opening.outer.y));
             }
             None => {
                 home_attrs = home_attrs
-                    .with_inner_size(winit::dpi::LogicalSize::new(width, height))
-                    .with_min_inner_size(winit::dpi::LogicalSize::new(1100.0, 700.0));
+                    .with_inner_size(winit::dpi::LogicalSize::new(width.max(least.0), height.max(least.1)))
+                    .with_min_inner_size(winit::dpi::LogicalSize::new(least.0, least.1));
             }
         }
         // Quiet and capture runs do not take the keyboard. Their windows normally open
@@ -5426,8 +5539,6 @@ impl App {
         reports::drawing::adapters_listed(&context.listed);
         self.media_check.graphics.clone_from(&chosen.name);
         let gpu = Gpu { device: handle.device.clone(), queue: handle.queue.clone() };
-        // By default a graphics error ends the program; in a service it is better to say so and carry on.
-        gpu.device.on_uncaptured_error(Arc::new(|error| graphics_error(&error.to_string())));
         graphics_lost::watch(&gpu.device, self.waker.clone());
         let home_format = match (&home_surface, &home_window) {
             (Some(home_surface), Some(home_window)) => {
@@ -5534,6 +5645,7 @@ impl App {
         applog::event("saving", &format!("playlists read at start: {}", services.for_log()));
         self.unread.extend(unread);
         clock.form(false);
+        let splits = passage_split::Splits::starting(&self.theme_for_bible, &egui_ctx);
         Ok(Some(Running {
             file_drops: home_window.as_ref().map_or_else(file_drop::Listening::default, |window| {
                 file_drop::Listening::start(window, self.waker.clone())
@@ -5564,7 +5676,10 @@ impl App {
             decklink_sent: Vec::new(),
             decklink_notice_states: HashMap::new(),
             identify_sent: None,
+            test_line_sent: None,
+            wall_test_sent: Vec::new(),
             looks_sent: Vec::new(),
+            placings_sent: output::Placings::default(),
             stage_sent: None,
             themes_sent: Vec::new(),
             overlay_sent: None,
@@ -5640,6 +5755,7 @@ impl App {
                     boxes: home::layout_boxes(&self.theme_for_bible, self.bible_layout),
                     box_labels: home::layout_labels(&self.theme_for_bible, self.bible_layout),
                     template: self.bible_template(),
+                    splits,
                     ..home::BiblePage::default()
                 },
                 // The themes' names, ids and end marks, as every later change to them lists them.
@@ -5784,6 +5900,14 @@ impl App {
         }
         if output_changed {
             self.refresh_output();
+        }
+        // The line a stream is tried with, taken off by Clear All, goes from its screen now, not with
+        // the window's next pass; after what was cleared, so nothing of that shows in its place.
+        if let Some(running) = self.running.as_mut()
+            && test_line_gone(running.home_state.test_line, &mut running.test_line_sent)
+            && let Some(output) = &running.output
+        {
+            output.send(OutputMsg::TestLine(None));
         }
         self.count_song_report_use();
         any |= output_changed;
@@ -7788,9 +7912,15 @@ impl App {
         let (on_screen, source) = (self.ndi_media_on_screens_item, self.ndi_media_on_screens.as_deref());
         // Behind the gate of a box that follows a main computer, its own media layer's source
         // isn't heard, as in a quiet run; it is again with its own show (`room::follow`).
-        let silent = self.quiet() || self.room_following();
-        let live = ndi_in::audible_media(&self.show, on_screen, source, silent);
-        self.ndi.sync_sound(live);
+        let live = ndi_in::audible_media(&self.show, on_screen, source, self.room_following());
+        let airplay = live.is_some_and(|(_, source)| ndi_in::is_airplay(source));
+        self.ndi.sync_sound(live.filter(|_| !airplay && !self.quiet()));
+        // The device showing its screen by AirPlay is heard while it is on the media layer, or in
+        // a box on the slide the audience sees. (A box on a stage screen alone is not heard. A
+        // quiet run's speakers are silent anyway, `sp_video::sound`.)
+        let on_slide = self.show.live_slide().is_some_and(|(_, slide)| mirror_sound::heard_in(&slide.objects))
+            || self.live_layout_objects().is_some_and(|behind| mirror_sound::heard_in(&behind.objects));
+        self.mirror.sync_sound(airplay || on_slide && self.show.output_enabled() && !self.room_following());
     }
 
     fn mute_ndi_media(&mut self, id: Uuid, muted: bool) {
@@ -7850,15 +7980,15 @@ impl App {
         let mut shown = self.live_ndi_sources(true);
         let live = self.live_ndi_media();
         let held = self.ndi_media_on_screens.as_deref().filter(|_| self.keeps_media());
-        let capture_visible = live.into_iter().chain(held).any(ndi_in::is_capture) && self.capture_media_visible();
-        let visible = |source: &&str| !ndi_in::is_capture(source) || capture_visible;
+        let capture_visible = live.into_iter().chain(held).any(ndi_in::is_device) && self.capture_media_visible();
+        let visible = |source: &&str| !ndi_in::is_device(source) || capture_visible;
         let live = live.filter(visible).map(str::to_owned);
         let held = held.filter(visible);
         let next = self.next_in_media_cycle().and_then(MediaItem::ndi_source).map(str::to_owned);
         // A page connected looks for the bin's NDI sources, as the window's open strip does, so
         // its tiles say rightly whether each one sends.
         let page_tiles = self.remote.page_count() > 0
-            && self.show.media().iter().filter_map(MediaItem::ndi_source).any(|source| !ndi_in::is_capture(source));
+            && self.show.media().iter().filter_map(MediaItem::ndi_source).any(ndi_in::needs_ndi);
         let Some(running) = self.running.as_mut() else { return ndi_in::Report::default() };
         // The window that chooses a video input looks for sources, and shows each one's picture.
         let cards = running.home_state.choosing_input.is_some();
@@ -7873,7 +8003,7 @@ impl App {
         if let Some(draft) = running.home_state.editing.as_ref() {
             let mut editing = Vec::new();
             ndi_in::wanted_in(&draft.slide.objects, &mut editing);
-            for (source, light) in editing.into_iter().filter(|(source, _)| !ndi_in::is_capture(source)) {
+            for (source, light) in editing.into_iter().filter(|(source, _)| !ndi_in::is_device(source)) {
                 ndi_in::want(&source, light, &mut shown);
             }
             choosing |= draft.selected_object().is_some_and(|o| matches!(o.kind, sp_model::ObjectKind::Ndi { .. }));
@@ -7891,7 +8021,7 @@ impl App {
             .ndi
             .inputs()
             .filter(|source| {
-                !ndi_in::is_capture(source)
+                !ndi_in::is_device(source)
                     || (capture_cards && running.home_state.visible_capture_cards.contains(source))
             })
             .cloned()
@@ -7926,6 +8056,7 @@ impl App {
         );
         let mut view = view;
         view.list_devices_as_kept(self.show.media().iter().filter_map(MediaItem::ndi_source));
+        view.airplay = self.mirror.input();
         running.home_state.camera.mark(&mut view, self.show.media().iter().filter_map(MediaItem::ndi_source));
         if view.troubled != running.home_state.ndi.troubled {
             running.home_window.request_redraw();
@@ -7959,7 +8090,7 @@ impl App {
         }
         for source in &report.dropped {
             applog::event("ndi", &format!("no longer receiving {}", sp_model::ndi_short_name(source)));
-            if ndi_in::is_capture(source) {
+            if !ndi_in::needs_ndi(source) {
                 if self.ndi_card_pictures.remove(source).is_some() {
                     running.thumbs.forget(video_inputs::card_key(source));
                 }
@@ -8036,7 +8167,11 @@ impl App {
         let meter = if sounding && in_sight {
             let since_read = self.ndi_meter_at.map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
             self.ndi_meter_at = Some(now);
-            before.unwrap_or_default().after(self.ndi.take_peaks(&source), since_read)
+            let peaks = match ndi_in::is_airplay(&source) {
+                true => self.mirror.shared().sound.take_peaks(),
+                false => self.ndi.take_peaks(&source),
+            };
+            before.unwrap_or_default().after(peaks, since_read)
         } else {
             self.ndi_meter_at = None;
             ndi_in::Meter::default()
@@ -8047,7 +8182,7 @@ impl App {
         let seconds = since.filter(|_| open).map_or(0, |since| now.saturating_duration_since(since).as_secs());
         // A camera's or a capture card's way in, for the log: every ten seconds while it is on
         // the screens (the screens' thread says the whole way, to the windows).
-        if ndi_in::is_capture(&source)
+        if ndi_in::is_device(&source)
             && self.capture_delay_at.is_none_or(|at| now.duration_since(at) >= Duration::from_secs(10))
         {
             let first = self.capture_delay_at.replace(now).is_none();
@@ -8123,7 +8258,7 @@ impl App {
                     })
                     .and_then(|source| self.ndi.thumbnail(source));
                 if picture.is_none()
-                    && item.ndi_source().is_some_and(ndi_in::is_capture)
+                    && item.ndi_source().is_some_and(|source| !ndi_in::needs_ndi(source))
                     && self.ndi_media_thumbnails.remove(&item.id).is_some()
                 {
                     running.home_window.request_redraw();
@@ -8180,7 +8315,7 @@ impl App {
         let name = item.name.clone();
         if let Some(why) = view.media_reason(item) {
             applog::event("ndi", &format!("{name} wasn't shown once NDI was ready: {why}"));
-            running.home_state.notices.refuse(why.to_owned());
+            running.home_state.notices.refuse(why.into_owned());
             running.home_window.request_redraw();
             self.ndi_show_kept = None;
             return;
@@ -9525,6 +9660,26 @@ impl App {
         (next, made_with)
     }
 
+    /// Splits the Bible passages in their places again where that has come to be due
+    /// ([`split_passages_again`]), and tells the screens (the slide after the one on screen may be
+    /// another) and the pages.
+    fn split_long_passages(&mut self) {
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
+        if let Some(at) = state.bible.splits.rested(Instant::now()) {
+            repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Template);
+        }
+        let changed = self.show.beside_songs(|show| split_passages_again(show, state));
+        if changed.is_empty() {
+            return;
+        }
+        running.home_window.request_redraw();
+        self.remote.stir();
+        if self.show.live().is_some_and(|live| changed.contains(&live.presentation)) {
+            self.refresh_output();
+        }
+    }
+
     /// The themes slides are drawn with: the songs', the Bible's, and every one there is.
     fn themes_there(&self) -> impl Iterator<Item = &Arc<Theme>> {
         [&self.theme, &self.theme_for_bible].into_iter().chain(&self.theme_arcs)
@@ -9863,6 +10018,7 @@ impl App {
         let attaching = self.room_attach_due.take();
         let test = self.source_test_due.take();
         let output_test = self.output_test_due.take();
+        let ready = self.ready_reply_due.take();
         let saving = std::mem::take(&mut self.saves_due);
         // (A reply held for its pictures tells the state as it is once they have been read.)
         let stated = changed && wants_state;
@@ -9902,6 +10058,12 @@ impl App {
         } else if let Some(attaching) = attaching {
             let (args, from) = (args.to_vec(), from.map(str::to_owned));
             self.hold_room_attach(attaching, move |reply: control::Reply| {
+                log_command(&args, from.as_deref(), reply.ok);
+                send(reply);
+            });
+        } else if let Some(ready) = ready {
+            let (args, from) = (args.to_vec(), from.map(str::to_owned));
+            self.hold_ready_reply(ready, move |reply: control::Reply| {
                 log_command(&args, from.as_deref(), reply.ok);
                 send(reply);
             });
@@ -10170,7 +10332,7 @@ impl App {
             return None;
         }
         let asked = state.bible.asked_slides(slot);
-        self.show.beside_songs(|show| place_passage(show, slot, passage, asked));
+        self.show.beside_songs(|show| place_passage(show, &mut state.bible, slot, passage, asked));
         Some(sp_engine::SlideRef { presentation: slot, slide: if last { count - 1 } else { 0 } })
     }
 
@@ -10237,9 +10399,10 @@ impl App {
             .map(|video| (video.file.clone(), video.player.frames()))
             .chain(self.web_pages.iter().filter(|web| web.live).map(|web| (web.key.clone(), web.page.frames())))
             .collect();
+        self.airplay_whole();
         let ndi_media = self.live_ndi_media().map(str::to_owned);
         let waiting_for =
-            ndi_media.as_deref().filter(|source| !ndi_in::is_capture(source) || self.capture_media_visible());
+            ndi_media.as_deref().filter(|source| !ndi_in::is_device(source) || self.capture_media_visible());
         let now = Instant::now();
         if let Some(running) = self.running.as_mut() {
             self.ndi_media_wait.select(waiting_for, now, &mut running.home_state.notices);
@@ -10446,6 +10609,7 @@ impl App {
             ndi_media: self.ndi_media_on_screens.as_deref().filter(|_| self.show.output_enabled()),
             announcement: announcement.as_ref().map(|shown| (&*shown.slide, &*shown.theme)),
             waiting: None,
+            placement: sp_render::Placement::default(),
         };
         running.stage_preview_at = Instant::now();
         running.preview_shows_stage = state.preview_stage;
@@ -10477,6 +10641,7 @@ impl App {
                 ndi_media: None,
                 announcement: None,
                 waiting: None,
+                placement: sp_render::Placement::default(),
             };
             // A picture of an audience screen in the layout shows what the audience preview
             // shows, as the stage screens show that screen's own picture.
@@ -11188,7 +11353,8 @@ impl App {
             if let Arrived::Small(id) | Arrived::Refused(id, ..) = &arrived
                 && let Some(path) = self.show.media().iter().find(|item| item.id == *id).map(|item| item.path.clone())
             {
-                self.check_read_anew(&path, matches!(arrived, Arrived::Refused(..)));
+                let known = matches!(arrived, Arrived::Refused(..)) || self.bin_pictures.had_small(*id);
+                self.check_read_anew(&path, known);
             }
             match arrived {
                 Arrived::Full(id) => {
@@ -11907,6 +12073,22 @@ impl App {
             return Some(Err(NotStepped::Waits(why)));
         }
         let removed = self.history.step_removed(redo)?;
+        // A whole import goes back as far as nobody touched it since, and says so.
+        if let removed::Removed::Import(added) = &removed
+            && let file_import::Added::Whole(whole) = &**added
+        {
+            let done = if redo {
+                self.put_import_back(whole);
+                Ok(())
+            } else {
+                self.take_back_import(whole, &std::collections::HashSet::new(), true).map(|went| {
+                    if let Some(running) = self.running.as_mut() {
+                        running.home_state.notices.info(went.words());
+                    }
+                })
+            };
+            return Some(done.map(|()| (removed, Vec::new())).map_err(NotStepped::CouldNot));
+        }
         // An import whose songs a playlist or library lists now can't be undone; the step is
         // taken all the same, as any refused one is, so what came before it can still be undone.
         if let removed::Removed::Import(added) = &removed
@@ -12158,16 +12340,21 @@ impl App {
                 self.ask(dialogs::For::AddMedia { playlist }, dialogs::Window::Files(window));
             }
             MediaRequest::AddInput(source) => {
+                let airplay = ndi_in::is_airplay(&source);
+                let had = self.show.media().iter().find(|item| item.ndi_source() == Some(source.as_str()));
+                // One device shows its screen at a time: its tile is there, and is shown.
+                if airplay && let Some(id) = had.map(|item| item.id) {
+                    self.with_state(|state| {
+                        state.media_playlist_shown = None;
+                        state.media_hidden = false;
+                        state.media_scroll_to = Some(id);
+                    });
+                    return;
+                }
                 self.camera_chosen(&source);
                 // Made already set: its input chosen, and named after it.
-                let item = media::NdiEntry {
-                    id: Uuid::new_v4(),
-                    position: self.show.media().len(),
-                    settings: sp_model::NdiMedia { source: Some(source), ..sp_model::NdiMedia::default() },
-                    fit: sp_model::ImageFit::Fill,
-                    name: None,
-                }
-                .item();
+                let settings = sp_model::NdiMedia { source: Some(source), ..sp_model::NdiMedia::default() };
+                let item = MediaItem::ndi(Uuid::new_v4(), media::NdiEntry::usual_name(&settings), settings);
                 if let Some(running) = self.running.as_mut() {
                     let state = &mut running.home_state;
                     let shown = state.media_playlist_shown;
@@ -12186,6 +12373,9 @@ impl App {
                 self.show.add_media(item);
                 self.save_media_list();
                 self.remote_bin_changed();
+                if airplay {
+                    self.airplay_for_tile(false);
+                }
             }
             MediaRequest::NdiMute(id, muted) => self.mute_ndi_media(id, muted),
             MediaRequest::Rename(id, name) => {
@@ -12211,6 +12401,10 @@ impl App {
                 // Its name follows the new input only if it was still the old input's.
                 let item = &self.show.media()[at];
                 let name = video_inputs::name_after_change(&item.name, item.ndi_source(), &source);
+                if ndi_in::is_airplay(&source) {
+                    let had = self.show.media().iter().filter_map(MediaItem::ndi_source).any(ndi_in::is_airplay);
+                    self.airplay_for_tile(had);
+                }
                 let changed = self.show.set_media_ndi_source(at, source, name);
                 self.ndi_media_thumbnails.remove(&id);
                 self.save_media_list();
@@ -12233,7 +12427,7 @@ impl App {
                 self.ask(dialogs::For::LocateMedia { item: id }, dialogs::Window::Files(window));
             }
             MediaRequest::AddSamples => {
-                if let Err(problem) = self.add_sample_backgrounds(|_, _, _| {})
+                if let Err(problem) = self.add_sample_backgrounds(Self::samples_failed)
                     && let Some(running) = self.running.as_mut()
                 {
                     running.home_state.notices.refuse(problem);
@@ -12770,6 +12964,9 @@ impl App {
             | outside::Waiting::Drop(_)
             | outside::Waiting::AsWritten(_)
             | outside::Waiting::Import(_)
+            | outside::Waiting::Pack(_)
+            | outside::Waiting::LookInPack(_)
+            | outside::Waiting::Playlist(_)
             | outside::Waiting::Camera
             | outside::Waiting::Agent(_) => return,
             outside::Waiting::Song(index) => self.show.presentations().get(index).map_or_else(
@@ -13182,7 +13379,19 @@ impl App {
             return;
         }
         if let outside::Waiting::Import(id) = what {
-            self.stop_import(id);
+            self.stop_reading(id);
+            return;
+        }
+        if let outside::Waiting::Pack(job) = what {
+            self.answer_pack(job, reload);
+            return;
+        }
+        if let outside::Waiting::LookInPack(job) = what {
+            self.look_in_pack(job);
+            return;
+        }
+        if let outside::Waiting::Playlist(id) = what {
+            self.go_to_playlist_in(id);
             return;
         }
         // An AI assistant's command waiting on the person's yes: Allow or Don't Allow.
@@ -13201,6 +13410,9 @@ impl App {
                 | outside::Waiting::Drop(_)
                 | outside::Waiting::AsWritten(_)
                 | outside::Waiting::Import(_)
+                | outside::Waiting::Pack(_)
+                | outside::Waiting::LookInPack(_)
+                | outside::Waiting::Playlist(_)
                 | outside::Waiting::Camera
                 | outside::Waiting::Agent(_),
                 _,
@@ -13455,38 +13667,32 @@ impl App {
         if songs.is_empty() && playlist_file.is_none() {
             return Err(crate::i18n::t("notices.pack.no_songs", "No songs to pack.").to_owned());
         }
-        let media_of = |id: Uuid| {
-            self.show
-                .media()
-                .iter()
-                .find(|item| item.id == id && item.ndi.is_none())
-                .map(|item| (item.name.clone(), item.path.clone(), item.fit, item.looping))
-        };
-        // A media playlist's name and the bin items in it, in its order.
+        // (Of the live items only AirPlay, which is told to stay here.)
+        let known = |item: &sp_model::MediaItem| item.ndi.is_none() || pack::airplay_tile(item);
+        let media_of = |id: Uuid| self.show.media().iter().find(|item| item.id == id && known(item)).cloned();
+        // A media playlist, with the bin items in it, in its order.
         let media_playlist_of = |id: Uuid| {
             state.media_playlists.iter().find(|playlist| playlist.id == id).map(|playlist| {
-                let members = playlist
-                    .files
-                    .iter()
-                    .filter_map(|file| {
-                        self.show
-                            .media()
-                            .iter()
-                            .find(|item| &item.path == file && item.ndi.is_none())
-                            .map(|item| item.id)
-                    })
-                    .collect();
-                (playlist.name.clone(), members)
+                let members = playlist.files.iter().filter_map(|file| {
+                    let item = self.show.media().iter().find(|item| &item.path == file && known(item));
+                    item.map(|item| (item.id, file.as_path()))
+                });
+                pack::MediaPlaylistEntry::of(playlist, members)
             })
         };
-        Ok(pack::Export::plan(
+        let items = playlist_file.as_ref().map_or(&[][..], |list| list.items.as_slice());
+        let things = pack_look::things_of(&songs, items).into_iter();
+        let things = things.filter_map(|(thing, id)| Some((thing, id, self.thing_name(thing, id)?))).collect();
+        let mut export = pack::Export::plan(
             songs,
             &self.themes,
             playlist_file,
             |key| self.song_id_for_key(key),
             &media_of,
             media_playlist_of,
-        ))
+        );
+        export.things = things;
+        Ok(export)
     }
 
     /// Writes a planned pack on a thread of its own; the window says when it is done. Returns
@@ -13516,8 +13722,10 @@ impl App {
         }
     }
 
-    /// Makes a song pack from the window: asks whether to put the videos in (with their size)
-    /// and where to save it, in windows that leave the app going meanwhile (`dialogs`).
+    /// Makes a song pack from the window: says what will be in the file and what won't, asks
+    /// whether the videos go in it (`home/pack_sheet.rs`), and where to save it, in a window that
+    /// leaves the app going meanwhile (`dialogs`). Songs that use no videos, with nothing to be
+    /// told of, are only asked where to.
     fn export_from_window(&mut self, indices: &[usize], playlist: Option<usize>) {
         let export = match self.plan_pack(indices, playlist) {
             Ok(export) => export,
@@ -13541,38 +13749,24 @@ impl App {
             ),
             pack::ENDING
         );
-        if export.videos.is_empty() {
+        let left_out = self.not_in_pack(&export);
+        let nothing_to_tell = left_out.is_empty() && export.airplay_left_out.is_empty();
+        if playlist.is_none() && export.videos.is_empty() && nothing_to_tell {
             return self.ask_where_to_save(Box::new(export), file);
         }
-        let size = pack::size_words(export.video_bytes());
-        let videos = if export.videos.len() == 1 {
-            crate::i18n::t("notices.export.a_video", "a video").to_owned()
-        } else {
-            crate::i18n::tf(
-                "notices.export.videos",
-                "{n} videos",
-                &[("n", &crate::i18n::count(export.videos.len() as u64))],
-            )
-        };
-        let question = dialogs::Question {
-            title: crate::i18n::t("notices.export.title", "Export Songs").to_owned(),
-            words: crate::i18n::tf(
-                "notices.export.ask_videos",
-                "The songs use {videos} ({size}). Put them in the song pack?",
-                &[("videos", &videos), ("size", &size)],
-            ),
-            buttons: [
-                crate::i18n::tf("notices.export.include", "Include Videos ({size})", &[("size", &size)]),
-                crate::i18n::t("notices.export.leave_out", "Leave Them Out").to_owned(),
-                crate::i18n::t("notices.dialog.cancel", "Cancel").to_owned(),
-            ],
-        };
-        self.ask(dialogs::For::ExportVideos { export: Box::new(export), file }, dialogs::Window::Question(question));
+        let mut told = vec![export.holds()];
+        told.extend(left_out);
+        let size = (!export.videos.is_empty()).then(|| pack::size_words(export.video_bytes()));
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.pack_to_take = Some(home::pack_sheet::Taking::new(export, file, told, size));
+            running.home_window.request_redraw();
+        }
     }
 
-    /// Opens a song pack on a thread of its own, and returns that it is under way. `same` says what to do with songs the
-    /// library has already; `None` asks. Songs go into `library`, if one is named.
-    fn open_pack(&mut self, path: PathBuf, same: Option<pack::Same>, library: Option<Uuid>) -> pack_keep::Step {
+    /// Opens a song pack on a thread of its own, where it is compared with what is here
+    /// (`pack_look`), and returns that it is under way. `asked` says who chooses what comes of
+    /// songs the library has already. Songs go into `library`, if one is named.
+    fn open_pack(&mut self, path: PathBuf, asked: pack_look::Asked, library: Option<Uuid>) -> pack_keep::Step {
         use pack_keep::Step::Done;
         let Some(dir) = bible_store::data_dir() else {
             return Done(Err(
@@ -13582,38 +13776,60 @@ impl App {
         let staging = dir.join(format!(".opening-pack-{}", Uuid::new_v4()));
         let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         // With no window yet, there is nothing to keep going.
-        if self.running.is_none() {
+        let Some(here) = self.pack_here(&dir) else {
+            let same = match asked {
+                pack_look::Asked::All(same) => same,
+                pack_look::Asked::Window | pack_look::Asked::Different => pack::Same::Skip,
+                pack_look::Asked::Look => {
+                    return Done(Err(crate::i18n::t("notices.not_ready", "The app isn't ready.").to_owned()));
+                }
+            };
             let opened = pack::open(&path, &staging).inspect_err(|_| {
                 let _ = std::fs::remove_dir_all(&staging);
             });
             let step = match opened {
-                Ok(opened) => self.bring_in_pack(opened, same, library, None),
+                Ok(opened) => {
+                    let how = pack_look::How::All(same);
+                    self.bring_in_pack(opened, how, None, library, None)
+                }
                 Err(problem) => Done(Err(problem)),
             };
             if let Done(Ok(said) | Err(said)) = &step {
                 applog::event("pack", said);
             }
             return step;
-        }
+        };
         let (tx, waker) = (self.pack_tx.clone(), self.waker.clone());
         let job = self.start_job();
         self.packs_under_way.push((job, name.clone()));
+        let called = pack::shown(&name);
         std::thread::spawn(move || {
             bringing::window_reads("a song pack opened");
-            let result = pack::open(&path, &staging);
+            // A fault in either is the pack's failure, and is said, as one in comparing it again is.
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                pack::open(&path, &staging).map(|opened| {
+                    let look = here.look(&opened);
+                    (opened, look)
+                })
+            }));
+            let result = read.unwrap_or_else(|_| Err(file_import::went_wrong(&called)));
             if result.is_err() {
                 let _ = std::fs::remove_dir_all(&staging);
             }
-            let _ = tx.send(PackJob::Opened { job, result: Box::new(result), same, library });
+            let _ = tx.send(PackJob::Opened { job, result: Box::new(result), asked, library });
             if let Some(waker) = waker {
                 let _ = waker.send_event(AppEvent::PackDone);
             }
         });
-        Done(Ok(crate::i18n::tf(
+        let said = crate::i18n::tf(
             "notices.pack.opening",
             "Opening {name}; the window says when its songs are in.",
             &[("name", &name)],
-        )))
+        );
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.notices.under_way(job, &said);
+        }
+        Done(Ok(said))
     }
 
     /// Numbers a song pack job started in the background (the last 50 are kept).
@@ -13664,48 +13880,66 @@ impl App {
         while let Ok(done) = self.pack_rx.try_recv() {
             let (job, result) = match done {
                 PackJob::Wrote { job, result } => (job, result),
-                PackJob::Opened { job, result, same, library } => match *result {
-                    // Some of its songs are here already: the job ends with the answer.
-                    Ok(opened) if let Some(already) = self.pack_songs_to_ask(&opened, same) => {
-                        self.ask_pack_same(opened, library, Some(job), already);
-                        continue;
+                PackJob::Opened { job, result, asked, library } => match *result {
+                    Ok((opened, look)) => {
+                        if let Some(running) = self.running.as_mut() {
+                            running.home_state.notices.came_that_far(job);
+                        }
+                        applog::event("pack", &format!("opened: {}", look.told().join(" ")));
+                        let how = match asked {
+                            pack_look::Asked::Look => {
+                                pack_look::throw_away(opened.staging);
+                                self.finish_job(Some(job), Ok(look.told().join("\n")));
+                                continue;
+                            }
+                            pack_look::Asked::Window if self.asks_about_packs() => {
+                                self.ask_about_pack(opened, look, library, job);
+                                continue;
+                            }
+                            // Nobody to ask: both are kept of what is different, and it is told.
+                            pack_look::Asked::Window | pack_look::Asked::Different => {
+                                self.keep_both_of_pack(opened, look, library, job);
+                                continue;
+                            }
+                            pack_look::Asked::All(same) => pack_look::How::All(same),
+                        };
+                        match self.bring_in_pack(opened, how, Some(look), library, Some(job)) {
+                            pack_keep::Step::Done(said) => (job, said),
+                            pack_keep::Step::Copying(_) => continue,
+                        }
                     }
-                    Ok(opened) => match self.bring_in_pack(opened, same, library, Some(job)) {
-                        pack_keep::Step::Done(said) => (job, said),
-                        pack_keep::Step::Copying(_) => continue,
-                    },
                     Err(problem) => (job, Err(problem)),
                 },
+                PackJob::LookedAgain { job, opened, look } => {
+                    self.pack_looked_again(job, opened, look.map(|look| *look));
+                    continue;
+                }
                 PackJob::Kept(waiting) => {
                     if let Some((job, result)) = self.pack_songs_copied(*waiting) {
-                        self.pack_finished(job, result);
+                        self.pack_finished(job, result, None);
                     }
                     continue;
                 }
             };
-            self.pack_finished(Some(job), result);
+            self.pack_finished(Some(job), result, None);
         }
     }
 
-    /// Says how a song pack's job went: in the log, to `job N`, and in the window.
-    fn pack_finished(&mut self, job: Option<u64>, result: Result<String, String>) {
+    /// Says how a song pack's job went: in the log, to `job N`, and in the window, with a key that
+    /// opens the playlist that came, if one did.
+    fn pack_finished(&mut self, job: Option<u64>, result: Result<String, String>, playlist: Option<String>) {
         applog::event("pack", result.as_ref().unwrap_or_else(|problem| problem));
         self.finish_job(job, result.clone());
         if let Some(running) = self.running.as_mut() {
-            running.home_state.notices.outcome(result);
+            if let Some(job) = job {
+                running.home_state.notices.came_that_far(job);
+            }
+            match (result, playlist) {
+                (Ok(said), Some(playlist)) => running.home_state.notices.came_in(said, playlist),
+                (result, _) => running.home_state.notices.outcome(result),
+            }
             running.home_window.request_redraw();
         }
-    }
-
-    /// How many of an opened pack's songs the library has already, when it isn't said what to
-    /// do with them and the window is there to ask; `None` when there is nothing to ask.
-    fn pack_songs_to_ask(&self, opened: &pack::Opened, same: Option<pack::Same>) -> Option<usize> {
-        if self.running.is_none() || same.is_some() || self.quitting.is_some() {
-            return None;
-        }
-        let here = self.places_by_id();
-        let already = opened.songs.iter().filter(|song| here.contains_key(&song.id)).count();
-        (already > 0).then_some(already)
     }
 
     /// Makes the new song that was asked for, and gives a song the title just typed for it.
@@ -13895,7 +14129,7 @@ impl App {
         let mut songs = Vec::new();
         for deck::Found { path, slides } in found {
             if pack::is_pack(path) {
-                match self.open_pack(path.clone(), None, library).said() {
+                match self.open_pack(path.clone(), pack_look::Asked::Window, library).said() {
                     Ok(said) => done.packs.push(said),
                     Err(problem) => done.problems.push(problem),
                 }
@@ -13958,7 +14192,7 @@ impl App {
     /// songs deleted in the app (or a Bible page) and the app's own presentations. A deleted
     /// song isn't "already here": its file can be imported again.
     fn import_compares_with(&self) -> Vec<(usize, Arc<sp_model::Presentation>)> {
-        let removed = self.running.as_ref().map(|r| r.home_state.removed_songs.clone()).unwrap_or_default();
+        let removed: std::collections::HashSet<usize> = self.removed_songs().iter().copied().collect();
         self.show
             .presentations()
             .iter()
@@ -14259,10 +14493,11 @@ impl App {
                     (copy, true)
                 }
                 None => {
+                    let first = found.there && not_copied_seen.insert(found.name.clone());
                     // Past the import's most: said once for the import, not for each file.
                     if brought.over_the_total {
                         over_the_total = true;
-                    } else if found.there && not_copied_seen.insert(found.name.clone()) {
+                    } else if first {
                         not_copied.push(found.name.clone());
                     }
                     (found.path.clone(), false)
@@ -14329,11 +14564,13 @@ impl App {
         if over_the_total {
             self.say_copy_total(done);
         }
+        done.not_copied += not_copied_seen.len();
         let title = song.title.clone();
+        // The log says how many, never of which song: the notes and the import's report name it.
         if !not_copied.is_empty() {
             applog::event(
                 "songs",
-                &format!("{title}: {} pictures or videos not copied into the library", not_copied.len()),
+                &format!("a song: {} pictures or videos not copied into the library", not_copied.len()),
             );
             done.notes.push(crate::i18n::tf(
                 "notices.pro.not_copied",
@@ -14343,7 +14580,7 @@ impl App {
         }
         let missing = shown.missing();
         if !missing.is_empty() {
-            applog::event("songs", &format!("{title}: {} pictures or videos not on this computer", missing.len()));
+            applog::event("songs", &format!("a song: {} pictures or videos not on this computer", missing.len()));
             done.notes.push(crate::i18n::tf(
                 "notices.pro.missing",
                 "{title}: not on this computer: {list}.",
@@ -14352,36 +14589,31 @@ impl App {
         }
         let left_out = shown.left_out;
         if !left_out.is_empty() {
-            applog::event(
-                "songs",
-                &format!(
-                    "{title}: left out what doesn't come across: {} slides with a live camera, {} with a timer, {} with a web page not https",
-                    left_out.cameras, left_out.timers, left_out.web_pages
-                ),
-            );
+            let list: Vec<String> = left_out.list().map(|(kind, count)| format!("{} {count}", kind.name())).collect();
+            applog::event("songs", &format!("a song: left out what doesn't come across: {}", list.join(", ")));
         }
-        if left_out.cameras > 0 {
+        if left_out.count(sp_model::ProKind::Cameras) > 0 {
             done.notes.push(crate::i18n::tn(
                 "notices.pro.cameras",
-                left_out.cameras as u64,
+                left_out.count(sp_model::ProKind::Cameras) as u64,
                 "{title}: {n} slide shows a live camera, which doesn't come across.",
                 "{title}: {n} slides show a live camera, which doesn't come across.",
                 &[("title", &title)],
             ));
         }
-        if left_out.timers > 0 {
+        if left_out.count(sp_model::ProKind::Timers) > 0 {
             done.notes.push(crate::i18n::tn(
                 "notices.pro.timers",
-                left_out.timers as u64,
+                left_out.count(sp_model::ProKind::Timers) as u64,
                 "{title}: {n} slide shows a timer, which doesn't come across.",
                 "{title}: {n} slides show a timer, which doesn't come across.",
                 &[("title", &title)],
             ));
         }
-        if left_out.web_pages > 0 {
+        if left_out.count(sp_model::ProKind::WebPages) > 0 {
             done.notes.push(crate::i18n::tn(
                 "notices.pro.web_pages",
-                left_out.web_pages as u64,
+                left_out.count(sp_model::ProKind::WebPages) as u64,
                 "{title}: {n} slide shows a web page that isn't https, which doesn't come across.",
                 "{title}: {n} slides show a web page that isn't https, which doesn't come across.",
                 &[("title", &title)],
@@ -14571,7 +14803,7 @@ impl App {
             } else {
                 notices::Kind::Info
             };
-            running.home_state.notices.imported(kind, text.clone(), &done.as_written);
+            running.home_state.notices.imported(kind, text.clone(), &done.as_written, None);
             running.home_window.request_redraw();
         }
         text
@@ -14802,7 +15034,8 @@ impl App {
     /// Chooses song files for first-start setup.
     fn choose_songs_to_import(&mut self) {
         let kind = crate::i18n::t("notices.dialog.filter.song_files", "Song files");
-        let endings = load::song_file_endings();
+        let mut endings = load::song_file_endings();
+        endings.push(load::SONG_PAIR_ENDING);
         let window = dialogs::Files::new(
             dialogs::Choose::Files,
             crate::i18n::t("notices.dialog.import_song_files", "Import Song Files"),
@@ -15108,6 +15341,7 @@ impl App {
             state.bible.boxes = home::layout_boxes(&self.theme_for_bible, self.bible_layout);
             state.bible.box_labels = home::layout_labels(&self.theme_for_bible, self.bible_layout);
             state.bible.template = pinned;
+            state.bible.splits.theme_changed(&self.theme_for_bible, Instant::now());
             running.home_window.request_redraw();
         }
     }
@@ -15997,8 +16231,11 @@ impl App {
             ndi_silent_sent,
             dark_sent,
             identify_sent,
+            test_line_sent,
+            wall_test_sent,
             home_state,
             looks_sent,
+            placings_sent,
             themes_sent,
             decklink_sent,
             decklink_notice_states,
@@ -16041,6 +16278,19 @@ impl App {
             output.send(OutputMsg::Looks(looks.clone()));
             output.send(OutputMsg::Redraw);
             *looks_sent = looks;
+        }
+
+        // The screens the slide fills, and the one the Program preview stands for. (With none
+        // filled there is nothing to say of the room's.)
+        let placings = output::Placings {
+            screens: list.iter().filter(|s| !s.picture.is_whole()).map(|s| (s.id, s.picture)).collect(),
+            room: screens::room_screen(&list).filter(|screen| !screen.picture.is_whole()).map(|screen| screen.id),
+            parts: list.iter().filter_map(|screen| Some((screen.id, screen.used_part()?))).collect(),
+        };
+        if placings != *placings_sent {
+            output.send(OutputMsg::Placings(placings.clone()));
+            output.send(OutputMsg::Redraw);
+            *placings_sent = placings;
         }
 
         // NDI: start, rename and stop sources. A source that found no NDI starts again once
@@ -16157,6 +16407,45 @@ impl App {
             output.send(OutputMsg::Identify(names.clone().unwrap_or_default()));
             *identify_sent = names;
         }
+        // The line a screen for the stream is tried with: on that screen alone, until its time is
+        // up (the screens' thread keeps the time too, should this one be held up).
+        let line = screens::test_line_still(home_state.test_line, &list, home_state.identify, Instant::now());
+        home_state.test_line = line;
+        if line != *test_line_sent {
+            let words = i18n::t("screens.stream.test_line", "The words stand here");
+            output.send(OutputMsg::TestLine(line.map(|(screen, until)| output::TestLine::new(screen, words, until))));
+            *test_line_sent = line;
+            // (Its key in the window says which way it is.)
+            running.home_window.request_redraw();
+        }
+        if let Some((_, until)) = line {
+            repaints::wake_at(&mut running.next_repaint, until, repaints::Timer::Readout);
+        }
+
+        // The wall test picture, on the screens asked for, each with its display's refresh or
+        // the rate it is sent at; and in the preview, where that stands for one of them.
+        let tested: Vec<wall_test::Tested> = home_state.wall_test.map_or_else(Vec::new, |asked| {
+            let room = screens::room_screen(&list).map(|screen| screen.id);
+            let of = |screen: &screens::Screen| {
+                let window = running.screen_windows.iter().find(|have| have.screen == screen.id);
+                let refresh = window
+                    .and_then(|have| have.window.current_monitor()?.refresh_rate_millihertz())
+                    .map(|rate| format!("{} Hz", (f64::from(rate) / 10.0).round() / 100.0));
+                let rate = match &screen.output {
+                    screens::Output::Ndi(_) => format!("NDI {}", screen.rate.name()),
+                    screens::Output::DeckLink(out) => out.mode.clone(),
+                    _ => refresh.unwrap_or_default(),
+                };
+                wall_test::Tested { id: screen.id, of: screen.id, name: screen.name.clone(), rate }
+            };
+            let screens: Vec<_> = list.iter().filter(|screen| asked.covers(screen.id)).map(of).collect();
+            let preview = screens.iter().find(|tested| Some(tested.id) == room).cloned();
+            screens.into_iter().chain(preview.map(|room| wall_test::Tested { id: Uuid::nil(), ..room })).collect()
+        });
+        if tested != *wall_test_sent {
+            output.send(OutputMsg::WallTest(tested.clone()));
+            *wall_test_sent = tested;
+        }
 
         // What each screen is doing, for Settings › Screens.
         let mut starting = false;
@@ -16220,6 +16509,27 @@ impl App {
                 }
                 Placed::Fullscreen(_) | Placed::Window => (screens::describe(place, &displays), true),
                 Placed::Nothing(_) => (screens::describe(place, &displays), false),
+            })
+            .collect();
+        home_state.stream_status = list
+            .iter()
+            .filter(|screen| screen.is_stream())
+            .map(|screen| (screen.id, output.ndi_status(screen.id)))
+            .collect();
+        // How large each one's picture is: its window's pixels (a display's own, filled), or the
+        // size it is sent out at.
+        home_state.screen_sizes = list
+            .iter()
+            .zip(&placed)
+            .map(|(screen, place)| match place {
+                Placed::Ndi(_) | Placed::DeckLink(_) => Some(output::NDI_SIZE),
+                Placed::Fullscreen(_) | Placed::Window => running
+                    .screen_windows
+                    .iter()
+                    .find(|have| have.screen == screen.id)
+                    .map(|have| have.window.inner_size())
+                    .map(|size| (size.width, size.height)),
+                Placed::Nothing(_) => None,
             })
             .collect();
         // A screen switched off on NDI or a DeckLink output sends black: it isn't going out.
@@ -16517,8 +16827,16 @@ impl App {
             interface_size::Due::After(wait) => return Some(wait),
             interface_size::Due::Now => {}
         }
+        // The factor the window has is kept at the edge of a step only for a new size: the first
+        // time, and for a new choice or display scale, it is worked out afresh.
+        let was = running.zoom_watch.same_but_size(seen).then(|| running.egui_ctx.zoom_factor());
+        // The window's least size goes with what is chosen, and on another display (one of
+        // another scale, or the window was moved) it is what that display has room for.
+        if (was.is_none() || running.zoom_watch.was_moved()) && !capturing {
+            hold_home_least_size(window, setting);
+        }
         running.zoom_watch.applied(seen);
-        let zoom = interface_size::home_zoom(setting, points);
+        let zoom = interface_size::home_zoom_kept(setting, points, was);
         if zoom != running.egui_ctx.zoom_factor() {
             // Set before the frame's input is taken, so this frame is laid out at it (the
             // toolkit's own way to set it takes effect a frame later).
@@ -16846,7 +17164,7 @@ impl App {
                             .map(|texture| (texture, false)),
                         // Still being read: a plain dark tile until it is there (the window is
                         // woken then), rather than asking to be drawn again and again.
-                        None if item.ndi_source().is_some_and(ndi_in::is_capture) => None,
+                        None if item.ndi_source().is_some_and(|source| !ndi_in::needs_ndi(source)) => None,
                         None if item.ndi.is_some() => thumbs
                             .kept(item.id)
                             .or_else(|| thumbs.waiting(gpu, egui_renderer).map(|texture| (texture, false))),
@@ -17088,8 +17406,9 @@ impl App {
                     // Settings › Song files with Find pressed at once (find-songs), and with Import
                     // pressed too once the search has ended (find-songs-import: see
                     // `find_songs_cli::end_search`), or Stop once it has found two
-                    // (find-songs-stop: see `find_songs_cli::tick_find_songs`).
-                    "find-songs" | "find-songs-import" | "find-songs-stop" => {
+                    // (find-songs-stop: see `find_songs_cli::tick_find_songs`), or the songs of the
+                    // first source to choose from (find-songs-choose: see `end_search`).
+                    "find-songs" | "find-songs-import" | "find-songs-stop" | "find-songs-choose" => {
                         state.preferences_pane = home::Pane::SongFiles;
                         state.find_songs.asks.push(find_songs::Ask::Find);
                     }
@@ -17133,10 +17452,31 @@ impl App {
                             state.whats_new.scroll_to_end();
                         }
                     }
+                    // Testing aid: About's windows of the safety copies (`safety_copy::window`): the
+                    // list, the question before one is put back, and the one before going back
+                    // (safety-back-data: with the songs and settings too).
+                    "safety" | "safety-put-back" | "safety-back" | "safety-back-data" => {
+                        state.preferences_pane = home::Pane::About;
+                        match pane.as_str() {
+                            "safety" => state.safety.open_list(),
+                            "safety-put-back" => state.safety.open_put_back(),
+                            _ => state.safety.open_go_back(),
+                        }
+                        if pane == "safety-back-data" {
+                            state.safety.choose_data();
+                        }
+                    }
                     // Testing aid: Screens with the Choose a Backdrop window open over it.
                     "backdrop-choose" => {
                         state.preferences_pane = home::Pane::Screens;
                         state.backdrop_choosing = Some(Default::default());
+                    }
+                    // Testing aid: Screens with the Add a Screen for the Stream window open over
+                    // it, which adds that screen (with SOFTPRESENTER_NDI_DEMO=none, it offers to
+                    // install NDI and adds none).
+                    "stream-screen" => {
+                        state.preferences_pane = home::Pane::Screens;
+                        home::stream_sheet::open(state);
                     }
                     // Any page by its name ("phone-remote", "key mappings", "mcp").
                     other => {
@@ -18294,7 +18634,11 @@ impl App {
             A::CloseWindow => {
                 // A screen's own window closes by switching that screen off; Settings (Screens
                 // too, one of its pages), open in the main window, closes as its window did.
-                if state.alert_open() {
+                if let Some(taking) = state.pack_to_take.as_mut() {
+                    taking.answer = Some(false);
+                } else if let Some(bringing) = state.pack_looked_in() {
+                    bringing.answer = Some(false);
+                } else if state.alert_open() {
                     state.confirm_delete_theme = None;
                     state.confirm_delete_songs.clear();
                     state.confirm_delete_media.clear();
@@ -18304,6 +18648,8 @@ impl App {
                 {
                     closed.on = false;
                     state.screens_changed = true;
+                } else if state.ready_sheet.is_some() {
+                    state.ready_sheet = None;
                 } else if state.preferences_open {
                     state.close_settings();
                 }
@@ -18391,6 +18737,7 @@ impl App {
                     _ => props::TestPattern::White,
                 };
                 state.test_pattern = if state.test_pattern == Some(pattern) { None } else { Some(pattern) };
+                state.wall_test = None;
             }
             A::IdentifyScreens => state.identify = !state.identify,
             A::KeysOnButtons => state.keys_on_buttons = !state.keys_on_buttons,
@@ -18858,7 +19205,6 @@ impl App {
         let began = Instant::now();
         self.hand_over_all();
         self.say_saving_to_windows();
-        self.finish_saves();
         self.wait_for_saves();
         self.stop_saying_saving_to_windows();
         applog::event(
@@ -19038,6 +19384,8 @@ impl App {
     /// has time. Once only, whichever way the app goes.
     fn leave_at_once(&mut self) {
         self.left = true;
+        // A computer shutting down puts no copy back and changes no version.
+        self.safety.leaving = None;
         let began = Instant::now();
         if self.quitting.is_none() {
             self.begin_quit();
@@ -19049,8 +19397,12 @@ impl App {
         self.hand_over_choices(Instant::now(), true);
         self.hand_over_lists(true);
         self.paced.flush(&self.writer);
-        self.finish_saves();
         self.wait_for_saves();
+        // (Songs whose files stay after all are in their libraries again: see `quit`.)
+        if self.take_in_stays() {
+            self.hand_over_lists(true);
+            self.wait_for_saves();
+        }
         // A song the writer refused as it finished (its file changed outside meanwhile) is held
         // only now: it is kept aside too, so no change is lost on the way out.
         self.keep_held_aside();
@@ -19187,6 +19539,7 @@ impl App {
         // left unanswered as the app goes (the loop doesn't come round to `answer_audio` again).
         self.answer_audio(true);
         self.answer_capture(true);
+        self.tick_ready(true);
         self.answer_mixer(true);
         self.answer_saving(true);
         self.answer_untils(true);
@@ -19224,6 +19577,12 @@ impl App {
                 ));
                 running.home_window.request_redraw();
             }
+            return;
+        }
+        // Songs of an import just taken back whose files stay after all: their libraries, saved
+        // without them as the quit began, are saved again, and the writer is waited for once more.
+        if self.take_in_stays() {
+            self.hand_over_lists(true);
             return;
         }
         // A song the writer refused as it finished (its file changed outside meanwhile) is held
@@ -19268,8 +19627,12 @@ impl App {
         // FFmpeg's programs end with their players (let go without waiting, see
         // `sp_video::wait_for_players_let_go`): waited for here, briefly, so none outlives the app.
         wait_for_videos_let_go();
+        // A newer version the operator said yes to goes in once the app has gone, with the songs
+        // and settings copied first, on a thread, the window still answering.
+        if !self.safety_copy_before_quit() {
+            return;
+        }
         self.delete_sent_files_left();
-        // A newer version the operator said yes to goes in once the app has gone.
         self.install_update_at_quit();
         // All done: nothing is left for `exiting` to do.
         self.left = true;
@@ -19386,15 +19749,17 @@ impl App {
         self.handle_reflow();
         self.handle_media_request();
         self.handle_backdrop_request();
+        self.handle_stream_request();
         self.handle_picture_request();
         self.handle_prop_pictures();
         self.handle_bible_file_request();
         self.handle_song_request();
         // A Bible passage just looked up goes into its slot. It is never the slot on
         // screen, so the output is untouched.
-        if let Some((slot, passage)) = self.running.as_mut().and_then(|r| r.home_state.bible.pending.take()) {
-            let asked = self.running.as_ref().and_then(|r| r.home_state.bible.asked_slides(slot));
-            self.show.beside_songs(|show| place_passage(show, slot, passage, asked));
+        let bible = self.running.as_mut().map(|running| &mut running.home_state.bible);
+        if let Some((bible, (slot, passage))) = bible.and_then(|bible| bible.pending.take().map(|made| (bible, made))) {
+            let asked = bible.asked_slides(slot);
+            self.show.beside_songs(|show| place_passage(show, bible, slot, passage, asked));
             // A slide of a playlist's passage clicked goes on screen once the passage is in
             // its place. (A verse double-clicked in the Bible view goes on by Enter, below.)
             let go_live = self.running.as_mut().and_then(|r| r.home_state.bible.go_live.take());
@@ -19405,6 +19770,7 @@ impl App {
                 running.home_window.request_redraw();
             }
         }
+        self.split_long_passages();
         self.edit_undo_bookkeeping();
         self.handle_themes();
         self.handle_versions();
@@ -19431,13 +19797,14 @@ impl App {
                 running.home_window.request_redraw();
             }
         }
-        // Export…, from a song's or a playlist's right-click menu.
+        // Export…, from a song's right-click menu, or Take to Another Computer…, from a playlist's.
         if let Some(request) = self.running.as_mut().and_then(|r| r.home_state.export_request.take()) {
             match request {
                 home::ExportRequest::Songs(songs) => self.export_from_window(&songs, None),
                 home::ExportRequest::Playlist(at) => self.export_from_window(&[], Some(at)),
             }
         }
+        self.answer_packs();
         if let Some(range) = self.running.as_mut().and_then(|r| r.home_state.song_report_save.take()) {
             self.save_song_report(range);
         }
@@ -20012,6 +20379,8 @@ impl App {
                 self.tick_free_songbooks();
                 return;
             }
+            // Handed over by the loop (`tick_ready`), which comes round now.
+            AppEvent::ReadyChecked => return,
             AppEvent::BibleDownloaded | AppEvent::DrawAgain => {
                 if let Some(running) = &self.running {
                     running.home_window.request_redraw();
@@ -20314,6 +20683,14 @@ impl App {
                     if let Some(output) = &running.output {
                         output.send(OutputMsg::Resized(screen, size.width, size.height));
                     }
+                    let state = &mut running.home_state;
+                    if let Some(at) = state.screens.iter().position(|have| have.id == screen)
+                        && let Some(known) = state.screen_sizes.get_mut(at)
+                        && size.width > 0
+                        && size.height > 0
+                    {
+                        *known = Some((size.width, size.height));
+                    }
                     running.displays_seen = None;
                     check_displays = true;
                 }
@@ -20513,6 +20890,12 @@ impl App {
                 Some(sp_winapi::WindowsAsk::MayEnd) => self.save_as_session_may_end(),
                 None => self.quit_asked(el),
             },
+            // It may be on another display now: its least size is looked at again once it has
+            // stopped (`follow_interface_size`).
+            WindowEvent::Moved(_) => {
+                running.zoom_watch.moved(Instant::now());
+                running.home_window.request_redraw();
+            }
             WindowEvent::Resized(size) => {
                 if running.home_window.window().is_some_and(|window| window.is_minimized() == Some(true))
                     && let Some(output) = &running.output
@@ -20732,6 +21115,7 @@ impl App {
         self.open_item_asked_by_a_test();
         self.put_by_a_test();
         self.tick_advance();
+        self.note_on_screen();
         self.say_if_newer_installed();
         if let Some(running) = self.running.as_ref() {
             log_late_placements(&running.home_state.displays);
@@ -20832,6 +21216,8 @@ impl App {
         let audio_replies_at = self.answer_audio(false);
         let capture_replies_at = self.answer_capture(false);
         let mixer_replies_at = self.answer_mixer(false);
+        // "Ready for the service?": begun, stopped or handed over.
+        let ready_at = self.tick_ready(false);
         let saving_replies_at = self.answer_saving(false);
         // SoftPresenter Room boxes this computer drives: linked once the screens are there, and
         // `room attach` replies sent once each attach has its answer.
@@ -20933,6 +21319,7 @@ impl App {
             (audio_replies_at, "audio replies"),
             (capture_replies_at, "camera replies"),
             (mixer_replies_at, "mixer replies"),
+            (ready_at, "the check before a service"),
             (saving_replies_at, "replies about what is being saved"),
             (rooms_at, "room attaches"),
             (adding_replies_at, "replies about pictures being read"),
@@ -21536,6 +21923,13 @@ fn main() -> ExitCode {
     // A library a newer SoftPresenter used last has its settings copied aside before anything
     // here reads or saves them (`went_back`). Not for a list of the displays.
     if !options.list_displays {
+        // Before a newer version opens the library, its songs, playlists, themes and settings are
+        // copied; and a copy half put back is finished (`safety_copy`).
+        let quiet = options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
+        for done in safety_copy::app::at_start(quiet || options.screens_only) {
+            applog::event("safety copy", &done);
+        }
+        start_steps::mark("safety copy looked at");
         for done in went_back::at_start() {
             applog::event("library", &done);
         }
@@ -21958,17 +22352,13 @@ fn main() -> ExitCode {
                 let _ = proxy.send_event(AppEvent::Dialog(answered));
             }
         });
-        // Testing aid: SOFTPRESENTER_DIALOGS_UNSEEN=1 (see `dialogs::Unseen`).
-        let shows: Box<dyn dialogs::Shows> = if testing_aids::set("SOFTPRESENTER_DIALOGS_UNSEEN") {
-            Box::new(dialogs::Unseen)
-        } else {
-            Box::new(dialogs::System::default())
-        };
-        dialogs::Dialogs::new(shows, deliver)
+        dialogs::Dialogs::new(Box::new(dialogs::System::default()), deliver)
     };
     // A run that only saves a picture, or is asked to stay out of the way, never announces
     // itself to phones (the same test as `App::quiet`, made before `options` is given away).
     let quiet_run = options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
+    let mirror = mirror::Mirror::open(quiet_run);
+    let airplay = mirror.shared();
     let gear = if options.list_displays { gear::Gear::none() } else { gear::Gear::for_app() };
     let mut app = App {
         options,
@@ -21978,6 +22368,7 @@ fn main() -> ExitCode {
         pack_tx,
         pack_rx,
         packs_copying: Vec::new(),
+        imports_in: 0,
         packs_under_way: Vec::new(),
         bible_tx,
         bible_rx,
@@ -21995,6 +22386,7 @@ fn main() -> ExitCode {
         bible_jobs: Vec::new(),
         update_jobs: Vec::new(),
         update_outcome: None,
+        safety: safety_copy::app::Safety::default(),
         ffmpeg_fetch: ffmpeg_fetch::Told::default(),
         waiting: Vec::new(),
         untils: Vec::new(),
@@ -22012,12 +22404,14 @@ fn main() -> ExitCode {
         live_feed: None,
         source_test_due: None,
         output_test_due: None,
+        ready_reply_due: None,
+        ready_checks: ready::Checks::default(),
         outputs: None,
         outputs_feeding: None,
         screen_health: Vec::new(),
         held_adding: Vec::new(),
         adding_reply_due: None,
-        mirror: mirror::Mirror::open(quiet_run),
+        mirror,
         keep_awake: keep_awake::KeepAwake::for_this_run(quiet_run),
         remote,
         show_state,
@@ -22064,6 +22458,7 @@ fn main() -> ExitCode {
         edit_mark: 0,
         action_depth: None,
         live_since: None,
+        last_up: on_screen::LastUp::default(),
         advanced: false,
         step_cancelled: None,
         by_itself: false,
@@ -22084,7 +22479,7 @@ fn main() -> ExitCode {
         web_pages: Vec::new(),
         web_refused: HashMap::new(),
         web_traced: None,
-        ndi: ndi_in::Inputs::default(),
+        ndi: ndi_in::Inputs::with_airplay(airplay),
         ndi_wanted: false,
         ndi_show_kept: None,
         pictures_wait_said: None,
@@ -22249,12 +22644,23 @@ fn main() -> ExitCode {
     let (loop_ended, quit_began) = (Instant::now(), app.quitting);
     let moved_to = app.moved_to.take();
     let quiet = app.quiet();
+    // (None once the system ended the app instead, `leave_at_once`.)
+    let leaving = app.safety.leaving.take();
     drop(app);
     // Moved to an Applications folder: the moved copy starts once this program has ended.
     if let Some(moved) = &moved_to {
         move_app::start_moved(moved, quiet);
     }
     applog::event("quit", &one_copy::ending_words(quit_began.map(|at| at.elapsed()), loop_ended.elapsed()));
+    // A copy put back, or the version before put in, now that nothing uses the library; this
+    // copy's hold on the data folder goes last, so no other start opens it meanwhile.
+    if let Some(leaving) = leaving
+        && safety_copy::leave::leave(&leaving)
+    {
+        drop(last_run);
+        drop(hold);
+        safety_copy::leave::start_again(quiet);
+    }
     code
 }
 
@@ -22262,13 +22668,13 @@ fn main() -> ExitCode {
 /// over the network on screen or in the media bin, or NDI sources being `looking` for. A camera
 /// or capture card of this computer needs no NDI: a media strip of those alone fetches nothing.
 fn ndi_wanted_by<'a>(sources: impl IntoIterator<Item = &'a str>, looking: bool) -> bool {
-    looking || sources.into_iter().any(|source| !ndi_in::is_capture(source))
+    looking || sources.into_iter().any(ndi_in::needs_ndi)
 }
 
 /// Whether a box selected in the editor has an NDI source being chosen or shown: an NDI box
 /// with none chosen yet, or one over the network (not a camera of this computer).
 fn chooses_ndi_source(kind: &sp_model::ObjectKind) -> bool {
-    matches!(kind, sp_model::ObjectKind::Ndi { source, .. } if source.is_empty() || !ndi_in::is_capture(source))
+    matches!(kind, sp_model::ObjectKind::Ndi { source, .. } if source.is_empty() || ndi_in::needs_ndi(source))
 }
 
 /// Whether a command lets go of a Show kept until NDI is ready (`App::ndi_show_kept`) or until its
@@ -23442,6 +23848,38 @@ mod tests {
         assert!(enter_key_is_free(&state, &ctx), "and so does Enter");
     }
 
+    /// The check before a service never holds the show up: with its window open every key that runs
+    /// the show does what it does without it, and only Escape is the window's own. The keys of the
+    /// lists behind it wait.
+    #[test]
+    fn with_the_check_before_a_service_open_the_show_keys_still_run() {
+        let ctx = egui::Context::default();
+        let show = Show::new(vec![Arc::new(sp_model::parse_song_text("One", "Words\n"))]);
+        let open = |word| home::HomeState { ready_sheet: word, ..home::HomeState::default() };
+        let without = open(None);
+        for word in ["checking", "many", "stopped"] {
+            let with = open(home::ReadySheet::made_up(word));
+            let goes = |state, key: NamedKey| home_key_command(state, &ctx, &us(&Key::Named(key)), false, &show, true);
+            for key in [
+                NamedKey::Space,
+                NamedKey::ArrowRight,
+                NamedKey::ArrowLeft,
+                NamedKey::PageDown,
+                NamedKey::Home,
+                NamedKey::F1,
+                NamedKey::F2,
+            ] {
+                assert!(goes(&without, key).is_some(), "{key:?} runs the show");
+                assert_eq!(goes(&with, key), goes(&without, key), "{word}: {key:?}");
+            }
+            assert!(goes(&without, NamedKey::Escape).is_some(), "Escape clears");
+            assert_eq!(goes(&with, NamedKey::Escape), None, "{word}: Escape closes the window, clearing nothing");
+            assert!(enter_key_is_free(&with, &ctx), "{word}: Enter runs the show");
+            assert!(with.list_covered() && !with.alert_open());
+            assert!(!find_key_is_free(&with, &ctx) && find_key_is_free(&without, &ctx));
+        }
+    }
+
     fn args(list: &[&str]) -> Result<Option<Options>, String> {
         parse_args(list.iter().map(|s| (*s).to_owned()))
     }
@@ -23510,6 +23948,24 @@ mod tests {
         assert!(clear_overlays(&mut state, &Command::ClearAll));
         assert!(!state.stage_message_live);
         assert_eq!(state.stage_message, "Two minutes", "the words are kept, to show again");
+        assert!(!clear_overlays(&mut state, &Command::ClearAll), "nothing left to clear");
+    }
+
+    /// Clear All, from wherever it is pressed, takes the line a stream is tried with off, and the
+    /// screens' thread is told so once; a layer cleared leaves it.
+    #[test]
+    fn clear_all_takes_a_streams_test_line_off_and_the_screens_are_told() {
+        let line = Some((Uuid::new_v4(), Instant::now() + Duration::from_secs(30)));
+        let mut state = home::HomeState { test_line: line, ..Default::default() };
+        let mut sent = line;
+        assert!(!clear_overlays(&mut state, &Command::Clear(sp_engine::Layer::Messages)));
+        assert!(!clear_overlays(&mut state, &Command::Clear(sp_engine::Layer::Slides)));
+        assert_eq!(state.test_line, line);
+        assert!(!test_line_gone(state.test_line, &mut sent) && sent == line, "it is still up");
+        assert!(clear_overlays(&mut state, &Command::ClearAll), "something was showing");
+        assert_eq!(state.test_line, None);
+        assert!(test_line_gone(state.test_line, &mut sent), "the screens are told");
+        assert!(!test_line_gone(state.test_line, &mut sent), "once");
         assert!(!clear_overlays(&mut state, &Command::ClearAll), "nothing left to clear");
     }
 
@@ -23691,6 +24147,32 @@ mod tests {
         assert_eq!(history.undo.len(), 1, "the step taken in the editor stays");
         history.forget(0);
         assert!(history.undo.is_empty());
+    }
+
+    /// An import taken back from its report is no step to undo any more, only one to redo.
+    #[test]
+    fn an_import_taken_back_from_its_report_is_the_next_to_redo() {
+        let import = |report| {
+            let whole = import_report::Whole { report, songs: Vec::new(), libraries: Vec::new(), lists: Vec::new() };
+            removed::Removed::Import(Box::new(file_import::Added::Whole(whole)))
+        };
+        let timer = removed::Removed::Timer { at: 0, timer: timers::Timer::new("Countdown".to_owned()) };
+        let (taken, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut history = ShowHistory::default();
+        for step in [import(other), import(taken), timer.clone()] {
+            history.remember_removed(step);
+        }
+        history.took_back(import_report::Whole {
+            report: taken,
+            songs: Vec::new(),
+            libraries: Vec::new(),
+            lists: Vec::new(),
+        });
+        assert_eq!(history.undo.len(), 2);
+        assert_eq!(history.step_removed(true), Some(import(taken)), "Redo puts it back");
+        assert_eq!(history.step_removed(false), Some(import(taken)), "and Undo then takes it away again");
+        assert_eq!(history.step_removed(false), Some(timer));
+        assert_eq!(history.step_removed(false), Some(import(other)));
     }
 
     #[test]
@@ -23950,6 +24432,11 @@ mod tests {
         assert!(!enter_key_is_free(&state, &ctx));
         state.backdrop_choosing = None;
         assert!(!state.settings_dialog_open() && !window_over_the_window(&state));
+        // And so under Add a Screen for the Stream.
+        home::stream_sheet::open(&mut state);
+        assert!(state.settings_dialog_open() && window_over_the_window(&state));
+        assert!(show_key_held_back(&state, &ctx, &us(&escape), true));
+        assert!(show_key_held_back(&state, &ctx, &us(&space), true));
     }
 
     #[test]
@@ -24584,9 +25071,9 @@ mod tests {
             zip.write_all(&song(title)).unwrap();
         }
         zip.finish().unwrap();
-        let opened = bundle::open(&bundle, &dir.join("staging")).unwrap();
+        let opened = bundle::open(&bundle, &dir.join("staging"), &|| false).unwrap();
         // The library has Evening Lantern already, from another import (so another id).
-        let earlier = bundle::open(&bundle, &dir.join("staging-2")).unwrap();
+        let earlier = bundle::open(&bundle, &dir.join("staging-2"), &|| false).unwrap();
         let mut songs = vec![Arc::new(earlier.songs[1].song.clone())];
         let mut have: HashMap<(String, String), usize> = HashMap::from([(import_key(&songs[0]), 0)]);
         let mut ids = std::collections::HashSet::from([songs[0].id]);
@@ -24737,7 +25224,7 @@ mod tests {
             // A passage just looked up goes into its place.
             if let Some((slot, passage)) = self.state.bible.pending.take() {
                 let asked = self.state.bible.asked_slides(slot);
-                place_passage(&mut self.show, slot, passage, asked);
+                place_passage(&mut self.show, &mut self.state.bible, slot, passage, asked);
             }
             // Show Selected typed in the find box or Scripture Lookup: Enter, once what it opened
             // is in the show, as `window_event` does after the frame.
@@ -27031,6 +27518,61 @@ mod tests {
     }
 
     #[test]
+    fn the_show_runs_on_while_a_song_pack_asks_and_escape_only_closes_its_window() {
+        use NamedKey as N;
+        let mut state = home::HomeState::default();
+        state.packs_to_bring.push_back(home::pack_sheet::Bringing::sample(1));
+        let mut keyboard = Keyboard::new(state);
+        keyboard.press(Key::Named(N::PageDown));
+        assert_eq!(keyboard.live(), Some((0, 1)), "a clicker went to the next slide");
+        for key in [N::Space, N::ArrowRight, N::Enter] {
+            keyboard.press(Key::Named(key));
+            keyboard.draw();
+            assert_eq!(keyboard.live(), Some((0, 1)), "{key:?} is the window's");
+            assert_eq!(keyboard.state.packs_to_bring[0].answer, None, "{key:?} answered nothing");
+        }
+        keyboard.press(Key::Named(N::Escape));
+        keyboard.draw();
+        assert_eq!(keyboard.state.packs_to_bring[0].answer, Some(false), "Escape closed the window");
+        assert_eq!(keyboard.live(), Some((0, 1)), "and cleared nothing");
+    }
+
+    #[test]
+    fn a_pack_that_waits_in_the_notices_takes_no_key_from_the_show() {
+        use NamedKey as N;
+        let mut bringing = home::pack_sheet::Bringing::sample(1);
+        bringing.open = false;
+        let mut state = home::HomeState::default();
+        state.packs_to_bring.push_back(bringing);
+        // Something is on a screen: the pack stays in the notices.
+        state.pack_offered = true;
+        let now = Instant::now();
+        let mut last_up = on_screen::LastUp::default();
+        last_up.note(true, now);
+        assert_eq!(state.pack_to_go_on_with(&egui::Context::default(), &last_up, now), None);
+        assert!(!state.pack_sheet_open() && !state.alert_open());
+        let mut keyboard = Keyboard::new(state);
+        keyboard.press(Key::Named(N::Space));
+        keyboard.draw();
+        assert_eq!(keyboard.live(), Some((0, 1)), "Space went to the next slide");
+        keyboard.press(Key::Named(N::ArrowRight));
+        keyboard.draw();
+        assert_eq!(keyboard.live(), Some((0, 2)), "and so did the arrow");
+        // Its window, opened by the person: a Clear key goes on clearing, and Escape closes it.
+        assert!(keyboard.state.want_pack(1).is_some());
+        assert_eq!(keyboard.state.next_pack(), Some(0));
+        keyboard.state.open_pack_window(0);
+        keyboard.draw();
+        keyboard.press(Key::Character(".".into()));
+        keyboard.draw();
+        assert_eq!(keyboard.live(), None, "\".\" set to Clear All cleared");
+        assert_eq!(keyboard.state.packs_to_bring[0].answer, None, "and the window is still open");
+        keyboard.press(Key::Named(N::Escape));
+        keyboard.draw();
+        assert_eq!(keyboard.state.packs_to_bring[0].answer, Some(false), "Escape closed the window");
+    }
+
+    #[test]
     fn the_show_runs_on_while_the_video_input_window_is_open() {
         use NamedKey as N;
         let open = || home::HomeState {
@@ -28129,7 +28671,7 @@ mod tests {
         let saved = keyboard.state.bible.saved().expect("a passage to keep");
         keyboard.state.bible.open_saved(&saved, Some(0), home::SlidesOf::Passage);
         let (slot, passage) = keyboard.state.bible.pending.take().expect("made");
-        super::place_passage(&mut keyboard.show, slot, passage, None);
+        super::place_passage(&mut keyboard.show, &mut keyboard.state.bible, slot, passage, None);
         keyboard.show.apply(Command::Select(slot));
         keyboard.state.set_pick(&keyboard.show, sp_engine::SlideRef { presentation: slot, slide: 1 }, false);
         let slide = keyboard.show.presentations()[slot].slide(1).expect("a second verse").1.id;
@@ -28169,7 +28711,7 @@ mod tests {
         assert!(keyboard.state.pick_passage(&keyboard.show), "its first verse is picked");
         let (slot, passage) = keyboard.state.bible.pending.take().expect("made");
         let asked = keyboard.state.bible.asked_slides(slot);
-        super::place_passage(&mut keyboard.show, slot, passage, asked);
+        super::place_passage(&mut keyboard.show, &mut keyboard.state.bible, slot, passage, asked);
     }
 
     /// `bible REFERENCE` alone puts the passage on the Bible page in the place that has no slide
@@ -28247,7 +28789,7 @@ mod tests {
         assert!(keyboard.state.go_to_commands_passage(&keyboard.show));
         let (slot, passage) = keyboard.state.bible.pending.take().expect("made for the page");
         let asked = keyboard.state.bible.asked_slides(slot);
-        super::place_passage(&mut keyboard.show, slot, passage, asked);
+        super::place_passage(&mut keyboard.show, &mut keyboard.state.bible, slot, passage, asked);
         assert!(keyboard.state.bible_open);
         assert!(!keyboard.state.bible.for_commands(slot));
         assert_eq!(keyboard.state.bible.search_centre.map(|centre| centre.slide), Some(up.slide), "the verse up");

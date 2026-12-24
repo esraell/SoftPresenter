@@ -2083,22 +2083,20 @@ fn ndi_source(
     });
     let light = t("inspector.ndi.quality.light.about", "Light is the sender\u{2019}s smaller picture");
     line_of_words(ui, light, crate::studio::TEXT_FAINT);
-    let sounds = [(false, t("inspector.ndi.sound.off", "Off")), (true, t("inspector.ndi.sound.on", "On"))];
-    row(ui, column, captions[3], |ui| {
-        choice(
-            ui,
-            ("ndi sound", t("quickhelp.inspector.ndi_sound", "Whether the source\u{2019}s sound is wanted.")),
-            room,
-            sound,
-            &sounds,
-        )
-    });
+    let hint = t("quickhelp.inspector.ndi_sound", "Whether the source\u{2019}s sound is wanted.");
+    sound_row(ui, column, ("ndi sound", hint), sound);
     let later = t("inspector.ndi.sound.later", "Sound comes later");
     ui.label(egui::RichText::new(later).size(12.0).color(crate::studio::TEXT_FAINT)).hint(t(
         "inspector.ndi.sound.later.hint",
         "The setting is kept. SoftPresenter has no way yet to play a source\u{2019}s sound.",
     ));
     column
+}
+
+/// The Sound row of a box that shows a live source, an NDI source's or AirPlay's: Off or On.
+fn sound_row(ui: &mut egui::Ui, column: f32, about: (&'static str, &'static str), sound: &mut bool) {
+    let sounds = [(false, t("inspector.ndi.sound.off", "Off")), (true, t("inspector.ndi.sound.on", "On"))];
+    row(ui, column, t("inspector.ndi.sound", "Sound"), |ui| choice(ui, about, control_room(column), sound, &sounds));
 }
 
 /// Which of the fill's parts a tab has, for what is picked.
@@ -2452,12 +2450,19 @@ fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme, media: &[Me
             let ndi = (source, scaling, quality, sound);
             ndi_source(ui, object_id, ndi, ndi_view, ndi_installed, ndi_download, &also)
         }
-        // AirPlay: who is showing a screen, and how its picture sits in the box.
-        ObjectKind::Mirror { scaling } => {
+        // AirPlay: who is showing a screen, how its picture sits in the box, and whether its sound
+        // is heard.
+        ObjectKind::Mirror { scaling, sound } => {
             let ink = if mirror_view.on { crate::studio::TEXT_DIM } else { crate::studio::CARE };
             line_of_words(ui, &crate::mirror::line(mirror_view), ink);
-            let column = caption_column(ui, &[&[t("inspector.row.fits", "Fits")][..], &also[..]].concat());
+            let captions = [t("inspector.row.fits", "Fits"), t("inspector.ndi.sound", "Sound")];
+            let column = caption_column(ui, &[&captions[..], &also[..]].concat());
             fits_row(ui, column, "mirror fits", scaling);
+            let hint = t(
+                "quickhelp.inspector.mirror_sound",
+                "Whether the device\u{2019}s sound is heard while this box is on the audience\u{2019}s screens.",
+            );
+            sound_row(ui, column, ("mirror sound", hint), sound);
             column
         }
     };
@@ -6904,7 +6909,7 @@ mod tests {
                             },
                             4,
                         ),
-                        ("AirPlay", ObjectKind::Mirror { scaling: fit }, 1),
+                        ("AirPlay", ObjectKind::Mirror { scaling: fit, sound: true }, 2),
                         ("Screen", ObjectKind::Screen { screen: None, corner: 0.0, label: "Main".to_owned() }, 3),
                     ] {
                         let mut state = editing_shape(InspectorTab::Own, false);

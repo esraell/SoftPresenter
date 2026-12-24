@@ -20,6 +20,7 @@ use sp_model::{Presentation, Uuid};
 
 use crate::outside::{self, Stamp};
 use crate::pack_in::Progress;
+use crate::pack_look::{How, Look};
 use crate::{App, AppEvent, PackJob, applog, load, notices, pack, tidy_cli, whole_file, writer};
 
 /// How many times the songs changed while they were copied are copied again; one still changing
@@ -206,7 +207,10 @@ impl Drop for Copying {
 pub struct Waiting {
     pub job: Option<u64>,
     pub(crate) opened: Box<pack::Opened>,
-    pub(crate) same: Option<pack::Same>,
+    /// What is to come of its songs that are here already.
+    pub(crate) how: How,
+    /// How it stood to this computer as it was opened.
+    pub(crate) look: Option<Look>,
     pub(crate) library: Option<Uuid>,
     pub(crate) kept: Kept,
     /// Its pictures and videos, once a thread has put them in the library.
@@ -251,7 +255,8 @@ impl App {
     pub(crate) fn bring_in_pack(
         &mut self,
         opened: pack::Opened,
-        same: Option<pack::Same>,
+        how: How,
+        look: Option<Look>,
         library: Option<Uuid>,
         job: Option<u64>,
     ) -> Step {
@@ -265,7 +270,8 @@ impl App {
             going,
             job,
             opened: Box::new(opened),
-            same,
+            how,
+            look,
             library,
             kept: Kept::default(),
             brought: None,
@@ -338,6 +344,9 @@ impl App {
         if waiting.kept.rounds == 1
             && let Some(running) = self.running.as_mut()
         {
+            if let Some(job) = waiting.job {
+                running.home_state.notices.under_way(job, &said);
+            }
             running.home_state.notices.info(said.clone());
             running.home_window.request_redraw();
         }
@@ -354,7 +363,7 @@ impl App {
         let put = move |waiting: &mut Waiting, stop: &AtomicBool| {
             let opened = &waiting.opened;
             let put = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                data.map(|data| crate::import_ahead::pack_files(opened, &items, &themes, &data, stop))
+                data.map(|data| crate::import_ahead::pack_files(opened, &waiting.how, &items, &themes, &data, stop))
             }));
             if put.is_err() {
                 applog::problem("pack", "putting the pack's pictures and videos in the library went wrong");
@@ -400,12 +409,15 @@ impl App {
     /// The songs this pack is still to go over that have no copy, or one that is no longer what the
     /// app or the file has.
     fn songs_to_copy(&self, waiting: &Waiting) -> Vec<Wanted> {
-        if waiting.same != Some(pack::Same::Replace) {
+        let ids = waiting.going.left.iter().map(|n| waiting.opened.songs[*n].id);
+        // The one here that each goes over.
+        let ids = ids.filter(|id| waiting.how.of(*id) == pack::Same::Replace).map(|id| waiting.how.with(id));
+        let ids: Vec<Uuid> = ids.collect();
+        if ids.is_empty() {
             return Vec::new();
         }
         let (places, unreadable) = (self.places_by_id(), self.unreadable_song_ids());
-        let ids = waiting.going.left.iter().map(|n| waiting.opened.songs[*n].id);
-        let wanted = ids.filter(|id| !unreadable.contains(id));
+        let wanted = ids.into_iter().filter(|id| !unreadable.contains(id));
         wanted.filter_map(|id| self.pack_song_to_copy(&waiting.kept, id, *places.get(&id)?)).collect()
     }
 

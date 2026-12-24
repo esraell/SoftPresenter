@@ -175,7 +175,7 @@ fn learn_language() {
 }
 
 /// Opens a folder in the computer's own file window.
-fn open_folder(folder: &Path) -> std::io::Result<()> {
+pub(crate) fn open_folder(folder: &Path) -> std::io::Result<()> {
     let program = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(windows) {

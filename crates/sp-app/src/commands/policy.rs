@@ -254,6 +254,12 @@ fn page(role: Role, via: Via, spec: &Spec, parsed: &Parsed) -> Result<(), Refusa
     Ok(())
 }
 
+/// A command that is the computer's own but at a Room box (`Opens::only_at_a_box`), sent to an
+/// ordinary computer by a page or a device, whatever its role.
+pub fn computers_alone(spec: &Spec, words: &[String]) -> Refusal {
+    Refusal::new(Code::RefusedHere, at_computer(spec, words))
+}
+
 /// An admin's command (`Opens::password`) from one who didn't sign in with the password.
 pub fn admins_alone(spec: &Spec, words: &[String]) -> Refusal {
     let name = words[..2.min(words.len())].join(" ");
@@ -274,11 +280,15 @@ pub fn admins_at_a_room_box(spec: &Spec) -> bool {
 
 /// Why one let by its role and its way in ([`decide`]) may still not send this, for what the
 /// computer is: a Room box (`room_box`) keeps to its admin what [`admins_at_a_room_box`] says, and
-/// a room phone may send some rows to a Room box alone (`Opens::room_at_a_box`). What the state of
+/// a room phone may send some rows to a Room box alone (`Opens::room_at_a_box`), as every page and
+/// device may some (`Opens::only_at_a_box`). What the state of
 /// the app adds is `App::refused_at_a_room_box`'s. `None` when it may.
 pub fn refused_by_room_box(role: Role, via: Via, room_box: bool, args: &[String]) -> Option<Refusal> {
     let parsed = resolve(args)?;
     let spec = parsed.spec;
+    if spec.opens.only_at_a_box && !room_box {
+        return Some(computers_alone(spec, &parsed.words));
+    }
     let why = match role {
         Role::Room => (spec.opens.room_at_a_box && !room_box).then(|| Why::RoomAtABox(spec.words.join(" "))),
         _ => (room_box && via != Via::Password && admins_at_a_room_box(spec))
@@ -345,7 +355,7 @@ fn at_computer(spec: &Spec, words: &[String]) -> Why {
         "song.text-file" => Why::OneWordSong,
         "song.new-file" | "prop.new-picture" => Why::OneWordName(spec.words.join(" ")),
         "slide.web" | "object.add-web" | "object.set-url" => at(At::WebPage),
-        "screen.add-ndi" | "screen.set-ndi" => at(At::Ndi),
+        "screen.add-ndi" | "screen.add-stream" | "screen.set-ndi" => at(At::Ndi),
         "notices.answer-mirror" => Why::Mirror,
         "notices.answer-keychain" => Why::Keychain,
         "notices.answer-reports" => Why::Reports,
@@ -356,7 +366,7 @@ fn at_computer(spec: &Spec, words: &[String]) -> Why {
         "value.add" | "value.edit" | "value.remove" => at(At::LiveValues),
         "songbook.remove" => at(At::RemoveSongs),
         "songbook.install" => at(At::DownloadSongs),
-        "songs.find" | "songs.find-import" => at(At::FindSongs),
+        "songs.find" | "songs.find-import" | "songs.find-report" | "songs.find-undo" => at(At::FindSongs),
         "song.import" | "song.import-into" | "song.import-pack" | "song.import-pptx" => at(At::ImportSongs),
         "song.export" => at(At::ExportPack),
         "media.add" => at(At::AddMedia),
@@ -456,6 +466,7 @@ fn assistant_shape(id: &str, args: &[String]) -> bool {
         "value.list" | "source.list" => count == 2,
         "output.list" => count == 1 || count == 2,
         "playlists" => count == 1 || (count == 2 && word(1) == "--rev"),
+        "ready" => count == 1 || (count == 2 && name(1)),
         "songs.report" => crate::song_report::valid_options(args.get(2..).unwrap_or_default()),
         "job" => count == 2 && number(1),
         "search" => count == 2 && name(1),
@@ -579,8 +590,9 @@ mod tests {
 # Not here, as it isn't told by the words: a redo, refused to who may not send what it does again;
 # a box its main computer drives, where phones and paired programs only watch; the picture's mute
 # with NDI on screen; media on the screens, not deleted by a room phone; a theme an audience screen
-# draws with as its own; what an operator has open in an editor. Other shapes than the examples'
-# may be refused.
+# draws with as its own; what an operator has open in an editor; the sound desk's Main LR, outputs
+# and groups, which the mixer itself refuses to all but the computer, whatever the row says. Other
+# shapes than the examples' may be refused.
 #
 ";
 
@@ -862,6 +874,8 @@ mod tests {
             "bible view",
             "media-playlist items Walk-in",
             "songs report",
+            "ready",
+            "ready Sunday",
             "video status",
             "slide style keys",
         ] {
@@ -944,10 +958,14 @@ mod tests {
             ("object.add-web", FILE),
             ("object.set-url", FILE),
             ("screen.add-ndi", "NDI outputs are set up at the computer"),
+            ("screen.add-stream", "NDI outputs are set up at the computer"),
             ("screen.set-ndi", "NDI outputs are set up at the computer"),
             ("settings.set-language", "the language of the whole app, the person's own window too"),
             ("settings.set-start-at-login", SETTING),
-            ("notices.answer-mirror", SETTING),
+            (
+                "notices.answer-mirror",
+                "the computer answers for itself, and at a Room box, where nobody sits, its pages do",
+            ),
             ("notices.answer-keychain", SETTING),
             ("notices.answer-camera", SETTING),
             ("notices.answer-reports", SETTING),

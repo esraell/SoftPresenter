@@ -298,7 +298,7 @@ impl App {
         let screen_windows = &running.screen_windows;
         let state = &mut running.home_state;
         if state.output_stopped
-            || state.test_pattern.is_some()
+            || state.test_picture().is_some()
             || state.identify
             || running.overlay_sent.as_ref().is_some_and(|overlay| overlay.test_pattern.is_some())
             || running.identify_sent.is_some()

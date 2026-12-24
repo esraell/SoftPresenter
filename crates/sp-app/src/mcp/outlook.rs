@@ -172,7 +172,7 @@ pub(super) fn leans_on(id: &str) -> Option<&'static [Part]> {
         | "mixer.pan" | "mixer.scene" | "atem.program" | "atem.preview" | "atem.usk" | "atem.macro-run"
         | "atem.stream" | "atem.record" | "atem.audio-set" | "deck.page" | "library.open" | "playlist.open"
         | "version.use" | "view.words" | "notices.seen" | "notices.clear" | "output.test" | "screen.add"
-        | "screen.add-ndi" | "screen.set" | "screen.set-ndi" | "screen.voxlive" => &[],
+        | "screen.add-ndi" | "screen.add-stream" | "screen.set" | "screen.set-ndi" | "screen.voxlive" => &[],
         // What a deletion takes is named by its words, and what it finds is in its plan.
         "stage.layout-delete"
         | "media.delete"
@@ -198,6 +198,7 @@ pub(super) fn leans_on(id: &str) -> Option<&'static [Part]> {
         | "song.arrangement.delete"
         | "catalog.remove"
         | "songbook.remove"
+        | "songs.find-undo"
         | "theme.delete"
         | "theme.template-delete"
         | "version.remove"
@@ -284,7 +285,7 @@ pub(super) fn leans_on(id: &str) -> Option<&'static [Part]> {
         "object.add" | "object.add-media" | "object.set" | "object.duplicate" | "object.order" | "object.rename"
         | "object.hide" | "object.lock" | "object.build" => &[Part::Songs],
         // Which songs, which change or which question isn't in their words.
-        "song.reload-all" | "canva.sync" | "undo" | "redo" | "notices.answer" => ALL,
+        "song.reload-all" | "canva.sync" | "undo" | "redo" | "notices.answer" | "notices.answer-mirror" => ALL,
         _ => return None,
     })
 }

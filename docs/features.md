@@ -51,6 +51,48 @@ No list, page or menu in the app shows a scroll bar: everything scrolls by the t
 mouse wheel (with Shift for sideways) or the keys, and the whole width is the content's.
 
 ## Running a service
+- **Ready for the service?** is a key under Add to Playlist (and in a playlist's menu, for that
+  one). It checks everything the playlist needs and says **All good**, or lists what to fix, the
+  worst first, each in one line with what to do and a key that goes there: **Go to It** in the
+  window, **Sound Settings** and **Open Folder** for what is the computer's own, **Check Again** for
+  what is put right in another room. All good is said only when everything it names was really seen
+  to be good; with nothing wrong but something it couldn't tell, it says **Nothing wrong found** and
+  what that is. It checks:
+  - the screens: that one shows the slides to the congregation (a window on this computer isn't
+    that, as when the projector is unplugged), displays connected, NDI and DeckLink going out, that
+    somebody receives each NDI screen, the audience and stage screens on, nothing left on them, and
+    the boxes in other rooms. A test picture on one screen is named with that screen. A screen
+    switched off while another shows is only named, and one that uses a part of its display, unless
+    the part doesn't fit there;
+  - the sound: that the computer has an output (named) that isn't muted or turned down, and
+    SoftPresenter's own music and video levels. An output that never tells its level, as over HDMI,
+    is named with the words to listen. On Windows it can't see whether SoftPresenter alone is turned
+    down in the computer's own volume mixer;
+  - the playlist: that every item is still in the library or the media bin, with its theme and its
+    Bibles, and what its slides start: songs, props, messages, media;
+  - the files: that each picture and sound file is there and can be read, those of the themes the slides
+    and screens use too, what the media bin found of each video, the tracks of the audio playlist
+    shown (their beginning is tried), and that those of the other audio playlists are there. One that
+    is still being copied is neither good nor bad: it says to check again; and the cameras and NDI sources, by what
+    the app already hears from them, and AirPlay where the playlist shows it: that it is switched on
+    and runs, and whether a device shows its screen. A camera the computer hasn't asked about yet is said now, with
+    **Ask Now**, so the question doesn't come during the service;
+  - the words: that they fit on every slide, in the look of each audience screen with a theme of its
+    own and on the stage screens too, and that their fonts are on this computer. A long Bible passage
+    is looked at in the slides it is split into; one that still doesn't fit has its key go to the
+    theme, or to the Stage tab, as its words aren't to be shortened;
+  - that it can save, room on the disk, and unread warnings.
+
+  Next, Clear and the other keys that run the show work while its window is open, and so does the
+  window beside it; Escape only closes it.
+
+  What it can't tell (a video not looked at yet, whether a source that is there gives a picture, a
+  web page, live captions, an NDI screen where NDI can't count who receives it, a drive that doesn't answer) is
+  listed under Couldn't be checked. It changes nothing on the screens and plays nothing. It takes a
+  few seconds at most, on a thread of its own, resting half the time while something is on the
+  screens; Stop ends it. The window says when it checked, and once the screens, the sound or the
+  playlist change it takes the answer back and asks to check again. `sp ready [PLAYLIST]` gives the
+  same.
 - **Notices** come in one place: the NOTICES key in the top bar, between the clock and the
   Audience key, which never changes size or moves anything. It is a named key with a lamp, and
   the lamp says what is waiting, the most pressing first: red, something went wrong; amber, a
@@ -80,18 +122,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   question as its button does, and `sp notices seen` and `sp notices clear` do what closing the
   list and Clear All do; a Remote Control page mirrors the button with the same commands.
 - **The system's windows for choosing files** (Add in the media bin and the Audio tab, the
-  Import and Export choices, Install from File…, a folder for a media playlist to follow, a song
-  pack's question about songs that are here already) never stop the app while they are open:
-  the window goes on drawing and taking clicks, `sp` and Remote Control are answered, and a
-  picture or video dragged from that window onto the media bin comes in at once. On a Mac they
-  open as a sheet on the window; on Windows and Linux as a window of their own (on Windows,
-  clicking Add again while one is open brings it back in front, and when one closes the
-  operator's window has the keyboard again, not a screen's). One is open at a time; a window
-  that leads to another (Export's question about videos, then where to save) goes before a
-  question that waits its turn. What is chosen goes to the slide, theme (by the theme itself,
-  wherever it is in the list) or media playlist it was asked for, if that is still open. On
-  Windows the questions show their own buttons ("A Folder…", "Files…", "Cancel"), as task
-  dialogs.
+  Import and Export choices, Install from File…, a folder for a media playlist to follow) never
+  stop the app while they are open: the window goes on drawing and taking clicks, `sp` and Remote
+  Control are answered, and a picture or video dragged from that window onto the media bin comes in
+  at once. On a Mac they open as a sheet on the window; on Windows and Linux as a window of their
+  own (on Windows, clicking Add again while one is open brings it back in front, and when one closes
+  the operator's window has the keyboard again, not a screen's). One is open at a time. What is
+  chosen goes to the slide, theme (by the theme itself, wherever it is in the list) or media
+  playlist it was asked for, if that is still open.
 - **Resizing the window** redraws the operator's window at its new size as it is dragged, so the
   layout reflows live and nothing is stretched. If setting the window up for a new size ever
   holds the graphics card long enough to risk the audience screens' pictures, the rest of that
@@ -222,6 +260,59 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   warning (trouble if they couldn't be copied). Then it opens as usual; nothing is put back by
   itself. Songs, themes and Remote Control's settings aren't copied. Only versions from this one
   on do this, and a build from the source, which has no version of its own, never does.
+- **A safety copy before every update** (`safety_copy.rs`). Before a newer version goes in, the
+  songs, playlists, themes, settings and the screens' setup are copied into a dated folder in the
+  library's `Safety copies`, on a thread of its own, once every change is saved. Pictures, videos
+  and Bibles aren't copied, only what refers to them; the library's daily tidy keeps the pictures
+  and videos a copy refers to. The last three made before updates are kept, an older one deleted
+  only once the new one is whole, and never the one made before a version that has used the
+  library since because the same update is made again. Of the copies made before one is put back
+  or a version gone back to, the last five are kept; never deleted is one that a putting back or a
+  going back under way still needs, nor the newest whole copy that has songs. Settings › About says
+  how much room they take. A copy needs the free space its files take and 50 MB more.
+  - **Putting a copy back never allows anything again.** Only the songs, themes, playlists,
+    libraries, lists (media, audio, messages, timers, macros, props, live values), stage layouts,
+    screens, the Bible page and the small choices go back. What phones, paired programs, AI
+    assistants, rooms, Stream Decks and AirPlay may do, the sound desk's and the video switcher's
+    connections and automations, outputs to other programs, the sources of live values, Canva
+    Sync and TimelyChurch's connection stay as they are now, and so does the daily check for
+    newer versions when it is off. What was removed since stays removed; the question before, and
+    the notice after, say that it must be connected and allowed again. A settings file a later
+    version adds stays too, until it is named among those that go back.
+  - It is made by Update and Restart, by Update When I Quit as the app quits, and at the first
+    start of a version that came another way (the system's updates, an installer, by hand).
+    Never while anything is on the screens; what goes on them meanwhile stops it, and nothing
+    restarts.
+  - **When it can't be made** (a full disk, no rights to write, more than two minutes; half a minute
+    at a quit or a first start, which wait for it) the
+    Updates row says why and that nothing was changed, with Try Again and, under it, Update
+    Anyway. An update that was to go in at quit waits: the app quits all the same, the yes
+    to it stays, also one from an earlier run, and the next start says so. At a first
+    start it is only said: the new version is in already. A first start that copies for more than a
+    moment says so on the screen: on Windows in its starting window, on a Mac and Linux in a message
+    of the system's own (on Linux where zenity is installed).
+  - A copy stopped half-way is never offered: it gets its name only once it is whole and read
+    back, and it is checked again before anything is put back from it.
+  - **Settings › About › Safety copies, See the Copies…** lists them, each with Put Back…, which
+    says what goes back and what stays before it does anything. SoftPresenter closes, copies
+    everything as it is now, puts the copy back and opens again; that copy of the work done since
+    is in the list. A damaged copy isn't listed. Everything is
+    written and flushed before the first file is replaced, so a full disk changes nothing; a file
+    changed meanwhile by another computer is left as it is. If anything fails, or the power goes,
+    the library is put back as it was, or the work is finished at the next start. TimelyChurch's
+    lists go back only for the church connected now.
+  - **Settings › About › Go back to the last version, Go Back…** says which version, what stays
+    and what doesn't, then puts the version before in (no older than 1.0.1). The songs and
+    settings stay as they are; settings the earlier version doesn't know come back when it is
+    updated again, from the copy made before going back. A switch puts them back as they were
+    before the update too. The program is the one kept from the last update (the running version
+    and the one before it are kept, where the disk has 1 GB free), or else its release's,
+    downloaded; either way with every check an update goes through. The version gone back from is
+    offered again, saying so, and goes in only when asked. The Linux package shows the command
+    for the system instead, and a copy that can't replace itself the version's download page.
+  - `sp update copies`, `sp update put-back N --yes` and `sp update go-back --yes` do the same at
+    the computer; refused while anything is on the screens, and closed to remote pages, Stream
+    Deck keys and AI assistants.
 - **Saved whole, never on the window's thread.** Every song, theme and settings file (and the
   note of the theme in use) is written under another name beside it, flushed to the disk, then renamed into place (on Windows by a rename
   written through to the disk), and its folder flushed after (on a Mac and Linux), so a power
@@ -238,21 +329,44 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   is left out (the built-in theme takes its place for the run), said in the log, and never saved
   over until the app starts again.
 - **Song packs** (`.sppack`), to carry songs prepared at home to the church computer by
-  AirDrop, email or a USB stick. A song's (or the songs picked out) or a playlist's right-click
-  Export…, or `sp song export SONG… [--playlist NAME] --to
+  AirDrop, email or a USB stick. A song's right-click Export… (several picked out go together),
+  a playlist's Take to Another Computer…, or `sp song export SONG… [--playlist NAME] --to
   FILE.sppack [--no-videos]` makes one: the songs (or a playlist with its songs), the themes
   they set for themselves, and their pictures and videos (offered with their size, and left out
-  on request). The export leaves out VoxLive live display boxes and says how many were left out.
+  on request). The playlist's window says what the file will hold and what it can't: fonts,
+  Bibles, messages, props, timers, macros and the main theme stay behind, and are named. The disk
+  is asked for room first, and a file over 4 GB is refused where it is known not to fit (told once
+  the file comes to that on Windows); the file is read back before it takes its place, and a stick
+  is to be ejected. The export leaves out VoxLive live display boxes and says how many were left out.
+  AirPlay stays behind too, a box or the media bin's tile, as it shows whatever device mirrors to that
+  computer: the songs and the playlist that have it are named when the file is made and where it is opened.
   No path or user name from the computer goes in. Opening one (drop it on the
   window, the Import files button or File › Import…, or `sp song import FILE.sppack`) brings the
   songs into the library (into the library listed or aimed at, if any, never into a playlist),
   their pictures into Images and videos into Media, the themes they need as new themes (a song
   using the main theme takes on this computer's), and the playlist as a new playlist, with its
-  pictures and videos (into the media bin) and its media playlists (with theirs; one this
-  computer has already is used as it is; such a pack is version 2, which an older SoftPresenter
-  asks to be updated to open). A song
-  already here (the same id) is replaced, kept beside as a copy, or skipped (the window asks once;
-  `--replace`, `--keep-both`, `--skip`, skipped by default). Before any is replaced, each one's file
+  pictures and videos (into the media bin, a video with where it starts and ends and what it does
+  at its end; one that is here already keeps its own, and the window says where they differ) and its
+  media playlists (with theirs, the time each is shown and which are switched off, but not a folder
+  one follows; one this computer has already is used as it is; such a pack is version 2, which an older SoftPresenter
+  asks to be updated to open). A pack opened in the window is asked about in the notices, and when
+  nothing has been on the screens for ten minutes its window opens by itself. It doesn't during a
+  service (between two songs neither), while a field is being typed in, or with Settings, the editor or
+  another window open, so that it never comes over the show: Look Inside… in the notice opens it when
+  the person wants it. With two packs, the second waits until the first is in, and is compared with
+  the library again, so a song that is in both comes in once. Once it is open the page behind it takes no clicks, and Escape, Return, Space,
+  ← and → are the window's own (Escape closes it), while a clicker's Page Down and Page Up, the F rows
+  and the Clear keys do what they always do. In the window nothing comes in before **Bring It In**: the window
+  says what is new (up to three titles, then how many more), how many pictures and videos are in the
+  file, and what is the same, different and missing here, and shows each song that is different
+  slide by slide beside the one here, with Keep Both (chosen; the one from home comes in as
+  "Amazing Grace (from home)"), Use the One from Home and Use the One at Church. Songs are compared
+  by all that is in them, pictures too, and one typed on both computers is found by its title.
+  Closing the window brings in nothing. A theme or media playlist that is different here comes in
+  beside the one here; a theme whose songs are all the same here is left as it is here, and named. The screens and the open playlist stay as they are; Go to It in the notice
+  opens the pack's playlist. `sp` doesn't ask: `--check` only says, and `--keep-different`,
+  `--replace`, `--keep-both` or `--skip` choose (skipped by default, and those that are different
+  are named). Before any is replaced, each one's file
   is copied as it was into a new folder of the library's, "Backup before replacing" and the date,
   which the notice names (the song waiting on Reload or Keep mine too), with the song as
   SoftPresenter has it where the file isn't that. The copies are made and written to the disk
@@ -523,11 +637,32 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   name gives (so importing both brings each song once). A songbook saved as XML
   is not read yet, and says so. SoftProjector's Bible files (`.spb`) install as other Bible
   files do (see the Bible page).
+- **Bringing songs across from EasyWorship**, which keeps them in `Songs.db` and `SongWords.db`
+  (6 and later) or in `Songs.DB` and `Songs.MB` (2009 and older). The
+  two files are one library, side by side in the program's data folder. Import files, a drop, a folder
+  chosen, Find songs on this computer and `sp song import` all take them, by either file. Each song
+  comes with its title, author, copyright, slides and parts. A part keeps its name, in any language,
+  and one the person made up ("Vamp") stays as they wrote it. Two languages on a slide go to
+  its two text boxes, by the import's own rule, and a part written out again word for word gives
+  an "As sung" arrangement; so does a part's name with nothing under it, where the part was written
+  out before. A name with no words of its own ("Interlude") is left out, and which song it was in is
+  said. The song's number comes along where the program says it is the CCLI's, or else only where it
+  looks like one (5 to 8 digits) and the two fields that may hold it don't disagree. Both files are only read, whole, into memory, never
+  locked or changed, and nothing is left beside them. While version 6 or later has them open with
+  changes waiting, or they change as they are read, nothing comes in, and it says to close
+  EasyWorship first. Version 2009 and older leave no such sign, so close them before an import. A song that can't come (no words, empty words, letters it can't read) is named with why.
+  A library of 2009 or older mostly doesn't say which alphabet its songs are in. Songs with letters
+  outside English are then read by their look, each by itself, and the import says how many there
+  were; Find songs also shows a line of one to check. No library of that age in an alphabet other
+  than the Latin one has been tried yet. Files that are damaged or made to do harm are refused, or read within limits:
+  256 MB a file, 200,000 songs, 2 MB of words and 2,000 slides a song. This is shown with files made for
+  the tests, two of them by SQLite itself.
 - **Finding the songs already on this computer.** Settings › Song files › Find songs on this
   computer looks, at any time, for what the song import reads: SoftProjector's songbooks
   (`.sps`, zipped or not) and its database `spData.sqlite` (where SoftProjector keeps it on each
   system: beside its program, its VirtualStore copy or ProgramData on Windows, inside the app on
-  a Mac), folders of `.pro` song documents (a library), and folders of song files (ChordPro and
+  a Mac), EasyWorship's libraries (above; on Windows also in Public Documents),
+  folders of `.pro` song documents (a library), and folders of song files (ChordPro and
   lyric files, SoftPresenter's own, and `.txt` whose words name a song's parts). It looks in
   Documents, Downloads, Desktop and SoftProjector's folder, and in any folder added with Choose
   a Folder… (Search Another Folder… once a search has found nothing), on a thread of its own.
@@ -569,17 +704,54 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   place the computer won't let it look in is a row saying so. Import New Songs keeps its words
   and its size whatever is ticked: the line beside it says how many new songs come in, or to
   tick what to bring in, in room for two lines, so nothing moves as rows are ticked. Nothing
-  comes in until Import:
+  comes in until Import. A source with more than one song has Choose Songs… under its line: its songs by
+  title, those that can't come first, each new one with a tick, the others saying why not ("Already
+  here", "Found twice, comes in once", "its words are empty"), with a field to search the titles,
+  how many are ticked, Tick All and Untick All (of the songs shown) and Done. A song unticked stays
+  out of every source it is in. A library with playlists has Choose Playlists… too, none of them
+  ticked: each with the folders it is in there, its day, how many items it has and how many of its
+  songs come. One ticked comes in with its songs, ticked or not, as a new playlist after
+  the others, never in place of one of the same name ("Sunday (2)"); the playlist in front stays in
+  front. An item that can't come (a song that isn't there, a picture, a passage) keeps its place as
+  a placeholder with its name, and the report counts and names it, as it does a song found by the
+  name of its file only, and one with an order of its own there. ProPresenter's folder (up to version 21, or a copy of
+  it) is found as one such library, told by its folders Libraries and Playlists: the songs of each
+  folder in Libraries still go into a library of that name, with their pictures and videos, and its
+  playlists are read from the one file `Playlists/Library`. When that file isn't there, can't be
+  read or is only in the cloud, the row says so and the songs come all the same. Then
   each ticked source then comes in through the import's own path, as a library of its name with
   only its new songs (a song already here stays where it is), read on a thread of its own and
   taken in a few milliseconds at a time, with a bar, so neither the window nor the screens wait
   (a search or an import whose thread goes wrong ends as failed, keeps what it had, and says so;
   the card lays out only the rows in view, so 200,000 found draw in a few milliseconds);
-  a notice and the card say how many came in, from which, and how many were left out. Two ticked
+  a notice and the card say how many came in, from which, and how many were left out, and the
+  card lists each song that could not come in, with why. Stop, while songs come in, keeps those in
+  and brings no more. Two ticked
   copies of one songbook count their songs once, and so does a source with a song twice in it
   ("2 new · 1 found twice"); what came in says those came in once ("7 found in more than one
   place came in once"), never that they were in the library already. `sp songs find [--in FOLDER]…` lists the same,
   numbered, and `sp songs find --import N…|NAME` brings them in (at the computer only).
+  A song file that can't be read is said under its folder's row ("2 more song files here couldn't be
+  read, so they won't come in"), and a folder of song documents with nothing in any of them is a row saying that.
+- **The report of an import, and Undo Import.** Each import from Find songs on this computer leaves
+  a report, on the same card: "23 December 2026, 9:12 PM: 214 songs came in." with Show Report and
+  Undo Import, there again after a restart. The report gives counts first: what came in; what came
+  in but not all of it (a picture that isn't on this computer or couldn't be copied, slides marked
+  Check, parts without words); what stayed behind, by kind ("timers (3)") and in how many songs;
+  what could not come in; the files that had a problem. Show Names lists the songs of a count, with
+  what is said of each. The newest five are kept, in the data folder's Imports folder, never in the log.
+  Undo Import, or Undo right after the import, takes out the playlists it made that nobody changed
+  (never the one in front), and the songs that are as they came, their
+  files, and a library the import made once it is empty. A song changed since, open, on the
+  screens, in a playlist or another library, or played by a macro or a slide stays, and the report
+  names it with why; nothing on the screens changes, and Redo puts the others back. Its pictures and videos stay in the media
+  bin. Files dropped on the window, File › Import and song packs leave no report. `sp songs find
+  --report` and `--undo` do the same (`import_report.rs`, `import_report_cli.rs`).
+  Songs in an older ProPresenter library say so when a newer one is on the computer, since an upgrade
+  to version 22 leaves the old folder where it was; when it isn't certain which of two is in use,
+  they say to make sure; for version 22, which SoftPresenter can't
+  read, they say to export it to a folder first. `sp songs find` lists every such library with its
+  kind, when it was last changed and how much is in it (`which_library.rs`). It opens no file.
 - **Bringing a library across from ProPresenter 7.** Import Folder… (in the chooser under the
   left column's name, and File › Import Folder… on a Mac) opens its Libraries folder. Choose one
   library or the folder of all of them. Each folder becomes a library of the same name. Each song is named as its file is ("12 - Amazing Grace", hymn
@@ -591,11 +763,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   [cli.md](cli.md#tidying-the-library)). Each song keeps its groups, slides, arrangements (and the one
   chosen), slide labels and notes, slides switched off, and its copyright details. A slide's
   text box in the largest type becomes the words, the next the translation, and a line such as
-  "Psalm 133:3" the reference. `.pro` files can also be dropped on the window or given to
+  "Psalm 133:3" the reference. Any other text box with words stays a box of its own, at its place and
+  in its size of type, whatever the theme, and the slide is marked Check, saying why (a line that
+  stands on slide after slide, on the first of them). A second reference, and a box that only repeats the
+  words, stay out. A group keeps the colour it had, unless that is a red, which here means "on screen
+  now": then it has the colour its name has. `.pro` files can also be dropped on the window or given to
   `sp song import`. Each slide also brings what the program that made it shows on it: the
   picture or video behind it goes into the media bin and the slide shows it (a video set to loop
   keeps looping), and a box filled with a picture or video, or a web page (https only), keeps
-  its place and size under the words, scaled to SoftPresenter's slide. A document with no words
+  its place and size under the words, scaled to SoftPresenter's slide. A slide's second picture comes
+  in as a box over the whole slide, under the words, and the slide is marked Check. A document with no words
   (a sermon's or a children's programme's slides of pictures and videos) comes in as a
   presentation of its slides, in its order and groups. Each file is looked for where the
   document says it is: at its address, under the program's own folder (the one its libraries
@@ -606,7 +783,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   (a long video, which would hold the window up while it copied), or with no room for it, is
   shown from where it is, and so is every file after an import has copied 1 GB, and the notice
   says so. A document makes at most 2,000 slides. A live camera or a timer can't come across, and the notice says
-  how many slides showed one. A document that is empty says so ("Spare.pro is empty: it has no
+  how many slides showed one. Everything else a document holds that doesn't come across is counted by
+  kind and named in the log (chords, sounds, further videos, timelines, macros, hot keys, slides that go
+  on by themselves, looks, slides and boxes past the most read, and anything the reader doesn't know);
+  no window lists it yet. A document that is empty says so ("Spare.pro is empty: it has no
   slides."; "…its slides have nothing on them"), and the log counts empty files apart. A library
   of 4,372 songs comes across in about a third of a second.
 - **Song bundles from ProPresenter 7** (`.proBundle`, one song or several, with their pictures
@@ -758,7 +938,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   after Е, І and Ї after И, Ñ after N, a letter with an accent with the same letter without),
   **New presentation** and a filter. The filter, the find box and `sp search` compare words folded:
   case, ё and е, accents and punctuation make no difference (jesus finds Jesús, еще finds ещё),
-  while й, ї, є, і and ґ stay letters of their own. **A number typed finds that hymn first**
+  while й, ї, є, і and ґ stay letters of their own. The filter of a library and the find box look for
+  every word typed, in any order, in a song's title and its words, over the end of a line too, and so
+  do the pickers of one song (A Presentation, Fill from the Library, Real song), with a line of its words;
+  the filter lists those found by their titles first, then those found by their words, whose line shows
+  with the pointer on them. In a playlist the filter looks at the items' titles only. **A number typed finds that hymn first**
   (only digits, with a "." or ")" after them allowed): a song's number is the one its title
   starts with ("105. The first Noel", "105 The first Noel": digits, then ".", ")", "-", ":" or a
   space; never its CCLI number). The filter, the find box, a placeholder's Fill from the
@@ -1099,8 +1283,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   twenty seconds, fewer than two thirds of its pictures, or of 30 a second), or whose pictures come more
   than three seconds late for ten seconds on end, is named there once, with what to do. A video played by
   FFmpeg that is too slow for the computer falls further and further behind its sound: every picture is
-  still given, and the sound isn't held for them. Only a Raspberry Pi whose display lends its memory
-  for the pictures (a Room box) keeps them with their sound: it leaves late ones out, and starts
+  still given, and the sound isn't held for them. Only a Raspberry Pi as a Room box, whose display
+  lends its memory for the pictures, keeps them with their sound: it leaves late ones out, and starts
   FFmpeg again decoding lighter when it can't keep up. On Windows every video plays
   through FFmpeg, whose LGPL build (`ffmpeg.exe`, `ffprobe.exe`) sits beside the program in the
   zip `scripts/windows-package.sh` makes. Its home, though, is the user's own
@@ -1827,9 +2011,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **The window** is three round panels on a dark window: the left column, the middle, and a
   right column (the same in the Service and Bible views; in the Edit view the inspector alone).
   Along the top: the views (Service, Bible, Edit), a
-  find box (press `/`, or Command-F: it finds songs by title and then each slide whose words
-  have what is typed, a hymn's number typed finding that song first (see the library above), tagged with its group ("Song · Chorus"), a slide picked being brought into view and
-  ringed in ink for a moment, a Bible passage when a reference is typed (named and quoted in the language it was
+  find box (press `/`, or Command-F: it finds songs that have every word typed, in any order and
+  over a line's end, each song once: by title first, with its first line under it, then by its words,
+  with the line found, a hymn's number typed finding that song first (see the library above), tagged with its group ("Song · Chorus"), its slide being brought into view and
+  ringed in ink for a moment once picked, a Bible passage when a reference is typed (named and quoted in the language it was
   typed in), songs of the song catalog's songbooks after the library's in a development build
   (see the song catalog), and verses that hold the words, from the Bibles in use written in the words'
   alphabet, each saying which Bible it is from ("Bible · KJV"); each result has a small mark at its left, so songs and the Bible read apart at a glance: a note in the libraries' lilac for songs, with its tag in lilac too, and an open book in ink for the Bible, with its tag dim so its title reads first (slides the app makes, Bible passages and live captions, have an ink dot too; only the playlist's blue and the libraries' lilac mark a kind by colour); Return opens what is picked without putting anything on the screens,
@@ -2287,6 +2472,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   None), the box its verse goes in and the box its reference goes in, with its licence and ×
   to take it off; + Another translation adds one (up to four), Manage Bibles… opens the Bibles
   window, and Done folds them again. The app remembers which.
+- A passage too long for its slide is split where its words fit, measured with the Bible template
+  they are drawn with, and never set smaller than 70% of the size the template gives them (or than
+  its smallest size, when that is larger). Verses are kept whole while they fit; a verse too long
+  for one slide goes on over the next, cut at the end of a sentence, else at a comma, else between
+  two words. Two languages are cut into as many parts, so they stay side by side, and each slide
+  names its own verses. Next, a clicker, a phone and `sp` go through the parts one by one. Another
+  theme splits the passage again, as does a change to its Bible template once it rests; the slide on
+  screen keeps its words, and Next goes on from it. The whole passage on slides of several verses
+  isn't split again until it is off the screens. The split goes by the main theme's usual Bible
+  template only: a theme version, or a screen with a theme of its own, may still be too small for a
+  slide. A slide whose words still don't fit has a "!" on its picture, and in place of its dot in
+  the slides' two lists; pointed at, it says what to do.
 - Options opens a panel: what each slide shows (one verse, or the whole passage), verse numbers,
   the translation's name, where the reference goes (on every slide, the whole passage on every
   slide or the last, or none) and the theme, beside a preview of the first and last slides that
@@ -2555,14 +2752,23 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the ports are. A device can never put itself on a screen: its picture shows only in a box the
   operator put on a slide, while that slide is on screen (and in the Edit view and thumbnails).
   With Ask me each time, a device that wants to show its screen is a question in the notices,
-  "Anna's iPhone wants to show its screen." with **Allow** and **Don't Allow**, in the
+  “Anna's iPhone” wants to show its screen, with **Allow** and **Don't Allow**, in the
   operator's window only; unanswered for half a minute, the device is turned away and can try
   again; after Don't Allow it is turned away for a minute without another question (a notice
-  says so the first time it tries). One device at a time: a second is turned away while the first shows. The box holds
+  says so the first time it tries), and one that asks and hangs up three times is turned away for
+  a minute or two. With an AirPlay box on the screens the question says that the picture will show
+  at once. Several devices can ask; the first allowed shows, and the others are turned away. The box holds
   the last picture for two seconds when the device goes, then fades, as an NDI Source box does;
-  a screen that isn't moving stays as it is. Fits as a picture does (Fit, Fill, Stretch).
-  Picture only for now: the device's sound is taken and not played. Films from streaming apps
-  may show black. The device and the computer must be on the same network, and one that keeps
+  a screen that isn't moving stays as it is. Fits as a picture does (Fit, Fill, Stretch). A new
+  box and a new tile show the device's screen whole, upright or sideways, and stay so when it is
+  turned; Scale to Fill is in the tile's menu, and what the operator chooses is kept.
+  The device's **sound** plays on the computer's sound output, in step with the picture, while its
+  box is on the audience's screens (a box on a stage screen alone is silent) or its tile is on the
+  media layer; it stops when the slide goes or is cleared, or the device leaves. The tile has the
+  mute and the level every video input has. The inspector's Sound row turns it off for a box. A new box has
+  it on; a box saved before there was any sound has it off until it is turned on. The volume keys
+  on the phone change nothing here: the volume is the operator's. Films from streaming apps may
+  show black. The device and the computer must be on the same network, and one that keeps
   devices apart (many guest Wi-Fi networks) hides the computer from the device. Everything that
   speaks to the device runs in a separate program beside the app (`softpresenter-mirror`,
   started only while this is switched on, under its own licence:
@@ -3551,6 +3757,49 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - Each audience screen has a look: which layers it shows (slides, media, props, messages; a
   lobby screen might show only the media), its colour where nothing is drawn, and how much of
   each edge to cover for a screen that cuts them off.
+- **Screens of another shape, such as an LED wall.** Each screen, audience or stage, has a
+  Picture: **Show the whole slide** (as usual: nothing is cut off, and what the slide doesn't
+  cover shows only the screen's colour) or **Fill the screen** (the slide covers all of it, and
+  what doesn't fit is cut off), with **Keep** Top, Middle or Bottom for the part that stays on a
+  wide screen, and Left, Middle or Right on a tall one. The slide is drawn at the screen's own
+  size, never stretched. On a filled screen a background that covers its slide (the media layer's
+  picture or video, an NDI source, a theme's or a slide's own background picture, the backdrop)
+  covers the screen's own shape instead, so one made as wide as the wall shows whole, and one that
+  is shown whole (Scale to Fit) is whole on the wall too, as large as fits; the words
+  and everything else placed on the slide stay where the slide has them. The covered edges are
+  counted from the slide's edges. The preview is that screen's own picture, with black beside it.
+  A line says what the choice does on that very screen, and the little picture there has the
+  screen's shape and shows where the slide sits. A screen of the slides' own shape looks the same
+  either way. NDI and DeckLink outputs are sent in the slides' own shape, and a key follows the
+  screen it is the key of, so there the choice is greyed and says so.
+  `sp screen set SCREEN picture=whole|fill keep=top|middle|bottom|left|right`, and `sp screens`
+  says it.
+- **Only a part of a display.** Many LED walls are sent an ordinary picture and show a part of
+  it, at a place their installer set. Each screen, audience or stage, has, under **LED wall or
+  other shape**, **Use: The whole display** (as usual) or **Only a part of it**, with four
+  numbers in the display's own pixels: Wide, High, From the left and From the top. The picture
+  is drawn at the part's own size and copied there pixel for pixel; the rest of the display is
+  black. Picture (above) then goes by the part's shape, and the previews and the stage screens
+  show the part. The numbers start as the whole display, so nothing changes until one does; a
+  typed number is taken when it is finished; they are kept while the whole display is used.
+  Numbers that don't fit are kept as typed, and the picture is moved in or made smaller so that
+  the audience always has one, with a line saying so. An NDI or DeckLink output takes a part of
+  its 1920 × 1080 picture the same way (one played at 720p is made smaller by its card). A key
+  follows the screen it is the key of. On a display driven with no window system, a video is
+  then painted with the slide, not shown on a plane of its own. `sp screen set SCREEN
+  part=1920,384,0,348` (`off`, `on`).
+- **A test picture for walls.** Any screen, audience or stage, can show a picture made for
+  lining up an LED wall, drawn at the screen's own size and never as a slide: its outermost
+  pixels as a white line, a cross through the exact middle, numbered squares counted from the top
+  left (nothing but the moving bar covers a number, so a faulty panel can be named by it), a circle that must look round, eleven steps of grey, lines one pixel wide (they blur if
+  anything on the way scales the picture), a bar that moves eight pixels at each refresh of a
+  60 Hz display, and the screen's name, size and refresh (with a part of a display, the
+  display's size too). **Test picture: On this screen** in the screen's own settings puts it on
+  that one; **Wall** beside the test patterns in Settings › Screens puts it on every screen. It
+  shows only when somebody asks for it, says so under the preview with **Off**, and goes at once.
+  A screen switched off shows none, and one test takes the place of another. The preview shows
+  it as the screen does, smaller. `sp test wall [SCREEN]`, `sp test off`; the commands count as
+  changing what people see, so Hold and the live lock apply to them.
 - **VoxLive captions, per screen.** While VoxLive is connected and has screens, each audience
   screen's look has a line of its own under the layers in the screen editor in Settings › Screens: VoxLive captions,
   On or Off, with a sentence saying what it does ("On: this screen shows the captions while
@@ -3581,6 +3830,25 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   themselves: one not opened yet (normally the slide thumbnails have opened it already) is
   opened meanwhile and the slide drawn again once it is there, within a few thousandths of a
   second; until then its words are drawn in fonts already opened, or left out.
+- **A screen for the stream, in one step.** Settings › Screens has a card for it beside Add a
+  screen (`sp screen add stream` does the same). It adds an audience screen called Stream, last
+  in the list, sent over NDI, see-through (straight), with its own theme, Over the camera: the
+  words low on the picture, each line on a dark band; a song in both its languages, a verse in
+  its first translation only, with its reference. Adding it, as any screen, has every screen
+  drawn again: a fade under way at that moment ends at its last picture. It shows
+  the slides, props and messages, not the media layer, announcements or VoxLive's captions, and
+  sends no sound. The other screens and the main theme are left as they are. A PDF page or a full picture on a slide does cover
+  the camera. The window the card opens gives the steps for OBS or another program with the
+  name the screen is sent under, and says how it stands (added, being received, all audience
+  screens off; after two minutes with nothing receiving it, it asks about the network and the
+  firewall). On a low window its middle scrolls, and Done stays in sight. Without NDI it opens
+  Install NDI's own window first, and adds the screen once NDI
+  is here. **Show a Test Line** puts "The words stand here" on that one NDI picture, for 30
+  seconds or until Take It Away, Clear All (from anywhere) or the window is closed. It takes the show's place there, so
+  anyone watching the stream sees it, as the window says beside the key while something receives
+  the screen, and no other screen or preview does. Opened again, the
+  window is for the last such screen, with Add Another. The theme is changed in Edit › Themes
+  like any other; the question that deletes it says that the stream uses it.
 - **See-through screens, for a church that streams.** An audience screen's Background can be
   Solid (as usual) or See-through: clear wherever nothing is drawn, for lower thirds over a
   camera, which a video switcher or streaming app lays the words over (the hint over the choice
@@ -3958,7 +4226,20 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   full-screen window on a 27-inch iMac (2560 × 1440) at 125% (160% in proportion was too much),
   so the library, the preview, the layer keys and the tabs grow instead of thin columns round a
   huge middle;
-  at 1440 × 900 or smaller nothing changes. Or a fixed **100%**, **125%**, **150%** or **175%**,
+  from 1440 × 900 down to 1100 × 700 nothing changes. **A window smaller than 1100 × 700 points**
+  (the layout's least size; a laptop of 1366 × 768 opens at 1302 × 632, one of 1920 × 1080 at 150%
+  at 1232 × 600) is drawn smaller under Automatic, in the same steps, down to 90%: 90% on both of
+  those laptops, 95% on a 1440 × 900 MacBook. A size chosen here is never made smaller for it.
+  The names on the layer keys, the tool tabs' keys and the top bar's keys stay 10 points or more
+  on the screen. Where the layout is still lower than 700 points, the preview gives way before
+  any key: its picture gets smaller, then the empty room under its readout goes (a video's two
+  rows stand in the readout's place there while one is on, so no key moves when it starts), and
+  only in a very low window are the layer keys and Clear All lower and closer. The tools under
+  Clear All keep their room. The window itself is never smaller than 950 × 540 points under
+  Automatic (1056 × 600 with 100% or more chosen) where the display has room for that, as it
+  opens, when its edge is dragged and after it is moved to another display; on a display that
+  hasn't (1920 × 1080 at 175% or 200%) it is as large as the display holds, and every key stays
+  whole. Or a fixed **100%**, **125%**, **150%** or **175%**,
   never more than keeps the window's layout at its least size (1100 × 700 points): the row says
   what it draws at now ("Now 110%, as large as the main window has room for"). Or a smaller
   **80%** or **90%**, for a window where everything looks too big (full screen on a 1080p
@@ -4596,7 +4877,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `continuous on|off`, `video play|pause|restart|seek|loop|mute`, `media next|previous`, `media
   set ITEM scaling=… loop=…`, `stage message TEXT|clear`, `stage layout SCREEN LAYOUT`, `stage
   objects LAYOUT`, `stage picture LAYOUT main|SCREEN|off` (a picture of an audience screen on a
-  stage layout), `stage frame LAYOUT OBJECT x= y= w= h=`, and `test bars|grid|white|off`. `sp status` also says what is on the Announcements layer, the media
+  stage layout), `stage frame LAYOUT OBJECT x= y= w= h=`, and `test bars|grid|white|wall|off`. `sp status` also says what is on the Announcements layer, the media
   playlist playing, the stage message while it is up, the timers running, the audio, the playlist
   and item open, the continuous playlist, Identify and the main theme; `timers`, `messages`, `props` and `macros` list each
   with its state, and `slide SONG N` and `slides` show what a slide sets for itself (off, label,
@@ -4652,7 +4933,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `song arrangements SONG`, `song arrangement SONG use NAME|none`, `set NAME GROUP…`, `delete
   NAME`.
 - Screens and settings from the command line: `screen add audience|stage NAME [on display
-  NAME|window|ndi NAME|automatic]`, `screen set SCREEN key=value…` (name, output, kind, layers,
+  NAME|window|ndi NAME|automatic]`, `screen add stream [NAME]`, `screen set SCREEN key=value…` (name, output, kind, layers,
   colour, edges, theme, stage layout, background solid or see-through, alpha, key of another
   screen), `screen delete SCREEN --yes`; `settings` and `settings set
   key=value…` (transitions, the copyright line and CCLI licence, Continuous, the

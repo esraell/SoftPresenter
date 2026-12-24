@@ -400,7 +400,8 @@ impl Show {
         Changes { media: self.live_media == Some(index), ..Changes::default() }
     }
 
-    /// Chooses a live item's source, leaving its playlist reference and settings intact.
+    /// Chooses a live item's source, leaving its playlist reference and settings intact, but for
+    /// one that becomes a phone's or computer's screen: it is new to that, and starts whole.
     pub fn set_media_ndi_source(&mut self, index: usize, source: String, name: String) -> Changes {
         let Some(item) = self.media.get_mut(index) else { return Changes::default() };
         let Some(ndi) = item.ndi.as_mut() else { return Changes::default() };
@@ -408,6 +409,9 @@ impl Show {
             return Changes::default();
         }
         ndi.source = Some(source);
+        if ndi.is_airplay() {
+            item.fit = ndi.first_fit();
+        }
         item.name = name;
         self.media_version = next_version();
         Changes { media: self.live_media == Some(index), ..Changes::default() }
@@ -589,6 +593,25 @@ impl Show {
             }
             _ => Changes::default(),
         }
+    }
+
+    /// Puts another version of a presentation, one that isn't on screen, in place, with the slide
+    /// Next goes on from said by whoever knows where it now is (`slide`): neither the place nor
+    /// the ids of the old slides say it.
+    pub fn replace_presentation_going_on(
+        &mut self,
+        index: usize,
+        presentation: Arc<Presentation>,
+        slide: usize,
+    ) -> Changes {
+        let here = self.cursor.is_some_and(|cursor| cursor.presentation == index);
+        let there = slide < presentation.slide_count();
+        let changes = self.replace_presentation(index, presentation);
+        if here {
+            self.cursor = there.then_some(SlideRef { presentation: index, slide });
+            self.step = self.cursor.and_then(|cursor| self.nth_place(cursor, None));
+        }
+        changes
     }
 
     /// Puts a whole new version of a presentation in place, keeping what is live and the cursor

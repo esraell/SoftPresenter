@@ -117,6 +117,15 @@ pub const SECTIONS: &[Section] = &[
                 &[],
             ),
             line(
+                "ready [PLAYLIST]",
+                &["ready"],
+                &[
+                    "Ready for the service?: checks the screens, the sound, the disk and",
+                    "the playlist's items, files and words, and says what to fix, or All",
+                    "good, and what couldn't be checked. Nothing changes on the screens",
+                ],
+            ),
+            line(
                 "timers | messages | props | macros | audio | menu",
                 &["timers", "messages", "props", "macros", "audio", "menu"],
                 &[],
@@ -297,6 +306,14 @@ pub const SECTIONS: &[Section] = &[
                 &[],
             ),
             line("test bars|grid|white|off", &["test"], &["a test pattern on the audience screens"]),
+            line(
+                "test wall [SCREEN]",
+                &["test"],
+                &[
+                    "the wall test picture on every screen or one: its true edge,",
+                    "middle, size and rate, for lining up an LED wall",
+                ],
+            ),
             line("go SONG [SLIDE]", &["go"], &["put a slide on screen (SONG by name or number; SLIDE from 1)"]),
             line("select SONG", &["select"], &["show a song's slides without putting anything on screen"]),
             line("clear [all|slide|media|props|messages|audio|announcements]", &["clear"], &[]),
@@ -957,11 +974,30 @@ pub const SECTIONS: &[Section] = &[
                 ],
             ),
             line(
-                "songs find --import N…|NAME",
+                "songs find --import N…|NAME [--playlists]",
                 &["songs.find-import"],
                 &[
                     "bring in the new songs of those numbered (or the one named),",
-                    "each into a library of its name; songs already here stay out",
+                    "each into a library of its name; songs already here stay out;",
+                    "--playlists brings all their playlists too, as new playlists",
+                ],
+            ),
+            line(
+                "songs find --report [N] [--names]",
+                &["songs.find-report"],
+                &[
+                    "what the last import brought, what to look at in it and what",
+                    "stayed behind, and why (N: 2 for the one before, 5 at most);",
+                    "--names lists the songs too",
+                ],
+            ),
+            line(
+                "songs find --undo [N]",
+                &["songs.find-undo"],
+                &[
+                    "take that import back: its songs nobody changed or used since,",
+                    "never one on the screens; the others stay and are named, and so",
+                    "do pictures and videos. sp redo puts them back",
                 ],
             ),
             line("libraries", &["libraries"], &["the libraries, with how many songs each has"]),
@@ -1271,10 +1307,12 @@ pub const SECTIONS: &[Section] = &[
                 ],
             ),
             line(
-                "song import FILE.sppack [--skip|--replace|--keep-both]",
+                "song import FILE.sppack [--check|--skip|--replace|--keep-both|--keep-different]",
                 &["song.import-pack", "job"],
                 &[
                     "a song pack's songs; ones already here are skipped unless told",
+                    "(--check only says what is new, different and missing here;",
+                    "--keep-different keeps both of those that are different)",
                     "(a pack with videos goes on in the background: add --wait to",
                     "wait for it, or ask with job N)",
                 ],
@@ -1492,6 +1530,14 @@ pub const SECTIONS: &[Section] = &[
                 &[],
             ),
             line(
+                "screen add stream [NAME]",
+                &["screen.add-stream"],
+                &[
+                    "a screen for the stream, over NDI: the words low on a",
+                    "see-through picture, to lay over the camera",
+                ],
+            ),
+            line(
                 "screen set SCREEN key=value… name= output=display:NAME|window|ndi:NAME|decklink:NAME|",
                 &["screen.set", "screen.set-ndi"],
                 &[
@@ -1500,6 +1546,10 @@ pub const SECTIONS: &[Section] = &[
                     "see-through and premultiplied unless alpha= says; off, solid)",
                     "kind=audience|stage layers=slides,media,… color=#RRGGBB",
                     "edges=L,T,R,B theme=THEME|main layout=STAGE-LAYOUT",
+                    "part=WIDE,HIGH,LEFT,TOP|on|off (only that part of its display,",
+                    "in the display's pixels; the rest is black)",
+                    "picture=whole|fill keep=top|middle|bottom|left|right (a screen",
+                    "of another shape: the whole slide, or filled, and what is kept)",
                     "background=solid|see-through alpha=straight|premultiplied",
                     "key=SCREEN|none (shows that screen's key: white where solid)",
                     "sound=on|off (an NDI screen sends what the app plays; on)",
@@ -1626,6 +1676,27 @@ pub const SECTIONS: &[Section] = &[
                 &[
                     "check for a newer version once a day by itself, or only when",
                     "asked (Check once a day; not in a development build)",
+                ],
+            ),
+            line(
+                "update copies",
+                &["update.copies"],
+                &["the copies of the songs and settings made before updates, numbered"],
+            ),
+            line(
+                "update put-back N --yes",
+                &["update.put-back"],
+                &[
+                    "put copy N back and start again; everything as it is now is copied",
+                    "first (refused while anything is on the screens)",
+                ],
+            ),
+            line(
+                "update go-back --yes",
+                &["update.go-back"],
+                &[
+                    "put the version before this one back in and start again; the songs",
+                    "and settings stay (refused while anything is on the screens)",
                 ],
             ),
         ],
@@ -2169,7 +2240,8 @@ Who may send each:
   there, it may send many more than this column shows: [mcp.md](mcp.md) says which it never may.
 
 \"Some shapes\" means the role may send some of the command's shapes and not others: a playlist by
-its number but not its name, say, or a transition with no direction.
+its number but not its name, say, or a transition with no direction. \"At a Room box\" means it is the
+computer's alone anywhere else.
 ";
 
 /// Who may send a row's command, by its examples: each role its row is open to, marked where only
@@ -2197,8 +2269,9 @@ fn who_may(spec: &Spec) -> Vec<String> {
             continue;
         }
         let said = if spec.opens.password { "Admin" } else { said };
+        let said = if spec.opens.only_at_a_box { format!("{said} (at a Room box)") } else { said.to_owned() };
         let open = examples.iter().filter(|args| decide(Principal::Page { role, via: Via::Password }, args).is_ok());
-        who.push(if open.count() == examples.len() { said.to_owned() } else { format!("{said} (some shapes)") });
+        who.push(if open.count() == examples.len() { said } else { format!("{said} (some shapes)") });
     }
     if examples.iter().any(|args| decide(Principal::Assistant, args).is_ok()) {
         who.push("Assistants".to_owned());
@@ -2271,9 +2344,12 @@ mod tests {
         // prop's or a template's objects and the switcher's sound (`prop link`, `theme link`,
         // `atem audio`), and 5 for the assistants' own controls (`agents`, `agents
         // hold|live-lock|stop|undo`), and 3 for a room let go, taken again and its box's main
-        // computer (`room release|take|main`), less the one that gives the general names (`presentation
-        // …`), which names words, not a shape of its own.
-        assert_eq!(commands, 353, "the help's command lines");
+        // computer (`room release|take|main`), and 2 for an import of songs found (`songs find
+        // --report|--undo`), and 1 for a screen for the stream, and 1 for `ready`, and 1 for the
+        // wall test picture, and 3 for the safety copies (`update copies|put-back|go-back`), less
+        // the one that gives the general names (`presentation …`), which names words, not a shape
+        // of its own.
+        assert_eq!(commands, 361, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

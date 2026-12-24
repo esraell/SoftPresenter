@@ -137,6 +137,10 @@ pub enum ObjectKind {
         /// How the picture sits in the box.
         #[serde(default)]
         scaling: ImageFit,
+        /// Whether the device's sound is heard while the box is on the audience's screens. A box
+        /// from before there was any sound says nothing of it, and stays silent.
+        #[serde(default, skip_serializing_if = "is_false")]
+        sound: bool,
     },
     /// On a stage layout: what one of the audience screens shows, live, scaled into the
     /// object's place. Drawn only on a stage screen (anywhere else it shows nothing, or a
@@ -201,6 +205,8 @@ enum ObjectKindIn {
     Mirror {
         #[serde(default)]
         scaling: ImageFit,
+        #[serde(default)]
+        sound: bool,
     },
     Screen {
         #[serde(default)]
@@ -241,7 +247,7 @@ impl From<ObjectKindIn> for ObjectKind {
             ObjectKindIn::Ndi { source, scaling, quality, sound } => {
                 ObjectKind::Ndi { source, scaling, quality, sound }
             }
-            ObjectKindIn::Mirror { scaling } => ObjectKind::Mirror { scaling },
+            ObjectKindIn::Mirror { scaling, sound } => ObjectKind::Mirror { scaling, sound },
             ObjectKindIn::Screen { screen, corner, label } => ObjectKind::Screen { screen, corner, label },
         }
     }
@@ -383,6 +389,51 @@ fn is_zero_lines(value: &u8) -> bool {
     *value == 0
 }
 
+/// How a screen of another shape than the slides (16:9) shows them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Placing {
+    /// All of the slide shows, as large as fits, in the middle; the rest of the screen is its
+    /// own colour.
+    #[default]
+    Whole,
+    /// The slide fills the screen, keeping its shape; what hangs over is cut off, and this is
+    /// the part that is kept.
+    Fill(Keep),
+}
+
+impl Placing {
+    pub fn is_whole(&self) -> bool {
+        *self == Placing::Whole
+    }
+}
+
+/// Which part of the slide a screen that is filled keeps: along the height of a screen wider
+/// than the slide, along the width of a taller one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Keep {
+    /// The top, or the left.
+    Start,
+    #[default]
+    Middle,
+    /// The bottom, or the right.
+    End,
+}
+
+impl Keep {
+    pub const ALL: [Keep; 3] = [Keep::Start, Keep::Middle, Keep::End];
+
+    /// How much of what is cut off comes off the start (the top, or the left).
+    pub fn share(self) -> f64 {
+        match self {
+            Keep::Start => 0.0,
+            Keep::Middle => 0.5,
+            Keep::End => 1.0,
+        }
+    }
+}
+
 /// How a picture sits in its object's place.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -460,21 +511,23 @@ impl NdiQuality {
 }
 
 /// The name of an NDI source without its computer's: `Camera 1` of `STREAM-PC (Camera 1)`. A name
-/// not in that shape is its own. A capture input's ([`capture_source`]) is its device's name.
+/// not in that shape is its own. A capture input's ([`capture_source`]) is its device's name, and
+/// the AirPlay input's is "AirPlay".
 pub fn ndi_short_name(source: &str) -> &str {
-    if let Some(input) = capture_input(source) {
-        return input.name;
+    match input_kind(source) {
+        InputKind::Device(input) => input.name,
+        InputKind::AirPlay => "AirPlay",
+        InputKind::Network => ndi_parts(source).map_or(source, |(_, short)| short),
     }
-    ndi_parts(source).map_or(source, |(_, short)| short)
 }
 
 /// The computer of an NDI source's name: `STREAM-PC` of `STREAM-PC (Camera 1)`. A capture
-/// input has none: it is on this computer.
+/// input has none (it is on this computer), nor has AirPlay.
 pub fn ndi_computer(source: &str) -> Option<&str> {
-    if capture_input(source).is_some() {
-        return None;
+    match input_kind(source) {
+        InputKind::Device(_) | InputKind::AirPlay => None,
+        InputKind::Network => ndi_parts(source).map(|(computer, _)| computer),
     }
-    ndi_parts(source).map(|(computer, _)| computer)
 }
 
 /// What the source of a capture input (a camera or a capture card on this computer) starts
@@ -506,6 +559,31 @@ pub fn capture_source(how: &str, name: &str, id: &str) -> String {
 pub fn capture_input(source: &str) -> Option<CaptureInput<'_>> {
     let mut parts = source.strip_prefix(CAPTURE)?.splitn(3, '\u{1}');
     Some(CaptureInput { how: parts.next()?, name: parts.next()?, id: parts.next()? })
+}
+
+/// The source of the AirPlay input: the screen an iPhone, iPad or Mac shows through Screen
+/// Mirroring. One device shows its screen at a time, so there is one, whoever's it is. (No NDI
+/// source's name, as [`CAPTURE`] is none.)
+pub const AIRPLAY_SOURCE: &str = "\u{1}mirror";
+
+/// What a video input's source is. Matched whole wherever the kinds differ, so a kind added
+/// is asked about in every such place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputKind<'a> {
+    /// An NDI source on the network, by the name NDI gives it.
+    Network,
+    /// A camera or a capture card on this computer.
+    Device(CaptureInput<'a>),
+    /// An iPhone's, iPad's or Mac's screen ([`AIRPLAY_SOURCE`]).
+    AirPlay,
+}
+
+/// What a source is.
+pub fn input_kind(source: &str) -> InputKind<'_> {
+    if source == AIRPLAY_SOURCE {
+        return InputKind::AirPlay;
+    }
+    capture_input(source).map_or(InputKind::Network, InputKind::Device)
 }
 
 /// An NDI source's name as its computer's and its own: the source's is in the brackets that close
@@ -835,7 +913,7 @@ impl Object {
             name: "AirPlay".to_owned(),
             frame: Some(crate::WHOLE_SLIDE),
             fill: None,
-            kind: ObjectKind::Mirror { scaling: ImageFit::Fit },
+            kind: ObjectKind::Mirror { scaling: ImageFit::Fit, sound: true },
             ..Object::shape(Shape::Rectangle)
         }
     }
@@ -1461,6 +1539,30 @@ impl Copyright {
 }
 
 impl Presentation {
+    /// Gives back the room its lists and words have and don't use. A list made one item at a time
+    /// has room for four after the first: a slide of one box would take the memory of four.
+    pub fn shrink_to_fit(&mut self) {
+        self.groups.shrink_to_fit();
+        for group in &mut self.groups {
+            group.slides.shrink_to_fit();
+            for slide in &mut group.slides {
+                slide.objects.shrink_to_fit();
+                slide.actions.shrink_to_fit();
+                slide.macros.shrink_to_fit();
+                for object in &mut slide.objects {
+                    if let ObjectKind::Text { text, spans, .. } = &mut object.kind {
+                        text.shrink_to_fit();
+                        spans.shrink_to_fit();
+                    }
+                }
+            }
+        }
+        self.arrangements.shrink_to_fit();
+        for arrangement in &mut self.arrangements {
+            arrangement.groups.shrink_to_fit();
+        }
+    }
+
     pub fn slide_count(&self) -> usize {
         self.groups.iter().map(|g| g.slides.len()).sum()
     }
@@ -1850,6 +1952,20 @@ pub struct NdiMedia {
     pub muted: bool,
 }
 
+impl NdiMedia {
+    /// Whether it is the screen of an iPhone, iPad or Mac.
+    pub fn is_airplay(&self) -> bool {
+        self.source.as_deref().is_some_and(|source| input_kind(source) == InputKind::AirPlay)
+    }
+
+    /// How a new one is shown until a person chooses: a camera or an NDI source fills the screen,
+    /// as a video does. The screen of a phone is shown whole: what is at its edges matters, and it
+    /// turns while it is shown.
+    pub fn first_fit(&self) -> ImageFit {
+        if self.is_airplay() { ImageFit::Fit } else { ImageFit::Fill }
+    }
+}
+
 /// What the video does after its last picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1917,6 +2033,7 @@ impl MediaItem {
     pub fn ndi(id: Uuid, name: String, settings: NdiMedia) -> MediaItem {
         MediaItem {
             id,
+            fit: settings.first_fit(),
             ndi: Some(settings),
             fit_by_shape: false,
             ..Self::new(name, std::path::PathBuf::from(format!(".ndi/{id}")))

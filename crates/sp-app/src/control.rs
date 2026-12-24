@@ -2390,10 +2390,28 @@ pub(crate) fn song_import_paths(words: &[String]) -> (Vec<std::path::PathBuf>, s
     };
     let paths = words
         .iter()
-        .filter(|w| !matches!(w.as_str(), "--skip" | "--replace" | "--keep-both" | "--as-written"))
+        .filter(|w| {
+            !matches!(
+                w.as_str(),
+                "--check" | "--skip" | "--replace" | "--keep-both" | "--keep-different" | "--as-written"
+            )
+        })
         .map(std::path::PathBuf::from)
         .collect();
     (paths, mode)
+}
+
+/// Refuses `song import`'s `--check` and `--keep-different` unless every file is a song pack: only a
+/// pack can be looked at, or compared, before it comes in, and `--check` promises that nothing does.
+fn only_for_packs(words: &[String], paths: &[std::path::PathBuf]) -> Result<(), String> {
+    let told = ["--check", "--keep-different"].into_iter().find(|told| words.iter().any(|word| word == told));
+    match (told, paths.iter().find(|path| !crate::pack::is_pack(path))) {
+        (Some(told), Some(other)) => {
+            let name = other.file_name().unwrap_or(other.as_os_str()).to_string_lossy();
+            Err(format!("{told} is for song packs (.sppack), and {name} isn't one. Nothing was imported."))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The app doesn't share the terminal's folder, so a file or folder a command's row takes is sent
@@ -2657,6 +2675,9 @@ What is going on
                                [--timeout SECONDS]  answered once it is so, or refused as timeout
                                (exit 7) when SECONDS (30 unless said, up to 60) are up
   songs | slides SONG | playlists | playlist [NAME] | media | themes | screens
+  ready [PLAYLIST]             Ready for the service?: checks the screens, the sound, the disk and
+                               the playlist's items, files and words, and says what to fix, or All
+                               good, and what couldn't be checked. Nothing changes on the screens
   timers | messages | props | macros | audio | menu
   slides item N [in PLAYLIST]  the slides of a playlist's item N: a song, or a saved Bible passage
   slides SONG --full           every slide with its objects and looks (as slide SONG N), in one go
@@ -2703,6 +2724,8 @@ Running the show
   stage layout delete LAYOUT   at once, as the editor's Delete; undo puts it back
   stage layout rename LAYOUT to NAME | stage layout move LAYOUT up|down|N
   test bars|grid|white|off     a test pattern on the audience screens
+  test wall [SCREEN]           the wall test picture on every screen or one: its true edge,
+                               middle, size and rate, for lining up an LED wall
   go SONG [SLIDE]              put a slide on screen (SONG by name or number; SLIDE from 1)
   select SONG                  show a song's slides without putting anything on screen
   clear [all|slide|media|props|messages|audio|announcements]
@@ -2916,8 +2939,17 @@ Presentations (songs among them), libraries and playlists
                                (Documents, Downloads, Desktop, SoftProjector's folder, and
                                each FOLDER), as Settings › Song files does: lists each,
                                numbered, with its songs new and already here. Nothing comes in
-  songs find --import N…|NAME  bring in the new songs of those numbered (or the one named),
-                               each into a library of its name; songs already here stay out
+  songs find --import N…|NAME [--playlists]
+                               bring in the new songs of those numbered (or the one named),
+                               each into a library of its name; songs already here stay out;
+                               --playlists brings all their playlists too, as new playlists
+  songs find --report [N] [--names]
+                               what the last import brought, what to look at in it and what
+                               stayed behind, and why (N: 2 for the one before, 5 at most);
+                               --names lists the songs too
+  songs find --undo [N]        take that import back: its songs nobody changed or used since,
+                               never one on the screens; the others stay and are named, and so
+                               do pictures and videos. sp redo puts them back
   libraries                    the libraries, with how many songs each has
   library NAME                 list a library's songs
   library open NAME | all      show a library's songs, or all songs
@@ -3022,8 +3054,10 @@ Themes
   song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos]
                                a song pack of the songs (and the playlist), with the themes
                                they set, their pictures and videos, to open on another computer
-  song import FILE.sppack [--skip|--replace|--keep-both]
+  song import FILE.sppack [--check|--skip|--replace|--keep-both|--keep-different]
                                a song pack's songs; ones already here are skipped unless told
+                               (--check only says what is new, different and missing here;
+                               --keep-different keeps both of those that are different)
                                (a pack with videos goes on in the background: add --wait to
                                wait for it, or ask with job N)
   song import FILE.pptx [--as slides|pictures]
@@ -3102,12 +3136,18 @@ Screens and settings
   displays                     the displays connected now (names for screen add … on display)
   decklink                     the DeckLink outputs, their formats and keying (numbered)
   screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic]
+  screen add stream [NAME]     a screen for the stream, over NDI: the words low on a
+                               see-through picture, to lay over the camera
   screen set SCREEN key=value… name= output=display:NAME|window|ndi:NAME|decklink:NAME|
                                automatic|off mode=FORMAT (a DeckLink output's: 1080i59.94…)
                                keyer=off|external|internal (a DeckLink card's keyer: keyed,
                                see-through and premultiplied unless alpha= says; off, solid)
                                kind=audience|stage layers=slides,media,… color=#RRGGBB
                                edges=L,T,R,B theme=THEME|main layout=STAGE-LAYOUT
+                               part=WIDE,HIGH,LEFT,TOP|on|off (only that part of its display,
+                               in the display's pixels; the rest is black)
+                               picture=whole|fill keep=top|middle|bottom|left|right (a screen
+                               of another shape: the whole slide, or filled, and what is kept)
                                background=solid|see-through alpha=straight|premultiplied
                                key=SCREEN|none (shows that screen's key: white where solid)
                                sound=on|off (an NDI screen sends what the app plays; on)
@@ -3172,6 +3212,11 @@ Updates (asked only when told to; closed to remote pages and AI assistants)
   update cancel                stop the download under way and delete what came down
   update daily on|off          check for a newer version once a day by itself, or only when
                                asked (Check once a day; not in a development build)
+  update copies                the copies of the songs and settings made before updates, numbered
+  update put-back N --yes      put copy N back and start again; everything as it is now is copied
+                               first (refused while anything is on the screens)
+  update go-back --yes         put the version before this one back in and start again; the songs
+                               and settings stay (refused while anything is on the screens)
 
 Notices (the list under the status button)
   notices                      the entries: information, trouble and questions, each with its
@@ -3715,6 +3760,7 @@ impl crate::App {
         self.output_test_due = None;
         self.saves_due.clear();
         self.adding_reply_due = None;
+        self.ready_reply_due = None;
         forget_noted();
         self.bringing.reply_due = None;
         let word = args.first().map(|w| w.to_lowercase()).unwrap_or_default();
@@ -3780,6 +3826,7 @@ impl crate::App {
                 self.ctl_named_list("themes", |s| s.theme_names.clone())
             }),
             "screens" => Ok(self.ctl_screens()),
+            "ready" => self.ctl_ready(args.get(1..).unwrap_or_default()),
             "timers" => Ok(self.ctl_timers()),
             "messages" => Ok(self.ctl_messages()),
             "values" => Ok(self.ctl_values()),
@@ -4265,7 +4312,7 @@ impl crate::App {
         // by its device's name.
         let ndi_source = live_media
             .and_then(sp_model::MediaItem::ndi_source)
-            .map(|source| if crate::ndi_in::is_capture(source) { sp_model::ndi_short_name(source) } else { source });
+            .map(|source| if crate::ndi_in::needs_ndi(source) { source } else { sp_model::ndi_short_name(source) });
         let now = std::time::Instant::now();
         let media_seconds_left =
             token.then(|| self.media_countdown(now)?.reading(now).map(|(seconds, _)| seconds)).flatten();
@@ -4498,7 +4545,11 @@ impl crate::App {
     fn change_token(&self, status: &serde_json::Value) -> String {
         let said = without_clocks(status);
         let state = self.running.as_ref().map(|r| &r.home_state);
-        let playlists = state.map(|s| serde_json::to_string(&s.services.list).unwrap_or_default()).unwrap_or_default();
+        // With how its passages are split now: their slides are counted by it.
+        let playlists = state.map_or_else(String::new, |s| {
+            let list = serde_json::to_string(&s.services.list).unwrap_or_default();
+            format!("{list} {:?}", s.bible.splits.state())
+        });
         // The songs change only by being added or replaced, which the show counts.
         let media: Vec<String> = self
             .show
@@ -5177,7 +5228,12 @@ impl crate::App {
                     .notices
                     .answer(id, answer)
                     .ok_or_else(|| format!("Notice {id} isn't a question that takes the answer {answer}."))?;
-                if matches!(what, crate::outside::Waiting::AsWritten(_)) {
+                if matches!(
+                    what,
+                    crate::outside::Waiting::AsWritten(_)
+                        | crate::outside::Waiting::Pack(_)
+                        | crate::outside::Waiting::LookInPack(_)
+                ) {
                     self.only_at_the_computer(crate::remote::policy::AtComputer::ImportSongs)?;
                 }
                 // An assistant's question is the person's, at the computer: never a page's, nor an
@@ -5282,6 +5338,7 @@ impl crate::App {
         let Some(state) = self.running.as_ref().map(|r| &r.home_state) else {
             return Reply::with("", serde_json::json!([]));
         };
+        let size_of = |at: usize| state.screen_sizes.get(at).copied().flatten();
         let shown: Vec<bool> = state.screen_status.iter().map(|(_, shown)| *shown).collect();
         // Scripts read this: in English whatever the window speaks. What each screen is doing
         // was said in the window's language; the key's trouble is said again in English.
@@ -5325,6 +5382,9 @@ impl crate::App {
                 }
                 if let Some(background) = crate::screens::background_words(&state.screens, at) {
                     line.push_str(&format!("; {background}"));
+                }
+                if let Some(picture) = screen.picture_words(size_of(at)) {
+                    line.push_str(&format!("; {picture}"));
                 }
                 if screen.kind == crate::screens::Kind::Audience && !screen.look.voxlive {
                     line.push_str("; no VoxLive captions");
@@ -5380,6 +5440,18 @@ impl crate::App {
                     "background": if see_through.is_some() { "see-through" } else { "solid" },
                     "alpha": see_through.map(crate::screens::Alpha::name),
                     "key_of": key_of,
+                    // How it shows the slide on its own shape, the part kept where it is filled,
+                    // and its size, where that is known.
+                    "picture": if screen.picture.is_whole() { "whole" } else { "fill" },
+                    "keep": match screen.picture {
+                        sp_model::Placing::Whole => None,
+                        sp_model::Placing::Fill(keep) => Some(crate::screens::keep_word(keep, screen.picture_size(size_of(at)))),
+                    },
+                    // The part of its display it uses (null: all of it), as it was given.
+                    "part": screen.used_part().map(|part| serde_json::json!({
+                        "wide": part.wide, "high": part.high, "left": part.left, "top": part.top,
+                    })),
+                    "size": size_of(at).map(|(w, h)| [w, h]),
                     // Whether it shows VoxLive's captions while they are on screen (an audience
                     // screen's switch; a stage screen never does).
                     "voxlive": audience.then_some(screen.look.voxlive),
@@ -5829,7 +5901,10 @@ impl crate::App {
     /// run), and each
     /// source by its page id, its whole name, its short name and its computer. Names only: no
     /// source is received to show its picture. A camera or capture card on this computer isn't
-    /// listed: a page adds only what comes over the network.
+    /// listed: a page adds only what comes over the network, AirPlay with it (its entry says so,
+    /// and `airplay` whether it is on, how a screen is shown and whose is, and `at_once` while a
+    /// box of its own is on the screens: a device let in then shows there with no click,
+    /// and `let_in` at a Room box, whose pages may let one in).
     pub(crate) fn media_inputs(&self) -> serde_json::Value {
         let Some(view) = self.running.as_ref().map(|r| &r.home_state.ndi) else {
             return serde_json::json!({"ndi": "looking", "sources": []});
@@ -5846,19 +5921,28 @@ impl crate::App {
             "looking"
         };
         let sources: Vec<serde_json::Value> = view
-            .sources
-            .iter()
-            .filter(|source| !crate::ndi_in::is_capture(source))
+            .inputs()
+            .filter(|source| !crate::ndi_in::is_device(source))
             .map(|source| {
                 serde_json::json!({
                     "id": crate::ndi_in::page_id(source),
                     "source": source,
                     "name": sp_model::ndi_short_name(source),
                     "computer": sp_model::ndi_computer(source),
+                    "airplay": crate::ndi_in::is_airplay(source),
                 })
             })
             .collect();
-        serde_json::json!({"ndi": ndi, "sources": sources})
+        let airplay = view.airplay.as_ref().map(|airplay| {
+            serde_json::json!({
+                "on": airplay.on,
+                "how": airplay.how(),
+                "device": airplay.device,
+                "at_once": self.live_mirror_wanted(),
+                "let_in": self.remote.shared().is_some_and(|shared| shared.is_room_box()),
+            })
+        });
+        serde_json::json!({"ndi": ndi, "sources": sources, "airplay": airplay})
     }
 
     fn ctl_media(&mut self, args: &[String]) -> Result<Reply, String> {
@@ -5873,7 +5957,7 @@ impl crate::App {
                 let at = crate::control::find_media(self.show.media(), &rest(args, 2))?;
                 // One missing, or that can't be read, isn't shown: said, and the screens stay.
                 let item = &self.show.media()[at];
-                let capture = item.ndi_source().filter(|source| crate::ndi_in::is_capture(source));
+                let capture = item.ndi_source().filter(|source| crate::ndi_in::is_device(source));
                 if let Some(running) = self.running.as_mut()
                     && let Some(why) = running.home_state.media_refusal(item)
                 {
@@ -5946,13 +6030,30 @@ impl crate::App {
             }
             Some("samples") => {
                 self.only_at_the_computer(crate::remote::policy::AtComputer::Samples)?;
-                let job = self.add_sample_backgrounds(|app, job, added| {
-                    let reply = app.samples_reply(&added);
-                    app.answer_brought(job, Ok(reply));
-                })?;
-                let late =
-                    Reply::done("The sample backgrounds are still being copied. They go in as soon as they have been.");
-                let at_quit = Reply::failed("SoftPresenter is quitting, so the sample backgrounds didn't go in.");
+                // As `song import`: the reply waits for them (`bringing`), and when that takes long,
+                // `sp` waits for the job.
+                let number = self.start_job();
+                self.last_job = None;
+                let asked = self.add_sample_backgrounds(move |app, job, added| {
+                    let result = added.map(|added| app.samples_reply(&added));
+                    let said = result.as_ref().map(|reply| reply.text.clone()).map_err(Clone::clone);
+                    app.finish_job(Some(number), said);
+                    app.answer_brought(job, result);
+                });
+                let job = match asked {
+                    Ok(job) => job,
+                    Err(why) => {
+                        self.finish_job(Some(number), Err(why.clone()));
+                        return Err(why);
+                    }
+                };
+                let late = Reply::with(
+                    "The sample backgrounds are still being copied. They go in as soon as they have been.",
+                    serde_json::json!({ "job": number, "run": self.run_word, "wait": true }),
+                );
+                let why = "SoftPresenter is quitting, so the sample backgrounds didn't go in.";
+                self.bringing.told_at_quit(job, why);
+                let at_quit = Reply::failed(why);
                 self.bringing.reply_due =
                     Some(crate::bringing::Due { job, page_waits: true, late: late.clone(), at_quit });
                 Ok(late)
@@ -6479,12 +6580,17 @@ impl crate::App {
             Some("import") => {
                 self.only_at_the_computer(crate::remote::policy::AtComputer::ImportSongs)?;
                 // Song packs: what to do with songs the library has already (skip, unless told).
-                let same = if args.iter().any(|w| w == "--replace") {
-                    crate::pack::Same::Replace
-                } else if args.iter().any(|w| w == "--keep-both") {
-                    crate::pack::Same::KeepBoth
+                let has = |word: &str| args.iter().any(|w| w == word);
+                let who = if has("--check") {
+                    crate::pack_look::Asked::Look
+                } else if has("--replace") {
+                    crate::pack_look::Asked::All(crate::pack::Same::Replace)
+                } else if has("--keep-both") {
+                    crate::pack_look::Asked::All(crate::pack::Same::KeepBoth)
+                } else if has("--keep-different") {
+                    crate::pack_look::Asked::Different
                 } else {
-                    crate::pack::Same::Skip
+                    crate::pack_look::Asked::All(crate::pack::Same::Skip)
                 };
                 // `--as slides` or `--as pictures`: how presentation files come in (otherwise as
                 // each kind was last brought in).
@@ -6502,6 +6608,7 @@ impl crate::App {
                 if paths.is_empty() {
                     return Err("song import FILE…".to_owned());
                 }
+                only_for_packs(&words, &paths)?;
                 if options.any() && paths.iter().any(|path| crate::pack::is_pack(path)) {
                     return Err("--playlist, --name and --theme aren't for song packs: import a pack on its own.".to_owned());
                 }
@@ -6513,7 +6620,7 @@ impl crate::App {
                 let mut any_in = false;
                 for path in packs {
                     let before = self.last_job.take();
-                    let said = self.open_pack(path, Some(same), library).said();
+                    let said = self.open_pack(path, who, library).said();
                     let came_in = said.is_ok();
                     any_in |= came_in;
                     let said = said.unwrap_or_else(|problem| problem);
@@ -6989,6 +7096,26 @@ pub(crate) fn setting_value(field: &serde_json::Value, key: &str, typed: &str) -
 
 #[cfg(test)]
 mod tests {
+    /// `song import --check` and `--keep-different` bring in nothing of a file that is no pack, alone
+    /// or among packs.
+    #[test]
+    fn only_a_song_pack_is_looked_at_before_it_comes_in() {
+        let refused = |words: &[&str]| {
+            let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+            super::only_for_packs(&words, &super::song_import_paths(&words).0).err()
+        };
+        assert_eq!(
+            refused(&["notes.txt", "--check"]).as_deref(),
+            Some("--check is for song packs (.sppack), and notes.txt isn't one. Nothing was imported.")
+        );
+        assert!(
+            refused(&["--keep-different", "Sunday.sppack", "songs"]).is_some_and(|why| why.contains("songs isn't"))
+        );
+        assert_eq!(refused(&["--check", "Sunday.sppack", "Evening.SPPACK"]), None);
+        assert_eq!(refused(&["--keep-different", "Sunday.sppack"]), None);
+        assert_eq!(refused(&["notes.txt", "--replace"]), None);
+    }
+
     /// `songs` asks the disk about each song's file once, and marks the one that changed in its
     /// words and in its data.
     #[test]
@@ -7714,6 +7841,7 @@ mod tests {
             ("timelychurch", false),
             ("themes", false),
             ("screens", false),
+            ("ready", false),
             ("timers", false),
             ("values", false),
             ("sources", false),

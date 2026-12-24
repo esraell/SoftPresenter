@@ -138,6 +138,9 @@ pub struct Opens {
     /// A room phone may send it to a Room box, never to an ordinary computer room phones have
     /// joined (`App::refused_at_a_room_box`): the media there is the church's own.
     pub room_at_a_box: bool,
+    /// Whichever pages and devices may send it, they may to a Room box alone, where nobody sits at
+    /// the computer; anywhere else it is the computer's (`App::refused_at_a_room_box`).
+    pub only_at_a_box: bool,
     /// A program paired to read may send it: it only reads, asks nothing of the internet, starts
     /// no job and reads none of the computer's folders.
     pub read: bool,
@@ -503,7 +506,14 @@ const fn row(id: &'static str, area: Area, words: &'static [&'static str], acces
         since: SINCE,
         logs: None,
         logged: false,
-        opens: Opens { room: false, room_at_a_box: false, read: false, password: false, by_number: false },
+        opens: Opens {
+            room: false,
+            room_at_a_box: false,
+            only_at_a_box: false,
+            read: false,
+            password: false,
+            by_number: false,
+        },
         run: None,
         song_as_is: false,
         at_a_box: AtABox::Nothing,
@@ -569,6 +579,11 @@ impl Spec {
     /// Open to room phones at a Room box alone (see [`Opens::room_at_a_box`]).
     const fn room_at_a_box(self) -> Self {
         Spec { opens: Opens { room: true, room_at_a_box: true, ..self.opens }, ..self }
+    }
+
+    /// The computer's own but at a Room box (see [`Opens::only_at_a_box`]).
+    const fn only_at_a_box(self) -> Self {
+        Spec { opens: Opens { only_at_a_box: true, ..self.opens }, ..self }
     }
 
     /// Open to room phones (see [`Opens::room`]).
@@ -864,6 +879,10 @@ const SCREEN_KEYS: &[Key] = &[
     Key { key: "layers", value: ANY_WORD },
     Key { key: "color", value: COLOUR },
     Key { key: "edges", value: ANY_WORD },
+    // For a screen that uses a part of its display, or is of another shape than the slides.
+    Key { key: "part", value: ANY_WORD },
+    Key { key: "picture", value: Param::Choice { key: "picture", values: &["whole", "fill"] } },
+    Key { key: "keep", value: Param::Choice { key: "keep", values: &["top", "middle", "bottom", "left", "right"] } },
     Key { key: "theme", value: ANY_WORD },
     Key { key: "layout", value: ANY_WORD },
     Key { key: "background", value: Param::Choice { key: "background", values: &["solid", "see-through"] } },
@@ -1043,6 +1062,12 @@ pub const CATALOG: &[Spec] = &[
         .read()
         .says("Each screen and what it is doing.")
         .ex(&["screens"]),
+    row("ready", Show, &["ready"], Read, NotButtons)
+        .read()
+        .params(&[Param::Optional(&PLAYLIST)])
+        .says("Whether all is well for the service: the screens, the sound, a playlist's files and words, and saving.")
+        .since(UNRELEASED)
+        .ex(&["ready", "ready Sunday"]),
     row("timers", Timers, &["timers"], Read, Everyone).read().room().says("The timers.").ex(&["timers"]),
     row("messages", Messages, &["messages"], Read, Everyone).read().room().says("The messages.").ex(&["messages"]),
     row("props", Props, &["props"], Read, Everyone).read().room().says("The props.").ex(&["props"]),
@@ -1308,12 +1333,15 @@ pub const CATALOG: &[Spec] = &[
     row("test", Screens, &["test"], Live, Everyone).beside()
         .runs(&SCREEN_ROWS)
         .room()
-        .params(&[Param::Choice {
-            key: "pattern",
-            values: &["bars", "grid", "white", "off", "colorbars", "colourbars"],
-        }])
-        .says("A test pattern on the audience screens, or none.")
-        .ex(&["test bars", "test off"]),
+        .params(&[
+            Param::Choice {
+                key: "pattern",
+                values: &["bars", "grid", "white", "wall", "off", "colorbars", "colourbars"],
+            },
+            Param::Optional(&SCREEN),
+        ])
+        .says("A test pattern on the audience screens, the wall test picture on every screen or one, or none.")
+        .ex(&["test bars", "test wall", "test wall Main", "test off"]),
     row("go", Show, &["go"], Live, Everyone).shows()
         .runs(&SHOW)
         .room()
@@ -1407,7 +1435,7 @@ pub const CATALOG: &[Spec] = &[
     row("inputs", Media, &["inputs"], Read, Everyone)
         .room()
         .since(UNRELEASED)
-        .says("The video inputs to add: NDI sources on the network, then this computer's cameras and capture cards.")
+        .says("The video inputs to add: NDI sources on the network, this computer's cameras and capture cards, and AirPlay.")
         .ex(&["inputs"]),
     row("media.input.add", Media, &["media", "input", "add"], Prepare, NotButtons)
         .room()
@@ -2811,10 +2839,30 @@ pub const CATALOG: &[Spec] = &[
         .says("Look for songbooks, libraries and song files on this computer; nothing comes in.")
         .ex(&["songs find", "songs find --in hymns"]),
     row("songs.find-import", Import, &["songs", "find"], Prepare, Computer)
-        .params(&[Param::Words { key: "--import", most: usize::MAX }])
+        .params(&[
+            Param::Words { key: "--import", most: usize::MAX },
+            Param::Optional(&Param::Flag { word: "--playlists" }),
+        ])
         .finishes(Job)
         .says("Bring in the new songs of those found, each into a library of its name.")
-        .ex(&["songs find --import 1 2"]),
+        .ex(&["songs find --import 1 2", "songs find --import 1 --playlists"]),
+    // The window's card has the last import's; the others kept are for `sp` alone.
+    row("songs.find-report", Import, &["songs", "find"], Read, Computer)
+        .params(&[
+            Param::Flag { word: "--report" },
+            Param::Optional(&Param::Words { key: "N", most: 1 }),
+            Param::Optional(&Param::Flag { word: "--names" }),
+        ])
+        .finishes(Job)
+        .since(UNRELEASED)
+        .says("What the last import of songs found brought, what to look at and what stayed behind.")
+        .ex(&["songs find --report", "songs find --report 2 --names"]),
+    row("songs.find-undo", Import, &["songs", "find"], Remove, Computer)
+        .params(&[Param::Flag { word: "--undo" }, Param::Optional(&Param::Words { key: "N", most: 1 })])
+        .finishes(Job)
+        .since(UNRELEASED)
+        .says("Take that import back: the songs nobody changed or used since.")
+        .ex(&["songs find --undo"]),
     row("libraries", Songs, &["libraries"], Read, Everyone)
         .read()
         .room()
@@ -3402,11 +3450,11 @@ pub const CATALOG: &[Spec] = &[
     row("song.import-pack", Import, &["song", "import"], Prepare, Computer)
         .params(&[
             Param::File { key: "file", exists: true },
-            Param::Optional(&Param::Choice { key: "same", values: &["--skip", "--replace", "--keep-both"] }),
+            Param::Optional(&Param::Choice { key: "same", values: &["--check", "--skip", "--replace", "--keep-both", "--keep-different"] }),
         ])
         .finishes(Job)
         .says("A song pack's songs; ones already here are skipped unless told.")
-        .ex(&["song import grace.sppack --keep-both"]),
+        .ex(&["song import grace.sppack --keep-both", "song import grace.sppack --check"]),
     row("job", Import, &["job"], Read, Everyone)
         .room()
         .params(&[Param::Number { key: "job", min: 1.0, max: f64::MAX, unit: Unit::Place }])
@@ -3821,6 +3869,14 @@ pub const CATALOG: &[Spec] = &[
         .finishes(Output)
         .says("A new screen sent over NDI.")
         .ex(&["screen add audience Stream on ndi Stream"]),
+    // Over NDI too, so with the same rights.
+    row("screen.add-stream", Screens, &["screen", "add"], Setup, Computer)
+        .since(UNRELEASED)
+        .runs(&SCREEN_ROWS)
+        .params(&[Param::Choice { key: "kind", values: &["stream"] }, Param::Optional(&TITLE)])
+        .finishes(Output)
+        .says("A screen for the stream, sent over NDI: the words low on a see-through picture, to lay over the camera.")
+        .ex(&["screen add stream", "screen add stream Sunday"]),
     row("screen.set", Screens, &["screen", "set"], Setup, NotButtons)
         .runs(&SCREEN_ROWS)
         .params(&[SCREEN, Param::Settings { keys: SCREEN_KEYS }])
@@ -3992,6 +4048,21 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Check for a newer version once a day by itself, or only when asked.")
         .ex(&["update daily on", "update daily off"]),
+    // The copies made before updates, and going back (Settings › About).
+    row("update.copies", Updates, &["update", "copies"], Read, Computer)
+        .since(UNRELEASED)
+        .says("The copies of the songs, playlists, themes and settings made before updates, numbered, newest first.")
+        .ex(&["update copies"]),
+    row("update.put-back", Updates, &["update", "put-back"], Machine, Computer)
+        .params(&[Param::Number { key: "copy", min: 1.0, max: f64::MAX, unit: Unit::Place }, YES])
+        .since(UNRELEASED)
+        .says("Put one of those copies back and start again, everything as it is now copied first; refused while anything is on the screens.")
+        .ex(&["update put-back 1 --yes"]),
+    row("update.go-back", Updates, &["update", "go-back"], Machine, Computer)
+        .params(&[YES])
+        .since(UNRELEASED)
+        .says("Put the version before this one back in and start again, the songs and settings staying; refused while anything is on the screens.")
+        .ex(&["update go-back --yes"]),
     // Notices.
     row("notices", Settings, &["notices"], Read, Everyone)
         .read()
@@ -4003,11 +4074,15 @@ pub const CATALOG: &[Spec] = &[
         .params(&[Param::Name { key: "notice", of: Kind::Notice }, Param::Words { key: "answer", most: 1 }])
         .says("Answer a question, as its button does.")
         .ex(&["notices answer 1 outside:reload", "notices answer 1 drop:add"]).seen(Seen::Always),
-    // Letting a device show its screen is decided at the computer.
-    row("notices.answer-mirror", Settings, &["notices", "answer"], Configure, Computer)
+    // Letting a device show its screen is decided at the computer; at a Room box, where nobody
+    // sits, by its pages. With an AirPlay box on the screens the picture is seen at once.
+    // (Without `.room_at_a_box()` it is the box's admin's alone, not all its phones'.)
+    row("notices.answer-mirror", Settings, &["notices", "answer"], Configure, NotButtons)
+        .only_at_a_box()
+        .room_at_a_box()
         .params(&[Param::Name { key: "notice", of: Kind::Notice }, Param::Words { key: "answer", most: 1 }])
         .says("Let a device show its screen, or not, as the question's button does.")
-        .ex(&["notices answer 1 mirror:allow"]),
+        .ex(&["notices answer 1 mirror:allow"]).seen(Seen::Always),
     // Reading the saved sign-ins again may have the computer ask the person at it first.
     row("notices.answer-keychain", Settings, &["notices", "answer"], Machine, Computer)
         .params(&[

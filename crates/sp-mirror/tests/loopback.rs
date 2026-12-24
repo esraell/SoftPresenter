@@ -20,6 +20,7 @@ use std::net::{Ipv4Addr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aes::cipher::{KeyIvInit, StreamCipher};
@@ -45,6 +46,12 @@ fn ffmpeg() -> Option<PathBuf> {
 
 /// A picture as it came out on standard output.
 struct Shown {
+    /// 1 RGBA, 2 two planes, 3 still coded.
+    kind: u32,
+    /// The sender's time for it, in nanoseconds.
+    stamp: u64,
+    /// The message itself, for a picture still coded.
+    coded: Vec<u8>,
     width: u32,
     height: u32,
     session: u32,
@@ -59,12 +66,20 @@ struct Helper {
     stdin: Option<ChildStdin>,
     events: Receiver<serde_json::Value>,
     pictures: Receiver<Shown>,
+    sounds: Receiver<sound::Heard>,
+    /// While a test holds this, nothing is read: SoftPresenter stands still.
+    reading: Arc<Mutex<()>>,
     control: u16,
     video: u16,
 }
 
 impl Helper {
     fn start(ask: bool, ffmpeg: Option<PathBuf>) -> Helper {
+        Helper::start_for(ask, ffmpeg, "rgba")
+    }
+
+    /// The program told which pictures to give.
+    fn start_for(ask: bool, ffmpeg: Option<PathBuf>, pictures: &str) -> Helper {
         let mut child = Command::new(env!("CARGO_BIN_EXE_softpresenter-mirror"))
             .args(["--port", "0", "--ffmpeg"])
             .arg(ffmpeg.unwrap_or_else(|| PathBuf::from("no-ffmpeg-here")))
@@ -76,8 +91,11 @@ impl Helper {
             .spawn()
             .unwrap();
         let mut stdin = child.stdin.take().unwrap();
-        writeln!(stdin, r#"{{"hello":{{"name":"Test Receiver","device_id":"AA:BB:CC:DD:EE:01","ask":{ask}}}}}"#)
-            .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"hello":{{"name":"Test Receiver","device_id":"AA:BB:CC:DD:EE:01","ask":{ask},"pictures":"{pictures}"}}}}"#
+        )
+        .unwrap();
         let (say, events) = channel();
         let stderr = child.stderr.take().unwrap();
         std::thread::spawn(move || {
@@ -95,28 +113,75 @@ impl Helper {
             }
         });
         let (show, pictures) = channel();
+        let (sing, sounds) = channel();
         let mut stdout = child.stdout.take().unwrap();
+        let reading = Arc::new(Mutex::new(()));
+        let may_read = Arc::clone(&reading);
         std::thread::spawn(move || {
+            // A picture that comes in parts: its header, and its bytes so far.
+            let mut open: Option<([u8; 32], Vec<u8>)> = None;
             loop {
-                let mut header = [0_u8; 16];
+                drop(may_read.lock());
+                let mut header = [0_u8; 32];
                 if stdout.read_exact(&mut header).is_err() {
                     break;
                 }
-                assert_eq!(&header[..4], b"SPMP");
+                if header[7] & 0x80 != 0 {
+                    header[7] &= 0x7f;
+                    open = Some((header, Vec::new()));
+                    continue;
+                }
+                let mut whole = None;
+                if header[4] == 32 {
+                    let (of, bytes) = open.as_mut().expect("a part follows its picture's header");
+                    let (at, len) = (bytes.len(), u32::from_le_bytes(header[20..24].try_into().unwrap()) as usize);
+                    assert!(len <= 64 * 1024 && of[16..20] == header[16..20]);
+                    bytes.resize(at + len, 0);
+                    if stdout.read_exact(&mut bytes[at..]).is_err() {
+                        break;
+                    }
+                    if bytes.len() < u32::from_le_bytes(of[20..24].try_into().unwrap()) as usize {
+                        continue;
+                    }
+                    let (of, bytes) = open.take().unwrap();
+                    header = of;
+                    whole = Some(bytes);
+                }
+                assert_eq!(&header[..4], b"SPM2");
                 let number = |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().unwrap());
-                let (width, height, session) = (number(4), number(8), number(12));
-                let mut bytes = vec![0_u8; width as usize * height as usize * 4];
-                if stdout.read_exact(&mut bytes).is_err() {
+                let (kind, width, height, session) = (number(4), number(8), number(12), number(16));
+                let came = whole.is_some();
+                let mut bytes = whole.unwrap_or_else(|| vec![0_u8; number(20) as usize]);
+                let pixels = width as usize * height as usize;
+                match kind {
+                    1 => assert_eq!(bytes.len(), pixels * 4),
+                    2 => assert_eq!(bytes.len(), pixels * 3 / 2),
+                    16 => assert_eq!((width, height, bytes.len() % 8), (44_100, 2, 0)),
+                    _ => assert_eq!(kind, 3),
+                }
+                if !came && stdout.read_exact(&mut bytes).is_err() {
                     break;
                 }
                 let at = Instant::now();
-                let varied = bytes.chunks(4).any(|pixel| pixel[..3] != bytes[..3]);
-                if show.send(Shown { width, height, session, at, varied }).is_err() {
+                if kind == 16 {
+                    let stamp = u64::from_le_bytes(header[24..].try_into().unwrap());
+                    if sing.send(sound::Heard::new(stamp, session, at, &bytes)).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                let varied = match kind {
+                    1 => bytes.chunks(4).any(|pixel| pixel[..3] != bytes[..3]),
+                    _ => bytes.iter().any(|byte| *byte != bytes[0]),
+                };
+                let stamp = u64::from_le_bytes(header[24..].try_into().unwrap());
+                let coded = if kind == 3 { bytes } else { Vec::new() };
+                if show.send(Shown { kind, stamp, coded, width, height, session, at, varied }).is_err() {
                     break;
                 }
             }
         });
-        let mut helper = Helper { child, stdin: Some(stdin), events, pictures, control: 0, video: 0 };
+        let mut helper = Helper { child, stdin: Some(stdin), events, pictures, sounds, reading, control: 0, video: 0 };
         let listening = helper.expect("listening");
         // Never announced, in any test.
         assert_eq!(listening["announced"], false);
@@ -195,6 +260,17 @@ struct Sender {
 impl Sender {
     fn connect(port: u16) -> Sender {
         let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        stream.set_read_timeout(Some(WAIT * 3)).unwrap();
+        Sender { stream, cseq: 0 }
+    }
+
+    /// From another address of this computer's.
+    #[cfg(not(target_os = "macos"))]
+    fn connect_from(address: Ipv4Addr, port: u16) -> Sender {
+        let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        socket.bind(&std::net::SocketAddr::from((address, 0)).into()).unwrap();
+        socket.connect(&std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, port)).into()).unwrap();
+        let stream = TcpStream::from(socket);
         stream.set_read_timeout(Some(WAIT * 3)).unwrap();
         Sender { stream, cseq: 0 }
     }
@@ -391,6 +467,17 @@ fn wide_hevc() -> Clip {
 struct VideoOut {
     stream: TcpStream,
     cipher: ctr::Ctr128BE<aes::Aes128>,
+    /// How many pictures were sent: each is stamped a quarter of a second after the last.
+    sent: u64,
+    /// The next picture's own time instead, in nanoseconds on the sender's clock.
+    time: Option<u64>,
+}
+
+/// The time the sender puts on its picture of this number, as it writes it (seconds, then a
+/// fraction of 2^32) and in nanoseconds.
+fn stamp(picture: u64) -> (u64, u64) {
+    let (seconds, quarters) = (50 + picture / 4, picture % 4);
+    ((seconds << 32) | (quarters << 30), seconds * 1_000_000_000 + quarters * 250_000_000)
 }
 
 impl VideoOut {
@@ -407,13 +494,20 @@ impl VideoOut {
         };
         let (key, iv) = (derive("AirPlayStreamKey"), derive("AirPlayStreamIV"));
         let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-        VideoOut { stream, cipher: ctr::Ctr128BE::<aes::Aes128>::new(&key.into(), &iv.into()) }
+        VideoOut { stream, cipher: ctr::Ctr128BE::<aes::Aes128>::new(&key.into(), &iv.into()), sent: 0, time: None }
     }
 
     fn packet(&mut self, kind: u8, width: u32, height: u32, payload: &[u8]) {
         let mut header = [0_u8; 128];
         header[..4].copy_from_slice(&(payload.len() as u32).to_le_bytes());
         header[4] = kind;
+        if kind == 0 {
+            let written = self.time.map_or(stamp(self.sent).0, |time| {
+                ((time / 1_000_000_000) << 32) | (((time % 1_000_000_000) << 32) / 1_000_000_000)
+            });
+            header[8..16].copy_from_slice(&written.to_le_bytes());
+            self.sent += 1;
+        }
         for at in [16, 40, 56] {
             header[at..at + 4].copy_from_slice(&(width as f32).to_le_bytes());
             header[at + 4..at + 8].copy_from_slice(&(height as f32).to_le_bytes());
@@ -483,6 +577,7 @@ fn play(helper: &Helper, video: &mut VideoOut, clip: &Clip, session: u32, gap: D
         });
         assert_eq!((shown.width, shown.height, shown.session), (clip.width, clip.height, session));
         assert!(shown.varied, "the picture is one flat colour");
+        assert_eq!(shown.stamp, stamp(video.sent - 1).1, "the sender's time stays with its picture");
         delays.push(shown.at.duration_since(sent).as_secs_f64() * 1000.0);
         std::thread::sleep(gap.saturating_sub(sent.elapsed()));
     }
@@ -508,6 +603,9 @@ macro_rules! need_ffmpeg {
         }
     };
 }
+
+#[path = "loopback/sound.rs"]
+mod sound;
 
 #[test]
 fn a_sender_is_asked_about_then_mirrors_turns_and_stops() {
@@ -564,6 +662,226 @@ fn hevc_pictures_are_shown_too() {
     let mut video = VideoOut::connect(port, &key, 77);
     let delays = play(&helper, &mut video, &wide_hevc(), id, Duration::from_millis(33));
     println!("    320x180 HEVC: median {:.1} ms from sent to shown", median(&delays));
+}
+
+/// A Room box asks for a video's two planes, which its display shows as they are.
+#[test]
+fn a_room_box_gets_two_planes_and_through_a_turn_too() {
+    let ffmpeg = need_ffmpeg!();
+    let helper = Helper::start_for(false, Some(ffmpeg), "nv12");
+    let mut sender = Sender::connect(helper.control);
+    let (ekey, key) = sender.begin(5);
+    sender.setup_session(&ekey, "A phone");
+    assert_eq!(sender.answer().unwrap().0, 200);
+    let id = helper.expect("connected")["id"].as_u64().unwrap() as u32;
+    let port = sender.setup_streams(77);
+    let mut video = VideoOut::connect(port, &key, 77);
+    play(&helper, &mut video, &wide(), id, Duration::from_millis(10));
+    play(&helper, &mut video, &tall(), id, Duration::from_millis(10));
+}
+
+/// A Raspberry Pi 4 asks for the pictures as they were coded, for its own decoder: each whole,
+/// in order, none left out, the parameter sets in front of the first. No FFmpeg is needed for
+/// a size that decoder takes.
+#[test]
+fn a_pi_4_gets_every_coded_picture_in_order() {
+    let helper = Helper::start_for(false, None, "h264");
+    let mut sender = Sender::connect(helper.control);
+    let (ekey, key) = sender.begin(5);
+    sender.setup_session(&ekey, "A phone");
+    assert_eq!(sender.answer().unwrap().0, 200);
+    let id = helper.expect("connected")["id"].as_u64().unwrap() as u32;
+    let port = sender.setup_streams(77);
+    let mut video = VideoOut::connect(port, &key, 77);
+    let clip = wide();
+    video.settings(&clip);
+    clip.pictures.iter().for_each(|picture| video.picture(picture));
+    for (n, picture) in clip.pictures.iter().enumerate() {
+        let shown = helper.pictures.recv_timeout(WAIT).unwrap();
+        assert_eq!((shown.kind, shown.width, shown.height, shown.session), (3, 320, 180, id));
+        assert_eq!(shown.stamp, stamp(n as u64).1);
+        let sets = if n == 0 { clip.parameter_sets.as_slice() } else { &[] };
+        let coded: Vec<u8> =
+            sets.iter().chain(picture).flat_map(|unit| [&[0, 0, 0, 1], unit.as_slice()].concat()).collect();
+        assert_eq!(shown.coded, coded, "picture {n}");
+    }
+}
+
+/// The phone's network drops: its connections stay open and nothing comes. The session ends
+/// within seconds, so the room is not left looking at a picture that stands still.
+#[test]
+fn a_sender_that_goes_silent_is_let_go_within_seconds() {
+    let helper = Helper::start(false, None);
+    let mut sender = Sender::connect(helper.control);
+    let (ekey, key) = sender.begin(6);
+    sender.setup_session(&ekey, "Out of reach");
+    assert_eq!(sender.answer().unwrap().0, 200);
+    let port = sender.setup_streams(5);
+    let mut video = VideoOut::connect(port, &key, 5);
+    // A still screen: only the reports beside the pictures come, for longer than the limit.
+    let still = Instant::now();
+    while still.elapsed() < Duration::from_secs(8) {
+        video.report();
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert!(helper.events.try_iter().all(|event| event["event"] != "stopped"), "a still screen is no lost one");
+    let silent = Instant::now();
+    helper.expect("stopped");
+    assert!(silent.elapsed() < Duration::from_secs(9), "it took {:?}", silent.elapsed());
+    drop((sender, video));
+}
+
+/// FFmpeg leaves out what it can't decode, in the middle of a moving picture: every picture
+/// after has its own time straight away, not that of one before.
+#[test]
+fn pictures_that_cannot_be_decoded_do_not_shift_the_others_times() {
+    let helper = Helper::start(false, Some(need_ffmpeg!()));
+    let mut sender = Sender::connect(helper.control);
+    let (ekey, key) = sender.begin(5);
+    sender.setup_session(&ekey, "A phone");
+    assert_eq!(sender.answer().unwrap().0, 200);
+    let port = sender.setup_streams(77);
+    let mut video = VideoOut::connect(port, &key, 77);
+    let clip = wide();
+    video.settings(&clip);
+    for round in 0..3 {
+        for picture in &clip.pictures {
+            video.picture(picture);
+            let shown = helper.pictures.recv_timeout(WAIT).unwrap();
+            assert_eq!(shown.stamp, stamp(video.sent - 1).1, "round {round}");
+        }
+        // A picture's first byte, and nothing of one behind it.
+        (0..40).for_each(|_| video.picture(&[vec![0x41, 0xff, 0xff, 0xff]]));
+    }
+    // None of those came out as a picture.
+    assert!(helper.pictures.recv_timeout(Duration::from_millis(300)).is_err());
+}
+
+/// The first picture's time on the sender's clock, where a test gives them their real times.
+const FIRST: u64 = 50_000_000_000;
+
+/// Sends thirty pictures a second for eight seconds, `hold` in the middle of it, and gives how
+/// late each came out: when, in seconds after it was let go again, and by how many milliseconds.
+fn through_a_stall(ffmpeg: PathBuf, kind: &str, hold: impl FnOnce(&Helper)) -> Vec<(f64, f64)> {
+    let helper = Helper::start_for(false, Some(ffmpeg), kind);
+    let mut sender = Sender::connect(helper.control);
+    let (ekey, key) = sender.begin(6);
+    sender.setup_session(&ekey, "A steady sender");
+    assert_eq!(sender.answer().unwrap().0, 200);
+    let port = sender.setup_streams(5);
+    let mut video = VideoOut::connect(port, &key, 5);
+    let clip = wide();
+    video.settings(&clip);
+    let began = Instant::now();
+    let sending = std::thread::spawn(move || {
+        for n in 0..240_u64 {
+            let due = Duration::from_micros(n * 1_000_000 / 30);
+            std::thread::sleep((began + due).saturating_duration_since(Instant::now()));
+            video.time = Some(FIRST + due.as_nanos() as u64);
+            video.picture(&clip.pictures[n as usize % clip.pictures.len()]);
+        }
+        video
+    });
+    std::thread::sleep(Duration::from_millis(2500));
+    hold(&helper);
+    let again = Instant::now();
+    let _video = sending.join().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let came: Vec<Shown> = helper.pictures.try_iter().collect();
+    assert_eq!(came.last().unwrap().stamp / 1_000_000, (FIRST + 239 * 1_000_000_000 / 30) / 1_000_000, "the last one");
+    assert!(came[0].stamp >= FIRST && came.windows(2).all(|two| two[0].stamp < two[1].stamp), "each its own time");
+    while let Ok(event) = helper.events.try_recv() {
+        println!("    {event}");
+    }
+    came.iter()
+        .map(|shown| {
+            let due = began + Duration::from_nanos(shown.stamp - FIRST);
+            let after = shown.at.saturating_duration_since(again).as_secs_f64();
+            (after, shown.at.saturating_duration_since(due).as_secs_f64() * 1e3)
+        })
+        .filter(|(after, _)| *after > 0.0)
+        .collect()
+}
+
+/// How many of these came more than 300 ms late, and the middle one's lateness once a second
+/// has gone by.
+fn after_a_stall(kind: &str, came: &[(f64, f64)]) -> (usize, f64) {
+    let late = came.iter().filter(|(_, late)| *late > 300.0).count();
+    let mut later: Vec<f64> = came.iter().filter(|(after, _)| *after > 1.0).map(|(_, late)| *late).collect();
+    later.sort_by(f64::total_cmp);
+    let middle = later[later.len() / 2];
+    println!("    {kind}: {} came after the stall, {late} of them late; {middle:.0} ms a second later", came.len());
+    (late, middle)
+}
+
+/// The FFmpeg, with its process number written down, so a test can make it stand still.
+#[cfg(unix)]
+struct Told {
+    folder: PathBuf,
+}
+
+#[cfg(unix)]
+impl Told {
+    fn new(ffmpeg: &std::path::Path, name: &str) -> Told {
+        use std::os::unix::fs::PermissionsExt;
+        let told = Told { folder: std::env::temp_dir().join(format!("sp-mirror-{name}-{}", std::process::id())) };
+        std::fs::create_dir_all(&told.folder).unwrap();
+        let number = told.folder.join("number");
+        let words = format!("#!/bin/sh\necho $$ > '{}'\nexec '{}' \"$@\"\n", number.display(), ffmpeg.display());
+        std::fs::write(told.path(), words).unwrap();
+        std::fs::set_permissions(told.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        told
+    }
+
+    fn path(&self) -> PathBuf {
+        self.folder.join("told")
+    }
+
+    /// Stops the one started last, or lets it go on.
+    fn signal(&self, name: &str) {
+        let number = std::fs::read_to_string(self.folder.join("number")).unwrap();
+        assert!(Command::new("kill").args([name, number.trim()]).status().unwrap().success());
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Told {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// FFmpeg stands still for three seconds (a computer with far too much to do): what waited goes
+/// through it, but the room is not shown three seconds of the past.
+#[test]
+#[cfg(unix)]
+fn a_stall_in_decoding_costs_a_jerk_and_not_a_delay() {
+    let told = Told::new(&need_ffmpeg!(), "stall");
+    let came = through_a_stall(told.path(), "nv12", |_| {
+        told.signal("-STOP");
+        std::thread::sleep(Duration::from_secs(3));
+        told.signal("-CONT");
+    });
+    let (late, middle) = after_a_stall("nv12", &came);
+    assert!(late <= 8, "{late} pictures of the past were handed on");
+    assert!(middle < 100.0, "still {middle} ms late");
+}
+
+/// SoftPresenter takes nothing for three seconds: of decoded pictures only the one it was
+/// taking and the newest wait. Coded ones all come, in order: the rest are made from them.
+#[test]
+fn a_reader_that_stands_still_costs_a_jerk_and_not_a_delay() {
+    let ffmpeg = need_ffmpeg!();
+    for kind in ["nv12", "h264"] {
+        let came = through_a_stall(ffmpeg.clone(), kind, |helper| {
+            let held = helper.reading.lock().unwrap();
+            std::thread::sleep(Duration::from_secs(3));
+            drop(held);
+        });
+        let (late, middle) = after_a_stall(kind, &came);
+        assert!(if kind == "h264" { late > 60 } else { late <= 8 }, "{kind}: {late} late");
+        assert!(middle < 100.0, "{kind}: still {middle} ms late");
+    }
 }
 
 /// A sender that pairs first (as one does when the receiver says it supports legacy pairing,
@@ -664,6 +982,113 @@ fn a_sender_the_operator_does_not_allow_gets_nothing() {
     assert_eq!(sender.answer().unwrap().0, 453);
     assert!(helper.events.try_iter().all(|event| event["event"] == "log"));
     helper.finish();
+}
+
+/// Anyone on the network can do this without being let in, so it must cost next to nothing: the
+/// connections end, and SoftPresenter's log gets a few lines, not one for each request.
+#[test]
+fn a_flood_of_requests_before_a_sender_is_let_in_is_cut_off_and_hardly_said() {
+    let mut helper = Helper::start(true, None);
+    let mut answered = 0;
+    for _ in 0..6 {
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, helper.control)).unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        for _ in 0..1000 {
+            if stream.write_all(b"GET /x HTTP/1.1\r\n\r\n").is_err() {
+                break;
+            }
+        }
+        // It is closed: with an end, or broken off with requests still unread.
+        let mut answers = Vec::new();
+        if let Err(error) = stream.read_to_end(&mut answers) {
+            assert!(!matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut), "{error}");
+        }
+        answered += answers.windows(4).filter(|four| four == b" 501").count();
+    }
+    assert!(answered <= 300, "{answered} answered");
+    // The receiver is still well.
+    helper.say(r#"{"stop":true}"#);
+    std::thread::sleep(Duration::from_millis(300));
+    let said: Vec<serde_json::Value> = helper.events.try_iter().collect();
+    assert!(said.iter().all(|event| event["event"] == "log"), "{said:?}");
+    assert!(said.len() < 120, "{} lines", said.len());
+    helper.finish();
+}
+
+/// Nobody answers for half a minute: that is a no, and the sender may ask again at once.
+#[test]
+fn a_sender_nobody_answers_is_turned_away_after_half_a_minute() {
+    let helper = Helper::start(true, None);
+    let mut sender = Sender::connect(helper.control);
+    sender.stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    let (ekey, _) = sender.begin(1);
+    let asked_at = Instant::now();
+    sender.setup_session(&ekey, "Someone");
+    let id = helper.expect("asks")["id"].as_u64();
+    assert_eq!(sender.answer().unwrap().0, 401);
+    let waited = asked_at.elapsed();
+    assert!((29..45).contains(&waited.as_secs()), "{waited:?}");
+    let refused = helper.expect("refused");
+    assert_eq!((refused["id"].as_u64(), refused["why"].as_str()), (id, Some("timeout")));
+    let mut sender = Sender::connect(helper.control);
+    let (ekey, _) = sender.begin(1);
+    sender.setup_session(&ekey, "Someone");
+    assert_ne!(helper.expect("asks")["id"].as_u64(), id);
+}
+
+/// One that asks, hangs up and asks again, over and over, is turned away for a while.
+#[test]
+fn a_sender_that_keeps_asking_and_hanging_up_is_turned_away() {
+    let helper = Helper::start(true, None);
+    for _ in 0..3 {
+        let mut sender = Sender::connect(helper.control);
+        let (ekey, _) = sender.begin(1);
+        sender.setup_session(&ekey, "Someone");
+        helper.expect("asks");
+        drop(sender);
+        assert_eq!(helper.expect("refused")["why"], "gone");
+    }
+    for told in [true, false] {
+        let mut sender = Sender::connect(helper.control);
+        let (ekey, _) = sender.begin(1);
+        sender.setup_session(&ekey, "Someone");
+        assert_eq!(sender.answer().unwrap().0, 453);
+        if told {
+            assert_eq!(helper.expect("refused")["why"], "keeps_asking");
+        }
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(helper.events.try_iter().all(|event| event["event"] == "log"));
+}
+
+/// The real phone is asked about while a stranger's question stands. (A second address of this
+/// computer's own: Linux and Windows have all of 127.x.x.x, a Mac only the first.)
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn a_strangers_question_does_not_keep_the_real_phone_out() {
+    let mut helper = Helper::start(true, None);
+    let mut stranger = Sender::connect(helper.control);
+    let (ekey, _) = stranger.begin(2);
+    stranger.setup_session(&ekey, "Stranger");
+    let theirs = helper.expect("asks")["id"].as_u64();
+    let mut phone = Sender::connect_from([127, 0, 0, 2].into(), helper.control);
+    let (ekey, _) = phone.begin(3);
+    phone.setup_session(&ekey, "The real phone");
+    let id = helper.expect("asks")["id"].as_u64().unwrap();
+    helper.say(&format!(r#"{{"allow":{id}}}"#));
+    assert_eq!(phone.answer().unwrap().0, 200);
+    // The stranger's question ends with that. (The two are said by two threads, in either order.)
+    let mut said = Vec::new();
+    while said.len() < 2 {
+        let event = helper.events.recv_timeout(WAIT).expect("both are said");
+        if event["event"] != "log" {
+            said.push((event["event"].to_string(), event["id"].as_u64(), event["why"].as_str().map(str::to_owned)));
+        }
+    }
+    said.sort();
+    let connected = ("\"connected\"".to_owned(), Some(id), None);
+    assert_eq!(said, [connected, ("\"refused\"".to_owned(), theirs, Some("busy".to_owned()))]);
+    assert_eq!(stranger.answer().unwrap().0, 401);
 }
 
 #[test]
@@ -820,6 +1245,77 @@ fn measure_the_delay_of_a_1080p_stream() {
     );
 }
 
+/// Not part of the usual run: how far behind the pictures fall, sent at their pace whatever
+/// becomes of them, as a phone sends (one that finds the connection full waits). `SOFTPRESENTER_MIRROR_CLIP`
+/// and `_FPS` as above; `SOFTPRESENTER_MIRROR_PICTURES` is `nv12` or `rgba` (without it, `nv12`),
+/// `SOFTPRESENTER_MIRROR_SEND_SECONDS` how long (10 without).
+#[test]
+#[ignore = "a measurement, with a stream that is not kept in the repository"]
+fn measure_how_far_behind_it_falls() {
+    let ffmpeg = need_ffmpeg!();
+    let Some(path) = std::env::var_os("SOFTPRESENTER_MIRROR_CLIP").map(PathBuf::from) else {
+        println!("skipped: SOFTPRESENTER_MIRROR_CLIP is not set");
+        return;
+    };
+    let number = |name: &str, or: u64| std::env::var(name).ok().and_then(|said| said.parse().ok()).unwrap_or(or);
+    let (fps, seconds) = (number("SOFTPRESENTER_MIRROR_CLIP_FPS", 30), number("SOFTPRESENTER_MIRROR_SEND_SECONDS", 10));
+    let kind = std::env::var("SOFTPRESENTER_MIRROR_PICTURES").unwrap_or_else(|_| "nv12".to_owned());
+    let hevc = path.extension().is_some_and(|extension| extension == "hevc");
+    let clip = clip(&std::fs::read(&path).unwrap(), hevc, 1920, 1080);
+    let helper = Helper::start_for(false, Some(ffmpeg), &kind);
+    let mut sender = Sender::connect(helper.control);
+    let (ekey, key) = sender.begin(7);
+    sender.setup_session(&ekey, "A measuring sender");
+    assert_eq!(sender.answer().unwrap().0, 200);
+    helper.expect("connected");
+    let port = sender.setup_streams(9);
+    let mut video = VideoOut::connect(port, &key, 9);
+    video.settings(&clip);
+    let count = fps * seconds;
+    let sending = std::thread::spawn(move || {
+        let (began, mut sent, mut held) = (Instant::now(), Vec::new(), Duration::ZERO);
+        for n in 0..count {
+            std::thread::sleep(
+                (began + Duration::from_micros(n * 1_000_000 / fps)).saturating_duration_since(Instant::now()),
+            );
+            sent.push(Instant::now());
+            video.time = Some(FIRST + n * 1_000_000_000 / fps);
+            video.picture(&clip.pictures[n as usize % clip.pictures.len()]);
+            held = held.max(sent[n as usize].elapsed());
+        }
+        (sent, held, video)
+    });
+    let mut shown = Vec::new();
+    while let Ok(picture) = helper.pictures.recv_timeout(Duration::from_secs(if shown.is_empty() { 10 } else { 2 })) {
+        shown.push((picture.stamp, picture.at));
+    }
+    let (sent, held, _video) = sending.join().unwrap();
+    for event in helper.events.try_iter() {
+        if let Some(text) = event["text"].as_str().filter(|text| text.contains("held up")) {
+            println!("    {text}");
+        }
+    }
+    let times: std::collections::HashMap<u64, Instant> =
+        sent.iter().enumerate().map(|(n, at)| ((n as u64 * 1_000_000 + fps / 2) / fps, *at)).collect();
+    let mut late: Vec<f64> = shown
+        .iter()
+        .filter_map(|(stamp, at)| {
+            Some(at.duration_since(*times.get(&((stamp - FIRST + 500) / 1000))?).as_secs_f64() * 1e3)
+        })
+        .collect();
+    let last = late.last().copied().unwrap_or_default();
+    late.sort_by(f64::total_cmp);
+    println!(
+        "    {kind} at {fps} a second for {seconds} s: {} sent, {} shown; behind by {:.0} ms (median), {:.0} (95th), {:.0} (worst), {last:.0} (the last); the sender was held up for {:.0} ms at most",
+        sent.len(),
+        late.len(),
+        late[late.len() / 2],
+        late[late.len() * 95 / 100],
+        late[late.len() - 1],
+        held.as_secs_f64() * 1e3,
+    );
+}
+
 /// Not part of the usual run: a sender for a receiver that is already running, to try the whole
 /// way through SoftPresenter itself (a quiet test copy with `sp mirror on`; `sp mirror` says
 /// its port). It asks, waits to be allowed, then sends the test pattern over and over.
@@ -855,21 +1351,55 @@ fn send_to_a_receiver_that_is_running() {
         None => wide(),
     };
     video.settings(&clip);
-    let until = Instant::now() + Duration::from_secs(seconds);
+    let number = |name: &str| std::env::var(name).ok().and_then(|value| value.parse::<f64>().ok());
+    // Its clock runs this many parts in a million fast.
+    let pace = 1.0 + number("SOFTPRESENTER_MIRROR_SEND_SKEW").unwrap_or(0.0) / 1e6;
+    let every = Duration::from_secs_f64(1.0 / number("SOFTPRESENTER_MIRROR_SEND_FPS").unwrap_or(30.0));
+    let began = Instant::now();
+    let until = began + Duration::from_secs(seconds);
+    let clock = move || 50_000_000_000 + (began.elapsed().as_secs_f64() * pace * 1e9) as u64;
+    // With sound (`eld`, `lc` or `alac`), each packet sent when its last sample was made, or
+    // `SOFTPRESENTER_MIRROR_SEND_AHEAD` milliseconds before its time, as music is.
+    let ahead = (number("SOFTPRESENTER_MIRROR_SEND_AHEAD").unwrap_or(0.0) * 1e6) as u64;
+    let sound = std::env::var("SOFTPRESENTER_MIRROR_SEND_SOUND").ok().map(|codec| {
+        let (format, coded) = match codec.as_str() {
+            "alac" => ((2, 352), sound::ALAC),
+            "lc" => ((4, 1024), sound::LC),
+            _ => ((8, 480), sound::ELD),
+        };
+        let mut sound = sound::SoundOut::setup(&mut sender, &key, format, coded);
+        sound.began = clock() + ahead;
+        std::thread::spawn(move || {
+            while Instant::now() < until {
+                if sound.sent.is_multiple_of(100) {
+                    sound.sync();
+                }
+                sound.send(|_| false);
+                while clock() + ahead < sound.time(sound.sent + 1) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            sound.sent
+        })
+    });
     let mut sent = 0;
     let mut last_feedback = Instant::now();
     while Instant::now() < until {
         for picture in &clip.pictures {
-            let started = Instant::now();
+            video.time = Some(clock());
             video.picture(picture);
             sent += 1;
-            std::thread::sleep(Duration::from_millis(33).saturating_sub(started.elapsed()));
+            std::thread::sleep((began + every * sent).saturating_duration_since(Instant::now()));
         }
         if last_feedback.elapsed() > Duration::from_secs(2) {
             last_feedback = Instant::now();
             assert_eq!(sender.request("POST", "/feedback", None, &[]).0, 200);
         }
     }
+    let packets = sound.map(|sound| sound.join().unwrap());
     assert_eq!(sender.request("TEARDOWN", "rtsp://127.0.0.1/1", None, &[]).0, 200);
-    println!("    sent {sent} pictures of {}x{} in {seconds} s and stopped", clip.width, clip.height);
+    println!(
+        "    sent {sent} pictures of {}x{} and {packets:?} packets of sound in {seconds} s and stopped",
+        clip.width, clip.height
+    );
 }

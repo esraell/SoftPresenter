@@ -32,6 +32,7 @@
   "dialogs.media_used.stage_layouts": ["{n} Bühnenlayout", "{n} Bühnenlayouts"],
   "dialogs.delete_theme": "Das Design „{name}“ löschen?",
   "dialogs.delete_theme.main": "Es ist das Hauptdesign: Präsentationen und Bibelfolien verwenden stattdessen das mitgelieferte Design.",
+  "dialogs.delete_theme.stream": "Der Bildschirm für den Stream verwendet es: Ohne es bekommt der Stream die Worte des Hauptdesigns, über das ganze Bild.",
   "dialogs.used_for.both": "Lieder und Bibel",
   "dialogs.used_for.songs": "Lieder",
   "dialogs.used_for.bible": "Bibel",

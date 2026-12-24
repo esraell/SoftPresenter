@@ -165,15 +165,18 @@ pub enum Warning {
     /// The same `key` came again within ten minutes: the first reply, kept, without doing it
     /// again.
     Repeated,
+    /// The AirPlay tile is made, but AirPlay is off, and whoever made the tile can't switch it on.
+    AirplayOff,
 }
 
 impl Warning {
-    pub const ALL: [Warning; 2] = [Warning::NotSaved, Warning::Repeated];
+    pub const ALL: [Warning; 3] = [Warning::NotSaved, Warning::Repeated, Warning::AirplayOff];
 
     pub const fn word(self) -> &'static str {
         match self {
             Warning::NotSaved => "not_saved",
             Warning::Repeated => "repeated",
+            Warning::AirplayOff => "airplay_off",
         }
     }
 }
@@ -253,6 +256,6 @@ mod tests {
     fn the_table_as_data_has_every_code() {
         let table = json();
         assert_eq!(table["codes"].as_array().map(Vec::len), Some(Code::ALL.len()));
-        assert_eq!(table["warnings"], json!(["not_saved", "repeated"]));
+        assert_eq!(table["warnings"], json!(["not_saved", "repeated", "airplay_off"]));
     }
 }

@@ -4,6 +4,7 @@
 mod action;
 pub mod bounded_zip;
 mod build;
+pub mod carried;
 mod chorus_after;
 mod format;
 mod html_references;
@@ -14,6 +15,7 @@ mod pro_file;
 mod reason;
 mod rtf;
 mod softprojector;
+mod song_database;
 mod song_text;
 mod spans;
 pub mod sqlite_read;
@@ -34,12 +36,14 @@ pub use import::{
     year_and_publisher,
 };
 pub use link::{ClockFormat, ClockHours, FillLink, TextLink, TimerFormat, ValueLinks};
-pub use names::{repair_garbled, zip_entry_name};
+pub use names::{address_path, repair_garbled, zip_entry_name};
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]
 pub use pro_file::example as pro_example;
 pub use pro_file::{
-    LARGEST_PRO_FILE, ProBox, ProDocument, ProFolder, ProLeftOut, ProMedia, ProShows, read_pro_document, read_pro_file,
+    LARGEST_PRO_FILE, ProBox, ProCheck, ProDocument, ProFolder, ProKind, ProLeftOut, ProListsOf, ProMedia,
+    ProPlaylists, ProShows, ProSongKnown, ProSongsMatched, match_pro_songs, read_pro_document, read_pro_file,
+    read_pro_playlists,
 };
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]
@@ -58,6 +62,13 @@ pub mod songbook_examples {
     /// One exported songbook, "Zpěvník pro zkoušku", 7 songs.
     pub const SONGBOOK: &[u8] = include_bytes!("../tests/songbooks/songbook.sps");
 }
+#[cfg(any(test, feature = "test-documents"))]
+#[doc(hidden)]
+pub use song_database::example as song_database_example;
+#[cfg(any(test, feature = "test-documents"))]
+#[doc(hidden)]
+pub use song_database::older::example as older_song_database_example;
+pub use song_database::{NoWords, older::read_older_song_database, read_song_database};
 pub use song_text::{
     GROUP_KEYS, clean_box_text, group_color, group_name_in_english, groups_for_key, key_for_group, parse_song_text,
     same_part, to_song_text,
@@ -69,8 +80,8 @@ pub use spans::{
 pub use theme::{
     Align, BIBLE_TEMPLATE, BIBLE_THEME_ID, BUILTIN_TEMPLATES, BUILTIN_THEME, BoxStyle, Caps, DEFAULT_FONT_FAMILY,
     EndLook, EndMark, EndPlace, EndUnder, Gradient, GradientKind, LINE_HEIGHT, LineFill, LineTransform, ListStyle,
-    Scaling, Scroll, Shadow, SlideRect, TextStyle, Theme, ThemeTemplate, ThemeVersion, VAlign, Version, all_versions,
-    fonts_used, missing_fonts,
+    STREAM_TEMPLATES, STREAM_THEME, Scaling, Scroll, Shadow, SlideRect, TextStyle, Theme, ThemeTemplate, ThemeVersion,
+    VAlign, Version, all_versions, fonts_used, missing_fonts,
 };
 pub use tidy::{
     CharFixes, LeftWhole, MOST_TIDY_LINES, Split, SplitWhy, Tidied, TidyOptions, TitleFix, WholeWhy, first_line,
@@ -78,9 +89,10 @@ pub use tidy::{
 };
 pub use transition::{Direction, Transition, TransitionKind};
 pub use types::{
-    Arrangement, CaptureInput, CatalogOrigin, Copyright, Group, ImageFit, ImageMask, MOST_TIMES, MediaItem, NdiMedia,
-    NdiQuality, Object, ObjectKind, Pass, Presentation, Rgba, Role, Run, Shape, Slide, StageShows, StageWords,
-    StrokeLook, Sung, VideoEnd, VideoSettings, capture_input, capture_source, ndi_computer, ndi_short_name,
+    AIRPLAY_SOURCE, Arrangement, CaptureInput, CatalogOrigin, Copyright, Group, ImageFit, ImageMask, InputKind, Keep,
+    MOST_TIMES, MediaItem, NdiMedia, NdiQuality, Object, ObjectKind, Pass, Placing, Presentation, Rgba, Role, Run,
+    Shape, Slide, StageShows, StageWords, StrokeLook, Sung, VideoEnd, VideoSettings, capture_input, capture_source,
+    input_kind, ndi_computer, ndi_short_name,
 };
 pub use uuid::Uuid;
 

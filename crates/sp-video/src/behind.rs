@@ -97,22 +97,27 @@ impl Light {
     }
 }
 
-/// Whether a video's pictures are kept with its sound here, by the rule of this module: only where
-/// a display lends its memory for them (`planes_lent`), which is a Raspberry Pi as a Room box. A
-/// Pi 5 decodes H.264 on its processor: with a 1080p60 video over a 1080p30 one, all four cores
-/// were busy and the 60 fps one's pictures were 18 s behind its sound after ten minutes.
+/// Whether this computer is taken for a Raspberry Pi: Linux on a 64-bit ARM processor.
+pub(crate) const ON_PI: bool = cfg!(all(target_os = "linux", target_arch = "aarch64"));
+
+/// Whether a video's pictures are kept with its sound, by the rule of this module: only on a
+/// Raspberry Pi (`on_pi`, [`ON_PI`]) whose display lends its memory for them (`planes_lent`), as a
+/// Room box's does. A Pi 5 decodes H.264 on its processor: with a 1080p60 video over a 1080p30
+/// one, all four cores were busy and the 60 fps one's pictures were 18 s behind its sound after
+/// ten minutes.
 ///
-/// Every other computer shows each picture as it comes, however late, leaves none out and starts
-/// FFmpeg for no lateness: by this rule a 2014 Mac mini showed 75 to 138 pictures of a 4K60 VP9
-/// video in 20 s, and about 340 without it. This is the only place that decides it.
-pub(crate) fn stays_with_sound(planes_lent: bool) -> bool {
-    planes_lent
+/// Every other computer, a Room box on an ordinary PC too, shows each picture as it comes, however
+/// late, leaves none out and starts FFmpeg for no lateness: by this rule a 2014 Mac mini showed 75
+/// to 138 pictures of a 4K60 VP9 video in 20 s, and about 340 without it. This is the only place
+/// that decides it.
+pub(crate) fn stays_with_sound(on_pi: bool, planes_lent: bool) -> bool {
+    on_pi && planes_lent
 }
 
-/// How a video is decoded from its start here, where one of its kind was last found to need
-/// `found`: whole wherever the rule isn't in force ([`stays_with_sound`]).
-pub(crate) fn light_at_start(planes_lent: bool, found: Light) -> Light {
-    if stays_with_sound(planes_lent) { found } else { Light::Whole }
+/// How a video is decoded from its start, where one of its kind was last found to need `found`:
+/// whole wherever the rule isn't in force (`stays`, [`stays_with_sound`]).
+pub(crate) fn light_at_start(stays: bool, found: Light) -> Light {
+    if stays { found } else { Light::Whole }
 }
 
 /// What to do with a picture (see the module).
@@ -228,10 +233,10 @@ pub(crate) struct Behind {
 }
 
 impl Behind {
-    /// For a video played on this computer, whose display lends its memory or not
-    /// ([`stays_with_sound`]).
-    pub(crate) fn on(planes_lent: bool, fps: f64, light: Light) -> Behind {
-        Behind { watches: stays_with_sound(planes_lent), ..Behind::new(fps, light) }
+    /// For a video whose pictures are kept with its sound or not (`stays`,
+    /// [`stays_with_sound`]).
+    pub(crate) fn on(stays: bool, fps: f64, light: Light) -> Behind {
+        Behind { watches: stays, ..Behind::new(fps, light) }
     }
 
     /// For a video of `fps` pictures a second, decoded as `light` so far.
@@ -542,6 +547,10 @@ mod tests {
     /// the file beside the log says of the kind.
     #[test]
     fn an_ordinary_computer_shows_every_picture_however_late() {
+        // Nor does a Room box on an ordinary PC, or a Pi whose display lends nothing.
+        for (on_pi, planes_lent) in [(false, false), (false, true), (true, false)] {
+            assert!(!stays_with_sound(on_pi, planes_lent), "a Pi: {on_pi}, lent: {planes_lent}");
+        }
         for (fps, speed) in [(60.0, 0.5), (30.0, 0.92), (24.0, 0.1)] {
             let mut behind = Behind::on(false, fps, light_at_start(false, Light::NoUnused));
             assert_eq!(behind.light(), Light::Whole);
@@ -559,8 +568,10 @@ mod tests {
     /// decoded so from its start.
     #[test]
     fn a_pi_whose_display_lends_its_memory_keeps_pictures_with_their_sound() {
-        assert_eq!(light_at_start(true, Light::NoUnused), Light::NoUnused);
-        let mut behind = Behind::on(true, 60.0, light_at_start(true, Light::Whole));
+        let stays = stays_with_sound(true, true);
+        assert!(stays);
+        assert_eq!(light_at_start(stays, Light::NoUnused), Light::NoUnused);
+        let mut behind = Behind::on(stays, 60.0, light_at_start(stays, Light::Whole));
         let (_, late, last) = *play(&mut behind, 60.0, 0.0, 0.0, 0.5, 60.0).last().unwrap();
         assert_eq!(last, Verdict::StartAgain { light: Light::NoUnused, lead: LEAD });
         assert!(late < 1.5, "{late}");

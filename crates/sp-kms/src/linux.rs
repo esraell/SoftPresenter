@@ -5,7 +5,8 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use drm::Device as _;
@@ -933,6 +934,15 @@ struct Stage {
 impl Stage {
     fn lock(&self) -> MutexGuard<'_, Flips> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The same for a thread that may not wait: `None` while another has it.
+    fn try_lock(&self) -> Option<MutexGuard<'_, Flips>> {
+        match self.state.try_lock() {
+            Ok(state) => Some(state),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
     }
 }
 
@@ -2516,15 +2526,18 @@ impl VideoTap {
     /// reached it); and with that, when the display's last refresh was and how long one
     /// lasts, unless that refresh is too long ago to say the next ones from. For the video's
     /// sound, which starts with a refresh.
-    pub fn shown(&self, feed: u64) -> Option<Option<(Instant, Duration)>> {
-        let stage = self.stage.upgrade()?;
-        let state = stage.lock();
+    ///
+    /// The sound card's thread asks it, and never waits: `Pending` while another thread is busy
+    /// with the screen (it hands the display a picture, say), to be asked again.
+    pub fn shown(&self, feed: u64) -> Poll<Option<Option<(Instant, Duration)>>> {
+        let Some(stage) = self.stage.upgrade() else { return Poll::Ready(None) };
+        let Some(state) = stage.try_lock() else { return Poll::Pending };
         let on_plane = state.on_plane.as_ref().is_some_and(|picture| picture.feed == Some(feed));
         if !on_plane || (state.fresh && state.in_flight.is_some()) {
-            return None;
+            return Poll::Ready(None);
         }
         let refresh = state.flipped_at.filter(|at| at.elapsed() <= REFRESH_KNOWN);
-        Some(refresh.map(|at| (at, state.period)))
+        Poll::Ready(Some(refresh.map(|at| (at, state.period))))
     }
 }
 
@@ -2606,7 +2619,98 @@ impl Drop for Screen {
 
 #[cfg(test)]
 mod tests {
-    use super::refusal_of;
+    use super::*;
+
+    /// A screen with nothing on its planes, on no card.
+    fn stage() -> Arc<Stage> {
+        let bottom = Layer {
+            id: 0,
+            fb: 0,
+            crtc: 0,
+            place: [0; 8],
+            alpha: None,
+            zpos: None,
+            encoding: None,
+            range: None,
+            premultiplied: None,
+            sent: None,
+        };
+        let flips = Flips {
+            crtc: 0,
+            pipe: 0,
+            size: (1920, 1080),
+            period: Duration::from_micros(16_667),
+            key: None,
+            bottom,
+            middle: None,
+            top: None,
+            fbs: Vec::new(),
+            setup: Vec::new(),
+            request: Request::default(),
+            shown: None,
+            on_glass: None,
+            in_flight: None,
+            flips: 0,
+            flipped_at: None,
+            reached_last: false,
+            came: None,
+            wanted: None,
+            posted: 0,
+            taken: 0,
+            refused: None,
+            refuse_next: false,
+            asked_flips: plan::AskedFlips::default(),
+            on_plane: None,
+            leaving: None,
+            kept: plan::Between::default(),
+            fresh: false,
+            waiting: plan::Waiting::default(),
+            pass_over: None,
+            crowded: false,
+            video_fbs: Vec::new(),
+            video_error: None,
+            reached: VecDeque::new(),
+            video_reached: 0,
+            video_missed: 0,
+            held_up: [0; 4],
+        };
+        Arc::new(Stage { state: Mutex::new(flips), changed: Condvar::new() })
+    }
+
+    /// The sound card's thread asks whether a display has a video's picture on it, while another
+    /// thread hands that display a picture: it is told to ask again, at once.
+    #[test]
+    fn whoever_asks_what_a_busy_screen_shows_never_waits_for_it() {
+        let stage = stage();
+        let flipped = Instant::now();
+        {
+            let mut state = stage.lock();
+            let hold = Hold::new(&Arc::new(Shown::new(1)), 0);
+            state.on_plane = Some(Pic { fb: 1, size: (1920, 1080), hold, feed: Some(7), due: None, live: false });
+            state.flipped_at = Some(flipped);
+        }
+        let tap = VideoTap { card: Weak::new(), stage: Arc::downgrade(&stage) };
+        let (has_it, taken) = std::sync::mpsc::channel();
+        let (let_go, may_go) = std::sync::mpsc::channel::<()>();
+        let (stage, over) = (&stage, &std::sync::atomic::AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let state = stage.lock();
+                has_it.send(()).unwrap();
+                // (Not for ever, so that one that waits for it fails and doesn't hang.)
+                let _ = may_go.recv_timeout(Duration::from_secs(2));
+                over.store(true, std::sync::atomic::Ordering::SeqCst);
+                drop(state);
+            });
+            taken.recv().unwrap();
+            let told = tap.shown(7);
+            assert!(!over.load(std::sync::atomic::Ordering::SeqCst), "it waited until the screen was free");
+            assert_eq!(told, Poll::Pending);
+            drop(let_go);
+        });
+        assert_eq!(tap.shown(7), Poll::Ready(Some(Some((flipped, Duration::from_micros(16_667))))));
+        assert_eq!(tap.shown(8), Poll::Ready(None), "another video's");
+    }
 
     #[test]
     fn a_refusal_is_told_only_of_the_video_whose_picture_it_was() {
