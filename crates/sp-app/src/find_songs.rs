@@ -935,6 +935,15 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// Songs of a library with a newer one beside it say so first, as it matters most.
+    fn say_older(&self, source: &mut Source, dir: &Path) {
+        let Some(older) = self.survey.caution_for(dir) else { return };
+        source.caution = Some(match source.caution.take() {
+            Some(also) => format!("{older}. {also}"),
+            None => older,
+        });
+    }
+
     /// Whether a place's folder, or one in it, is one library as a whole. A usual place is not:
     /// what else is in Documents would never be listed.
     fn is_library(&self, dir: &Path, at: &Where, depth: usize, shallow: bool) -> bool {
@@ -974,11 +983,22 @@ impl<'a> Walk<'a> {
             return Ok(());
         }
         if self.is_library(dir, at, depth, shallow) {
-            self.libraries.push(dir.to_path_buf());
-            if let Ok(source) = library_source(dir, at, Kind::Folder, self.known, &|| self.cut()) {
+            let own = load::library::own_folders(dir);
+            if own.is_empty() {
+                self.libraries.push(dir.to_path_buf());
+            } else {
+                let its =
+                    |entry: &&std::fs::DirEntry| own.iter().any(|own| entry.file_name().eq_ignore_ascii_case(own));
+                self.libraries.extend(entries.iter().filter(its).map(std::fs::DirEntry::path));
+            }
+            if let Ok(mut source) = library_source(dir, at, Kind::Folder, self.known, &|| self.cut()) {
+                self.say_older(&mut source, dir);
                 self.say(Found::Source(Box::new(source)));
             }
-            return Ok(());
+            // What else is beside its own folders is looked through as in any folder.
+            if own.is_empty() {
+                return Ok(());
+            }
         }
         let (mut books, mut documents, mut lyrics, mut texts, mut inside) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -1082,14 +1102,8 @@ impl<'a> Walk<'a> {
         let files = Files { documents, lyrics, texts, cloud: cloud_files, cloud_documents };
         let Ok(found) = folder_source(dir, at, files, self.known, &until) else { return Ok(()) };
         if let Some(mut source) = found {
-            // A library's songs with a newer library beside it: said first, as it matters most.
-            if source.kind == Kind::Library
-                && let Some(older) = self.survey.caution_for(dir)
-            {
-                source.caution = Some(match source.caution {
-                    Some(also) => format!("{older}. {also}"),
-                    None => older,
-                });
+            if source.kind == Kind::Library {
+                self.say_older(&mut source, dir);
             }
             self.say(Found::Source(Box::new(source)));
         }
@@ -1106,7 +1120,7 @@ impl<'a> Walk<'a> {
 }
 
 /// Why a place couldn't be looked in, in the card's words.
-fn not_allowed(e: &std::io::Error) -> load::Why {
+pub(crate) fn not_allowed(e: &std::io::Error) -> load::Why {
     if e.kind() == std::io::ErrorKind::PermissionDenied {
         return load::Why::NotAllowed;
     }
@@ -1170,7 +1184,7 @@ pub struct Marks {
 /// What the system says of an entry of a folder ([`system_marks`]); in a test copy with
 /// `SOFTPRESENTER_FIND_SONGS_CLOUD`, a file whose name holds one of its words is only in the
 /// cloud.
-fn marks(entry: &std::fs::DirEntry) -> Marks {
+pub(crate) fn marks(entry: &std::fs::DirEntry) -> Marks {
     let marks = system_marks(entry);
     let name = entry.file_name().to_string_lossy().into_owned();
     if cloud_words().iter().any(|word| name.contains(word.as_str())) { Marks { cloud: true, ..marks } } else { marks }
@@ -1659,6 +1673,26 @@ pub(crate) fn read_within(
         }
     };
     let read = match &source.read {
+        Read::Library { at } if let Some(files) = load::library::song_files(at, &stop) => files.map(|files| {
+            let mut problems = Vec::new();
+            for file in files {
+                if stop() {
+                    break;
+                }
+                if file.cloud {
+                    out.push((file.title, NoWords::InCloud));
+                    continue;
+                }
+                match load::import_document_with(&file.path, sp_model::SongTextMode::PairLanguages) {
+                    Ok(read) => {
+                        take(load::ImportedFile { library: file.library, key: Some(file.key), ..read }, &file.path);
+                    }
+                    Err(refused) if refused.empty => out.push((file.title, NoWords::Empty)),
+                    Err(refused) => problems.push(refused.said),
+                }
+            }
+            problems
+        }),
         Read::Library { at } => load::library::read_each(at, &stop, &mut |carried| match carried {
             Carried::Song(stored) => match stored.song {
                 Ok(song) => {
@@ -2554,6 +2588,52 @@ pub(crate) mod tests {
         let mut choosing = Choosing::lists_of(0);
         choosing.query = "even".to_owned();
         assert_eq!(choosing.lists_shown(&source.playlists), [1]);
+    }
+
+    /// From the folder on the disk to the playlist in the app, and back out with one Undo.
+    #[test]
+    fn a_library_of_documents_brings_its_playlist_with_its_songs_and_undo_takes_it_back() {
+        use crate::service::{Item, Services};
+        let tree = load::pro_library::tests::library("pro-library-whole");
+        // What is beside its own folders is found by itself, as before.
+        tree.write("Church/Old exports/Hill.cho", b"{title: Hill}\n{start_of_verse}\nUp the hill\n");
+        let found = search(at(&tree, &["Church"]), Library::default(), Vec::new());
+        let kinds: Vec<Kind> = found.iter().map(|source| source.kind).collect();
+        assert_eq!(kinds, [Kind::Folder, Kind::SongFiles], "each once: {found:#?}");
+        let source = &found[0];
+        let [list] = source.playlists.as_slice() else { panic!("one playlist: {source:#?}") };
+        assert_eq!((source.name.as_str(), source.fresh(), list.new.len(), list.missing), ("Church", 2, 2, 1));
+        // The import has the songs by the same keys, each for the library it was in.
+        let (songs, problems) = read_again(source, &|| false, &mut Vec::new());
+        let songs: Vec<(String, String, String)> =
+            songs.into_iter().map(|(read, _)| (read.key.unwrap(), read.library.unwrap(), read.song.title)).collect();
+        let song = |key: &str, library: &str, title: &str| (key.to_owned(), library.to_owned(), title.to_owned());
+        let expected = [
+            song("Main/Lantern Song.pro", "Main", "Lantern Song"),
+            song("Youth/Harbour Lights.pro", "Youth", "Harbour Lights"),
+        ];
+        assert_eq!((songs.as_slice(), problems), (&expected[..], Vec::new()));
+        // Its playlist, made of the songs that are in.
+        let mut services = Services::default();
+        let report = Uuid::new_v4();
+        let place =
+            |key: &str| songs.iter().find(|(have, ..)| have == key).map(|(key, _, title)| Item::song(key, title));
+        let (made, mut came) = playlists_in::made(&list.list, playlists_in::mark(report, 1, &list.list), place);
+        playlists_in::put(&mut services, made, &mut came);
+        let kept = |name: &str| Item::Placeholder { name: name.to_owned() };
+        let items = [
+            Item::Header { name: "Worship".to_owned() },
+            Item::song("Main/Lantern Song.pro", "Lantern Song"),
+            kept("Gone Song"),
+            kept("Dawn"),
+            Item::song("Youth/Harbour Lights.pro", "Harbour Lights"),
+        ];
+        assert_eq!((services.list[1].name.as_str(), services.list[1].items.as_slice()), ("Sunday", &items[..]));
+        assert_eq!((came.missing, came.kept), (vec!["Gone Song".to_owned()], vec!["Dawn".to_owned()]));
+        assert_eq!((came.by_name.len(), came.orders.len()), (1, 1));
+        // Undo: nobody changed it.
+        let went = playlists_in::that_go(&services, &playlists_in::of_import(&services, report));
+        assert_eq!(went, [1]);
     }
 
     #[test]

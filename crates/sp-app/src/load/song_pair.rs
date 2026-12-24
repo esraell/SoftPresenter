@@ -259,7 +259,7 @@ pub(super) fn import(path: &Path, until: &dyn Fn() -> bool, each: EachSong) -> R
         },
         Carried::Said(Said::UnsureLetters { songs, .. }) => unsure = Some(letters_unsure(path, songs)),
         // This reader hands over nothing else.
-        Carried::Playlist(_) | Carried::Media(_) | Carried::Look(_) | Carried::Left(_) => {}
+        Carried::Said(_) | Carried::Playlist(_) | Carried::Media(_) | Carried::Look(_) | Carried::Left(_) => {}
     })?;
     let caution = |said: String| Caution { short: said.clone(), said, whole_file: false };
     let mut cautions: Vec<Caution> = unsure.into_iter().chain(wordless_words(&wordless)).map(caution).collect();

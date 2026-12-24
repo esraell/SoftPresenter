@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use sp_model::carried::Carried;
 
-use super::{Refused, Why, file_name, song_pair};
+use super::{Refused, Why, file_name, pro_library, song_pair};
 use crate::i18n::tf;
 
 type ReadEach = fn(&Path, &dyn Fn() -> bool, &mut dyn FnMut(Carried)) -> Result<(), Refused>;
@@ -20,12 +20,15 @@ struct Reader {
     /// Hands over what is in it, until it is told to stop. A folder's looks as deep and at as many
     /// files as a search does at most, follows no link, and opens no file kept in the cloud.
     read_each: ReadEach,
+    /// The folders in it that are the library, when the rest of it isn't; none when all of it is.
+    own: &'static [&'static str],
 }
 
 const READERS: &[Reader] = &[
-    Reader { folder: false, is_one: song_pair::is_library, read_each: song_pair::read_each },
+    Reader { folder: false, is_one: song_pair::is_library, read_each: song_pair::read_each, own: &[] },
+    Reader { folder: true, is_one: pro_library::is_one, read_each: pro_library::read_each, own: pro_library::OWN },
     #[cfg(test)]
-    Reader { folder: true, is_one: made_up::is_one, read_each: made_up::read_each },
+    Reader { folder: true, is_one: made_up::is_one, read_each: made_up::read_each, own: &[] },
 ];
 
 /// True for a folder that is one library as a whole, so the files in it aren't songs by
@@ -33,6 +36,17 @@ const READERS: &[Reader] = &[
 pub fn is_folder(folder: &Path) -> bool {
     let is_one = |reader: &Reader| reader.folder && (reader.is_one)(folder);
     !is_link(folder) && READERS.iter().any(is_one) && !holds_too_much(folder, home().as_deref())
+}
+
+/// The folders in this one ([`is_folder`]) that are the library, by name; none when all of it is.
+pub fn own_folders(folder: &Path) -> &'static [&'static str] {
+    READERS.iter().find(|reader| reader.folder && (reader.is_one)(folder)).map_or(&[], |reader| reader.own)
+}
+
+/// The song documents of a library that keeps each song in one, so the import reads them with what
+/// their slides show; `None` for any other.
+pub fn song_files(path: &Path, until: &dyn Fn() -> bool) -> Option<Result<Vec<pro_library::SongFile>, Refused>> {
+    (!is_link(path) && pro_library::is_one(path)).then(|| pro_library::song_files(path, until))
 }
 
 /// Whether it is a link to another file or folder, which may be anywhere.

@@ -11,7 +11,11 @@ type Read = Result<(Vec<CarriedSong>, Option<(usize, String)>), Reason>;
 fn read(songs: &[u8], memos: &[u8]) -> Read {
     let mut all = Vec::new();
     let sample = read_older_song_database(songs, memos, &|| false, &mut |song| all.push(song))?;
-    Ok((all, sample.map(|Said::UnsureLetters { songs, example }| (songs, example))))
+    let unsure = |said| match said {
+        Said::UnsureLetters { songs, example } => (songs, example),
+        other => panic!("{other:?}"),
+    };
+    Ok((all, sample.map(unsure)))
 }
 
 fn made(songs: &[Song]) -> (Vec<CarriedSong>, Option<(usize, String)>) {

@@ -53,18 +53,18 @@ fn nameless() -> &'static str {
 }
 
 /// What the list to choose from says beside a playlist: its day when it has one, how many items,
-/// and how many of its songs aren't there.
+/// and how many of its songs come with it.
 pub fn note(found: &Found) -> String {
     let items = found.list.items.len() as u64;
+    let is_song = |item: &&CarriedItem| matches!(item, CarriedItem::Song { .. });
+    let songs = found.list.items.iter().filter(is_song).count();
     let mut said: Vec<String> = found.list.when.map(crate::import_report::day).into_iter().collect();
     said.push(tn("settings.find.list.items", items, "{n} item", "{n} items", &[]));
-    if found.missing > 0 {
-        said.push(tn(
-            "settings.find.list.missing",
-            found.missing as u64,
-            "{n} song isn\u{2019}t there",
-            "{n} songs aren\u{2019}t there",
-            &[],
+    if songs > 0 {
+        said.push(tf(
+            "settings.find.list.songs",
+            "{n} of {all} songs come",
+            &[("n", &count(songs.saturating_sub(found.missing) as u64)), ("all", &count(songs as u64))],
         ));
     }
     said.retain(|said| !said.is_empty());
@@ -412,6 +412,14 @@ pub(crate) mod tests {
             assert_eq!((&came.missing, &came.orders), (&vec!["Gone".to_owned()], &vec!["River".to_owned()]));
             let counts: Vec<usize> = parts(&[came]).iter().map(|part| part.names.len()).collect();
             assert_eq!(counts, [1, 1, 1, 1, 3]);
+        });
+    }
+
+    #[test]
+    fn its_row_says_how_many_of_its_songs_come() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let found = Found { list: Arc::new(carried()), new: Vec::new(), missing: 1 };
+            assert_eq!(note(&found), "6 items \u{b7} 1 of 2 songs come");
         });
     }
 

@@ -552,6 +552,8 @@
   "notices.import.no_words.damaged": "su letra está dañada en el archivo",
   "notices.import.letters_unsure": ["{name} no dice en qué alfabeto está {n} de sus canciones: comprueba que se haya importado bien.", "{name} no dice en qué alfabeto están {n} de sus canciones: comprueba que se hayan importado bien."],
   "notices.import.no_words.unlisted": "letra que quedó ahí de una canción que ya no está en la lista",
+  "notices.import.said.no_file": "ese archivo no existe",
+  "notices.import.said.playlists_unread": "No se pudieron leer sus listas: {file} ({why})",
   "notices.import.said.unsure_letters": ["No dice en qué alfabeto está {n} de sus canciones. Se lee «{example}»: comprueba si es correcto", "No dice en qué alfabeto están {n} de sus canciones. En una de ellas se lee «{example}»: comprueba si son correctas"],
   "notices.import.no_title": "Una canción sin título",
   "notices.import.left_more": "y {n} más, todas en Ajustes › Archivos de canciones › Buscar",

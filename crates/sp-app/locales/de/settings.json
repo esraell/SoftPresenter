@@ -314,7 +314,7 @@
   "settings.find.caution.not_all_looked": "Die Suche nach ProPresenter-Bibliotheken endete vorzeitig, daher gibt es auf diesem Computer vielleicht eine neuere. Prüfe, ob deine Gemeinde wirklich diese hier benutzt",
   "settings.find.list.nameless": "Ohne Namen",
   "settings.find.list.items": ["{n} Eintrag", "{n} Einträge"],
-  "settings.find.list.missing": ["{n} Lied fehlt dort", "{n} Lieder fehlen dort"],
+  "settings.find.list.songs": "{n} von {all} Liedern kommen mit",
   "settings.find.choosing_lists": "{n} von {all} Abläufen angehakt",
   "settings.find.coming_lists": ["{n} Ablauf wird mit seinen Liedern übernommen, ob angehakt oder nicht.", "{n} Abläufe werden mit ihren Liedern übernommen, ob angehakt oder nicht."],
   "settings.find.came_lists": ["{n} Ablauf übernommen.", "{n} Abläufe übernommen."],

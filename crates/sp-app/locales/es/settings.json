@@ -326,7 +326,7 @@
   "settings.find.caution.not_all_looked": "La búsqueda de bibliotecas de ProPresenter terminó antes de tiempo, así que puede haber una más reciente en este ordenador. Comprueba que esta sea la que usa tu iglesia",
   "settings.find.list.nameless": "Sin nombre",
   "settings.find.list.items": ["{n} elemento", "{n} elementos"],
-  "settings.find.list.missing": ["falta {n} canción", "faltan {n} canciones"],
+  "settings.find.list.songs": "entran {n} de {all} canciones",
   "settings.find.choosing_lists": "{n} de {all} listas marcadas",
   "settings.find.coming_lists": ["Entra {n} lista con sus canciones, estén marcadas o no.", "Entran {n} listas con sus canciones, estén marcadas o no."],
   "settings.find.came_lists": ["Se añadió {n} lista.", "Se añadieron {n} listas."],

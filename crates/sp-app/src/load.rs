@@ -14,6 +14,7 @@ mod reasons;
 pub use reasons::{Why, said_words, words as reason_words};
 pub mod library;
 pub mod openlyrics;
+pub mod pro_library;
 pub mod song_pair;
 
 /// The song shown when the program is started without any files.

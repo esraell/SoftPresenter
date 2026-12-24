@@ -589,12 +589,15 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   how many are ticked, Tick All and Untick All (of the songs shown) and Done. A song unticked stays
   out of every source it is in. A library with playlists has Choose Playlists… too, none of them
   ticked: each with the folders it is in there, its day, how many items it has and how many of its
-  songs aren't there. One ticked comes in with its songs, ticked or not, as a new playlist after
+  songs come. One ticked comes in with its songs, ticked or not, as a new playlist after
   the others, never in place of one of the same name ("Sunday (2)"); the playlist in front stays in
   front. An item that can't come (a song that isn't there, a picture, a passage) keeps its place as
   a placeholder with its name, and the report counts and names it, as it does a song found by the
-  name of its file only, and one with an order of its own there. (No library has playlists yet: the
-  readers for them are being written.) Then
+  name of its file only, and one with an order of its own there. ProPresenter's folder (up to version 21, or a copy of
+  it) is found as one such library, told by its folders Libraries and Playlists: the songs of each
+  folder in Libraries still go into a library of that name, with their pictures and videos, and its
+  playlists are read from the one file `Playlists/Library`. When that file isn't there, can't be
+  read or is only in the cloud, the row says so and the songs come all the same. Then
   each ticked source then comes in through the import's own path, as a library of its name with
   only its new songs (a song already here stays where it is), read on a thread of its own and
   taken in a few milliseconds at a time, with a bar, so neither the window nor the screens wait

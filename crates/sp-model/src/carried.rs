@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 
-use crate::{NoWords, Presentation, Rgba, Uuid};
+use crate::{NoWords, Presentation, Reason, Rgba, Uuid};
 
 /// The most songs, playlists and items of a playlist taken from one library.
 pub const MOST_CARRIED_SONGS: usize = 50_000;
@@ -37,6 +37,18 @@ pub enum Said {
     /// It doesn't say which alphabet so many of its `songs` are written in. `example`: a title or
     /// line of one, as read here (never put in the log).
     UnsureLetters { songs: usize, example: String },
+    /// Its playlists don't come, as their `file` (by its place in the library) can't be read.
+    PlaylistsUnread { file: String, why: NotRead },
+}
+
+/// Why a file of a library can't be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotRead {
+    /// It isn't there.
+    Missing,
+    /// It is only in the cloud, not on this computer: reading it would fetch it.
+    InCloud,
+    Reader(Reason),
 }
 
 /// A song, or why it can't come.
