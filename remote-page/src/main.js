@@ -698,7 +698,7 @@ document.addEventListener('keydown', e => {
 
 // The audio player's moving parts, without redrawing the tab (a redraw would take the slider out of a dragging hand)
 function paintAudio() { const a = state.audio, pl = audioPl(), tr = pl && pl.tracks[a.track], s = $('aSeek'); if (!s) return;
-  $('aGone').textContent = mmss(a.pos); $('aLeft').textContent = tr ? '−' + mmss(Math.max(0, tr.length - a.pos)) : '0:00';
+  $('aGone').textContent = mmss(a.pos); $('aLeft').textContent = audioLeft(tr, a);
   if (document.activeElement !== s || !pointerHeld) s.value = a.pos; s.style.setProperty('--p', (tr && tr.length ? a.pos / tr.length * 100 : 0) + '%'); }
 
 /* ───────── getting around by keys ───────── */
@@ -945,6 +945,7 @@ function paintClock() {
   const r = rowVideo(), m = r && r.m, v = r ? r.v : state.video;
   if (m && $('vSeek')) { if (document.activeElement !== $('vSeek')) $('vSeek').value = v.pos; $('vSeek').style.setProperty('--p', (m.length ? v.pos / m.length * 100 : 0) + '%'); $('vGone').textContent = mmss(v.pos); const left = Math.max(0, vidEndAt(m) - v.pos); $('vLeft').textContent = '-' + mmss(left);
     const soon = state.vidLook && v.playing && vidEnd(m, v) !== 'loop' && left <= 30, last = soon && left <= 10; for (const id of ['vLeft', 'vLeftD']) { const e = $(id); if (e) { e.textContent = '-' + mmss(left); e.classList.toggle('soon', !!soon && !last); e.classList.toggle('last', !!last); } } if ($('vGoneD')) $('vGoneD').textContent = mmss(Math.max(0, v.pos - (m.in || 0))); }
+  if (onApp() && !r && $('roBig') && inputSince() != null) $('roBig').textContent = mmss(inputSecs());      // a video input's time since its first picture came
   const a = state.audio, pl = audioPl(), tr = pl && pl.tracks[a.track];
   paintAudio();
   if ($('lvAdv')) $('lvAdv').textContent = state.advanceLeft;

@@ -881,7 +881,7 @@
     click('tab:Messages'); ok('a saved message claims no look', !/Band/.test(q('#tabbody').textContent));
     click('tab:Macros'); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { macros: [{ name: 'Lights down', steps: [] }, { name: 'Lights up', steps: [] }] } });
     ok('a macro wears no colour the app didn’t send', DOC.macros.length === 2 && DOC.macros.every(m => m.color === '#808080')); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { macros: macros0 } });
-    click('tab:Audio'); ok('Audio offers no playlist made up here, and no track to rename', !q('#tabbody [data-c="audioPl"]') && !q('#tabbody .lv-plrow') && !q('#tabbody .lv-more') && !q('#tabbody [data-a="audio:add"]'));
+    click('tab:Audio'); ok('Audio says no time left for a track whose length isn’t sent', q('#aLeft').textContent === (REMOTE.parts.audio.length_ms ? q('#aLeft').textContent : '--:--')); ok('Audio offers no playlist made up here, and no track to rename', !q('#tabbody [data-c="audioPl"]') && !q('#tabbody .lv-plrow') && !q('#tabbody .lv-more') && !q('#tabbody [data-a="audio:add"]'));
     click('tab:Timers');
     { const box = document.createElement('div'); put(box, inputDeep({ m: { name: 'Camera' }, x: { kind: 'ndi', id: 'STUDIO (Camera)', from: 'STUDIO', live: true, fmt: '' } }));
       ok('a video input on screen shows no figures the app didn’t send', /STUDIO/.test(box.textContent) && !/dropped|Mbit|kHz|a second/.test(box.textContent)); }
@@ -1207,7 +1207,9 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
 
       media({ ndi_muted: false, input: { id: 'nclip1', state: 'waiting', since: null, volume: 40 } }); await wait(60);
       ok('waiting: said under the preview and on its tile, with no lamp and no time', line() === 'Waiting for a picture from Chapel 1' && badge() === 'Waiting for a picture' && !lit() && handle() === 'Waiting' && !/\d/.test(big()));
+      A.inFold(); await wait(60);
       ok('and in sight, where the tap was', q('#pgFoot .in-say').getClientRects().length > 0 && tile('nclip1').querySelector('.ndi-b').getClientRects().length > 0);
+      A.inFold(); await wait(60);
       ok('its volume is the one the app sent', q('#pgFoot .in-deep #soundPct').textContent === '40%');
       media({ ndi_muted: false, input: { id: 'nclip1', state: 'none', since: null, volume: 40 } }); await wait(60);
       ok('no picture: said in both places, with no lamp and no time', line() === 'No picture from Chapel 1' && badge() === 'No picture' && !lit() && handle() === 'No picture' && !/\d/.test(big()));

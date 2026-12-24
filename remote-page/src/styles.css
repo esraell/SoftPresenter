@@ -3037,7 +3037,7 @@ body.md3 .media-h { flex-wrap: nowrap; gap: 8px; }
 .ndi-nosig { inset: 0; display: grid; place-items: center; font: 500 10px var(--mono); text-transform: uppercase; letter-spacing: .07em; color: var(--faint); }
 .ndi-nm { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 3px; } .ndi-nm b { font: 700 11.5px var(--mono); text-transform: uppercase; letter-spacing: .07em; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ndi-nm .lamp { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #0c0c0c; box-shadow: 0 1px 0 rgba(255,255,255,.08); } .ndi-nm .lamp.run { background: var(--hot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--hot) 25%, transparent), 0 0 9px 2px color-mix(in srgb, var(--hot) 55%, transparent); }
-.ndi-sub { padding-left: 18px; }
+.ndi-sub { padding-left: 18px; } .ndi-nm:not(:has(.lamp)) + .ndi-sub { padding-left: 3px; }
 /* the window itself in the dashboard's look: a dark module, its title in the headings' type, Close and Cancel as keys */
 .ui-sheet.ndi-sheet { background: #151515; border-radius: var(--r-mod); box-shadow: 0 0 0 1px #2a2a2a, 0 30px 80px rgba(0,0,0,.6); }
 .ndi-sheet .ui-sh { padding-bottom: 10px; } .ndi-sheet .ui-sh b { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .1em; color: var(--dim); }
@@ -3050,7 +3050,7 @@ body.md3 .media-h { flex-wrap: nowrap; gap: 8px; }
 .ndi-empty { display: grid; justify-items: center; align-content: center; gap: 8px; min-height: 300px; text-align: center; } .ndi-empty b { font-size: 15px; } .ndi-empty span { color: var(--dim); max-width: 400px; }
 .ndi-line { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 9px 9px 9px 12px; border-radius: 9px; background: var(--well, #151515); color: var(--dim); font-size: 12.5px; }
 .ndi-lost { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border-radius: 9px; background: var(--well, #151515); color: var(--dim); } .ndi-lost b { color: var(--ink); }
-/* a stand-in for an input's live picture, in the chooser's cards and on an NDI tile: a lit room with someone moving in it,
+/* a stand-in for an input's live picture, in the sample only (never on a page that runs the app), in the chooser's cards and on an NDI tile: a lit room with someone moving in it,
    each input at its own pace, so the cards read as live and differ from each other. Still with reduce motion. */
 .ndi-mov { overflow: hidden; position: relative; }
 .ndi-mov::before { content: ""; position: absolute; inset: -20%; background: radial-gradient(40% 55% at 30% 35%, rgba(255,255,255,.16), transparent 70%), radial-gradient(30% 40% at 75% 70%, rgba(255,255,255,.07), transparent 70%); animation: ndi-pan 9s ease-in-out infinite alternate; }
@@ -3064,19 +3064,12 @@ body.md3 .media-h { flex-wrap: nowrap; gap: 8px; }
 /* a video input on screen: its row and its stats under the preview, in the playing video's two rows */
 body.dash .pg-ctx .in-row { gap: 9px; }
 body.dash .vd-handle .lamp.in-lamp.run { background: var(--hot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--hot) 25%, transparent), 0 0 9px 2px color-mix(in srgb, var(--hot) 55%, transparent); }
-.in-meter { flex: 1; min-width: 30px; display: grid; gap: 4px; align-content: center; height: 26px; padding: 0 2px; }
-/* One bar a channel, left over right, each with its letter. The colours belong to the scale, not to the level: green
-   to 70% of the bar, amber to 90%, red past it, and the level only uncovers them. So a quiet channel is a short green
-   bar, and red is seen only when that channel is that loud. */
-.in-meter i { display: block; height: 6px; margin-left: 12px; border-radius: 3px; background: #2e2e2e; box-shadow: inset 0 0 0 1px #3a3a3a; position: relative; }
-.in-meter i::before { content: "L"; position: absolute; left: -12px; top: 50%; transform: translateY(-50%); font: 600 8px/1 var(--mono); letter-spacing: 0; color: var(--faint); }
-.in-meter i:last-child::before { content: "R"; }
-.in-meter.on i::before { color: var(--dim); }
-.in-meter.on i::after { content: ""; position: absolute; inset: 0; border-radius: 3px; background: linear-gradient(90deg, var(--ok) 0 70%, #ffc400 70% 90%, var(--hot) 90%); clip-path: inset(0 50% 0 0); animation: in-lvl 2.6s ease-in-out infinite; }
-.in-meter.on i:last-child::after { animation-name: in-lvl-r; animation-duration: 3.1s; }
-@keyframes in-lvl { 0% { clip-path: inset(0 68% 0 0); } 14% { clip-path: inset(0 41% 0 0); } 28% { clip-path: inset(0 55% 0 0); } 42% { clip-path: inset(0 24% 0 0); } 56% { clip-path: inset(0 47% 0 0); } 70% { clip-path: inset(0 7% 0 0); } 84% { clip-path: inset(0 38% 0 0); } 100% { clip-path: inset(0 68% 0 0); } }
-@keyframes in-lvl-r { 0% { clip-path: inset(0 60% 0 0); } 18% { clip-path: inset(0 48% 0 0); } 34% { clip-path: inset(0 33% 0 0); } 50% { clip-path: inset(0 58% 0 0); } 66% { clip-path: inset(0 19% 0 0); } 82% { clip-path: inset(0 44% 0 0); } 100% { clip-path: inset(0 60% 0 0); } }
-@media (prefers-reduced-motion: reduce) { .in-meter.on i::after { animation: none; clip-path: inset(0 50% 0 0); } }
+.in-say { flex: 1; min-width: 0; padding: 0 2px; font: 500 12px/1.25 var(--font); color: var(--ink); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.in-name { display: none; }
+@media (--phone) {      /* the phone's bar has no line above it that names the input; and a card there is too small for a tick beside its kind */
+  .in-say:empty { display: none; } .in-name { display: block; flex: 1; min-width: 0; padding: 0 2px; font: 500 12px/1.25 var(--font); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ndi-nosig.rm-content { justify-items: start; padding-left: 6px; }
+}
 body.dash .in-deep .in-stat b { font-size: 11.5px; font-weight: 500; color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* the readout's figure keeps one width, so its words start at the same place for a slide, a video and a live input */
 .readout.ro-fix .big { flex: none; min-width: 64px; }
