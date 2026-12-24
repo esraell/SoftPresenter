@@ -2729,7 +2729,7 @@ SoftPresenter runs on.
 | Command | Does |
 |---|---|
 | `song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos]` | Writes a pack (`.sppack` is added if missing), in the background as a job: `sp` waits for it, or with videos only when given `--wait` |
-| `song import FILE.sppack [--skip\|--replace\|--keep-both] [--library NAME\|none]` | Opens a pack. A song already here (the same id) is skipped unless `--replace` (written over; one in use waits for Reload; each one is copied first into "Backup before replacing" and the date, in the library's folder, which the reply names, while the window goes on and `sp` waits; one that can't be copied isn't replaced, and the reply names it and says why) or `--keep-both` (a copy with a new id) |
+| `song import FILE.sppack [--check\|--skip\|--replace\|--keep-both\|--keep-different] [--library NAME\|none]` | Opens a pack. `--check` brings in nothing: it says which songs are new, the same and different here, and what the pack needs that this computer lacks (fonts, Bibles, messages). A song already here (the same id) is skipped, and one that is different is named, unless `--replace` (written over; one in use waits for Reload; each one is copied first into "Backup before replacing" and the date, in the library's folder, which the reply names, while the window goes on and `sp` waits; one that can't be copied isn't replaced, and the reply names it and says why) `--keep-both` (a copy with a new id, of the same ones too) or `--keep-different` (a copy only of those that are different, "Amazing Grace (from home)", as the window does unless another is chosen) |
 
 - Songs that use the main theme take on the receiving computer's main theme. A theme a song
   sets for itself comes along if the receiving computer doesn't have it; the receiving
@@ -2740,6 +2740,12 @@ SoftPresenter runs on.
   is there; a placeholder comes as it is). With `--no-videos`, a video in the playlist is left
   out and its item shows as missing. Pictures go into `Images/`, videos into `Media/`; a file
   already there with the same contents is reused.
+- Opened in the window, a pack is asked about first: `sp notices` has the question, and
+  `sp notices answer N pack:bring-in` or `pack:cancel` answers it. Once it is in, `pack:go-to`
+  on its notice opens its playlist.
+- Before a pack is written, the disk is asked for room; it is read back before it takes the
+  place of one there. That it reads back shows the file was written whole, not that a stick is
+  sound: eject it before you take it out.
 - A pack whose playlist holds a picture or video, a media playlist or a placeholder is written
   as pack version 2, which an older SoftPresenter refuses with "update SoftPresenter to open
   it"; any other pack is still version 1.

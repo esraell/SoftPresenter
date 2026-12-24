@@ -1271,10 +1271,12 @@ pub const SECTIONS: &[Section] = &[
                 ],
             ),
             line(
-                "song import FILE.sppack [--skip|--replace|--keep-both]",
+                "song import FILE.sppack [--check|--skip|--replace|--keep-both|--keep-different]",
                 &["song.import-pack", "job"],
                 &[
                     "a song pack's songs; ones already here are skipped unless told",
+                    "(--check only says what is new, different and missing here;",
+                    "--keep-different keeps both of those that are different)",
                     "(a pack with videos goes on in the background: add --wait to",
                     "wait for it, or ask with job N)",
                 ],

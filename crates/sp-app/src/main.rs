@@ -1838,8 +1838,8 @@ enum PackJob {
         job: u64,
         /// The pack, and how it stands to what is here.
         result: Box<Result<(pack::Opened, pack_look::Look), String>>,
-        /// What is to come of songs here already, when it was said.
-        same: Option<pack::Same>,
+        /// Who says what is to come of songs here already.
+        asked: pack_look::Asked,
         library: Option<Uuid>,
     },
     /// The songs a pack is to go over are copied (`pack_keep`): it can come in.
@@ -13322,10 +13322,9 @@ impl App {
     }
 
     /// Opens a song pack on a thread of its own, where it is compared with what is here
-    /// (`pack_look`), and returns that it is under way. `same` says what to do with songs the
-    /// library has already, whatever is in them; with `None`, the same ones aren't added again and
-    /// both are kept of the others. Songs go into `library`, if one is named.
-    fn open_pack(&mut self, path: PathBuf, same: Option<pack::Same>, library: Option<Uuid>) -> pack_keep::Step {
+    /// (`pack_look`), and returns that it is under way. `asked` says who chooses what comes of
+    /// songs the library has already. Songs go into `library`, if one is named.
+    fn open_pack(&mut self, path: PathBuf, asked: pack_look::Asked, library: Option<Uuid>) -> pack_keep::Step {
         use pack_keep::Step::Done;
         let Some(dir) = bible_store::data_dir() else {
             return Done(Err(
@@ -13336,12 +13335,19 @@ impl App {
         let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         // With no window yet, there is nothing to keep going.
         let Some(here) = self.pack_here() else {
+            let same = match asked {
+                pack_look::Asked::All(same) => same,
+                pack_look::Asked::Window | pack_look::Asked::Different => pack::Same::Skip,
+                pack_look::Asked::Look => {
+                    return Done(Err(crate::i18n::t("notices.not_ready", "The app isn't ready.").to_owned()));
+                }
+            };
             let opened = pack::open(&path, &staging).inspect_err(|_| {
                 let _ = std::fs::remove_dir_all(&staging);
             });
             let step = match opened {
                 Ok(opened) => {
-                    let how = pack_look::How::All(same.unwrap_or(pack::Same::Skip));
+                    let how = pack_look::How::All(same);
                     self.bring_in_pack(opened, how, None, library, None)
                 }
                 Err(problem) => Done(Err(problem)),
@@ -13362,7 +13368,7 @@ impl App {
             if result.is_err() {
                 let _ = std::fs::remove_dir_all(&staging);
             }
-            let _ = tx.send(PackJob::Opened { job, result: Box::new(result), same, library });
+            let _ = tx.send(PackJob::Opened { job, result: Box::new(result), asked, library });
             if let Some(waker) = waker {
                 let _ = waker.send_event(AppEvent::PackDone);
             }
@@ -13422,18 +13428,26 @@ impl App {
         while let Ok(done) = self.pack_rx.try_recv() {
             let (job, result) = match done {
                 PackJob::Wrote { job, result } => (job, result),
-                PackJob::Opened { job, result, same, library } => match *result {
+                PackJob::Opened { job, result, asked, library } => match *result {
                     Ok((opened, look)) => {
                         applog::event("pack", &format!("opened: {}", look.told().join(" ")));
-                        if same.is_none() && self.asks_about_packs() {
-                            self.ask_about_pack(opened, look, library, job);
-                            continue;
-                        }
-                        // Nobody to ask: both are kept of what is different here, and it is told.
-                        let how = same.map_or_else(
-                            || pack_look::How::Each(look.choices(&std::collections::HashMap::new())),
-                            pack_look::How::All,
-                        );
+                        let each = |look: &pack_look::Look| {
+                            pack_look::How::Each(look.choices(&std::collections::HashMap::new()))
+                        };
+                        let how = match asked {
+                            pack_look::Asked::Look => {
+                                pack_look::throw_away(opened.staging);
+                                self.finish_job(Some(job), Ok(look.told().join("\n")));
+                                continue;
+                            }
+                            pack_look::Asked::Window if self.asks_about_packs() => {
+                                self.ask_about_pack(opened, look, library, job);
+                                continue;
+                            }
+                            // Nobody to ask: both are kept of what is different, and it is told.
+                            pack_look::Asked::Window | pack_look::Asked::Different => each(&look),
+                            pack_look::Asked::All(same) => pack_look::How::All(same),
+                        };
                         match self.bring_in_pack(opened, how, Some(look), library, Some(job)) {
                             pack_keep::Step::Done(said) => (job, said),
                             pack_keep::Step::Copying(_) => continue,
@@ -13653,7 +13667,7 @@ impl App {
         let mut songs = Vec::new();
         for deck::Found { path, slides } in found {
             if pack::is_pack(path) {
-                match self.open_pack(path.clone(), None, library).said() {
+                match self.open_pack(path.clone(), pack_look::Asked::Window, library).said() {
                     Ok(said) => done.packs.push(said),
                     Err(problem) => done.problems.push(problem),
                 }

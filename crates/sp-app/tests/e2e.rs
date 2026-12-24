@@ -14775,6 +14775,10 @@ fn a_pack_imported_with_all_songs_listed_brings_its_own_playlist() {
         };
         notices.as_array().and_then(|all| all.iter().find(offers)).map(|notice| notice["id"].to_string())
     };
+    // Looked at from the command line: told, and nothing is in.
+    let said = copy.ok(&["song", "import", &pack.to_string_lossy(), "--check"]).text;
+    assert!(said.contains("1 song is new."), "{said}");
+    assert!(!copy.ok(&["songs"]).text.contains("Harbour Hymn"));
     for answer in ["pack:cancel", "pack:bring-in"] {
         copy.ok(&["menu", "Import"]);
         wait_until(&run, "the pack's window", Duration::from_secs(15), || offers(answer).is_some());

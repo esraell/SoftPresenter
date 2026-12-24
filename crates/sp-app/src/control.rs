@@ -2350,7 +2350,12 @@ pub(crate) fn song_import_paths(words: &[String]) -> (Vec<std::path::PathBuf>, s
     };
     let paths = words
         .iter()
-        .filter(|w| !matches!(w.as_str(), "--skip" | "--replace" | "--keep-both" | "--as-written"))
+        .filter(|w| {
+            !matches!(
+                w.as_str(),
+                "--check" | "--skip" | "--replace" | "--keep-both" | "--keep-different" | "--as-written"
+            )
+        })
         .map(std::path::PathBuf::from)
         .collect();
     (paths, mode)
@@ -2982,8 +2987,10 @@ Themes
   song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos]
                                a song pack of the songs (and the playlist), with the themes
                                they set, their pictures and videos, to open on another computer
-  song import FILE.sppack [--skip|--replace|--keep-both]
+  song import FILE.sppack [--check|--skip|--replace|--keep-both|--keep-different]
                                a song pack's songs; ones already here are skipped unless told
+                               (--check only says what is new, different and missing here;
+                               --keep-different keeps both of those that are different)
                                (a pack with videos goes on in the background: add --wait to
                                wait for it, or ask with job N)
   song import FILE.pptx [--as slides|pictures]
@@ -6407,12 +6414,17 @@ impl crate::App {
             Some("import") => {
                 self.only_at_the_computer(crate::remote::policy::AtComputer::ImportSongs)?;
                 // Song packs: what to do with songs the library has already (skip, unless told).
-                let same = if args.iter().any(|w| w == "--replace") {
-                    crate::pack::Same::Replace
-                } else if args.iter().any(|w| w == "--keep-both") {
-                    crate::pack::Same::KeepBoth
+                let has = |word: &str| args.iter().any(|w| w == word);
+                let asked = if has("--check") {
+                    crate::pack_look::Asked::Look
+                } else if has("--replace") {
+                    crate::pack_look::Asked::All(crate::pack::Same::Replace)
+                } else if has("--keep-both") {
+                    crate::pack_look::Asked::All(crate::pack::Same::KeepBoth)
+                } else if has("--keep-different") {
+                    crate::pack_look::Asked::Different
                 } else {
-                    crate::pack::Same::Skip
+                    crate::pack_look::Asked::All(crate::pack::Same::Skip)
                 };
                 // `--as slides` or `--as pictures`: how presentation files come in (otherwise as
                 // each kind was last brought in).
@@ -6441,7 +6453,7 @@ impl crate::App {
                 let mut any_in = false;
                 for path in packs {
                     let before = self.last_job.take();
-                    let said = self.open_pack(path, Some(same), library).said();
+                    let said = self.open_pack(path, asked, library).said();
                     let came_in = said.is_ok();
                     any_in |= came_in;
                     let said = said.unwrap_or_else(|problem| problem);

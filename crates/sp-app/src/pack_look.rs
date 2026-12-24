@@ -221,6 +221,19 @@ pub(crate) struct Look {
     pub(crate) damaged: Vec<String>,
 }
 
+/// Who says what comes of a pack's songs that are here already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asked {
+    /// The person at the window, asked once it is known. With nobody there, as `Different`.
+    Window,
+    /// The same for every one of them, whatever is in them.
+    All(Same),
+    /// The same ones aren't added again, and both are kept of the others.
+    Different,
+    /// Nothing comes in: how it stands to what is here is all that is asked.
+    Look,
+}
+
 /// What is to come of a pack's songs that are here already.
 pub(crate) enum How {
     /// The same for every one of them, whatever is in them: a command's own words.
@@ -936,6 +949,13 @@ fn once(all: impl Iterator<Item = String>) -> Vec<String> {
     all.filter(|one| seen.insert(one.clone())).collect()
 }
 
+/// Takes away the folder a pack was opened in, on a thread of its own: there may be videos in it.
+pub(crate) fn throw_away(staging: PathBuf) {
+    std::thread::spawn(move || {
+        let _ = std::fs::remove_dir_all(staging);
+    });
+}
+
 impl App {
     /// Whether somebody is at a window that can ask about a pack. (In the first-start setup it is
     /// not asked: the library is new.)
@@ -999,11 +1019,7 @@ impl App {
             let said = tf("pack.in.closed", "Nothing came in from {name}.", &[("name", &asked.look.file)]);
             crate::applog::event("pack", &said);
             self.finish_job(Some(asked.job), Err(said));
-            // On a thread of its own: there may be videos in it.
-            let staging = asked.opened.staging;
-            std::thread::spawn(move || {
-                let _ = std::fs::remove_dir_all(staging);
-            });
+            throw_away(asked.opened.staging);
         }
     }
 
