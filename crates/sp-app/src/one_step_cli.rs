@@ -249,13 +249,14 @@ impl crate::App {
             return Some(format!("There is no playlist {name} any more: they are in the library only."));
         };
         let place = place.min(state.services.list[list].items.len() + 1);
-        let mut put = 0;
-        for (&at, title) in done.landed.iter().zip(titles) {
-            let Some(key) = state.song_keys.get(at).cloned() else { continue };
-            let item = crate::service::Item::song(key, title);
-            crate::service_cli::put_without_opening(state, list, place - 1 + put, item);
-            put += 1;
-        }
+        let items: Vec<_> = done
+            .landed
+            .iter()
+            .zip(titles)
+            .filter_map(|(&at, title)| Some(crate::service::Item::song(state.song_keys.get(at)?.clone(), title)))
+            .collect();
+        let put = items.len();
+        crate::service_cli::put_all_without_opening(state, list, place - 1, items);
         Some(format!("Put {put} at place {place} in {name}."))
     }
 }

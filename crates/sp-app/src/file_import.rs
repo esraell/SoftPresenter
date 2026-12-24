@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use sp_engine::Command;
 use sp_model::Uuid;
 
+use crate::coming_in::Stand;
 use crate::file_drop::{self, DropTarget, Kind};
 use crate::home::{self, HomeState};
 use crate::i18n::t;
@@ -81,8 +82,8 @@ pub(crate) fn presentation_mode(path: &Path, asked: Option<deck::ImportAs>) -> d
 pub(crate) enum Entry {
     /// Song files, songbooks and bundles, still to be read.
     Songs(Vec<PathBuf>),
-    /// Those, read.
-    Read(Box<import_ahead::Read>),
+    /// Those, in the library now.
+    In(Box<Imported>),
     Pending(PathBuf),
     Deck(Box<Result<deck::Finished, String>>),
     Video(PathBuf),
@@ -144,6 +145,9 @@ pub(crate) fn went_wrong(name: &str) -> String {
 
 pub(crate) struct Batch {
     destination: Destination,
+    /// Where the operator was in the window as it was asked for: one who has gone elsewhere since
+    /// isn't brought to what came in.
+    stood: Option<Stand>,
     entries: Vec<Entry>,
 }
 
@@ -215,7 +219,6 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        let ctx = running.egui_ctx.clone();
         // A song pack's songs go into the library named, as they always have: the one aimed at,
         // else the one shown (none for All Presentations).
         let pack_library = match &destination {
@@ -223,9 +226,25 @@ impl App {
             Destination::AllSongs => None,
             Destination::Playlist { .. } => running.home_state.library_shown,
         };
-        let mut batch = Batch { destination, entries: Vec::new() };
-        let files: Vec<_> =
-            expand_song_folders(paths).into_iter().map(|(path, kind)| (Route::of(&path, kind), path)).collect();
+        let batch = Batch { destination, stood: self.stand(), entries: Vec::new() };
+        // A folder is looked through on a thread: it can have thousands of files, or be far away.
+        if paths.iter().any(|path| path.is_dir()) {
+            let names = import_ahead::names_of(&paths);
+            let look = move |_: &std::sync::atomic::AtomicBool| expand_song_folders(paths);
+            self.bringing.start_songs(names, look, move |app, _, files| match files {
+                Ok(files) => app.import_found(files, batch, pack_library),
+                Err(problem) => app.say_file_import(Err(problem)),
+            });
+        } else {
+            self.import_found(expand_song_folders(paths), batch, pack_library);
+        }
+    }
+
+    /// Starts importing the files found, each with its kind.
+    fn import_found(&mut self, files: Vec<(PathBuf, Kind)>, mut batch: Batch, pack_library: Option<Uuid>) {
+        let Some(running) = self.running.as_ref() else { return };
+        let ctx = running.egui_ctx.clone();
+        let files: Vec<_> = files.into_iter().map(|(path, kind)| (Route::of(&path, kind), path)).collect();
         let mut pictures: Vec<_> =
             files.iter().filter(|(route, _)| *route == Route::Picture).map(|(_, path)| path.clone()).collect();
         for (route, path) in files {
@@ -294,10 +313,11 @@ impl App {
     fn prepare_import_songs(&mut self, paths: Vec<PathBuf>) -> Entry {
         let key = PathBuf::from(Uuid::new_v4().to_string());
         let answer = key.clone();
-        let (mode, done) = (SongsTo::default().text_mode, Imported::default());
-        self.read_songs_only(paths, mode, done, move |app, _, read| {
+        // Membership and selection are applied once, after all formats have contributed.
+        let to = SongsTo { library: Some(None), quiet: true, ..SongsTo::default() };
+        self.read_songs(paths, to, Imported::default(), move |app, _, done| {
             if let Some(entry) = app.file_imports.iter_mut().find_map(|batch| batch.pending(&answer)) {
-                *entry = Entry::Read(Box::new(read));
+                *entry = Entry::In(Box::new(done));
             }
             app.finish_file_imports();
         });
@@ -314,16 +334,16 @@ impl App {
         let _stall = crate::stall::inside(crate::stall::Doing::Importing);
         let Some(running) = self.running.as_ref() else { return };
         let destination = batch.destination.still_there(&running.home_state);
+        let moved = batch.stood != self.stand();
         self.keep_removed();
-        let before = self.show.presentations().len();
-        // Membership and selection are applied once, after all formats have contributed.
-        let to = SongsTo { library: Some(None), quiet: true, ..SongsTo::default() };
+        // The songs that weren't in the library before.
+        let mut new = HashSet::new();
         let mut landed = Vec::new();
         let mut commands = Vec::new();
         for entry in batch.entries {
             match entry {
-                Entry::Read(read) => {
-                    let done = self.take_read(*read, &to, None);
+                Entry::In(done) => {
+                    new.extend(done.came);
                     landed.extend(done.landed.into_iter().map(Landed::Song));
                 }
                 Entry::Deck(made) => match *made {
@@ -331,6 +351,7 @@ impl App {
                         let title = made.presentation.title.clone();
                         let count = made.presentation.slide_count() as u64;
                         landed.push(Landed::Made(self.store_song(made.presentation).0));
+                        new.extend(landed.last().and_then(Landed::presentation));
                         let said = made.said.unwrap_or_else(|| {
                             crate::i18n::tn(
                                 "notices.deck.made",
@@ -356,6 +377,7 @@ impl App {
                                 .map_or_else(|| media.name.clone(), |stem| stem.to_string_lossy().into_owned());
                             let slide = home::linked_media_slide(media);
                             landed.push(Landed::Made(self.store_song(deck::presentation(name, vec![slide])).0));
+                            new.extend(landed.last().and_then(Landed::presentation));
                         }
                     }
                 }
@@ -391,8 +413,9 @@ impl App {
                         (item, song)
                     })
                     .collect();
-                let (added, first) = place_playlist_import(state, &spot, items);
-                if let Some(first) = first {
+                let (added, first) =
+                    home::keeping_open(state, moved, |state| place_playlist_import(state, &spot, items));
+                if let Some(first) = first.filter(|_| !moved) {
                     studio_open_import(&self.show, state, &mut commands, first);
                 }
                 added.map(Added::Playlist)
@@ -402,16 +425,14 @@ impl App {
                 let first = songs.peek().copied();
                 let mut added = Vec::new();
                 if let Some(library) = state.libraries.iter_mut().find(|library| library.id == id) {
-                    for at in songs {
-                        let key = &state.song_keys[at];
-                        if !library.has(key) {
-                            library.songs.push(key.clone());
-                            added.push(key.clone());
-                        }
-                    }
+                    let mut has: HashSet<String> = library.songs.iter().cloned().collect();
+                    let keys = songs.map(|at| state.song_keys[at].clone());
+                    added.extend(keys.filter(|key| has.insert(key.clone())));
+                    library.songs.extend_from_slice(&added);
                 }
                 state.libraries_changed |= !added.is_empty();
-                if !state.playlist_open
+                if !moved
+                    && !state.playlist_open
                     && state.library_shown == Some(id)
                     && let Some(first) = first
                 {
@@ -422,14 +443,15 @@ impl App {
             }
             Destination::AllSongs => {
                 let mut songs = landed.iter().filter_map(Landed::presentation).peekable();
-                if !state.playlist_open
+                if !moved
+                    && !state.playlist_open
                     && state.library_shown.is_none()
                     && let Some(&first) = songs.peek()
                 {
                     pick_library_import(&self.show, state, first);
                     commands.push(Command::Select(first));
                 }
-                let new: Vec<_> = songs.filter(|at| *at >= before).collect();
+                let new: Vec<_> = songs.filter(|at| new.contains(at)).collect();
                 (!new.is_empty()).then_some(Added::AllSongs(new))
             }
         };
@@ -514,8 +536,17 @@ fn place_playlist_import(
     // Where `Services::put_in` puts them.
     let start = spot.after.filter(|_| front).map_or(before, |after| (after + 1).min(before));
     crate::put_in_playlist(state, spot, now.into_iter().map(|(item, _)| item).collect());
+    // Put at the end of a playlist that isn't in front any more: after the item dropped on.
+    let count = state.services.list[playlist].items.len() - before;
+    let start = match spot.after.filter(|after| !front && after + 1 < before) {
+        Some(after) if count > 0 => {
+            let places: Vec<usize> = (before..before + count).collect();
+            state.services.move_block_to(playlist, &places, after + 1);
+            after + 1
+        }
+        _ => start,
+    };
     let list = &state.services.list[playlist];
-    let count = list.items.len() - before;
     let added = (count > 0).then(|| crate::removed::RemovedItems {
         playlist,
         name: list.name.clone(),
@@ -717,7 +748,7 @@ mod tests {
 
     #[test]
     fn a_batch_ready_is_applied_whatever_an_earlier_one_waits_for() {
-        let batch = |entries: Vec<Entry>| Batch { destination: Destination::AllSongs, entries };
+        let batch = |entries: Vec<Entry>| Batch { destination: Destination::AllSongs, stood: None, entries };
         let songs = |name: &str| Entry::Songs(vec![PathBuf::from(name)]);
         let waiting = |key: &str| Entry::Pending(PathBuf::from(key));
         let names = |batches: &[Batch]| -> Vec<String> {

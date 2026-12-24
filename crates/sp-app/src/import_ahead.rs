@@ -1,7 +1,7 @@
 //! Song files, songbooks and song bundles being imported are read on a thread of their own
 //! (`bringing`), and so are the pictures and videos their slides show put in the library: a
 //! folder of songs, a songbook of thousands or a gigabyte of videos holds up neither Next nor
-//! Clear. The window's thread then takes the songs in ([`crate::App::take_songs`]), with no file
+//! Clear. The window's thread then takes the songs in, a few at a time (`coming_in`), with no file
 //! looked at any more. A song pack's files are put in the library the same way (`pack_keep`).
 //!
 //! What a thread puts there is kept once a song shows it; what no song came to show goes again
@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use sp_model::{Announced, Presentation, ShowAction, SongTextMode, Uuid};
 
+use crate::coming_in::ComingIn;
 use crate::load::{self, import_key};
 use crate::pack::{self, Brought};
 use crate::{Imported, SongRead, SongsTo, already_here, bundle, i18n, pro_media, service};
@@ -45,6 +46,8 @@ pub(crate) struct Read {
     pub(crate) began: Instant,
     /// The pictures and videos put in the library.
     pub(crate) brought: Brought,
+    /// The library's songs by the import's key; `None` when the reading went wrong.
+    pub(crate) have: Option<HashMap<(String, String), usize>>,
 }
 
 /// Puts in the library what songs read for an import will show.
@@ -128,6 +131,16 @@ fn name_of(path: &Path) -> String {
     path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned())
 }
 
+/// What files are called, in words for the operator: the first few of a folder's thousands.
+pub(crate) fn names_of(paths: &[PathBuf]) -> Vec<String> {
+    const NAMED: usize = 3;
+    let mut names: Vec<String> = paths.iter().take(NAMED).map(|path| name_of(path)).collect();
+    if paths.len() > NAMED {
+        names.push("\u{2026}".to_owned());
+    }
+    names
+}
+
 /// Reads the files, one after another, until `stop`. One that makes a reader panic is told of
 /// like any other that can't be read, and the others come in.
 pub(crate) fn read(asked: Asked, stop: &AtomicBool) -> Read {
@@ -135,7 +148,7 @@ pub(crate) fn read(asked: Asked, stop: &AtomicBool) -> Read {
     let Asked { paths, mode, data, songs: library, ids, copies, mut done } = asked;
     let files = load::files_to_import(&paths);
     let mut ahead = Ahead::new(data.as_deref(), copies);
-    let mut have: Option<HashMap<(String, String), usize>> = None;
+    let have: HashMap<(String, String), usize> = library.iter().map(|(at, song)| (import_key(song), *at)).collect();
     let mut songs = Vec::new();
     for (path, folder) in &files {
         if stop.load(Relaxed) {
@@ -150,10 +163,8 @@ pub(crate) fn read(asked: Asked, stop: &AtomicBool) -> Read {
                     SongRead::Document { read, path, .. } => {
                         let Some(shown) = &read.shown else { continue };
                         // What a song shows that the library has already isn't copied.
-                        let have =
-                            have.get_or_insert_with(|| library.iter().map(|(at, s)| (import_key(s), *at)).collect());
                         let song = load::as_imported(read.song.clone(), path);
-                        if ids.contains(&song.id) || already_here(&song, &read.other_keys, have, &ids, &[]).is_some() {
+                        if ids.contains(&song.id) || already_here(&song, &read.other_keys, &have, &ids, &[]).is_some() {
                             continue;
                         }
                         ahead.document(shown);
@@ -173,7 +184,7 @@ pub(crate) fn read(asked: Asked, stop: &AtomicBool) -> Read {
             done.problems.push(said);
         }
     }
-    Read { songs, done, files: files.len(), began, brought: ahead.hand_over() }
+    Read { songs, done, files: files.len(), began, brought: ahead.hand_over(), have: Some(have) }
 }
 
 /// A folder a bundle is opened in, taken away again if that came to nothing (a panic too).
@@ -315,9 +326,10 @@ pub(crate) fn pack_files(
 }
 
 impl crate::App {
-    /// Imports songs from files and folders on a thread of its own, after what `done` says of the
-    /// import so far; `then` has what came of it, on the window's thread, with the songs in.
-    /// Gives the work's number. The songs go where new ones go now, whatever is shown then.
+    /// Imports songs from files and folders: they are read on a thread of their own, after what
+    /// `done` says of the import so far, and come into the library a little at a time
+    /// (`coming_in`). `then` has what came of it, on the window's thread, with the songs in. Gives
+    /// the work's number. The songs go where new ones go now, whatever is shown then.
     pub(crate) fn read_songs(
         &mut self,
         paths: Vec<PathBuf>,
@@ -325,32 +337,9 @@ impl crate::App {
         done: Imported,
         then: impl FnOnce(&mut crate::App, u64, Imported) + 'static,
     ) -> u64 {
-        let busy = self.running.as_ref().is_some_and(|running| running.home_state.unfinished());
-        let shown = self.running.as_ref().and_then(|running| running.home_state.library_shown);
-        let (by, library) = (self.history.by.clone(), self.import_library_override);
-        self.read_songs_only(paths, to.text_mode, done, move |app, job, read| {
-            app.changed_by(by, |app| {
-                let given = std::mem::replace(&mut app.import_library_override, library);
-                // What was begun in the window meanwhile isn't closed for it.
-                let begun = !busy && app.running.as_ref().is_some_and(|running| running.home_state.unfinished());
-                let before = to.by_command.then(|| app.revs_before());
-                let to = SongsTo { by_command: to.by_command || begun, ..to };
-                let mut done = app.take_read(read, &to, shown);
-                done.before = before;
-                app.import_library_override = given;
-                then(app, job, done);
-            });
-        })
-    }
-
-    /// Reads songs on a thread of its own, for `then` to take in ([`crate::App::take_read`]).
-    pub(crate) fn read_songs_only(
-        &mut self,
-        paths: Vec<PathBuf>,
-        mode: SongTextMode,
-        done: Imported,
-        then: impl FnOnce(&mut crate::App, u64, Read) + 'static,
-    ) -> u64 {
+        let names = names_of(&paths);
+        let mode = to.text_mode;
+        let mut coming = ComingIn::new(self, names.clone(), to, then);
         let asked = Asked {
             mode,
             data: crate::bible_store::data_dir(),
@@ -360,7 +349,6 @@ impl crate::App {
             done,
             paths,
         };
-        let names = asked.paths.iter().map(|path| name_of(path)).collect();
         self.bringing.start_songs(
             names,
             move |stop| read(asked, stop),
@@ -372,27 +360,11 @@ impl crate::App {
                     files: 0,
                     began: Instant::now(),
                     brought: Brought::default(),
+                    have: None,
                 });
-                then(app, job, read);
+                coming.read(job, read);
+                app.come_in(coming);
             },
         )
-    }
-
-    /// Takes in what was read, says it in the notices and the log, and gives what came of it.
-    /// `shown` is the library that was shown when it was asked for.
-    pub(crate) fn take_read(&mut self, read: Read, to: &SongsTo, shown: Option<Uuid>) -> Imported {
-        let _stall = crate::stall::inside(crate::stall::Doing::Importing);
-        let Read { songs, mut done, files, began, mut brought } = read;
-        let read = began.elapsed().as_millis();
-        self.take_songs(songs, to, shown, &mut brought, &mut done);
-        let here = done.problems.iter().filter(|problem| problem.ends_with(crate::already())).count();
-        let ms = began.elapsed().as_millis();
-        crate::applog::event(
-            "songs",
-            &crate::imported_line(done.titles.len(), files, ms, (done.refused, done.empty), here),
-        );
-        crate::applog::event("songs", &format!("of them, {} ms on the window's thread", ms.saturating_sub(read)));
-        self.say_imported(&done);
-        done
     }
 }

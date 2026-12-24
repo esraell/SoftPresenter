@@ -23531,32 +23531,127 @@ fn songs_slow_to_import_hold_up_neither_clear_nor_the_window() {
     copy.quit().assert_clean(&run);
 }
 
-/// A big library comes in without holding up the window: its files are read on a thread of their own.
+/// A big library comes in without holding up the window: its files are read on a thread, and its
+/// songs taken in a few milliseconds' worth at a time.
 #[test]
 fn five_thousand_songs_come_in_and_clear_is_carried_out_meanwhile() {
     let name = "five_thousand_songs_come_in_and_clear_is_carried_out_meanwhile";
     let Some(run) = Run::new(name) else { return };
-    let folder = run.file("Hymns");
-    std::fs::create_dir_all(&folder).expect("the folder");
-    for n in 0..5000 {
-        let words = format!("[Verse 1]\nHymn {n} in the morning\nand the evening\n\n[Chorus]\nSing {n} again");
-        std::fs::write(folder.join(format!("Hymn {n:04}.txt")), words).expect("a song's words");
-    }
+    let folder = songs_in(&run, "Hymns", 5000);
     let copy = run.start(&[]);
+    copy.ok(&["playlist", "new", "Sunday"]);
     let usual = copy.ok(&["clear", "all"]).took;
-    let folder = folder.to_string_lossy().into_owned();
     let longest = std::thread::scope(|scope| {
-        let asked = scope.spawn(|| run.sp(&["song", "import", &folder]));
+        let asked = scope.spawn(|| run.sp(&["song", "import", &folder, "--playlist", "Sunday"]));
         let mut longest = Duration::ZERO;
         while !asked.is_finished() {
             longest = longest.max(copy.ok(&["clear", "all"]).took);
         }
+        // `sp` answers only once every song is in, and names each.
         let reply = asked.join().expect("its reply");
-        assert!(reply.ok && reply.text.starts_with("Imported 5"), "{}", reply.text);
+        assert!(reply.ok && reply.text.starts_with("Imported 5000 songs"), "{}", reply.text);
+        assert!(reply.text.contains("Put 5000 at place 1 in Sunday."), "{}", reply.text);
         longest
     });
-    eprintln!("a Clear takes {usual:?}; the slowest during the import {longest:?}\n{}", run.log());
+    assert_eq!(copy.ok(&["library", "Hymns"]).data.as_array().map(Vec::len), Some(5000));
+    let log = run.log();
+    let took = log.lines().find(|line| line.contains("ms on the window's thread")).expect("how long it took");
+    eprintln!("a Clear takes {usual:?}; the slowest during the import {longest:?}\n{took}");
+    let after = |words: &str| -> u64 {
+        let rest = took.split_once(words).unwrap_or_else(|| panic!("no \"{words}\" in {took}")).1;
+        rest.trim_start().split(' ').next().and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{took}"))
+    };
+    // (A busy computer can take the thread away in the middle of a pass; never in most of them.)
+    let passes = after("thread, in");
+    assert!(passes >= 5, "in passes: {took}");
+    assert!(after("; ") / passes <= 20, "each pass is short: {took}");
+    assert!(after("the longest") <= 50 && after("ms, and") <= 50, "{took}");
     assert!(longest < (usual * 10).clamp(Duration::from_millis(1000), Duration::from_secs(3)), "{longest:?}");
+    copy.quit().assert_clean(&run);
+}
+
+/// A folder of songs, "NAME 0000" and on, to import.
+fn songs_in(run: &Run, name: &str, count: usize) -> String {
+    let folder = run.file(name);
+    std::fs::create_dir_all(&folder).expect("the folder");
+    for n in 0..count {
+        let words = format!("[Verse 1]\nHymn {n} in the morning\nand the evening\n\n[Chorus]\nSing {n} again");
+        std::fs::write(folder.join(format!("{name} {n:04}.txt")), words).expect("a song's words");
+    }
+    folder.to_string_lossy().into_owned()
+}
+
+/// An operator who opens another playlist while songs come in stays there; the songs go where the
+/// import was asked for all the same, after the item that was open, and one Undo takes them out.
+#[test]
+fn songs_coming_in_go_where_they_were_asked_for_and_the_operator_stays_where_he_went() {
+    let name = "songs_coming_in_go_where_they_were_asked_for_and_the_operator_stays_where_he_went";
+    let Some(run) = Run::new(name) else { return };
+    let folder = songs_in(&run, "Lamp", 12);
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", &folder), ("SOFTPRESENTER_SLOW_SONGS", "250")]);
+    for list in ["Sunday", "Evening"] {
+        copy.ok(&["playlist", "new", list]);
+        copy.ok(&["playlist", "add", "Sample song", "to", list]);
+        copy.ok(&["playlist", "header", "Closing", "in", list]);
+    }
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.ok(&["playlist", "go", "1", "1"]);
+    let live = copy.live();
+    let items = |list: &str| -> Vec<String> {
+        let items = copy.ok(&["playlist", list]).data;
+        let items = items.as_array().expect("its items").iter();
+        items.map(|item| item["title"].as_str().unwrap_or_default().to_owned()).collect()
+    };
+    let come = || titles(&copy).iter().filter(|title| title.starts_with("Lamp")).count();
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "some songs are in", &|| come() >= 2);
+    copy.ok(&["playlist", "open", "Evening"]);
+    let there = copy.status();
+    assert!(come() < 12, "it was still coming in as the operator left");
+    assert_eq!(items("Sunday"), ["Sample song", "Closing"], "together, once all are in");
+    wait_for(&run, "the songs are in the playlist", &|| items("Sunday").len() == 14);
+    let lamps: Vec<String> = (0..12).map(|n| format!("Lamp {n:04}")).collect();
+    let mut expected = vec!["Sample song".to_owned()];
+    expected.extend(lamps.clone());
+    expected.push("Closing".to_owned());
+    assert_eq!(items("Sunday"), expected, "after the item open as they were asked for");
+    assert_eq!(items("Evening"), ["Sample song", "Closing"]);
+    let status = copy.status();
+    for what in ["name", "listed", "item", "item_last_opened"] {
+        assert_eq!(status["playlist"][what], there["playlist"][what], "{what}: {status}");
+    }
+    assert_eq!(status["selected_song"], there["selected_song"]);
+    assert_eq!(copy.live(), live, "nothing changed on the screens");
+    assert_eq!(run.log().matches("imported 12 songs").count(), 1, "said once{}", run.context());
+    copy.ok(&["undo"]);
+    assert_eq!(items("Sunday"), ["Sample song", "Closing"], "one step");
+    copy.quit().assert_clean(&run);
+}
+
+/// A quit while songs come in: those in the library are whole and in their folder's library, the
+/// others didn't come, and whoever waits for the import is told.
+#[test]
+fn a_quit_while_songs_come_in_leaves_whole_songs_only() {
+    let Some(run) = Run::new("a_quit_while_songs_come_in_leaves_whole_songs_only") else { return };
+    let folder = songs_in(&run, "Lamp", 60);
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_SONGS", "150")]);
+    let come = |copy: &Copy<'_>| titles(copy).iter().filter(|title| title.starts_with("Lamp")).count();
+    let reply = std::thread::scope(|scope| {
+        let asked = scope.spawn(|| run.sp(&["song", "import", &folder]));
+        wait_for(&run, "some songs are in", &|| come(&copy) >= 5);
+        copy.quit().assert_clean(&run);
+        asked.join().expect("its reply")
+    });
+    assert!(!reply.ok && reply.text.contains("SoftPresenter is quitting"), "{}{}", reply.text, run.context());
+    let songs = std::fs::read_dir(run.data.join("Songs")).expect("the songs").flatten();
+    let texts: Vec<String> = songs.filter_map(|song| std::fs::read_to_string(song.path()).ok()).collect();
+    let whole = |text: &&String| text.contains("Lamp ") && serde_json::from_str::<Value>(text).is_ok();
+    let written = texts.iter().filter(whole).count();
+    assert_eq!(written, texts.iter().filter(|text| text.contains("Hymn ")).count(), "each is whole");
+    assert!((5..60).contains(&written), "{written} came in");
+    let copy = run.start(&[]);
+    assert_eq!(come(&copy), written);
+    assert_eq!(copy.ok(&["library", "Lamp"]).data.as_array().map(Vec::len), Some(written));
     copy.quit().assert_clean(&run);
 }
 

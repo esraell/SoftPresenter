@@ -33,6 +33,7 @@ mod cli_install;
 mod cli_timing;
 mod clock;
 mod close_button;
+mod coming_in;
 mod commands;
 mod control;
 mod convert;
@@ -1773,18 +1774,30 @@ pub(crate) fn put_in_playlist(
     spot: &PlaylistSpot,
     mut items: Vec<service::Item>,
 ) -> Option<String> {
-    let mut seen = Vec::new();
-    items.retain(|item| {
-        let first = !seen.iter().any(|have: &service::Item| have.same_as(item));
-        seen.push(item.clone());
-        first
+    // (Songs, which can be thousands, are looked up by their keys: a song is the same by its key.)
+    let (mut keys, mut seen) = (HashSet::new(), Vec::new());
+    items.retain(|item| match item {
+        service::Item::Song { key, .. } => keys.insert(key.clone()),
+        _ => {
+            let first = !seen.iter().any(|have: &service::Item| have.same_as(item));
+            seen.push(item.clone());
+            first
+        }
     });
     let at = spot.found_in(&state.services).filter(|_| !items.is_empty())?;
     let (shown, front) = (shown_where_dropped(state, spot), state.services.front_at());
     let open = state.services.chosen;
+    let song = |item: &service::Item| match item {
+        service::Item::Song { key, .. } => Some(key.clone()),
+        _ => None,
+    };
+    let there: HashSet<String> = state.services.list[at].items.iter().filter_map(song).collect();
     let again: Vec<String> = items
         .iter()
-        .filter(|item| state.services.place_of(at, item).is_some())
+        .filter(|item| match item {
+            service::Item::Song { key, .. } => there.contains(key),
+            _ => state.services.place_of(at, item).is_some(),
+        })
         .map(|item| item.title().to_owned())
         .collect();
     let count = items.len();
@@ -2088,6 +2101,8 @@ struct Imported {
     first: Option<usize>,
     /// Every song imported or found here already, by its place, in order.
     landed: Vec<usize>,
+    /// Those of them that came in now.
+    came: Vec<usize>,
     /// The playlist they were added to.
     playlist: Option<String>,
     /// The library a drop on it put them into.
@@ -2139,13 +2154,7 @@ fn unreadable_here() -> &'static str {
 /// The log's line for an import: the songs that came in, from how many files, how long it took
 /// and how many files couldn't be read (and how many of those were empty); then any songs the
 /// library had already.
-fn imported_line(
-    songs: usize,
-    files: usize,
-    ms: u128,
-    (refused, empty): (usize, usize),
-    here: usize,
-) -> String {
+fn imported_line(songs: usize, files: usize, ms: u128, (refused, empty): (usize, usize), here: usize) -> String {
     let n = |count: usize, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
     let mut line = format!(
         "imported {} from {} in {ms} ms ({} not imported",
@@ -4294,6 +4303,8 @@ struct App {
     /// The playlist each deck being made goes into too (it was dropped on it), by its file.
     decks_to: HashMap<PathBuf, PlaylistSpot>,
     file_imports: Vec<file_import::Batch>,
+    /// The imports whose songs are coming into the library, the first of them now.
+    coming_in: std::collections::VecDeque<coming_in::ComingIn>,
     /// The name typed in the New window for the slides made from one file chosen there, by the
     /// file: the presentation takes it in place of the file's name.
     decks_named: HashMap<PathBuf, String>,
@@ -13631,100 +13642,9 @@ impl App {
         self.show.presentations().iter().map(|s| s.id).collect()
     }
 
-    /// Takes in the songs read for an import (see [`App::import_songs_to`]), noting in `done`
-    /// what came in, what was here already and what couldn't come.
-    /// `shown` is the library shown as it was asked for, and `brought` the pictures and videos
-    /// put in the library for the songs.
-    fn take_songs(
-        &mut self,
-        read: Vec<SongRead>,
-        to: &SongsTo,
-        shown: Option<Uuid>,
-        brought: &mut pack::Brought,
-        done: &mut Imported,
-    ) {
-        let into = IntoLibrary { chosen: to.library.or(self.import_library_override), shown, only_new: false };
-        // What the library has, looked up once rather than song by song.
-        let mut ids = self.import_ids();
-        let mut have: HashMap<(String, String), usize> =
-            self.import_compares_with().iter().map(|(at, s)| (import_key(s), *at)).collect();
-        if let Some(Some(id)) = to.library {
-            done.library = self.running.as_ref().and_then(|r| {
-                r.home_state.libraries.iter().find(|library| library.id == id).map(|library| library.name.clone())
-            });
-        }
-        for read in read {
-            match read {
-                SongRead::Song { song: Ok(song), path, library } => {
-                    self.take_song(song, &path, &library, None, &[], into, (&mut have, &mut ids), brought, done);
-                }
-                SongRead::Song { song: Err(problem), .. } => done.problems.push(problem),
-                SongRead::Document { read, path, library } => {
-                    let from = read_import_layout(read.shown.as_ref(), read.as_written);
-                    self.take_song(
-                        read.song,
-                        &path,
-                        &library,
-                        from,
-                        &read.other_keys,
-                        into,
-                        (&mut have, &mut ids),
-                        brought,
-                        done,
-                    );
-                }
-                SongRead::Bundle { opened, path, library } => {
-                    // Its songs one after another, in its order, sharing its pictures and videos.
-                    let mut bringing = Bringing { opened: &opened, placed: bundle::Placed::new(), failed: Vec::new() };
-                    for read in &opened.songs {
-                        let from = Some(Bring::Bundle(&mut bringing, read));
-                        self.take_song(
-                            read.song.clone(),
-                            &path,
-                            &library,
-                            from,
-                            &[],
-                            into,
-                            (&mut have, &mut ids),
-                            brought,
-                            done,
-                        );
-                    }
-                    // What the bundle left out, said once for it.
-                    let mut lost = opened.left_out.clone();
-                    lost.extend(bringing.failed);
-                    if !lost.is_empty() {
-                        for each in &lost {
-                            applog::event("songs", &format!("left out of {}: {each}", file_name(&path)));
-                        }
-                        const NAMED: usize = 10;
-                        let more = lost.len().saturating_sub(NAMED);
-                        lost.truncate(NAMED);
-                        let more = if more > 0 {
-                            crate::i18n::tf(
-                                "notices.bundle.more_in_log",
-                                " and {n} more (see the log)",
-                                &[("n", &crate::i18n::count(more as u64))],
-                            )
-                        } else {
-                            String::new()
-                        };
-                        done.notes.push(match opened.songs.as_slice() {
-                            [one] => crate::i18n::tf(
-                                "notices.bundle.left_out_song",
-                                "{title}: left out of the bundle: {list}{more}.",
-                                &[("title", &one.song.title), ("list", &lost.join(", ")), ("more", &more)],
-                            ),
-                            _ => crate::i18n::tf(
-                                "notices.bundle.left_out",
-                                "Left out of {file}: {list}{more}.",
-                                &[("file", &file_name(&path)), ("list", &lost.join(", ")), ("more", &more)],
-                            ),
-                        });
-                    }
-                }
-            }
-        }
+    /// Puts the songs that came in by an import where `to` says besides the library, and opens the
+    /// first of them, noting in `done` what it did.
+    fn put_where_asked(&mut self, to: &SongsTo, done: &mut Imported) {
         let mut in_sight = self.add_imported_to_playlist(to, done);
         // With no playlist for them to go into, only in the library listed, when it shows them.
         if to.playlist.is_none()
@@ -13834,6 +13754,7 @@ impl App {
         have.insert(look, index);
         done.first.get_or_insert(index);
         done.landed.push(index);
+        done.came.push(index);
         if let Some(running) = self.running.as_mut() {
             let state = &mut running.home_state;
             let into = match (library, into.chosen) {
@@ -14116,10 +14037,10 @@ impl App {
             .iter()
             .filter_map(|&at| Some(service::Item::song(state.song_keys.get(at)?.clone(), songs.get(at)?.title.clone())))
             .collect();
-        let landed = match to.dropped {
+        let landed = home::keeping_open(state, to.quiet, |state| match to.dropped {
             Some(drop) => put_dropped_in_playlist(state, spot, items, drop),
             None => SongsLanded::Put(put_in_playlist(state, spot, items)),
-        };
+        });
         match landed {
             SongsLanded::Put(name) => {
                 if let Some(name) = name {
@@ -18628,7 +18549,9 @@ impl App {
         self.media_check.quit();
         // A picture still being copied doesn't come: said at the next start, which also clears away
         // what is left of one cut short.
-        let lost = self.bringing.let_go();
+        // Nor do the songs of an import that aren't in the library yet.
+        let mut lost = self.stop_coming_in();
+        lost.extend(self.bringing.let_go());
         self.with_state(|state| state.pictures_lost.extend(lost));
         // Whether anything is on the screens as the quit begins, before they close: a newer
         // version goes in at quit only if not.
@@ -20354,6 +20277,12 @@ impl App {
         let catalog_at = self.tick_catalog();
         let songbooks_at = self.tick_free_songbooks();
         let find_at = self.tick_find_songs();
+        let (coming_at, came_in) = self.tick_coming_in();
+        if came_in {
+            // The screens and the pages hear of it now, as after a command.
+            self.sync_screens_and_show_notices(el);
+            self.publish_remote_after_command();
+        }
         self.count_song_report_use();
         let timelychurch_at = self.tick_timelychurch();
         let keychain_at = self.tick_keychain_notices();
@@ -20473,6 +20402,7 @@ impl App {
             (catalog_at, "the song catalog"),
             (songbooks_at, "songbooks"),
             (find_at, "finding songs"),
+            (coming_at, "songs coming in"),
             (timelychurch_at, "TimelyChurch"),
             (keychain_at, "saved sign-ins"),
             (audio_at, "audio"),
@@ -21520,6 +21450,7 @@ fn main() -> ExitCode {
         decks_resumed: false,
         decks_to: HashMap::new(),
         file_imports: Vec::new(),
+        coming_in: std::collections::VecDeque::new(),
         decks_named: HashMap::new(),
         decks_by_command: std::collections::HashSet::new(),
         deck_drops: file_drop::DeckDrops::default(),

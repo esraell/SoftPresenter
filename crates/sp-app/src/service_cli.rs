@@ -15,14 +15,24 @@ use crate::service::Item;
 /// where it now is, and everything that names an item by its place moves down past it
 /// ([`crate::home::HomeState::item_put_in`]).
 pub(crate) fn put_without_opening(state: &mut crate::home::HomeState, playlist: usize, slot: usize, item: Item) {
+    put_all_without_opening(state, playlist, slot, vec![item]);
+}
+
+/// The same for several, one after another in their order.
+pub(crate) fn put_all_without_opening(
+    state: &mut crate::home::HomeState,
+    playlist: usize,
+    slot: usize,
+    items: Vec<Item>,
+) {
     let front = playlist == state.services.front_at();
     if front {
         state.item_picks.check(&state.services);
     }
-    if let Some(at) = state.services.place_in(playlist, slot, item)
+    if let Some(mut places) = state.services.place_all_in(playlist, slot, items)
         && front
     {
-        state.item_put_in(at);
+        places.for_each(|at| state.item_put_in(at));
     }
 }
 

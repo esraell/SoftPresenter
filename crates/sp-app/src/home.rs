@@ -209,6 +209,17 @@ pub enum EditKind {
     Stage,
 }
 
+/// Puts items into playlists; with `keep`, the item that was open in the one in front stays open,
+/// wherever it now is.
+pub(crate) fn keeping_open<T>(state: &mut HomeState, keep: bool, put: impl FnOnce(&mut HomeState) -> T) -> T {
+    let open = state.services.chosen.and_then(|at| state.services.front().uids().get(at).copied());
+    let done = put(state);
+    if keep {
+        state.services.chosen = open.and_then(|uid| state.services.front().place_of_uid(uid));
+    }
+    done
+}
+
 /// For how many passes of the window after a drop the slides keep the item that was at their
 /// top there ([`HomeState::slides_hold`]; the toolkit may draw a frame twice, a pass each): a
 /// passage put in may take a frame or two to be made, and change its height when it is.
@@ -23688,7 +23699,7 @@ mod tests {
         )
     }
 
-    /// Songs or slides from files dropped on a playlist as `App::take_songs` and
+    /// Songs or slides from files dropped on a playlist as `App::put_where_asked` and
     /// `App::add_song_to` take them in: Gamma (a song file, `put_in_playlist`) or Delta (slides
     /// made from a presentation, `place_made_song`) goes into the playlist `spot` names, then is
     /// chosen if `shown_where_dropped` says it is shown, and a frame is drawn. Returns whether
