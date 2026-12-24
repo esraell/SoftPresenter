@@ -5,6 +5,12 @@
 //! room: one a screen, a fade or the preview shows, one lined up as next, a video's newest
 //! ([`Kept::in_use`] says how that is known).
 //!
+//! Where slides are painted on the processor (a Raspberry Pi: [`crate::cpu`]), the painter takes a
+//! picture's pixels in another form, and the copies made ready for it count in the same size. They
+//! are the first to make room: one is made again by a pass over the picture's pixels, where a
+//! picture is read from its file and decoded. Those of the two last paintings with pictures stay.
+//! No other computer has any.
+//!
 //! The thread drawing the screens never reads a file: a picture it doesn't have yet is read by
 //! a loader thread of its own while the screens show its small copy (or nothing), and the
 //! screens are told to draw again once it is there. Reading a big photo, or taking a video's
@@ -18,8 +24,11 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{LockResult, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, LockResult, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
+
+use vello::peniko::{Blob, WeakBlob};
+use vello_cpu::Pixmap;
 
 use crate::Picture;
 
@@ -575,10 +584,58 @@ pub fn forget_picture(file: &str) {
     }
 }
 
+/// A number for a painting on the processor that draws pictures: the copies made ready for it and for
+/// the one before are not let go for room.
+pub(crate) fn next_painting() -> u64 {
+    let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
+    timed_lock(kept).map_or(0, |mut kept| kept.next_painting())
+}
+
+/// The copy of a picture (by its pixels' name) ready for the processor's painter, if it is kept.
+pub(crate) fn ready_copy(name: u64, painting: u64) -> Option<Arc<Pixmap>> {
+    timed_lock(KEPT.get()?).ok()?.ready_copy(name, painting)
+}
+
+/// Keeps the copy made ready of a picture with these pixels, for as long as something else holds them
+/// and there is room.
+pub(crate) fn keep_ready_copy(pixels: &Blob<u8>, copy: &Arc<Pixmap>, painting: u64) {
+    if let Some(Ok(mut kept)) = KEPT.get().map(timed_lock) {
+        kept.keep_ready_copy(pixels, copy, painting);
+    }
+}
+
+/// Lets go of the ready copies of pictures nothing holds any longer.
+pub(crate) fn let_go_of_spare_copies() {
+    if let Some(Ok(mut kept)) = KEPT.get().map(timed_lock) {
+        kept.let_go_of_spare_copies();
+    }
+}
+
+/// A copy of a picture ready for the processor's painter (premultiplied, red first).
+struct Ready {
+    /// The pixels it was made from, held by others.
+    of: WeakBlob<u8>,
+    copy: Arc<Pixmap>,
+    /// The last painting that drew it.
+    painting: u64,
+}
+
+impl Ready {
+    fn bytes(&self) -> usize {
+        usize::from(self.copy.width()) * usize::from(self.copy.height()) * 4
+    }
+}
+
 /// The pictures kept, each with when it was last asked for, and how many bytes they come to.
 struct Kept {
+    /// How many bytes the pictures and the ready copies may take together.
     limit: usize,
     bytes: usize,
+    /// The copies ready for the processor's painter, by the names of the pixels they were made from,
+    /// how many bytes they come to, and how many paintings have drawn pictures.
+    ready: HashMap<u64, Ready>,
+    ready_bytes: usize,
+    paintings: u64,
     clock: u64,
     pictures: HashMap<String, (Option<Picture>, u64)>,
     /// Files whose picture is shown in place of theirs (see [`show_picture`]).
@@ -605,6 +662,9 @@ impl Kept {
         Kept {
             limit,
             bytes: 0,
+            ready: HashMap::new(),
+            ready_bytes: 0,
+            paintings: 0,
             clock: 0,
             pictures: HashMap::new(),
             live: HashSet::new(),
@@ -640,7 +700,19 @@ impl Kept {
         self.clock += 1;
         self.bytes += bytes_of(picture.as_ref());
         self.pictures.insert(file.to_owned(), (picture, self.clock));
-        while self.bytes > self.limit {
+        self.make_room(Some(file));
+    }
+
+    /// Lets go of what was used longest ago until the pictures and the ready copies are within the
+    /// limit: first of the ready copies, but for those of the two last paintings, then of the pictures,
+    /// but for the one `just_kept` (see [`Kept::insert`]).
+    fn make_room(&mut self, just_kept: Option<&str>) {
+        while self.bytes + self.ready_bytes > self.limit {
+            let spare = self.ready.iter().filter(|(_, ready)| ready.painting + 1 < self.paintings);
+            if let Some(name) = spare.min_by_key(|(_, ready)| ready.painting).map(|(name, _)| *name) {
+                self.remove_ready_copy(name);
+                continue;
+            }
             let small_bytes: usize = self
                 .pictures
                 .iter()
@@ -652,7 +724,7 @@ impl Kept {
                 .pictures
                 .iter()
                 .filter(|(name, (picture, _))| {
-                    name.as_str() != file
+                    Some(name.as_str()) != just_kept
                         && !(small_stay && is_small(name))
                         && picture.as_ref().is_some_and(|picture| !self.in_use(name, picture))
                 })
@@ -660,7 +732,43 @@ impl Kept {
                 .map(|(name, _)| name.clone());
             let Some(oldest) = oldest else { break };
             self.remove(&oldest);
+            self.let_go_of_spare_copies();
         }
+    }
+
+    /// See [`next_painting`].
+    fn next_painting(&mut self) -> u64 {
+        self.paintings += 1;
+        self.paintings
+    }
+
+    /// See [`ready_copy`].
+    fn ready_copy(&mut self, name: u64, painting: u64) -> Option<Arc<Pixmap>> {
+        let ready = self.ready.get_mut(&name)?;
+        ready.painting = ready.painting.max(painting);
+        Some(ready.copy.clone())
+    }
+
+    /// See [`keep_ready_copy`].
+    fn keep_ready_copy(&mut self, pixels: &Blob<u8>, copy: &Arc<Pixmap>, painting: u64) {
+        // (Another thread may have made the same one meanwhile.)
+        self.remove_ready_copy(pixels.id());
+        let ready = Ready { of: pixels.downgrade(), copy: copy.clone(), painting };
+        self.ready_bytes += ready.bytes();
+        self.ready.insert(pixels.id(), ready);
+        self.make_room(None);
+    }
+
+    fn remove_ready_copy(&mut self, name: u64) {
+        if let Some(ready) = self.ready.remove(&name) {
+            self.ready_bytes -= ready.bytes();
+        }
+    }
+
+    /// See [`let_go_of_spare_copies`].
+    fn let_go_of_spare_copies(&mut self) {
+        self.ready.retain(|_, ready| ready.of.upgrade().is_some());
+        self.ready_bytes = self.ready.values().map(Ready::bytes).sum();
     }
 
     /// Whether something other than this store has a use for a picture kept under a name, so
@@ -1173,12 +1281,55 @@ mod tests {
         // their small copies stays, and isn't read again on every lap.
         let pi = keep_bytes_for(Some(3_884_000 * 1024));
         assert_eq!(pi / MB, 474);
-        assert!(40 * (1920 * 1080 * 4 + 640 * 360 * 4) < pi);
+        // With them the ready copies of the last two slides painted there.
+        assert!(40 * (1920 * 1080 * 4 + 640 * 360 * 4) + 2 * 1920 * 1080 * 4 < pi);
         // Never less than a few full-screen pictures, and as before where it doesn't say.
         assert_eq!(keep_bytes_for(Some(GB / 2)), 128 * MB);
         assert_eq!(keep_bytes_for(Some(0)), 128 * MB);
         assert_eq!(keep_bytes_for(None), KEEP_BYTES);
         assert_eq!(keep_bytes_for(Some(u64::MAX)), KEEP_BYTES);
+    }
+
+    /// On a computer that paints slides on the processor, the copies made ready for its painter are
+    /// within the limit too: before, each picture kept there was kept twice, one of them uncounted.
+    /// They make room first, and those of the two last paintings, the slide on screen and the next one
+    /// painted ahead, stay.
+    #[test]
+    fn copies_ready_for_the_processor_count_in_the_limit_and_go_first() {
+        // Room for ten 10×10 pictures (400 bytes each).
+        let mut kept = Kept::new(4_000);
+        let mut made = 0;
+        let mut paint = |kept: &mut Kept, files: &[&str]| {
+            let painting = kept.next_painting();
+            for file in files {
+                let picture = kept.get(file).flatten().expect("kept");
+                let pixels = &picture.image.data;
+                if kept.ready_copy(pixels.id(), painting).is_none() {
+                    made += 1;
+                    kept.keep_ready_copy(pixels, &Arc::new(Pixmap::new(10, 10)), painting);
+                }
+            }
+            made
+        };
+        kept.insert("background", square(10));
+        let slides: Vec<String> = (0..60).map(|n| format!("slide {n}")).collect();
+        for (at, slide) in slides.iter().enumerate() {
+            kept.insert(slide, square(10));
+            // The background every slide shows was made ready once.
+            assert_eq!(paint(&mut kept, &["background", slide]), at + 2);
+            assert!(kept.bytes + kept.ready_bytes <= 4_000, "{} and {}", kept.bytes, kept.ready_bytes);
+        }
+        // The copies gave way, not the pictures: seven are there, and the copies of the last two slides.
+        assert_eq!((kept.pictures.len(), kept.ready.len()), (7, 3));
+        assert!(slides[54..].iter().all(|slide| kept.pictures.contains_key(slide)));
+        // Those two are painted again with nothing made again.
+        for slide in &slides[58..] {
+            assert_eq!(paint(&mut kept, &["background", slide]), 61);
+        }
+        // A picture let go takes its copy with it.
+        kept.remove(&slides[59]);
+        kept.let_go_of_spare_copies();
+        assert_eq!((kept.ready.len(), kept.ready_bytes), (2, 800));
     }
 
     /// A picture a screen shows (what was built for the screen holds it), one lined up as next
