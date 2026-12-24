@@ -2192,8 +2192,8 @@ impl OutputHandle {
                 sp_render::draw_kept_only(move || {
                     let _ = wake.send(OutputMsg::PictureRead);
                 });
-                // A camera's or a capture card's new picture wakes the thread, so it is drawn at
-                // once instead of at the thread's next look. One message at a time: a thread
+                // A camera's, a capture card's or an AirPlay device's new picture wakes the thread,
+                // so it is drawn at once instead of at the thread's next look. One message at a time: a thread
                 // busy drawing finds the newest picture when it comes to it.
                 INPUT_PICTURE_SAID.store(false, std::sync::atomic::Ordering::Release);
                 sp_render::on_taken_picture(move || {

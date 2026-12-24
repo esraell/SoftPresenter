@@ -526,6 +526,10 @@ pub struct Shared {
     /// A box does, or the media layer in a window: the renderer paints those, and needs every
     /// picture whole.
     boxes: AtomicBool,
+    /// The screens show them (a box of the slide on screen, or the media layer): their thread is
+    /// woken for each. Left to look by itself, it slept 8 ms after every drawing with the next
+    /// picture already here, and a 2015 iMac showed 32 of 60 a second.
+    on_screens: AtomicBool,
     /// How many pictures have come.
     pictures: AtomicU64,
     /// The next picture is a device's first: the app is woken for it.
@@ -599,6 +603,9 @@ impl Shared {
         screen.newest = Some((number, picture));
         screen.size = Some(size);
         drop(screen);
+        if self.on_screens.load(Ordering::Acquire) {
+            sp_render::input_picture_came();
+        }
         if self.first_due.swap(false, Ordering::AcqRel) {
             self.first_came.store(true, Ordering::Release);
             wake();
@@ -1919,8 +1926,9 @@ impl crate::App {
     /// display's planes take them as they are): otherwise only the tile's small one is made.
     /// The one here now is shown whole at once, as a still screen sends no other.
     pub(crate) fn airplay_whole(&mut self) {
-        let layer = !crate::ndi_in::planes_route() && self.live_ndi_media().is_some_and(crate::ndi_in::is_airplay);
-        let whole = layer || self.live_mirror_wanted() || self.editing_mirror();
+        let (live, layer) = (self.live_mirror_wanted(), self.live_ndi_media().is_some_and(crate::ndi_in::is_airplay));
+        self.mirror.shared.on_screens.store(live || layer, Ordering::Release);
+        let whole = (layer && !crate::ndi_in::planes_route()) || live || self.editing_mirror();
         if !self.mirror.shared.boxes.swap(whole, Ordering::AcqRel)
             && whole
             && self.mirror.connected.is_some()
@@ -2946,6 +2954,34 @@ mod tests {
             let [red, green, blue, alpha] = picture.pixels()[..4] else { panic!("a pixel") };
             assert!(red > 245 && green < 10 && blue < 10 && alpha == 255, "{red} {green} {blue}");
         }
+    }
+
+    /// The screens' thread is woken for each picture they show, and for none only a tile has: it
+    /// would find it by itself only after its wait, 8 ms after every drawing.
+    #[test]
+    fn a_picture_on_the_screens_wakes_their_thread() {
+        let (here, woken) = (std::thread::current().id(), Arc::new(AtomicU64::new(0)));
+        let count = Arc::clone(&woken);
+        // (Another test's picture may come meanwhile, on a thread of its own.)
+        sp_render::on_taken_picture(move || {
+            if std::thread::current().id() == here {
+                count.fetch_add(1, Ordering::AcqRel);
+            }
+        });
+        let shared = Shared::default();
+        let (luma, pairs) = (vec![63_u8; 64 * 32], [102_u8, 240].repeat(32 * 16));
+        let chroma = sp_video::Chroma::Interleaved(&pairs);
+        let planes = sp_video::Planes { width: 64, height: 32, luma: &luma, chroma, colours: COLOURS, room: None };
+        let three = || (0..3).for_each(|_| shared.take_planes(0, &planes, &quiet_waker()));
+        three();
+        assert_eq!(woken.load(Ordering::Acquire), 0, "on no screen");
+        shared.on_screens.store(true, Ordering::Release);
+        three();
+        assert_eq!(woken.load(Ordering::Acquire), 3);
+        // Nor for a picture of a device that has gone.
+        shared.next_turn();
+        three();
+        assert_eq!(woken.load(Ordering::Acquire), 3);
     }
 
     /// A Room box is found under its room's name, and two rooms of one name are not one.

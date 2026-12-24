@@ -1543,19 +1543,25 @@ pub fn note_input_picture(source: &str, taken: Option<Instant>) {
     }
     // Whoever draws the screens is told at once, so the picture doesn't wait for its next look.
     if taken.is_some() {
-        let came = ON_TAKEN.lock().ok().and_then(|came| came.clone());
-        if let Some(came) = came {
-            came();
-        }
+        input_picture_came();
     }
 }
 
-/// Called with each picture shown with the moment it was taken ([`show_taken`]), on the thread
-/// that shows it: it should only wake whoever draws.
+/// Has whoever draws the screens look for a live input's new picture now, not at its next look:
+/// for pictures handed over without the moment they were taken (a mirrored screen's).
+pub fn input_picture_came() {
+    let came = ON_TAKEN.lock().ok().and_then(|came| came.clone());
+    if let Some(came) = came {
+        came();
+    }
+}
+
+/// Called with each picture shown with the moment it was taken ([`show_taken`]), and by
+/// [`input_picture_came`], on the thread that shows it: it should only wake whoever draws.
 static ON_TAKEN: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
 
-/// Has `came` called whenever a camera's or a capture card's new picture is there
-/// ([`show_taken`]). Set by the thread that draws the screens; one started later takes its place.
+/// Has `came` called whenever a camera's, a capture card's or a mirrored screen's new picture is
+/// there ([`show_taken`], [`input_picture_came`]). Set by the thread that draws the screens; one started later takes its place.
 pub fn on_taken_picture(came: impl Fn() + Send + Sync + 'static) {
     if let Ok(mut on_taken) = ON_TAKEN.lock() {
         *on_taken = Some(std::sync::Arc::new(came));
