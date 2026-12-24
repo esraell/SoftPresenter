@@ -588,9 +588,9 @@ Room isn't sent (each screen's output, the displays).
   - **the other commands made after room phones were given what they have:** `song words`,
     `song loop`, `audio track move|rename|remove`, `audio playlist use|rename`, `canva stop`, the
     options that do in one step what a room phone could in two (`song new … --theme|--template|
-    --playlist|--blank`, `slide add … --blank|--media`), `audio pause on|off` and a transition's
+    --playlist|--blank`, `slide add … --blank|--media`) and a transition's
     direction (`song transition SONG push from-left 0.6`, and a slide's). Making a song (`song new
-    TITLE`, with `--words`), a slide (`slide add`), an audio playlist, `audio pause`, and a
+    TITLE`, with `--words`), a slide (`slide add`), an audio playlist, `audio pause` (with `on` and `off` too), and a
     transition with no direction stay open;
   - **how each screen goes out:** `screens`, `displays` and `decklink`;
   - **the outputs:** `output add`, `set`, `remove`, `pause`, `resume` and `test`, which send song

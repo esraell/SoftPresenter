@@ -224,7 +224,7 @@ its number but not its name, say, or a transition with no direction.
 | `media-playlist stop` | `media-playlist stop` | Stop the media playlist playing. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `audio play` | `audio play Prelude` | Play a track. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `audio pause` | `audio pause` | Pause the track, or play it on, as the play/pause button does. | Computer, Control, Buttons, Room | What is on screen or playing |
-| `audio pause` | `audio pause on` | Pause the track (on), or play it on (off). | Computer, Control, Buttons | What is on screen or playing |
+| `audio pause` | `audio pause on` | Pause the track (on), or play it on (off). | Computer, Control, Buttons, Room | What is on screen or playing |
 | `audio stop` | `audio stop` | Stop the track. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `audio volume` | `audio volume 80` | The audio player's volume. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `audio mute` | `audio mute on` | Mute the audio player, or not. | Computer, Control, Buttons, Room | What is on screen or playing |

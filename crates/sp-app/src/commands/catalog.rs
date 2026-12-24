@@ -1967,6 +1967,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["audio pause"]),
     // `on` and `off` say which, and one already so changes nothing.
     row("audio.pause-set", Media, &["audio", "pause"], Live, Everyone).beside().runs(&MEDIA_ROWS)
+        .room()
         .params(&[ON_OFF])
         .since(UNRELEASED)
         .says("Pause the track (on), or play it on (off).")
