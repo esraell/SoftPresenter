@@ -229,6 +229,12 @@ fn nominal_fps(asset: &AVAsset) -> f64 {
 ///
 /// It has to be asked: of such a file the player says that it is ready and reports no failure, its
 /// clock runs, and no picture ever comes (or, H.264 in 10 bits on an Intel Mac, broken ones do).
+///
+/// What is asked is whether the track is decodable. The system's other answer, playable, is no as
+/// well for one it decodes and expects to be slow with (HEVC in 4K on a Mac whose graphics chip doesn't
+/// decode it), and FFmpeg is slower still with that: on a Mac mini of 2014 its pictures fell twelve
+/// seconds and more behind the sound in a minute, while the system's player showed 95 in 100 of them.
+/// How fast it decodes is measured apart ([`decode_speed`]).
 fn pictures_play(asset: &AVAsset) -> Option<bool> {
     // SAFETY: reads a static the framework defines.
     let video = unsafe { AVMediaTypeVideo }?;
@@ -236,7 +242,7 @@ fn pictures_play(asset: &AVAsset) -> Option<bool> {
     #[allow(deprecated)]
     // SAFETY: plain getters on live objects.
     unsafe {
-        asset.tracksWithMediaType(video).firstObject().map(|track| track.isPlayable())
+        asset.tracksWithMediaType(video).firstObject().map(|track| track.isDecodable())
     }
 }
 
