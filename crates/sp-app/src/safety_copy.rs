@@ -109,7 +109,7 @@ const THEMES_IN_USE: &str = "themes-in-use.txt";
 /// comes in. A copy holds them, and what is chosen now stays.
 const WORK: [&str; 15] = [
     "audio.json",
-    "bible-history.json",
+    BIBLE_HISTORY,
     "bible-page.json",
     "libraries.json",
     "live-values.json",
@@ -119,7 +119,7 @@ const WORK: [&str; 15] = [
     PREFERENCES,
     "props.json",
     SCREENS,
-    "services.json",
+    SERVICES,
     "stage-layouts.json",
     THEMES_IN_USE,
     TIMERS,
@@ -130,6 +130,9 @@ const PREFERENCES: &str = "preferences.json";
 const SCREENS: &str = "screens.json";
 const TIMERS: &str = "timers.json";
 const MEDIA: &str = "media.json";
+/// The playlists.
+const SERVICES: &str = "services.json";
+const BIBLE_HISTORY: &str = "bible-history.json";
 /// TimelyChurch's note of what came from it: only its lists go back ([`with_lists_of`]).
 const TIMELYCHURCH: &str = "TimelyChurch/settings.json";
 
@@ -1132,6 +1135,10 @@ enum Holder {
     /// A picture or video in the media bin. One with another file meanwhile gets nothing back: its
     /// name, what is still to be copied and what it is a copy of were the other file's.
     MediaItem,
+    /// A Bible passage of a playlist, told by its reference and numbering ([`bring_in_passages`]).
+    Passage,
+    /// A passage of the Bible history, told the same way.
+    HistoryEntry,
 }
 
 /// Every field added since 1.0.2, with the version that added it. **A version that adds a field to
@@ -1143,7 +1150,7 @@ enum Holder {
 /// `mirror.json`): an older version drops it only as AirPlay's settings are changed there, and off
 /// is then somebody's choice, which stays; that file never goes back. And a video's `fit_by_shape`,
 /// which 1.0.2 added and 1.0.1 drops: `media-scaling.json` keeps what it says (`media.rs`).
-static ADDED: [Added; 19] = [
+static ADDED: [Added; 21] = [
     Added { version: "1.1.0-0", of: Holder::Object, field: "value_links" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "mask" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "corner" },
@@ -1163,6 +1170,8 @@ static ADDED: [Added; 19] = [
     Added { version: "1.2.0-0", of: Holder::MediaItem, field: "name" },
     Added { version: "1.2.0-0", of: Holder::MediaItem, field: "to_library" },
     Added { version: "1.2.0-0", of: Holder::MediaItem, field: "copied_from" },
+    Added { version: "1.2.0-0", of: Holder::Passage, field: "counted_by" },
+    Added { version: "1.2.0-0", of: Holder::HistoryEntry, field: "counted_by" },
 ];
 
 impl Added {
@@ -1183,6 +1192,8 @@ impl Added {
             }
             Holder::MediaPlaylist => file == MEDIA && list == "playlists",
             Holder::MediaItem => file == MEDIA && list == "entries" && same("path"),
+            Holder::Passage => file == SERVICES && list == "items" && same("lookup") && same("numbering"),
+            Holder::HistoryEntry => file == BIBLE_HISTORY && list.is_empty() && same("passage") && same("numbering"),
             Holder::Object => list == "objects" && same("kind"),
             Holder::ObjectOf(kind) => {
                 list == "objects" && same("kind") && was.get("kind").and_then(Value::as_str) == Some(kind)
@@ -1281,7 +1292,8 @@ fn bring_back_from(library: &Path, went: &WentBack) -> Made<usize> {
         else {
             continue;
         };
-        if bring_in(&base, &mut value, name, "", &lost) == 0 {
+        let added = bring_in(&base, &mut value, name, "", &lost) + bring_in_passages(base, &mut value, name, &lost);
+        if added == 0 {
             continue;
         }
         let Ok(bytes) = serde_json::to_vec_pretty(&value) else { continue };
@@ -1330,6 +1342,42 @@ fn bring_in(was: &Value, now: &mut Value, file: &str, list: &str, lost: &[&Added
         }
         _ => 0,
     }
+}
+
+/// [`bring_in`] for the passages of the playlists and of the Bible history, which have no id: one
+/// is known again by its reference and numbering, wherever it is now. Where several were written
+/// alike and differ in the field, none gets it.
+fn bring_in_passages(mut was: Value, now: &mut Value, file: &str, lost: &[&Added]) -> usize {
+    let list = if file == SERVICES { "items" } else { "" };
+    let was = passages(&mut was, file);
+    let mut added = 0;
+    for now in passages(now, file) {
+        for lost in lost.iter().filter(|lost| !now.contains_key(lost.field)).collect::<Vec<_>>() {
+            let mut same = was.iter().filter(|was| lost.belongs(file, list, was, now)).map(|was| was.get(lost.field));
+            if let Some(Some(value)) = same.next()
+                && same.all(|other| other == Some(value))
+            {
+                now.insert(lost.field.to_owned(), value.clone());
+                added += 1;
+            }
+        }
+    }
+    added
+}
+
+/// The items of every playlist, or the entries of the Bible history; nothing in another file.
+fn passages<'a>(value: &'a mut Value, file: &str) -> Vec<&'a mut Map<String, Value>> {
+    let mut all: Vec<&'a mut Value> = Vec::new();
+    match file {
+        SERVICES => {
+            for playlist in value.get_mut("list").and_then(Value::as_array_mut).into_iter().flatten() {
+                all.extend(playlist.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten());
+            }
+        }
+        BIBLE_HISTORY => all.extend(value.as_array_mut().into_iter().flatten()),
+        _ => {}
+    }
+    all.into_iter().filter_map(Value::as_object_mut).collect()
 }
 
 // ---------------------------------------------------------------------------------------------
