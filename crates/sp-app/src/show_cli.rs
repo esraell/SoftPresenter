@@ -509,11 +509,7 @@ impl crate::App {
                 other => return Err(format!("{other} isn't a media setting: scaling, loop.")),
             }
         }
-        let changes = self.show.set_media_look(at, fit, looping);
-        if changes.media {
-            self.refresh_output();
-        }
-        self.save_media_list();
+        self.choose_media_look(at, fit, looping);
         let item = &self.show.media()[at];
         let scaling = match item.fit {
             _ if video && item.fit_by_shape => {

@@ -9847,6 +9847,19 @@ impl App {
         size.is_some_and(|size| self.fit_new_video(id, size))
     }
 
+    /// Someone chose how a media item is shown (its scaling stays as it is with no `fit`): it is so at once
+    /// on the layer that shows it, and kept.
+    fn choose_media_look(&mut self, index: usize, fit: Option<sp_model::ImageFit>, looping: bool) {
+        let changes = self.show.set_media_look(index, fit, looping);
+        if changes.media {
+            self.refresh_output();
+        }
+        if let Some(id) = self.show.media().get(index).map(|item| item.id) {
+            self.refit_on_layer(id);
+        }
+        self.save_media_list();
+    }
+
     /// Tells the window how long a media bin item is (`None` for a picture, or a video whose
     /// length couldn't be read), for its tile.
     fn note_media_length(&mut self, id: Uuid, length: Option<f64>) {
@@ -10603,11 +10616,7 @@ impl App {
                 applog::event("media", &format!("added {} to a song as a slide", item.path.display()));
             }
             MediaRequest::Look(index, fit, looping) => {
-                let changes = self.show.set_media_look(index, Some(fit), looping);
-                if changes.media {
-                    self.refresh_output();
-                }
-                self.save_media_list();
+                self.choose_media_look(index, Some(fit), looping);
                 if let Some(running) = self.running.as_mut() {
                     running.home_window.request_redraw();
                 }
