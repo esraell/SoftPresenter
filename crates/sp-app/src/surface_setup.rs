@@ -484,12 +484,101 @@ pub(crate) fn present_mode(offered: &[wgpu::PresentMode]) -> wgpu::PresentMode {
     present_mode_on(on_wayland(), offered)
 }
 
+/// The present mode the operator's window is given.
+///
+/// On a Mac its pictures never wait for the display. They are drawn through the same graphics
+/// queue as the screens' windows, and a picture that waited there for the display's next refresh
+/// held up what the screens drew behind it: on two Intel Macs a video's every picture then took
+/// a refresh longer (20 ms each where 4 were enough), so a video at 60 pictures a second showed
+/// 28 of them, and one at 30 lost one a second. macOS puts a window's pictures on the display
+/// whole either way. What keeps the window from being drawn faster than its display is then
+/// [`Paced`]. Elsewhere it is given what a screen's window is.
+///
+/// Testing aid: SOFTPRESENTER_WINDOW_UNSYNCED=0 has a Mac's window wait for the display as it
+/// used to, and 1 has another system's not wait where its surface offers that.
+pub(crate) fn operator_present_mode(offered: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    let asked = crate::testing_aids::var("SOFTPRESENTER_WINDOW_UNSYNCED").map(|asked| asked.trim() != "0");
+    operator_present_mode_on(asked.unwrap_or(cfg!(target_os = "macos")), on_wayland(), offered)
+}
+
+fn operator_present_mode_on(unsynced: bool, wayland: bool, offered: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    if unsynced && offered.contains(&wgpu::PresentMode::Immediate) {
+        wgpu::PresentMode::Immediate
+    } else {
+        present_mode_on(wayland, offered)
+    }
+}
+
+/// Keeps a window whose pictures don't wait for the display from being drawn more often than
+/// the display shows them. Whatever asks for a drawing (the pointer moving, a new picture in the
+/// preview, a fade), it is made at once when the last one is a refresh old, and otherwise when
+/// it will be.
+#[derive(Default)]
+pub(crate) struct Paced {
+    /// When the last drawing was made, or was due where it came a little late: so that drawings
+    /// asked for all the time come one a refresh, not one a refresh and a bit.
+    drawn: Option<Instant>,
+    /// The display's refresh, and when it was last looked at.
+    refresh: Option<(Duration, Instant)>,
+}
+
+/// How long a display's refresh is taken to be the same: a window may be dragged to another.
+const REFRESH_LOOKED_AT_EVERY: Duration = Duration::from_secs(2);
+
+impl Paced {
+    /// A drawing is asked for `now`: `None` when it is to be made now, which is noted as done,
+    /// and otherwise when it is due. `millihertz` tells the refresh rate of the display the
+    /// window is on, if the system knows it.
+    pub(crate) fn wait(&mut self, now: Instant, millihertz: impl FnOnce() -> Option<u32>) -> Option<Instant> {
+        let refresh = match self.refresh {
+            Some((refresh, at)) if now.saturating_duration_since(at) < REFRESH_LOOKED_AT_EVERY => refresh,
+            _ => {
+                let refresh = millihertz()
+                    .filter(|rate| *rate > 0)
+                    .map_or(FRAME, |rate| Duration::from_secs_f64(1000.0 / f64::from(rate)));
+                self.refresh = Some((refresh, now));
+                refresh
+            }
+        };
+        let due = self.drawn.map(|drawn| drawn + refresh);
+        if let Some(due) = due.filter(|due| *due > now) {
+            return Some(due);
+        }
+        self.drawn = Some(due.filter(|due| now.duration_since(*due) < refresh / 2).unwrap_or(now));
+        None
+    }
+
+    /// The next drawing is made whenever it is asked for: a new size, which macOS waits for, or
+    /// a key that waits for the window.
+    pub(crate) fn at_once(&mut self) {
+        self.drawn = None;
+    }
+}
+
 fn present_mode_on(wayland: bool, offered: &[wgpu::PresentMode]) -> wgpu::PresentMode {
     if wayland && offered.contains(&wgpu::PresentMode::Mailbox) {
         wgpu::PresentMode::Mailbox
     } else {
         wgpu::PresentMode::AutoVsync
     }
+}
+
+/// [`present_modes_words`] for the operator's window ([`operator_present_mode`]).
+pub(crate) fn operator_modes_words(offered: &[wgpu::PresentMode], size: (u32, u32)) -> String {
+    let whose = "the operator's window";
+    operator_modes_words_on(operator_present_mode(offered) == wgpu::PresentMode::Immediate, whose, offered, size)
+}
+
+fn operator_modes_words_on(unsynced: bool, whose: &str, offered: &[wgpu::PresentMode], size: (u32, u32)) -> String {
+    if !unsynced {
+        return present_modes_words(whose, offered, size);
+    }
+    let modes = offered.iter().map(|mode| format!("{mode:?}")).collect::<Vec<_>>().join(", ");
+    format!(
+        "{whose}: the surface offers the present modes [{modes}]; Immediate is asked for, so that its pictures never \
+         hold up the screens', and it is drawn at most once a refresh; the window is {} x {}",
+        size.0, size.1
+    )
 }
 
 /// The log's line for the present modes a window's surface offers, and the one it is given, at
@@ -661,6 +750,61 @@ mod tests {
             "the window of \"Main\": the surface offers the present modes []; AutoVsync is asked for, which works out to nothing the \
              surface offers; the window is 1920 x 1080"
         );
+    }
+
+    /// A Mac's operator window never waits for the display in the queue it shares with the
+    /// screens; where that isn't offered, and on other systems, it is given what a screen's is.
+    #[test]
+    fn a_macs_operator_window_never_waits_for_the_display() {
+        use wgpu::PresentMode::{AutoVsync, Fifo, Immediate, Mailbox};
+        assert_eq!(operator_present_mode_on(true, false, &[Fifo, Immediate]), Immediate);
+        assert_eq!(operator_present_mode_on(true, false, &[Fifo]), AutoVsync);
+        assert_eq!(operator_present_mode_on(false, false, &[Fifo, Immediate]), AutoVsync);
+        assert_eq!(operator_present_mode_on(false, true, &[Mailbox, Fifo, Immediate]), Mailbox);
+        assert_eq!(operator_present_mode(&[Fifo, Immediate]) == Immediate, cfg!(target_os = "macos"));
+        assert_eq!(
+            operator_modes_words_on(true, "the operator's window", &[Fifo, Immediate], (1440, 900)),
+            "the operator's window: the surface offers the present modes [Fifo, Immediate]; Immediate is asked for, \
+             so that its pictures never hold up the screens', and it is drawn at most once a refresh; the window is \
+             1440 x 900"
+        );
+    }
+
+    /// A pointer that moves a thousand times a second has the window drawn as often as its
+    /// display shows it, at 60 and at 120 a second, and every request is answered in the end.
+    #[test]
+    fn a_window_that_waits_for_nothing_is_drawn_once_a_refresh() {
+        for (millihertz, most) in [(Some(60_000), 60), (Some(120_000), 120), (Some(24_000), 24), (None, 60)] {
+            let start = Instant::now();
+            let mut paced = Paced::default();
+            let mut drawn = Vec::new();
+            for ms in 0..1000 {
+                let now = start + Duration::from_millis(ms);
+                match paced.wait(now, || millihertz) {
+                    None => drawn.push(now),
+                    Some(due) => assert!(due > now && due <= now + Duration::from_millis(42), "a drawing is owed"),
+                }
+            }
+            let count = drawn.len();
+            assert!(count <= most + 1 && count + 1 >= most, "{count} drawings in a second at {millihertz:?}");
+        }
+    }
+
+    /// A drawing asked for after a rest is made at once, the display is looked at again after a
+    /// while (the window may be on another), and a new size is never kept waiting.
+    #[test]
+    fn a_drawing_after_a_rest_or_for_a_new_size_is_made_at_once() {
+        let start = Instant::now();
+        let ms = |ms: u64| start + Duration::from_millis(ms);
+        let mut paced = Paced::default();
+        assert_eq!(paced.wait(ms(0), || Some(50_000)), None);
+        assert_eq!(paced.wait(ms(5), || panic!("looked at just now")), Some(ms(20)));
+        paced.at_once();
+        assert_eq!(paced.wait(ms(6), || None), None, "a new size");
+        assert_eq!(paced.wait(ms(500), || None), None, "after a rest");
+        assert_eq!(paced.wait(ms(501), || None), Some(ms(520)));
+        assert_eq!(paced.wait(ms(3000), || Some(100_000)), None);
+        assert_eq!(paced.wait(ms(3001), || None), Some(ms(3010)), "on another display now");
     }
 
     fn listed<'a>(name: &'a str, backend: wgpu::Backend, kind: wgpu::DeviceType, draws: bool) -> Listed<'a> {

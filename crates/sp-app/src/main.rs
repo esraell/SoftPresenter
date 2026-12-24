@@ -2822,10 +2822,21 @@ fn surface_format(
     size: (u32, u32),
 ) -> Result<wgpu::TextureFormat, String> {
     let offered = surface.get_capabilities(adapter);
-    // The anonymous reports say the mode as a code; whose window it is, by where its line goes.
-    let window = if area == "gpu" { reports::drawing::Whose::Operator } else { reports::drawing::Whose::Screen };
-    reports::drawing::present_mode(window, surface_setup::auto_vsync_becomes(&offered.present_modes));
-    applog::event(area, &surface_setup::present_modes_words(whose, &offered.present_modes, size));
+    let operators = area == "gpu";
+    let modes = &offered.present_modes;
+    let (words, given) = if operators {
+        (surface_setup::operator_modes_words(modes, size), surface_setup::operator_present_mode(modes))
+    } else {
+        (surface_setup::present_modes_words(whose, modes, size), surface_setup::present_mode(modes))
+    };
+    // The anonymous reports say the mode the window is really given, as a code.
+    let window = if operators { reports::drawing::Whose::Operator } else { reports::drawing::Whose::Screen };
+    let given = match given {
+        wgpu::PresentMode::AutoVsync => surface_setup::auto_vsync_becomes(modes),
+        given => Some(given),
+    };
+    reports::drawing::present_mode(window, given);
+    applog::event(area, &words);
     offered
         .formats
         .into_iter()
@@ -3487,6 +3498,8 @@ struct Running {
     file_drops: file_drop::Listening,
     home_window: repaints::HomeWindow,
     home_occluded: bool,
+    /// Holds the operator's window to its display's pace where its pictures don't wait for it.
+    home_paced: surface_setup::Paced,
     home_surface: wgpu::Surface<'static>,
     /// How the home window's surface is set up (see `surface_setup`).
     home_set_up: surface_setup::SetUp,
@@ -4603,7 +4616,9 @@ impl App {
             format: home_format,
             width: size.width.max(1),
             height: size.height.max(1),
-            present_mode: surface_setup::present_mode(&home_surface.get_capabilities(handle.adapter()).present_modes),
+            present_mode: surface_setup::operator_present_mode(
+                &home_surface.get_capabilities(handle.adapter()).present_modes,
+            ),
             color_space: wgpu::SurfaceColorSpace::Auto,
             desired_maximum_frame_latency: 2,
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
@@ -4674,6 +4689,7 @@ impl App {
             file_drops: file_drop::Listening::start(&home_window, self.waker.clone()),
             home_window: repaints::HomeWindow::new(home_window),
             home_occluded: false,
+            home_paced: surface_setup::Paced::default(),
             home_surface,
             home_set_up,
             home_resize: None,
@@ -18292,6 +18308,7 @@ impl ApplicationHandler<AppEvent> for App {
             )
         {
             let drawing = Instant::now();
+            running.home_paced.at_once();
             self.window_event(el, id, WindowEvent::RedrawRequested);
             waited = Some(drawing.elapsed());
         }
@@ -18362,6 +18379,7 @@ impl ApplicationHandler<AppEvent> for App {
                 // stretches the old one until it has it, so the frame is drawn here, within the
                 // event, rather than at the next redraw. (Only when the drag is taken on live.)
                 if !running.home_resize_held_back && size.width > 0 && size.height > 0 {
+                    running.home_paced.at_once();
                     self.window_event(el, id, WindowEvent::RedrawRequested);
                 }
             }
@@ -18377,6 +18395,16 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                // A window whose pictures don't wait for the display is held to its pace here,
+                // whatever asked for the drawing: too soon, it is asked for again when due.
+                if running.home_set_up.config().present_mode == sp_render::wgpu::PresentMode::Immediate {
+                    let window = &running.home_window;
+                    let rate = || window.current_monitor()?.refresh_rate_millihertz();
+                    if let Some(due) = running.home_paced.wait(Instant::now(), rate) {
+                        repaints::wake_at(&mut running.next_repaint, due, repaints::Timer::Refresh);
+                        return;
+                    }
+                }
                 self.notices_testing_aid();
                 let drawing = Instant::now();
                 // Testing aid: SOFTPRESENTER_SLOW_DRAWING (see `slow_drawing_testing_aid`).
