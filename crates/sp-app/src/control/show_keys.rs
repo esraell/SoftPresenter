@@ -37,7 +37,7 @@ pub(crate) fn layout_of(typed: &str) -> Option<KeyStyle> {
 pub(crate) fn click_words(click: SlideClick) -> &'static str {
     match click {
         SlideClick::One => "one click on any slide",
-        SlideClick::Double => "a double-click (one click within the item on screen)",
+        SlideClick::Double => "a double-click (one click within the item on screen, but not on the Bible page)",
     }
 }
 
