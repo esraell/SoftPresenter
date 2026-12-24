@@ -535,6 +535,100 @@ mod tests {
         args
     }
 
+    /// The top of `rights.txt`.
+    const RIGHTS_HEAD: &str = "\
+# Who may send what: every example of every row of the command catalog, for every sender.
+# Made by a test in commands/policy.rs from the decisions themselves; don't edit it by hand. A
+# change here is a change to somebody's rights: look at each line, then run that test with
+# PC_UPDATE_GOLDEN=1 to write the file again, and name each change in the commit.
+#
+#   yes   may send it
+#   ask   may, after the person's yes
+#   here  refused: done at the computer
+#   role  refused: this kind of device can't
+#   no    refused: not an AI assistant's, or not at this level
+#
+# computer  the computer's own user      room      a phone joined to the room by its code
+# page      signed in with the password  read      a program paired to read
+# paired    with editing allowed         main      a main desk attached to a Room box
+# at-box    the same, at a Room box      prepare   an assistant at Prepare
+# deck      a Stream Deck key, editing   screens   at Prepare and run the screens
+# buttons   paired to run the show       full      with Full control
+#
+";
+
+    /// Every example of every row, for every sender: what each decision answers today is kept in
+    /// `rights.txt`, so that no change to a row or to a check opens or shuts anything unseen.
+    #[test]
+    fn who_may_send_every_row_is_as_written() {
+        use crate::control::McpCall;
+        use crate::mcp::policy::{Switches, decide_at};
+        use crate::remote::policy::{refusal_at_a_room_box, refusal_by_coded};
+        let refused = |code: Code| match code {
+            Code::RefusedHere => "here",
+            Code::RefusedRole => "role",
+            Code::RefusedAssistant => "no",
+            other => panic!("a refusal of another kind: {other:?}"),
+        };
+        let page = |role: Role, via: Via, args: &[String]| {
+            refusal_by_coded(role, via, args).map_or("yes", |(code, _)| refused(code))
+        };
+        let assistant = |screens: bool, full: bool, args: &[String]| {
+            let switches = Switches { allowed: true, screens };
+            let decided = |asked: bool| decide_at(switches, full, args, &McpCall { asked, ..McpCall::default() });
+            match (decided(true), decided(false)) {
+                (Err((code, ..)), _) => refused(code),
+                (Ok(_), Err(_)) => "ask",
+                // What can't be undone waits on the window's own question under Full control.
+                (Ok(_), Ok(_)) if full && crate::remote::asks::asks_in_window(args) => "ask",
+                (Ok(_), Ok(_)) => "yes",
+            }
+        };
+        let names = [
+            "computer", "page", "paired", "at-box", "deck", "buttons", "room", "read", "main", "prepare", "screens",
+            "full",
+        ];
+        let line = |cells: [&str; 12], what: &str| {
+            let cells: String = cells.iter().map(|cell| format!("{cell:<9}")).collect();
+            format!("{cells}{what}\n")
+        };
+        let mut made = format!("{RIGHTS_HEAD}{}", line(names, "row: example"));
+        for spec in CATALOG {
+            for example in spec.examples {
+                let args = example_args(spec, example);
+                let paired = page(Role::Control, Via::Paired, &args);
+                let at_box = match refusal_at_a_room_box(&args) {
+                    Some((code, _)) if paired == "yes" => refused(code),
+                    _ => paired,
+                };
+                let cells = [
+                    if decide(Principal::Computer, &args).is_ok() { "yes" } else { "no" },
+                    page(Role::Control, Via::Password, &args),
+                    paired,
+                    at_box,
+                    page(Role::Control, Via::Deck, &args),
+                    page(Role::Buttons, Via::Paired, &args),
+                    page(Role::Room, Via::Paired, &args),
+                    page(Role::Read, Via::Paired, &args),
+                    page(Role::Main, Via::Paired, &args),
+                    assistant(false, false, &args),
+                    assistant(true, false, &args),
+                    assistant(true, true, &args),
+                ];
+                made.push_str(&line(cells, &format!("{}: {example}", spec.id)));
+            }
+        }
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/commands/rights.txt");
+        if std::env::var_os("PC_UPDATE_GOLDEN").is_some() {
+            std::fs::write(path, &made).expect("rights.txt written");
+        }
+        let kept = std::fs::read_to_string(path).unwrap_or_default().replace("\r\n", "\n");
+        let (was, now): (Vec<&str>, Vec<&str>) = (kept.lines().collect(), made.lines().collect());
+        let gone: Vec<&&str> = was.iter().filter(|line| !now.contains(line)).collect();
+        let new: Vec<&&str> = now.iter().filter(|line| !was.contains(line)).collect();
+        assert!(kept == made, "somebody's rights changed ({path}).\nWas:\n{gone:#?}\nNow:\n{new:#?}");
+    }
+
     /// No role is ever let do more than Control, and none but the computer any row kept at it.
     #[test]
     fn no_role_is_wider_than_control() {

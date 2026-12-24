@@ -21,7 +21,7 @@
 use serde_json::{Value, json};
 
 use super::{Answer, App, Args, Plan, Tool, bad, find, note, optional_word, quoted_name, seen_of, word};
-use crate::commands::catalog::{Access, CATALOG, Param, Reach, Spec, Undo};
+use crate::commands::catalog::{Access, CATALOG, Param, Spec, Undo};
 use crate::commands::codes::Code;
 use crate::commands::structured::{self, Giver};
 use crate::control::McpCall;
@@ -682,13 +682,46 @@ fn undo_words(undo: Undo) -> &'static str {
     }
 }
 
-fn who_may_words(reach: Reach) -> &'static str {
-    match reach {
-        Reach::Everyone => "The computer; a page with Control; a device paired to run the show (Buttons).",
-        Reach::NotButtons => "The computer, and a page with Control (not Buttons).",
-        Reach::Admin => "The computer, and an AI assistant while the person has chosen Full control; never a page.",
-        Reach::Computer => "The computer's own user only: never a page, never an agent.",
+/// Who may send a row's command, by its examples put to the decisions themselves
+/// (`commands::policy`; for an assistant `mcp::policy`, by [`open_forms`]), never from its reach
+/// alone: a row that reaches agents may still be refused to them, as one that finishes later is.
+fn who_may_words(spec: &Spec) -> String {
+    use crate::commands::policy::{Principal, decide};
+    use crate::remote::policy::{Role, Via};
+    let all = spec.examples.len();
+    let some = |open: usize| if open < all { " (some forms)" } else { "" };
+    let sent = |role: Role, via: Via| {
+        let forms = spec.examples.iter().filter_map(|example| split_line(example).ok());
+        forms.filter(|words| decide(Principal::Page { role, via }, words).is_ok()).count()
+    };
+    let mut may = vec!["the computer".to_owned()];
+    let mut never = Vec::new();
+    match (sent(Role::Control, Via::Password), sent(Role::Control, Via::Paired)) {
+        (0, _) => never.push("a page"),
+        (open, 0) => may.push(format!("a page signed in with the password{}", some(open))),
+        (open, _) => may.push(format!("a page with Control{}", some(open))),
     }
+    for (role, who) in [
+        (Role::Buttons, "a device paired to run the show (Buttons)"),
+        (Role::Room, "a room phone"),
+        (Role::Read, "a program paired to read"),
+    ] {
+        match sent(role, Via::Paired) {
+            0 => {}
+            open => may.push(format!("{who}{}", some(open))),
+        }
+    }
+    let below = open_forms(spec, Level::plain(false));
+    let full = open_forms(spec, Level::plain(true));
+    let (open, level) = if below.is_empty() { (&full, " with Full control") } else { (&below, "") };
+    if open.is_empty() {
+        never.push("an AI assistant");
+    } else {
+        let asked = if open.iter().any(|form| form.asks) { ", after the person's yes" } else { "" };
+        may.push(format!("an AI assistant{level}{asked}{}", some(open.len())));
+    }
+    let never = if never.is_empty() { String::new() } else { format!(" Never {}.", never.join(" or ")) };
+    format!("Sent by {}.{never}", may.join("; "))
 }
 
 /// A param as words: its key, what it is, and whether it may be left out.
@@ -764,10 +797,11 @@ pub(super) fn describe_command(args: &Args, app: &dyn App, tool: &str) -> Result
             (format!("Not an assistant's: {why}"), json!({"may_now": false, "why_not": why}))
         }
     };
+    let who_may = who_may_words(spec);
     let mut facts = crate::commands::render::row(spec);
     facts["changes"] = json!(changes_words(spec.access));
     facts["undo_says"] = json!(undo_words(spec.undo));
-    facts["who_may"] = json!(who_may_words(spec.reach));
+    facts["who_may"] = json!(who_may);
     facts["assistants"] = assistants;
     // How a change's playlist or item is named so that it is the one read.
     let numbers = numbers_words(spec);
@@ -782,7 +816,7 @@ pub(super) fn describe_command(args: &Args, app: &dyn App, tool: &str) -> Result
         format!("Examples: {}", spec.examples.join("; ")),
         format!("Changes: {}", changes_words(spec.access)),
         format!("Undo: {}", undo_words(spec.undo)),
-        format!("Who may: {}", who_may_words(spec.reach)),
+        format!("Who may: {}", who_may),
         says,
     ]
     .into_iter()
@@ -822,6 +856,44 @@ fn numbers_words(spec: &Spec) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `describe_command` says of who may use a row promises an assistant no more than the
+    /// app's decision gives at each level, whatever the row's reach says.
+    #[test]
+    fn who_may_use_a_row_is_what_the_decision_says() {
+        use crate::commands::catalog::Reach;
+        let yes = McpCall { asked: true, ..McpCall::default() };
+        let mut kept = Vec::new();
+        for spec in CATALOG {
+            let says = who_may_words(spec);
+            let taken = |full: bool| {
+                let level = Level::plain(full);
+                let words = spec.examples.iter().map(|example| split_line(example).unwrap());
+                words.filter(|words| policy::decide_at(level.switches, full, words, &yes).is_ok()).count()
+            };
+            let (below, full) = (taken(false), taken(true));
+            match (says.contains("; an AI assistant"), says.contains("an AI assistant with Full control")) {
+                (false, _) => {
+                    assert!(says.contains("Never") && says.ends_with("an AI assistant."), "{}: {says}", spec.id)
+                }
+                (true, true) => assert!(full > 0, "{}: {says}", spec.id),
+                (true, false) => assert!(below > 0, "{}: {says}", spec.id),
+            }
+            if full == 0 && below == 0 {
+                assert!(!says.contains("; an AI assistant"), "{}: {says}", spec.id);
+                if spec.reach == Reach::Admin {
+                    kept.push(spec.id);
+                }
+            }
+            if matches!(spec.reach, Reach::Admin | Reach::Computer) {
+                assert!(says.contains("Never a page"), "{}: {says}", spec.id);
+            }
+        }
+        // Rows that reach agents, and yet are never theirs: their outcome comes after the reply.
+        for id in ["source.test", "catalog.check"] {
+            assert!(kept.contains(&id), "{id}: {kept:?}");
+        }
+    }
 
     /// Every row that changes something and takes an item of a playlist is one whose item number is
     /// held to its playlist's revision (`item_named`), so a new one can't be left out.
