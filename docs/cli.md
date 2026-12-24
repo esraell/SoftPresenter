@@ -2696,7 +2696,7 @@ SoftPresenter runs on.
 | Command | Does |
 |---|---|
 | `song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos]` | Writes a pack (`.sppack` is added if missing). With videos it is written in the background as a job |
-| `song import FILE.sppack [--skip\|--replace\|--keep-both] [--library NAME\|none]` | Opens a pack. A song already here (the same id) is skipped unless `--replace` (written over; one in use waits for Reload; each one is copied first into "Backup before replacing" and the date, in the library's folder, which the reply names, while the window goes on; one that can't be copied isn't replaced, and the reply names it) or `--keep-both` (a copy with a new id) |
+| `song import FILE.sppack [--skip\|--replace\|--keep-both] [--library NAME\|none]` | Opens a pack. A song already here (the same id) is skipped unless `--replace` (written over; one in use waits for Reload; each one is copied first into "Backup before replacing" and the date, in the library's folder, which the reply names, while the window goes on and `sp` waits; one that can't be copied isn't replaced, and the reply names it and says why) or `--keep-both` (a copy with a new id) |
 
 - Songs that use the main theme take on the receiving computer's main theme. A theme a song
   sets for itself comes along if the receiving computer doesn't have it; the receiving
@@ -2838,6 +2838,7 @@ A word that is no command, with `--json`, is answered the same way: `unknown_com
 | `bible search WORDS` | `[{"verse": "John 3:16", "chapter": …, "words": "…", "bible": "KJV"}]` |
 | `song import` | `imported`, `making` (presentations still being turned into slides), `opening` (song bundles still being read), `notes` (pictures or videos a bundle's song came without, and what a bundle left out), `pictures` and `videos` (how many a bundle brought into the media bin), `problems` (songs not imported, those already in the library among them) |
 | `settings` | Every setting, as the app keeps it |
+| `song import` with several files, song packs among them | `jobs`: the numbers of the packs still coming in, `so_far`: `ok` and `text` for what was done at once. `sp` waits for all of them and gives one reply |
 | A command that starts a job | `job`: its number; `run`: a word the app makes each time it starts (job numbers start again from 1 with the app, so the two together name one job) |
 | `job N` | `job`, `run` (as above: a different word means the job is another run's), and `done` (false while it goes on), which is left out when the app has no job N |
 

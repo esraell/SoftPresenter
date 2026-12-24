@@ -12459,7 +12459,7 @@ fn songs_a_pack_replaces_are_copied_first() {
             allow(0o644);
             copy.ok(&["song", "export", "Harbour", "--to", &alone]);
             allow(0o000);
-            copy.refused(&["song", "import", &alone, "--replace"], "no copy could be kept first: Harbour");
+            copy.refused(&["song", "import", &alone, "--replace"], "no copy could be kept first (");
             assert!(words(&copy, "Harbour").contains("at church"), "as it was{}", run.context());
             assert_eq!(backups(), Vec::<PathBuf>::new(), "no empty folder is left");
         }
@@ -12709,6 +12709,83 @@ fn the_window_goes_on_while_the_songs_a_pack_replaces_are_copied() {
     assert_eq!(folders("Backup before replacing").len(), 2, "{}", run.context());
     assert_eq!(folders(".opening-pack-").len(), 0, "{}", run.context());
     assert!(song_file_with(&run.data, "River before the quit").is_some(), "{}", run.context());
+}
+
+/// A song's file changed outside after it was copied, before the pack's version is written: that
+/// change isn't written over. And a song edited over and over while it is copied stays as it is.
+#[test]
+fn a_song_changed_after_it_was_copied_is_not_gone_over_by_a_pack() {
+    let Some(run) = Run::new("a_song_changed_after_it_was_copied_is_not_gone_over_by_a_pack") else { return };
+    let copy = run.start(&[LOOK_OFF, ("SOFTPRESENTER_SLOW_WRITES", "1500")]);
+    let songs = ["Harbour", "Lantern"];
+    for title in songs {
+        let file = run.file(&format!("{title}.txt"));
+        std::fs::write(&file, song_text(&[("Verse 1", &format!("{title} from home"))])).expect("a song's file");
+        copy.ok(&["song", "import", &file.to_string_lossy()]);
+    }
+    let packs = [("Both", &songs[..]), ("Harbour", &songs[..1]), ("Lantern", &songs[1..])].map(|(name, titles)| {
+        let pack = run.file(&format!("{name}.sppack")).to_string_lossy().into_owned();
+        let mut words = vec!["song", "export"];
+        words.extend(titles);
+        words.extend(["--to", &pack]);
+        copy.ok(&words);
+        pack
+    });
+    for title in songs {
+        copy.ok(&["song", "words", title, &format!("[Verse 1]\n{title} at church")]);
+    }
+    let file_of = |words: &str| {
+        let files = std::fs::read_dir(run.data.join("Songs")).expect("the songs").flatten();
+        files.map(|entry| entry.path()).find(|path| std::fs::read_to_string(path).is_ok_and(|t| t.contains(words)))
+    };
+    for title in songs {
+        wait_until(&run, "the words saved", Duration::from_secs(30), || {
+            file_of(&format!("{title} at church")).is_some()
+        });
+    }
+    let copies = || -> Vec<PathBuf> {
+        let folders = std::fs::read_dir(&run.data).expect("the data folder").flatten().map(|entry| entry.path());
+        let folders = folders.filter(|path| path.to_string_lossy().contains("Backup before replacing "));
+        folders.flat_map(|folder| std::fs::read_dir(folder).expect("the copies").flatten()).map(|e| e.path()).collect()
+    };
+    let harbour = file_of("Harbour at church").expect("Harbour's file");
+    std::thread::scope(|scope| {
+        let import = scope.spawn(|| run.sp(&["song", "import", &packs[0], "--replace"]));
+        // Harbour is copied; Lantern's copy takes another second and a half.
+        wait_until(&run, "Harbour copied", Duration::from_secs(20), || !copies().is_empty());
+        let changed = std::fs::read_to_string(&harbour).expect("read").replace("at church", "from elsewhere");
+        std::fs::write(&harbour, changed).expect("changed");
+        assert!(!import.is_finished(), "the copies are still being made");
+        import.join().expect("the import");
+    });
+    wait_until(&run, "Reload or Keep mine asked", Duration::from_secs(20), || {
+        copy.ok(&["notices"]).data.to_string().contains("changed outside SoftPresenter")
+    });
+    wait_until(&run, "Lantern replaced", Duration::from_secs(20), || file_of("Lantern from home").is_some());
+    assert!(std::fs::read_to_string(&harbour).expect("read").contains("from elsewhere"), "{}", run.context());
+    copy.ok(&["song", "reload", "Harbour", "--now"]);
+
+    // Edited at every moment: after four rounds it stays as it is, and that is said.
+    let before = copies().len();
+    std::thread::scope(|scope| {
+        let import = scope.spawn(|| run.sp(&["song", "import", &packs[2], "--replace"]));
+        let mut n = 0;
+        while !import.is_finished() {
+            n += 1;
+            copy.ok(&["song", "words", "Lantern", &format!("[Verse 1]\nLantern change {n}")]);
+        }
+        let reply = import.join().expect("the import");
+        assert!(!reply.ok && reply.text.contains("still being changed"), "{}{}", reply.text, run.context());
+        let words = copy.ok(&["song", "text", "Lantern"]).text;
+        assert!(words.contains(&format!("change {n}")), "{words}{}", run.context());
+    });
+    assert_eq!(copies().len(), before, "no copies of a song not replaced{}", run.context());
+
+    // Two packs in one command: both are waited for, and both are told.
+    let said = copy.ok(&["song", "import", &packs[1], &packs[2], "--replace"]);
+    assert_eq!(said.data["jobs"].as_array().map(Vec::len), Some(2), "{}", said.text);
+    assert_eq!(said.text.matches("The songs as they were are in").count(), 2, "{}{}", said.text, run.context());
+    copy.quit().assert_clean(&run);
 }
 
 /// How long the window's thread stands while a pack goes over 500 songs, and over them again at

@@ -4174,6 +4174,8 @@ struct App {
     /// came of it (`App::ctl_job`).
     jobs_from_outside: Vec<(u64, outputs::Asked)>,
     last_job: Option<u64>,
+    /// What came of the packs in the command being carried out, when it names several files.
+    packs_asked: control::PacksAsked,
     /// A word made at each start, which a job's replies carry as `run`: job numbers start again
     /// from 1 with the app, so job 1 of an earlier run (an assistant's task) can be told from
     /// this run's.
@@ -12125,9 +12127,12 @@ impl App {
         same: Option<pack::Same>,
         library: Option<Uuid>,
         now: bool,
-    ) -> Result<String, String> {
+    ) -> pack_keep::Step {
+        use pack_keep::Step::Done;
         let Some(dir) = bible_store::data_dir() else {
-            return Err(crate::i18n::t("notices.no_library_folder", "Could not find the library folder.").to_owned());
+            return Done(Err(
+                crate::i18n::t("notices.no_library_folder", "Could not find the library folder.").to_owned()
+            ));
         };
         let staging = dir.join(format!(".opening-pack-{}", Uuid::new_v4()));
         let small = std::fs::metadata(&path).is_ok_and(|meta| meta.len() <= PACK_READ_AT_ONCE);
@@ -12138,24 +12143,22 @@ impl App {
                 Ok(opened) if let Some(already) = self.pack_songs_to_ask(&opened, same) => {
                     let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                     self.ask_pack_same(opened, library, None, already);
-                    Ok(crate::i18n::tf(
+                    Done(Ok(crate::i18n::tf(
                         "notices.pack.opening",
                         "Opening {name}; the window says when its songs are in.",
                         &[("name", &name)],
-                    ))
+                    )))
                 }
                 Ok(opened) => {
-                    let said = match self.bring_in_pack(opened, same, library, None) {
-                        pack_keep::Step::Done(said) => said,
-                        pack_keep::Step::Copying(said) => Ok(said),
-                    };
-                    applog::event("pack", said.as_ref().unwrap_or_else(|problem| problem));
-                    said
+                    let step = self.bring_in_pack(opened, same, library, None);
+                    let (Done(Ok(said) | Err(said)) | pack_keep::Step::Copying(said)) = &step;
+                    applog::event("pack", said);
+                    step
                 }
                 Err(problem) => {
                     let _ = std::fs::remove_dir_all(&staging);
                     applog::event("pack", &problem);
-                    Err(problem)
+                    Done(Err(problem))
                 }
             };
         }
@@ -12172,11 +12175,11 @@ impl App {
                 let _ = waker.send_event(AppEvent::PackDone);
             }
         });
-        Ok(crate::i18n::tf(
+        Done(Ok(crate::i18n::tf(
             "notices.pack.opening",
             "Opening {name}; the window says when its songs are in.",
             &[("name", &name)],
-        ))
+        )))
     }
 
     /// Numbers a song pack job started in the background (the last 50 are kept).
@@ -12244,10 +12247,7 @@ impl App {
                     }
                     Ok(opened) => match self.bring_in_pack(opened, same, library, Some(job)) {
                         pack_keep::Step::Done(said) => (job, said),
-                        pack_keep::Step::Copying(said) => {
-                            self.say_pack_copying(said);
-                            continue;
-                        }
+                        pack_keep::Step::Copying(_) => continue,
                     },
                     Err(problem) => (job, Err(problem)),
                 },
@@ -12278,14 +12278,6 @@ impl App {
                 },
             };
             self.pack_finished(Some(job), result, said_already);
-        }
-    }
-
-    /// Says in the window that a pack waits for the songs it replaces to be copied.
-    fn say_pack_copying(&mut self, said: String) {
-        if let Some(running) = self.running.as_mut() {
-            running.home_state.notices.info(said);
-            running.home_window.request_redraw();
         }
     }
 
@@ -12711,8 +12703,8 @@ impl App {
         if !not_kept.is_empty() {
             parts.push(crate::i18n::tf(
                 "notices.pack.not_kept",
-                "Not replaced, as no copy could be kept first: {names}.",
-                &[("names", &list(&not_kept))],
+                "Not replaced, as no copy could be kept first ({error}): {names}.",
+                &[("error", &kept.why()), ("names", &list(&not_kept))],
             ));
         }
         if let Some(folder) = &kept.folder_name() {
@@ -13002,7 +12994,7 @@ impl App {
         let mut songs = Vec::new();
         for path in paths {
             if pack::is_pack(path) {
-                match self.open_pack(path.clone(), None, self.library_for(to), false) {
+                match self.open_pack(path.clone(), None, self.library_for(to), false).said() {
                     Ok(said) => done.packs.push(said),
                     Err(problem) => done.problems.push(problem),
                 }
@@ -20925,6 +20917,7 @@ fn main() -> ExitCode {
         jobs: Vec::new(),
         jobs_from_outside: Vec::new(),
         last_job: None,
+        packs_asked: control::PacksAsked::default(),
         run_word: Uuid::new_v4().simple().to_string(),
         import_library_override: None,
         dropped: Vec::new(),

@@ -784,9 +784,9 @@ impl crate::App {
                     Some(1) => pack::Same::KeepBoth,
                     _ => pack::Same::Skip,
                 };
-                match self.bring_in_pack(*opened, Some(same), library, job) {
-                    crate::pack_keep::Step::Done(result) => self.pack_finished(job, result, false),
-                    crate::pack_keep::Step::Copying(said) => self.say_pack_copying(said),
+                // (Or its copies are being made; the job ends once it is in.)
+                if let crate::pack_keep::Step::Done(result) = self.bring_in_pack(*opened, Some(same), library, job) {
+                    self.pack_finished(job, result, false);
                 }
             }
             For::ImportPictures(asked) => {

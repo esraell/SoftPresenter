@@ -287,7 +287,7 @@ impl App {
                 Route::Slides => self.prepare_import_deck(deck::Source::File(path), &ctx),
                 // Its own playlist, and the question about songs here already (`open_pack`).
                 Route::Pack => {
-                    let said = self.open_pack(path, None, pack_library, false);
+                    let said = self.open_pack(path, None, pack_library, false).said();
                     self.say_file_import(said);
                     continue;
                 }

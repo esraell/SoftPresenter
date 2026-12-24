@@ -20,7 +20,7 @@ use sp_model::Presentation;
 use uuid::Uuid;
 
 use crate::outside::{self, Stamp};
-use crate::{App, AppEvent, PackJob, applog, load, pack, tidy_cli, whole_file, writer};
+use crate::{App, AppEvent, PackJob, applog, load, notices, pack, tidy_cli, whole_file, writer};
 
 /// How many times the songs changed while they were copied are copied again; one still changing
 /// after that isn't replaced.
@@ -52,8 +52,9 @@ struct Copied {
 pub struct Kept {
     folder: Option<PathBuf>,
     songs: HashMap<Uuid, Copied>,
-    /// Songs that couldn't be copied: not replaced.
+    /// Songs that couldn't be copied: not replaced. Why the first wasn't.
     failed: Vec<Uuid>,
+    why: Option<String>,
     rounds: u32,
     took: Duration,
 }
@@ -69,7 +70,13 @@ impl Kept {
         folder.file_name().map(|name| name.to_string_lossy().into_owned())
     }
 
-    fn leave_out(&mut self, id: Uuid) {
+    /// Why songs couldn't be copied: the first one's reason (a full disk is all of theirs).
+    pub fn why(&self) -> String {
+        self.why.clone().unwrap_or_default()
+    }
+
+    fn leave_out(&mut self, id: Uuid, why: impl FnOnce() -> String) {
+        self.why.get_or_insert_with(why);
         self.songs.remove(&id);
         if !self.failed.contains(&id) {
             self.failed.push(id);
@@ -80,12 +87,13 @@ impl Kept {
     /// from it.
     fn copy(&mut self, wanted: Vec<Wanted>, stop: &AtomicBool) {
         let Some(folder) = self.folder.clone() else {
-            wanted.iter().for_each(|one| self.leave_out(one.song.id));
+            wanted.iter().for_each(|one| self.leave_out(one.song.id, String::new));
             return;
         };
         let began = Instant::now();
         // Testing aid: SOFTPRESENTER_SLOW_WRITES=<ms> (see `writer.rs`): each song's copy too.
         let slow = writer::slow_testing_aid();
+        let mut problem = None;
         for one in wanted {
             if stop.load(Relaxed) {
                 return;
@@ -99,10 +107,14 @@ impl Kept {
                     self.songs.insert(id, copied);
                 }
                 Err(error) => {
-                    applog::problem("songs", &format!("a song isn't replaced by a pack's: not copied ({error})"));
-                    self.leave_out(id);
+                    self.leave_out(id, || notices::write_problem(&error));
+                    let (count, _) = problem.get_or_insert((0, error));
+                    *count += 1;
                 }
             }
+        }
+        if let Some((count, error)) = problem {
+            applog::problem("songs", &format!("{count} songs aren't replaced by a pack's: not copied ({error})"));
         }
         whole_file::flush_folder(&folder);
         if let Some(library) = folder.parent() {
@@ -187,6 +199,16 @@ pub enum Step {
     Copying(String),
 }
 
+impl Step {
+    /// The sentence that says how far it got.
+    pub fn said(self) -> Result<String, String> {
+        match self {
+            Step::Done(result) => result,
+            Step::Copying(said) => Ok(said),
+        }
+    }
+}
+
 impl App {
     /// Brings an opened pack in, once the songs it goes over are copied: at once when it goes over
     /// none, else after a thread has made the copies.
@@ -229,7 +251,10 @@ impl App {
                 // Made now, so a second pack's copies get a folder of their own.
                 match std::fs::create_dir_all(&folder) {
                     Ok(()) => waiting.kept.folder = Some(folder),
-                    Err(error) => applog::problem("songs", &format!("no folder for a pack's copies: {error}")),
+                    Err(error) => {
+                        applog::problem("songs", &format!("no folder for a pack's copies: {error}"));
+                        waiting.kept.why = Some(notices::write_problem(&error));
+                    }
                 }
             }
             if self.running.is_some() && waiting.kept.folder.is_some() {
@@ -240,7 +265,9 @@ impl App {
         }
         // Still changing: not replaced.
         for one in wanted {
-            waiting.kept.leave_out(one.song.id);
+            waiting.kept.leave_out(one.song.id, || {
+                crate::i18n::t("notices.pack.still_changing", "still being changed").to_owned()
+            });
         }
         let Waiting { opened, same, library, kept, .. } = waiting;
         let copied = kept.folder.as_ref().map(|folder| (kept.songs.len(), folder.clone(), kept.took));
@@ -273,6 +300,13 @@ impl App {
             "Copying the {n} songs the pack replaces first; the window says when the pack's songs are in.",
             &[],
         );
+        // (Songs copied again take a moment: said once.)
+        if waiting.kept.rounds == 1
+            && let Some(running) = self.running.as_mut()
+        {
+            running.home_state.notices.info(said.clone());
+            running.home_window.request_redraw();
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let (stopped, tx, waker) = (stop.clone(), self.pack_tx.clone(), self.waker.clone());
         let thread = std::thread::spawn(move || {
