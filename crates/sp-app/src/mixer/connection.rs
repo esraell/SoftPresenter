@@ -83,6 +83,9 @@ pub struct Connection {
     words: HashMap<Param, (u64, Value)>,
     /// The connection steps are sent on (counted by the worker).
     epoch: u64,
+    /// The mutes of the camera last followed that were refused because of a hand on the desk, each
+    /// with when that was ([`Connection::follow_put_off`]).
+    put_off: Vec<(Strip, Instant)>,
     limiter: Limiter,
     /// Makes the steps' bytes; the worker has its own, which reads.
     encoder: Box<dyn Mixer>,
@@ -122,6 +125,7 @@ impl Connection {
             sent_mute: None,
             words: HashMap::new(),
             epoch: 0,
+            put_off: Vec::new(),
             limiter: Limiter::new(),
             encoder,
             timing,
@@ -265,7 +269,11 @@ impl Connection {
                         (*count, *last) = (*count + 1, *value);
                     }
                 }
-                Heard::Scene(_) | Heard::SceneSent => self.state.scene(0),
+                Heard::Scene(_) => {
+                    self.state.scene(0);
+                    self.put_off.clear();
+                }
+                Heard::SceneSent => self.state.scene(0),
                 Heard::Settled(param) => self.state.settled(*param),
                 Heard::NotTaken(param) => self.said.push(Said::NotTaken(*param)),
                 Heard::NoAnswer(param) => {
@@ -369,6 +377,12 @@ impl Connection {
             if worker.jobs.send(Input::Job(job)).is_err() {
                 return Err(Refused::NotConnected(Status::Lost));
             }
+            // Moved from here since: a mute put off no longer stands.
+            match *action {
+                Action::Scene(_) | Action::SoftKey { .. } => self.put_off.clear(),
+                Action::Mute { strip, .. } => self.put_off.retain(|(put_off, _)| *put_off != strip),
+                _ => {}
+            }
             match (*action, check) {
                 (Action::Scene(_) | Action::SoftKey { .. }, _) => self.state.scene(step),
                 (action, Some((param, raw))) => {
@@ -456,9 +470,69 @@ impl Connection {
     /// `None` when the rate limit has no room for them all yet, so that no cut opens its mics
     /// and leaves the others open too.
     pub fn follow(&mut self, program: u16) -> Option<Vec<(Action, Result<Action, Refused>)>> {
+        self.put_off.clear();
+        let steps = self.by_rule(&follow::on_program(program, &self.settings.follow), Instant::now())?;
+        self.put_off = steps
+            .iter()
+            .filter_map(|(asked, step)| match (asked, step) {
+                (Action::Mute { strip, on: true }, Err(Refused::DeskWins { .. })) => {
+                    let shut = self.state.sure().muted(*strip) == Ok(true);
+                    self.state.changed(Param::Mute(*strip)).filter(|_| !shut).map(|at| (*strip, at))
+                }
+                _ => None,
+            })
+            .collect();
+        Some(steps)
+    }
+
+    /// A mic the camera on program shuts, left open because of a hand on the desk just before the
+    /// cut (or of what may have been one: the desk's very late first answer looks the same), is shut
+    /// once the desk no longer wins: tried once, and only if nobody has moved it since. With the desk
+    /// away then it is tried as it is back, `at_most` later. An unmute is never put off: a mic
+    /// that opens late may take somebody by surprise. For every look while
+    /// `program`, the camera last followed, is still the one; else [`Connection::forget_put_off`].
+    pub fn follow_put_off(&mut self, program: u16, at_most: Duration) -> Vec<(Action, Result<Action, Refused>)> {
+        if self.put_off.is_empty() {
+            return Vec::new();
+        }
         let now = Instant::now();
-        let actions = follow::on_program(program, &self.settings.follow);
-        let mut steps = self.checked(&actions, Origin::Automation { because: None }, now);
+        let wins = Duration::from_secs(self.settings.desk_wins_seconds);
+        let since = |at: Instant| now.saturating_duration_since(at);
+        let row = follow::on_program(program, &self.settings.follow);
+        let mut put_off = std::mem::take(&mut self.put_off);
+        put_off.retain(|(strip, at)| {
+            let asked = |action: &Action| matches!(action, Action::Mute { strip: named, on: true } if self.controlling(*named) == *strip);
+            since(*at) <= wins + at_most
+                && self.state.changed(Param::Mute(*strip)) == Some(*at)
+                && row.iter().any(asked)
+        });
+        let (due, later): (Vec<_>, Vec<_>) =
+            put_off.into_iter().partition(|(_, at)| self.holds() && since(*at) >= wins);
+        self.put_off = later;
+        if due.is_empty() {
+            return Vec::new();
+        }
+        let mutes: Vec<Action> = due.iter().map(|(strip, _)| Action::Mute { strip: *strip, on: true }).collect();
+        match self.by_rule(&mutes, now) {
+            Some(steps) => steps,
+            // No room yet: at the next look.
+            None => {
+                self.put_off.extend(due);
+                Vec::new()
+            }
+        }
+    }
+
+    /// The camera followed last isn't on program any more, or the rule is off: its mutes put off
+    /// are not made up for.
+    pub fn forget_put_off(&mut self) {
+        self.put_off.clear();
+    }
+
+    /// Steps of the rule's, through the guards as automation, each with what became of it, or `None`
+    /// with no room for them all yet.
+    fn by_rule(&mut self, actions: &[Action], now: Instant) -> Option<Vec<(Action, Result<Action, Refused>)>> {
+        let mut steps = self.checked(actions, Origin::Automation { because: None }, now);
         let ready: Vec<Action> = steps.iter().filter_map(|(_, step)| step.as_ref().ok().copied()).collect();
         let sent = match self.jobs(&ready, now) {
             Ok(jobs) if !self.limiter.take_row(now, jobs.len()) => return None,

@@ -2300,7 +2300,9 @@ The follow rule, for two cameras and three mics:
   mics stay as they are until the next cut.
 - It only ever mutes and unmutes channels: never a toggle, never Main LR, an output or a group,
   never a scene.
-- A mute changed on the desk itself in the last ten seconds is left alone: the engineer wins.
+- A mute changed on the desk itself in the last ten seconds is left alone: the engineer wins. If the
+  camera on program then mutes that channel, it is muted when the ten seconds are over, unless the
+  channel was moved again or another camera is on program. A channel is never unmuted late.
 - An input with no row (full-screen graphics, a wide shot) changes nothing.
 - A cut made while the desk's connection is being made, read or found again is made up for
   once it can be sent, with the camera on program then, if that is within 8 seconds of the cut.

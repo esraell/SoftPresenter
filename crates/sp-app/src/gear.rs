@@ -29,6 +29,9 @@
 //!     on program as it comes back is only noted. If its row would have moved a mic, the notices
 //!     say so ([`Gear::cut_missed`]).
 //!   - While automations are off the cuts are only watched, and none is made up for later.
+//!   - A mic a hand has just moved on the desk is left alone for a while ([`mixer::guard`]). If the
+//!     camera cut to meanwhile shuts it, it is shut once that while is over, when that camera is
+//!     still on program and nobody has moved the mic since. One the camera opens stays as it is.
 //! - **One built-in rule, kept apart.** There is no general triggers table yet; when there is,
 //!   [`Gear::follow_program`] is what moves into it.
 
@@ -182,6 +185,7 @@ impl Gear {
         if !self.mixer.open_or_trying() && self.atem.known().is_none() {
             self.told = None;
             (self.followed, self.cut, self.left_for) = (None, None, None);
+            self.mixer.forget_put_off();
             return Tick::default();
         }
         self.mixer.tick();
@@ -208,6 +212,7 @@ impl Gear {
             }
         }
         self.follow_program();
+        self.follow_put_off();
         let parts = (self.mixer.part(), self.atem_part());
         let changed = self.told.as_ref() != Some(&parts);
         if changed {
@@ -269,24 +274,16 @@ impl Gear {
         // on program then.
         let Some(steps) = self.mixer.follow(program) else { return };
         (self.followed, self.cut) = (Some(program), None);
-        if steps.is_empty() {
-            return;
-        }
-        let mut sent = Vec::new();
-        for (asked, result) in steps {
-            match result {
-                Ok(mixer::Action::Mute { strip, on }) => {
-                    sent.push(format!("{} {}", if on { "muted" } else { "unmuted" }, strip.key()));
-                }
-                Ok(_) => {}
-                Err(refused) => crate::applog::problem(
-                    "mixer",
-                    &format!("the follow rule's step for input {program} ({asked:?}): {}", refused.english()),
-                ),
-            }
-        }
-        if !sent.is_empty() {
-            crate::applog::event("mixer", &format!("input {program} on program: {}", sent.join(", ")));
+        log_steps(program, steps);
+    }
+
+    /// What the row of the camera still on program shuts and couldn't yet, because of a hand on the
+    /// desk ([`Connection::follow_put_off`]).
+    fn follow_put_off(&mut self) {
+        let watching = self.cut.is_none() && self.mixer.armed && self.mixer.open_or_trying();
+        match self.followed.filter(|_| watching) {
+            Some(program) => log_steps(program, self.mixer.follow_put_off(program, self.make_up_for)),
+            None => self.mixer.forget_put_off(),
         }
     }
 
@@ -374,6 +371,26 @@ impl Gear {
     /// `sp atem …`.
     pub fn atem_command(&mut self, args: &[String]) -> Result<Reply, String> {
         atem::command(&mut self.atem, args)
+    }
+}
+
+/// The log's lines for the steps the row of the camera `program` asked for.
+fn log_steps(program: u16, steps: Vec<(mixer::Action, Result<mixer::Action, mixer::guard::Refused>)>) {
+    let mut sent = Vec::new();
+    for (asked, result) in steps {
+        match result {
+            Ok(mixer::Action::Mute { strip, on }) => {
+                sent.push(format!("{} {}", if on { "muted" } else { "unmuted" }, strip.key()));
+            }
+            Ok(_) => {}
+            Err(refused) => crate::applog::problem(
+                "mixer",
+                &format!("the follow rule's step for input {program} ({asked:?}): {}", refused.english()),
+            ),
+        }
+    }
+    if !sent.is_empty() {
+        crate::applog::event("mixer", &format!("input {program} on program: {}", sent.join(", ")));
     }
 }
 
@@ -774,6 +791,61 @@ mod tests {
             a_while(&mut gear);
             assert!(!desk.changes().contains(&mute(2, false)), "{when}: {:?}", desk.changes());
             assert!(muted(&gear), "{when}: still shut");
+        }
+    }
+
+    /// The desk never answered for mic 1's mute, and says very late that it is open, which looks like
+    /// a hand on it. A camera cut to just then shuts mic 1: not yet, but once the desk no longer
+    /// wins. Not if anybody moves the mic meanwhile, at the desk or here, or cuts to another camera,
+    /// or turns the rule off; and a mic to be opened is never opened late.
+    #[test]
+    fn a_mic_a_hand_kept_open_is_shut_once_the_desk_no_longer_wins() {
+        for meanwhile in ["nothing", "at the desk", "here", "another camera", "rule off", "to be opened"] {
+            let desk = idle_desk();
+            desk.desk().never_answers = vec![(0x00, 0x00)];
+            let atem = switcher::Fake::start(switcher::studio(3));
+            let mut gear = gear(Duration::from_millis(100));
+            gear.mixer.settings.desk_wins_seconds = 2;
+            three_cameras(&mut gear);
+            gear.mixer_command_here(&words("mixer allow mutes on")).expect("allow");
+            gear.mixer_command_here(&words("mixer automation on")).expect("on");
+            gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
+            gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
+            assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(3)));
+            let mic = mixer::Strip::Input(1);
+            assert_eq!(gear.mixer.muted(mic), None, "never answered for");
+            let opened = meanwhile == "to be opened";
+            desk.change(0x00, 0x00, 0x00, u8::from(opened));
+            assert!(until(&mut gear, |gear| gear.mixer.muted(mic) == Some(opened)), "{meanwhile}: heard");
+            let camera = if opened { 1 } else { 2 };
+            atem.push(&[switcher::program(0, camera)]);
+            assert!(until(&mut gear, |_| desk.changes().len() == 2), "{meanwhile}: {:?}", desk.changes());
+            let of_mic = |desk: &desk::Fake| -> Vec<_> {
+                desk.changes().into_iter().filter(|heard| [mute(1, true), mute(1, false)].contains(heard)).collect()
+            };
+            assert_eq!(of_mic(&desk), vec![], "{meanwhile}: the desk wins");
+            match meanwhile {
+                "at the desk" => {
+                    desk.change(0x00, 0x00, 0x00, 0x01);
+                    desk.change(0x00, 0x00, 0x00, 0x00);
+                }
+                "here" => drop(gear.mixer_command_here(&words("mixer unmute 1")).expect("unmute")),
+                "another camera" => atem.push(&[switcher::program(0, 7)]),
+                "rule off" => drop(gear.mixer_command_here(&words("mixer automation off")).expect("off")),
+                _ => {}
+            }
+            // Past the end of it.
+            let end = Instant::now() + Duration::from_millis(2600);
+            while Instant::now() < end {
+                a_while(&mut gear);
+            }
+            let sent = match meanwhile {
+                // Once.
+                "nothing" => vec![mute(1, true)],
+                "here" => vec![mute(1, false)],
+                _ => vec![],
+            };
+            assert_eq!(of_mic(&desk), sent, "{meanwhile}");
         }
     }
 
