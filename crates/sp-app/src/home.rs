@@ -9443,8 +9443,6 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
                     ui.end_row();
                 }
             });
-            changed |= crate::screens::picture_rows(ui, &mut state.screens, index, size);
-            test_picture_row(ui, state, &screen);
         });
         ui.add_space(10.0);
         let about = match &screen.output {
@@ -9515,6 +9513,16 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
                         .hint(t("quickhelp.ndi.page", "Open NDI\u{2019}s download page in your browser."));
             });
         }
+        // For a screen that is no ordinary display: the part of it used, how it shows the slide,
+        // and the picture to check it with. (Below what every screen needs.)
+        ui.add_space(14.0);
+        crate::studio::caption(ui, &t("screens.shape", "LED wall or other shape").to_uppercase());
+        ui.add_space(4.0);
+        Frame::new().fill(CARD).corner_radius(10).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            changed |= crate::screens::picture_rows(ui, &mut state.screens, index, size);
+            test_picture_row(ui, state, &screen);
+        });
         // An audience screen's look: which layers it shows, its colour, its covered edges.
         if screen.kind == Kind::Audience {
             ui.add_space(14.0);

@@ -123,7 +123,6 @@ fn use_rows(ui: &mut egui::Ui, screen: &mut Screen, size: Option<(u32, u32)>) {
     let why = (screen.look.key_of.is_some())
         .then(|| t("screens.picture.of_a_key", "A key has the same picture as the screen it is the key of"));
     let whole = Part::whole(size.unwrap_or(SLIDE));
-    ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
         ui.label(egui::RichText::new(t("screens.row.use", "Use")).color(TEXT_DIM)).hint(use_hint());
         ui.add_space(8.0);
@@ -324,7 +323,8 @@ mod tests {
             let (display, used, slide) = little_screen(place, Some(size), &wall);
             assert!(place.expand(0.01).contains_rect(display), "{size:?}");
             assert_eq!(display, used);
-            assert_eq!(slide.is_some(), size != (1920, 1080), "{size:?}");
+            // (A display of no size, as a window just opened may say, has no shape of its own.)
+            assert_eq!(slide.is_some(), size != (1920, 1080) && size != (0, 0), "{size:?}");
             assert!(slide.is_none_or(|slide| used.expand(0.01).contains_rect(slide)), "{size:?}");
             wall.picture = Placing::Fill(Keep::Middle);
             assert_eq!(little_screen(place, Some(size), &wall).2, None);

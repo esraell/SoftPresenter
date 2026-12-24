@@ -23,6 +23,7 @@
   "screens.row.name": "Название",
   "screens.row.output": "Вывод",
   "screens.row.ndi_name": "Имя NDI",
+  "screens.shape": "Светодиодная стена или другая форма",
   "screens.row.use": "Использовать",
   "screens.use.whole": "Весь монитор",
   "screens.use.part": "Только его часть",

@@ -23,6 +23,7 @@
   "screens.row.name": "Name",
   "screens.row.output": "Ausgabe",
   "screens.row.ndi_name": "NDI-Name",
+  "screens.shape": "LED-Wand oder andere Form",
   "screens.row.use": "Verwenden",
   "screens.use.whole": "Den ganzen Monitor",
   "screens.use.part": "Nur einen Teil davon",

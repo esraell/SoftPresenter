@@ -23,6 +23,7 @@
   "screens.row.name": "Назва",
   "screens.row.output": "Вивід",
   "screens.row.ndi_name": "Назва NDI",
+  "screens.shape": "Світлодіодна стіна або інша форма",
   "screens.row.use": "Використовувати",
   "screens.use.whole": "Увесь монітор",
   "screens.use.part": "Лише його частину",

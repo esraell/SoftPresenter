@@ -26,6 +26,7 @@
   "screens.row.name": "Nombre",
   "screens.row.output": "Salida",
   "screens.row.ndi_name": "Nombre NDI",
+  "screens.shape": "Pared LED u otra forma",
   "screens.row.use": "Usar",
   "screens.use.whole": "Todo el monitor",
   "screens.use.part": "Solo una parte",
