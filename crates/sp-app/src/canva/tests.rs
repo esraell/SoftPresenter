@@ -220,7 +220,7 @@ fn answer(mut stream: TcpStream, port: u16, shared: &Mutex<Canva>) {
 
 /// A folder of a test's own.
 fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("softpresenter-canva-{name}-{}", std::process::id()));
+    let dir = crate::test_folder::folder().join(format!("softpresenter-canva-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir

@@ -1995,7 +1995,8 @@ mod tests {
         let see = |notices: &mut Notices| notices.came_in("In.".to_owned(), None, Some(Uuid::nil()));
         assert!(!open_after(see, 0), "See Songs");
         let pack = |notices: &mut Notices| notices.ask_about_pack(1, "Sunday.sppack is ready.".to_owned(), false);
-        assert!(!open_after(pack, 0), "Choose Songs");
+        assert!(open_after(pack, 0), "Bring It In: answered in place");
+        assert!(!open_after(pack, 1), "Choose Songs");
         assert!(open_after(pack, 2), "Cancel: the next can be answered");
         assert!(open_after(|notices| notices.ask(Waiting::Theme(0), "Changed."), 0), "Reload");
     }

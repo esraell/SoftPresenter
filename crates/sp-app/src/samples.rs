@@ -361,7 +361,7 @@ mod tests {
 
     impl Folder {
         fn new() -> Folder {
-            Folder(std::env::temp_dir().join(format!("sp-samples-{}", Uuid::new_v4())).join("Media"))
+            Folder(crate::test_folder::folder().join(format!("sp-samples-{}", Uuid::new_v4())).join("Media"))
         }
 
         fn files(&self) -> Vec<String> {

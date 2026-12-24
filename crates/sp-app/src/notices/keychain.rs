@@ -211,7 +211,7 @@ mod tests {
                     denied.load(SeqCst)
                 }
             });
-            let folder = std::env::temp_dir().join(format!("softpresenter-keychain-{}", std::process::id()));
+            let folder = crate::test_folder::folder().join(format!("softpresenter-keychain-{}", std::process::id()));
             let mut canva = canva::tests::reading_for_keychain_test(&folder, {
                 let (denied, reads) = (canva_denied.clone(), canva_reads.clone());
                 move || {

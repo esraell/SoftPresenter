@@ -1772,7 +1772,7 @@ mod tests {
 
     /// As [`stand_in_player`], each track at its own level.
     fn stand_in_player_at(tracks: &[(&str, i16)]) -> (StandIn, Player, Vec<Track>, Folder) {
-        let folder = Folder(std::env::temp_dir().join(format!("pc-wait-{}", Uuid::new_v4())));
+        let folder = Folder(crate::test_folder::folder().join(format!("pc-wait-{}", Uuid::new_v4())));
         std::fs::create_dir_all(&folder.0).unwrap();
         let tracks = tracks
             .iter()

@@ -375,7 +375,7 @@ mod tests {
 
     /// Services nobody has connected; `key`: VoxLive's.
     fn bench(name: &str, key: Option<&str>) -> Bench {
-        let folder = std::env::temp_dir().join(format!("sp-services-{name}-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-services-{name}-{}", std::process::id()));
         Bench {
             mirror: Mirror::for_test(),
             voxlive: voxlive::Client::for_test(key),

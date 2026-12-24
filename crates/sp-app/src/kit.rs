@@ -413,15 +413,12 @@ pub fn window(painter: &egui::Painter, rect: Rect, corner: f32) {
 /// The dark module for a dashboard sheet: its corners are 18 inside the 1 pt line round it.
 pub fn sheet_frame() -> egui::Frame {
     egui::Frame::new()
-        .fill(SHEET_FILL)
+        .fill(Color32::from_gray(0x15))
         .stroke(Stroke::new(1.0, Color32::from_gray(0x2a)))
         .corner_radius(19.0)
         .inner_margin(egui::Margin { left: 18, right: 18, top: 14, bottom: 16 })
         .shadow(egui::Shadow { offset: [0, 30], blur: 80, spread: 0, color: Color32::from_black_alpha(153) })
 }
-
-/// What a dashboard sheet is filled with.
-pub const SHEET_FILL: Color32 = Color32::from_gray(0x15);
 
 /// What a dashboard sheet puts over the page behind it: 60% black.
 pub const SHEET_DIM: Color32 = Color32::from_black_alpha(153);
@@ -2247,37 +2244,28 @@ pub fn page<R>(
     let view = shown.inner_rect;
     let (above, below) = more_each_way(shown.state.clamped_offset().y, shown.content_size.y, view.height());
     let fade = |ui: &egui::Ui, band: Rect, toward_foot: bool| {
-        fade_band(&ui.painter().with_clip_rect(view), band, toward_foot, PANEL);
+        let (solid, clear) = (PANEL, Color32::TRANSPARENT);
+        let (top, foot) = if toward_foot { (clear, solid) } else { (solid, clear) };
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(band.left_top(), top);
+        mesh.colored_vertex(band.right_top(), top);
+        mesh.colored_vertex(band.left_bottom(), foot);
+        mesh.colored_vertex(band.right_bottom(), foot);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(1, 3, 2);
+        ui.painter().with_clip_rect(view).add(Shape::mesh(mesh));
     };
     if above {
         let (from, tall) = match now.and_then(|now| now.heading_ends) {
             Some(ends) => (ends, 24.0),
-            None => (view.min.y, FADE),
+            None => (view.min.y, 26.0),
         };
         fade(ui, Rect::from_min_max(pos2(view.min.x, from), pos2(view.max.x, from + tall)), false);
     }
     if below {
-        fade(ui, Rect::from_min_max(pos2(view.min.x, view.max.y - FADE), view.max), true);
+        fade(ui, Rect::from_min_max(pos2(view.min.x, view.max.y - 26.0), view.max), true);
     }
     shown.inner
-}
-
-/// How much of a scrolled view fades at an end that has more beyond it.
-pub const FADE: f32 = 26.0;
-
-/// The fade at an end of something scrolled: `band` goes from clear to `solid` (what it lies
-/// on) toward the foot, or toward the top.
-pub fn fade_band(painter: &egui::Painter, band: Rect, toward_foot: bool, solid: Color32) {
-    let clear = Color32::TRANSPARENT;
-    let (top, foot) = if toward_foot { (clear, solid) } else { (solid, clear) };
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(band.left_top(), top);
-    mesh.colored_vertex(band.right_top(), top);
-    mesh.colored_vertex(band.left_bottom(), foot);
-    mesh.colored_vertex(band.right_bottom(), foot);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(1, 3, 2);
-    painter.add(Shape::mesh(mesh));
 }
 
 /// Whether a page scrolled `offset` down, `content` tall in a view `view` tall, has more above

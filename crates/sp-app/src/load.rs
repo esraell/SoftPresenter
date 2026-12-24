@@ -1377,7 +1377,7 @@ pub(crate) mod tests {
 
     impl TempDir {
         fn new(name: &str) -> TempDir {
-            let dir = std::env::temp_dir().join(format!("softpresenter-test-{}-{name}", std::process::id()));
+            let dir = crate::test_folder::folder().join(format!("softpresenter-test-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             TempDir(dir)

@@ -892,7 +892,7 @@ mod with_the_demo_church {
     /// A folder of this test's own, empty.
     fn folder(name: &str) -> std::path::PathBuf {
         let folder =
-            std::env::temp_dir().join(format!("softpresenter-test-timelychurch-{name}-{}", std::process::id()));
+            crate::test_folder::folder().join(format!("softpresenter-test-timelychurch-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         folder
     }

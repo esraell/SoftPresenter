@@ -29,7 +29,6 @@ mod new_sheet;
 pub(crate) mod pack_sheet;
 pub(crate) mod settings;
 mod slides;
-pub(crate) mod stream_sheet;
 pub(crate) use new_sheet::playlist_listed;
 pub use new_sheet::{NewFiles, NewStart, SlidesChoice};
 mod ready_sheet;
@@ -298,16 +297,6 @@ impl ObjectClipboard {
 pub enum TestPicture {
     Pattern(crate::props::TestPattern),
     Wall(crate::wall_test::WallTest),
-}
-
-impl TestPicture {
-    /// Whether it stands on this audience screen.
-    pub fn covers(self, screen: sp_model::Uuid) -> bool {
-        match self {
-            TestPicture::Pattern(_) => true,
-            TestPicture::Wall(test) => test.covers(screen),
-        }
-    }
 }
 
 pub struct HomeState {
@@ -746,15 +735,6 @@ pub struct HomeState {
     pub(crate) pack_to_take: Option<pack_sheet::Taking>,
     /// The window of the songs an import brought in (See Songs in its notice).
     pub(crate) songs_in: Option<pack_sheet::SongsIn>,
-    /// The line a screen for the stream is being tried with: that screen, and when the line goes
-    /// (`screens::test_line_still`).
-    pub test_line: Option<(sp_model::Uuid, std::time::Instant)>,
-    /// The Add a Screen for the Stream window, while it is open (`home/stream_sheet.rs`).
-    pub stream_adding: Option<stream_sheet::Adding>,
-    /// That window asks for a screen for the stream; the app adds it (`commands::screens`).
-    pub stream_request: bool,
-    /// What NDI says of each screen for the stream, kept by the app for that window.
-    pub stream_status: Vec<(sp_model::Uuid, crate::output::NdiStatus)>,
     /// On a Mac, the offer to move the app into the Applications folder, while it waits for an
     /// answer or the move goes on (`move_app.rs`).
     pub move_offer: Option<crate::move_app::Offer>,
@@ -3285,10 +3265,6 @@ impl Default for HomeState {
             pack_offered: false,
             pack_to_take: None,
             songs_in: None,
-            test_line: None,
-            stream_adding: None,
-            stream_request: false,
-            stream_status: Vec::new(),
             backdrop_small: None,
             backdrop_texture: None,
             library_search: None,
@@ -3563,8 +3539,7 @@ impl HomeState {
     }
 
     /// The test picture that is on, whichever kind it is. Whoever asks whether one stands on the
-    /// screens asks this, so that a new kind is forgotten nowhere. (The stream's test line is none:
-    /// it goes by itself after half a minute, and as Settings closes.)
+    /// screens asks this, so that a new kind is forgotten nowhere.
     pub fn test_picture(&self) -> Option<TestPicture> {
         self.test_pattern.map(TestPicture::Pattern).or(self.wall_test.map(TestPicture::Wall))
     }
@@ -3589,8 +3564,6 @@ impl HomeState {
         }
         self.keys_card.stop();
         self.backdrop_choosing = None;
-        self.stream_adding = None;
-        self.test_line = None;
         self.whats_new.close();
         self.safety.close();
         crate::end_look::settings_closed(self);
@@ -3609,7 +3582,6 @@ impl HomeState {
                 || self.report_request.shown
                 || self.ndi_download.shown_in().is_some()
                 || self.backdrop_choosing.is_some()
-                || self.stream_adding.is_some()
                 || self.end_look.is_some_and(|open| open.door == crate::end_look::Door::Settings))
     }
 
@@ -5694,8 +5666,6 @@ fn home_view(
     backdrop_sheet::window(ui, show, state, &mut *thumb);
     // A song pack to be made, or one opened, before anything of it comes in.
     pack_sheet::window(ui, state);
-    // Add a Screen for the Stream, from its card in Settings › Screens.
-    stream_sheet::window(ui, show, state);
     // The Free Songbooks window, from the File menu (its downloads go on when it is closed).
     if state.free_songbooks.open {
         crate::free_songbooks::window(ui.ctx(), &mut state.free_songbooks);
@@ -10992,7 +10962,7 @@ fn confirm_delete_theme(ui: &mut egui::Ui, state: &mut HomeState) {
             "It is the main theme: presentations and Bible slides will use the built-in theme instead.",
         )
     } else {
-        crate::screens::theme_delete_note(&state.screens, state.theme_ids.get(index).copied())
+        ""
     };
     let question = tf("dialogs.delete_theme", "Delete the theme \"{name}\"?", &[("name", &name)]);
     if let Some(delete) = confirm_delete(ui, &question, in_use) {
@@ -14374,7 +14344,8 @@ mod tests {
         };
         let lines = "GEN 1:1 Words for a test.\nGEN 1:2 More words.\nJOH 3:16 Words for a test.\nJOH 3:17 More words.";
         let bible = sp_bible::Bible::from_verse_lines(info.clone(), lines, str::to_owned);
-        let folder = std::env::temp_dir().join(format!("softpresenter-test-bible-{language}-{}", std::process::id()));
+        let folder =
+            crate::test_folder::folder().join(format!("softpresenter-test-bible-{language}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join(format!("test{language}.spbible"));
         std::fs::write(&path, bible.to_bytes()).unwrap();
@@ -28241,7 +28212,7 @@ mod tests {
     fn a_screen_sent_over_ndi_without_ndi_has_the_key_that_opens_the_install_window() {
         crate::i18n::with_language(crate::i18n::Language::English, || {
             let ctx = egui::Context::default();
-            let data = std::env::temp_dir().join(format!("softpresenter-screens-ndi-{}", std::process::id()));
+            let data = crate::test_folder::folder().join(format!("softpresenter-screens-ndi-{}", std::process::id()));
             let show = Show::new(Vec::new());
             let mut state = HomeState {
                 preferences_open: true,

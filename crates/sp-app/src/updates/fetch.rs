@@ -855,7 +855,7 @@ mod tests {
     }
 
     fn temp(name: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("sp-fetch-{name}-{}", std::process::id()));
+        let path = crate::test_folder::folder().join(format!("sp-fetch-{name}-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
         path
     }

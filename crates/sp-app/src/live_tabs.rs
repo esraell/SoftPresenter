@@ -385,7 +385,14 @@ fn carry_card(ui: &egui::Ui, grip: Rect, id: egui::Id, card: crate::home::CardDr
 }
 
 /// Words set to fit `width`, in at most `rows` lines, cut short with … beyond them.
-fn fitted(ui: &egui::Ui, words: &str, font: FontId, ink: Color32, width: f32, rows: usize) -> Arc<egui::Galley> {
+pub(crate) fn fitted(
+    ui: &egui::Ui,
+    words: &str,
+    font: FontId,
+    ink: Color32,
+    width: f32,
+    rows: usize,
+) -> Arc<egui::Galley> {
     let format = egui::TextFormat { font_id: font, color: ink, ..Default::default() };
     let mut job = egui::text::LayoutJob::single_section(words.to_owned(), format);
     job.wrap = egui::text::TextWrapping {

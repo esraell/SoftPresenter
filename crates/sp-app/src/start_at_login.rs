@@ -374,7 +374,7 @@ mod tests {
 
     /// A folder of its own for one test, standing in for a home folder.
     fn temp_home(name: &str) -> PathBuf {
-        let home = std::env::temp_dir().join(format!("sp-start-at-login-{name}-{}", std::process::id()));
+        let home = crate::test_folder::folder().join(format!("sp-start-at-login-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).expect("a folder");
         home

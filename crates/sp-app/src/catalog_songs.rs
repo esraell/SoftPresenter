@@ -358,7 +358,8 @@ pub(crate) mod tests {
     /// songs) and English (two). "Zelora" is a word made up for them, in two titles and a line;
     /// "lantern" is in an English title.
     pub(crate) fn engine(name: &str) -> Arc<Catalog> {
-        let root = std::env::temp_dir().join(format!("softpresenter-test-catalog-songs-{name}-{}", std::process::id()));
+        let root = crate::test_folder::folder()
+            .join(format!("softpresenter-test-catalog-songs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let catalog = Catalog::at(root);
         let file =

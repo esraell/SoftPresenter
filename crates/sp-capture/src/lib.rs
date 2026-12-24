@@ -20,6 +20,9 @@ mod convert;
 #[allow(unsafe_code)]
 mod mac;
 pub mod pretend;
+#[cfg(test)]
+#[path = "../../sp-app/src/test_folder.rs"]
+mod test_folder;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows;
@@ -953,7 +956,7 @@ mod tests {
     fn answering(said: &str) -> (std::path::PathBuf, Guarded<pretend::Scripted>) {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let at = NEXT.fetch_add(1, Ordering::Relaxed);
-        let folder = std::env::temp_dir().join(format!("sp-camera-access-{}-{at}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-camera-access-{}-{at}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("access"), said).unwrap();
         let pretend = pretend::Pretend::of(&["Desk"], folder.clone());

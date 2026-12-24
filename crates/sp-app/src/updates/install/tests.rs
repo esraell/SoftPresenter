@@ -11,7 +11,7 @@ fn sha(bytes: &[u8]) -> String {
 fn temp(name: &str) -> PathBuf {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
-    let path = std::env::temp_dir().join(format!(
+    let path = crate::test_folder::folder().join(format!(
         "sp-install-{name}-{}-{}",
         std::process::id(),
         N.fetch_add(1, Ordering::Relaxed)

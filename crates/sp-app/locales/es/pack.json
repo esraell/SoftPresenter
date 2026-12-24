@@ -67,7 +67,7 @@
   "pack.in.use_here": "Usar la de la iglesia",
   "pack.in.for_all": "Igual para todas",
   "pack.in.comes_as": "Entra como {name}.",
-  "pack.in.copied_first": "Primero se guarda una copia de la canción de la iglesia en la carpeta de la biblioteca.",
+  "pack.in.copied_first": "Antes se guarda una copia de la canción de la iglesia.",
   "pack.in.stays_out": "La de casa no entra.",
   "pack.in.same_slides": "Las diapositivas son iguales. Cambia su aspecto o sus datos.",
   "pack.in.no_slide": "(sin diapositiva)",

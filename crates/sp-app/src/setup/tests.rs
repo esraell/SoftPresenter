@@ -49,7 +49,7 @@ fn home(name: &str) -> HomeState {
         main,
         ..Default::default()
     };
-    let data = std::env::temp_dir().join(format!("softpresenter-setup-five-{name}-{}", std::process::id()));
+    let data = crate::test_folder::folder().join(format!("softpresenter-setup-five-{name}-{}", std::process::id()));
     HomeState {
         ndi_download: crate::ndi_download::NdiDownload::in_folder(data),
         displays: vec![display(0, "Built-in", true), display(1, "Projector", false), display(2, "Stage TV", false)],

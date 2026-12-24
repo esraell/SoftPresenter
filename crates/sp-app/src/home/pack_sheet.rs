@@ -37,6 +37,7 @@ use crate::find_songs::Choosing;
 use crate::i18n::{count, t, tf, tn};
 use crate::import_report::{Back, Report, Stayed};
 use crate::kit;
+use crate::live_tabs::fitted;
 use crate::on_screen::LastUp;
 use crate::pack::{Contents, Export, Opened, PlaylistFile, Same};
 use crate::pack_look::{Found, Look, SLIDES_BESIDE, SlideBeside, SongLook, words_on};
@@ -1066,7 +1067,8 @@ fn different(ui: &mut egui::Ui, bringing: &mut Bringing, id: Uuid, kept_as: &str
         }
         Same::Skip => t("pack.in.stays_out", "The one from home doesn't come in.").to_owned(),
     };
-    let line = spaced_within(ui, &comes, FontId::proportional(12.5), TEXT_DIM, 0.0, right - 4.0 - row.min.x);
+    // On a second row where one is too short for it: a language's words, or a system's letters, can be wider.
+    let line = fitted(ui, &comes, FontId::proportional(12.5), TEXT_DIM, right - 4.0 - row.min.x, 2);
     ui.painter().galley(pos2(row.min.x, row.min.y + (KEY.y - line.size().y) / 2.0), line, TEXT_DIM);
 }
 

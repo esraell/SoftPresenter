@@ -3084,7 +3084,7 @@ mod tests {
 
     impl Trial {
         fn new(name: &str) -> Trial {
-            let folder = std::env::temp_dir().join(format!("sp-remote-{name}-{}", std::process::id()));
+            let folder = crate::test_folder::folder().join(format!("sp-remote-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&folder);
             let mut store = auth::Store::open(&folder);
             store.set_password(auth::hash_password(PASSWORD).expect("hashed")).expect("kept");

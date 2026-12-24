@@ -193,7 +193,7 @@ fn rule(from: &str, to: &str) -> Rule {
 }
 
 fn temp_folder(name: &str) -> std::path::PathBuf {
-    let folder = std::env::temp_dir().join(format!("sp-sources-{name}-{}", std::process::id()));
+    let folder = crate::test_folder::folder().join(format!("sp-sources-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).expect("a folder");
     folder
