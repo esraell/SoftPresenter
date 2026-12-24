@@ -13582,6 +13582,8 @@ fn one_of_ndi_and_decklink_is_switched_off(name: &'static str, off: &str) {
         ("SOFTPRESENTER_PRETEND_DECKLINK", "1"),
         ("SOFTPRESENTER_PRETEND_NDI", "2"),
         ("SOFTPRESENTER_NDI_SAMPLE", "560,200,800,560"),
+        // Software graphics only cut, and it is switched off and on in the middle of a fade.
+        ("SOFTPRESENTER_FADE_IN_SOFTWARE", "1"),
     ]);
     copy.ok(&["song", "import", &file.to_string_lossy()]);
     copy.ok(&["settings", "set", "transition=cut"]);
@@ -24027,6 +24029,8 @@ fn the_rooms_waiting_screen_is_in_the_window_and_never_goes_out_on_ndi_or_deckli
             ("SOFTPRESENTER_NDI", "Watched"),
             ("SOFTPRESENTER_PRETEND_NDI", "2"),
             ("SOFTPRESENTER_NDI_SAMPLE", "1000,600,800,250"),
+            // The steps of the fades are looked at too, and software graphics only cut.
+            ("SOFTPRESENTER_FADE_IN_SOFTWARE", "1"),
             ("SOFTPRESENTER_CAPTURE_OUTPUT", &on_screen.to_string_lossy()),
             ("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER", "0"),
         ],
