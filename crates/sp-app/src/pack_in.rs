@@ -1,0 +1,723 @@
+//! A song pack's songs coming into the library, with the themes, pictures and videos they need
+//! (and only those), and its playlist as a new playlist.
+//!
+//! They come in as every import's do (`coming_in`), a few milliseconds' worth a pass, once a
+//! thread has put the pack's files in the library and copied the songs it goes over
+//! (`pack_keep`). What the operator does in between counts: each song is looked at as its turn
+//! comes. One changed here since it was copied is copied again first, on a thread, and comes in
+//! after the others; one deleted meanwhile comes in as a new song. The playlist and what is said
+//! come when the last song is in. A quit ends it between two songs.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use sp_model::{ShowAction, Uuid};
+
+use crate::coming_in::{Coming, Pace, part_in};
+use crate::pack_keep::{Kept, Step, Waiting};
+use crate::put_song::{Change, Kind};
+use crate::{App, MediaItem, applog, load, media, outside, pack, service, studio, theme_store, writer};
+
+/// Media bin items a pack brings in, as they come: the id each had where the pack was made, and
+/// its id in this bin (`None` when the pack didn't have it); and how many were added to the bin.
+#[derive(Default)]
+struct PackMedia {
+    came: HashMap<Uuid, Option<Uuid>>,
+    added: usize,
+}
+
+/// How far a pack's songs are in.
+#[derive(Default)]
+pub(crate) struct Progress {
+    /// The songs still to come in, by their places in the pack.
+    pub(crate) left: VecDeque<usize>,
+    /// Those changed here since they were copied: copied again first.
+    again: VecDeque<usize>,
+    started: bool,
+    /// The new ids of copies kept beside songs already here.
+    renamed: HashMap<Uuid, Uuid>,
+    /// The songs the pack added.
+    mine: HashSet<Uuid>,
+    /// The media bin's items the pack brought, and how many the bin's file has.
+    media: PackMedia,
+    media_saved: usize,
+    /// Its themes here, how many are new, and how many the app draws with by now.
+    themes_in: HashMap<Uuid, Uuid>,
+    new_themes: usize,
+    themes_told: usize,
+    lost_actions: usize,
+    /// The songs' titles, by what came of them. `waits`: on Reload or Keep mine.
+    added: Vec<String>,
+    replaced: Vec<String>,
+    waits: Vec<String>,
+    skipped: Vec<String>,
+    not_kept: Vec<String>,
+    not_written: Vec<String>,
+    pace: Pace,
+}
+
+impl Progress {
+    pub(crate) fn of(opened: &pack::Opened) -> Progress {
+        Progress { left: (0..opened.songs.len()).collect(), ..Progress::default() }
+    }
+
+    /// Whether a library has songs of it that aren't written yet.
+    pub(crate) fn unsaved(&self) -> bool {
+        self.pace.unsaved
+    }
+
+    /// How many of the library's songs are new or replaced by now.
+    pub(crate) fn came(&self) -> usize {
+        self.added.len() + self.replaced.len() + self.waits.len()
+    }
+
+    /// How many of its songs the library has by now: those, and the ones skipped as here already.
+    pub(crate) fn here(&self) -> usize {
+        self.came() + self.skipped.len()
+    }
+}
+
+/// What a command is told of a pack a quit cut short.
+fn pack_cut_short(came: usize, all: usize) -> String {
+    format!("SoftPresenter is quitting: {came} of the pack's {all} songs are in the library.")
+}
+
+impl App {
+    /// A pack whose files are in the library and whose songs to go over are copied comes in, after
+    /// the imports before it. With no window yet, there is nothing to keep going: in one go.
+    pub(crate) fn pack_comes_in(&mut self, mut waiting: Waiting) -> Step {
+        if !std::mem::replace(&mut waiting.going.started, true) && waiting.same == Some(pack::Same::KeepBoth) {
+            let (places, unreadable) = (self.places_by_id(), self.unreadable_song_ids());
+            let here = waiting.opened.songs.iter().map(|song| song.id);
+            let here = here.filter(|id| places.contains_key(id) && !unreadable.contains(id));
+            waiting.going.renamed = here.map(|id| (id, Uuid::new_v4())).collect();
+        }
+        if self.running.is_some() {
+            self.coming_in.push_back(Coming::Pack(Box::new(waiting)));
+            return Step::Copying(String::new());
+        }
+        let places = self.places_by_id();
+        while self.take_pack_song(&mut waiting, &places) {}
+        match self.pack_again(waiting) {
+            Ok(step) => step,
+            Err(waiting) => Step::Done(self.pack_is_in(*waiting)),
+        }
+    }
+
+    /// One pass of a pack coming in, or its end once all its songs are in. Gives it back while it
+    /// isn't done, and whether it ended.
+    pub(crate) fn tick_pack(&mut self, mut waiting: Box<Waiting>) -> (Option<Box<Waiting>>, bool) {
+        if !waiting.going.left.is_empty() {
+            let places = self.places_by_id();
+            let mut pace = std::mem::take(&mut waiting.going.pace);
+            self.take_slice(&mut pace, |app, _| app.take_pack_song(&mut waiting, &places));
+            waiting.going.pace = pace;
+            self.pack_pass_over(&mut waiting.going);
+            return (Some(waiting), false);
+        }
+        let job = waiting.job;
+        let result = match self.pack_again(*waiting) {
+            Ok(Step::Copying(_)) => return (None, false),
+            Ok(Step::Done(result)) => result,
+            Err(waiting) => self.pack_is_in(*waiting),
+        };
+        self.pack_finished(job, result);
+        (None, true)
+    }
+
+    /// The songs changed here since they were copied, if any, are copied again, and come in then.
+    /// The pack back if there are none.
+    fn pack_again(&mut self, mut waiting: Waiting) -> Result<Step, Box<Waiting>> {
+        if waiting.going.again.is_empty() {
+            return Err(Box::new(waiting));
+        }
+        waiting.going.left = std::mem::take(&mut waiting.going.again);
+        Ok(self.go_on_with_pack(waiting))
+    }
+
+    /// The app quits: the rest of a pack doesn't come. What did is saved, and the copies of songs
+    /// it went over stay. Gives what the next start says of it.
+    pub(crate) fn stop_pack(&mut self, mut waiting: Waiting) -> Option<String> {
+        let (job, came, all) = (waiting.job, waiting.going.here(), waiting.opened.songs.len());
+        if waiting.going.left.is_empty() && waiting.going.again.is_empty() {
+            let result = self.pack_is_in(waiting);
+            self.pack_finished(job, result);
+            return None;
+        }
+        self.pack_pass_over(&mut waiting.going);
+        let said = pack_cut_short(came, all);
+        applog::event("pack", &said);
+        self.finish_job(job, Err(said));
+        let name = waiting.opened.name.clone();
+        waiting.give_up();
+        Some(part_in(&name, came, all))
+    }
+
+    /// The app quits: the packs being opened, waiting for an answer or having their songs copied don't
+    /// come, or no more of them does. Gives what the next start says of each.
+    pub(crate) fn stop_packs(&mut self) -> Vec<String> {
+        let mut lost = Vec::new();
+        for (job, name) in std::mem::take(&mut self.packs_under_way) {
+            let copying = self.packs_copying.iter().find(|copying| copying.job == Some(job));
+            let (said, told) = match copying.and_then(|copying| copying.part.as_ref()) {
+                Some((name, came, all)) => (pack_cut_short(*came, *all), part_in(name, *came, *all)),
+                None => ("SoftPresenter is quitting, so the pack's songs didn't come in.".to_owned(), name),
+            };
+            applog::event("pack", &said);
+            self.finish_job(Some(job), Err(said));
+            lost.push(told);
+        }
+        lost
+    }
+
+    /// After a pass: the songs are drawn with the pack's themes, and the media bin's file has what
+    /// their slides show.
+    fn pack_pass_over(&mut self, going: &mut Progress) {
+        if going.new_themes > std::mem::replace(&mut going.themes_told, going.new_themes) {
+            self.themes_changed();
+        }
+        if going.media.added > std::mem::replace(&mut going.media_saved, going.media.added) {
+            self.save_media_list();
+        }
+    }
+
+    /// Takes in the next of a pack's songs. False when that was the last. One that has no copy
+    /// isn't replaced. `places` is where the library's songs were as the pass began.
+    fn take_pack_song(&mut self, waiting: &mut Waiting, places: &HashMap<Uuid, usize>) -> bool {
+        let Some(dir) = crate::bible_store::data_dir() else {
+            waiting.going.left.clear();
+            return false;
+        };
+        let dir = dir.as_path();
+        let Waiting { opened, same, library, kept, brought, going, .. } = waiting;
+        let brought = brought.get_or_insert_default();
+        let opened: &pack::Opened = opened;
+        let Progress {
+            left,
+            again,
+            renamed,
+            mine,
+            media,
+            themes_in,
+            new_themes,
+            lost_actions,
+            added,
+            replaced,
+            waits,
+            skipped,
+            not_kept,
+            not_written,
+            ..
+        } = going;
+        let Some(n) = left.pop_front() else { return false };
+        let more = !left.is_empty();
+        let song = &opened.songs[n];
+        // A song whose file can't be read is skipped as here already: never a second copy, and
+        // never written over that file.
+        if self.unreadable_song_ids().contains(&song.id) {
+            skipped.push(song.title.clone());
+            return more;
+        }
+        let mut here = places.get(&song.id).copied().filter(|_| !mine.contains(&song.id));
+        if let Some(at) = here {
+            // As asked (the window asks first, `pack_songs_to_ask`), else skipped.
+            match same.unwrap_or(pack::Same::Skip) {
+                pack::Same::Skip => {
+                    skipped.push(song.title.clone());
+                    return more;
+                }
+                pack::Same::KeepBoth => {
+                    renamed.entry(song.id).or_insert_with(Uuid::new_v4);
+                    here = None;
+                }
+                pack::Same::Replace if self.pack_song_to_copy(kept, song.id, at).is_some() => {
+                    again.push_back(n);
+                    return more;
+                }
+                // No copy could be made of it: it stays as it is.
+                pack::Same::Replace if !kept.has(song.id) => {
+                    not_kept.push(song.title.clone());
+                    return more;
+                }
+                pack::Same::Replace => {}
+            }
+        }
+        let mut song = song.clone();
+        if let Some(new) = renamed.get(&song.id) {
+            song.id = *new;
+        }
+        let remap = |key: &mut String| {
+            if let Some(new) = Uuid::parse_str(key).ok().and_then(|id| renamed.get(&id)) {
+                *key = new.to_string();
+            }
+        };
+        // Whether this computer has the thing a slide's action points at.
+        let state = |app: &App, has: &dyn Fn(&crate::home::HomeState) -> bool| {
+            app.running.as_ref().is_some_and(|running| has(&running.home_state))
+        };
+        // No control characters from a pack reach the window, the log or a terminal.
+        song.title.retain(|c| !c.is_control());
+        pack::bring_song_files(&mut song, opened, dir, brought);
+        for group in &mut song.groups {
+            for slide in &mut group.slides {
+                // A macro the slide runs that this computer doesn't have counts as lost too.
+                *lost_actions += slide
+                    .macros
+                    .iter()
+                    .filter(|id| !state(self, &|state| state.macros.iter().any(|m| m.id == **id)))
+                    .count();
+                for action in &mut slide.actions {
+                    let found = match action {
+                        ShowAction::Song { key } | ShowAction::Announce { what: sp_model::Announced::Song { key } } => {
+                            remap(key);
+                            true
+                        }
+                        ShowAction::Timer { id, .. } => state(self, &|state| state.timers.iter().any(|t| t.id == *id)),
+                        ShowAction::Message { id, .. } => {
+                            state(self, &|state| state.messages.iter().any(|m| m.id == *id))
+                        }
+                        ShowAction::Prop { id, .. } => state(self, &|state| state.props.iter().any(|p| p.id == *id)),
+                        ShowAction::Media { id } | ShowAction::Announce { what: sp_model::Announced::Media { id } } => {
+                            match self.pack_media_here(*id, opened, dir, brought, media) {
+                                Some(here) => {
+                                    *id = here;
+                                    true
+                                }
+                                None => false,
+                            }
+                        }
+                        _ => true,
+                    };
+                    *lost_actions += usize::from(!found);
+                }
+            }
+        }
+        // The song's own theme comes with it, as a theme of this computer's; a song using the
+        // main theme takes on this computer's main theme.
+        song.theme = match song.theme {
+            Some(theme_store::BLANK_THEME_ID) => song.theme,
+            Some(id) if themes_in.contains_key(&id) => themes_in.get(&id).copied(),
+            // A theme this computer has (the same id) is used as it is here, never changed or
+            // added again; one it doesn't have comes in, under its own id.
+            Some(id) if self.themes.iter().any(|have| have.id == id) => Some(id),
+            Some(id) => opened.themes.get(&id).map(|theme| {
+                let mut theme = theme.clone();
+                theme.name.retain(|c| !c.is_control());
+                pack::bring_theme_files(&mut theme, opened, dir, brought);
+                let base = theme.name.clone();
+                let mut n = 2;
+                while self.themes.iter().any(|have| have.name == theme.name) {
+                    theme.name = format!("{base} ({n})");
+                    n += 1;
+                }
+                self.themes.push(theme);
+                self.write_theme(self.themes.len() - 1, false);
+                themes_in.insert(id, id);
+                *new_themes += 1;
+                id
+            }),
+            None => None,
+        };
+        let title = song.title.clone();
+        match here {
+            // Replaced: written over its file, and taken as an outside change is: at once,
+            // unless the song is on screen, being edited or holding changes, when it waits on a
+            // choice in the bar (Reload takes the pack's version from the file).
+            Some(index) => match self.sources.get(index).cloned().flatten() {
+                Some(path) => {
+                    let file = load::song_file_for(&path);
+                    let song = Arc::new(song);
+                    let (id, written) = (song.id, song.clone());
+                    let save = |guard| {
+                        writer::Save::new(file.clone(), writer::Kind::Song, guard, move || {
+                            sp_model::to_library_json(&written).into_bytes()
+                        })
+                    };
+                    if self.song_in_use(index, true) || self.holds_changes(index, &file) {
+                        // Not the app's own save: once written, the file reads as changed. The
+                        // app's own saves of it are written first (so none waits to be merged
+                        // with this one, or is left counting as on its way); a save of the
+                        // song after it finds the pack's version and waits on the choice.
+                        self.writer.flush(&file);
+                        self.finish_saves();
+                        // A change whose save failed isn't tried again over the pack's version,
+                        // nor said to be saved once that is written: the song holds it.
+                        let failed = self.retries.done(&file).is_some();
+                        let held = self.held_songs.contains(&index);
+                        self.writer.write(save(self.pack_guard(id, &file, kept)));
+                        self.writer.flush(&file);
+                        self.finish_saves();
+                        if self.retries.waits(&file) || (!held && self.held_songs.contains(&index)) {
+                            // The pack's version can't be written either (or the file was
+                            // changed outside after it was copied). What is tried again is the
+                            // app's, so the song stays as it is here, and that is said.
+                            not_written.push(title);
+                        } else {
+                            if failed {
+                                self.hold_song(index);
+                            } else {
+                                self.wait_on(outside::Waiting::Song(index));
+                            }
+                            waits.push(title);
+                        }
+                    } else {
+                        let guard = self.pack_guard(id, &file, kept);
+                        self.take_version(index, song, file.clone());
+                        let seq = self.writer.write(save(guard));
+                        self.stamps.writing(&file, seq);
+                        replaced.push(title);
+                    }
+                }
+                None => {
+                    self.put_own_song(&Change::new(index, song, Kind::Imported));
+                    replaced.push(title);
+                }
+            },
+            None => {
+                mine.insert(song.id);
+                let (_, key) = self.store_song(song);
+                if let Some(id) = *library
+                    && let Some(running) = self.running.as_mut()
+                    && let Some(into) = running.home_state.libraries.iter_mut().find(|l| l.id == id)
+                {
+                    into.songs.push(key);
+                    running.home_state.libraries_changed = true;
+                }
+                added.push(title);
+            }
+        }
+        more
+    }
+
+    /// All of a pack's songs are in: its playlist comes, as a new playlist. Says what came in.
+    fn pack_is_in(&mut self, mut waiting: Waiting) -> Result<String, String> {
+        let began = Instant::now();
+        self.pack_pass_over(&mut waiting.going);
+        let _ = std::fs::remove_dir_all(&waiting.opened.staging);
+        let Some(dir) = crate::bible_store::data_dir() else {
+            return Err(crate::i18n::t("notices.no_library_folder", "Could not find the library folder.").to_owned());
+        };
+        let Waiting { opened, kept, brought, going, .. } = waiting;
+        let mut brought = brought.unwrap_or_default();
+        let came = going.came();
+        let Progress {
+            renamed,
+            mut media,
+            media_saved,
+            new_themes,
+            lost_actions,
+            added,
+            replaced,
+            waits,
+            skipped,
+            not_kept,
+            not_written,
+            pace,
+            ..
+        } = going;
+        let remap = |key: &mut String| {
+            if let Some(new) = Uuid::parse_str(key).ok().and_then(|id| renamed.get(&id)) {
+                *key = new.to_string();
+            }
+        };
+        // The playlist's pictures and videos, and its media playlists (with theirs), come into the
+        // media bin and the media playlists, and the items point at them.
+        let mut playlist = opened.playlist.clone();
+        let mut new_media_playlists: Vec<media::Playlist> = Vec::new();
+        for item in playlist.iter_mut().flat_map(|playlist| playlist.items.iter_mut()) {
+            match item {
+                service::Item::Song { key, .. } => remap(key),
+                service::Item::Media { id, name } => {
+                    name.retain(|c| !c.is_control());
+                    if let Some(here) = self.pack_media_here(*id, &opened, &dir, &mut brought, &mut media) {
+                        *id = here;
+                    }
+                }
+                service::Item::MediaPlaylist { id, name } => {
+                    name.retain(|c| !c.is_control());
+                    let have = self
+                        .running
+                        .as_ref()
+                        .is_some_and(|r| r.home_state.media_playlists.iter().any(|playlist| playlist.id == *id));
+                    // One this computer has (the same id) is used as it is here; one it doesn't
+                    // comes in, with the pictures and videos the pack has of it.
+                    if !have
+                        && !new_media_playlists.iter().any(|made| made.id == *id)
+                        && let Some(entry) = opened.media_playlists.iter().find(|entry| entry.id == *id)
+                    {
+                        let mut files = Vec::new();
+                        for member in &entry.items {
+                            if let Some(here) = self.pack_media_here(*member, &opened, &dir, &mut brought, &mut media)
+                                && let Some(item) = self.show.media().iter().find(|item| item.id == here)
+                            {
+                                files.push(item.path.clone());
+                            }
+                        }
+                        let mut made = media::Playlist::new(entry.name.chars().filter(|c| !c.is_control()).collect());
+                        made.id = entry.id;
+                        made.files = files;
+                        new_media_playlists.push(made);
+                    }
+                }
+                service::Item::Header { name } | service::Item::Placeholder { name } => {
+                    name.retain(|c| !c.is_control());
+                }
+                service::Item::Passage(_) => {}
+            }
+        }
+        if media.added > media_saved {
+            self.save_media_list();
+        }
+        let media_playlists_added = new_media_playlists.len();
+        if let Some(running) = self.running.as_mut()
+            && !new_media_playlists.is_empty()
+        {
+            let state = &mut running.home_state;
+            for mut made in new_media_playlists {
+                let base = made.name.clone();
+                let mut n = 2;
+                while state.media_playlists.iter().any(|have| have.name == made.name) {
+                    made.name = format!("{base} ({n})");
+                    n += 1;
+                }
+                state.media_playlists.push(made);
+            }
+            state.media_playlists_changed = true;
+        }
+        self.save_unsaved();
+        self.refresh_playlist_song_titles();
+        // The playlist, as a new playlist.
+        let mut playlist_name = None;
+        if let Some(playlist) = playlist
+            && let Some(running) = self.running.as_mut()
+        {
+            let mut playlist = service::Service {
+                name: playlist.name.chars().filter(|c| !c.is_control()).collect(),
+                items: playlist.items,
+                uids: Default::default(),
+                origin: None,
+            };
+            let finder = studio::SongFinder::new(&self.show, &running.home_state);
+            playlist.refresh_song_titles(|key| finder.find(key).map(|at| self.show.presentations()[at].title.as_str()));
+            let services = &mut running.home_state.services;
+            // The same playlist again (opening the pack a second time) isn't added twice.
+            let here = services.list.iter().any(|have| have.name == playlist.name && have.items == playlist.items);
+            if here {
+                playlist_name = Some(format!("{} (here already)", playlist.name));
+            } else {
+                let mut name = playlist.name.clone();
+                let mut n = 2;
+                while services.list.iter().any(|have| have.name == name) {
+                    name = format!("{} ({n})", playlist.name);
+                    n += 1;
+                }
+                playlist.name.clone_from(&name);
+                services.list.push(playlist);
+                services.changed = true;
+                playlist_name = Some(name);
+            }
+        }
+        if let Some(running) = self.running.as_mut() {
+            running.thumbs.clear_except(&mut running.egui_renderer, |_| false);
+            running.home_window.request_redraw();
+        }
+        // In words.
+        let list = |names: &[String]| names.join(", ");
+        let mut parts = Vec::new();
+        if !added.is_empty() {
+            parts.push(crate::i18n::tn(
+                "notices.pack.imported",
+                added.len() as u64,
+                "Imported {n} song: {names}.",
+                "Imported {n} songs: {names}.",
+                &[("names", &list(&added))],
+            ));
+        }
+        if !replaced.is_empty() {
+            parts.push(crate::i18n::tf("notices.pack.replaced", "Replaced: {names}.", &[("names", &list(&replaced))]));
+        }
+        if !skipped.is_empty() {
+            parts.push(crate::i18n::tf(
+                "notices.pack.skipped",
+                "Skipped, already here: {names}.",
+                &[("names", &list(&skipped))],
+            ));
+        }
+        if !waits.is_empty() {
+            parts.push(crate::i18n::tf(
+                "notices.pack.waiting",
+                "Written, waiting on Reload or Keep mine (in use or holding changes): {names}.",
+                &[("names", &list(&waits))],
+            ));
+        }
+        if !not_written.is_empty() {
+            parts.push(crate::i18n::tf(
+                "notices.pack.not_replaced",
+                "Not replaced, as the file could not be written: {names}.",
+                &[("names", &list(&not_written))],
+            ));
+        }
+        if !not_kept.is_empty() {
+            parts.push(crate::i18n::tf(
+                "notices.pack.not_kept",
+                "Not replaced, as no copy could be kept first ({error}): {names}.",
+                &[("error", &kept.why()), ("names", &list(&not_kept))],
+            ));
+        }
+        if let Some(folder) = &kept.folder_name() {
+            parts.push(crate::i18n::tf(
+                "notices.pack.kept",
+                "The songs as they were are in the library's folder, in {folder}.",
+                &[("folder", folder)],
+            ));
+        }
+        let playlist_in = playlist_name.is_some();
+        match playlist_name {
+            Some(name) if name.ends_with("(here already)") => {
+                parts.push(crate::i18n::tf(
+                    "notices.pack.playlist_here",
+                    "The playlist {name} is here already.",
+                    &[("name", name.trim_end_matches(" (here already)"))],
+                ));
+            }
+            Some(name) => parts.push(crate::i18n::tf(
+                "notices.pack.playlist_added",
+                "Added the playlist {name}.",
+                &[("name", &name)],
+            )),
+            None => {}
+        }
+        if new_themes > 0 {
+            parts.push(crate::i18n::tn(
+                "notices.pack.themes_added",
+                new_themes as u64,
+                "Added {n} theme.",
+                "Added {n} themes.",
+                &[],
+            ));
+        }
+        if media_playlists_added > 0 {
+            parts.push(crate::i18n::tn(
+                "notices.pack.media_playlists_added",
+                media_playlists_added as u64,
+                "Added {n} media playlist.",
+                "Added {n} media playlists.",
+                &[],
+            ));
+        }
+        let (pictures, videos) = (brought.pictures, brought.videos);
+        let things: Vec<String> = [(pictures, "picture"), (videos, "video")]
+            .into_iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, what)| match what {
+                "picture" => crate::i18n::tn("notices.pack.pictures", n as u64, "{n} picture", "{n} pictures", &[]),
+                _ => crate::i18n::tn("notices.pack.videos_plain", n as u64, "{n} video", "{n} videos", &[]),
+            })
+            .collect();
+        if !things.is_empty() {
+            parts.push(crate::i18n::tf(
+                "notices.pack.brought",
+                "Brought {what}.",
+                &[("what", &things.join(crate::i18n::t("notices.list.and", " and ")))],
+            ));
+        }
+        if lost_actions > 0 {
+            parts.push(if lost_actions == 1 {
+                crate::i18n::t(
+                    "notices.pack.lost_action",
+                    "1 slide action points at a message, prop, timer or media item this computer doesn't have; kept, shown as missing.",
+                )
+                .to_owned()
+            } else {
+                crate::i18n::tf(
+                    "notices.pack.lost_actions",
+                    "{n} slide actions point at messages, props, timers or media items this computer doesn't have; kept, shown as missing.",
+                    &[("n", &crate::i18n::count(lost_actions as u64))],
+                )
+            });
+        }
+        if !opened.ignored.is_empty() {
+            parts.push(crate::i18n::tf(
+                "notices.pack.left_out",
+                "Left out of the pack: {names}.",
+                &[("names", &list(&opened.ignored))],
+            ));
+        }
+        // Nothing usable in the pack (only things left out) is a failure; songs skipped because
+        // they are here already are not.
+        let anything =
+            !added.is_empty() || !replaced.is_empty() || !skipped.is_empty() || !waits.is_empty() || playlist_in;
+        let said = if parts.is_empty() {
+            crate::i18n::t("notices.pack.empty", "The pack had no songs in it.").to_owned()
+        } else {
+            parts.join(" ")
+        };
+        self.say_pack_took(&kept, &pace, came, began.elapsed());
+        if anything { Ok(said) } else { Err(said) }
+    }
+
+    /// Says in the log how long a pack's songs took to come in. The folder of copies goes when none
+    /// was made.
+    fn say_pack_took(&self, kept: &Kept, pace: &Pace, came: usize, end: Duration) {
+        if let Some((songs, folder, took)) = kept.copied() {
+            applog::event(
+                "songs",
+                &format!(
+                    "{songs} songs copied into {} before a pack's go over them, in {} ms on a thread",
+                    folder.display(),
+                    took.as_millis()
+                ),
+            );
+        }
+        let ms = end.as_millis();
+        applog::event("songs", &format!("{came} songs of a pack came in: {}, and {ms} ms at the end", pace.said()));
+    }
+
+    /// Where a media bin item a pack names (by the id it had on the computer it came from) is in
+    /// this bin: the same item, if this bin has it; else its file brought from the pack (or the
+    /// same file here already) as an item of this bin. `None` if the pack doesn't have it.
+    fn pack_media_here(
+        &mut self,
+        id: Uuid,
+        opened: &pack::Opened,
+        dir: &std::path::Path,
+        brought: &mut pack::Brought,
+        seen: &mut PackMedia,
+    ) -> Option<Uuid> {
+        if self.show.media().iter().any(|item| item.id == id) {
+            return Some(id);
+        }
+        if let Some(known) = seen.came.get(&id) {
+            return *known;
+        }
+        let known = opened.media_items.iter().find(|entry| entry.id == id).and_then(|entry| {
+            let path = pack::bring_media_item(entry, opened, dir, brought)?;
+            // The same file in the bin already: that item.
+            if let Some(have) = self.show.media().iter().find(|item| item.path == path) {
+                return Some(have.id);
+            }
+            // Read by the bin's readers, as for one added by hand. A video that can't be played here
+            // comes in all the same, marked, and is told of.
+            if !media::is_video(&path) && !brought.picture_opens(&path) {
+                return None;
+            }
+            let mut name = entry.name.clone();
+            name.retain(|c| !c.is_control());
+            let mut item = MediaItem::new(name, path);
+            item.fit = entry.fit;
+            item.looping = entry.looping;
+            let new = item.id;
+            if !media::is_video(&item.path) {
+                self.came_with_songs.insert(new);
+            }
+            self.bin_pictures.read(new, &item.path);
+            self.bin_pictures.read_length(new, &item.path);
+            self.show.add_media(item);
+            seen.added += 1;
+            Some(new)
+        });
+        seen.came.insert(id, known);
+        known
+    }
+}

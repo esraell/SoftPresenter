@@ -64,6 +64,8 @@ pub const REPORTS_OFF: &str = "reports:off";
 pub const ADD_DROPPED: &str = "drop:add";
 pub const LIBRARY_ONLY: &str = "drop:library";
 pub const AS_WRITTEN: &str = "import:as-written";
+/// The answer the notice that songs are still being read offers.
+pub const STOP_IMPORT: &str = "import:stop";
 
 /// What kind of entry a notice is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -442,6 +444,17 @@ impl Notices {
             Action { id: LIBRARY_ONLY.to_owned(), label: t("notices.ask.library_only", "Library Only").to_owned() },
         ];
         self.push(Kind::Question, text.into(), Some(about), actions);
+    }
+
+    /// Says that songs are still being read (`id`, the work's number), with a Stop. A page is told
+    /// without the button.
+    pub(crate) fn import_takes_long(&mut self, id: u64, text: String) {
+        let about = Waiting::Import(id);
+        let stop = Action { id: STOP_IMPORT.to_owned(), label: t("notices.import.stop", "Stop").to_owned() };
+        self.push(Kind::Warning, text.clone(), Some(about), vec![stop]);
+        if let Some(notice) = self.list.iter_mut().find(|notice| notice.about == Some(about)) {
+            notice.away = Some(text);
+        }
     }
 
     /// The one notice that no camera can be used: its words and buttons as they are now, put in

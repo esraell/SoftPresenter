@@ -470,6 +470,31 @@ pub(crate) struct PacksAsked {
     alone: bool,
 }
 
+/// What `song import` was asked, before what its files are is known.
+struct SongImport {
+    options: crate::one_step_cli::ImportOptions,
+    to: crate::SongsTo,
+    /// Where the songs go, in words for the reply.
+    into_words: String,
+    asked: crate::coming_in::Asked,
+}
+
+/// The songs of a `song import` still to be read, and what the reply is made from.
+struct SongsToRead {
+    paths: Vec<std::path::PathBuf>,
+    to: crate::SongsTo,
+    done: crate::Imported,
+    place: Option<crate::one_step_cli::ImportPlace>,
+    into_words: String,
+    asked: crate::coming_in::Asked,
+}
+
+/// How a `song import` goes on once what its files are is known.
+enum Started {
+    Done(Reply),
+    Reading(Box<SongsToRead>),
+}
+
 impl PacksAsked {
     fn is_empty(&self) -> bool {
         self.done.is_empty() && self.going.is_empty()
@@ -1877,6 +1902,7 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
     } else {
         args
     };
+    let asked = Instant::now();
     // Help needs no app: it is printed here; `help COMMAND` prints that command's lines.
     let reply = if args.first().is_none_or(|w| w.eq_ignore_ascii_case("help")) {
         match args.get(1) {
@@ -1913,6 +1939,7 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
     };
     // `--wait`: a job the app does in the background (a song pack with videos) is waited for, and
     // its own reply printed.
+    let mut waiting = Waited { asked, said: Some(reply.text.clone()) };
     let waits = wait || reply.data.get("wait").and_then(serde_json::Value::as_bool) == Some(true);
     let jobs: Vec<u64> = reply
         .data
@@ -1922,11 +1949,13 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
         .unwrap_or_default();
     let reply = match reply.data.get("job").and_then(serde_json::Value::as_u64) {
         // Several song packs in one command: every one is waited for.
-        _ if waits && !jobs.is_empty() => all_done(&reply, jobs.into_iter().map(|job| (job, job_done(job))).collect()),
+        _ if waits && !jobs.is_empty() => {
+            all_done(&reply, jobs.into_iter().map(|job| (job, job_done(job, &mut waiting))).collect())
+        }
         // A reply may ask to be waited for without --wait: a Bible file installed from the
         // command line answers with what came in, as it did before it was read in the
         // background.
-        Some(job) if waits && reply.ok => job_done(job),
+        Some(job) if waits && reply.ok => job_done(job, &mut waiting),
         _ => reply,
     };
     // A command that did what it was asked always says so.
@@ -1968,14 +1997,38 @@ pub(crate) fn unsent(problem: String) -> Reply {
     Reply::refused(code, problem)
 }
 
+/// A wait for the app's jobs: since when, and what is said once it takes long.
+struct Waited {
+    asked: Instant,
+    said: Option<String>,
+}
+
+impl Waited {
+    /// How long `sp` waits before it says what it waits for.
+    const SILENT: Duration = Duration::from_secs(12);
+
+    /// How many seconds the app is asked to wait at most: it is said first, once it is time.
+    fn next(&mut self) -> f64 {
+        let left = Self::SILENT.saturating_sub(self.asked.elapsed()).as_secs_f64();
+        if left > 0.0 && self.said.is_some() {
+            return left;
+        }
+        // On the error output, so what a script reads stays the one reply.
+        if let Some(said) = self.said.take().filter(|said| !said.trim().is_empty()) {
+            say_err!("{said}");
+        }
+        until::MOST
+    }
+}
+
 /// Waits until the app's job is done, and gives how it went.
-fn job_done(job: u64) -> Reply {
+fn job_done(job: u64, waiting: &mut Waited) -> Reply {
     // One request the app answers when the job is done (`until job N`), asked again while it goes
     // on. An app from before `until` answers with no job in its reply, and is asked about the job
     // as before, less and less often.
-    let until = format!("until job {job} --timeout {}", until::MOST);
-    let until: Vec<String> = until.split(' ').map(str::to_owned).collect();
     loop {
+        let until = format!("until job {job} --timeout {}", waiting.next());
+        let until: Vec<String> = until.split(' ').map(str::to_owned).collect();
         match send(&until) {
             Ok(now) if now.data.get("job").is_none() => break poll_job(job),
             Ok(now) if now.code.as_deref() == Some(Code::Timeout.word()) => {}
@@ -6392,9 +6445,6 @@ impl crate::App {
                 let mut asked = PacksAsked::default();
                 let mut any_in = false;
                 for path in packs {
-                    if !path.is_file() {
-                        return Err(format!("There is no file {}.", path.display()));
-                    }
                     let before = self.last_job.take();
                     let said = self.open_pack(path, Some(same), library).said();
                     let came_in = said.is_ok();
@@ -6425,56 +6475,105 @@ impl crate::App {
                     return Ok(Reply::done(""));
                 }
                 let to = crate::SongsTo { deck_as, text_mode, by_command: true, ..crate::SongsTo::default() };
-                let (to, place) = if options.any() { self.import_into(&paths, &options, to)? } else { (to, None) };
-                let (songs, done) = self.start_decks(&paths, &to);
-                if songs.is_empty() {
-                    self.say_imported(&done);
-                    return self.import_reply(&done, place, &into_words);
-                }
-                // Read on a thread of their own; the reply waits for them (`bringing`), and when
-                // that takes long, `sp` waits for the job.
-                let mut asked = std::mem::take(&mut self.packs_asked);
-                let packs = asked.clone();
-                let before = self.last_job.take();
-                let number = self.start_job();
-                self.last_job = before;
-                let job = self.read_songs(songs, to, done, move |app, job, mut done| {
-                    let before = done.before.take();
-                    let mut result = app.import_reply(&done, place, &into_words);
-                    if let (Ok(reply), Some(before)) = (&mut result, before) {
-                        app.name_changes(before, reply);
-                    }
-                    let said = result.as_ref().map(|reply| reply.text.clone()).map_err(Clone::clone);
-                    app.finish_job(Some(number), said);
-                    // (Not to be said twice: the import has said in the window how it went.)
-                    if app.bringing.is_waited_for(job) {
-                        let mut reply = result.unwrap_or_else(|why| refusal_of(why, "song"));
-                        packs.add_to(&mut reply);
-                        app.answer_brought(job, Ok(reply));
-                    }
-                });
-                let reading = "The songs are still being read; they come in when they have been.";
-                let run = &self.run_word;
-                let late = if asked.is_empty() {
-                    Reply::with(
-                        format!("{reading} (job {number}; sp job {number} says how it went)"),
-                        serde_json::json!({ "job": number, "run": run, "wait": true }),
-                    )
-                } else {
-                    asked.going.push(reading.to_owned());
-                    asked.jobs.push(number);
-                    let mut late = Reply::with("", serde_json::json!({ "run": run }));
-                    asked.alone = true;
-                    asked.add_to(&mut late);
-                    late
-                };
-                self.last_job = None;
-                self.bringing.reply_due =
-                    Some(crate::bringing::Due { job, page_waits: true, late: late.clone() });
-                Ok(late)
+                self.import_songs_asked(paths, SongImport { options, to, into_words, asked: self.as_asked() })
             }
             _ => Err("song new TITLE [FILE.txt], song import FILE…, song text SONG [FILE], song reload [SONG], song keep SONG, or song delete SONG --yes"
                 .to_owned()),
+        }
+    }
+
+    /// `song import` of files and folders that are no song packs: what each is told by its name, or
+    /// by a thread when one may be a folder; then slides start to be made, and the songs are read.
+    fn import_songs_asked(&mut self, paths: Vec<std::path::PathBuf>, import: SongImport) -> Result<Reply, String> {
+        let ready = match crate::deck::told_by_names(&paths) {
+            Some(found) => match self.start_song_import(&found, import)? {
+                Started::Done(reply) => return Ok(reply),
+                Started::Reading(songs) => Ok(songs),
+            },
+            None => Err(import),
+        };
+        // Read on a thread of their own; the reply waits for them (`bringing`), and when that
+        // takes long, `sp` waits for the job.
+        let mut asked = std::mem::take(&mut self.packs_asked);
+        let packs = asked.clone();
+        let before = self.last_job.take();
+        let number = self.start_job();
+        self.last_job = before;
+        let job = match ready {
+            Ok(songs) => self.read_songs_asked(*songs, number, packs),
+            Err(import) => {
+                let names = crate::import_ahead::names_of(&paths);
+                let look = move |_: &std::sync::atomic::AtomicBool| crate::deck::look_at(paths);
+                self.bringing.start_songs(names, look, move |app, job, found| {
+                    match found.and_then(|found| app.start_song_import(&found, import)) {
+                        Ok(Started::Reading(songs)) => {
+                            let next = app.read_songs_asked(*songs, number, packs);
+                            app.bringing.goes_on_as(job, next);
+                        }
+                        Ok(Started::Done(reply)) => app.end_song_import(job, number, packs, Ok(reply)),
+                        Err(why) => app.end_song_import(job, number, packs, Err(why)),
+                    }
+                })
+            }
+        };
+        let reading = "The songs are still being read; they come in when they have been.";
+        let run = &self.run_word;
+        let late = if asked.is_empty() {
+            Reply::with(
+                format!("{reading} (job {number}; sp job {number} says how it went)"),
+                serde_json::json!({ "job": number, "run": run, "wait": true }),
+            )
+        } else {
+            asked.going.push(reading.to_owned());
+            asked.jobs.push(number);
+            let mut late = Reply::with("", serde_json::json!({ "run": run }));
+            asked.alone = true;
+            asked.add_to(&mut late);
+            late
+        };
+        self.last_job = None;
+        self.bringing.reply_due = Some(crate::bringing::Due { job, page_waits: true, late: late.clone() });
+        Ok(late)
+    }
+
+    /// Starts making slides of what becomes slides. What is left to read, or, with nothing left,
+    /// the reply.
+    fn start_song_import(&mut self, found: &[crate::deck::Found], import: SongImport) -> Result<Started, String> {
+        let SongImport { options, to, into_words, asked } = import;
+        let (to, place) = if options.any() { self.import_into(found, &options, to)? } else { (to, None) };
+        let library = self.library_for(&to);
+        let (paths, done) = self.start_decks(found, &to, library);
+        if paths.is_empty() {
+            self.say_imported(&done);
+            return self.import_reply(&done, place, &into_words).map(Started::Done);
+        }
+        Ok(Started::Reading(Box::new(SongsToRead { paths, to, done, place, into_words, asked })))
+    }
+
+    /// Reads an import's songs for the job `number`; the reply says what came in. Gives the work's
+    /// number.
+    fn read_songs_asked(&mut self, songs: SongsToRead, number: u64, packs: PacksAsked) -> u64 {
+        let SongsToRead { paths, to, done, place, into_words, asked } = songs;
+        self.read_songs(paths, to, done, asked, move |app, job, mut done| {
+            let (before, cut_short) = (done.before.take(), done.cut_short.take());
+            let mut result = app.import_reply(&done, place, &into_words);
+            if let (Ok(reply), Some(before)) = (&mut result, before) {
+                app.name_changes(before, reply);
+            }
+            let result = cut_short.map_or(result, Err);
+            app.end_song_import(job, number, packs, result);
+        })
+    }
+
+    /// Ends the job `number` of a `song import`, and answers the command if its reply still waits
+    /// for the work `job`.
+    fn end_song_import(&mut self, job: u64, number: u64, packs: PacksAsked, result: Result<Reply, String>) {
+        self.finish_job(Some(number), result.as_ref().map(|reply| reply.text.clone()).map_err(Clone::clone));
+        // (Not to be said twice: the import has said in the window how it went.)
+        if self.bringing.is_waited_for(job) {
+            let mut reply = result.unwrap_or_else(|why| refusal_of(why, "song"));
+            packs.add_to(&mut reply);
+            self.answer_brought(job, Ok(reply));
         }
     }
 

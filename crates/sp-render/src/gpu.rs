@@ -401,6 +401,16 @@ fn frame_texture_again(last: &Picture, device: &wgpu::Device, width: u32, height
     Some(texture.clone())
 }
 
+/// Lets go of every video picture's texture, with the graphics device they were made on lost (a
+/// device is there for as long as anything made on it).
+pub fn forget_frame_textures() {
+    if let Some(Ok(mut textures)) = FRAME_TEXTURES.get().map(crate::pictures::timed_lock) {
+        let gone = std::mem::take(&mut *textures);
+        drop(textures);
+        drop(gone);
+    }
+}
+
 fn frame_textures<'a>(scene: &'a Scene, device: &wgpu::Device) -> Vec<(&'a ImageData, wgpu::Texture)> {
     let Some(Ok(textures)) = FRAME_TEXTURES.get().map(crate::pictures::timed_lock) else { return Vec::new() };
     if textures.is_empty() {
@@ -1228,6 +1238,21 @@ impl Painter {
         h: u32,
         base_color: Color,
     ) -> Result<(), PaintError> {
+        crate::unless_lost(|| self.paint_now(device, queue, scene, target, w, h, base_color))
+            .unwrap_or_else(|| Err(PaintError::NotNow("the graphics device was lost".to_owned())))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_now(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        target: &wgpu::TextureView,
+        w: u32,
+        h: u32,
+        base_color: Color,
+    ) -> Result<(), PaintError> {
         self.paints += 1;
         self.retire_finished();
         if self.paint_with_processor(queue, scene, target, w, h, base_color == Color::TRANSPARENT).is_some() {
@@ -1430,11 +1455,15 @@ impl Painter {
     /// in the newest drawings (`Worker::let_stale_go`). A Raspberry Pi 4 that had shown two
     /// videos kept 58 MB of such pictures for as long as its screens stayed clear.
     pub fn rest(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
-        if let Some(worker) = self.processor.as_ref().and_then(|on| on.worker.as_ref()) {
-            worker.let_stale_go();
-        }
-        self.forget_unused_moving_pictures(&Scene::new(), false);
-        self.renderer.rest(device, queue)
+        // A device that is lost has nothing to give back.
+        crate::unless_lost(|| {
+            if let Some(worker) = self.processor.as_ref().and_then(|on| on.worker.as_ref()) {
+                worker.let_stale_go();
+            }
+            self.forget_unused_moving_pictures(&Scene::new(), false);
+            self.renderer.rest(device, queue)
+        })
+        .unwrap_or(true)
     }
 
     /// Call before drawing something new (another slide, another picture behind it): pictures
@@ -1618,6 +1647,16 @@ pub fn read_pixels_gently(
 }
 
 fn read_back(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    gently: Option<std::time::Duration>,
+) -> Result<Vec<u8>, String> {
+    crate::unless_lost(|| read_back_now(device, queue, texture, gently))
+        .unwrap_or_else(|| Err("The graphics device was lost.".to_owned()))
+}
+
+fn read_back_now(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,

@@ -79,8 +79,7 @@ const KINDS: [(&str, &str); 8] = [
 /// element is `song` in the OpenLyrics namespace. Any other XML (a Bible, a songbook saved as
 /// XML, a web feed…) is not one, and no song comes from it.
 ///
-/// Told from the file's first part alone ([`FIRST_READ`]), never the whole of it: files held over
-/// the window are asked this on the window's thread as the pointer moves. A file that begins as a
+/// Told from the file's first part alone ([`FIRST_READ`]), never the whole of it. A file that begins as a
 /// song and is damaged further on is taken for one, and its import says it can't be read.
 pub fn is_openlyrics(path: &Path) -> bool {
     has_extension(path, ENDING)
