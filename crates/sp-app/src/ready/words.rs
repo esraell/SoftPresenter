@@ -472,7 +472,10 @@ impl Fault {
                 tf("ready.passage_not_made", "{name} can't be shown: {why}", &[("name", &quoted(name)), ("why", why)])
             }
             Fault::FileMissing { name } => named(
-                tk("ready.file_missing", "{name} isn't where it was. Plug in its drive, or choose the file again."),
+                tk(
+                    "ready.file_missing",
+                    "{name} isn't where it was. Connect the drive or the computer it is on, or choose the file again.",
+                ),
                 name,
             ),
             Fault::FileBroken { name } => {
@@ -618,8 +621,8 @@ impl Fault {
             Fault::FileMissing { name } => Some(tn(
                 "ready.many.file_missing",
                 n,
-                "{n} file isn't where it was: {name}. Plug in its drive, or choose the file again.",
-                "{n} files aren't where they were, {name} first. Plug in their drive, or choose the files again.",
+                "{n} file isn't where it was: {name}. Connect the drive or the computer it is on, or choose the file again.",
+                "{n} files aren't where they were, {name} first. Connect the drive or the computer they are on, or choose the files again.",
                 &[("name", &quoted(name))],
             )),
             Fault::FileBroken { name } => Some(tn(
@@ -908,8 +911,8 @@ impl Unchecked {
             Unchecked::Videos { count } => tn(
                 "ready.unchecked.videos",
                 *count,
-                "Whether {n} video plays on this computer: try it once",
-                "Whether {n} videos play on this computer: try them once",
+                "Whether {n} video plays on this computer: check again in a moment, or try it once",
+                "Whether {n} videos play on this computer: check again in a moment, or try them once",
                 &[],
             ),
             Unchecked::FileSlow { name } => named(

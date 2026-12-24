@@ -2688,6 +2688,23 @@ mod tests {
         assert!(told.contains(&true) && told.contains(&false), "both were tried: {told:?}");
     }
 
+    /// In two languages, the words of either are enough for them not to fit.
+    #[test]
+    fn a_translation_that_does_not_fit_is_told_as_the_words_are() {
+        let theme = Theme::builtin();
+        let mut fonts = Fonts::bundled_only();
+        let long = "О, благодать, спасён тобой я из пучины бед\n".repeat(40);
+        for (first, second, spills) in [
+            ("Amazing grace", "О, благодать", false),
+            ("Amazing grace", long.trim_end(), true),
+            (long.trim_end(), "О, благодать", true),
+        ] {
+            let slide = slide(first, Some(second));
+            let drawn = build_scene(&mut fonts, Some(&slide), &theme, 1920, 1080).overflow;
+            assert_eq!((words_overflow(&mut fonts, &slide, &theme), drawn), (spills, spills));
+        }
+    }
+
     /// Media that fills the slide is all that is seen of the lower part whatever the slide
     /// has under it, and where the slide is not the whole screen only on a black Backdrop;
     /// media fitted inside the slide only on black, with no picture; never an NDI picture.

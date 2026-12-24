@@ -149,9 +149,12 @@ own, which `App::tick_ready` starts, times out and hands over. `sp ready` waits 
 It never plays, shows or opens anything on the screens. One rule says what is good
 (`Report::verdict`): an area is good only with something seen of it, else wrong (`Fault`) or not
 checked (`Unchecked`), and one nothing was said of is not checked. A new check is a `Fault` in
-`ready/words.rs`, found in one of those two places; what it can't tell is an `Unchecked`. While the
+`ready/words.rs`, found in one of those two places with where it is put right (`Goto`, which gives its
+line a key); what it can't tell is an `Unchecked`. While the
 report is on the window, `App::watch_ready` takes it back once what it stands on (`Basis`, and the
-sound output) has changed.
+sound output) has changed. The sheet (`kit::sheet_beside`) holds nothing up: the show's keys and the
+window beside it work while it is open, and only the keys of the lists behind it wait
+(`HomeState::list_covered`).
 
 **File › Song Report…** opens the date range sheet and then the system's save window for a CSV.
 On Windows and Linux the same sheet opens from Choose Dates… in **Settings › Slides › Song Report**.

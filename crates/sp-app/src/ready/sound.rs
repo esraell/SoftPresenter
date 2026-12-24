@@ -122,6 +122,28 @@ fn sound_said(sink: &str, mute: &str, volume: &str, name: Option<String>) -> Sou
     sound_of(name, Some(mute.trim().eq_ignore_ascii_case("mute: yes")), level)
 }
 
+/// Opens the computer's own page of its sound, for a person to turn it up on: Apple's by the name
+/// its settings have long answered to, Microsoft's as it documents it, and on Linux the settings
+/// of whichever desktop is there.
+pub fn open_settings() -> std::io::Result<()> {
+    if cfg!(target_os = "macos") {
+        return crate::canva::open_page("x-apple.systempreferences:com.apple.preference.sound");
+    }
+    if cfg!(windows) {
+        return crate::canva::open_page("ms-settings:sound");
+    }
+    let desktops =
+        [("gnome-control-center", "sound"), ("systemsettings", "kcm_pulseaudio"), ("cinnamon-settings", "sound")];
+    let mut opened = Err(std::io::ErrorKind::NotFound.into());
+    for (program, page) in desktops {
+        opened = std::process::Command::new(program).arg(page).spawn().map(|_| ());
+        if opened.is_ok() {
+            break;
+        }
+    }
+    opened
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

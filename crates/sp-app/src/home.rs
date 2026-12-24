@@ -4306,7 +4306,13 @@ impl HomeState {
             || !self.confirm_delete_media.is_empty()
             || self.confirm_delete_theme.is_some()
             || self.song_report_sheet.is_some()
-            || self.ready_sheet.is_some()
+    }
+
+    /// Whether something is open over the lists that keeps their own keys from them (Delete, Command-D,
+    /// ↑ and ↓, a reference typed): a question, or the check before a service. The show's keys go by
+    /// [`HomeState::alert_open`] alone: they run while the check is open.
+    pub fn list_covered(&self) -> bool {
+        self.alert_open() || self.ready_sheet.is_some()
     }
 
     /// Whether the Theme Editor is to be closed now: it was asked to leave (its own way out, or
@@ -4601,7 +4607,7 @@ impl HomeState {
             || (self.inspector.panel.is_some() && self.editing.is_some())
             || self.key_sheet
             || crate::end_look::over_the_operators_window(self)
-            || self.alert_open()
+            || self.list_covered()
             || self.new_song_sheet.is_some()
             || self.choosing_input.is_some()
             || self.move_offer.is_some()
@@ -5109,7 +5115,7 @@ fn home_view(
         && !egui::Popup::is_any_open(ui.ctx())
         && !state.key_sheet
         && !state.settings_dialog_open()
-        && !state.alert_open()
+        && !state.list_covered()
         && state.new_song_sheet.is_none()
         && state.choosing_input.is_none()
         && state.move_offer.is_none()
@@ -5241,7 +5247,7 @@ fn home_view(
     if delete_key
         && state.edit_kind().is_none()
         && !ui.ctx().text_edit_focused()
-        && !state.alert_open()
+        && !state.list_covered()
         && !egui::Popup::is_any_open(ui.ctx())
     {
         match state.picking {
@@ -5310,7 +5316,7 @@ fn home_view(
     // (the editor reads it itself, for its objects and slides), once for a key held down.
     if ui.input(|input| command_key_once(input, egui::Key::D))
         && crate::studio::list_keys_work(ui, state)
-        && !state.alert_open()
+        && !state.list_covered()
     {
         duplicate_key(show, state);
     }
@@ -5482,7 +5488,7 @@ fn edit_view(
     // The keyboard is taken while a field is typed in, and while a question is open (whether to
     // delete a prop, a stage layout, a template or slides): then Delete, the arrows and the
     // other keys never reach the slide, its objects or the list behind the question.
-    let keys_taken = ui.ctx().text_edit_focused() || state.alert_open();
+    let keys_taken = ui.ctx().text_edit_focused() || state.list_covered();
     // Words typed on the slide are the slide's own, so Undo and Redo while they are typed take
     // the editor's steps (a run of typing is one), as they do with a box picked.
     let typing_on_slide = !state.alert_open()
@@ -5816,7 +5822,7 @@ fn edit_view(
         && !had_selection
         && state.editing.as_ref().is_some_and(|draft| draft.selected.is_none())
         && !renaming
-        && !state.alert_open();
+        && !state.list_covered();
     // Left: the slide navigator, with the slide's objects below it.
     let mut chosen = None;
     // With no object selected and nothing being typed, ↑ and ↓ open the slide before or after.
@@ -11502,7 +11508,7 @@ fn bible_pick_keys(ui: &egui::Ui, show: &Show, state: &mut HomeState, commands: 
         && !state.typing_in_find()
         && state.edit_kind().is_none()
         && !state.key_sheet
-        && !state.alert_open()
+        && !state.list_covered()
         && !state.bible.options.open
         && !state.bible.options.manage_open
         && state.bible.options.details.is_empty()
@@ -12614,7 +12620,7 @@ fn next_reference_typed(ui: &egui::Ui, state: &HomeState) -> Option<String> {
         && !state.typing_in_find()
         && !state.key_sheet
         && state.numbers.is_none()
-        && !state.alert_open()
+        && !state.list_covered()
         && !state.bible.options.open
         && !state.bible.options.manage_open
         && state.bible.options.details.is_empty()

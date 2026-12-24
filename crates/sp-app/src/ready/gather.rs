@@ -75,7 +75,7 @@ impl<'a> Gather<'a> {
         }
     }
 
-    fn found(&mut self, fault: Fault, goto: Option<Goto>) {
+    fn found(&mut self, fault: Fault, goto: Goto) {
         self.facts.report.findings.push(Finding { fault, goto });
     }
 
@@ -107,7 +107,7 @@ impl<'a> Gather<'a> {
             Known::Nothing
         };
         let kind = if video { FileKind::Video } else { FileKind::Picture };
-        self.facts.files.push(FileUse { path, name, kind, known, goto: Some(goto) });
+        self.facts.files.push(FileUse { path, name, kind, known, goto });
     }
 
     /// A media bin item: its file, or the input it shows.
@@ -115,7 +115,7 @@ impl<'a> Gather<'a> {
         if item.ndi.is_some() {
             match item.ndi_source() {
                 Some(source) => self.input(source, &item.name, goto),
-                None => self.found(Fault::InputGone { name: item.name.clone() }, Some(goto)),
+                None => self.found(Fault::InputGone { name: item.name.clone() }, goto),
             }
             return;
         }
@@ -140,7 +140,7 @@ impl<'a> Gather<'a> {
             return;
         }
         if ndi.gone(source) || ndi.unavailable_for(source) || why.is_some() {
-            self.found(Fault::InputGone { name }, Some(goto));
+            self.found(Fault::InputGone { name }, goto);
         } else if ndi.found(source) {
             self.unchecked(Unchecked::InputPicture { name });
         } else {
@@ -151,7 +151,7 @@ impl<'a> Gather<'a> {
     fn media_playlist(&mut self, id: Uuid, name: &str, goto: Goto) {
         let state = self.state;
         let Some(list) = state.media_playlists.iter().find(|list| list.id == id) else {
-            self.found(Fault::ListGone { name: name.to_owned() }, Some(goto));
+            self.found(Fault::ListGone { name: name.to_owned() }, goto);
             return;
         };
         let mut any = false;
@@ -166,7 +166,7 @@ impl<'a> Gather<'a> {
             }
         }
         if !any {
-            self.found(Fault::ListEmpty { name: list.name.clone() }, Some(goto));
+            self.found(Fault::ListEmpty { name: list.name.clone() }, goto);
         }
     }
 
@@ -318,10 +318,10 @@ impl Gather<'_> {
         let (show, state) = (self.show, self.state);
         match item {
             Item::Header { .. } => {}
-            Item::Placeholder { name } => self.found(Fault::PlaceLeft { name: name.clone() }, Some(goto)),
+            Item::Placeholder { name } => self.found(Fault::PlaceLeft { name: name.clone() }, goto),
             Item::Media { id, name } => match show.media().iter().find(|media| media.id == *id) {
                 Some(media) => self.media(media, goto),
-                None => self.found(Fault::MediaGone { name: name.clone() }, Some(goto)),
+                None => self.found(Fault::MediaGone { name: name.clone() }, goto),
             },
             Item::MediaPlaylist { id, name } => self.media_playlist(*id, name, goto),
             Item::Passage(saved) => {
@@ -340,7 +340,7 @@ impl Gather<'_> {
             Item::Song { key, title, show_with } => match crate::studio::playlist_song(show, state, key) {
                 Some(_) if key == crate::voxlive::ITEM_KEY => self.unchecked(Unchecked::Captions),
                 Some(index) => self.song(index, show_with.map(|with| with.version), goto, Some(at)),
-                None => self.found(Fault::SongGone { name: title.clone() }, Some(goto)),
+                None => self.found(Fault::SongGone { name: title.clone() }, goto),
             },
         }
     }
@@ -369,15 +369,15 @@ impl Gather<'_> {
             }
         }
         if !any {
-            self.found(Fault::NothingToShow { name: song.title.clone() }, Some(goto));
+            self.found(Fault::NothingToShow { name: song.title.clone() }, goto);
         }
-        if broken.is_some() {
+        if let Some(broken) = broken {
             self.found(Fault::StartsGone { name: song.title.clone() }, broken);
         }
         let themes = self.themes;
         let theme = crate::theme_store::presentation_theme(song.theme, themes.main, themes.others);
         if song.theme.is_some_and(|own| own != theme.id) {
-            self.found(Fault::ThemeGone { name: song.title.clone() }, Some(goto));
+            self.found(Fault::ThemeGone { name: song.title.clone() }, goto);
         }
         self.theme(theme, goto);
         self.deck(DeckUse {
@@ -421,7 +421,7 @@ impl Gather<'_> {
             self.item(at, item);
         }
         if items.iter().all(|item| matches!(item, Item::Header { .. })) {
-            self.found(Fault::PlaylistEmpty, None);
+            self.found(Fault::PlaylistEmpty, Goto::Playlist);
         }
         self.facts.report.checked.push((Area::Playlist, items_words(items.len())));
         if self.web_pages > 0 {
@@ -432,7 +432,7 @@ impl Gather<'_> {
     /// The screens set up, by how each is doing now, and what is on them already.
     fn screens(&mut self, health: &[(Uuid, Health)], up: crate::on_screen::OnScreen) {
         let state = self.state;
-        let settings = Some(Goto::Settings(Pane::Screens));
+        let settings = Goto::Settings(Pane::Screens);
         let (mut audience_off, mut stage_off) = (false, false);
         // Whether the congregation sees the slides somewhere, or something else says already
         // why it mayn't.
@@ -521,19 +521,19 @@ impl Gather<'_> {
             }
         }
         if audience_off {
-            self.found(Fault::AudienceOff, None);
+            self.found(Fault::AudienceOff, settings);
         }
         if stage_off {
             self.found(Fault::StageOff, settings);
         }
         if state.test_pattern.is_some() {
-            self.found(Fault::TestPattern, None);
+            self.found(Fault::TestPattern, Goto::Window);
         }
         if state.identify {
-            self.found(Fault::Identify, None);
+            self.found(Fault::Identify, Goto::Window);
         }
         if !up.is_empty() {
-            self.found(Fault::StillOn { what: up.words() }, None);
+            self.found(Fault::StillOn { what: up.words() }, Goto::Window);
         }
         self.stages();
     }
@@ -564,10 +564,10 @@ impl Gather<'_> {
             if status.let_go {
                 self.unchecked(Unchecked::RoomLetGo { name });
             } else if !status.connected {
-                self.found(Fault::RoomNotConnected { name }, None);
+                self.found(Fault::RoomNotConnected { name }, Goto::Again);
             } else {
                 if !status.missing.is_empty() || !status.left_out.is_empty() || status.unknown_objects > 0 {
-                    self.found(Fault::RoomLacks { name: name.clone() }, None);
+                    self.found(Fault::RoomLacks { name: name.clone() }, Goto::Again);
                 }
                 self.unchecked(Unchecked::RoomDisplay { name });
             }
@@ -581,11 +581,11 @@ impl Gather<'_> {
         let shown = state.audio.playlists.get(state.audio.current);
         let tracks = shown.map_or(&[][..], |list| &list.tracks[..]);
         if !tracks.is_empty() && (state.audio_muted_from.is_some() || state.audio_volume < HARDLY) {
-            self.found(Fault::AppSoundOff, Some(Goto::Audio));
+            self.found(Fault::AppSoundOff, Goto::Audio);
         }
         if self.videos && f32::from(state.video_level) / 100.0 < HARDLY {
             let percent = u64::from(state.video_level);
-            self.found(Fault::VideoSoundOff { percent }, Some(Goto::Settings(Pane::Sound)));
+            self.found(Fault::VideoSoundOff { percent }, Goto::Settings(Pane::Sound));
         }
         if let Some(shown) = shown.filter(|_| !tracks.is_empty()) {
             let words = tf("ready.seen.music", "The audio playlist {name}", &[("name", &quoted(&shown.name))]);
@@ -601,7 +601,7 @@ impl Gather<'_> {
             name: track.name.clone(),
             kind: FileKind::Sound,
             known: Known::Nothing,
-            goto: Some(Goto::Audio),
+            goto: Goto::Audio,
         }));
     }
 
@@ -609,7 +609,7 @@ impl Gather<'_> {
     /// words of them); one that isn't set up is left out.
     fn gear(&mut self, desk: &serde_json::Value, switcher: &serde_json::Value) {
         let off = |part: &serde_json::Value| part["status"] != "off" && part["connected"] != true;
-        let settings = Some(Goto::Settings(Pane::Integrations));
+        let settings = Goto::Settings(Pane::Integrations);
         if off(desk) {
             self.found(Fault::DeskOff, settings);
         }
@@ -627,10 +627,10 @@ impl Gather<'_> {
         };
         let count = self.state.notices.entries().filter(waits).count() as u64;
         if unsaved {
-            self.found(Fault::NotSaved, Some(Goto::Notices));
+            self.found(Fault::NotSaved, Goto::Notices);
         }
         if count > 0 {
-            self.found(Fault::Notices { count }, Some(Goto::Notices));
+            self.found(Fault::Notices { count }, Goto::Notices);
         }
         self.facts.report.checked.push((Area::Notices, Area::Notices.name().to_owned()));
     }

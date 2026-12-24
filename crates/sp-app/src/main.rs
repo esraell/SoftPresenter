@@ -2378,13 +2378,14 @@ fn template_names(theme: &Theme) -> Vec<(Uuid, String)> {
 
 /// Whether Escape has something in the window to close (a pop-up, Settings, the
 /// Bible page's Options or Bibles window, the sheet asking what a Bible file is, the setup, the
-/// playlist chooser, the Reflow editor), which it closes instead of clearing the screens.
+/// playlist chooser, the Reflow editor, the check before a service), which it closes instead of clearing the screens.
 fn escape_closes_something(state: &home::HomeState, ctx: &egui::Context) -> bool {
     // A search left open after a drop gave the keys back closes too.
     state.preferences_open
         || something_over_the_window(state, ctx)
         || state.show_view_overlay_open()
         || state.library_search.is_some()
+        || state.ready_sheet.is_some()
 }
 
 /// Whether something is open over the window: a pop-up, the Bible page's
@@ -2950,7 +2951,7 @@ fn find_key_is_free(state: &home::HomeState, ctx: &egui::Context) -> bool {
         && state.edit_kind().is_none()
         && state.new_song_sheet.is_none()
         && state.choosing_input.is_none()
-        && !state.alert_open()
+        && !state.list_covered()
         && !egui::Popup::is_any_open(ctx)
 }
 
@@ -18445,6 +18446,8 @@ impl App {
                 {
                     closed.on = false;
                     state.screens_changed = true;
+                } else if state.ready_sheet.is_some() {
+                    state.ready_sheet = None;
                 } else if state.preferences_open {
                     state.close_settings();
                 }
@@ -23432,6 +23435,38 @@ mod tests {
             assert!(!show_key_held_back(&state, &ctx, &us(&Key::Named(key)), true), "{key:?} runs the show");
         }
         assert!(enter_key_is_free(&state, &ctx), "and so does Enter");
+    }
+
+    /// The check before a service never holds the show up: with its window open every key that runs
+    /// the show does what it does without it, and only Escape is the window's own. The keys of the
+    /// lists behind it wait.
+    #[test]
+    fn with_the_check_before_a_service_open_the_show_keys_still_run() {
+        let ctx = egui::Context::default();
+        let show = Show::new(vec![Arc::new(sp_model::parse_song_text("One", "Words\n"))]);
+        let open = |word| home::HomeState { ready_sheet: word, ..home::HomeState::default() };
+        let without = open(None);
+        for word in ["checking", "many", "stopped"] {
+            let with = open(home::ReadySheet::made_up(word));
+            let goes = |state, key: NamedKey| home_key_command(state, &ctx, &us(&Key::Named(key)), false, &show, true);
+            for key in [
+                NamedKey::Space,
+                NamedKey::ArrowRight,
+                NamedKey::ArrowLeft,
+                NamedKey::PageDown,
+                NamedKey::Home,
+                NamedKey::F1,
+                NamedKey::F2,
+            ] {
+                assert!(goes(&without, key).is_some(), "{key:?} runs the show");
+                assert_eq!(goes(&with, key), goes(&without, key), "{word}: {key:?}");
+            }
+            assert!(goes(&without, NamedKey::Escape).is_some(), "Escape clears");
+            assert_eq!(goes(&with, NamedKey::Escape), None, "{word}: Escape closes the window, clearing nothing");
+            assert!(enter_key_is_free(&with, &ctx), "{word}: Enter runs the show");
+            assert!(with.list_covered() && !with.alert_open());
+            assert!(!find_key_is_free(&with, &ctx) && find_key_is_free(&without, &ctx));
+        }
     }
 
     fn args(list: &[&str]) -> Result<Option<Options>, String> {

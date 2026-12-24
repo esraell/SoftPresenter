@@ -45,7 +45,13 @@ fn codes(report: &Report) -> Vec<&'static str> {
 }
 
 fn file(name: &str, kind: FileKind, known: Known) -> FileUse {
-    FileUse { path: PathBuf::from("/nowhere").join(name), name: name.to_owned(), kind, known, goto: None }
+    FileUse {
+        path: PathBuf::from("/nowhere").join(name),
+        name: name.to_owned(),
+        kind,
+        known,
+        goto: Goto::Item(0, None),
+    }
 }
 
 fn song(title: &str, words: &str) -> Arc<Presentation> {
@@ -88,6 +94,7 @@ fn a_computer_where_all_is_well_is_all_good_and_says_what_it_looked_at() {
 #[test]
 fn each_fault_of_the_computer_is_found_alone() {
     let named = || Some("Speakers".to_owned());
+    let place = |code: &str| if code.contains("sound") { Goto::SoundSettings } else { Goto::Folder };
     let cases: Vec<(&str, Tools)> = vec![
         ("cant_save", Tools { save: Box::new(|| Err("No.".to_owned())), ..well() }),
         ("disk_full", Tools { free: Box::new(|| Some(500 << 20)), ..well() }),
@@ -100,6 +107,7 @@ fn each_fault_of_the_computer_is_found_alone() {
     for (code, tools) in cases {
         let report = checked(seen(), tools);
         assert_eq!(codes(&report), [code]);
+        assert_eq!(report.findings[0].goto, place(code), "{code}: where it is put right");
         not_good(&report, code);
     }
 }
@@ -169,7 +177,7 @@ fn a_camera_not_allowed_yet_is_found_at_the_calm_moment() {
         let facts = Facts { camera: Some(("Camera 1".to_owned(), Goto::Item(3, None))), ..seen() };
         let report = checked(facts, tools());
         assert_eq!(codes(&report), [code]);
-        assert_eq!(report.findings[0].goto, Some(goto));
+        assert_eq!(report.findings[0].goto, goto);
         not_good(&report, code);
         assert!(checked(seen(), tools()).all_good());
     }
@@ -248,7 +256,7 @@ fn words_that_dont_fit_are_found_with_their_slide_and_a_song_twice_is_measured_o
     let [finding] = report.findings.as_slice() else { panic!("{:?}", report.findings) };
     let Fault::WordsTooLong { name, slides } = &finding.fault else { panic!("{finding:?}") };
     assert_eq!(name, "Long");
-    assert_eq!(finding.goto, Some(Goto::Item(1, Some(slides[0] - 1))), "the key goes to that very slide");
+    assert_eq!(finding.goto, Goto::Item(1, Some(slides[0] - 1)), "the key goes to that very slide");
     // A slide switched off isn't shown, so it isn't measured.
     let mut off = (*long).clone();
     for slide in off.groups.iter_mut().flat_map(|group| &mut group.slides) {
@@ -260,6 +268,20 @@ fn words_that_dont_fit_are_found_with_their_slide_and_a_song_twice_is_measured_o
 
 fn state_of(path: &Path, kind: FileKind) -> FileState {
     look_at_file(path, kind, &Wanted::default())
+}
+
+/// A song in two languages is found when only the second one's words don't fit.
+#[test]
+fn the_second_languages_words_are_measured_too() {
+    let with = |second: &str| {
+        let mut song = (*song("Two", "Verse 1\nAmazing grace")).clone();
+        let slide = &mut song.groups[0].slides[0];
+        slide.objects.push(sp_model::Object::text(sp_model::Role::translation(), second));
+        let report = checked(Facts { decks: vec![deck(0, &Arc::new(song))], ..seen() }, well());
+        codes(&report)
+    };
+    assert_eq!(with("О, благодать"), [""; 0]);
+    assert_eq!(with(&"О, благодать, спасён тобой я из пучины бед\n".repeat(40)), ["words_dont_fit"]);
 }
 
 /// The real look at files: good, cut short, empty, not a picture, and gone.
@@ -382,7 +404,7 @@ fn the_worst_goes_first_and_many_of_a_kind_are_one_line() {
     assert_eq!(
         files,
         ["5 files aren't where they were, “Announcement 1.png” first. \
-          Plug in their drive, or choose the files again."]
+          Connect the drive or the computer they are on, or choose the files again."]
     );
     let reply = serde_json::to_value(report.data(&|text| text)).unwrap();
     let missing = reply["findings"].as_array().unwrap().iter().filter(|one| one["code"] == "file_missing").count();
@@ -420,7 +442,13 @@ fn a_playlist_of_200_items_takes_a_few_seconds_at_most() {
                 if !path.exists() {
                     image::RgbImage::from_pixel(640, 360, image::Rgb([at as u8, 9, 9])).save(&path).unwrap();
                 }
-                FileUse { path, name: at.to_string(), kind: FileKind::Picture, known: Known::Nothing, goto: None }
+                FileUse {
+                    path,
+                    name: at.to_string(),
+                    kind: FileKind::Picture,
+                    known: Known::Nothing,
+                    goto: Goto::Item(at, None),
+                }
             })
             .collect(),
         decks: (0..200).map(|at| deck(at, &song(&format!("Song {at}"), &words))).collect(),

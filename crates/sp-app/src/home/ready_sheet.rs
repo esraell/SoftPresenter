@@ -1,7 +1,8 @@
 //! The window of "Ready for the service?" (`crate::ready`): "All good" or what to fix, the worst
 //! first, each with a key that goes there; then what couldn't be checked, and what was. Opening
 //! it begins the check. It changes nothing on the screens, and nothing in the window until a key
-//! is pressed.
+//! is pressed. The show runs on while it is open: Next and Clear work, by key and in the window
+//! beside it, and only Escape is its own.
 
 use egui::{Align2, Color32, FontId, Id, Rect, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
 use sp_engine::{Command, Show, SlideRef};
@@ -23,6 +24,9 @@ pub enum ReadyAsk {
     Stop,
     /// The computer is to ask the person about the camera now.
     Camera,
+    /// The computer's own sound settings, or SoftPresenter's folder, to be opened.
+    SoundSettings,
+    Folder,
 }
 
 #[derive(Clone, Debug)]
@@ -142,11 +146,19 @@ fn shown_by_an_aid(state: &mut HomeState) {
 
 pub(super) fn show(ui: &mut Ui, show: &Show, state: &mut HomeState, commands: &mut Vec<Command>) {
     shown_by_an_aid(state);
+    // What is open over it takes Escape first.
+    let on_top = !(egui::Popup::is_any_open(ui.ctx())
+        || state.alert_open()
+        || state.key_sheet
+        || state.new_song_sheet.is_some()
+        || state.choosing_input.is_some()
+        || state.move_offer.is_some()
+        || state.setup.is_some());
     let Some(sheet) = state.ready_sheet.as_mut() else { return };
     let mut closed = false;
     let mut goto = None;
     let window = ui.ctx().content_rect().height();
-    kit::sheet(ui.ctx(), Id::unique("ready for the service"), vec2(0.0, 0.0), |ui| {
+    kit::sheet_beside(ui.ctx(), Id::unique("ready for the service"), |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         ui.set_width(INSIDE);
         let (row, _) = ui.allocate_exact_size(vec2(INSIDE, 30.0), Sense::hover());
@@ -207,10 +219,20 @@ pub(super) fn show(ui: &mut Ui, show: &Show, state: &mut HomeState, commands: &m
         let place = Rect::from_min_size(pos2(foot.max.x - wide, foot.min.y), vec2(wide, FOOT_TALL));
         closed |= crate::move_app::footer_key(ui, place, close, false).hint(close).clicked();
     });
-    closed |= ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    // The computer's own question comes over the window, which stays.
-    if goto == Some(Goto::AskForCamera) {
-        sheet.ask = Some(ReadyAsk::Camera);
+    closed |= on_top && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    // What the computer asks or opens itself comes over the window, and the list stays.
+    let stays = match goto {
+        Some(Goto::AskForCamera) => Some(ReadyAsk::Camera),
+        Some(Goto::SoundSettings) => Some(ReadyAsk::SoundSettings),
+        Some(Goto::Folder) => Some(ReadyAsk::Folder),
+        Some(Goto::Again) => Some(ReadyAsk::Check(sheet.list)),
+        _ => None,
+    };
+    if stays.is_some() {
+        if goto == Some(Goto::Again) {
+            sheet.shown = Shown::Checking;
+        }
+        sheet.ask = stays;
         ui.ctx().request_repaint();
     } else if let Some(goto) = goto {
         go(ui, show, state, commands, goto);
@@ -243,9 +265,10 @@ fn report_lines(ui: &mut Ui, report: &Report, changed: bool) -> Option<Goto> {
         words(ui, &report.headline(), semibold(24.0), TEXT);
     }
     ui.add_space(10.0);
-    let (go, ask) = (t("ready.go", "Go to It"), t("ready.ask_camera", "Ask Now"));
-    let key_wide = kit::word_key_width(ui, &[go, ask]);
     let lines = report.lines();
+    // The keys in one column, as wide as the widest of those that are there.
+    let words_of: Vec<&str> = lines.iter().map(|line| line.goto.key().0).collect();
+    let key_wide = kit::word_key_width(ui, &words_of);
     for (at, line) in lines.iter().enumerate() {
         let text =
             ui.painter().layout(line.text.clone(), FontId::proportional(13.5), TEXT, INSIDE - 30.0 - key_wide - 14.0);
@@ -256,20 +279,11 @@ fn report_lines(ui: &mut Ui, report: &Report, changed: bool) -> Option<Goto> {
         }
         mark(ui, pos2(row.min.x + 9.0, row.center().y), line.level);
         ui.painter().galley(pos2(row.min.x + 30.0, row.center().y - text.size().y / 2.0), text, TEXT);
-        if let Some(place) = line.goto {
-            let key = Rect::from_center_size(pos2(row.max.x - key_wide / 2.0, row.center().y), vec2(key_wide, 26.0));
-            let id = ui.scope_id().with(("go to it", at));
-            let (word, hint) = match place {
-                Goto::AskForCamera => {
-                    (ask, t("ready.ask_camera.hint", "Have the computer ask you about the camera now"))
-                }
-                _ => {
-                    (go, t("ready.go.hint", "Close this and go where it is put right. Nothing changes on the screens."))
-                }
-            };
-            if kit::word_key(ui, key, id, word, false, true).hint(hint).clicked() {
-                goto = Some(place);
-            }
+        let key = Rect::from_center_size(pos2(row.max.x - key_wide / 2.0, row.center().y), vec2(key_wide, 26.0));
+        let id = ui.scope_id().with(("go to it", at));
+        let (word, hint) = line.goto.key();
+        if kit::word_key(ui, key, id, word, false, true).hint(hint).clicked() {
+            goto = Some(line.goto);
         }
     }
     if changed {
@@ -336,8 +350,9 @@ fn go(ui: &Ui, show: &Show, state: &mut HomeState, commands: &mut Vec<Command>, 
         Goto::CameraSettings => {
             state.camera.press(crate::camera_access::Act::Settings, &mut state.clear_all_asked);
         }
-        Goto::AskForCamera => {}
-        Goto::Item(item, slide) => {
+        // In sight once the sheet is closed; the others leave it open.
+        Goto::Window | Goto::AskForCamera | Goto::SoundSettings | Goto::Folder | Goto::Again => {}
+        Goto::Playlist | Goto::Item(..) => {
             let Some(sheet) = &state.ready_sheet else { return };
             let (list, same) =
                 (sheet.list, state.services.list.get(sheet.list).map(|now| &now.items) == Some(&sheet.items));
@@ -350,6 +365,7 @@ fn go(ui: &Ui, show: &Show, state: &mut HomeState, commands: &mut Vec<Command>, 
             state.leave_words();
             state.services.show(list);
             state.playlist_open = true;
+            let Goto::Item(item, slide) = goto else { return };
             crate::studio::carry_out_item_ask(show, state, commands, crate::studio::ItemAsk::Open(item));
             let song = match state.services.front().items.get(item) {
                 Some(Item::Song { key, .. }) => crate::studio::playlist_song(show, state, key),
@@ -418,9 +434,9 @@ mod tests {
         });
     }
 
-    /// Escape and Close close it, and only it; Stop asks to stop and stays.
+    /// Escape closes it, and only it; under a question that is asked over it, it waits.
     #[test]
-    fn escape_closes_it_and_stop_stops_the_check() {
+    fn escape_closes_it_and_nothing_else() {
         let escape = egui::Event::Key {
             key: egui::Key::Escape,
             physical_key: None,
@@ -429,6 +445,10 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         };
         let mut state = with("good");
+        state.confirm_delete_songs = vec![0];
+        drawn(&mut state, vec2(1100.0, 700.0), vec![escape.clone()]).0.drop_without_applying_deltas();
+        assert!(state.ready_sheet.is_some(), "the question is answered first");
+        state.confirm_delete_songs.clear();
         let (output, commands) = drawn(&mut state, vec2(1100.0, 700.0), vec![escape]);
         output.drop_without_applying_deltas();
         assert!(state.ready_sheet.is_none() && commands.is_empty(), "closed, and nothing sent to the show");
@@ -462,23 +482,155 @@ mod tests {
         assert!(state.spotlight.is_none() && state.notices.refused().is_some());
     }
 
-    /// In every language, at the smallest window tested, many findings leave the keys in sight and
-    /// nothing outside the window.
+    /// Every line of text a frame drew, with its place.
+    fn texts(output: &egui::FullOutput) -> Vec<(Rect, String, bool)> {
+        fn walk(shape: &egui::Shape, into: &mut Vec<(Rect, String, bool)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    let place = text.galley.rect.translate(text.pos.to_vec2());
+                    into.push((place, text.galley.job.text.clone(), text.galley.elided));
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, into)),
+                _ => {}
+            }
+        }
+        let mut all = Vec::new();
+        output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut all));
+        all
+    }
+
+    /// In every language, at a usual window and the least one, whatever was found: the keys at its foot
+    /// are in sight, no words are cut and none run out at a side.
     #[test]
-    fn many_findings_leave_the_keys_in_sight_in_every_language() {
+    fn it_fits_a_small_window_in_every_language() {
+        for (size, word) in [vec2(1100.0, 700.0), vec2(920.0, 428.0)].into_iter().flat_map(|size| {
+            ["many", "few", "good", "good-but", "changed", "checking", "stopped"].map(|word| (size, word))
+        }) {
+            for language in Language::ALL {
+                with_language(language, || {
+                    let mut state = with(word);
+                    let ctx = crate::studio::tests::styled();
+                    drawn_on(&ctx, &mut state, size, vec![]).0.drop_without_applying_deltas();
+                    let (output, _) = drawn_on(&ctx, &mut state, size, vec![]);
+                    let drawn = texts(&output);
+                    output.drop_without_applying_deltas();
+                    let what = format!("{language:?}, {word}, {size:?}");
+                    let first =
+                        if word == "checking" { t("ready.stop", "Stop") } else { t("ready.again", "Check Again") };
+                    for key in [first, t("import.close", "Close")] {
+                        let foot = drawn.iter().filter(|(_, words, _)| *words == key.to_uppercase()).map(|(at, ..)| at);
+                        let lowest = foot.map(|at| at.max.y).fold(f32::NAN, f32::max);
+                        assert!(lowest < size.y - 10.0, "{what}: {key} at {lowest}");
+                    }
+                    for (at, words, cut) in &drawn {
+                        assert!(!cut, "{what}: {words} is cut");
+                        assert!(at.min.x >= 0.0 && at.max.x <= size.x, "{what}: {words} at {at:?}");
+                    }
+                });
+            }
+        }
+    }
+
+    /// The key under Add to Playlist says its whole name in the left column, in every language.
+    #[test]
+    fn its_key_fits_the_left_column_in_every_language() {
         for language in Language::ALL {
             with_language(language, || {
-                let mut state = with("many");
                 let ctx = crate::studio::tests::styled();
-                let size = vec2(1100.0, 700.0);
-                drawn_on(&ctx, &mut state, size, vec![]).0.drop_without_applying_deltas();
-                let (output, _) = drawn_on(&ctx, &mut state, size, vec![]);
-                let again = t("ready.again", "Check Again").to_uppercase();
-                let place = crate::studio::tests::place_of(&output, &again);
-                output.drop_without_applying_deltas();
-                let place = place.unwrap_or_else(|| panic!("{language:?}: no {again}"));
-                assert!(place.y < 700.0 - 20.0, "{language:?}: {place:?}");
+                let songs = Show::new(Vec::new());
+                let mut state = HomeState { playlist_open: true, ..HomeState::default() };
+                let size = vec2(920.0, 428.0);
+                let mut found = None;
+                for _ in 0..2 {
+                    let raw = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..egui::RawInput::default()
+                    };
+                    let theme = sp_model::Theme::builtin();
+                    let output = ctx.run_ui(raw, |ui| {
+                        crate::home::home_ui(
+                            ui,
+                            &songs,
+                            &mut state,
+                            &theme,
+                            &mut |_| None,
+                            crate::home::Preview::default(),
+                            None,
+                        );
+                    });
+                    found = texts(&output).into_iter().find(|(_, words, _)| words == ready_name());
+                    output.drop_without_applying_deltas();
+                }
+                let (at, _, cut) = found.unwrap_or_else(|| panic!("{language:?}: no key"));
+                // (The mark before the words takes 19.)
+                let column = crate::studio::column_outer(crate::studio::LEFT_WIDTH);
+                assert!(!cut && at.min.x - 19.0 >= 4.0 && at.max.x <= column - 4.0, "{language:?}: {at:?}");
+                assert!(at.max.y < size.y, "{language:?}: {at:?}");
             });
         }
+    }
+
+    fn click(at: egui::Pos2) -> [Vec<egui::Event>; 3] {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)]]
+    }
+
+    /// Clear All and the slides beside it take a click while it is open; what is under it doesn't.
+    #[test]
+    fn the_window_beside_it_goes_on_taking_clicks_and_what_is_under_it_does_not() {
+        let ctx = crate::studio::tests::styled();
+        let songs = Show::new(Vec::new());
+        let size = vec2(1100.0, 700.0);
+        let mut state = with("good");
+        let mut clicked = |at: egui::Pos2| {
+            let mut taken = false;
+            for events in std::iter::once(Vec::new()).chain(click(at)) {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    ..egui::RawInput::default()
+                };
+                let output = ctx.run_ui(raw, |ui| {
+                    taken |= ui.interact(ui.max_rect(), Id::unique("behind"), Sense::click()).clicked();
+                    show(ui, &songs, &mut state, &mut Vec::new());
+                });
+                output.drop_without_applying_deltas();
+            }
+            taken
+        };
+        assert!(clicked(pos2(40.0, 350.0)), "beside it");
+        assert!(!clicked(pos2(550.0, 350.0)), "under it");
+        assert!(state.ready_sheet.is_some(), "a click beside it doesn't close it");
+    }
+
+    /// A key that opens something of the computer's own asks the app for it, and the list stays.
+    #[test]
+    fn sound_settings_and_open_folder_leave_the_list_open() {
+        with_language(Language::English, || {
+            for (word, key, asks) in [
+                ("few", "Sound Settings", ReadyAsk::SoundSettings),
+                ("few", "Ask Now", ReadyAsk::Camera),
+                ("many", "Open Folder", ReadyAsk::Folder),
+            ] {
+                let ctx = crate::studio::tests::styled();
+                let size = vec2(1100.0, 1100.0);
+                let mut state = with(word);
+                drawn_on(&ctx, &mut state, size, vec![]).0.drop_without_applying_deltas();
+                let (output, _) = drawn_on(&ctx, &mut state, size, vec![]);
+                let at = crate::studio::tests::place_of(&output, key);
+                output.drop_without_applying_deltas();
+                for events in click(at.unwrap_or_else(|| panic!("no {key}"))) {
+                    let (output, commands) = drawn_on(&ctx, &mut state, size, events);
+                    output.drop_without_applying_deltas();
+                    assert!(commands.is_empty(), "nothing is sent to the show");
+                }
+                assert_eq!(state.ready_sheet.expect("still open").ask, Some(asks), "{key}");
+            }
+        });
     }
 }

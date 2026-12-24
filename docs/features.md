@@ -53,10 +53,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 ## Running a service
 - **Ready for the service?** is a key under Add to Playlist (and in a playlist's menu, for that
   one). It checks everything the playlist needs and says **All good**, or lists what to fix, the
-  worst first, each in one line with what to do and a **Go to It** key where there is a place in
-  the window for it. All good is said only when everything it names was really seen to be good;
-  with nothing wrong but something it couldn't tell, it says **Nothing wrong found** and what that
-  is. It checks:
+  worst first, each in one line with what to do and a key that goes there: **Go to It** in the
+  window, **Sound Settings** and **Open Folder** for what is the computer's own, **Check Again** for
+  what is put right in another room. All good is said only when everything it names was really seen
+  to be good; with nothing wrong but something it couldn't tell, it says **Nothing wrong found** and
+  what that is. It checks:
   - the screens: that one shows the slides to the congregation (a window on this computer isn't
     that, as when the projector is unplugged), displays connected, NDI and DeckLink going out, the
     audience and stage screens on, nothing left on them, and the boxes in other rooms;
@@ -71,6 +72,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   - the words: that they fit on every slide, in the look of each audience screen with a theme of its
     own and on the stage screens too, and that their fonts are on this computer;
   - that it can save, room on the disk, and unread warnings.
+
+  Next, Clear and the other keys that run the show work while its window is open, and so does the
+  window beside it; Escape only closes it.
 
   What it can't tell (a video not looked at yet, whether a source that is there gives a picture, a
   web page, live captions, an output that keeps its level to itself, a drive that doesn't answer) is

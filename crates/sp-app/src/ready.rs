@@ -108,7 +108,7 @@ impl Area {
     }
 }
 
-/// The place in the window where a fault is put right. Going there is the person's press alone.
+/// Where a fault is put right: every one has a place. Going there is the person's press alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Goto {
     /// An item of the playlist checked, and a slide of it.
@@ -120,12 +120,54 @@ pub enum Goto {
     CameraSettings,
     /// The computer asks the person about the camera, now.
     AskForCamera,
+    /// The playlist checked, with no item of it.
+    Playlist,
+    /// The window under the check, where the control is always in sight: Clear All, and the line
+    /// at the right that takes the test pattern or the screens' names off.
+    Window,
+    /// The computer's own settings of its sound.
+    SoundSettings,
+    /// SoftPresenter's folder, on the disk that is full or can't be written.
+    Folder,
+    /// Nowhere here: it is put right at the box in the other room, and then looked at again.
+    Again,
+}
+
+impl Goto {
+    /// The key's words and what it does. No fault is without one.
+    pub fn key(self) -> (&'static str, &'static str) {
+        match self {
+            Goto::AskForCamera => (
+                t("ready.ask_camera", "Ask Now"),
+                t("ready.ask_camera.hint", "Have the computer ask you about the camera now"),
+            ),
+            Goto::SoundSettings => (
+                t("ready.sound_settings", "Sound Settings"),
+                t("ready.sound_settings.hint", "Open this computer's own sound settings. This list stays open."),
+            ),
+            Goto::Folder => (
+                t("ready.open_folder", "Open Folder"),
+                t("ready.open_folder.hint", "Open SoftPresenter's folder on this computer. This list stays open."),
+            ),
+            Goto::Again => (t("ready.again", "Check Again"), t("ready.again.hint", "Look at everything again")),
+            Goto::Item(..)
+            | Goto::Settings(_)
+            | Goto::Audio
+            | Goto::Notices
+            | Goto::CameraSettings
+            | Goto::Playlist
+            | Goto::Window => (
+                t("ready.go", "Go to It"),
+                t("ready.go.hint", "Close this and go where it is put right. Nothing changes on the screens."),
+            ),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finding {
     pub fault: Fault,
-    pub goto: Option<Goto>,
+    pub goto: Goto,
 }
 
 /// What a check found.
@@ -152,7 +194,7 @@ pub struct Report {
 pub struct Line {
     pub level: Level,
     pub text: String,
-    pub goto: Option<Goto>,
+    pub goto: Goto,
 }
 
 impl Report {
@@ -267,7 +309,7 @@ impl Report {
                 if let Fault::Screen { reason, .. } = &finding.fault {
                     entry["reason"] = serde_json::json!(reason);
                 }
-                if let Some(Goto::Item(item, slide)) = finding.goto {
+                if let Goto::Item(item, slide) = finding.goto {
                     entry["item"] = serde_json::json!(item + 1);
                     if let Some(slide) = slide {
                         entry["slide"] = serde_json::json!(slide + 1);
@@ -350,7 +392,7 @@ pub struct FileUse {
     pub name: String,
     pub kind: FileKind,
     pub known: Known,
-    pub goto: Option<Goto>,
+    pub goto: Goto,
 }
 
 /// How a file is, looked at without playing or showing it.
@@ -539,7 +581,7 @@ impl Look {
         self.wanted.still()
     }
 
-    fn found(&self, fault: Fault, goto: Option<Goto>) {
+    fn found(&self, fault: Fault, goto: Goto) {
         lock(&self.shared).report.findings.push(Finding { fault, goto });
     }
 
@@ -564,7 +606,7 @@ struct Drives<'a>(&'a AtomicBool);
 impl<'a> Drives<'a> {
     /// `None` while an earlier check still holds them.
     fn hold(drive: &'a AtomicBool) -> Option<Drives<'a>> {
-        (!drive.swap(true, Ordering::AcqRel)).then_some(Drives(drive))
+        (!drive.swap(true, Ordering::AcqRel)).then(|| Drives(drive))
     }
 }
 
@@ -608,9 +650,9 @@ fn look_at_camera(look: &Look, tools: &Tools, camera: Option<&(String, Goto)>) {
     let name = name.clone();
     match (tools.camera)() {
         Access::Allowed => {}
-        Access::Refused => look.found(Fault::CameraRefused { name }, Some(Goto::CameraSettings)),
-        Access::Restricted => look.found(Fault::CameraRestricted { name }, Some(*goto)),
-        Access::NotAsked => look.found(Fault::CameraNotAsked { name }, Some(Goto::AskForCamera)),
+        Access::Refused => look.found(Fault::CameraRefused { name }, Goto::CameraSettings),
+        Access::Restricted => look.found(Fault::CameraRestricted { name }, *goto),
+        Access::NotAsked => look.found(Fault::CameraNotAsked { name }, Goto::AskForCamera),
         Access::Asking => look.unchecked(Unchecked::CameraAsking),
         Access::Unknown => look.unchecked(Unchecked::Camera),
     }
@@ -618,13 +660,13 @@ fn look_at_camera(look: &Look, tools: &Tools, camera: Option<&(String, Goto)>) {
 
 fn look_at_saving(look: &Look, tools: &Tools) {
     match (tools.save)() {
-        Err(why) => look.found(Fault::CantSave { why }, None),
+        Err(why) => look.found(Fault::CantSave { why }, Goto::Folder),
         Ok(()) => match (tools.free)() {
             Some(free) if free < ALMOST_FULL => {
-                look.found(Fault::DiskFull { free: crate::pack::size_words(free) }, None);
+                look.found(Fault::DiskFull { free: crate::pack::size_words(free) }, Goto::Folder);
             }
             Some(free) if free < GETTING_FULL => {
-                look.found(Fault::DiskLow { free: crate::pack::size_words(free) }, None);
+                look.found(Fault::DiskLow { free: crate::pack::size_words(free) }, Goto::Folder);
             }
             Some(_) => {}
             None => look.unchecked(Unchecked::Room),
@@ -644,19 +686,19 @@ fn look_at_sound(look: &Look, tools: &Tools) {
         )),
         Sound::On { output: None } => Some(t("ready.checked.sound", "The sound output is turned up").to_owned()),
         Sound::None => {
-            look.found(Fault::NoSound, None);
+            look.found(Fault::NoSound, Goto::SoundSettings);
             None
         }
         Sound::Muted { output } => {
-            look.found(Fault::SoundMuted { output }, None);
+            look.found(Fault::SoundMuted { output }, Goto::SoundSettings);
             None
         }
         Sound::Down { output } => {
-            look.found(Fault::SoundDown { output }, None);
+            look.found(Fault::SoundDown { output }, Goto::SoundSettings);
             None
         }
         Sound::Low { output, percent } => {
-            look.found(Fault::SoundLow { output, percent }, None);
+            look.found(Fault::SoundLow { output, percent }, Goto::SoundSettings);
             None
         }
         Sound::Untold { output } => {
@@ -692,13 +734,13 @@ fn slides_of(
             let first = deck.screen.is_none();
             if first && !passage.missing.is_empty() {
                 let bible = passage.missing.join(", ");
-                look.found(Fault::BibleGone { name: deck.name.clone(), bible }, Some(deck.goto));
+                look.found(Fault::BibleGone { name: deck.name.clone(), bible }, deck.goto);
             }
             match passage.make(bibles) {
                 Ok(made) => Some(Arc::new(made)),
                 Err(why) => {
                     if first {
-                        look.found(Fault::PassageNotMade { name: deck.name.clone(), why }, Some(deck.goto));
+                        look.found(Fault::PassageNotMade { name: deck.name.clone(), why }, deck.goto);
                     }
                     None
                 }
@@ -737,7 +779,7 @@ fn look_at_words(look: &mut Look, tools: &Tools, facts: &Facts) -> bool {
         if !facts.fonts.is_empty() {
             for font in sp_model::missing_fonts(&sp_model::fonts_used(&made, theme), &facts.fonts) {
                 if fonts_said.insert(font.to_lowercase()) {
-                    look.found(Fault::FontMissing { name: name.clone(), font }, Some(*goto));
+                    look.found(Fault::FontMissing { name: name.clone(), font }, *goto);
                 }
             }
         }
@@ -777,7 +819,7 @@ fn look_at_words(look: &mut Look, tools: &Tools, facts: &Facts) -> bool {
             }
         }
         let go = |first: usize| {
-            Some(if let (true, Goto::Item(item, _)) = (own, goto) { Goto::Item(*item, Some(first)) } else { *goto })
+            if let (true, Goto::Item(item, _)) = (own, goto) { Goto::Item(*item, Some(first)) } else { *goto }
         };
         let numbered = |long: &[usize]| long.iter().map(|at| at + 1).collect::<Vec<_>>();
         let on = |screen: &String, long: &[usize]| Fault::WordsTooLongOn {
@@ -1145,6 +1187,22 @@ impl crate::App {
         Some(next)
     }
 
+    /// Opens something of the computer's own, at a person's press. A test copy never does.
+    fn open_for_ready(&mut self, what: &str, open: impl FnOnce() -> std::io::Result<()>) {
+        let quiet = self.quiet() || crate::testing_aids::test_copy();
+        crate::applog::event("ready", &format!("{} {what}", if quiet { "would open" } else { "opening" }));
+        if quiet {
+            return;
+        }
+        if let (Err(error), Some(running)) = (open(), self.running.as_mut()) {
+            running.home_state.notices.trouble(tf(
+                "ready.not_opened",
+                "That couldn't be opened on this computer: {error}",
+                &[("error", &error.to_string())],
+            ));
+        }
+    }
+
     /// Takes what the window asked, and hands over the report of a check that is done or whose
     /// time is up. Says when to look again.
     pub(crate) fn tick_ready(&mut self, quitting: bool) -> Option<Instant> {
@@ -1169,6 +1227,11 @@ impl crate::App {
             }
             // The person's own press; the answer changes what the report stands on.
             Some(Some(crate::home::ReadyAsk::Camera)) => self.look_at_camera(true, false),
+            Some(Some(crate::home::ReadyAsk::SoundSettings)) => self.open_for_ready("sound", sound::open_settings),
+            Some(Some(crate::home::ReadyAsk::Folder)) => self.open_for_ready("folder", || {
+                let folder = crate::bible_store::data_dir().ok_or(std::io::ErrorKind::NotFound)?;
+                crate::unfinished_start::open_folder(&folder)
+            }),
             Some(Some(crate::home::ReadyAsk::Stop)) => self.ready_checks.stop_window(),
             Some(None) => {}
             // The sheet was closed: nobody waits for its check.
@@ -1229,7 +1292,7 @@ fn items_words(items: usize) -> String {
 
 /// Made-up reports for the testing aid that shows the sheet (`home::ready_sheet`).
 pub fn made_up(word: &str) -> Option<Report> {
-    let item = |at| Some(Goto::Item(at, None));
+    let item = |at| Goto::Item(at, None);
     let named = |name: &str| name.to_owned();
     let found = |fault, goto| Finding { fault, goto };
     let on = |screen: &str, place: &str| {
@@ -1259,11 +1322,11 @@ pub fn made_up(word: &str) -> Option<Report> {
     let few = vec![
         found(
             Fault::Screen { name: named("Stage"), reason: "display_disconnected" },
-            Some(Goto::Settings(crate::home::Pane::Screens)),
+            Goto::Settings(crate::home::Pane::Screens),
         ),
-        found(Fault::SoundMuted { output: Some(named("MacBook Pro Speakers")) }, None),
-        found(Fault::CameraNotAsked { name: named("Camera 1") }, Some(Goto::AskForCamera)),
-        found(Fault::WordsTooLong { name: named("Holy, Holy, Holy"), slides: vec![3] }, Some(Goto::Item(2, Some(2)))),
+        found(Fault::SoundMuted { output: Some(named("MacBook Pro Speakers")) }, Goto::SoundSettings),
+        found(Fault::CameraNotAsked { name: named("Camera 1") }, Goto::AskForCamera),
+        found(Fault::WordsTooLong { name: named("Holy, Holy, Holy"), slides: vec![3] }, Goto::Item(2, Some(2))),
     ];
     let mut report = Report { playlist: named("Sunday"), items: 12, checked, ..Report::default() };
     match word {
@@ -1276,10 +1339,9 @@ pub fn made_up(word: &str) -> Option<Report> {
                 report.findings.push(found(Fault::FileMissing { name: format!("Announcement {at}.png") }, item(at)));
             }
             for name in ["Amazing Grace", "Be Thou My Vision", "Crown Him with Many Crowns"] {
-                report.findings.push(found(
-                    Fault::WordsTooLong { name: named(name), slides: vec![2, 4] },
-                    Some(Goto::Item(4, Some(1))),
-                ));
+                report
+                    .findings
+                    .push(found(Fault::WordsTooLong { name: named(name), slides: vec![2, 4] }, Goto::Item(4, Some(1))));
             }
             report.findings.extend([
                 found(Fault::SongGone { name: named("Abide with Me") }, item(6)),
@@ -1289,15 +1351,15 @@ pub fn made_up(word: &str) -> Option<Report> {
                     Fault::VideoCantPlay { name: named("Countdown.mov"), said: gather::needs_ffmpeg("Countdown.mov") },
                     item(9),
                 ),
-                found(Fault::DiskFull { free: named("640 MB") }, None),
+                found(Fault::DiskFull { free: named("640 MB") }, Goto::Folder),
                 found(
                     Fault::StillOn {
                         what: crate::on_screen::OnScreen::NOTHING.with(crate::on_screen::Up::Picture).words(),
                     },
-                    None,
+                    Goto::Window,
                 ),
                 found(Fault::PlaceLeft { name: named("Sermon slides") }, item(10)),
-                found(Fault::Notices { count: 2 }, Some(Goto::Notices)),
+                found(Fault::Notices { count: 2 }, Goto::Notices),
             ]);
             report.unchecked = vec![Unchecked::Videos { count: 2 }, Unchecked::WebPages { count: 1 }];
         }

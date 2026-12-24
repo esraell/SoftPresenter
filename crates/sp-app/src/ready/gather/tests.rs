@@ -73,7 +73,8 @@ fn an_empty_playlist_and_items_that_were_deleted_are_found() {
         let facts = of_items(&show, &state, &items);
         assert_eq!(codes(&facts), [code]);
         let goto = facts.report.findings[0].goto;
-        assert_eq!(goto, (code != "playlist_empty").then_some(Goto::Item(0, None)), "{code}");
+        let place = if code == "playlist_empty" { Goto::Playlist } else { Goto::Item(0, None) };
+        assert_eq!(goto, place, "{code}");
     }
 }
 
@@ -89,7 +90,7 @@ fn a_slide_that_starts_something_deleted_is_found_with_its_slide() {
         let (show, state, items) = with_song(|slide| start(slide, gone));
         let facts = of_items(&show, &state, &items);
         assert_eq!(codes(&facts), ["action_gone"]);
-        assert_eq!(facts.report.findings[0].goto, Some(Goto::Item(0, Some(0))));
+        assert_eq!(facts.report.findings[0].goto, Goto::Item(0, Some(0)));
     }
     let (show, state, items) = with_song(|slide| slide.actions.push(ShowAction::Song { key: "hymn.json".to_owned() }));
     assert_eq!(codes(&of_items(&show, &state, &items)), [""; 0]);
@@ -353,7 +354,7 @@ fn what_a_slide_starts_is_looked_at_too() {
     assert_eq!(names, ["Logo", "Parking", "Other", "Hymn"]);
     assert_eq!(unchecked(&facts), ["web_pages"], "the prop's");
     assert_eq!(codes(&facts), ["action_gone"], "the announced song's");
-    assert_eq!(facts.report.findings[0].goto, Some(Goto::Item(0, Some(0))), "at the slide that starts it");
+    assert_eq!(facts.report.findings[0].goto, Goto::Item(0, Some(0)), "at the slide that starts it");
 }
 
 /// Only the audio playlist shown is looked at: it is named, and the others are said not to be.

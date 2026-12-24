@@ -30,6 +30,7 @@ its number but not its name, say, or a transition with no direction.
 | `status` | `status` | What is on screen, what is next, and what is playing. | Computer, Control, Buttons, Room, Read, Assistants | Nothing |
 | `status` | `status --wait 5` | The same, once something changes, or when the seconds are up. | Computer | Nothing |
 | `until` | `until job 3` | Answered once a job is done, a track, video, screen or connection is as named, or refused with timeout. | Computer | Nothing |
+| `ready` | `ready` | Whether all is well for the service: the screens, the sound, a playlist's files and words, and saving. | Computer, Control, Read, Assistants | Nothing |
 | `next` | `next` | The next slide on screen. | Computer, Control, Buttons, Room, Assistants | What is on screen or playing |
 | `previous` | `previous` | The slide before on screen. | Computer, Control, Buttons, Room, Assistants | What is on screen or playing |
 | `first` | `first` | The open item's first slide on screen. | Computer, Control, Buttons, Room | What is on screen or playing |
