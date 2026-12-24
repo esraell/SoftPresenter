@@ -315,7 +315,15 @@ fn tell_apart(group: &[&'static Spec], rest: &[String], typed: &[String]) -> Opt
         } else {
             "song.import"
         }),
-        "songs find" => either(has("--import"), "songs.find-import", "songs.find"),
+        "songs find" => pick(if has("--import") {
+            "songs.find-import"
+        } else if has("--report") {
+            "songs.find-report"
+        } else if has("--undo") {
+            "songs.find-undo"
+        } else {
+            "songs.find"
+        }),
         "playlist move" => either(has("to"), "playlist.move", "playlist.move-in-list"),
         "library tidy" => either(has("--apply"), "library.tidy-apply", "library.tidy"),
         // The song alone reads its details; any word more sets them.

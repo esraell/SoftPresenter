@@ -681,8 +681,9 @@ mod tests {
         // parse the files, packs and presentations, on threads of their own; `song export`
         // writes a pack in the background; `song reload` (both shapes) takes what the file says
         // when it is read, after the library's writer has written what it holds (`&mut`).
-        // (`song keep` is on plan and apply.)
-        (Area::Import, 8),
+        // (`song keep` is on plan and apply.) `songs find --undo`: which songs are as the import
+        // wrote them is told from their files, on a thread of its own.
+        (Area::Import, 9),
         // `update check` and `update install`: what a check finds, and whether the version ready
         // can go in, are known only once they are tried.
         (Area::Updates, 2),

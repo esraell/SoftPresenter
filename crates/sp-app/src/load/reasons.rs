@@ -15,6 +15,8 @@ pub enum Why {
     NotSongbook,
     /// A songbook with no songs in it.
     NoSongs,
+    /// A folder none of whose song files, this many, can be read.
+    NoneRead(usize),
     /// A zip with no songbook in it SoftPresenter can read.
     NoSongbookInZip,
     /// A songbook in a zip that unpacks to more than any.
@@ -44,6 +46,13 @@ impl Why {
                     .to_owned()
             }
             Why::NoSongs => t("notices.import.why.no_songs", "it has no songs in it").to_owned(),
+            Why::NoneRead(files) => tn(
+                "notices.import.why.none_read",
+                *files as u64,
+                "its {n} song file has nothing SoftPresenter can bring in",
+                "none of its {n} song files has anything SoftPresenter can bring in",
+                &[],
+            ),
             Why::NoSongbookInZip => t(
                 "notices.import.why.zip_no_songbook",
                 "it has no SoftProjector songbook in it that SoftPresenter can read",
@@ -349,6 +358,7 @@ mod tests {
         for why in [
             Why::NotSongbook,
             Why::NoSongs,
+            Why::NoneRead(3),
             Why::NoSongbookInZip,
             Why::ZipTooMuch,
             Why::ZipDamaged,

@@ -605,8 +605,14 @@ fn place_playlist_import(
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Added {
     Playlist(crate::removed::RemovedItems),
-    Library { id: Uuid, songs: Vec<String> },
+    Library {
+        id: Uuid,
+        songs: Vec<String>,
+    },
     AllSongs(Vec<usize>),
+    /// The whole of an import from Find songs on this computer, with its libraries. Undone only as
+    /// far as nobody touched it since (`App::take_back_import`).
+    Whole(crate::import_report::Whole),
 }
 
 impl App {
@@ -638,6 +644,8 @@ impl App {
                 let songs: Vec<usize> = songs.iter().copied().filter(|at| !staying.contains(at)).collect();
                 self.redo_all_songs_import(&songs, redo)
             }
+            // Taken back and put back in `undo_removed`, which says why where it can't be.
+            Added::Whole(_) => false,
         }
     }
 
@@ -683,7 +691,10 @@ impl App {
         songs.iter().copied().filter(|at| !state.removed_songs.contains(at) && state.words_wait(*at)).collect()
     }
 
-    fn redo_all_songs_import(&mut self, songs: &[usize], redo: bool) -> bool {
+    /// Takes these songs an import brought out of the library, their files too, or (`redo`) puts
+    /// back those that went. A file changed outside the app meanwhile stays, and its song comes back
+    /// into the list (`App::bring_back_song`).
+    pub(crate) fn redo_all_songs_import(&mut self, songs: &[usize], redo: bool) -> bool {
         // Undone, its songs come off the screens first, as songs deleted do.
         if !redo {
             self.take_off_screens(songs);
@@ -722,11 +733,18 @@ impl App {
                 self.stamps.writing(&file, seq);
             } else {
                 self.unsaved.retain(|index| *index != at);
+                let (stays, waker) = (self.free_songbooks.stays(), self.waker.clone());
                 self.writer.then(vec![file.clone()], move || match std::fs::read(&file) {
                     Ok(bytes) if bytes == sp_model::to_library_json(&song).as_bytes() => std::fs::remove_file(&file)
                         .map_err(|error| format!("Could not undo the import of {}: {error}", song.title)),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                    _ => Err(format!("Could not undo the import of {} because its file changed.", song.title)),
+                    _ => {
+                        let _ = stays.send(vec![file]);
+                        if let Some(waker) = waker {
+                            let _ = waker.send_event(crate::AppEvent::SongbookDone);
+                        }
+                        Err(format!("Could not undo the import of {} because its file changed.", song.title))
+                    }
                 });
             }
         }

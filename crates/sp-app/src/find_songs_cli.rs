@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use sp_model::{Presentation, Uuid};
@@ -21,6 +21,8 @@ use sp_model::{Presentation, Uuid};
 use crate::control::Reply;
 use crate::find_songs::{self, Ask, Brought, Ended, Found, Phase, Source};
 use crate::i18n::{t, tf};
+use crate::import_report::{self, Came};
+use crate::import_report_cli::{Answer, Gathered, Which};
 
 /// How long each turn of taking songs in may take on the main thread, before the window and
 /// everything else have theirs.
@@ -48,6 +50,10 @@ pub struct Finding {
     job_data: Option<(u64, serde_json::Value)>,
     /// A capture run's Import has been pressed (`find-songs-import`).
     capture_imported: bool,
+    /// What is read of the reports kept comes this way (`import_report_cli`).
+    answers: Option<(Sender<Answer>, Receiver<Answer>)>,
+    /// An import's songs are being looked through, to take it back.
+    pub(crate) going_back: bool,
 }
 
 impl std::fmt::Debug for Finding {
@@ -60,6 +66,24 @@ impl Finding {
     /// The JSON a finished job gives besides its words, if it was a search's.
     pub(crate) fn job_data(&self, job: u64) -> Option<&serde_json::Value> {
         self.job_data.as_ref().filter(|(have, _)| *have == job).map(|(_, data)| data)
+    }
+
+    pub(crate) fn keep_job_data(&mut self, job: u64, data: serde_json::Value) {
+        self.job_data = Some((job, data));
+    }
+
+    pub(crate) fn is_importing(&self) -> bool {
+        self.importing.is_some()
+    }
+
+    /// Where a thread that read a report says what it read.
+    pub(crate) fn answer(&mut self) -> Sender<Answer> {
+        self.answers.get_or_insert_with(channel).0.clone()
+    }
+
+    /// The next of what was read.
+    pub(crate) fn answered(&self) -> Option<Answer> {
+        self.answers.as_ref()?.1.try_recv().ok()
     }
 }
 
@@ -112,6 +136,8 @@ struct Importing {
     /// The reading thread went wrong, or ended without a word: not every song came in.
     failed: bool,
     began: Instant,
+    /// What its report says of each song.
+    gathered: Gathered,
 }
 
 /// The sources as `sp` lists them, in English: a line for each, numbered, as the window shows
@@ -200,7 +226,7 @@ fn listing(card: &find_songs::Card, ended: Ended) -> (String, serde_json::Value)
 
 impl crate::App {
     /// Marks a job done with what it said.
-    fn finish_find_job(&mut self, job: Option<u64>, result: Result<String, String>) {
+    pub(crate) fn finish_find_job(&mut self, job: Option<u64>, result: Result<String, String>) {
         if let Some(job) = job
             && let Some((_, kept)) = self.jobs.iter_mut().find(|(have, _)| *have == job)
         {
@@ -209,7 +235,7 @@ impl crate::App {
     }
 
     /// Redraw the song search while Settings or setup can show its progress.
-    fn redraw_settings(&self) {
+    pub(crate) fn redraw_settings(&self) {
         if let Some(running) = &self.running
             && (running.home_state.preferences_open || running.home_state.setup.is_some())
         {
@@ -412,6 +438,7 @@ impl crate::App {
             read_all: false,
             failed: false,
             began: Instant::now(),
+            gathered: self.gather_import(&sources),
         });
         self.finding.import_job = job;
         if let Some(running) = self.running.as_mut() {
@@ -461,6 +488,7 @@ impl crate::App {
                 self.end_search(ended);
             }
         }
+        self.take_in_import_answers();
         let mut importing = self.finding.importing.take()?;
         let slice = Instant::now() + SLICE;
         loop {
@@ -502,6 +530,14 @@ impl crate::App {
                 let library = importing.names.get(at).cloned();
                 let before = importing.done.titles.len();
                 let landed = importing.done.landed.len();
+                let not_copied = importing.done.not_copied;
+                let shown = read.shown.as_ref();
+                let came = Came {
+                    lost: shown.map(|shown| import_report::lost(&shown.left_out)).unwrap_or_default(),
+                    missing: shown.map(|shown| shown.missing()).unwrap_or_default(),
+                    wordless: read.wordless.clone(),
+                    ..Came::default()
+                };
                 let wordless = (!read.wordless.is_empty()).then(|| (read.song.title.clone(), read.wordless));
                 self.take_song(
                     read.song,
@@ -521,6 +557,10 @@ impl crate::App {
                     importing.came[at] += 1;
                     importing.brought_at.extend(at_now);
                     importing.wordless.extend(wordless);
+                    if let Some(index) = at_now {
+                        let came = Came { not_copied: importing.done.not_copied - not_copied, ..came };
+                        self.gather_song(&mut importing.gathered, index, library.as_ref(), came);
+                    }
                 } else if at_now.is_some_and(|index| importing.brought_at.contains(&index)) {
                     importing.twice += 1;
                 } else {
@@ -547,7 +587,7 @@ impl crate::App {
     }
 
     /// Stops the import under way: the songs in stay in, and no more come.
-    fn stop_import(&mut self) {
+    pub(crate) fn stop_import(&mut self) {
         let Some(mut importing) = self.finding.importing.take() else { return };
         importing.stop.store(true, Ordering::Relaxed);
         importing.stopped = true;
@@ -601,6 +641,8 @@ impl crate::App {
         });
         let job = self.finding.import_job.take();
         self.finish_find_job(job, Ok(english));
+        let media = (importing.done.pictures, importing.done.videos);
+        self.end_gathering(importing.gathered, &brought, &importing.problems, media);
         if let Some(running) = self.running.as_mut() {
             let state = &mut running.home_state;
             state.notices.imported(crate::notices::Kind::Info, said, &importing.done.as_written);
@@ -623,6 +665,7 @@ impl crate::App {
     /// Carries out what the card asked: Find, Stop, Choose a Folder… (or Search Another Folder…)
     /// and Import. Called after drawing the operator’s window, where Settings and setup can both ask.
     pub(crate) fn handle_find_songs(&mut self) {
+        self.read_last_import();
         let Some(running) = self.running.as_mut() else { return };
         let asks = std::mem::take(&mut running.home_state.find_songs.asks);
         for ask in asks {
@@ -648,6 +691,7 @@ impl crate::App {
                     let chosen = self.running.as_ref().map(|r| r.home_state.find_songs.chosen()).unwrap_or_default();
                     self.start_import(chosen, None).map(|_| ())
                 }
+                Ask::TakeBack(report) => self.start_taking_back(Which::Id(report), None),
             };
             if let Err(problem) = result
                 && let Some(running) = self.running.as_mut()
@@ -678,9 +722,14 @@ impl crate::App {
     /// window's Find does (a job: `sp` waits for it, and lists what was found, numbered).
     /// `songs find --import N…|NAME`: brings in the new songs of those numbered in the last
     /// search's list (or the one named), as the window's Import does (a job too).
+    /// `songs find --report [N] [--names]`: the report of the last import (or the one N back), and
+    /// `songs find --undo [N]`: takes that import back, as Undo Import does (jobs too).
     pub(crate) fn ctl_songs_find(&mut self, args: &[String]) -> Result<Reply, String> {
         self.only_at_the_computer(crate::remote::policy::AtComputer::FindSongs)?;
-        const USAGE: &str = "songs find [--in FOLDER]…   |   songs find --import N…|NAME";
+        const USAGE: &str = "songs find [--in FOLDER]…   |   songs find --import N…|NAME   |   songs find --report [N] [--names]   |   songs find --undo [N]";
+        if let Some(reply) = self.ctl_import_report(args.get(2..).unwrap_or_default(), USAGE) {
+            return reply;
+        }
         let mut folders = Vec::new();
         let mut picked: Option<Vec<String>> = None;
         let mut words = args.iter().skip(2).peekable();
@@ -742,6 +791,44 @@ impl crate::App {
             }
             Ok(Reply::with("Looking for songs\u{2026}", serde_json::json!({ "wait": true })))
         }
+    }
+
+    /// `--report [N] [--names]` and `--undo [N]` of `songs find`; `None` for its other shapes.
+    fn ctl_import_report(&mut self, rest: &[String], usage: &str) -> Option<Result<Reply, String>> {
+        let (first, more) = rest.split_first()?;
+        let undo = first == "--undo";
+        if !undo && first != "--report" {
+            return None;
+        }
+        let (mut number, mut names) = (None, false);
+        for word in more {
+            match word.parse::<usize>() {
+                Ok(n) if n > 0 && number.is_none() => number = Some(n),
+                _ if word == "--names" && !undo => names = true,
+                _ => return Some(Err(usage.to_owned())),
+            }
+        }
+        if self.running.is_none() {
+            return Some(Err("The window isn't open yet.".to_owned()));
+        }
+        let number = number.unwrap_or(1);
+        let job = self.start_job();
+        let started = if undo {
+            self.start_taking_back(Which::Number(number), Some(job))
+        } else {
+            self.say_import_report(number, names, job)
+        };
+        Some(match started {
+            Ok(()) => {
+                let said = if undo { "Taking the import back\u{2026}" } else { "Reading the report\u{2026}" };
+                Ok(Reply::with(said, serde_json::json!({ "wait": true })))
+            }
+            Err(problem) => {
+                self.jobs.retain(|(have, _)| *have != job);
+                self.last_job = None;
+                Err(problem)
+            }
+        })
     }
 
     /// The places in the last search's list of the sources picked, by their numbers or one by

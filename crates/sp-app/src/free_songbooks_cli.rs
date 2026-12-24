@@ -122,6 +122,12 @@ impl std::fmt::Debug for Installs {
 }
 
 impl Installs {
+    /// Where the files of songs taken out go that had changed meanwhile, for their songs to come
+    /// back into the list ([`App::bring_back_song`]).
+    pub(crate) fn stays(&self) -> Sender<Vec<PathBuf>> {
+        self.stayed_tx.clone()
+    }
+
     /// Downloading, or downloaded and waiting for the screens.
     fn under_way(&self, id: &str) -> bool {
         self.busy.iter().any(|(busy, _)| *busy == id) || self.held.iter().any(|done| done.book.id == id)
@@ -687,8 +693,9 @@ impl crate::App {
         }
     }
 
-    /// Brings a song of a songbook just removed back into the list, as the church's own: its
-    /// file, not moved to the Trash, had changed outside the app meanwhile, and is read again.
+    /// Brings a song just taken out (with its songbook, or with the import that brought it) back
+    /// into the list: its file, which stayed, had changed outside the app meanwhile, and is read
+    /// again. A songbook's comes back as the church's own.
     fn bring_back_song(&mut self, file: &Path) {
         let Some(running) = self.running.as_mut() else { return };
         let removed = &mut running.home_state.removed_songs;
@@ -696,13 +703,15 @@ impl crate::App {
         let Some(place) = removed.iter().position(|at| source(*at) == Some(file)) else { return };
         let at = removed.swap_remove(place);
         let Some(song) = self.show.presentations().get(at) else { return };
-        let own = own_song(song);
-        self.show.replace_presentation(at, own);
-        self.note_own_song(at);
+        if song.catalog.is_some() {
+            let own = own_song(song);
+            self.show.replace_presentation(at, own);
+            self.note_own_song(at);
+        }
         match self.reload_song(at) {
             Ok((title, _)) => crate::applog::event(
                 "songbooks",
-                &format!("{title} stays: its file changed outside SoftPresenter while its songbook was removed"),
+                &format!("{title} stays: its file changed outside SoftPresenter while it was being taken out"),
             ),
             Err(problem) => {
                 self.wait_on(outside::Waiting::Song(at));
@@ -714,13 +723,13 @@ impl crate::App {
     }
 
     /// The file a song is saved in, if it has one.
-    fn song_file(&self, at: usize) -> Option<PathBuf> {
+    pub(crate) fn song_file(&self, at: usize) -> Option<PathBuf> {
         self.sources.get(at)?.as_deref().map(crate::load::song_file_for)
     }
 
     /// Whether a question about a song's file, changed outside the app, waits for an answer, or
     /// changes to the song are held for one.
-    fn asked_or_held(&self, at: usize) -> bool {
+    pub(crate) fn asked_or_held(&self, at: usize) -> bool {
         self.held_songs.contains(&at)
             || self
                 .running

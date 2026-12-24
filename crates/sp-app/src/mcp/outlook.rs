@@ -198,6 +198,7 @@ pub(super) fn leans_on(id: &str) -> Option<&'static [Part]> {
         | "song.arrangement.delete"
         | "catalog.remove"
         | "songbook.remove"
+        | "songs.find-undo"
         | "theme.delete"
         | "theme.template-delete"
         | "version.remove"

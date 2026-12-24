@@ -56,6 +56,8 @@ mod host;
 mod i18n;
 mod icons;
 mod images;
+mod import_report;
+mod import_report_cli;
 mod inspector;
 mod integrations;
 mod interface_size;
@@ -997,6 +999,22 @@ impl ShowHistory {
     /// Where the history is now, for [`forget_before`](Self::forget_before).
     fn mark(&self) -> u64 {
         self.next
+    }
+
+    /// An import was taken back from its report, not by Undo: no Undo steps to it any more, and Redo
+    /// puts back what went.
+    fn took_back(&mut self, went: import_report::Whole) {
+        use file_import::Added;
+        use removed::Removed;
+        let its = |step: &ShowStep| {
+            matches!(step, ShowStep::Removed(removed) if matches!(&**removed, Removed::Import(added)
+                if matches!(&**added, Added::Whole(whole) if whole.report == went.report)))
+        };
+        self.undo.retain(|(step, _, _)| !its(step));
+        self.redo.clear();
+        let step = ShowStep::Removed(Box::new(Removed::Import(Box::new(Added::Whole(went)))));
+        self.redo.push((step, self.next, self.by.clone()));
+        self.next += 1;
     }
 
     /// Drops what could be redone, after a change the history doesn't keep.
@@ -2100,6 +2118,8 @@ struct Imported {
     playlist: Option<String>,
     /// The library a drop on it put them into.
     library: Option<String>,
+    /// Pictures and videos shown from where they were, as they couldn't be copied into the library.
+    not_copied: usize,
     /// Pictures and videos brought into the media bin from bundles.
     pictures: usize,
     videos: usize,
@@ -10379,6 +10399,22 @@ impl App {
         by_command: bool,
     ) -> Option<Result<(removed::Removed, Vec<String>), String>> {
         let removed = self.history.step_removed(redo)?;
+        // A whole import goes back as far as nobody touched it since, and says so.
+        if let removed::Removed::Import(added) = &removed
+            && let file_import::Added::Whole(whole) = &**added
+        {
+            let done = if redo {
+                self.put_import_back(whole);
+                Ok(())
+            } else {
+                self.take_back_import(whole, &std::collections::HashSet::new(), true).map(|(taken, stayed)| {
+                    if let Some(running) = self.running.as_mut() {
+                        running.home_state.notices.info(import_report::back_words(taken, stayed.len()));
+                    }
+                })
+            };
+            return Some(done.map(|()| (removed, Vec::new())));
+        }
         // An import whose songs a playlist or library lists now can't be undone; the step is
         // taken all the same, as any refused one is, so what came before it can still be undone.
         if let removed::Removed::Import(added) = &removed
@@ -13458,10 +13494,11 @@ impl App {
             match copy {
                 Some(copy) => (copy, true),
                 None => {
+                    let first = found.there && not_copied_seen.insert(found.name.clone());
                     // Past the import's most: said once for the import, not for each file.
                     if brought.over_the_total {
                         over_the_total = true;
-                    } else if found.there && not_copied_seen.insert(found.name.clone()) {
+                    } else if first {
                         not_copied.push(found.name.clone());
                     }
                     (found.path.clone(), false)
@@ -13525,6 +13562,7 @@ impl App {
         if over_the_total {
             self.say_copy_total(done);
         }
+        done.not_copied += not_copied_seen.len();
         let title = song.title.clone();
         if !not_copied.is_empty() {
             applog::event(
@@ -18145,6 +18183,9 @@ impl App {
         // Whether anything is on the screens as the quit begins, before they close: a newer
         // version goes in at quit only if not.
         self.updates_at_quit_begin();
+        // Songs still coming in stop here, so those in are in their library as it is saved, and the
+        // import has its report.
+        self.stop_import();
         // Words typed in Edit Words and not yet finished with Done are kept, as Done keeps them,
         // and so is a playlist's or library's name typed and not yet confirmed; then they are
         // saved with the rest. Not in `hand_over_all`: Windows asking the app to close runs that
@@ -22518,6 +22559,27 @@ mod tests {
         assert_eq!(history.undo.len(), 1, "the step taken in the editor stays");
         history.forget(0);
         assert!(history.undo.is_empty());
+    }
+
+    /// An import taken back from its report is no step to undo any more, only one to redo.
+    #[test]
+    fn an_import_taken_back_from_its_report_is_the_next_to_redo() {
+        let import = |report| {
+            let whole = import_report::Whole { report, songs: Vec::new(), libraries: Vec::new() };
+            removed::Removed::Import(Box::new(file_import::Added::Whole(whole)))
+        };
+        let timer = removed::Removed::Timer { at: 0, timer: timers::Timer::new("Countdown".to_owned()) };
+        let (taken, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut history = ShowHistory::default();
+        for step in [import(other), import(taken), timer.clone()] {
+            history.remember_removed(step);
+        }
+        history.took_back(import_report::Whole { report: taken, songs: Vec::new(), libraries: Vec::new() });
+        assert_eq!(history.undo.len(), 2);
+        assert_eq!(history.step_removed(true), Some(import(taken)), "Redo puts it back");
+        assert_eq!(history.step_removed(false), Some(import(taken)), "and Undo then takes it away again");
+        assert_eq!(history.step_removed(false), Some(timer));
+        assert_eq!(history.step_removed(false), Some(import(other)));
     }
 
     #[test]

@@ -1384,8 +1384,8 @@ struct Files {
 /// A folder as a source, when it holds songs: song documents make it a library; ChordPro and
 /// lyric files, SoftPresenter's own song files and text that reads as a song make it a folder of
 /// song files (two at least, unless one is of a kind only songs are kept in). Each file is read
-/// as the import reads it; one that can't be read isn't counted. `Cut` when `until` said to stop
-/// part way.
+/// as the import reads it; one that can't be read isn't counted, and the row says how many those
+/// are. `Cut` when `until` said to stop part way.
 fn folder_source(
     dir: &Path,
     at: &Where,
@@ -1415,6 +1415,10 @@ fn folder_source(
     // read.
     let mut counted = Counted::default();
     let mut readable = Vec::new();
+    // Kept with the others, so the import reads them again and its report names them.
+    let mut refused = Vec::new();
+    // Whether one of them is a song document for certain, not another program's file of that ending.
+    let mut certain = false;
     for file in files {
         if until() {
             return Err(Cut);
@@ -1422,19 +1426,36 @@ fn folder_source(
         let read = if load::is_song_file(&file) {
             load::read_song_file(&file).map(load::ImportedFile::words)
         } else {
-            load::import_document_with(&file, sp_model::SongTextMode::PairLanguages).map_err(|refused| refused.said)
+            load::import_document_with(&file, sp_model::SongTextMode::PairLanguages).map_err(|refused| {
+                certain |= refused.empty;
+                refused.said
+            })
         };
-        if let Ok(read) = read {
-            counted.count(read.song, &file, &read.other_keys, known);
-            readable.push(file);
+        match read {
+            Ok(read) => {
+                counted.count(read.song, &file, &read.other_keys, known);
+                readable.push(file);
+            }
+            Err(_) => refused.push(file),
         }
     }
     // Song files only in the cloud aren't read: a folder of nothing else says so, and one with
     // songs read says how many more there are.
-    if readable.is_empty() && cloud == 0 {
+    if readable.is_empty() && cloud == 0 && !certain {
         return Ok(None);
     }
-    let caution = (cloud > 0 && !readable.is_empty()).then(|| {
+    // Nothing here can be read, and nothing is in the cloud: that is the row's reason.
+    let why = (readable.is_empty() && cloud == 0).then_some(load::Why::NoneRead(refused.len()));
+    let unread = (!refused.is_empty() && why.is_none()).then(|| {
+        tn(
+            "settings.find.caution.unread",
+            refused.len() as u64,
+            "{n} more song file here couldn\u{2019}t be read, so it won\u{2019}t come in",
+            "{n} more song files here couldn\u{2019}t be read, so they won\u{2019}t come in",
+            &[],
+        )
+    });
+    let away = (cloud > 0 && !readable.is_empty()).then(|| {
         tn(
             "settings.find.caution.cloud",
             cloud as u64,
@@ -1443,7 +1464,12 @@ fn folder_source(
             &[],
         )
     });
-    let cloud = readable.is_empty();
+    let caution = match (away, unread) {
+        (Some(away), Some(unread)) => Some(format!("{away}. {unread}")),
+        (away, unread) => away.or(unread),
+    };
+    let cloud = readable.is_empty() && why.is_none();
+    readable.append(&mut refused);
     let listed = counted.by_title();
     let Counted { all: songs, here, twice, new, .. } = counted;
     // A folder inside a place is named by itself, and is in the place's folders above it; a
@@ -1461,7 +1487,7 @@ fn folder_source(
         songs,
         here,
         twice,
-        why: None,
+        why,
         caution,
         said: Vec::new(),
         cloud,
@@ -1602,6 +1628,34 @@ pub fn row_words(source: &Source) -> (String, String, String) {
     (name, line, right)
 }
 
+/// How many songs an import left out, the library having them.
+pub fn here_words(songs: usize) -> String {
+    tn(
+        "settings.find.left_out",
+        songs as u64,
+        "{n} already in your library was left out.",
+        "{n} already in your library were left out.",
+        &[],
+    )
+}
+
+/// How many songs were in two of the sources ticked, or twice in one, and came in once: they were
+/// never in the library before.
+pub fn twice_words(songs: usize) -> String {
+    tn(
+        "settings.find.came_once",
+        songs as u64,
+        "{n} found in more than one place came in once.",
+        "{n} found in more than one place came in once.",
+        &[],
+    )
+}
+
+/// Said of an import that was stopped.
+pub fn stopped_words() -> &'static str {
+    t("settings.find.import_stopped", "It was stopped, so the others didn\u{2019}t come in.")
+}
+
 /// What came of an import, in the language set: the sentence in three pieces, the middle one
 /// (how many songs came in) for the card to set in bold. "**7 songs came in**: Zpěvník pro
 /// zkoušku (7). 2 already in your library were left out. 7 found in more than one place came
@@ -1619,32 +1673,12 @@ pub fn brought_words(brought: &Brought) -> [String; 3] {
     } else {
         tf("settings.find.done", "{came}: {list}.", &[("came", &came), ("list", &list.join(", "))])
     };
-    let left = (brought.left_out > 0).then(|| {
-        tn(
-            "settings.find.left_out",
-            brought.left_out as u64,
-            "{n} already in your library was left out.",
-            "{n} already in your library were left out.",
-            &[],
-        )
-    });
-    // Songs in two of the sources ticked, or twice in one, came in once: they were never in the
-    // library before.
-    let twice = (brought.twice > 0).then(|| {
-        tn(
-            "settings.find.came_once",
-            brought.twice as u64,
-            "{n} found in more than one place came in once.",
-            "{n} found in more than one place came in once.",
-            &[],
-        )
-    });
+    let left = (brought.left_out > 0).then(|| here_words(brought.left_out));
+    let twice = (brought.twice > 0).then(|| twice_words(brought.twice));
     let out = (!brought.out.is_empty()).then(|| {
         tn("settings.find.out", brought.out.len() as u64, "{n} could not come in.", "{n} could not come in.", &[])
     });
-    let stopped = brought
-        .stopped
-        .then(|| t("settings.find.import_stopped", "It was stopped, so the others didn\u{2019}t come in.").to_owned());
+    let stopped = brought.stopped.then(|| stopped_words().to_owned());
     let failed = brought.failed.then(|| import_failed_words().to_owned());
     let wordless = load::song_pair::wordless_words(&brought.wordless);
     let left: String =
@@ -1701,6 +1735,8 @@ pub enum Ask {
     /// found nothing): the system's folder window.
     AnotherFolder,
     Import,
+    /// Take back the import of this report.
+    TakeBack(sp_model::Uuid),
 }
 
 /// What came of an import, as the card and the notice say it.
@@ -1790,6 +1826,8 @@ pub struct Card {
     /// What went wrong bringing songs in, as the notices said it, until the next search or
     /// import: the setup's Ready says it, a first start's backdrop hiding the notices.
     pub problem: Option<String>,
+    /// The last import's report, whenever it was.
+    pub last: crate::import_report::Last,
     /// What was clicked, for the app.
     pub asks: Vec<Ask>,
     /// The rows' heights, so only those in view are laid out (see `find_card`).
@@ -2456,6 +2494,30 @@ pub(crate) mod tests {
             card.import_ended(false, None);
             assert_eq!(card.problem, None);
         });
+    }
+
+    /// A song document that can't be read isn't left out without a word: its folder's row says how
+    /// many, and the import names each. Another program's file of that ending alone is no library.
+    #[test]
+    fn documents_that_cant_be_read_are_said_and_named_by_the_import() {
+        let tree = Tree::new("refused-documents");
+        tree.write("Main/Lantern Song.pro", &sp_model::pro_example::document());
+        tree.write("Main/Broken.pro", b"not a song document");
+        tree.write("Main/Torn.pro", b"nor is this one");
+        tree.write("Program/app.pro", b"TEMPLATE = app\nSOURCES += main.cpp\n");
+        let found = search(at(&tree, &["Main", "Program"]), Library::default(), Vec::new());
+        assert_eq!(found.len(), 1, "{found:#?}");
+        let main = &found[0];
+        assert_eq!((main.songs, main.why.as_ref()), (1, None));
+        assert_eq!(
+            main.caution.as_deref(),
+            Some("2 more song files here couldn\u{2019}t be read, so they won\u{2019}t come in")
+        );
+        let (songs, problems) = read_again(main, &|| false, &mut Vec::new());
+        assert_eq!((songs.len(), problems.len()), (1, 2), "{problems:?}");
+        for name in ["Broken.pro", "Torn.pro"] {
+            assert!(problems.iter().any(|said| said.contains(name)), "{name}: {problems:?}");
+        }
     }
 
     #[test]

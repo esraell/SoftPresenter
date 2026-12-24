@@ -31,6 +31,8 @@
   "quickhelp.edit.typing": "Der Text des Felds, direkt hier auf der Folie eingetippt.",
   "quickhelp.edit.words": "Der ganze Liedtext auf einmal, als reiner Text: Eine Leerzeile beginnt eine neue Folie.",
   "quickhelp.find.again": "Erneut nach Lieddateien suchen.",
+  "quickhelp.find.report": "Zeigt, was der Import gebracht hat, was du ansehen solltest und was zurückblieb.",
+  "quickhelp.find.undo_import": "Nimmt heraus, was der Import gebracht hat. Ein seitdem geändertes oder benutztes Lied bleibt, ebenso Bilder und Videos.",
   "quickhelp.find.another": "In einem anderen Ordner nach Lieddateien suchen.",
   "quickhelp.find.choose_songs": "Zeigt die Lieder daraus, um die gewünschten anzuhaken.",
   "quickhelp.find.untick_all": "Lässt alle Lieder weg, die die Liste zeigt.",

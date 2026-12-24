@@ -576,6 +576,21 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   ("2 new · 1 found twice"); what came in says those came in once ("7 found in more than one
   place came in once"), never that they were in the library already. `sp songs find [--in FOLDER]…` lists the same,
   numbered, and `sp songs find --import N…|NAME` brings them in (at the computer only).
+  A song file that can't be read is said under its folder's row ("2 more song files here couldn't be
+  read, so they won't come in"), and a folder of song documents with nothing in any of them is a row saying that.
+- **The report of an import, and Undo Import.** Each import from Find songs on this computer leaves
+  a report, on the same card: "23 December 2026, 9:12 PM: 214 songs came in." with Show Report and
+  Undo Import, there again after a restart. The report gives counts first: what came in; what came
+  in but not all of it (a picture that isn't on this computer or couldn't be copied, slides marked
+  Check, parts without words); what stayed behind, by kind ("timers (3)") and in how many songs;
+  what could not come in; the files that had a problem. Show Names lists the songs of a count, with
+  what is said of each. The newest five are kept, in the data folder's Imports folder, never in the log.
+  Undo Import, or Undo right after the import, takes out the songs that are as they came, their
+  files, and a library the import made once it is empty. A song changed since, open, on the
+  screens, in a playlist or another library, or played by a macro or a slide stays, and the report
+  names it with why; nothing on the screens changes, and Redo puts the others back. Its pictures and videos stay in the media
+  bin. Files dropped on the window, File › Import and song packs leave no report. `sp songs find
+  --report` and `--undo` do the same (`import_report.rs`, `import_report_cli.rs`).
   Songs in an older ProPresenter library say so when a newer one is on the computer, since an upgrade
   to version 22 leaves the old folder where it was; when it isn't certain which of two is in use,
   they say to make sure; for version 22, which SoftPresenter can't

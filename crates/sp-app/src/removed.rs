@@ -1027,6 +1027,7 @@ impl Removed {
                     songs.retain(|at| !gone.has(*at));
                     !songs.is_empty()
                 }
+                Added::Whole(whole) => whole.forget(|at| gone.has(at), |key| gone.named(key)),
             },
             _ => true,
         }
@@ -1543,11 +1544,19 @@ mod tests {
         // Into a library, and into All Presentations.
         let id = Uuid::new_v4();
         let keys = |keys: &[&str]| keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
+        let whole = |at: &[usize]| {
+            use crate::import_report::{IntoLibrary, Whole, WholeSong};
+            let song = |at: &usize| WholeSong { at: *at, was: show.presentations()[*at].clone() };
+            let into = IntoLibrary { id, name: "Youth".to_owned(), made: true, songs: keys(&["b", "c"]) };
+            Added::Whole(Whole { report: id, songs: at.iter().map(song).collect(), libraries: vec![into] })
+        };
         for (added, others) in [
             (Added::Library { id, songs: keys(&["a", "b"]) }, true),
             (Added::Library { id, songs: keys(&["b"]) }, false),
             (Added::AllSongs(vec![1, 2]), true),
             (Added::AllSongs(vec![1]), false),
+            (whole(&[1, 2]), true),
+            (whole(&[1]), false),
         ] {
             let mut step = import(added);
             assert_eq!(step.forget_songs(&gone, &mut list(&[]), true), others, "{step:?}");
@@ -1555,6 +1564,10 @@ mod tests {
                 Removed::Import(added) => match *added {
                     Added::Library { songs, .. } => assert!(!songs.contains(&"b".to_owned())),
                     Added::AllSongs(songs) => assert!(!songs.contains(&1)),
+                    Added::Whole(whole) => {
+                        assert!(whole.songs.iter().all(|song| song.at != 1));
+                        assert_eq!(whole.libraries[0].songs, ["c"]);
+                    }
                     Added::Playlist(_) => unreachable!(),
                 },
                 _ => unreachable!(),

@@ -964,6 +964,24 @@ pub const SECTIONS: &[Section] = &[
                     "each into a library of its name; songs already here stay out",
                 ],
             ),
+            line(
+                "songs find --report [N] [--names]",
+                &["songs.find-report"],
+                &[
+                    "what the last import brought, what to look at in it and what",
+                    "stayed behind, and why (N: 2 for the one before, 5 at most);",
+                    "--names lists the songs too",
+                ],
+            ),
+            line(
+                "songs find --undo [N]",
+                &["songs.find-undo"],
+                &[
+                    "take that import back: its songs nobody changed or used since,",
+                    "never one on the screens; the others stay and are named, and so",
+                    "do pictures and videos. sp redo puts them back",
+                ],
+            ),
             line("libraries", &["libraries"], &["the libraries, with how many songs each has"]),
             line("library NAME", &["library"], &["list a library's songs"]),
             line("library open NAME | all", &["library.open"], &["show a library's songs, or all songs"]),
