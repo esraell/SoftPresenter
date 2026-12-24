@@ -22,7 +22,7 @@ use sp_model::{Announced, MediaItem, Object, ObjectKind, Presentation, ShowActio
 
 use crate::bible::Shelved;
 use crate::home::pack_sheet::Bringing;
-use crate::i18n::{t, tf, tn};
+use crate::i18n::{quoted, t, tf, tn};
 use crate::outside::Waiting;
 use crate::pack::{self, MEDIA_PREFIX, Opened, Same, shown};
 use crate::pack_keep::Step;
@@ -30,7 +30,7 @@ use crate::service::Item;
 use crate::{App, media};
 
 /// How many names a sentence gives before it counts the rest.
-const NAMED: usize = 6;
+const NAMED: usize = 3;
 
 /// How many slides of a song, and how much of the words of each, are put side by side.
 const SLIDES_BESIDE: usize = 300;
@@ -153,6 +153,16 @@ pub(crate) fn listed(names: &[String]) -> String {
             tf("pack.names.more", "{names} and {n} more", &[("names", &first), ("n", &crate::i18n::count(more as u64))])
         }
     }
+}
+
+/// Songs' titles in a sentence, each in the language's quotation marks: a title may have commas of its
+/// own ("Holy, Holy, Holy").
+pub(crate) fn titles(names: &[String]) -> String {
+    listed(&in_quotes(names))
+}
+
+pub(crate) fn in_quotes(names: &[String]) -> Vec<String> {
+    names.iter().map(|name| quoted(name)).collect()
 }
 
 /// What this computer has, for a pack to be compared with.
@@ -383,7 +393,7 @@ impl Look {
                 differ.len() as u64,
                 "{n} is different here: {names}.",
                 "{n} are different here: {names}.",
-                &[("names", &listed(&differ))],
+                &[("names", &titles(&differ))],
             ));
         }
         let titled = self.different(true);
@@ -393,7 +403,7 @@ impl Look {
                 titled.len() as u64,
                 "{n} has the title of another song here: {names}.",
                 "{n} have the titles of other songs here: {names}.",
-                &[("names", &listed(&titled))],
+                &[("names", &titles(&titled))],
             ));
         }
         let stay: Vec<String> =
@@ -402,7 +412,7 @@ impl Look {
             said.push(tf(
                 "pack.look.unreadable",
                 "Stays as it is here, as its file can't be read: {names}.",
-                &[("names", &listed(&stay))],
+                &[("names", &titles(&stay))],
             ));
         }
         said
@@ -528,7 +538,7 @@ impl Look {
                 differ.len() as u64,
                 "{n} is different here, and stays as it is: {names}.",
                 "{n} are different here, and stay as they are: {names}.",
-                &[("names", &listed(&differ))],
+                &[("names", &titles(&differ))],
             ));
         }
         match how {
@@ -1511,7 +1521,30 @@ mod tests {
         let look = in_english(|| church(vec![here.clone()], Vec::new()).look(&opened));
         let Found::Differs(differs) = &look.songs[0].found else { panic!("{:?}", look.songs) };
         assert!(differs.by_title && differs.with == here.id);
-        assert_eq!(in_english(|| look.songs_told()), ["1 has the title of another song here: River Song."]);
+        assert_eq!(
+            in_english(|| look.songs_told()),
+            ["1 has the title of another song here: \u{201c}River Song\u{201d}."]
+        );
+    }
+
+    /// Each title is in the quotation marks of the language, and after three the rest are counted.
+    #[test]
+    fn titles_are_quoted_and_after_three_the_rest_are_counted() {
+        let all = ["Amazing Grace", "Holy, Holy, Holy", "It Is Well", "Dawn", "Noon", "Dusk", "Night"];
+        let all = all.map(str::to_owned);
+        let said = |language, many: usize| with_language(language, || titles(&all[..many]));
+        assert_eq!(said(Language::English, 2), "\u{201c}Amazing Grace\u{201d}, \u{201c}Holy, Holy, Holy\u{201d}");
+        let three = "\u{201c}Amazing Grace\u{201d}, \u{201c}Holy, Holy, Holy\u{201d}, \u{201c}It Is Well\u{201d}";
+        assert_eq!(said(Language::English, 3), three);
+        assert_eq!(said(Language::English, 7), format!("{three} and 4 more"));
+        assert_eq!(said(Language::German, 1), "\u{201e}Amazing Grace\u{201c}");
+        assert_eq!(said(Language::Spanish, 1), "\u{201c}Amazing Grace\u{201d}");
+        for (language, more) in [(Language::Russian, "и ещё 4"), (Language::Ukrainian, "і ще 4")] {
+            assert_eq!(
+                said(language, 7),
+                format!("\u{ab}Amazing Grace\u{bb}, \u{ab}Holy, Holy, Holy\u{bb}, \u{ab}It Is Well\u{bb} {more}")
+            );
+        }
     }
 
     #[test]

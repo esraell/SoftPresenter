@@ -2759,9 +2759,9 @@ SoftPresenter runs on.
       $ sp song export "Blessed Assurance" "River Song" --playlist Sunday --to sunday --wait
       Saved sunday.sppack: 3 songs, and the playlist Sunday.
       $ sp song import sunday.sppack          # here, where they are already
-      Skipped, already here: Blessed Assurance, River Song, Harbour Lights. The playlist Sunday is here already.
+      Skipped, already here: “Blessed Assurance”, “River Song”, “Harbour Lights”. The playlist Sunday is here already.
       $ sp song import sunday.sppack --keep-both
-      Imported 3 songs: Blessed Assurance, River Song, Harbour Lights. Added the playlist Sunday (2).
+      Imported 3 songs: “Blessed Assurance”, “River Song”, “Harbour Lights”. Added the playlist Sunday (2).
 
 ## Recipes
 

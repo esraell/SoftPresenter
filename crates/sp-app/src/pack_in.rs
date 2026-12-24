@@ -642,7 +642,8 @@ impl App {
             running.home_window.request_redraw();
         }
         // In words.
-        let list = |names: &[String]| names.join(", ");
+        // (Every title: this is also what `sp` answers.)
+        let list = |titles: &[String]| crate::pack_look::in_quotes(titles).join(", ");
         let mut parts = Vec::new();
         if !added.is_empty() {
             parts.push(crate::i18n::tn(
@@ -760,7 +761,7 @@ impl App {
             parts.push(crate::i18n::tf(
                 "notices.pack.left_out",
                 "Left out of the pack: {names}.",
-                &[("names", &list(&opened.ignored))],
+                &[("names", &opened.ignored.join(", "))],
             ));
         }
         parts.extend(look.iter().flat_map(|look| look.told_after(&how)));

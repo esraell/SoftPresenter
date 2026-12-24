@@ -15978,7 +15978,7 @@ fn a_pack_imported_with_all_songs_listed_brings_its_own_playlist() {
     assert_eq!(items, ["Harbour Hymn"]);
     assert!(copy.ok(&["songs"]).text.contains("Harbour Hymn"));
     let notices = copy.ok(&["notices"]).text;
-    assert!(notices.contains("Imported 1 song: Harbour Hymn."), "{notices}");
+    assert!(notices.contains("Imported 1 song: \u{201c}Harbour Hymn\u{201d}."), "{notices}");
     assert!(!notices.contains("Skipped"), "{notices}");
     assert_eq!(copy.status()["playlist"]["listed"], false, "All Presentations stays listed");
     copy.ok(&["notices", "answer", &offers("pack:go-to").expect("Go to It"), "pack:go-to"]);
@@ -16150,7 +16150,7 @@ fn songs_a_pack_replaces_are_copied_first() {
     for title in songs {
         assert!(kept.iter().any(|text| text.contains(&format!("{title} at church"))), "{title}: {kept:?}");
     }
-    assert!(said.contains("Replaced: Harbour.") && said.contains("Keep mine"), "{said}");
+    assert!(said.contains("Replaced: \u{201c}Harbour\u{201d}.") && said.contains("Keep mine"), "{said}");
     assert!(words(&copy, "Harbour").contains("from home"));
 
     // Again, the same day: a folder of its own, never over the first.
