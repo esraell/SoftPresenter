@@ -2841,11 +2841,12 @@ pub const CATALOG: &[Spec] = &[
     row("songs.find-import", Import, &["songs", "find"], Prepare, Computer)
         .params(&[
             Param::Words { key: "--import", most: usize::MAX },
+            Param::Optional(&Param::Words { key: "--library", most: usize::MAX }),
             Param::Optional(&Param::Flag { word: "--playlists" }),
         ])
         .finishes(Job)
         .says("Bring in the new songs of those found, each into a library of its name.")
-        .ex(&["songs find --import 1 2", "songs find --import 1 --playlists"]),
+        .ex(&["songs find --import 1 2", "songs find --import 1 --library Main --playlists"]),
     // The window's card has the last import's; the others kept are for `sp` alone.
     row("songs.find-report", Import, &["songs", "find"], Read, Computer)
         .params(&[

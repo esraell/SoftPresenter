@@ -11,7 +11,9 @@ use std::sync::Arc;
 use egui::{FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
 
 use super::parts::{self, Key, card, keys_line, note};
-use crate::find_songs::{Ask, Card, Choosing, Is, Kind, Listed, Phase, Source, brought_words, folder_name, row_words};
+use crate::find_songs::{
+    Ask, Card, Choosing, ChoosingRow, Is, Kind, Listed, Phase, Source, brought_words, folder_name, row_words,
+};
 use crate::i18n::{t, tf, tn};
 use crate::playlists_in;
 use crate::quick_help::Hint;
@@ -158,7 +160,8 @@ fn last_import(ui: &mut egui::Ui, state: &mut Card) {
                 part.names.len(),
                 |ui, at| {
                     if let Some((title, note)) = part.names.get(at) {
-                        SongRow { height: LEFT_OUT_ROW, indent: 0.0, title, note, ink, tick: None }.show(ui);
+                        SongRow { height: LEFT_OUT_ROW, indent: 0.0, over: false, title, note, ink, tick: None }
+                            .show(ui);
                     }
                 },
             );
@@ -414,7 +417,7 @@ pub(crate) fn left_out_rows(ui: &mut egui::Ui, out: &[crate::find_songs::LeftOut
     song_rows(ui, "find left out", LEFT_OUT_ROW, height, out.len(), |ui, at| {
         if let Some((title, why)) = out.get(at) {
             let note = crate::load::song_pair::no_words(*why);
-            SongRow { height: LEFT_OUT_ROW, indent: 0.0, title, note, ink: CARE, tick: None }.show(ui);
+            SongRow { height: LEFT_OUT_ROW, indent: 0.0, over: false, title, note, ink: CARE, tick: None }.show(ui);
         }
     });
     ui.add_space(12.0);
@@ -447,6 +450,8 @@ struct SongRow<'a> {
     height: f32,
     /// How far in its title starts.
     indent: f32,
+    /// It stands over others, for all of them: its title is heavier.
+    over: bool,
     title: &'a str,
     note: &'a str,
     ink: egui::Color32,
@@ -456,7 +461,7 @@ struct SongRow<'a> {
 impl SongRow<'_> {
     /// True when it was clicked.
     fn show(self, ui: &mut egui::Ui) -> bool {
-        let SongRow { height, indent, title, note, ink, tick } = self;
+        let SongRow { height, indent, over, title, note, ink, tick } = self;
         let width = ui.available_width();
         let sense = if tick.is_some() { Sense::click() } else { Sense::hover() };
         let (place, response) = ui.allocate_exact_size(vec2(width, height), sense);
@@ -465,7 +470,14 @@ impl SongRow<'_> {
         let noted = parts::lines_at_most(ui, note, FontId::proportional(12.0), ink, (room * 0.62, 16.0), 1);
         let beside = if note.is_empty() { 0.0 } else { noted.size().x + 12.0 };
         let title_ink = if tick.is_none() && indent > 0.0 { TEXT_FAINT } else { TEXT };
-        let named = parts::lines_at_most(ui, title, FontId::proportional(12.5), title_ink, (room - beside, 18.0), 1);
+        let named = parts::lines_at_most(
+            ui,
+            title,
+            if over { semibold(12.5) } else { FontId::proportional(12.5) },
+            title_ink,
+            (room - beside, 18.0),
+            1,
+        );
         let cut = named.elided || noted.elided;
         let painter = ui.painter();
         if let Some((ticked, _)) = tick {
@@ -547,7 +559,7 @@ fn choose_lists(ui: &mut egui::Ui, state: &mut Card, mut choosing: Choosing, hei
         let hint = t("quickhelp.find.list", "Brings the playlist in with its songs while it is ticked.");
         let ink = if found.missing > 0 { CARE } else { TEXT_FAINT };
         let tick = Some((ticked, hint));
-        if (SongRow { height: SONG_ROW, indent: 30.0, title: &title, note: &note, ink, tick }).show(ui) {
+        if (SongRow { height: SONG_ROW, indent: 30.0, over: false, title: &title, note: &note, ink, tick }).show(ui) {
             change = Some((vec![list], !ticked));
         }
     });
@@ -590,11 +602,17 @@ pub(crate) fn choose_songs(ui: &mut egui::Ui, state: &mut Card, height: f32) {
         &mut choosing.query,
     );
     let mut change: Option<(Vec<u64>, bool)> = None;
-    let shown = choosing.shown(&source.listed);
+    let mut library: Option<(Arc<str>, bool)> = None;
+    // Every song there is, so the libraries left out too.
+    let every = clicked == Some(1) && choosing.query.trim().is_empty();
+    let shown = state.choosing_rows(&mut choosing);
     if let Some(0 | 1) = clicked {
-        let new = shown.iter().filter_map(|at| match source.listed.get(*at)?.is {
-            Is::New(song) => Some(song),
-            _ => None,
+        let new = shown.iter().filter_map(|row| match row {
+            ChoosingRow::Song(at) => match source.listed.get(*at)?.is {
+                Is::New(song) => Some(song),
+                _ => None,
+            },
+            ChoosingRow::Library { .. } => None,
         });
         change = Some((new.collect(), clicked == Some(1)));
     }
@@ -602,8 +620,34 @@ pub(crate) fn choose_songs(ui: &mut egui::Ui, state: &mut Card, height: f32) {
         note(ui, t("settings.find.none_match", "No title has these words."));
     }
     song_rows(ui, "find choosing songs", SONG_ROW, height, shown.len(), |ui, at| {
-        let Some(Listed { title, is }) = shown.get(at).and_then(|at| source.listed.get(*at)) else { return };
-        let row = |note, ink, tick| SongRow { height: SONG_ROW, indent: 30.0, title, note, ink, tick };
+        let at = match shown.get(at) {
+            Some(ChoosingRow::Song(at)) => *at,
+            Some(ChoosingRow::Library { name, new, ticked }) => {
+                let note = tf(
+                    "settings.find.choosing",
+                    "{n} of {all} new songs ticked",
+                    &[("n", &crate::i18n::count(*ticked as u64)), ("all", &crate::i18n::count(*new as u64))],
+                );
+                let hint = t("quickhelp.find.library", "Brings this library\u{2019}s new songs in while it is ticked.");
+                let tick = (*new > 0).then_some((*ticked > 0, hint));
+                let row = SongRow {
+                    height: SONG_ROW,
+                    indent: 30.0,
+                    over: true,
+                    title: name,
+                    note: &note,
+                    ink: TEXT_FAINT,
+                    tick,
+                };
+                if row.show(ui) {
+                    library = Some((name.clone(), *ticked > 0));
+                }
+                return;
+            }
+            None => return,
+        };
+        let Some(Listed { title, is, .. }) = source.listed.get(at) else { return };
+        let row = |note, ink, tick| SongRow { height: SONG_ROW, indent: 30.0, over: false, title, note, ink, tick };
         match *is {
             Is::New(song) => {
                 let ticked = !state.without.contains(&song);
@@ -615,7 +659,7 @@ pub(crate) fn choose_songs(ui: &mut egui::Ui, state: &mut Card, height: f32) {
             Is::Here => {
                 row(t("settings.find.song.here", "Already here"), TEXT_FAINT, None).show(ui);
             }
-            Is::Twice => {
+            Is::Twice(_) | Is::Left(_) => {
                 row(t("settings.find.song.twice", "Found twice, comes in once"), TEXT_FAINT, None).show(ui);
             }
             Is::Out(why) => {
@@ -625,8 +669,17 @@ pub(crate) fn choose_songs(ui: &mut egui::Ui, state: &mut Card, height: f32) {
     });
     if let Some((songs, ticked)) = change {
         state.tick_songs(&songs, ticked);
+        if every {
+            state.take_libraries_back(choosing.source);
+        }
         // Songs ticked are to come in, so their source is ticked too.
         if ticked && let Some(tick) = state.ticked.get_mut(choosing.source) {
+            *tick = true;
+        }
+    }
+    if let Some((library, out)) = library {
+        state.leave_library(choosing.source, &library, out);
+        if !out && let Some(tick) = state.ticked.get_mut(choosing.source) {
             *tick = true;
         }
     }
@@ -726,6 +779,7 @@ pub(crate) fn rows(ui: &mut egui::Ui, state: &mut Card, chosen: Option<&[usize]>
     let (first, end) = crate::studio::rows_in_view(&tops, view);
     ui.add_space(tops[first]);
     let mut clicked = None;
+    let mut back = None;
     for k in first..end {
         let at = index(k);
         let Some(source) = sources.get(at) else { continue };
@@ -734,8 +788,15 @@ pub(crate) fn rows(ui: &mut egui::Ui, state: &mut Card, chosen: Option<&[usize]>
         // How many of its new songs are ticked, said once some aren't.
         let left = if without.is_empty() { 0 } else { source.new.iter().filter(|song| without.contains(song)).count() };
         let lists_ticked = lists.iter().filter(|(source, _)| *source == at).count();
-        match source_row(ui, at, source, tick && left < source.fresh().max(1), can_tick, (left, lists_ticked)) {
+        // With every library in it left out, none of its songs are ticked either.
+        let all_out = source.fresh() == 0 && !source.libraries.out.is_empty();
+        let some = !all_out && left < source.fresh().max(1);
+        match source_row(ui, at, source, tick && some, can_tick, (left, lists_ticked)) {
             Some(RowClick::Tick) => {
+                if all_out {
+                    back = Some(at);
+                    ticked[at] = false;
+                }
                 // Every one of its songs was unticked by itself: the row ticks them all again.
                 if left > 0 && left == source.fresh() {
                     source.new.iter().for_each(|song| {
@@ -754,6 +815,9 @@ pub(crate) fn rows(ui: &mut egui::Ui, state: &mut Card, chosen: Option<&[usize]>
         heights.typical = height;
     }
     ui.add_space(tops[count] - tops[end]);
+    if let Some(at) = back {
+        state.take_libraries_back(at);
+    }
     clicked
 }
 
@@ -927,6 +991,7 @@ pub(crate) mod tests {
             listed: Vec::new(),
             playlists: Vec::new(),
             left: Vec::new(),
+            libraries: crate::find_songs::Libraries::default(),
             new: (0..songs.saturating_sub(here) as u64).map(|n| n + songs as u64 * 1000).collect(),
         }
     }
@@ -1059,13 +1124,13 @@ pub(crate) mod tests {
 
     /// A library of three new songs, one here, one twice and one that can't come.
     pub(crate) fn library() -> Source {
-        let song = |title: &str, is| Listed { title: title.to_owned(), is };
+        let song = |title: &str, is| Listed { title: title.to_owned(), is, library: None };
         Source {
             twice: 1,
             listed: vec![
                 song("Without Words", Is::Out(sp_model::NoWords::Missing)),
                 song("Harbour Song", Is::New(5000)),
-                song("Harbour Song", Is::Twice),
+                song("Harbour Song", Is::Twice(5000)),
                 song("Morning Light", Is::Here),
                 song("River Song", Is::New(5001)),
                 song("Zion Hill", Is::New(5002)),
@@ -1105,6 +1170,38 @@ pub(crate) mod tests {
         assert!(state.find_songs.choosing.is_none() && state.find_songs.brings_any());
         assert!(click(&mut state, "Import New Songs"));
         assert_eq!(state.find_songs.asks, [Ask::Import], "a playlist alone is enough");
+    }
+
+    /// The same songs in two libraries, Main and Youth.
+    pub(crate) fn two_libraries() -> Source {
+        let mut source = library_with_playlists();
+        for (at, song) in source.listed.iter_mut().enumerate() {
+            song.library = Some(if at < 4 { "Main" } else { "Youth" }.into());
+        }
+        source
+    }
+
+    #[test]
+    fn a_whole_library_is_left_out_with_one_press() {
+        let mut state = state_in(Phase::Before);
+        state.find_songs.phase = Phase::Found;
+        state.find_songs.add(two_libraries());
+        assert!(click(&mut state, "Choose Songs\u{2026}"));
+        assert!(click(&mut state, "Youth"));
+        assert_eq!(state.find_songs.new_ticked(), 1);
+        assert!(!click(&mut state, "River Song"), "its songs are put away");
+        assert!(click(&mut state, "Youth"));
+        assert_eq!(state.find_songs.new_ticked(), 3);
+        // Tick All brings back what was left out.
+        assert!(click(&mut state, "Youth") && click(&mut state, "Main"));
+        assert_eq!(state.find_songs.new_ticked(), 0);
+        assert!(click(&mut state, "Tick All"));
+        assert_eq!(state.find_songs.new_ticked(), 3);
+        // With both out, the source's own row brings them back.
+        assert!(click(&mut state, "Youth") && click(&mut state, "Main") && click(&mut state, "Done"));
+        assert!(!state.find_songs.brings_any());
+        assert!(click(&mut state, "Worship Program"));
+        assert_eq!((state.find_songs.new_ticked(), state.find_songs.chosen()), (3, vec![0]));
     }
 
     #[test]

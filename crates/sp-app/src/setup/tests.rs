@@ -660,6 +660,7 @@ fn source(name: &str, songs: usize) -> crate::find_songs::Source {
         listed: Vec::new(),
         playlists: Vec::new(),
         left: Vec::new(),
+        libraries: crate::find_songs::Libraries::default(),
     }
 }
 

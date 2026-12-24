@@ -185,6 +185,11 @@ fn listing(card: &find_songs::Card, ended: Ended) -> (String, serde_json::Value)
                 let lists = source.playlists.len();
                 text.push_str(&format!("\n      {lists} playlist{}", if lists == 1 { "" } else { "s" }));
             }
+            let libraries = source.library_counts();
+            if !libraries.is_empty() {
+                let each: Vec<String> = libraries.iter().map(|(name, new)| format!("{name} ({new} new)")).collect();
+                text.push_str(&format!("\n      libraries: {}", each.join(", ")));
+            }
             if let Some(caution) = source.notes() {
                 text.push_str(&format!("\n      {caution}"));
             }
@@ -199,6 +204,12 @@ fn listing(card: &find_songs::Card, ended: Ended) -> (String, serde_json::Value)
                 "new": source.fresh(),
                 "here": source.here,
                 "twice": source.twice,
+                "libraries": libraries
+                    .iter()
+                    .map(|(name, new)| {
+                        serde_json::json!({ "name": &**name, "new": new, "left_out": source.is_out(Some(name)) })
+                    })
+                    .collect::<Vec<_>>(),
                 "playlists": source
                     .playlists
                     .iter()
@@ -358,7 +369,8 @@ impl crate::App {
         }
         let Some(running) = self.running.as_ref() else { return Err("The window isn't open yet.".to_owned()) };
         let card = &running.home_state.find_songs;
-        let sources: Vec<Source> = chosen.iter().filter_map(|pick| card.sources.get(pick.source).cloned()).collect();
+        let mut sources: Vec<Source> =
+            chosen.iter().filter_map(|pick| card.sources.get(pick.source).cloned()).collect();
         if sources.is_empty() {
             return Err(t("settings.find.none_ticked", "Nothing ticked has songs new to your library.").to_owned());
         }
@@ -371,6 +383,11 @@ impl crate::App {
         let bringing = new.len();
         // The songs its playlists name come in whatever is ticked, by their keys there.
         let wanted: Vec<HashSet<String>> = chosen.iter().map(|pick| playlists_in::songs_of(&pick.lists)).collect();
+        for (source, wanted) in sources.iter_mut().zip(&wanted) {
+            if !source.libraries.out.is_empty() {
+                source.libraries.but.clone_from(wanted);
+            }
+        }
         let with_songs: Vec<bool> = chosen.iter().map(|pick| pick.songs).collect();
         let lists: VecDeque<(usize, playlists_in::Found)> = chosen
             .iter()
@@ -383,7 +400,7 @@ impl crate::App {
             .zip(&wanted)
             .map(|((source, pick), wanted)| {
                 let out = source.new.iter().filter(|song| without.contains(song)).count();
-                if pick.songs { source.songs - out } else { wanted.len() }
+                if pick.songs { source.songs.saturating_sub(out + source.passed_over()) } else { wanted.len() }
             })
             .sum();
         if bringing == 0 && lists.is_empty() {
@@ -417,7 +434,7 @@ impl crate::App {
                     for (at, source) in reading.iter().enumerate() {
                         let mut out = Vec::new();
                         let until = || stopping.load(Ordering::Relaxed);
-                        let (songs, problems) = find_songs::read_within(source, &until, &mut out, &mut room);
+                        let (mut songs, problems) = find_songs::read_within(source, &until, &mut out, &mut room);
                         if until() {
                             break;
                         }
@@ -427,6 +444,10 @@ impl crate::App {
                         // (Of a source that only gives playlists, what they miss is theirs to say.)
                         if with_songs[at] && !out.is_empty() {
                             let _ = tx.send(Taken::Out(out));
+                        }
+                        // A song that a library left out has too is taken from the one that comes.
+                        if !source.libraries.out.is_empty() {
+                            songs.sort_by_key(|(read, _)| source.is_out(read.library.as_deref()));
                         }
                         let ticked = |(read, path): &find_songs::ReadSong| {
                             read.key.as_ref().is_some_and(|key| wanted[at].contains(key))
@@ -855,13 +876,14 @@ impl crate::App {
     /// `songs find --undo [N]`: takes that import back, as Undo Import does (jobs too).
     pub(crate) fn ctl_songs_find(&mut self, args: &[String]) -> Result<Reply, String> {
         self.only_at_the_computer(crate::remote::policy::AtComputer::FindSongs)?;
-        const USAGE: &str = "songs find [--in FOLDER]…   |   songs find --import N…|NAME [--playlists]   |   songs find --report [N] [--names]   |   songs find --undo [N]";
+        const USAGE: &str = "songs find [--in FOLDER]…   |   songs find --import N…|NAME [--library NAME…] [--playlists]   |   songs find --report [N] [--names]   |   songs find --undo [N]";
         if let Some(reply) = self.ctl_import_report(args.get(2..).unwrap_or_default(), USAGE) {
             return reply;
         }
         let mut folders = Vec::new();
         let mut picked: Option<Vec<String>> = None;
         let mut with_lists = false;
+        let mut libraries: Vec<String> = Vec::new();
         let mut words = args.iter().skip(2).peekable();
         while let Some(word) = words.next() {
             match word.as_str() {
@@ -876,6 +898,15 @@ impl crate::App {
                     }
                     picked = Some(named);
                 }
+                "--library" if picked.is_some() => {
+                    let before = libraries.len();
+                    while let Some(next) = words.next_if(|next| !next.starts_with("--")) {
+                        libraries.push(next.clone());
+                    }
+                    if libraries.len() == before {
+                        return Err(USAGE.to_owned());
+                    }
+                }
                 "--playlists" if picked.is_some() => with_lists = true,
                 _ => return Err(USAGE.to_owned()),
             }
@@ -888,6 +919,7 @@ impl crate::App {
                 return Err("--import picks from the last search's list: run sp songs find --in FOLDER first, then sp songs find --import N.".to_owned());
             }
             let chosen = self.pick_found(&picked, with_lists)?;
+            let before = self.take_only_libraries(&chosen, &libraries)?;
             let job = self.start_job();
             match self.start_import(chosen, Some(job)) {
                 Ok(bringing) => Ok(Reply::with(
@@ -897,6 +929,10 @@ impl crate::App {
                 Err(problem) => {
                     self.jobs.retain(|(have, _)| *have != job);
                     self.last_job = None;
+                    // The window's ticks are as they were.
+                    if let (Some(running), Some((at, before))) = (self.running.as_mut(), before) {
+                        running.home_state.find_songs.leave_only(at, &before);
+                    }
                     Err(problem)
                 }
             }
@@ -1004,5 +1040,33 @@ impl crate::App {
         places.dedup();
         let lists = |at: usize| if with_lists { card.sources[at].playlists.clone() } else { Vec::new() };
         Ok(places.into_iter().map(|source| Pick { source, songs: true, lists: lists(source) }).collect())
+    }
+
+    /// Of the one source picked, only the libraries named come (all with none named). Gives the
+    /// source and the libraries of it that were left out before, for an import that can't start.
+    fn take_only_libraries(
+        &mut self,
+        chosen: &[Pick],
+        named: &[String],
+    ) -> Result<Option<(usize, HashSet<Arc<str>>)>, String> {
+        if named.is_empty() {
+            return Ok(None);
+        }
+        let [Pick { source: at, .. }] = chosen else {
+            return Err("--library names libraries in one source: give one number to --import.".to_owned());
+        };
+        let card = &mut self.running.as_mut().ok_or("The window isn't open yet.")?.home_state.find_songs;
+        let source = &card.sources[*at];
+        let names: Vec<String> = source.library_counts().iter().map(|(name, _)| name.to_string()).collect();
+        if names.is_empty() {
+            return Err(format!("{} is one library: leave --library out.", source.name));
+        }
+        let kept: HashSet<usize> =
+            named.iter().map(|name| crate::control::find("library", &names, name)).collect::<Result<_, _>>()?;
+        let out = names.iter().enumerate().filter(|(n, _)| !kept.contains(n));
+        let out: HashSet<Arc<str>> = out.map(|(_, name)| Arc::from(name.as_str())).collect();
+        let before = source.libraries.out.clone();
+        card.leave_only(*at, &out);
+        Ok(Some((*at, before)))
     }
 }

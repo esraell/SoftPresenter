@@ -45,6 +45,7 @@
   "quickhelp.find.tick_all": "Hakt alle neuen Lieder an, die die Liste zeigt.",
   "quickhelp.find.choose_done": "Zurück zu allem Gefundenen; die Haken bleiben.",
   "quickhelp.find.search_songs": "Zeigt nur die Lieder, deren Titel diese Wörter enthält.",
+  "quickhelp.find.library": "Die neuen Lieder dieser Bibliothek kommen dazu, solange sie angehakt ist.",
   "quickhelp.find.song": "Das Lied kommt dazu, solange es angehakt ist.",
   "quickhelp.fold": "Diesen Abschnitt auf- oder zuklappen.",
   "quickhelp.inspector.align_left": "Den Text am linken Rand des Felds ausrichten.",

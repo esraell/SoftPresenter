@@ -287,8 +287,10 @@ pub enum Is {
     New(u64),
     /// In the library already.
     Here,
-    /// A song before it in the source over again.
-    Twice,
+    /// A song before it in the source over again, by its import key's hash.
+    Twice(u64),
+    /// In a library of the source that is left out ([`Source::leave_out`]), and not in the app's.
+    Left(u64),
     /// It can't come, and why.
     Out(NoWords),
 }
@@ -298,6 +300,20 @@ pub enum Is {
 pub struct Listed {
     pub title: String,
     pub is: Is,
+    /// The library it is in there, when the source is another program's.
+    pub library: Option<Arc<str>>,
+}
+
+/// Which of the libraries in a source stay out: an old copy, say, or another group's.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Libraries {
+    /// Those left out, by name.
+    pub out: HashSet<Arc<str>>,
+    /// The songs of those that come all the same, by their keys there, as a playlist chosen names
+    /// them: set for an import.
+    pub but: HashSet<String>,
+    /// How many songs of each come only with the playlists ticked, for its row.
+    pub with_lists: Vec<(Arc<str>, usize)>,
 }
 
 /// A songbook, library or folder of song files found, as its dry run read it.
@@ -334,8 +350,10 @@ pub struct Source {
     /// Its songs new to the library, by their import key's hash, so songs new in two sources
     /// ticked together are counted once.
     pub new: Vec<u64>,
-    /// Every song in it, by title, with what it is to an import.
+    /// Every song in it, by its library there and its title, with what it is to an import.
     pub listed: Vec<Listed>,
+    /// Which of its libraries stay out.
+    pub libraries: Libraries,
     /// Its playlists, in its own order.
     pub playlists: Vec<playlists_in::Found>,
     /// What else is in it that doesn't come, a count of each kind.
@@ -353,7 +371,80 @@ impl Source {
                     .to_owned(),
             );
         }
+        if !self.libraries.out.is_empty() {
+            let mut out: Vec<&str> = self.libraries.out.iter().map(|name| &**name).collect();
+            out.sort_unstable();
+            all.push(tf("settings.find.libraries_out", "Left out: {names}", &[("names", &out.join(", "))]));
+        }
+        all.extend(self.libraries.with_lists.iter().map(|(library, songs)| {
+            tn(
+                "settings.find.with_lists",
+                *songs as u64,
+                "{n} song from {library} comes with your playlists",
+                "{n} songs from {library} come with your playlists",
+                &[("library", library)],
+            )
+        }));
         (!all.is_empty()).then(|| all.join(". "))
+    }
+
+    /// Its libraries, as its songs are listed, each with how many songs new to the app's; none when
+    /// there is only one.
+    pub fn library_counts(&self) -> Vec<(Arc<str>, usize)> {
+        let mut all: Vec<(Arc<str>, usize)> = Vec::new();
+        for song in &self.listed {
+            let Some(library) = &song.library else { continue };
+            let new = usize::from(matches!(song.is, Is::New(_) | Is::Left(_)));
+            match all.last_mut() {
+                Some((name, count)) if name == library => *count += new,
+                _ => all.push((library.clone(), new)),
+            }
+        }
+        if all.len() > 1 { all } else { Vec::new() }
+    }
+
+    /// Whether a song of this library in it (`None`: of none by name) is left out with it.
+    pub fn is_out(&self, library: Option<&str>) -> bool {
+        self.libraries.out.contains(library.unwrap_or(&self.name))
+    }
+
+    /// Whether an import passes over the song: its library is left out, and no playlist names it.
+    fn passes(&self, library: Option<&str>, key: &str) -> bool {
+        self.is_out(library) && !self.libraries.but.contains(key)
+    }
+
+    /// How many of its songs that can come are in libraries left out.
+    pub fn passed_over(&self) -> usize {
+        if self.libraries.out.is_empty() {
+            return 0;
+        }
+        let out = |song: &&Listed| !matches!(song.is, Is::Out(_)) && self.is_out(song.library.as_deref());
+        self.listed.iter().filter(out).count()
+    }
+
+    /// Leaves a library in it out, or takes it back in, and works out anew which songs are new: a
+    /// song that is in another library of it too comes from there.
+    pub fn leave_out(&mut self, library: &str, out: bool) {
+        if out {
+            self.libraries.out.insert(Arc::from(library));
+        } else {
+            self.libraries.out.remove(library);
+        }
+        self.new.clear();
+        self.twice = 0;
+        let mut seen = HashSet::new();
+        for song in &mut self.listed {
+            let (Is::New(hash) | Is::Twice(hash) | Is::Left(hash)) = song.is else { continue };
+            song.is = if song.library.as_ref().is_some_and(|library| self.libraries.out.contains(library)) {
+                Is::Left(hash)
+            } else if seen.insert(hash) {
+                self.new.push(hash);
+                Is::New(hash)
+            } else {
+                self.twice += 1;
+                Is::Twice(hash)
+            };
+        }
     }
 
     /// How many of its songs are new to the library.
@@ -366,9 +457,9 @@ impl Source {
         self.why.is_none() && !self.cloud && self.listed.len() > 1
     }
 
-    /// Whether it can be ticked: read, and with something new.
+    /// Whether it can be ticked: read, and with something new (in a library left out, too).
     pub fn can_import(&self) -> bool {
-        self.why.is_none() && !self.cloud && self.fresh() > 0
+        self.why.is_none() && !self.cloud && (self.fresh() > 0 || !self.libraries.out.is_empty())
     }
 }
 
@@ -445,22 +536,24 @@ impl Counted {
         let others = || other_keys.iter().map(key_hash);
         if known.keys.contains(&hash) || known.ids.contains(&song.id) || others().any(|key| known.keys.contains(&key)) {
             self.here += 1;
-            self.listed.push(Listed { title: song.title, is: Is::Here });
+            self.listed.push(Listed { title: song.title, is: Is::Here, library: None });
         } else if others().any(|key| self.seen.contains(&key)) || !self.seen.insert(hash) {
             self.twice += 1;
-            self.listed.push(Listed { title: song.title, is: Is::Twice });
+            self.listed.push(Listed { title: song.title, is: Is::Twice(hash), library: None });
         } else {
             self.new.push(hash);
-            self.listed.push(Listed { title: song.title, is: Is::New(hash) });
+            self.listed.push(Listed { title: song.title, is: Is::New(hash), library: None });
         }
         hash
     }
 
-    /// The songs listed: those that can't come first, to be seen, then all by their titles, small
-    /// letters and capitals as one.
+    /// The songs listed, library by library when they are in several: those that can't come first,
+    /// to be seen, then all by their titles, small letters and capitals as one.
     fn by_title(&mut self) -> Vec<Listed> {
         let mut listed = std::mem::take(&mut self.listed);
-        listed.sort_by_cached_key(|song| (!matches!(song.is, Is::Out(_)), song.title.to_lowercase()));
+        listed.sort_by_cached_key(|song| {
+            (song.library.clone(), !matches!(song.is, Is::Out(_)), song.title.to_lowercase())
+        });
         listed
     }
 }
@@ -938,6 +1031,7 @@ impl<'a> Walk<'a> {
                     listed: Vec::new(),
                     playlists: Vec::new(),
                     left: Vec::new(),
+                    libraries: Libraries::default(),
                 }))),
             }
         }
@@ -1096,6 +1190,7 @@ impl<'a> Walk<'a> {
                 listed: Vec::new(),
                 playlists: Vec::new(),
                 left: Vec::new(),
+                libraries: Libraries::default(),
             })));
         }
         // A file being read when the search is stopped (or runs out of time) is left part way,
@@ -1330,6 +1425,7 @@ fn songbook_sources(
         listed: Vec::new(),
         playlists: Vec::new(),
         left: Vec::new(),
+        libraries: Libraries::default(),
     };
     // Each songbook in it, in the order its songs come (looked up by name: a database may name
     // thousands), each song counted as it is made and let go, so the file's songs are never all
@@ -1383,6 +1479,9 @@ fn library_source(
     until: &dyn Fn() -> bool,
 ) -> Result<Source, Cut> {
     let mut counted = Counted::default();
+    let name = library_name(place, kind);
+    // As its songs come in: one in no library by name goes into the source's own.
+    let library_of = |library: Option<&str>| -> Option<Arc<str>> { Some(Arc::from(library.unwrap_or(&name))) };
     let (mut out, mut said) = (0, Vec::new());
     // Its songs by their keys there, for its playlists, which come after them.
     let mut keys: HashMap<String, u64> = HashMap::new();
@@ -1392,11 +1491,18 @@ fn library_source(
         Carried::Song(stored) => match stored.song {
             Ok(song) => {
                 let hash = counted.count(song, path, &[], known);
+                if let Some(listed) = counted.listed.last_mut() {
+                    listed.library = library_of(stored.library.as_deref());
+                }
                 keys.insert(stored.key, hash);
             }
             Err(why) => {
                 out += 1;
-                counted.listed.push(Listed { title: load::song_pair::title_words(&stored.title), is: Is::Out(why) });
+                counted.listed.push(Listed {
+                    title: load::song_pair::title_words(&stored.title),
+                    is: Is::Out(why),
+                    library: library_of(stored.library.as_deref()),
+                });
             }
         },
         Carried::Said(what) => said.push(what),
@@ -1441,7 +1547,7 @@ fn library_source(
         )
     });
     Ok(Source {
-        name: library_name(place, kind),
+        name,
         kind,
         place: place.clone(),
         path: path.to_owned(),
@@ -1457,6 +1563,7 @@ fn library_source(
         new: counted.new,
         playlists,
         left,
+        libraries: Libraries::default(),
     })
 }
 
@@ -1670,6 +1777,7 @@ fn folder_source(
         listed,
         playlists: Vec::new(),
         left: Vec::new(),
+        libraries: Libraries::default(),
     }))
 }
 
@@ -1724,6 +1832,9 @@ pub(crate) fn read_within(
                 if stop() {
                     break;
                 }
+                if source.passes(file.library.as_deref(), &file.key) {
+                    continue;
+                }
                 if file.cloud {
                     out.push((file.title, NoWords::InCloud));
                     continue;
@@ -1739,6 +1850,7 @@ pub(crate) fn read_within(
             problems
         }),
         Read::Library { at } => load::library::read_each(at, &stop, &mut |carried| match carried {
+            Carried::Song(stored) if source.passes(stored.library.as_deref(), &stored.key) => {}
             Carried::Song(stored) => match stored.song {
                 Ok(song) => {
                     let read = load::ImportedFile {
@@ -1769,7 +1881,7 @@ pub(crate) fn read_within(
     match read {
         Ok(cautions) => {
             if full.get() {
-                let missing = source.songs.saturating_sub(songs.len()).max(1);
+                let missing = source.songs.saturating_sub(source.passed_over() + songs.len()).max(1);
                 room.read_partly(source.name.clone(), missing, before == 0);
             }
             (songs, cautions)
@@ -1857,7 +1969,7 @@ pub fn row_words(source: &Source) -> (String, String, String) {
         tf("settings.find.unreadable", "Couldn\u{2019}t be read: {why}", &[("why", &why.words())])
     } else if source.cloud {
         t("settings.find.cloud", "In the cloud, not on this computer").to_owned()
-    } else if source.fresh() == 0 {
+    } else if !source.can_import() {
         t("settings.find.all_here", "Everything here is already in your library").to_owned()
     } else {
         let mut counts = tn("settings.find.new", source.fresh() as u64, "{n} new", "{n} new", &[]);
@@ -2034,6 +2146,19 @@ pub struct Choosing {
     /// The songs shown, by their places in the source's list, and the words they were found by.
     shown: Vec<usize>,
     shown_for: Option<String>,
+    /// The rows made of them ([`Card::choosing_rows`]), and the words and ticks they were made for.
+    rows: Vec<ChoosingRow>,
+    rows_for: Option<(String, u64)>,
+}
+
+/// A row of the songs to choose from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChoosingRow {
+    /// Over the songs of one of the source's libraries: its name, how many of its songs are new
+    /// and how many of those are ticked. One left out has none of its songs under it.
+    Library { name: Arc<str>, new: usize, ticked: usize },
+    /// A song, by its place in the source's list.
+    Song(usize),
 }
 
 impl Choosing {
@@ -2187,7 +2312,114 @@ impl Card {
                 self.lists.remove(&(source, *list));
             }
         }
+        self.count_with_lists(source);
         self.without_changed += 1;
+    }
+
+    /// Leaves a library of a source out, or takes it back in with every new song it has.
+    pub fn leave_library(&mut self, at: usize, library: &str, out: bool) {
+        let Some(source) = self.sources.get_mut(at) else { return };
+        source.leave_out(library, out);
+        if !out {
+            for song in source.listed.iter().filter(|song| song.library.as_deref() == Some(library)) {
+                if let Is::New(hash) = song.is {
+                    self.without.remove(&hash);
+                }
+            }
+        }
+        self.count_with_lists(at);
+        self.without_changed += 1;
+    }
+
+    /// Leaves out these libraries of a source, and no other.
+    pub fn leave_only(&mut self, at: usize, out: &HashSet<Arc<str>>) {
+        let Some(source) = self.sources.get(at) else { return };
+        let changed: Vec<(Arc<str>, bool)> = source
+            .library_counts()
+            .into_iter()
+            .map(|(name, _)| (out.contains(&name), name))
+            .filter(|(out, name)| *out != source.is_out(Some(name)))
+            .map(|(out, name)| (name, out))
+            .collect();
+        for (library, out) in changed {
+            self.leave_library(at, &library, out);
+        }
+    }
+
+    /// Takes back in every library of a source that is left out.
+    pub fn take_libraries_back(&mut self, at: usize) {
+        let out: Vec<Arc<str>> =
+            self.sources.get(at).map(|source| source.libraries.out.iter().cloned().collect()).unwrap_or_default();
+        for library in out {
+            self.leave_library(at, &library, false);
+        }
+    }
+
+    /// Counts the songs of a source's libraries left out that come all the same, as playlists
+    /// ticked name them.
+    fn count_with_lists(&mut self, at: usize) {
+        let Some(source) = self.sources.get_mut(at) else { return };
+        let mut come: Vec<(Arc<str>, usize)> = Vec::new();
+        if !source.libraries.out.is_empty() {
+            let ticked = self.lists.iter().filter(|(source, _)| *source == at);
+            let lists = ticked.filter_map(|(_, list)| source.playlists.get(*list));
+            let mut named: HashSet<u64> = lists.flat_map(|found| found.new.iter().copied()).collect();
+            // One that is in a library that comes, too, is not from the one left out.
+            for song in &source.new {
+                named.remove(song);
+            }
+            for song in &source.listed {
+                let (Is::Left(hash), Some(library)) = (song.is, &song.library) else { continue };
+                if !named.remove(&hash) {
+                    continue;
+                }
+                match come.last_mut() {
+                    Some((name, count)) if name == library => *count += 1,
+                    _ => come.push((library.clone(), 1)),
+                }
+            }
+        }
+        source.libraries.with_lists = come;
+    }
+
+    /// The rows of the songs to choose from: those whose titles hold the words looked for, each
+    /// library's under its name when the source has several. Made again only when the words or the
+    /// ticks change.
+    pub fn choosing_rows<'a>(&self, choosing: &'a mut Choosing) -> &'a [ChoosingRow] {
+        let made = |(query, changed): &(String, u64)| *query == choosing.query && *changed == self.without_changed;
+        if choosing.rows_for.as_ref().is_some_and(made) {
+            return &choosing.rows;
+        }
+        let Some(source) = self.sources.get(choosing.source) else { return &[] };
+        let libraries = source.library_counts();
+        let mut ticked: HashMap<&str, usize> = HashMap::new();
+        if !libraries.is_empty() {
+            for song in &source.listed {
+                if let (Some(library), Is::New(hash)) = (&song.library, song.is)
+                    && !self.without.contains(&hash)
+                {
+                    *ticked.entry(library).or_default() += 1;
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        let mut last: Option<&str> = None;
+        for at in choosing.shown(&source.listed) {
+            let library = source.listed[*at].library.as_deref();
+            if last != library
+                && let Some((name, new)) = libraries.iter().find(|(name, _)| Some(&**name) == library)
+            {
+                let ticked = ticked.get(&**name).copied().unwrap_or(0);
+                rows.push(ChoosingRow::Library { name: name.clone(), new: *new, ticked });
+                last = library;
+            }
+            if !source.is_out(library) {
+                rows.push(ChoosingRow::Song(*at));
+            }
+        }
+        choosing.rows = rows;
+        choosing.rows_for = Some((choosing.query.clone(), self.without_changed));
+        &choosing.rows
     }
 
     /// How many of a source's new songs are ticked.
@@ -2548,7 +2780,7 @@ pub(crate) mod tests {
             [
                 ("Without Words", Is::Out(NoWords::Missing)),
                 ("Harbour Song", Is::New(source.new[1])),
-                ("Harbour Song", Is::Twice),
+                ("Harbour Song", Is::Twice(source.new[1])),
                 ("river song", Is::New(source.new[0])),
                 ("Zion Hill", Is::Here),
             ]
@@ -2711,6 +2943,107 @@ pub(crate) mod tests {
             );
             assert_eq!((source.fresh(), unread), (1, source.playlists.is_empty()), "its song comes all the same");
         }
+    }
+
+    /// A folder library of two: Main, with a song of its own and one that is in the old copy too,
+    /// and the old copy, with that one, one here already and one of its own that a playlist names.
+    fn two_libraries() -> Card {
+        let song =
+            |title: &str, library: &str, is| Listed { title: title.to_owned(), is, library: Some(library.into()) };
+        let list = sp_model::carried::CarriedPlaylist { name: "Sunday".to_owned(), ..Default::default() };
+        let tree = Tree::new("two-libraries");
+        let file = tree.write("Songs/One.cho", b"{title: One}\n{start_of_verse}\nA line\n");
+        let mut found = search(at(&tree, &["Songs"]), Library::default(), Vec::new());
+        let source = Source {
+            name: "Church".to_owned(),
+            read: Read::Files(vec![file]),
+            songs: 5,
+            here: 1,
+            twice: 1,
+            listed: vec![
+                song("Harbour", "Main", Is::Twice(1)),
+                song("River", "Main", Is::New(2)),
+                song("Harbour", "Old copy", Is::New(1)),
+                song("Lantern", "Old copy", Is::New(3)),
+                song("Morning", "Old copy", Is::Here),
+            ],
+            new: vec![1, 3, 2],
+            playlists: vec![playlists_in::Found { list: Arc::new(list), new: vec![1, 3], missing: 0 }],
+            ..found.remove(0)
+        };
+        let mut card = Card::default();
+        card.add(source);
+        card
+    }
+
+    #[test]
+    fn a_whole_library_is_left_out_and_what_another_has_too_comes_from_there() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let mut card = two_libraries();
+            let counted = |name: &str, new: usize| (Arc::<str>::from(name), new);
+            assert_eq!(card.sources[0].library_counts(), [counted("Main", 1), counted("Old copy", 2)]);
+            card.leave_library(0, "Old copy", true);
+            let source = &card.sources[0];
+            assert_eq!((source.new.as_slice(), source.twice, source.passed_over()), (&[1, 2][..], 0, 3));
+            assert_eq!(source.listed[0].is, Is::New(1), "from the one that comes");
+            assert_eq!((card.new_ticked(), source.notes().as_deref()), (2, Some("Left out: Old copy")));
+            // A playlist's songs come all the same, and the row says from where: only the one
+            // that no library that comes has.
+            card.tick_lists(0, &[0], true);
+            assert_eq!(card.new_ticked(), 3);
+            assert_eq!(
+                card.sources[0].notes().unwrap(),
+                "Left out: Old copy. 1 song from Old copy comes with your playlists"
+            );
+            card.tick_lists(0, &[0], false);
+            // With both out nothing comes, and the row can still take them back.
+            card.leave_library(0, "Main", true);
+            assert_eq!((card.new_ticked(), card.songs_chosen(0), card.sources[0].can_import()), (0, false, true));
+            card.take_libraries_back(0);
+            assert_eq!((card.new_ticked(), card.sources[0].notes()), (3, None));
+        });
+    }
+
+    #[test]
+    fn the_songs_to_choose_from_are_under_their_libraries_names() {
+        let mut card = two_libraries();
+        let mut choosing = Choosing::of(0);
+        let library = |name: &str, new, ticked| ChoosingRow::Library { name: name.into(), new, ticked };
+        let song = ChoosingRow::Song;
+        assert_eq!(
+            card.choosing_rows(&mut choosing),
+            [library("Main", 1, 1), song(0), song(1), library("Old copy", 2, 2), song(2), song(3), song(4)]
+        );
+        // Unticked by itself, the count says so; left out, the library is one row.
+        card.tick_songs(&[3], false);
+        assert!(card.choosing_rows(&mut choosing).contains(&library("Old copy", 2, 1)));
+        card.leave_library(0, "Old copy", true);
+        let rows = card.choosing_rows(&mut choosing);
+        assert_eq!(rows, [library("Main", 2, 2), song(0), song(1), library("Old copy", 2, 0)]);
+        // Only the names over what the words looked for find.
+        choosing.query = "river".to_owned();
+        assert_eq!(card.choosing_rows(&mut choosing), [library("Main", 2, 2), song(1)]);
+        // Back in, with every song it has.
+        card.leave_library(0, "Old copy", false);
+        assert!(card.without.is_empty());
+        // One library has no name over it.
+        let one = &mut card.sources[0];
+        one.listed.iter_mut().for_each(|song| song.library = Some("Main".into()));
+        assert!(one.library_counts().is_empty());
+    }
+
+    #[test]
+    fn an_import_passes_over_a_library_left_out_but_for_the_songs_its_playlists_name() {
+        let tree = load::pro_library::tests::library("pro-library-left-out");
+        let mut found = search(at(&tree, &["Church"]), Library::default(), Vec::new());
+        let source = &mut found[0];
+        source.leave_out("Youth", true);
+        let titles = |source: &Source| -> Vec<String> {
+            read_again(source, &|| false, &mut Vec::new()).0.into_iter().map(|(read, _)| read.song.title).collect()
+        };
+        assert_eq!((source.fresh(), titles(source)), (1, vec!["Lantern Song".to_owned()]));
+        source.libraries.but.insert("Youth/Harbour Lights.pro".to_owned());
+        assert_eq!(titles(source), ["Lantern Song", "Harbour Lights"]);
     }
 
     #[test]

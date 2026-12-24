@@ -326,6 +326,8 @@
   "settings.find.lists_out": ["{n} Ablauf wurde nicht übernommen.", "{n} Abläufe wurden nicht übernommen."],
   "settings.find.choose_lists": "Abläufe wählen…",
   "settings.find.search_lists": "In den Abläufen suchen",
+  "settings.find.libraries_out": "Ausgelassen: {names}",
+  "settings.find.with_lists": ["{n} Lied aus {library} kommt mit deinen Abläufen mit", "{n} Lieder aus {library} kommen mit deinen Abläufen mit"],
   "settings.find.words_only": "Wie die Lieder aussahen und ihre Bilder werden nicht übernommen",
   "settings.import_report.lists.missing": ["{n} Lied der Abläufe ist nicht in deiner Bibliothek. Sein Platz bleibt mit dem Titel erhalten.", "{n} Lieder der Abläufe sind nicht in deiner Bibliothek. Ihre Plätze bleiben mit den Titeln erhalten."],
   "settings.import_report.lists.by_name": ["{n} Lied der Abläufe wurde nur am Namen seiner Datei erkannt. Prüfe, ob es das richtige ist.", "{n} Lieder der Abläufe wurden nur an den Namen ihrer Dateien erkannt. Prüfe, ob es die richtigen sind."],

@@ -701,7 +701,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   title, those that can't come first, each new one with a tick, the others saying why not ("Already
   here", "Found twice, comes in once", "its words are empty"), with a field to search the titles,
   how many are ticked, Tick All and Untick All (of the songs shown) and Done. A song unticked stays
-  out of every source it is in. A library with playlists has Choose Playlists… too, none of them
+  out of every source it is in. When a source has several libraries (ProPresenter keeps each in a
+  folder of its own), its songs stand under their libraries' names, each name with a tick of its own
+  and how many of its new songs are ticked: one press leaves a whole library out, an old copy or
+  another group's, and its songs go from the list until the next press takes them back. A song that
+  is in another of them too then comes from there. The row names what is left out, and says how many
+  songs of it come all the same because a playlist ticked has them ("23 songs from Youth come with
+  your playlists"). `sp songs find --import N --library NAME…` takes only the libraries named. A
+  library with playlists has Choose Playlists… too, none of them
   ticked: each with the folders it is in there, its day, how many items it has and how many of its
   songs come. One ticked comes in with its songs, ticked or not, as a new playlist after
   the others, never in place of one of the same name ("Sunday (2)"); the playlist in front stays in

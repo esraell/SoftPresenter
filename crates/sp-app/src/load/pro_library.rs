@@ -309,6 +309,32 @@ pub(crate) mod tests {
         tree
     }
 
+    /// Testing aid: `SP_WRITE_SAMPLE_LIBRARY=<folder>` writes a library of three folders of songs
+    /// (one an old copy of another) and that playlist into its `Documents/Church`, to try the app
+    /// with: `SOFTPRESENTER_FIND_SONGS_HOME=<folder>`.
+    #[test]
+    #[ignore = "writes a sample library to try the app with; needs SP_WRITE_SAMPLE_LIBRARY"]
+    fn write_the_sample_library() {
+        let Some(folder) = std::env::var_os("SP_WRITE_SAMPLE_LIBRARY") else { return };
+        let church = PathBuf::from(folder).join("Documents/Church");
+        assert!(!church.exists(), "{} is there already", church.display());
+        let titled = |title: &str| titled_song_showing(title, &[]);
+        let files = [
+            ("Libraries/Main/Lantern Song.pro", document()),
+            ("Libraries/Main/River Song.pro", titled("River Song")),
+            ("Libraries/Main old copy/River Song.pro", titled("River Song")),
+            ("Libraries/Main old copy/Winter Song.pro", titled("Winter Song")),
+            ("Libraries/Youth/Harbour Lights.pro", titled("Harbour Lights")),
+            ("Libraries/Youth/Morning Light.pro", titled("Morning Light")),
+            ("Playlists/Library", sunday()),
+        ];
+        for (file, bytes) in files {
+            let file = church.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, bytes).unwrap();
+        }
+    }
+
     fn read(tree: &Tree) -> Vec<Carried> {
         let mut all = Vec::new();
         crate::load::library::read_each(&tree.0.join("Church"), &|| false, &mut |carried| all.push(carried))
