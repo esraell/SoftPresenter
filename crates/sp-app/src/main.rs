@@ -13819,6 +13819,9 @@ impl App {
     /// songs the library has already. Songs go into `library`, if one is named.
     fn open_pack(&mut self, path: PathBuf, asked: pack_look::Asked, library: Option<Uuid>) -> pack_keep::Step {
         use pack_keep::Step::Done;
+        if self.quitting.is_some() {
+            return Done(Err(bringing::SONGS_AT_QUIT.to_owned()));
+        }
         let Some(dir) = bible_store::data_dir() else {
             return Done(Err(
                 crate::i18n::t("notices.no_library_folder", "Could not find the library folder.").to_owned()
@@ -14186,6 +14189,8 @@ impl App {
                     Ok(said) => done.packs.push(said),
                     Err(problem) => done.problems.push(problem),
                 }
+            } else if self.quitting.is_some() && (*slides || deck::is_presentation_file(path)) {
+                done.problems.push(bringing::SLIDES_AT_QUIT.to_owned());
             } else if deck::is_presentation_file(path) {
                 let deck_to = next_deck_to();
                 let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -14865,6 +14870,11 @@ impl App {
     /// As [`App::start_deck`], with the playlist the presentation goes into too, once made, if
     /// `to` names one (it was dropped on it). For a command, gives its job.
     fn start_deck_to(&mut self, source: deck::Source, to: &SongsTo) -> Option<u64> {
+        // (Pictures chosen in the window: an import has looked already, `start_decks`.)
+        if self.quitting.is_some() {
+            self.say_trouble(bringing::SLIDES_AT_QUIT.to_owned());
+            return None;
+        }
         let (key, name) = (source.key(), source.name());
         if !self.decks.is_busy(&key) {
             match &to.playlist {
@@ -19397,8 +19407,7 @@ impl App {
         // A picture still being copied doesn't come: said at the next start, which also clears away
         // what is left of one cut short.
         // Nor do the songs of an import that aren't in the library yet.
-        let lost = self.stop_all_coming();
-        self.with_state(|state| state.pictures_lost.extend(lost));
+        self.let_nothing_come();
         // Whether anything was on the screens as the quit began: a newer version goes in at quit
         // only if not.
         self.updates_at_quit_begin();
@@ -19434,10 +19443,20 @@ impl App {
         }
     }
 
+    /// Nothing more comes in, and what was still coming is said at the next start (`stop_all_coming`).
+    fn let_nothing_come(&mut self) {
+        let lost = self.stop_all_coming();
+        if !lost.is_empty() {
+            self.with_state(|state| state.pictures_lost.extend(lost));
+        }
+    }
+
     /// What was changed since the quit began: the window and `sp` still answer while it waits, and the
     /// saves the loop makes a moment after a change don't come any more (`pass`). Songs and themes, the
     /// small choices, the lists and the settings files are handed over as they are now.
     fn hand_over_since(&mut self) {
+        // An import, a picture or a songbook asked for meanwhile doesn't come, and whoever asked is told.
+        self.let_nothing_come();
         if !self.unsaved.is_empty() || !self.themes_unsaved.is_empty() {
             self.save_unsaved();
         }

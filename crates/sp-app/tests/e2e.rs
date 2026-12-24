@@ -16038,6 +16038,38 @@ fn a_songbook_isnt_removed_once_the_app_is_quitting() {
     copy.quit().assert_clean(&run);
 }
 
+/// Songs, slides and packs asked for while a quit waits for the library's folder don't come in, and
+/// whoever asked is told so.
+#[test]
+fn an_import_asked_for_while_the_app_quits_is_told_that_it_does_not_come() {
+    let name = "an_import_asked_for_while_the_app_quits_is_told_that_it_does_not_come";
+    let Some(run) = Run::new(name) else { return };
+    let files = ["Late.txt", "Late.pptx", "Late.sppack"].map(|file| run.file(file));
+    for file in &files {
+        std::fs::write(file, song_text(&[("Verse 1", "Asked for too late")])).expect("a file");
+    }
+    // Slow to write, so the quit waits long enough for all three to be asked for.
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_WRITES", "1500")]);
+    let from = run.log().len();
+    for title in ["Amber", "Birch", "Cedar", "Damson"] {
+        copy.ok(&["song", "new", title, "--words", "New words"]);
+    }
+    copy.sp(&["menu", "Quit"]);
+    wait_for_log(&run, from, "files to be written before quitting", Duration::from_secs(30));
+    for file in &files {
+        let reply = copy.sp(&["song", "import", &file.to_string_lossy(), "--wait"]);
+        assert!(!reply.ok && reply.text.contains("SoftPresenter is quitting"), "{reply:?}{}", run.context());
+    }
+    copy.wait_for_quit(QUIT_WITHIN).assert_clean(&run);
+    // The next start opens the roads again.
+    let copy = run.start(&[]);
+    let have = titles(&copy);
+    assert!(have.iter().any(|title| title == "Damson") && !have.iter().any(|title| title == "Late"), "{have:?}");
+    copy.ok(&["song", "import", &files[0].to_string_lossy(), "--wait"]);
+    assert!(titles(&copy).iter().any(|title| title == "Late"), "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// A free songbook's song with words typed in Edit Words, open or left there without Done, stays
 /// when the songbook is removed, and the words are in it after a quit.
 #[test]

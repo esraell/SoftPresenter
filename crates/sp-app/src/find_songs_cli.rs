@@ -353,6 +353,9 @@ impl crate::App {
     /// Starts bringing in these of the card's sources: read again on a thread of their own, their
     /// songs taken in a slice at a time (see `tick_find_songs`), and then their playlists chosen.
     fn start_import(&mut self, chosen: Vec<Pick>, job: Option<u64>) -> Result<usize, String> {
+        if self.quitting.is_some() {
+            return Err(crate::bringing::SONGS_AT_QUIT.to_owned());
+        }
         if self.finding.importing.is_some() {
             return Err(t("settings.find.importing_already", "Songs are being brought in already.").to_owned());
         }

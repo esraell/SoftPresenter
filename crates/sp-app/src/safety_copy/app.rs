@@ -207,7 +207,7 @@ pub fn on_screen() -> OnScreen {
 }
 
 /// Testing aid: SOFTPRESENTER_SAFETY_SHOW=<state> shows made-up copies in a test copy (one with
-/// `SOFTPRESENTER_DATA`) only, for pictures: `some` (three copies, and 1.1.0 before this version),
+/// `SOFTPRESENTER_DATA`) only, for pictures: `some` (four copies, and 1.1.0 before this version),
 /// `live` (a song on the screens), `none`, `downloading`, `copying`, `not-copied`, `failed`,
 /// `system` (Linux's command), `page` (a copy that can't replace itself), `said` (the notices
 /// after a copy was put back, and while one is made at quit), and `quitting` (as while a quit waits
