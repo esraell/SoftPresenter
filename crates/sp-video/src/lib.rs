@@ -977,10 +977,10 @@ impl Engine {
     /// player gives them as the file has them. FFmpeg is asked for them steadily.
     fn gives_pictures_as_filed(&self) -> bool {
         #[cfg(target_os = "macos")]
-        if matches!(self, Engine::System(_)) {
-            return true;
-        }
-        false
+        let as_filed = matches!(self, Engine::System(_));
+        #[cfg(not(target_os = "macos"))]
+        let as_filed = false;
+        as_filed
     }
 
     /// Its pictures a second, as the file says (0 when it doesn't, or FFmpeg hasn't said yet).
