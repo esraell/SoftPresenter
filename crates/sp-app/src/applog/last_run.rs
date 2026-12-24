@@ -40,7 +40,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
@@ -70,6 +70,9 @@ static OPENED: AtomicBool = AtomicBool::new(false);
 static DRAWN_WITH: Mutex<Option<DrawnWith>> = Mutex::new(None);
 /// How long, at most, the start waits to be told how the last one ended.
 const TELL_WITHIN: Duration = Duration::from_secs(2);
+/// How long, at most, a start tries again for a file in use before it takes it for another copy's
+/// ([`until`]): the start waits for the answer meanwhile, so well within [`TELL_WITHIN`].
+const TRY_FOR: Duration = Duration::from_millis(500);
 
 /// Notes, when it goes, that the app quit: kept by `main` for as long as the app runs. One that
 /// goes as a panic unwinds leaves the file, which says the run crashed.
@@ -118,7 +121,7 @@ pub fn begin(quiet: bool, may_try_software: bool) -> Running {
         };
         // Told before this run is written in the file, and to nobody if the wait is over.
         let tell = move |told| tell.send(told).is_ok();
-        match begin_in(&folder, &this, computer_started, tell) {
+        match begin_in(&folder, &this, until(Instant::now() + TRY_FOR), computer_started, tell) {
             Begun::Held(file, said) => {
                 if let Some(said) = said {
                     super::event("start", &said);
@@ -307,21 +310,47 @@ impl Told {
     }
 }
 
-/// Opens the file in `folder` (made if it isn't there), takes it if no other copy holds it, tells
+/// Waits a moment before the file is tried again; `false`, at once, when `end` has come.
+fn until(end: Instant) -> impl FnMut() -> bool {
+    move || {
+        let left = end.saturating_duration_since(Instant::now());
+        std::thread::sleep(left.min(Duration::from_millis(20)));
+        !left.is_zero()
+    }
+}
+
+/// Opens the file in `folder` (made if it isn't there) and takes it. In use, it is opened anew and
+/// tried again for as long as `again` says: a copy that is just quitting removes it, and a program
+/// started by a run before this one may hold it for a moment more.
+fn open_in(folder: &Path, mut again: impl FnMut() -> bool) -> Result<File, Begun> {
+    loop {
+        let opened = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(folder.join(NAME));
+        let Ok(file) = opened else { return Err(Begun::Failed) };
+        if take(&file) {
+            return Ok(file);
+        }
+        drop(file);
+        if !again() {
+            return Err(Begun::InUse);
+        }
+    }
+}
+
+/// Takes the file in `folder` if no other copy holds it (`again`: [`open_in`]), tells
 /// how many starts in a row up to the last didn't finish and what this one draws with (`tell`,
 /// which says whether it was still waited for), says how the run that left it ended, and
 /// writes this run in it. `computer_started` is asked only of a start that may have crashed.
 fn begin_in(
     folder: &Path,
     this: &This<'_>,
+    again: impl FnMut() -> bool,
     computer_started: impl FnOnce() -> Option<i64>,
     tell: impl FnOnce(Told) -> bool,
 ) -> Begun {
-    let opened = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(folder.join(NAME));
-    let Ok(mut file) = opened else { return Begun::Failed };
-    if !take(&file) {
-        return Begun::InUse;
-    }
+    let mut file = match open_in(folder, again) {
+        Ok(file) => file,
+        Err(why) => return why,
+    };
     let mut left = Vec::new();
     let _ = (&file).take(READ_AT_MOST as u64).read_to_end(&mut left);
     let left = Left::read(&String::from_utf8_lossy(&left));
@@ -605,17 +634,17 @@ mod tests {
         folder: &Path,
         this: &This<'_>,
         computer_started: Option<i64>,
-        mut tell: impl FnMut(Told) -> bool,
+        tell: impl FnOnce(Told) -> bool,
     ) -> (File, Option<String>) {
-        let end = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            match begin_in(folder, this, || computer_started, &mut tell) {
-                Begun::Held(file, said) => return (file, said),
-                Begun::InUse if std::time::Instant::now() < end => std::thread::sleep(Duration::from_millis(5)),
-                Begun::InUse => panic!("the file was in use for 10 seconds"),
-                Begun::Failed => panic!("the file couldn't be made"),
-            }
+        match begin_in(folder, this, until(long_enough()), || computer_started, tell) {
+            Begun::Held(file, said) => (file, said),
+            Begun::InUse => panic!("the file was in use for 10 seconds"),
+            Begun::Failed => panic!("the file couldn't be made"),
         }
+    }
+
+    fn long_enough() -> Instant {
+        Instant::now() + Duration::from_secs(10)
     }
 
     /// The start: the file held, and what the log said of the last run.
@@ -877,7 +906,10 @@ mod tests {
         let folder = folder("late");
         std::fs::write(folder.join(NAME), "unfinished 1\nstarting\ncrashed\n").unwrap();
         let run = this("1.1.0", at("2026-12-23T10:00:00+01:00"));
-        assert!(matches!(begin_in(&folder, &run, || None, |told| !told.software), Begun::Held(..)));
+        assert!(matches!(
+            begin_in(&folder, &run, until(long_enough()), || None, |told| !told.software),
+            Begun::Held(..)
+        ));
         let note = std::fs::read_to_string(folder.join(NAME)).unwrap();
         assert!(note.contains("unfinished 2\n") && !note.contains("software"), "{note}");
         let _ = std::fs::remove_dir_all(&folder);
@@ -954,15 +986,59 @@ mod tests {
         assert!(Left::read("starting\n").unwrap().starting_now(&started).is_none(), "no time to go by");
     }
 
+    /// The copy before is still quitting as this one starts: its file is tried again, and taken once
+    /// it is let go.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_in_use_for_a_moment_is_tried_again_and_taken() {
+        let folder = folder("moment");
+        let mut first = Some(start(&folder, "2026-11-26T10:15:00+01:00").0);
+        let mut wait = until(long_enough());
+        let again = || {
+            if let Some(first) = first.take() {
+                end(first, &folder.join(NAME), &[]);
+            }
+            wait()
+        };
+        let run = this("0.9.0-dev.8", at("2026-11-26T10:16:00+01:00"));
+        let Begun::Held(file, said) = begin_in(&folder, &run, again, || None, |_| true) else {
+            panic!("it was let go");
+        };
+        assert!(first.is_none(), "it was in use at first");
+        assert_eq!(said, None, "the one before had quit");
+        let noted = std::fs::read_to_string(folder.join(NAME)).unwrap();
+        assert!(noted.contains("0.9.0-dev.8"), "this run's own file: {noted}");
+        end(file, &folder.join(NAME), &[]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The waiting ends when its time has come, well before the start stops waiting to be told.
+    #[test]
+    fn a_file_in_use_is_not_tried_for_longer_than_the_start_waits() {
+        assert!(TRY_FOR < TELL_WITHIN);
+        assert!(!until(Instant::now())(), "its time has come");
+        let mut wait = until(Instant::now() + Duration::from_millis(50));
+        // Each wait but the last is at least a moment long, so it ends after a few.
+        assert!((0..1000).any(|_| !wait()), "it comes to an end");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_second_copy_on_the_same_folder_leaves_the_first_ones_file_alone() {
         let folder = folder("two");
         let other = self::folder("two-other");
         let (first, _) = start(&folder, "2026-11-26T10:15:00+01:00");
+        // Tried once more, and still held.
+        let mut more = true;
         assert!(
             matches!(
-                begin_in(&folder, &this("0.9.0-dev.99", ZonedDateTime::now()), || None, |_| panic!("nothing is told")),
+                begin_in(
+                    &folder,
+                    &this("0.9.0-dev.99", ZonedDateTime::now()),
+                    || std::mem::take(&mut more),
+                    || None,
+                    |_| panic!("nothing is told")
+                ),
                 Begun::InUse
             ),
             "the first copy holds it"

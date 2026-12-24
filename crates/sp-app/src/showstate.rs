@@ -608,13 +608,15 @@ impl Listener {
 /// Watches the timers for the moments the clock makes: a countdown reaching zero (or a count up
 /// its end), and one that may run over going past it. Each is said once, until the timer is
 /// back before it. A countdown to a time of day started after that time reached nothing: it is
-/// said the next time the time comes.
+/// said the next time the time comes; so is one given a time just past, or days
+/// of the week whose time that day is past, while it runs.
 #[derive(Default)]
 pub struct TimerWatch {
     zero: HashSet<Uuid>,
     over: HashSet<Uuid>,
-    /// The countdowns to a time of day seen running with time left since they were started.
-    counting: HashSet<Uuid>,
+    /// The countdowns to a time of day seen running with time left since they were started, each
+    /// with the time it counted down to and its days (with days it counts within its day only).
+    counting: HashSet<(Uuid, crate::timers::Kind, crate::timers::Days)>,
 }
 
 impl TimerWatch {
@@ -641,7 +643,8 @@ impl TimerWatch {
         };
         self.zero.retain(|id| timers.iter().any(|timer| timer.id == *id));
         self.over.retain(|id| timers.iter().any(|timer| timer.id == *id));
-        self.counting.retain(|id| timers.iter().any(|timer| timer.id == *id && timer.running()));
+        let counts = |timer: &crate::timers::Timer| (timer.id, timer.kind, timer.days);
+        self.counting.retain(|counted| timers.iter().any(|timer| counts(timer) == *counted && timer.running()));
         for timer in timers {
             let value = timer.value(now, into_day);
             let (at_zero, past) = match timer.kind {
@@ -651,9 +654,9 @@ impl TimerWatch {
             };
             let to_a_time = matches!(timer.kind, Kind::CountdownTo { .. });
             if to_a_time && timer.running() && !at_zero {
-                self.counting.insert(timer.id);
+                self.counting.insert(counts(timer));
             }
-            let reached = !to_a_time || self.counting.contains(&timer.id);
+            let reached = !to_a_time || self.counting.contains(&counts(timer));
             if !at_zero {
                 self.zero.remove(&timer.id);
                 self.over.remove(&timer.id);
@@ -739,6 +742,58 @@ mod tests {
         let sundays = crate::timers::Days::read(&["sunday".to_owned()]).unwrap();
         let weekly = Timer { days: sundays, ..to(10) };
         assert_eq!(said(weekly, 9 * hour, &[0, hour, 13 * hour]), (vec![zero(hour)], Some(15 * hour)));
+    }
+
+    /// A countdown given another time while it runs reaches that one, if it is still to come; one
+    /// just past was never counted down to.
+    #[test]
+    fn a_running_countdown_set_to_a_time_just_past_reaches_nothing() {
+        use crate::timers::{Kind, Timer};
+        let eleven = 11 * 3600;
+        let to = |hour, minute| Kind::CountdownTo { hour, minute, second: 0 };
+        // What is said when the time is changed at 11:00 from 11:30 to `kind`, looked at then and a
+        // second after `kind`'s time.
+        let said = |kind: Kind, allow_overrun: bool, later: u32| {
+            let began = Instant::now();
+            let mut timer = Timer { kind: to(11, 30), allow_overrun, ..Timer::new("To".into()) };
+            timer.start(began);
+            let mut watch = TimerWatch::default();
+            let mut heard = Vec::new();
+            let mut look = |timer: &Timer, after: u32| {
+                let now = began + Duration::from_secs(u64::from(after));
+                watch.look_and_say(std::slice::from_ref(timer), now, eleven + after, &mut |event, _| {
+                    heard.push(event.to_owned());
+                });
+            };
+            look(&timer, 0);
+            assert!(!timer.set_kind(kind, eleven), "it goes on running");
+            for after in [0, 1, later] {
+                look(&timer, after);
+            }
+            heard
+        };
+        for allow_overrun in [false, true] {
+            assert!(said(to(10, 58), allow_overrun, 60).is_empty(), "two minutes past already");
+        }
+        assert_eq!(said(to(11, 5), false, 300), ["timer.zero"], "still to come");
+    }
+
+    /// At 10:30 PM a countdown to 10:00 AM counts to tomorrow's. Given days it stands at zero, its
+    /// time that day being past: it reached nothing.
+    #[test]
+    fn a_running_countdown_given_days_after_its_time_that_day_reaches_nothing() {
+        use crate::timers::{Days, Kind, Timer};
+        let (began, late) = (Instant::now(), 22 * 3600 + 1800);
+        let mut timer = Timer { kind: Kind::CountdownTo { hour: 10, minute: 0, second: 0 }, ..Timer::new("To".into()) };
+        timer.start(began);
+        let mut watch = TimerWatch::default();
+        let mut heard = Vec::new();
+        for days in [Days::default(), Days::read(&["sunday".to_owned()]).unwrap()] {
+            timer.set_days(days, late);
+            assert_eq!(timer.value(began, late) > 0, days.is_empty() && timer.running());
+            watch.look_and_say(std::slice::from_ref(&timer), began, late, &mut |event, _| heard.push(event.to_owned()));
+        }
+        assert!(timer.running() && heard.is_empty(), "{heard:?}");
     }
 
     #[test]

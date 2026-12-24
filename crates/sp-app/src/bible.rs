@@ -2786,6 +2786,25 @@ mod tests {
         assert_eq!(count(&shown[1], "The law of the wise"), 1, "{shown:?}");
     }
 
+    /// The Russian Bible counts a psalm's title as verses, which are all the English one's first.
+    #[test]
+    fn a_whole_passage_says_a_verse_once_where_the_other_bible_has_it_as_several() {
+        let mut shelf = Shelf::shipped();
+        let options = BibleOptions { break_on_new_verse: false, show_verse_numbers: true, ..BibleOptions::default() };
+        let russian_first = rows(&mut shelf, &[("syn", main(), None), ("kjv", translation(), None)]);
+        let whole = build_passage("Пс 50:1-4", &russian_first, &options, None, &mut Asking::nothing()).unwrap();
+        let shown = texts(whole.slide(0).unwrap().1);
+        assert_eq!(shown[1].matches("Have mercy upon me").count(), 1, "{shown:?}");
+        assert!(shown[1].contains(" ²\u{2009}Wash me"), "and the next follows it: {shown:?}");
+        // One verse a slide: each has its English beside it still.
+        let each =
+            build_passage("Пс 50:1-3", &russian_first, &BibleOptions::default(), None, &mut Asking::nothing()).unwrap();
+        assert_eq!(each.slide_count(), 3);
+        for at in 0..3 {
+            assert!(texts(each.slide(at).unwrap().1)[1].contains("Have mercy upon me"), "slide {at}");
+        }
+    }
+
     #[test]
     fn the_options_change_the_slides() {
         let mut shelf = Shelf::shipped();
