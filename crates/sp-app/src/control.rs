@@ -4703,11 +4703,11 @@ impl crate::App {
             let book = sp_bible::book_name(range.start.book, &language);
             let chapters = bible.chapter_count(range.start.book);
             if chapters > 0 && (range.start.chapter > chapters || range.end.chapter > chapters) {
-                return Some(format!("{book} has {chapters} chapters."));
+                return Some(crate::bible::chapter_limit(book, chapters));
             }
             let verses = bible.last_verse(range.start.book, range.start.chapter);
             if verses > 0 && range.start.verse != sp_bible::LAST && range.start.verse > verses {
-                return Some(format!("{book} {} has {verses} verses.", range.start.chapter));
+                return Some(crate::bible::verse_limit(book, range.start.chapter, verses));
             }
         }
         None
@@ -5795,6 +5795,21 @@ mod tests {
         assert_eq!(spanish, "River Song tiene 6 diapositivas; no hay diapositiva 9.");
         // What `sp` writes (write_reply) is in English again.
         assert_eq!(english_of(&spanish), english);
+    }
+
+    #[test]
+    fn a_chapter_or_verse_that_isnt_there_is_said_in_the_windows_language_and_in_english_to_sp() {
+        use crate::bible::{chapter_limit, verse_limit};
+        use crate::i18n::{Language, english_of, with_language};
+        let said = |language, book| with_language(language, || (chapter_limit(book, 21), verse_limit(book, 3, 36)));
+        let english = said(Language::English, "John");
+        assert_eq!(english, ("John has 21 chapters.".to_owned(), "John 3 has 36 verses.".to_owned()));
+        for language in [Language::German, Language::Spanish, Language::Russian, Language::Ukrainian] {
+            let (chapters, verses) = said(language, "John");
+            assert!(chapters != english.0 && chapters.contains("21"), "{language:?}: {chapters}");
+            assert!(verses != english.1 && verses.contains("36"), "{language:?}: {verses}");
+            assert_eq!((english_of(&chapters), english_of(&verses)), english, "{language:?}");
+        }
     }
 
     #[test]

@@ -2159,27 +2159,18 @@ impl BiblePage {
             && let Some(reference) = reference
         {
             let book = sp_bible::book_name(reference.range.start.book, &languages[reader]);
-            let count = |n| crate::i18n::count(u64::from(n));
             match crate::bible::hold_reference(reference.range, from, &in_use) {
                 HeldReference::Valid(_) => None,
                 HeldReference::Shortened { range, chapter, verses } => {
                     if !quiet {
-                        message = Some(tf(
-                            "biblepage.lookup.verse_limit",
-                            "{book} {chapter} has {verses} verses.",
-                            &[("book", book), ("chapter", &count(chapter)), ("verses", &count(verses))],
-                        ));
+                        message = Some(crate::bible::verse_limit(book, chapter, verses));
                     }
                     Some(range)
                 }
                 HeldReference::MissingChapter { chapters } => {
                     if !quiet {
                         self.pending = None;
-                        self.message = Some(tf(
-                            "biblepage.lookup.chapter_limit",
-                            "{book} has {chapters} chapters.",
-                            &[("book", book), ("chapters", &count(chapters))],
-                        ));
+                        self.message = Some(crate::bible::chapter_limit(book, chapters));
                     }
                     return;
                 }
