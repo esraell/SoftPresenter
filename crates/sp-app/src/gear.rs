@@ -21,8 +21,12 @@
 //!     mics stay as the engineer left them until the next cut.
 //!   - A cut made while the desk's connection was being made, read or found again is made up
 //!     for once it can be sent: the rule's result for the camera on program **then**, never the
-//!     cuts in between. A cut made while no connection to the desk was wanted (never connected,
-//!     or let go) is not: connecting sends nothing until the next cut.
+//!     cuts in between, and only when that cut is a few seconds old ([`MAKE_UP_FOR`]). Later, the
+//!     mics are as the engineer set them by hand meanwhile, and stay so until the next cut. A cut
+//!     made while no connection to the desk was wanted (never connected, or let go) is not made
+//!     up for: connecting sends nothing until the next cut.
+//!   - Cuts made while the switcher's connection was down are never made up for: the camera found
+//!     on program as it comes back is only noted.
 //!   - While automations are off the cuts are only watched, and none is made up for later.
 //! - **One built-in rule, kept apart.** There is no general triggers table yet; when there is,
 //!   [`Gear::follow_program`] is what moves into it.
@@ -45,6 +49,10 @@ const LISTEN_EVERY: Duration = Duration::from_millis(40);
 /// The mix effect the follow rule watches: the first, the only one a studio's switcher has.
 const MIX_EFFECT: u8 = 0;
 
+/// How old a cut may be when the desk can be sent its mutes: a little longer than the studio's
+/// desk takes to be read (about five seconds).
+const MAKE_UP_FOR: Duration = Duration::from_secs(8);
+
 /// What a tick found.
 #[derive(Debug, Default, PartialEq)]
 pub struct Tick {
@@ -61,6 +69,10 @@ pub struct Gear {
     /// The camera on program the follow rule last took in: the one it acted on, or the one that
     /// was on program when it began to watch.
     followed: Option<u16>,
+    /// The camera cut to since, not acted on yet, and when that was seen.
+    cut: Option<(u16, Instant)>,
+    /// [`MAKE_UP_FOR`]; tests make it short.
+    make_up_for: Duration,
     /// Mixer automations as they stood at the last tick, to see them turned on.
     was_armed: bool,
     /// The parts as last told, to know a change.
@@ -84,7 +96,16 @@ impl Gear {
 
     pub fn with(mixer: Connection, atem: Atem) -> Gear {
         let was_armed = mixer.armed;
-        Gear { mixer, atem, followed: None, was_armed, told: None, not_taken: Vec::new() }
+        Gear {
+            mixer,
+            atem,
+            followed: None,
+            cut: None,
+            make_up_for: MAKE_UP_FOR,
+            was_armed,
+            told: None,
+            not_taken: Vec::new(),
+        }
     }
 
     /// The settings files that were there and couldn't be read: for the notices, once.
@@ -129,11 +150,11 @@ impl Gear {
     pub fn tick(&mut self) -> Tick {
         if !self.mixer.open_or_trying() && self.atem.known().is_none() {
             self.told = None;
+            (self.followed, self.cut) = (None, None);
             return Tick::default();
         }
         self.mixer.tick();
-        // The switcher's events are taken so they never pile up; the rule reads the state itself,
-        // so a change that came while the connection was down is seen as well.
+        // The switcher's events are taken so they never pile up; the rule reads the state itself.
         let _ = self.atem.events();
         for said in std::mem::take(&mut self.mixer.said) {
             match said {
@@ -169,26 +190,36 @@ impl Gear {
     fn follow_program(&mut self) {
         let armed = self.mixer.armed;
         let turned_on = armed && !std::mem::replace(&mut self.was_armed, armed);
-        let Some(program) = self.program() else { return };
-        let Some(was) = self.followed else {
-            self.followed = Some(program);
+        // The switcher away: whatever is on program when it is back is no cut seen here.
+        let Some(program) = self.program() else {
+            (self.followed, self.cut) = (None, None);
             return;
         };
-        // Off, or just turned on: the camera is only noted, and the next cut is the first acted on.
-        if !armed || turned_on {
-            self.followed = Some(program);
+        // Only noted: the first camera seen; any while the rule is off, or just turned on (the
+        // next cut is the first acted on); and any while no desk connection is wanted (never
+        // connected, or let go), so that connecting later opens no mic by itself.
+        if self.followed.is_none_or(|was| was == program) || !armed || turned_on || !self.mixer.open_or_trying() {
+            (self.followed, self.cut) = (Some(program), None);
             return;
         }
-        // No desk connection wanted (never connected, or let go): the camera is only noted, so
-        // that connecting later opens no mic by itself.
-        if !self.mixer.open_or_trying() {
-            self.followed = Some(program);
+        let cut_at = match self.cut {
+            Some((to, at)) if to == program => at,
+            _ => self.cut.insert((program, Instant::now())).1,
+        };
+        // The desk away for longer than a moment since the cut: only noted, as the engineer has
+        // had the mics by hand.
+        let late = cut_at.elapsed() > self.make_up_for;
+        if !late && !self.mixer.holds() {
             return;
         }
-        if was == program || !self.mixer.holds() {
+        (self.followed, self.cut) = (Some(program), None);
+        if late {
+            crate::applog::event(
+                "mixer",
+                &format!("input {program} came on program while the mixer was away: the mics are left as they are"),
+            );
             return;
         }
-        self.followed = Some(program);
         let steps = self.mixer.follow(program);
         if steps.is_empty() {
             return;
@@ -602,6 +633,63 @@ mod tests {
         assert_eq!(numbers, [1, 2, 3, 4, 5, 6, 7, 9, 11, 12, 13, 14, 15, 16]);
         a_while(&mut gear);
         assert_eq!(desk.changes().len(), 3, "made up for once");
+    }
+
+    /// A desk away for longer than a moment: the engineer set the mics by hand meanwhile, so what
+    /// was cut to is left alone as the desk comes back, and the next cut is followed again.
+    #[test]
+    fn a_cut_made_long_before_the_desk_is_back_is_not_made_up_for() {
+        let desk = idle_desk();
+        // Channels 8 and 10 never answer: the read takes two seconds and more.
+        desk.desk().never_answers = vec![(0x00, 0x07), (0x00, 0x09)];
+        let atem = switcher::Fake::start(switcher::studio(1));
+        let mut gear = gear(Duration::from_secs(1));
+        gear.make_up_for = Duration::from_millis(300);
+        three_cameras(&mut gear);
+        gear.mixer_command_here(&words("mixer allow mutes on")).expect("allow");
+        gear.mixer_command_here(&words("mixer automation on")).expect("on");
+        gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
+        assert!(until(&mut gear, |gear| gear.program() == Some(1)));
+        gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
+        assert!(until(&mut gear, |gear| gear.mixer.status == Status::Reading));
+        atem.push(&[switcher::program(0, 2)]);
+        assert!(until(&mut gear, |gear| gear.program() == Some(2)));
+        let cut = Instant::now();
+        assert!(!gear.mixer.holds(), "still being read");
+        assert!(until(&mut gear, |gear| gear.mixer.holds()), "{:?}", gear.mixer.status);
+        assert!(cut.elapsed() > gear.make_up_for, "the desk was away longer than that");
+        a_while(&mut gear);
+        assert_eq!(desk.changes(), vec![], "camera 2's row is not sent late");
+        atem.push(&[switcher::program(0, 3)]);
+        assert!(until(&mut gear, |_| desk.changes().len() == 3), "{:?}", desk.changes());
+        assert_eq!(desk.changes(), vec![mute(3, false), mute(1, true), mute(2, true)]);
+    }
+
+    /// The switcher let go and taken up again, with another camera on program by then: nobody cut
+    /// to it while the rule watched, so the mics stay as they are until the next cut.
+    #[test]
+    fn a_cut_made_while_the_switcher_was_away_is_not_made_up_for() {
+        let desk = idle_desk();
+        let atem = switcher::Fake::start(switcher::studio(1));
+        let mut gear = gear(Duration::from_millis(300));
+        three_cameras(&mut gear);
+        gear.mixer_command_here(&words("mixer allow mutes on")).expect("allow");
+        gear.mixer_command_here(&words("mixer automation on")).expect("on");
+        gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
+        gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
+        assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(1)));
+        a_while(&mut gear);
+        gear.atem_command(&words("atem off")).expect("off");
+        a_while(&mut gear);
+        // Another camera on program as it is found again.
+        let atem = switcher::Fake::start(switcher::studio(2));
+        gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
+        assert!(until(&mut gear, |gear| gear.program() == Some(2)));
+        a_while(&mut gear);
+        assert_eq!(desk.changes(), vec![], "nothing is sent for a cut nobody saw");
+        atem.push(&[switcher::program(0, 3)]);
+        assert!(until(&mut gear, |_| desk.changes().len() == 3), "{:?}", desk.changes());
+        assert_eq!(desk.changes(), vec![mute(3, false), mute(1, true), mute(2, true)]);
     }
 
     /// Taking the desk over on the day: automations on, the switcher connected, and cuts made

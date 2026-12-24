@@ -2289,8 +2289,10 @@ The follow rule, for two cameras and three mics:
 - A mute changed on the desk itself in the last ten seconds is left alone: the engineer wins.
 - An input with no row (full-screen graphics, a wide shot) changes nothing.
 - A cut made while the desk's connection is being made, read or found again is made up for
-  once it can be sent, with the camera on program then. Connecting to the desk sends nothing
-  by itself: a cut made before `mixer connect` isn't made up for.
+  once it can be sent, with the camera on program then, if that is within 8 seconds of the cut.
+  After that the mics stay as they were set by hand, until the next cut. Connecting to the desk
+  sends nothing by itself: a cut made before `mixer connect` isn't made up for, nor is one made
+  while the ATEM was disconnected.
 
 From a page or a paired device only `mixer status`, `mixer mute` and `mixer unmute` can be
 sent, and only for channels (never `main`, an output, a mute group or a DCA); the rest, and all
