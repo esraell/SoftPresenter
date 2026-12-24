@@ -54,9 +54,9 @@ pub use client::{Known, Log, Status};
 pub use state::{AtemState, Event, MixOption};
 pub use triggers::Trigger;
 
-use crate::gear::here::{self, Here};
+use crate::gear::here;
 use crate::i18n::t;
-use crate::whole_file::{self, Unread, What};
+use crate::whole_file::{Unread, What};
 
 /// The port a switcher listens on.
 pub const PORT: u16 = 9910;
@@ -77,8 +77,7 @@ pub(crate) const NEVER_SENT: [&[u8; 4]; 20] = [
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// The switcher's address; empty while none is set up, and then nothing is ever sent. Each
-    /// computer goes by its own once it has one (`gear::here`); this file has the last one saved.
+    /// The switcher's address; empty while none is set up, and then nothing is ever sent.
     pub address: String,
     /// Connects to the address as the app starts. Off keeps the address and connects to nothing
     /// (`atem off`), until it is turned on again. Of this computer alone, and not in this file
@@ -119,27 +118,21 @@ pub fn file() -> Option<PathBuf> {
     crate::bible_store::data_dir().map(|dir| dir.join(FILE))
 }
 
-/// What was kept; nothing kept (or a file that can't be read) is no switcher, every switch off.
-/// Its address and whether it connects are `computer`'s (`gear::here`).
-/// A file that can't be read is kept beside itself, and is the second given, for the operator to
-/// be told (`whole_file`).
+/// What `computer` goes by: its own settings, or the library's, not connecting (`gear::here`).
+/// Nothing kept (or a file that can't be read) is no switcher, every switch off. A file that can't
+/// be read is kept beside itself, and is the second given, for the operator to be told
+/// (`whole_file`).
 pub fn load(path: Option<&Path>, computer: Option<&str>) -> (Config, Option<Unread>) {
     let Some(path) = path else { return (Config::default(), None) };
-    let (mut config, unread) = whole_file::read_or_default(path, What::Atem, |text| {
-        serde_json::from_str::<Config>(text).map_err(|error| error.to_string())
-    });
-    let (here, never_here) = here::standing(here::load(path, computer), &config.address);
-    (config.address, config.connect, config.never_here) = (here.address, here.connect, never_here);
-    (config, unread)
+    let kept = here::settings(path, What::Atem, computer, |config: &Config| !config.address.is_empty());
+    let config = Config { connect: kept.connect, never_here: kept.never_here, ..kept.settings };
+    (config, kept.unread)
 }
 
-/// Keeps it, and whether it is on at `computer`. The error is a sentence.
+/// Keeps it as `computer`'s own. The error is a sentence.
 pub fn save(path: Option<&Path>, config: &Config, computer: Option<&str>) -> Result<(), String> {
     let Some(path) = path else { return Ok(()) };
-    let json = serde_json::to_string_pretty(config).unwrap_or_default();
-    let saved = whole_file::save_now(path, What::Atem, json.as_bytes());
-    let now = Here { connect: config.connect, automations: false, address: config.address.clone() };
-    saved.and(here::keep(path, What::Atem, computer, &here::own(now, path, computer)))
+    here::save(path, What::Atem, computer, config, (config.connect, false))
 }
 
 /// The switcher's address from what was typed: an IP address, with a port after a colon if it
@@ -204,8 +197,7 @@ impl Atem {
     pub fn take_never_here(&mut self) -> bool {
         let never_here = std::mem::take(&mut self.config.never_here);
         if never_here && let Some(path) = &self.path {
-            let kept = here::keep(path, What::Atem, self.computer.as_deref(), &Here::default());
-            if let Err(problem) = kept {
+            if let Err(problem) = here::told(path, What::Atem, self.computer.as_deref()) {
                 (self.log)(&problem);
             }
         }

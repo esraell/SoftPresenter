@@ -2278,11 +2278,12 @@ named. `cut`, `auto`, `program`, `preview` and `usk` may end with `me N` for a m
 than the first; a keyer's `N` is the first unless given. The reply says what was sent
 (`Sent to the ATEM: …`), without waiting for the switcher.
 
-The names, the camera rows and what is allowed are kept with the library. The address, whether the
-mixer and the ATEM are connected, and whether the rules act are kept for each computer, so two rooms
-with one library each keep their own mixer and ATEM. On another computer with the same library (a
-synced folder) both stay off until somebody connects there, and the notices say so once; it is
-offered the address last used at any computer.
+All that is set of the mixer and the ATEM is kept for each computer: the address, whether it is
+connected, whether the rules act, the names, the links, the camera rows, what is allowed, the highest
+level and the keyer. So two rooms with one library each keep their own mixer and ATEM. Another
+computer with the same library (a synced folder) starts from what was saved last at any of them, with
+both off until somebody connects there, and the notices say so once. From the first change made on
+that computer its settings are its own.
 
 The follow rule, for two cameras and three mics:
 

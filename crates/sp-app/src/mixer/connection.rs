@@ -17,7 +17,7 @@ use super::guard::{self, Limiter, Origin, Refused, Rules};
 use super::store::{self, Settings};
 use super::worker::{self, By, BytesWaiting, Heard, Input, Job, Status, Target, Timing, Told, Wires};
 use super::{Action, Bus, Fader, LevelTo, Mixer, PanTo, Param, Strip, Value, follow};
-use crate::gear::here::{self, Here};
+use crate::gear::here;
 use crate::whole_file::What;
 
 /// Something to say in the window's notices.
@@ -140,8 +140,7 @@ impl Connection {
     pub fn take_never_here(&mut self) -> bool {
         let never_here = std::mem::take(&mut self.settings.never_here);
         if never_here && let Some(file) = &self.file {
-            let kept = here::keep(file, What::Mixer, self.computer.as_deref(), &Here::default());
-            if let Err(problem) = kept {
+            if let Err(problem) = here::told(file, What::Mixer, self.computer.as_deref()) {
                 crate::applog::problem("mixer", &problem);
             }
         }

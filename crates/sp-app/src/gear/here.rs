@@ -1,17 +1,18 @@
-//! What of the studio's gear is this computer's: the address of its desk or switcher, whether that
-//! is connected as the app starts, and whether the mixer's rules act.
+//! What of the studio's gear is this computer's: all that is set of its desk and its switcher. The
+//! address, whether it is connected as the app starts and whether the mixer's rules act; the
+//! channels' names, the stereo links, the camera rows, what may be sent and the highest level; the
+//! switcher's keyer and what it may be told.
 //!
-//! The gear's settings (names, camera rows) lie in the library's folder, which may be
-//! synced to other computers. Nothing touches the gear by itself, so this is kept apart from them,
-//! in a file of this computer's own beside them (`mixer-on-HASH.json`, with the hash
-//! `mcp::this_computer` gives). On a computer where nobody switched it on it is off; and as no
-//! computer writes another's file, one saving its settings late never switches off the gear of the
-//! computer that runs the service.
+//! **What belongs to the desk in this room lives with this computer.** The library's folder may be
+//! synced to other computers, and two rooms with one library each have a desk of their own: a camera
+//! row of the chapel's would open another microphone in the church. So each computer keeps its own
+//! settings, in a file beside the library's (`mixer-on-HASH.json`, with the hash
+//! `mcp::this_computer` gives), and goes by nothing else. As no computer writes another's file, one
+//! saving late never changes the gear of the computer that runs the service.
 //!
-//! Two rooms with one library each have a desk of their own, so the address is this computer's too,
-//! from the first time the gear was switched on here. The library's settings keep one as well, the
-//! last saved at any computer: it is what a computer with none of its own is offered
-//! ([`standing`]), and connects nothing by itself.
+//! The library's file (`mixer.json`) has the last saved at any computer. It is what a computer with
+//! none of its own is offered ([`settings`]), and connects nothing by itself: that computer takes it
+//! once, as something is first switched on or changed there, and keeps its own from then on.
 //!
 //! The outputs ([`crate::outputs`]) and the sources of live values ([`crate::sources`]) are kept
 //! the same way: `outputs-on-HASH.json` and `sources-on-HASH.json` name the ones that run at this
@@ -22,39 +23,122 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
-use crate::whole_file::{self, What};
+use crate::whole_file::{self, Unread, What};
 
-/// What is on at this computer.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Here {
+/// This computer's own file for its desk or its switcher.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Here<S> {
     /// Connects as the app starts.
-    pub connect: bool,
+    #[serde(default)]
+    connect: bool,
     /// The mixer's rules, and the steps of macros and slides, may act (the switcher has none).
+    #[serde(default)]
+    automations: bool,
+    /// The settings here; none while nobody has switched on or changed anything here.
+    settings: Option<S>,
+}
+
+type JsonObject = serde_json::Map<String, serde_json::Value>;
+
+/// The settings a computer goes by, as the app starts.
+pub struct Loaded<S> {
+    pub settings: S,
+    pub connect: bool,
     pub automations: bool,
-    /// This computer's own address for it; empty until it was switched on here.
-    pub address: String,
+    /// The library has gear set up, and nobody has switched it on or off here: to be said.
+    pub never_here: bool,
+    /// A file that was there and couldn't be read, this computer's or the library's: to be said.
+    pub unread: Option<Unread>,
 }
 
-/// What is on at this computer, of what was `kept` here, and at which address: its own, or else the
-/// library's (`shared`; empty: none is set up). And whether the library has gear set up that nobody
-/// has switched on or off here, which is to be said.
-pub fn standing(kept: Option<Here>, shared: &str) -> (Here, bool) {
-    let offered = |here: Here| Here { address: shared.to_owned(), ..here };
-    match kept {
-        Some(here) if !here.address.is_empty() => (here, false),
-        // Switched on before any computer had given an address, or off here: the library's is no
-        // more than offered.
-        Some(here) if shared.is_empty() || !(here.connect || here.automations) => (offered(here), false),
-        _ => (offered(Here::default()), !shared.is_empty()),
+/// The settings `computer` goes by: its own, or else the library's (at `path`), with everything off.
+/// Whatever its own doesn't say yet (a setting made since) it takes from the library's, once.
+/// `set_up`: whether settings have a desk or a switcher in them at all.
+pub fn settings<S>(path: &Path, what: What, computer: Option<&str>, set_up: impl Fn(&S) -> bool) -> Loaded<S>
+where
+    S: Clone + Default + Serialize + serde::de::DeserializeOwned,
+{
+    let (library, library_unread) = whole_file::read_or_default(path, what, |text| {
+        serde_json::from_str::<S>(text).map_err(|error| error.to_string())
+    });
+    let own = match computer {
+        Some(computer) => whole_file::read(&file(path, computer), what, |text| own(text, &library)),
+        None => Ok(None),
+    };
+    let mut loaded = Loaded {
+        never_here: set_up(&library),
+        settings: library,
+        connect: false,
+        automations: false,
+        unread: library_unread,
+    };
+    match own {
+        Ok(None) => {}
+        Ok(Some(Own { here, settings: Some(settings), took })) => {
+            (loaded.settings, loaded.never_here) = (settings, false);
+            (loaded.connect, loaded.automations) = (here.connect, here.automations);
+            if took && let Err(problem) = keep(path, what, computer, &here) {
+                crate::applog::problem("settings", &problem);
+            }
+        }
+        // Left on before a computer kept its own settings: off, and said again.
+        Ok(Some(Own { here, settings: None, .. })) => loaded.never_here &= here.connect || here.automations,
+        // Its own can't be read: never another room's gear in its place.
+        Err(unread) => (loaded.never_here, loaded.unread) = (false, Some(unread)),
     }
+    loaded
 }
 
-/// What to keep for this computer: `now`, its address only once the gear was switched on here. One
-/// merely offered by the library may change with it.
-pub fn own(now: Here, settings: &Path, computer: Option<&str>) -> Here {
-    let has_own = || load::<Here>(settings, computer).is_some_and(|kept| !kept.address.is_empty());
-    if now.connect || now.automations || has_own() { now } else { Here { address: String::new(), ..now } }
+/// This computer's file as it was read.
+struct Own<S> {
+    here: Here<JsonObject>,
+    settings: Option<S>,
+    /// Something was missing in it and is the library's now.
+    took: bool,
+}
+
+fn own<S: Serialize + serde::de::DeserializeOwned>(text: &str, library: &S) -> Result<Own<S>, String> {
+    let said = |error: serde_json::Error| error.to_string();
+    let mut here: Here<JsonObject> = serde_json::from_str(text).map_err(said)?;
+    let mut took = false;
+    let Some(kept) = &mut here.settings else { return Ok(Own { here, settings: None, took }) };
+    if let serde_json::Value::Object(library) = serde_json::to_value(library).map_err(said)? {
+        for (setting, value) in library {
+            kept.entry(setting).or_insert_with(|| {
+                took = true;
+                value
+            });
+        }
+    }
+    let settings = serde_json::from_value(serde_json::Value::Object(kept.clone())).map_err(said)?;
+    Ok(Own { here, settings: Some(settings), took })
+}
+
+/// Keeps the settings as `computer`'s own, and as the last saved for a computer that has none yet.
+/// On a computer that can't be told from others, only the latter. The error is a sentence.
+pub fn save<S>(
+    path: &Path,
+    what: What,
+    computer: Option<&str>,
+    settings: &S,
+    (connect, automations): (bool, bool),
+) -> Result<(), String>
+where
+    S: Clone + PartialEq + Serialize + serde::de::DeserializeOwned,
+{
+    let here = Here { connect, automations, settings: Some(settings.clone()) };
+    let own = keep(path, what, computer, &here);
+    let json = serde_json::to_string_pretty(settings).unwrap_or_default();
+    whole_file::save_now(path, what, json.as_bytes()).and(own)
+}
+
+/// Keeps that it was said at `computer` that the library's gear is left alone there, unless it has
+/// settings of its own by now.
+pub fn told(path: &Path, what: What, computer: Option<&str>) -> Result<(), String> {
+    if load::<Here<JsonObject>>(path, computer).is_some_and(|here| here.settings.is_some()) {
+        return Ok(());
+    }
+    keep(path, what, computer, &Here::<JsonObject>::default())
 }
 
 /// Which of the outputs, or of the sources, run at this computer: their ids, or names. One not
@@ -209,35 +293,68 @@ impl Saver {
 mod tests {
     use super::*;
 
-    /// Whose address a computer goes by: its own once it has one, whatever the library has by then
-    /// (another, another port, none); the library's until then, and that connects nothing by itself.
+    /// What belongs to a room's desk is its computer's: taken from the library once, as something is
+    /// first saved there, and its own from then on, whatever the library has by then. Until then the
+    /// library's is only offered, with everything off.
     #[test]
-    fn a_computers_own_address_wins_and_the_librarys_is_only_offered() {
-        let here = |connect, automations, address: &str| Here { connect, automations, address: address.to_owned() };
-        let own = here(true, true, "10.0.0.5:51325");
-        for shared in ["10.0.0.5:51325", "10.0.0.5:51326", "10.0.0.9:51325", ""] {
-            assert_eq!(standing(Some(own.clone()), shared), (own.clone(), false), "{shared}");
-        }
-        let shared = "10.0.0.9:51325";
-        assert_eq!(standing(None, shared), (here(false, false, shared), true));
-        assert_eq!(standing(None, ""), (here(false, false, ""), false));
-        assert_eq!(standing(Some(here(false, false, "")), shared), (here(false, false, shared), false), "told already");
-        for on in [here(true, false, ""), here(false, true, "")] {
-            assert_eq!(standing(Some(on), shared), (here(false, false, shared), true), "on for no address known");
-        }
-        assert_eq!(standing(Some(here(false, true, "")), ""), (here(false, true, ""), false), "before any address");
-
-        // An address merely offered isn't kept as this computer's; one it has stays, off too.
+    fn a_computer_takes_the_librarys_settings_once_and_keeps_its_own() {
+        use crate::mixer::store::{Settings, load as mixer, save};
+        use crate::mixer::{Strip, follow::Row};
         let dir = std::env::temp_dir().join(format!("sp-here-own-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("a folder");
-        let settings = dir.join("mixer.json");
-        let off = here(false, false, shared);
-        assert_eq!(super::own(off.clone(), &settings, Some("office")), here(false, false, ""));
-        let on = here(true, false, shared);
-        assert_eq!(super::own(on.clone(), &settings, Some("office")), on);
-        keep(&settings, What::Mixer, Some("office"), &on).expect("kept");
-        assert_eq!(super::own(off.clone(), &settings, Some("office")), off);
+        let path = dir.join("mixer.json");
+        let at = |computer: &str| mixer(Some(&path), Some(computer)).0;
+        let store = |settings: &Settings, computer: &str| save(Some(&path), settings, Some(computer)).expect("saved");
+        let mic = |n: u8| crate::mixer::Channel::new(Strip::Input(n)).expect("a channel");
+        // Every setting another than the usual, and another at each computer.
+        let room = |n: u8| Settings {
+            address: format!("10.0.0.{n}"),
+            port: 4000 + u16::from(n),
+            connect: true,
+            automations: true,
+            allow: crate::mixer::store::Allow { mutes: true, levels: n == 1, ..Default::default() },
+            ceiling_db: -f32::from(n),
+            desk_wins_seconds: u64::from(n),
+            names: [(Strip::Input(n), "Pastor".to_owned())].into(),
+            links: vec![Strip::Input(n * 2 + 1)],
+            follow: vec![Row::program(1, &[mic(n)], &[])],
+            ..Settings::default()
+        };
+        let offered = |n: u8, never_here: bool| Settings { connect: false, automations: false, never_here, ..room(n) };
+        assert_eq!(at("office"), Settings::default(), "nothing set up anywhere");
+        store(&room(1), "church");
+        assert_eq!(at("office"), offered(1, true));
+        store(&room(2), "chapel");
+        assert_eq!((at("church"), at("chapel")), (room(1), room(2)));
+        assert_eq!(at("office"), offered(2, true), "the last saved anywhere, as long as it has none");
+        told(&path, What::Mixer, Some("office")).expect("kept");
+        assert_eq!(at("office"), offered(2, false));
+        store(&at("office"), "office");
+        told(&path, What::Mixer, Some("office")).expect("nothing to keep");
+        store(&room(1), "church");
+        assert_eq!(at("office"), offered(2, false), "taken once");
+        store(&Settings { address: String::new(), connect: false, ..room(1) }, "church");
+        assert_eq!(at("chapel"), room(2), "forgotten in the church");
+
+        // A setting its file doesn't have yet is the library's, once.
+        let chapel = file(&path, "chapel");
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&chapel).expect("its file")).expect("json");
+        json["settings"].as_object_mut().expect("settings").remove("links").expect("there");
+        std::fs::write(&chapel, json.to_string()).expect("written");
+        let took = Settings { links: room(1).links, ..room(2) };
+        assert_eq!(at("chapel"), took);
+        store(&room(3), "church");
+        assert_eq!(at("chapel"), took, "and its own from then on");
+
+        // On, but with no settings of its own: off, and said again.
+        std::fs::write(&chapel, r#"{ "connect": true, "automations": true }"#).expect("written");
+        assert_eq!(at("chapel"), offered(3, true));
+        // Its own can't be read: kept aside and said, and not on with another room's.
+        std::fs::write(&chapel, r#"{ "connect": true, "settings": { "follow": 7 } }"#).expect("written");
+        let (settings, unread) = mixer(Some(&path), Some("chapel"));
+        assert_eq!(settings, offered(3, false));
+        assert!(unread.is_some() && !chapel.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
