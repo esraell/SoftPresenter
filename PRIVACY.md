@@ -56,9 +56,8 @@ choice is kept and always wins, wherever the computer is taken.
   and how many weren't shown and why, how many keys, clicks and Remote Control actions (counts
   only), and what *kinds* of thing were on screen, as codes the program made up: `song`, `bible`,
   `video_1080p30`, `prop`.
-- Things that happened, as codes with a number: a slow frame, how long it took and which step of
-  drawing took longest, a freeze, a
-  display plugged in, that a notice was shown (never its words).
+- Things that happened, as codes with a number: a slow frame, how long it took, which step of
+  drawing took longest and for how long, a freeze, a display plugged in, that a notice was shown (never its words).
 - That the app stopped last time without quitting, and how: after a crash, while it was starting,
   while it was frozen, or unknown. Unknown can be Force Quit, a crash in a driver, a shut-down or a
   power cut. On a Mac and Windows, a crash in a driver is often also sent as a crash, below.
@@ -193,7 +192,7 @@ ask Apple whether the app was notarized: the system's own requests, which carry 
 SoftPresenter's. And on Windows, when the
 app's own copy of FFmpeg (which plays videos) isn't in your user folder and can't be copied
 there from beside the program, the app downloads the same FFmpeg from SoftPresenter's own
-release on GitHub (23 MB, checked before it is used); it sends nothing but the request for that
+release on GitHub (25 MB, checked before it is used); it sends nothing but the request for that
 file. [docs/features.md](docs/features.md)
 says what each one does.
 
