@@ -4359,6 +4359,52 @@ fn a_video_that_failed_on_a_stage_layout_plays_there_once_it_is_mended() {
     a_box_video_mended("a_video_that_failed_on_a_stage_layout_plays_there_once_it_is_mended", true);
 }
 
+/// A video in a followed folder that failed in a box, and that its check marked, is put right while another
+/// video plays, with nobody asking for it: its still is read anew, it plays in its box again, and its mark
+/// goes though the other plays on.
+#[test]
+fn a_video_put_right_in_a_followed_folder_loses_its_mark_while_another_plays() {
+    let name = "a_video_put_right_in_a_followed_folder_loses_its_mark_while_another_plays";
+    let Some(run) = Run::new(name) else { return };
+    let Some(made) = video_for_ffmpeg(&run, name) else { return };
+    let Some(long) = video_of_length(&run, name, "Long.mkv", 120) else { return };
+    let whole = std::fs::read(&made).expect("the video");
+    let folder = run.file("Loops");
+    std::fs::create_dir_all(&folder).expect("the folder");
+    let video = folder.join("Followed.mkv");
+    std::fs::write(&video, &whole).expect("a video");
+    // Testing aid: it decodes fast enough, so a slow computer's "May stutter" isn't taken for the mark.
+    let copy = run.start(&[("SOFTPRESENTER_DECODE_SPEED", "Followed.mkv=9")]);
+    copy.ok(&["media", "add", &long.to_string_lossy()]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "follow", "Loop", &folder.to_string_lossy()]);
+    wait_for_log(&run, 0, "Followed.mkv plays", Duration::from_secs(60));
+    copy.ok(&["song", "new", "Hill Road", "--words", "Morning light"]);
+    copy.ok(&["object", "add", "slide", "Hill Road", "1", "media", "Followed.mkv"]);
+    // (It plays from here to the end: no video is checked meanwhile that nobody waits for.)
+    copy.ok(&["media", "show", "long"]);
+    replace_file(&run, &video, b"not a video at all");
+    copy.ok(&["go", "Hill Road", "1"]);
+    let failures = || failed_in_a_box(&run, "Followed.mkv");
+    wait_until(&run, "the box's video failing", Duration::from_secs(15), || failures() == 1);
+    copy.refused(&["media", "show", "followed"], "Followed.mkv");
+    wait_until(&run, "it failing again, asked for", Duration::from_secs(15), || failures() == 2);
+    wait_for_log(&run, 0, "Followed.mkv can't be played here", Duration::from_secs(30));
+
+    let from = run.log().len();
+    replace_file(&run, &video, &whole);
+    wait_until(&run, "it playing in its box", Duration::from_secs(40), || {
+        let log = run.log();
+        log[from..].lines().any(|line| line.contains("playing ") && line.contains("Followed.mkv in a box on the slide"))
+    });
+    // (Twenty seconds of steady play would take the mark away too.)
+    wait_until(&run, "nothing being wrong with it", Duration::from_secs(15), || {
+        !copy.ok(&["media"]).text.contains("Followed.mkv (")
+    });
+    assert_eq!(copy.status()["media"], "Long.mkv", "the other plays on{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// A file replaced while a media playlist plays it fails in a box on the slide put up next. Where it
 /// plays already it plays on: on the Announcements layer, whose playlist has nothing else (it was
 /// cleared), and on the Media layer, whose playlist has a picture to go on to (it went on to it after

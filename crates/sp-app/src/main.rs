@@ -10612,11 +10612,8 @@ impl App {
                         applog::event("media", "an item missing from the bin's files is back");
                     }
                     // Read anew, it may be another file than the one that failed as it played.
-                    if let Some(running) = self.running.as_mut()
-                        && let Some(item) = self.show.media().iter().find(|item| item.id == id)
-                    {
-                        refresh |= running.home_state.files.forget_failure(&item.path);
-                    }
+                    let path = self.show.media().iter().find(|item| item.id == id).map(|item| item.path.clone());
+                    refresh |= path.is_some_and(|path| self.let_failure_go(&path));
                     // The screens take a new small copy only while it stands in for the full one.
                     if live == Some(id) {
                         refresh |= !self.bin_pictures.screens_have_full();
