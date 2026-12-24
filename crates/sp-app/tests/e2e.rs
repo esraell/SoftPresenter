@@ -6752,7 +6752,7 @@ fn write_large_png(path: &Path, rgb: [u8; 3]) {
 }
 
 /// A run with a media playlist, Loop, of three large pictures a second each: Blue, Slow and Green.
-fn run_with_a_slow_picture_in_a_loop(name: &str) -> Option<Run> {
+fn run_with_a_slow_picture_in_a_loop(name: &'static str) -> Option<Run> {
     let run = Run::new(name)?;
     let files = [("Blue.png", [30, 90, 200]), ("Slow.png", [200, 40, 30]), ("Green.png", [30, 160, 60])];
     let copy = run.start(&[]);
@@ -17749,7 +17749,7 @@ fn picture_of_the_screen(run: &Run, name: &str, on_screen: &Path) -> Option<imag
 
 /// A picture `wide` pixels wide put on a layer (`put`) while half of its file is there is whole on the
 /// screens once all of it is, with nobody touching it.
-fn a_half_copied_picture_is_whole_on_the_screens(name: &str, wide: u32, put: &[&str]) {
+fn a_half_copied_picture_is_whole_on_the_screens(name: &'static str, wide: u32, put: &[&str]) {
     let Some(run) = Run::new(name) else { return };
     let picture = run.file("Harbour.jpg");
     // Red all over, and uneven enough that half of the file is half of the picture.
