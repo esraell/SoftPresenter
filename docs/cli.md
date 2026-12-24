@@ -2777,8 +2777,8 @@ SoftPresenter runs on.
 
 | Command | Does |
 |---|---|
-| `song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos]` | Writes a pack (`.sppack` is added if missing), in the background as a job: `sp` waits for it, or with videos only when given `--wait` |
-| `song import FILE.sppack [--check\|--skip\|--replace\|--keep-both\|--keep-different] [--library NAME\|none]` | Opens a pack. `--check` brings in nothing: it says which songs are new, the same and different here, and what the pack needs that this computer lacks (fonts, Bibles, messages). A song already here (the same id) is skipped, and one that is different is named, unless `--replace` (written over; one in use waits for Reload; each one is copied first into "Backup before replacing" and the date, in the library's folder, which the reply names, while the window goes on and `sp` waits; one that can't be copied isn't replaced, and the reply names it and says why) `--keep-both` (a copy with a new id, of the same ones too; of a pack SoftPresenter closed before all of it was in, the same again brings only the copies still missing) or `--keep-different` (a copy only of those that are different, "Amazing Grace (from home)", as the window does unless another is chosen). `--check` and `--keep-different` are refused, with nothing imported, unless every file is a `.sppack` |
+| `song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos] [--without SONG…]` | Writes a pack (`.sppack` is added if missing), without the songs of the titles after `--without` (they leave its playlist too; a title it has no song of is refused), in the background as a job: `sp` waits for it, or with videos only when given `--wait` |
+| `song import FILE.sppack [--check\|--skip\|--replace\|--keep-both\|--keep-different] [--without SONG…] [--library NAME\|none]` | Opens a pack. `--without` leaves out the songs of these titles, and takes them out of its playlist; a title it has no song of is refused, and it is for one pack at a time. `--check` brings in nothing: it says which songs are new, the same and different here, and what the pack needs that this computer lacks (fonts, Bibles, messages). A song already here (the same id) is skipped, and one that is different is named, unless `--replace` (written over; one in use waits for Reload; each one is copied first into "Backup before replacing" and the date, in the library's folder, which the reply names, while the window goes on and `sp` waits; one that can't be copied isn't replaced, and the reply names it and says why) `--keep-both` (a copy with a new id, of the same ones too; of a pack SoftPresenter closed before all of it was in, the same again brings only the copies still missing) or `--keep-different` (a copy only of those that are different, "Amazing Grace (from home)", as the window does unless another is chosen). `--check` and `--keep-different` are refused, with nothing imported, unless every file is a `.sppack` |
 
 - Songs that use the main theme take on the receiving computer's main theme. A theme a song
   sets for itself comes along if the receiving computer doesn't have it; the receiving
@@ -2792,9 +2792,18 @@ SoftPresenter runs on.
   is left out and its item shows as missing. Pictures go into `Images/`, videos into `Media/`; a
   file already there with the same contents is reused.
 - Opened in the window, a pack is asked about first: `sp notices` has the question, and
-  `sp notices answer N pack:bring-in` or `pack:cancel` answers it. `pack:look` opens its window, which
-  opens by itself only when nothing has been on the screens for ten minutes and nothing else is open. Once it is in, `pack:go-to`
-  on its notice opens its playlist.
+  `sp notices answer N pack:bring-in` or `pack:cancel` answers it. `pack:look` opens its window
+  with the list of its songs. The question comes before the pack's videos are read. The window
+  opens by itself only when nothing has been on the screens for ten minutes and nothing else is
+  open. Once it is in, the notice says so in a line, with `pack:go-to` (opens its playlist),
+  `import:songs` (the window of what came in) and `import:undo`. All there is to say of it is in the
+  reply, and in `sp songs find --report`, which has packs too.
+- A pack is one step to undo: `sp undo`, `import:undo` or `sp songs find --undo` takes its songs,
+  its playlist and its library out again, and puts back the songs it replaced as they were. A song
+  that somebody changed since, put in another playlist, or has on the screens stays, and the report
+  says which: `sp songs find --undo` again takes that one back once nothing holds it. After a
+  restart the songs it replaced stay replaced; as they were they are in the
+  "Backup before replacing" folder. Themes, pictures and videos stay.
 - Before a pack is written, the disk is asked for room; it is read back before it takes the
   place of one there. That it reads back shows the file was written whole, not that a stick is
   sound: eject it before you take it out.

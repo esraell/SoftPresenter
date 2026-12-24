@@ -16862,7 +16862,7 @@ fn a_pack_imported_with_all_songs_listed_brings_its_own_playlist() {
     assert_eq!(items, ["Harbour Hymn"]);
     assert!(copy.ok(&["songs"]).text.contains("Harbour Hymn"));
     let notices = copy.ok(&["notices"]).text;
-    assert!(notices.contains("Imported 1 song: \u{201c}Harbour Hymn\u{201d}."), "{notices}");
+    assert!(notices.contains("Harbour Evening is in: 1 song."), "{notices}");
     assert!(!notices.contains("Skipped"), "{notices}");
     assert_eq!(copy.status()["playlist"]["listed"], false, "All Presentations stays listed");
     copy.ok(&["notices", "answer", &offers("pack:go-to").expect("Go to It"), "pack:go-to"]);
@@ -27910,6 +27910,311 @@ fn a_pack_not_begun_as_the_app_quits_is_named_at_the_next_start() {
     let said = copy.ok(&["notices"]).text;
     assert!(said.contains(named), "as it waited for an answer: {said}");
     assert_eq!(titles_like(&copy, "Lamp"), 2);
+    copy.quit().assert_clean(&run);
+}
+
+/// A pack is asked about while it is still being opened. Bring It In pressed then brings it in once it
+/// is open; closed then, nothing comes in, and the folder it was being opened in goes.
+#[test]
+fn a_pack_is_answered_while_it_is_still_being_opened() {
+    let Some(run) = Run::new("a_pack_is_answered_while_it_is_still_being_opened") else { return };
+    let folder = songs_in(&run, "Lamp", 2);
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &folder]);
+    let pack = run.file("Lamps.sppack").to_string_lossy().into_owned();
+    copy.ok(&["song", "export", "Lamp 0000", "Lamp 0001", "--to", &pack]);
+    for title in ["Lamp 0000", "Lamp 0001"] {
+        copy.ok(&["song", "delete", title, "--yes"]);
+    }
+    copy.quit().assert_clean(&run);
+
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", &pack), ("SOFTPRESENTER_SLOW_FILES", "3000")]);
+    let question = || {
+        let notices = copy.ok(&["notices"]).data;
+        let asks = |notice: &&Value| {
+            let actions = notice["actions"].as_array();
+            actions.is_some_and(|all| all.iter().any(|action| action["id"] == "pack:bring-in"))
+        };
+        notices.as_array().and_then(|all| all.iter().find(asks)).map(|notice| notice["id"].to_string())
+    };
+    let opening = || {
+        let all = std::fs::read_dir(&run.data).expect("the data folder").flatten();
+        all.filter(|entry| entry.file_name().to_string_lossy().starts_with(".opening-pack-")).count()
+    };
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "it asks", &|| question().is_some());
+    copy.ok(&["notices", "answer", &question().expect("the question"), "pack:cancel"]);
+    assert!(question().is_none(), "answered once");
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!((titles_like(&copy, "Lamp"), opening()), (0, 0), "nothing of it is left{}", run.context());
+
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "it asks again", &|| question().is_some());
+    copy.ok(&["notices", "answer", &question().expect("the question"), "pack:bring-in"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 0, "it is still being opened{}", run.context());
+    assert!(copy.ok(&["notices"]).text.contains("Opening Lamps.sppack"), "{}", run.context());
+    wait_for(&run, "its songs are in", &|| titles_like(&copy, "Lamp") == 2);
+    wait_for(&run, "its folder is gone", &|| opening() == 0);
+    assert!(!copy.ok(&["notices"]).text.contains("Opening Lamps.sppack"), "said only while it is so");
+    copy.quit().assert_clean(&run);
+}
+
+/// One Undo takes a whole pack back: its new song and its playlist go, and the song it replaced is as it
+/// was. A song changed since stays, and the notice's See Songs has a report that says which.
+#[test]
+fn a_pack_is_taken_back_whole_by_the_undo_in_its_notice() {
+    let Some(run) = Run::new("a_pack_is_taken_back_whole_by_the_undo_in_its_notice") else { return };
+    let elsewhere = run.beside();
+    let folder = songs_in(&elsewhere, "Lamp", 3);
+    let copy = elsewhere.start(&[]);
+    copy.ok(&["song", "import", &folder]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    for title in ["Lamp 0000", "Lamp 0001", "Lamp 0002"] {
+        copy.ok(&["playlist", "add", title, "to", "Evening"]);
+    }
+    let (first, second) = (elsewhere.file("Harbour.sppack"), elsewhere.file("Evening.sppack"));
+    copy.ok(&["song", "export", "Lamp 0000", "--to", &first.to_string_lossy()]);
+    copy.ok(&["song", "words", "Lamp 0000", "[Verse 1]\nSung another way"]);
+    let songs = ["Lamp 0000", "Lamp 0001", "Lamp 0002", "--playlist", "Evening"];
+    let to = second.to_string_lossy().into_owned();
+    copy.ok(&[&["song", "export"][..], &songs, &["--to", &to]].concat());
+    copy.quit().assert_clean(&elsewhere);
+
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &first.to_string_lossy()]);
+    let words = || copy.ok(&["song", "text", "Lamp 0000"]).text;
+    let notice = |answer: &str| {
+        let notices = copy.ok(&["notices"]).data;
+        let offers = |notice: &&Value| {
+            notice["actions"].as_array().is_some_and(|all| all.iter().any(|action| action["id"] == answer))
+        };
+        let all = notices.as_array().cloned().unwrap_or_default();
+        all.iter().find(offers).map(|notice| (notice["id"].to_string(), notice["text"].to_string()))
+    };
+    copy.ok(&["song", "import", &to, "--replace"]);
+    let (id, said) = notice("import:undo").expect("Undo in its notice");
+    assert!(said.contains("Evening is in: 3 songs."), "{said}");
+    assert!(words().contains("Sung another way"));
+    copy.ok(&["notices", "answer", &id, "import:undo"]);
+    wait_for(&run, "the pack is taken back", &|| titles_like(&copy, "Lamp") == 1);
+    assert!(words().contains("Hymn 0 in the morning"), "as it was{}", run.context());
+    assert!(!copy.ok(&["playlists"]).text.contains("Evening"));
+    copy.ok(&["redo"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 3);
+    assert!(words().contains("Sung another way"), "Redo has the pack's again");
+    copy.ok(&["undo"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 1);
+
+    copy.ok(&["song", "import", &to, "--replace"]);
+    copy.ok(&["song", "words", "Lamp 0000", "[Verse 1]\nChanged at church"]);
+    let undo = notice("import:undo").expect("Undo in its notice").0;
+    copy.ok(&["notices", "answer", &undo, "import:undo"]);
+    wait_for(&run, "what can go has gone", &|| titles_like(&copy, "Lamp") == 1);
+    assert!(words().contains("Changed at church"));
+    wait_for(&run, "it says that one stays", &|| {
+        notice("import:songs").is_some_and(|(_, said)| said.contains("1 song stays"))
+    });
+    let report = copy.ok(&["songs", "find", "--report", "--names"]).text;
+    assert!(report.contains("Lamp 0000") && report.contains("changed since"), "{report}");
+
+    // One that stays as it is on the screens is as it was at a later try, and isn't said to stay then.
+    copy.ok(&["song", "import", &to, "--replace"]);
+    copy.ok(&["go", "Lamp 0000"]);
+    let undo = notice("import:undo").expect("Undo in its notice").0;
+    copy.ok(&["notices", "answer", &undo, "import:undo"]);
+    wait_for(&run, "what can go has gone", &|| titles_like(&copy, "Lamp") == 1);
+    assert!(words().contains("Sung another way"), "it is on the screens");
+    assert_eq!(copy.status()["live"]["song"], "Lamp 0000");
+    copy.ok(&["clear", "all"]);
+    copy.ok(&["songs", "find", "--undo"]);
+    assert!(words().contains("Changed at church"), "as it was{}", run.context());
+    let report = copy.ok(&["songs", "find", "--report", "--names"]).text;
+    assert!(!report.contains("took the place") && !report.contains("on the screens"), "{report}");
+    copy.quit().assert_clean(&run);
+}
+
+/// Songs of File › Import: their notice shows them and takes them out again, and no longer once something
+/// else was done.
+#[test]
+fn songs_imported_by_hand_are_seen_and_taken_back_from_their_notice() {
+    let Some(run) = Run::new("songs_imported_by_hand_are_seen_and_taken_back_from_their_notice") else { return };
+    let folder = songs_in(&run, "Lamp", 3);
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", &folder)]);
+    copy.ok(&["library", "open", "all"]);
+    let notice = |answer: &str| {
+        let notices = copy.ok(&["notices"]).data;
+        let offers = |notice: &&Value| {
+            notice["actions"].as_array().is_some_and(|all| all.iter().any(|action| action["id"] == answer))
+        };
+        notices.as_array().and_then(|all| all.iter().find(offers)).map(|notice| notice["id"].to_string())
+    };
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "Undo in its notice", &|| notice("import:undo").is_some());
+    assert_eq!(titles_like(&copy, "Lamp"), 3);
+    assert_eq!(notice("import:undo"), notice("import:songs"), "both in one notice");
+    copy.ok(&["notices", "answer", &notice("import:undo").expect("the notice"), "import:undo"]);
+    wait_for(&run, "they are out", &|| titles_like(&copy, "Lamp") == 0);
+    wait_for(&run, "the notice is gone", &|| notice("import:songs").is_none());
+    copy.ok(&["redo"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 3, "Redo has them again{}", run.context());
+    copy.ok(&["undo"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 0);
+
+    // One deleted since has gone from it: the others still go.
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "Undo in its notice", &|| notice("import:undo").is_some());
+    copy.ok(&["song", "delete", "Lamp 0000", "--yes"]);
+    copy.ok(&["notices", "answer", &notice("import:undo").expect("the notice"), "import:undo"]);
+    wait_for(&run, "the others are out", &|| titles_like(&copy, "Lamp") == 0);
+
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "Undo in its notice", &|| notice("import:undo").is_some());
+    copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["playlist", "delete", "Evening"]);
+    wait_for(&run, "Undo is gone from it", &|| notice("import:undo").is_none());
+    copy.ok(&["notices", "answer", &notice("import:songs").expect("See Songs stays"), "import:songs"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 3);
+    copy.quit().assert_clean(&run);
+}
+
+/// The key of the newest notice that offers this answer, to give it.
+fn notice_offering(copy: &Copy<'_>, answer: &str) -> Option<String> {
+    let notices = copy.ok(&["notices"]).data;
+    let offers = |notice: &&Value| {
+        notice["actions"].as_array().is_some_and(|all| all.iter().any(|action| action["id"] == answer))
+    };
+    notices.as_array().and_then(|all| all.iter().find(offers)).map(|notice| notice["id"].to_string())
+}
+
+/// Undo in an import's notice never takes a song off the screens, neither the slide nor the Announcements
+/// layer: those songs stay, and the notice names them. The others go, and Redo has them again.
+#[test]
+fn undo_in_an_imports_notice_leaves_its_songs_on_the_screens() {
+    let Some(run) = Run::new("undo_in_an_imports_notice_leaves_its_songs_on_the_screens") else { return };
+    let files = ["Harbour", "Notices", "Lantern"].map(|title| {
+        let file = run.file(&format!("{title}.txt"));
+        std::fs::write(&file, song_text(&[("Verse 1", &format!("{title} words"))])).expect("the song's file");
+        file
+    });
+    let paths = std::env::join_paths(files).unwrap();
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap())]);
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "Undo in its notice", &|| notice_offering(&copy, "import:undo").is_some());
+    copy.ok(&["go", "Harbour"]);
+    copy.ok(&["announce", "Notices"]);
+    let up = || {
+        let status = copy.status();
+        assert_eq!(status["live"]["song"], "Harbour", "{status}");
+        assert_eq!(status["announcements"], "Notices, slide 1", "{status}");
+    };
+    up();
+    let undo = notice_offering(&copy, "import:undo").expect("it is still the last step");
+    copy.ok(&["notices", "answer", &undo, "import:undo"]);
+    wait_for(&run, "the other is out", &|| !titles(&copy).contains(&"Lantern".to_owned()));
+    up();
+    let have = titles(&copy);
+    assert!(have.contains(&"Harbour".to_owned()) && have.contains(&"Notices".to_owned()), "{have:?}");
+    let said = copy.ok(&["notices"]).text;
+    for title in ["Harbour", "Notices"] {
+        assert!(said.contains(&format!("{title} stays in your library: on the screens.")), "{said}");
+    }
+    assert!(notice_offering(&copy, "import:songs").is_some(), "and can be seen");
+    copy.ok(&["redo"]);
+    assert!(titles(&copy).contains(&"Lantern".to_owned()));
+    up();
+    copy.quit().assert_clean(&run);
+}
+
+/// Undo in the notice of an import into a playlist takes its new songs too, not only their items; a song
+/// that was here before only leaves the playlist. It is one step: Redo has all of it again. One on the
+/// screens keeps its place.
+#[test]
+fn undo_in_the_notice_of_an_import_into_a_playlist_takes_its_new_songs_too() {
+    let Some(run) = Run::new("undo_in_the_notice_of_an_import_into_a_playlist_takes_its_new_songs_too") else {
+        return;
+    };
+    let before = std::path::PathBuf::from(songs_in(&run, "Lamp", 1));
+    let new = ["Harbour", "Lantern"].map(|title| {
+        let file = run.file(&format!("{title}.txt"));
+        std::fs::write(&file, song_text(&[("Verse 1", &format!("{title} words"))])).expect("the song's file");
+        file
+    });
+    let paths = std::env::join_paths(std::iter::once(before.join("Lamp 0000.txt")).chain(new)).unwrap();
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap())]);
+    copy.ok(&["song", "import", &before.to_string_lossy()]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "header", "Opening", "in", "Sunday"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    let items = || -> Vec<String> {
+        let items = copy.ok(&["playlist", "Sunday"]).data;
+        let items = items.as_array().expect("its items").iter();
+        items.map(|item| item["title"].as_str().unwrap_or_default().to_owned()).collect()
+    };
+    let new_here = || titles(&copy).iter().filter(|title| ["Harbour", "Lantern"].contains(&title.as_str())).count();
+    let whole = ["Opening", "Lamp 0000", "Harbour", "Lantern"];
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "Undo in its notice", &|| notice_offering(&copy, "import:undo").is_some());
+    assert_eq!((items(), new_here()), (whole.map(str::to_owned).to_vec(), 2));
+    copy.ok(&["notices", "answer", &notice_offering(&copy, "import:undo").expect("the notice"), "import:undo"]);
+    wait_for(&run, "the new songs are out", &|| new_here() == 0);
+    assert_eq!((items(), titles_like(&copy, "Lamp")), (vec!["Opening".to_owned()], 1), "one was here before");
+    let said = copy.ok(&["notices"]).text;
+    assert!(said.contains("2 songs of the import were taken back."), "{said}");
+    copy.ok(&["redo"]);
+    assert_eq!((items(), new_here()), (whole.map(str::to_owned).to_vec(), 2), "one step{}", run.context());
+
+    copy.ok(&["go", "Harbour"]);
+    copy.ok(&["undo"]);
+    assert_eq!(copy.status()["live"]["song"], "Harbour");
+    assert_eq!((items(), new_here()), (["Opening", "Harbour"].map(str::to_owned).to_vec(), 1));
+    copy.ok(&["redo"]);
+    assert_eq!((items(), new_here()), (whole.map(str::to_owned).to_vec(), 2));
+
+    // One that stays for another reason, here another playlist, keeps its place too.
+    copy.ok(&["clear", "all"]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["playlist", "add", "Harbour", "to", "Evening"]);
+    copy.ok(&["undo"]);
+    assert_eq!((items(), new_here()), (["Opening", "Harbour"].map(str::to_owned).to_vec(), 1));
+    let said = copy.ok(&["notices"]).text;
+    assert!(said.contains("Harbour stays in your library") && said.contains("Evening"), "{said}");
+    // Its playlist renamed meanwhile, Redo has the songs again and says that they aren't in it.
+    copy.ok(&["playlist", "rename", "Sunday", "to", "Morning"]);
+    copy.refused(&["redo"], "has changed since");
+    assert_eq!(new_here(), 2);
+    copy.quit().assert_clean(&run);
+}
+
+/// `--without` leaves songs out of a pack, and out of its playlist, as it is made and as it comes in. The
+/// notice that a pack is saved can show the file.
+#[test]
+fn songs_are_left_out_of_a_pack_by_title() {
+    let Some(run) = Run::new("songs_are_left_out_of_a_pack_by_title") else { return };
+    let elsewhere = run.beside();
+    let folder = songs_in(&elsewhere, "Lamp", 3);
+    let copy = elsewhere.start(&[]);
+    copy.ok(&["song", "import", &folder]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    for title in ["Lamp 0000", "Lamp 0001", "Lamp 0002"] {
+        copy.ok(&["playlist", "add", title, "to", "Evening"]);
+    }
+    let pack = elsewhere.file("Evening.sppack").to_string_lossy().into_owned();
+    let export = ["song", "export", "--playlist", "Evening", "--to", &pack, "--without"];
+    copy.refused(&[&export[..], &["River"]].concat(), "There is no song River in the pack");
+    copy.ok(&[&export[..], &["lamp 0000"]].concat());
+    wait_for(&elsewhere, "it is saved, with a key that shows it", &|| {
+        copy.ok(&["notices"]).data.to_string().contains("file:show")
+    });
+    copy.quit().assert_clean(&elsewhere);
+
+    let copy = run.start(&[]);
+    copy.refused(&["song", "import", &pack, "--without", "Lamp 0000"], "There is no song Lamp 0000 in the pack");
+    assert_eq!(titles_like(&copy, "Lamp"), 0);
+    copy.ok(&["song", "import", &pack, "--without", "Lamp 0001"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 1);
+    let list = copy.ok(&["playlist", "Evening"]).text;
+    assert!(list.contains("Lamp 0002") && !list.contains("Lamp 0001") && !list.contains("Lamp 0000"), "{list}");
     copy.quit().assert_clean(&run);
 }
 

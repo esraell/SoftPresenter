@@ -1069,6 +1069,18 @@ enum ShowStep {
     Removed(Box<removed::Removed>),
 }
 
+impl ShowStep {
+    /// The import it is, where it is one taken back only as far as nobody touched it.
+    fn import(&self) -> Option<&import_report::Whole> {
+        let ShowStep::Removed(removed) = self else { return None };
+        let removed::Removed::Import(added) = &**removed else { return None };
+        match &**added {
+            file_import::Added::Whole(whole) => Some(whole),
+            _ => None,
+        }
+    }
+}
+
 impl ShowHistory {
     /// Keeps a song as it is before a change, and drops what could be redone.
     /// The number the step has from now on, taken back and done again too.
@@ -1177,21 +1189,75 @@ impl ShowHistory {
         self.next
     }
 
-    /// An import was taken back from its report, not by Undo: no Undo steps to it any more, and Redo
-    /// puts back what went.
-    fn took_back(&mut self, went: import_report::Whole) {
-        use file_import::Added;
-        use removed::Removed;
-        let its = |step: &ShowStep| {
-            matches!(step, ShowStep::Removed(removed) if matches!(&**removed, Removed::Import(added)
-                if matches!(&**added, Added::Whole(whole) if whole.report == went.report)))
-        };
-        self.undo.retain(|(step, _, _)| !its(step));
+    /// Which step Undo takes next.
+    fn last_step(&self) -> Option<u64> {
+        self.undo.last().map(|(_, when, _)| *when)
+    }
+
+    /// An import was taken back from its report, not by Undo: Redo puts back what went, and no Undo steps
+    /// to it any more, but for the songs it went over that `stay` as it left them. Those keep a step, and
+    /// can be as they were once nothing holds them.
+    fn took_back(&mut self, went: import_report::Whole, stay: Vec<import_report::Replaced>) {
+        let import =
+            |whole| ShowStep::Removed(Box::new(removed::Removed::Import(Box::new(file_import::Added::Whole(whole)))));
+        let report = went.report;
+        let mut rest = (!stay.is_empty()).then(|| import_report::Whole {
+            report,
+            songs: Vec::new(),
+            replaced: stay,
+            libraries: Vec::new(),
+            lists: Vec::new(),
+            by_hand: None,
+        });
+        self.undo.retain_mut(|(step, _, _)| {
+            if step.import().is_none_or(|whole| whole.report != report) {
+                return true;
+            }
+            let rest = rest.take().map(import);
+            let stays = rest.is_some();
+            if let Some(rest) = rest {
+                *step = rest;
+            }
+            stays
+        });
+        if let Some(rest) = rest {
+            self.keep(import(rest));
+        }
         self.clear_redo();
-        let step = ShowStep::Removed(Box::new(Removed::Import(Box::new(Added::Whole(went)))));
-        self.redo.push((step, self.next, self.by.clone()));
+        self.redo.push((import(went), self.next, self.by.clone()));
         self.undone_by.insert(self.next, self.by.clone());
         self.next += 1;
+    }
+
+    /// The step just undone is an import by hand of which only this `went`: Redo puts back no more.
+    fn went_in_part(&mut self, went: &import_report::Whole) {
+        if let Some((step, _, _)) = self.redo.last_mut()
+            && step.import().is_some_and(|whole| whole.report == went.report)
+        {
+            *step = ShowStep::Removed(Box::new(removed::Removed::Import(Box::new(file_import::Added::Whole(
+                went.clone(),
+            )))));
+        }
+    }
+
+    /// The songs the import of this report went over, each as it was, while a step has them.
+    fn went_over(&self, report: Uuid) -> Vec<import_report::Replaced> {
+        let mut over: Vec<import_report::Replaced> = Vec::new();
+        let steps = self.undo.iter().chain(&self.redo).filter_map(|(step, _, _)| step.import());
+        for song in steps.filter(|whole| whole.report == report).flat_map(|whole| &whole.replaced) {
+            if !over.iter().any(|have| have.at == song.at) {
+                over.push(song.clone());
+            }
+        }
+        over
+    }
+
+    /// A song as it was before the first change to it that Undo can still take back.
+    fn first_was(&self, song: usize) -> Option<Arc<sp_model::Presentation>> {
+        self.undo.iter().find_map(|(step, _, _)| match step {
+            ShowStep::Song(at, was) if *at == song => Some(was.clone()),
+            _ => None,
+        })
     }
 
     /// Drops what could be redone, after a change the history doesn't keep.
@@ -1940,6 +2006,14 @@ enum PackJob {
     Wrote {
         job: u64,
         result: Result<String, String>,
+        file: PathBuf,
+    },
+    /// What a pack's list says is in it, while it is being opened: its window comes with this.
+    Contents {
+        job: u64,
+        contents: pack::Contents,
+        library: Option<Uuid>,
+        stop: Arc<std::sync::atomic::AtomicBool>,
     },
     Opened {
         job: u64,
@@ -1948,6 +2022,8 @@ enum PackJob {
         /// Who says what is to come of songs here already.
         asked: pack_look::Asked,
         library: Option<Uuid>,
+        /// Set once its window was closed: it is to go again.
+        stop: Arc<std::sync::atomic::AtomicBool>,
     },
     /// A pack compared again, as songs came in since it was opened (`App::answer_packs`). No look:
     /// the comparing went wrong (a panic).
@@ -2425,6 +2501,8 @@ struct Imported {
     landed: Vec<usize>,
     /// Those of them that came in now.
     came: Vec<usize>,
+    /// The notice that says so.
+    notice: Option<u64>,
     /// The playlist they were added to.
     playlist: Option<String>,
     /// The library a drop on it put them into.
@@ -12092,6 +12170,13 @@ impl App {
     /// greyed when it has nothing. After the frame's work (`redraw`), a change asks for the window
     /// to be drawn again, so the buttons follow at once.
     fn note_show_history(&mut self, redraw: bool) {
+        let last = self.last_step();
+        if let Some(running) = self.running.as_mut()
+            && running.home_state.notices.undo_is_at(last)
+            && redraw
+        {
+            running.home_window.request_redraw();
+        }
         let now = (self.show_can_step(false), self.show_can_step(true));
         if let Some(running) = self.running.as_mut()
             && running.home_state.show_history != now
@@ -12101,6 +12186,35 @@ impl App {
                 running.home_window.request_redraw();
             }
         }
+    }
+
+    /// Which step of the history Undo takes next; `None` while one just made isn't in it yet.
+    fn last_step(&self) -> Option<u64> {
+        let pending = self.running.as_ref().is_some_and(|running| !running.home_state.removed.is_empty());
+        if pending { None } else { self.history.last_step() }
+    }
+
+    /// Undo in the notice of an import by hand, which has no report: takes back what it brought as Undo
+    /// takes back a pack, so its songs go too, but for those somebody has touched since or has on the
+    /// screens. It stands for the step Edit › Undo has, and is there while that is the last.
+    fn take_back_by_hand(&mut self, notice: u64, step: u64) {
+        let songs = self.running.as_ref().and_then(|running| running.home_state.notices.brought(notice));
+        let (Some(songs), true) = (songs, self.last_step() == Some(step)) else { return };
+        // (Where they went is the step's to say: a song deleted since has gone from it.)
+        let Some(removed::Removed::Import(added)) = self.history.peek_removed(false) else { return };
+        let whole = import_report::Whole::by_hand(songs.to_vec(), (**added).clone());
+        let went = self.no_songs_coming().and_then(|()| {
+            let held = self.history.undo.pop();
+            self.take_back_import(&whole, &HashSet::new(), Vec::new(), false)
+                .inspect_err(|_| self.history.undo.extend(held))
+        });
+        self.with_state(|state| match went {
+            Ok(went) => {
+                state.notices.going_back(notice);
+                state.notices.taken_back_by_hand(&went);
+            }
+            Err(why) => state.notices.refuse(why),
+        });
     }
 
     fn undo_show(&mut self, redo: bool) {
@@ -12174,13 +12288,13 @@ impl App {
             && let file_import::Added::Whole(whole) = &**added
         {
             let done = if redo {
-                self.put_import_back(whole);
-                Ok(())
+                self.put_import_back(whole).then_some(()).ok_or_else(|| removed.changed_since())
             } else {
-                self.take_back_import(whole, &std::collections::HashSet::new(), true).map(|went| {
-                    if let Some(running) = self.running.as_mut() {
-                        running.home_state.notices.info(went.words());
-                    }
+                self.take_back_import(whole, &std::collections::HashSet::new(), Vec::new(), true).map(|went| {
+                    self.with_state(|state| match &whole.by_hand {
+                        Some(_) => state.notices.taken_back_by_hand(&went),
+                        None => state.notices.info(went.words()),
+                    });
                 })
             };
             return Some(done.map(|()| (removed, Vec::new())).map_err(NotStepped::CouldNot));
@@ -13108,6 +13222,9 @@ impl App {
             | outside::Waiting::Pack(_)
             | outside::Waiting::LookInPack(_)
             | outside::Waiting::Playlist(_)
+            | outside::Waiting::SeeSongs(_)
+            | outside::Waiting::TakeBack(_)
+            | outside::Waiting::SavedFile(_)
             | outside::Waiting::Camera
             | outside::Waiting::Agent(_) => return,
             outside::Waiting::Song(index) => self.show.presentations().get(index).map_or_else(
@@ -13535,6 +13652,35 @@ impl App {
             self.go_to_playlist_in(id);
             return;
         }
+        if let outside::Waiting::SavedFile(id) = what {
+            self.with_state(|state| {
+                if let Some(Err(why)) = state.notices.saved_file(id).map(unfinished_start::show_file) {
+                    state.notices.trouble(why.to_string());
+                }
+            });
+            return;
+        }
+        if let outside::Waiting::SeeSongs(id) | outside::Waiting::TakeBack(id) = what {
+            let Some(notices) = self.running.as_ref().map(|running| &running.home_state.notices) else { return };
+            let Some(report) = notices.import_in(id) else {
+                match (what, notices.step_of(id)) {
+                    (outside::Waiting::SeeSongs(_), _) => self.see_songs_of(id),
+                    (_, Some(step)) => self.take_back_by_hand(id, step),
+                    _ => {}
+                }
+                return;
+            };
+            if matches!(what, outside::Waiting::SeeSongs(_)) {
+                self.see_songs_in(report);
+                return;
+            }
+            let begun = self.start_taking_back(import_report_cli::Which::Id(report), None);
+            self.with_state(|state| match begun {
+                Ok(()) => state.notices.going_back(id),
+                Err(problem) => state.notices.info(problem),
+            });
+            return;
+        }
         // An AI assistant's command waiting on the person's yes: Allow or Don't Allow.
         if let outside::Waiting::Agent(number) = what {
             self.agent_answered(number, reload);
@@ -13554,6 +13700,9 @@ impl App {
                 | outside::Waiting::Pack(_)
                 | outside::Waiting::LookInPack(_)
                 | outside::Waiting::Playlist(_)
+                | outside::Waiting::SeeSongs(_)
+                | outside::Waiting::TakeBack(_)
+                | outside::Waiting::SavedFile(_)
                 | outside::Waiting::Camera
                 | outside::Waiting::Agent(_),
                 _,
@@ -13808,6 +13957,13 @@ impl App {
             }
             None => None,
         };
+        self.plan_songs(&indices, playlist_file)
+    }
+
+    /// Plans a song pack of the songs at these places, and of the playlist they are in.
+    fn plan_songs(&self, indices: &[usize], playlist_file: Option<pack::PlaylistFile>) -> Result<pack::Export, String> {
+        let running = self.running.as_ref().ok_or(crate::i18n::t("notices.not_ready", "The app isn't ready."))?;
+        let state = &running.home_state;
         let songs: Vec<sp_model::Presentation> = indices
             .iter()
             .filter(|index| !self.app_made(**index) && !state.removed_songs.contains(index))
@@ -13852,7 +14008,8 @@ impl App {
         let name = to.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let job = self.start_job();
         std::thread::spawn(move || {
-            let _ = tx.send(PackJob::Wrote { job, result: export.write(&to) });
+            let result = export.write(&to);
+            let _ = tx.send(PackJob::Wrote { job, result, file: to });
             if let Some(waker) = waker {
                 let _ = waker.send_event(AppEvent::PackDone);
             }
@@ -13871,10 +14028,9 @@ impl App {
         }
     }
 
-    /// Makes a song pack from the window: says what will be in the file and what won't, asks
-    /// whether the videos go in it (`home/pack_sheet.rs`), and where to save it, in a window that
-    /// leaves the app going meanwhile (`dialogs`). Songs that use no videos, with nothing to be
-    /// told of, are only asked where to.
+    /// Makes a song pack from the window, the same way of a playlist, of several songs and of one: a
+    /// small window says what will be in the file (`home/pack_sheet.rs`), and Save to a File… asks where
+    /// to, in a window that leaves the app going meanwhile (`dialogs`).
     fn export_from_window(&mut self, indices: &[usize], playlist: Option<usize>) {
         let export = match self.plan_pack(indices, playlist) {
             Ok(export) => export,
@@ -13898,16 +14054,10 @@ impl App {
             ),
             pack::ENDING
         );
-        let left_out = self.not_in_pack(&export);
-        let nothing_to_tell = left_out.is_empty() && export.airplay_left_out.is_empty();
-        if playlist.is_none() && export.videos.is_empty() && nothing_to_tell {
-            return self.ask_where_to_save(Box::new(export), file);
-        }
-        let mut told = vec![export.holds()];
-        told.extend(left_out);
-        let size = (!export.videos.is_empty()).then(|| pack::size_words(export.video_bytes()));
+        let lacks = export.what_stays().into_iter().chain(self.not_in_pack(&export)).collect();
+        let told = Self::main_theme_told(&export);
         if let Some(running) = self.running.as_mut() {
-            running.home_state.pack_to_take = Some(home::pack_sheet::Taking::new(export, file, told, size));
+            running.home_state.pack_to_take = Some(home::pack_sheet::Taking::new(export, file, lacks, told));
             running.home_window.request_redraw();
         }
     }
@@ -13915,7 +14065,14 @@ impl App {
     /// Opens a song pack on a thread of its own, where it is compared with what is here
     /// (`pack_look`), and returns that it is under way. `asked` says who chooses what comes of
     /// songs the library has already. Songs go into `library`, if one is named.
-    fn open_pack(&mut self, path: PathBuf, asked: pack_look::Asked, library: Option<Uuid>) -> pack_keep::Step {
+    /// `without`: the titles of the songs to leave out of it.
+    fn open_pack(
+        &mut self,
+        path: PathBuf,
+        asked: pack_look::Asked,
+        without: Vec<String>,
+        library: Option<Uuid>,
+    ) -> pack_keep::Step {
         use pack_keep::Step::Done;
         if self.quitting.is_some() {
             return Done(Err(bringing::SONGS_AT_QUIT.to_owned()));
@@ -13936,7 +14093,8 @@ impl App {
                     return Done(Err(crate::i18n::t("notices.not_ready", "The app isn't ready.").to_owned()));
                 }
             };
-            let opened = pack::open(&path, &staging).inspect_err(|_| {
+            let opened = pack::open(&path, &staging);
+            let opened = opened.and_then(|mut opened| opened.leave_out(&without).map(|()| opened)).inspect_err(|_| {
                 let _ = std::fs::remove_dir_all(&staging);
             });
             let step = match opened {
@@ -13955,20 +14113,36 @@ impl App {
         let job = self.start_job();
         self.packs_under_way.push((job, name.clone()));
         let called = pack::shown(&name);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         std::thread::spawn(move || {
             bringing::window_reads("a song pack opened");
-            // A fault in either is the pack's failure, and is said, as one in comparing it again is.
+            // A fault in any of it is the pack's failure, and is said, as one in comparing it again is.
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                pack::open(&path, &staging).map(|opened| {
+                // Its list first: whoever is asked about it needn't wait for its videos.
+                if asked == pack_look::Asked::Window
+                    && let Some(contents) = pack::contents(&path)
+                {
+                    let _ = tx.send(PackJob::Contents { job, contents, library, stop: stop.clone() });
+                    if let Some(waker) = &waker {
+                        let _ = waker.send_event(AppEvent::PackDone);
+                    }
+                    bringing::window_reads("a song pack's pictures and videos");
+                }
+                pack::open_until(&path, &staging, &stop).and_then(|mut opened| {
+                    opened.leave_out(&without)?;
                     let look = here.look(&opened);
-                    (opened, look)
+                    Ok((opened, look))
                 })
             }));
             let result = read.unwrap_or_else(|_| Err(file_import::went_wrong(&called)));
-            if result.is_err() {
+            let closed = stop.load(std::sync::atomic::Ordering::Relaxed);
+            if closed || result.is_err() {
                 let _ = std::fs::remove_dir_all(&staging);
             }
-            let _ = tx.send(PackJob::Opened { job, result: Box::new(result), asked, library });
+            if closed {
+                return;
+            }
+            let _ = tx.send(PackJob::Opened { job, result: Box::new(result), asked, library, stop });
             if let Some(waker) = waker {
                 let _ = waker.send_event(AppEvent::PackDone);
             }
@@ -14033,8 +14207,35 @@ impl App {
     fn finish_packs(&mut self) {
         while let Ok(done) = self.pack_rx.try_recv() {
             let (job, result) = match done {
-                PackJob::Wrote { job, result } => (job, result),
-                PackJob::Opened { job, result, asked, library } => match *result {
+                PackJob::Wrote { job, result: Ok(said), file } => {
+                    applog::event("pack", &said);
+                    self.finish_job(Some(job), Ok(said.clone()));
+                    if let Some(running) = self.running.as_mut() {
+                        running.home_state.notices.pack_saved(said, file);
+                        running.home_window.request_redraw();
+                    }
+                    continue;
+                }
+                PackJob::Wrote { job, result, .. } => (job, result),
+                PackJob::Contents { job, contents, library, stop } => {
+                    if self.asks_about_packs() {
+                        self.ask_about_pack(home::pack_sheet::Bringing::early(contents, library, job, stop));
+                    }
+                    continue;
+                }
+                // Its window was closed as it had just been opened.
+                PackJob::Opened { result, stop, .. } if stop.load(std::sync::atomic::Ordering::Relaxed) => {
+                    if let Ok((opened, _)) = *result {
+                        pack_look::throw_away(opened.staging);
+                    }
+                    continue;
+                }
+                PackJob::Opened { job, result, asked, library, .. } => match *result {
+                    Ok((opened, look)) if self.pack_asked_ahead(job) => {
+                        applog::event("pack", &format!("opened: {}", look.told().join(" ")));
+                        self.pack_is_open(job, opened, look);
+                        continue;
+                    }
                     Ok((opened, look)) => {
                         if let Some(running) = self.running.as_mut() {
                             running.home_state.notices.came_that_far(job);
@@ -14047,7 +14248,7 @@ impl App {
                                 continue;
                             }
                             pack_look::Asked::Window if self.asks_about_packs() => {
-                                self.ask_about_pack(opened, look, library, job);
+                                self.ask_about_pack(home::pack_sheet::Bringing::new(opened, look, library, job));
                                 continue;
                             }
                             // Nobody to ask: both are kept of what is different, and it is told.
@@ -14062,7 +14263,13 @@ impl App {
                             pack_keep::Step::Copying(_) => continue,
                         }
                     }
-                    Err(problem) => (job, Err(problem)),
+                    Err(problem) => {
+                        // Its window, if it came ahead, goes: nothing of the pack is in.
+                        self.with_state(|state| {
+                            state.let_pack_go(job);
+                        });
+                        (job, Err(problem))
+                    }
                 },
                 PackJob::LookedAgain { job, opened, look } => {
                     self.pack_looked_again(job, opened, look.map(|look| *look));
@@ -14070,7 +14277,7 @@ impl App {
                 }
                 PackJob::Kept(waiting) => {
                     if let Some((job, result)) = self.pack_songs_copied(*waiting) {
-                        self.pack_finished(job, result, None);
+                        self.pack_finished(job, result, pack_in::Ended::default());
                     }
                     continue;
                 }
@@ -14079,21 +14286,21 @@ impl App {
                     continue;
                 }
             };
-            self.pack_finished(Some(job), result, None);
+            self.pack_finished(Some(job), result, pack_in::Ended::default());
         }
     }
 
-    /// Says how a song pack's job went: in the log, to `job N`, and in the window, with a key that
-    /// opens the playlist that came, if one did.
-    fn pack_finished(&mut self, job: Option<u64>, result: Result<String, String>, playlist: Option<String>) {
+    /// Says how a song pack's job went: in the log, to `job N`, and in the window, in one line with
+    /// keys that open the playlist that came, show its songs and take it all back.
+    fn pack_finished(&mut self, job: Option<u64>, result: Result<String, String>, ended: pack_in::Ended) {
         applog::event("pack", result.as_ref().unwrap_or_else(|problem| problem));
         self.finish_job(job, result.clone());
         if let Some(running) = self.running.as_mut() {
             if let Some(job) = job {
                 running.home_state.notices.came_that_far(job);
             }
-            match (result, playlist) {
-                (Ok(said), Some(playlist)) => running.home_state.notices.came_in(said, playlist),
+            match (result, ended.words) {
+                (Ok(_), Some(words)) => running.home_state.notices.came_in(words, ended.playlist, ended.report),
                 (result, _) => running.home_state.notices.outcome(result),
             }
             running.home_window.request_redraw();
@@ -14246,12 +14453,12 @@ impl App {
     fn import_songs_to(&mut self, paths: &[PathBuf], to: &SongsTo, then: impl FnOnce(&mut App, Imported) + 'static) {
         let (to, asked, library) = (to.clone(), self.as_asked(), self.library_for(to));
         let go = move |app: &mut App, found: Result<Vec<deck::Found>, String>| {
-            let (songs, done) = match found {
+            let (songs, mut done) = match found {
                 Ok(found) => app.start_decks(&found, &to, library),
                 Err(problem) => (Vec::new(), Imported { problems: vec![problem], ..Imported::default() }),
             };
             if songs.is_empty() {
-                app.say_imported(&done);
+                app.say_imported(&mut done);
                 then(app, done);
             } else {
                 app.read_songs(songs, to, done, asked, move |app, _, done| then(app, done));
@@ -14287,7 +14494,7 @@ impl App {
         let mut songs = Vec::new();
         for deck::Found { path, slides } in found {
             if pack::is_pack(path) {
-                match self.open_pack(path.clone(), pack_look::Asked::Window, library).said() {
+                match self.open_pack(path.clone(), pack_look::Asked::Window, Vec::new(), library).said() {
                     Ok(said) => done.packs.push(said),
                     Err(problem) => done.problems.push(problem),
                 }
@@ -14869,7 +15076,7 @@ impl App {
 
     /// Says in the notices what an import did (trouble when a file couldn't be read, else information:
     /// files read are out of sight), and returns the words.
-    fn say_imported(&mut self, done: &Imported) -> String {
+    fn say_imported(&mut self, done: &mut Imported) -> String {
         for problem in &done.problems {
             let logged = applog::file_kind::noted(problem, done.kinds.get(problem).map(String::as_str));
             applog::event("songs", &format!("not imported: {logged}"));
@@ -14996,7 +15203,10 @@ impl App {
             } else {
                 notices::Kind::Info
             };
-            running.home_state.notices.imported(kind, text.clone(), &done.as_written, None);
+            let songs = self.show.presentations();
+            let came = done.came.iter().filter_map(|at| songs.get(*at).map(|song| (song.id, song.title.clone())));
+            let came = came.collect();
+            done.notice = running.home_state.notices.imported(kind, text.clone(), &done.as_written, None, came, None);
             running.home_window.request_redraw();
         }
         text
@@ -24533,7 +24743,15 @@ mod tests {
     #[test]
     fn an_import_taken_back_from_its_report_is_the_next_to_redo() {
         let import = |report| {
-            let whole = import_report::Whole { report, songs: Vec::new(), libraries: Vec::new(), lists: Vec::new() };
+            let (songs, replaced) = (Vec::new(), Vec::new());
+            let whole = import_report::Whole {
+                report,
+                songs,
+                replaced,
+                libraries: Vec::new(),
+                lists: Vec::new(),
+                by_hand: None,
+            };
             removed::Removed::Import(Box::new(file_import::Added::Whole(whole)))
         };
         let timer = removed::Removed::Timer { at: 0, timer: timers::Timer::new("Countdown".to_owned()) };
@@ -24542,17 +24760,61 @@ mod tests {
         for step in [import(other), import(taken), timer.clone()] {
             history.remember_removed(step);
         }
-        history.took_back(import_report::Whole {
+        let went = import_report::Whole {
             report: taken,
             songs: Vec::new(),
+            replaced: Vec::new(),
             libraries: Vec::new(),
             lists: Vec::new(),
-        });
+            by_hand: None,
+        };
+        history.took_back(went, Vec::new());
         assert_eq!(history.undo.len(), 2);
         assert_eq!(history.step_removed(true), Some(import(taken)), "Redo puts it back");
         assert_eq!(history.step_removed(false), Some(import(taken)), "and Undo then takes it away again");
         assert_eq!(history.step_removed(false), Some(timer));
         assert_eq!(history.step_removed(false), Some(import(other)));
+    }
+
+    /// A song an import went over that stays as the import is taken back can be as it was later, however
+    /// often that is tried; one put back already is no more of it.
+    #[test]
+    fn a_song_gone_over_that_stayed_can_be_put_back_later() {
+        let song = |words: &str| Arc::new(sp_model::parse_song_text("A", words));
+        let over = |at: usize| import_report::Replaced { at, was: song("Before\n"), now: song("After\n") };
+        let whole = |report, replaced| import_report::Whole {
+            report,
+            songs: Vec::new(),
+            replaced,
+            libraries: Vec::new(),
+            lists: Vec::new(),
+            by_hand: None,
+        };
+        let step = |whole| removed::Removed::Import(Box::new(file_import::Added::Whole(whole)));
+        let places = |history: &ShowHistory, report| -> Vec<usize> {
+            history.went_over(report).iter().map(|song| song.at).collect()
+        };
+        let report = Uuid::new_v4();
+        let mut history = ShowHistory::default();
+        history.remember_removed(step(whole(report, vec![over(1), over(2)])));
+        history.remember_removed(step(whole(Uuid::new_v4(), vec![over(3)])));
+        // The second was on the screens; something else is changed since, which leaves nothing to redo.
+        history.took_back(whole(report, vec![over(1)]), vec![over(2)]);
+        history.remember(5, song("Other\n"));
+        assert_eq!(places(&history, report), [2]);
+        assert_eq!(history.undo.len(), 3, "in the place the import's step had");
+        // Tried again, and still up; then it goes back.
+        history.took_back(whole(report, Vec::new()), vec![over(2)]);
+        assert_eq!(places(&history, report), [2]);
+        history.took_back(whole(report, vec![over(2)]), Vec::new());
+        history.clear_redo();
+        assert_eq!((places(&history, report), history.undo.len()), (Vec::new(), 2));
+        // Its step undone by Edit › Undo, and still up: known from what can be redone.
+        history.remember_removed(step(whole(report, vec![over(2)])));
+        history.step_removed(false);
+        history.took_back(whole(report, Vec::new()), vec![over(2)]);
+        history.clear_redo();
+        assert_eq!(places(&history, report), [2]);
     }
 
     #[test]
@@ -27992,12 +28254,16 @@ mod tests {
         let mut keyboard = Keyboard::new(state);
         keyboard.press(Key::Named(N::PageDown));
         assert_eq!(keyboard.live(), Some((0, 1)), "a clicker went to the next slide");
-        for key in [N::Space, N::ArrowRight, N::Enter] {
+        for key in [N::Space, N::ArrowRight] {
             keyboard.press(Key::Named(key));
             keyboard.draw();
             assert_eq!(keyboard.live(), Some((0, 1)), "{key:?} is the window's");
             assert_eq!(keyboard.state.packs_to_bring[0].answer, None, "{key:?} answered nothing");
         }
+        keyboard.press(Key::Named(N::Enter));
+        keyboard.draw();
+        assert_eq!(keyboard.state.packs_to_bring[0].answer.take(), Some(true), "Return is Bring It In");
+        assert_eq!(keyboard.live(), Some((0, 1)), "and nothing went on");
         keyboard.press(Key::Named(N::Escape));
         keyboard.draw();
         assert_eq!(keyboard.state.packs_to_bring[0].answer, Some(false), "Escape closed the window");

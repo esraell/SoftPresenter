@@ -1,6 +1,13 @@
 {
   "_note": "New Presentation file choices.",
   "import.close": "Cerrar",
+  "import.see_songs": "Ver canciones",
+  "import.see.title": "Lo que llegó",
+  "import.see.gone": "Ya no se guarda lo que llegó entonces.",
+  "import.see.stays": "Se queda: {why}",
+  "import.see.taken": "Retirada",
+  "import.see.deleted": "Eliminada después",
+  "import.see.replaced": "Reemplazó la de aquí",
   "import.pictures_as_slides": "Imágenes como diapositivas",
   "import.pictures_as_slides.line": "Las imágenes elegidas juntas forman una presentación, una diapositiva cada una, ordenadas por los números de sus nombres",
   "import.presentation": "Una presentación",

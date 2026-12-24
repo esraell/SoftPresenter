@@ -304,6 +304,11 @@ pub enum Waiting {
     LookInPack(u64),
     /// The notice that a song pack is in, with its Go to It (by the notice's number).
     Playlist(u64),
+    /// Its See Songs, and its Undo.
+    SeeSongs(u64),
+    TakeBack(u64),
+    /// The notice that a song pack was saved, with its Show in Finder.
+    SavedFile(u64),
     /// The notice that no camera can be used (`camera_access`).
     Camera,
     /// An AI assistant's command waiting on the person's yes (by its question's number,

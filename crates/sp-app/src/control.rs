@@ -2453,6 +2453,15 @@ pub(crate) fn song_import_paths(words: &[String]) -> (Vec<std::path::PathBuf>, s
     (paths, mode)
 }
 
+/// Takes `--without TITLE…` out of the words of `song import` and `song export`: the titles after it, up to
+/// the next option.
+fn take_without(words: &mut Vec<String>) -> Result<Vec<String>, String> {
+    let Some(at) = words.iter().position(|word| word == "--without") else { return Ok(Vec::new()) };
+    let end = words[at + 1..].iter().position(|word| word.starts_with("--")).map_or(words.len(), |end| at + 1 + end);
+    let titles = words.drain(at..end).skip(1).collect::<Vec<_>>();
+    if titles.is_empty() { Err("--without TITLE…: which songs stay out?".to_owned()) } else { Ok(titles) }
+}
+
 /// Refuses `song import`'s `--check` and `--keep-different` unless every file is a song pack: only a
 /// pack can be looked at, or compared, before it comes in, and `--check` promises that nothing does.
 fn only_for_packs(words: &[String], paths: &[std::path::PathBuf]) -> Result<(), String> {
@@ -2511,6 +2520,7 @@ fn with_full_paths(args: Vec<String>) -> Vec<String> {
     }
     let from = spec.words.len().max(2);
     let args_were = args.clone();
+    let without = args.iter().position(|word| word == "--without");
     args.into_iter()
         .enumerate()
         .map(|(at, word)| {
@@ -2519,6 +2529,13 @@ fn with_full_paths(args: Vec<String>) -> Vec<String> {
                 _ if at > 0 && keyed.contains(&args_were[at - 1].as_str()) => whole(&word).unwrap_or(word),
                 _ if !placed => word,
                 _ if word == "--as-written" => word,
+                // The titles after `--without`, up to the next option.
+                _ if without.is_some_and(|start| {
+                    at > start && !args_were[start + 1..=at].iter().any(|word| word.starts_with("--"))
+                }) =>
+                {
+                    word
+                }
                 // The word after `--as` says how, and is never a file; nor is a name or words given
                 // after an option.
                 _ if at > 0
@@ -3106,13 +3123,15 @@ Themes
                                (all of them, and songs put in the Songs folder, with no SONG);
                                one on screen or being edited waits unless --now
   song keep SONG               save SoftPresenter's version over a file changed outside it
-  song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos]
+  song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos] [--without SONG…]
                                a song pack of the songs (and the playlist), with the themes
-                               they set, their pictures and videos, to open on another computer
-  song import FILE.sppack [--check|--skip|--replace|--keep-both|--keep-different]
+                               they set, their pictures and videos, to open on another computer;
+                               --without leaves songs out of it, and out of its playlist
+  song import FILE.sppack [--check|--skip|--replace|--keep-both|--keep-different] [--without SONG…]
                                a song pack's songs; ones already here are skipped unless told
                                (--check only says what is new, different and missing here;
-                               --keep-different keeps both of those that are different)
+                               --keep-different keeps both of those that are different;
+                               --without leaves songs out, by title)
                                (a pack with videos goes on in the background: add --wait to
                                wait for it, or ask with job N)
   song import FILE.pptx [--as slides|pictures]
@@ -4132,10 +4151,12 @@ impl crate::App {
         find_by_id("song", &names, &ids, typed).map(|at| songs[at].0)
     }
 
-    /// `song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos]`.
+    /// `song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos] [--without SONG…]`.
     fn ctl_song_export(&mut self, args: &[String]) -> Result<Reply, String> {
-        const USAGE: &str = "song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos]";
+        const USAGE: &str = "song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos] [--without SONG…]";
         self.only_at_the_computer(crate::remote::policy::AtComputer::ExportPack)?;
+        let mut args = args.to_vec();
+        let without = take_without(&mut args)?;
         let mut songs = Vec::new();
         let (mut to, mut playlist, mut videos) = (None, None, true);
         let mut words = args.iter();
@@ -4172,6 +4193,9 @@ impl crate::App {
             indices.push(self.find_song(song)?);
         }
         let mut export = self.plan_pack(&indices, playlist)?;
+        if !without.is_empty() {
+            export = self.plan_without(&export, &crate::pack::titled(&export.songs, &without)?)?;
+        }
         if !videos {
             export.leave_out_videos();
         }
@@ -5332,6 +5356,9 @@ impl crate::App {
                     crate::outside::Waiting::AsWritten(_)
                         | crate::outside::Waiting::Pack(_)
                         | crate::outside::Waiting::LookInPack(_)
+                        | crate::outside::Waiting::SeeSongs(_)
+                        | crate::outside::Waiting::TakeBack(_)
+                        | crate::outside::Waiting::SavedFile(_)
                 ) {
                     self.only_at_the_computer(crate::remote::policy::AtComputer::ImportSongs)?;
                 }
@@ -6711,9 +6738,11 @@ impl crate::App {
                 } else {
                     crate::pack_look::Asked::All(crate::pack::Same::Skip)
                 };
+                // The songs of a pack to leave out, by title.
+                let mut words: Vec<String> = args.get(2..).unwrap_or_default().to_vec();
+                let without = take_without(&mut words)?;
                 // `--as slides` or `--as pictures`: how presentation files come in (otherwise as
                 // each kind was last brought in).
-                let mut words: Vec<String> = args.get(2..).unwrap_or_default().to_vec();
                 let mut deck_as = None;
                 if let Some(at) = words.iter().position(|w| w == "--as") {
                     let how = words.get(at + 1).and_then(|w| crate::deck::ImportAs::from_name(w));
@@ -6728,6 +6757,9 @@ impl crate::App {
                     return Err("song import FILE…".to_owned());
                 }
                 only_for_packs(&words, &paths)?;
+                if !without.is_empty() && !(paths.len() == 1 && crate::pack::is_pack(&paths[0])) {
+                    return Err("--without is for one song pack (.sppack) at a time. Nothing was imported.".to_owned());
+                }
                 if options.any() && paths.iter().any(|path| crate::pack::is_pack(path)) {
                     return Err("--playlist, --name and --theme aren't for song packs: import a pack on its own.".to_owned());
                 }
@@ -6739,7 +6771,7 @@ impl crate::App {
                 let mut any_in = false;
                 for path in packs {
                     let before = self.last_job.take();
-                    let said = self.open_pack(path, who, library).said();
+                    let said = self.open_pack(path, who, without.clone(), library).said();
                     let came_in = said.is_ok();
                     any_in |= came_in;
                     let said = said.unwrap_or_else(|problem| problem);
@@ -6836,9 +6868,9 @@ impl crate::App {
         let SongImport { options, to, into_words, asked } = import;
         let (to, place) = if options.any() { self.import_into(found, &options, to)? } else { (to, None) };
         let library = self.library_for(&to);
-        let (paths, done) = self.start_decks(found, &to, library);
+        let (paths, mut done) = self.start_decks(found, &to, library);
         if paths.is_empty() {
-            self.say_imported(&done);
+            self.say_imported(&mut done);
             return self.import_reply(&done, place, &into_words).map(Started::Done);
         }
         Ok(Started::Reading(Box::new(SongsToRead { paths, to, done, place, into_words, asked })))

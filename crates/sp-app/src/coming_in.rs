@@ -483,7 +483,7 @@ impl App {
                 let (ms, refused) = (read_from.elapsed().as_millis(), (done.refused, done.empty));
                 let line = crate::imported_line(done.titles.len(), files, ms, refused, here);
                 crate::applog::event("songs", &line);
-                app.say_imported(&done);
+                app.say_imported(&mut done);
                 let (read, end) = (read.as_millis(), began.elapsed().as_millis());
                 let took = format!("read in {read} ms; {}, and {end} ms at the end", pace.said());
                 crate::applog::event("songs", &took);

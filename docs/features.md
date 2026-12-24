@@ -351,8 +351,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   a playlist's Take to Another Computer…, or `sp song export SONG… [--playlist NAME] --to
   FILE.sppack [--no-videos]` makes one: the songs (or a playlist with its songs), the themes
   they set for themselves, and their pictures and videos (offered with their size, and left out
-  on request). The playlist's window says what the file will hold and what it can't: fonts,
-  Bibles, messages, props, timers, macros and the main theme stay behind, and are named. The disk
+  on request). From the window all of these, and File › Export Songs…, open the same small window: what
+  the file will hold in a line ("Sunday: 3 songs, 1 picture, 1 video (14 MB)"), Save to a File…
+  (Return), and Choose Songs…, a list to untick songs in, with their words. It says what the file
+  can't hold: fonts, Bibles, messages, props, timers and macros stay behind, and are named, and so,
+  over the list, does the main theme. The folder a pack was saved in last is offered for the next,
+  and the notice that it is saved has Show in Finder (Show in Folder on Windows and Linux). The disk
   is asked for room first, and a file over 4 GB is refused where it is known not to fit (told once
   the file comes to that on Windows); the file is read back before it takes its place, and a stick
   is to be ejected. The export leaves out VoxLive live display boxes and says how many were left out.
@@ -367,26 +371,35 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   at its end; one that is here already keeps its own, and the window says where they differ) and its
   media playlists (with theirs, the time each is shown and which are switched off, but not a folder
   one follows; one this computer has already is used as it is; such a pack is version 2, which an older SoftPresenter
-  asks to be updated to open). A pack opened in the window is asked about in the notices, and when
-  nothing has been on the screens for ten minutes its window opens by itself. It doesn't during a
-  service (between two songs neither), while a field is being typed in, or with Settings, the editor or
-  another window open, so that it never comes over the show: Look Inside… in the notice opens it when
-  the person wants it. With two packs, the second waits until the first is in, and is compared with
-  the library again, so a song that is in both comes in once. Once it is open the page behind it takes no clicks, and Escape, Return, Space,
-  ← and → are the window's own (Escape closes it), while a clicker's Page Down and Page Up, the F rows
-  and the Clear keys do what they always do. In the window nothing comes in before **Bring It In**: the window
-  says what is new (up to three titles, then how many more), how many pictures and videos are in the
-  file, and what is the same, different and missing here, and shows each song that is different
-  slide by slide beside the one here, with Keep Both (chosen; the one from home comes in as
-  "Amazing Grace (from home)"), Use the One from Home and Use the One at Church. Songs are compared
-  by all that is in them, pictures too, and one typed on both computers is found by its title.
+  asks to be updated to open). A pack opened in the window is asked about in the notices as soon as its
+  own list is read, before its videos are, and when nothing has been on the screens for ten minutes
+  its window opens by itself. It doesn't during a service (between two songs neither), while a field is
+  being typed in, or with Settings, the editor or another window open, so that it never comes over the
+  show: Choose Songs… in the notice opens it when the person wants it. With two packs, the second waits
+  until the first is in, and is compared with the library again, so a song that is in both comes in
+  once. Once it is open the page behind it takes no clicks, and Escape, Return, Space, ← and → are the
+  window's own (Escape closes it, Return is its main key), while a clicker's Page Down and Page Up, the
+  F rows and the Clear keys do what they always do. The window is small: how many songs, pictures and
+  videos there are, how many songs are different here, what of it isn't on this computer or is
+  damaged, and **Bring It In**, which works while the pack is still being opened and compared: both are
+  kept of what is different. If part of it then proves damaged, nothing comes in, and it asks once more
+  whether to bring in the rest. **Choose Songs…** makes the window larger: every song with a tick and
+  how it stands (New, Already here, Different), its words when it is pressed, Untick All and Tick All,
+  and a field to look for a title with more than twelve. A song unticked stays out, and its playlist
+  leaves it out too. One that is different is shown slide by slide beside the one here, with Keep Both
+  (chosen; the one from home comes in as "Amazing Grace (from home)"), Use the One from Home and Use the
+  One at Church. Songs are compared by all that is in them, pictures too, and one typed on both
+  computers is found by its title.
+  Once it is in, one notice says so ("Sunday is in: 3 songs."): Go to It opens its playlist (nothing
+  else does), See Songs lists what came with the words, and Undo takes all of it back but what was
+  changed since.
   Closing the window brings in nothing. A theme or media playlist that is different here comes in
   beside the one here; a theme whose songs are all the same here is left as it is here, and named. The screens and the open playlist stay as they are; Go to It in the notice
   opens the pack's playlist. `sp` doesn't ask: `--check` only says, and `--keep-different`,
   `--replace`, `--keep-both` or `--skip` choose (skipped by default, and those that are different
   are named). Before any is replaced, each one's file
   is copied as it was into a new folder of the library's, "Backup before replacing" and the date,
-  which the notice names (the song waiting on Reload or Keep mine too), with the song as
+  which its report names (the song waiting on Reload or Keep mine too), with the song as
   SoftPresenter has it where the file isn't that. The copies are made and written to the disk
   while the window and the screens go on, and the notices say so; only then do the pack's songs
   come in. A song changed meanwhile is copied again first; one that can't be copied isn't
@@ -798,7 +811,15 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   screens, in a playlist or another library, or played by a macro or a slide stays, and the report
   names it with why; nothing on the screens changes, and Redo puts the others back. While songs
   come in (another import, a song pack) it waits: they pass over the songs that are here already. Its pictures and videos stay in the media
-  bin. Files dropped on the window, File › Import and song packs leave no report. `sp songs find
+  bin. Its notice has See Songs (the list of what came in, with the words) and Undo, as a song pack's
+  has, whose report is kept with these. Files dropped on the window and File › Import leave no
+  report: they come in at once and go where they were put. Their notice has See Songs too when two
+  songs or more came, and that of File › Import has Undo until something else is changed. It takes back
+  what the import brought, by the same rules: its new songs, and its items in the playlist or its songs
+  in the library they went into; what is on the screens stays there, a song that stays keeps its place in
+  that playlist or library, and the notice says which songs stay and why. (Edit › Undo only takes them off that playlist or library; after an
+  import into All Presentations it takes the songs, off the screens too.) An import of more than 30 songs
+  into a playlist, which asks first, has no Undo in its notice. `sp songs find
   --report` and `--undo` do the same (`import_report.rs`, `import_report_cli.rs`).
   Songs in an older ProPresenter library say so when a newer one is on the computer, since an upgrade
   to version 22 leaves the old folder where it was; when it isn't certain which of two is in use,
@@ -1879,8 +1900,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   last choice, after Remove from Playlist, is **Delete Song from Library…**, which deletes the
   song itself after asking. The question says "It's on the screens now; it comes off." when the
   song is on screen ("One of them is on the screens now; it comes off." for several), and "It's
-  playing on the Announcements layer; that stops." when it plays there. An import undone takes its
-  songs off both the same way; one with words typed in Edit Words and not yet put in stays, in the
+  playing on the Announcements layer; that stops." when it plays there. An import undone with Edit ›
+  Undo takes its songs off both the same way (the Undo in its notice doesn't); one with words typed in Edit Words and not yet put in stays, in the
   library and on the screens, and the app says so.
 - The tool tabs under Clear All in the right column, each a list of cards. A card's ⋯, or a
   right-click on it, opens what else it can do. The tabs are chosen by keys named in words, in

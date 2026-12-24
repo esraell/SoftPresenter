@@ -19,6 +19,7 @@ use sp_engine::Show;
 use sp_model::carried::LeftKind;
 use sp_model::{NoWords, Presentation, ProKind, ProLeftOut, ShowAction, Uuid};
 
+use crate::file_import::Added;
 use crate::home::HomeState;
 use crate::i18n::{Language, count, t, tf, tn};
 use crate::libraries::Library;
@@ -52,6 +53,8 @@ pub struct Report {
     pub stopped: bool,
     pub failed: bool,
     pub songs: Vec<Came>,
+    /// Songs of the library it put its own version in place of, by id and title (a song pack's).
+    pub replaced: Vec<(Uuid, String)>,
     /// The songs that couldn't come in, by title, with why ([`why_id`]).
     pub out: Vec<(String, String)>,
     /// The files that couldn't be read, or were read with a caution: a sentence for each, as it
@@ -115,27 +118,57 @@ pub struct Back {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Went {
     pub songs: usize,
+    /// The songs that are again as they were before the import went over them.
+    pub again: usize,
     pub stayed: Vec<Stayed>,
     pub lists: Vec<String>,
     pub lists_stayed: Vec<String>,
+    /// Of an import by hand: its songs came off the playlist or out of the library they went into.
+    pub off_its_list: bool,
 }
+
+/// So many songs that stay are named in the notice of an import by hand.
+const NAMED: usize = 3;
 
 impl Went {
     /// What the notice says of it: how many went and how many stay. The report names them: a
     /// notice goes into the log.
     pub fn words(&self) -> String {
+        self.said((!self.stayed.is_empty()).then(|| stayed_words(self.stayed.len())))
+    }
+
+    /// The same of an import by hand, which has no report: the songs that stay are named, each with why,
+    /// or counted where they are many (See Songs has them all). Not for the log.
+    pub fn words_naming(&self) -> String {
+        if self.stayed.len() > NAMED {
+            return self.words();
+        }
+        self.said(self.stayed.iter().map(stays_words))
+    }
+
+    fn said(&self, stay: impl IntoIterator<Item = String>) -> String {
         let mut said = Vec::new();
         if self.songs > 0 {
             said.push(back_words(self.songs));
         }
+        if self.again > 0 {
+            said.push(tn(
+                "settings.import_report.as_before",
+                self.again as u64,
+                "{n} song is as it was before.",
+                "{n} songs are as they were before.",
+                &[],
+            ));
+        }
         if !self.lists.is_empty() {
             said.push(playlists_in::back_words(self.lists.len()));
         }
-        if !self.stayed.is_empty() {
-            said.push(stayed_words(self.stayed.len()));
-        }
+        said.extend(stay);
         if !self.lists_stayed.is_empty() {
             said.push(playlists_in::stay_words(self.lists_stayed.len()));
+        }
+        if said.is_empty() && self.off_its_list {
+            said.push(t("control.undo.undid_import", "Undid the import.").to_owned());
         }
         if said.is_empty() {
             said.push(
@@ -171,6 +204,9 @@ pub enum Stays {
     Library(String),
     /// A macro or another slide plays it.
     Played,
+    /// The import went over the one that was here, which only the history had, and SoftPresenter was
+    /// started again since.
+    WentOver,
 }
 
 /// The one spelling of why a song couldn't come in that a report keeps.
@@ -323,7 +359,7 @@ impl Report {
     /// Whether there may be anything to take back: songs or playlists came in, and no taking back
     /// has yet left none of them.
     pub fn can_go_back(&self) -> bool {
-        let came = !self.songs.is_empty() || !self.lists.is_empty();
+        let came = !self.songs.is_empty() || !self.lists.is_empty() || !self.replaced.is_empty();
         self.back.as_ref().map_or(came, |back| !back.stayed.is_empty() || !back.lists_stayed.is_empty())
     }
 
@@ -360,8 +396,10 @@ impl Report {
                 names: self
                     .songs
                     .iter()
-                    .filter(|song| taken.contains(&song.id))
-                    .map(|song| named(&song.title, ""))
+                    .map(|song| (&song.id, &song.title))
+                    .chain(self.replaced.iter().map(|(id, title)| (id, title)))
+                    .filter(|(id, _)| taken.contains(id))
+                    .map(|(_, title)| named(title, ""))
                     .collect(),
                 care: false,
             });
@@ -569,7 +607,7 @@ impl Report {
 
 impl Came {
     /// What to look at in it, each in a few words.
-    fn to_look_at(&self) -> Vec<String> {
+    pub(crate) fn to_look_at(&self) -> Vec<String> {
         let mut why = Vec::new();
         if !self.missing.is_empty() {
             why.push(tf(
@@ -626,8 +664,22 @@ impl Stays {
                 tf("settings.import_report.stays.library", "in the library {name}", &[("name", name)])
             }
             Stays::Played => t("settings.import_report.stays.played", "a macro or another slide plays it").to_owned(),
+            Stays::WentOver => t(
+                "settings.import_report.stays.went_over",
+                "it took the place of the one here, which is in the backup folder in the library\u{2019}s folder",
+            )
+            .to_owned(),
         }
     }
+}
+
+/// That a song of an import stays, by its title, and why.
+pub fn stays_words(song: &Stayed) -> String {
+    tf(
+        "notices.undo.import_stays_one",
+        "{title} stays in your library: {why}.",
+        &[("title", &crate::load::song_pair::title_words(&song.title)), ("why", &song.why.words())],
+    )
 }
 
 /// How many songs stay when an import is taken back.
@@ -845,10 +897,15 @@ pub fn change(folder: &Path, id: Uuid, change: impl FnOnce(&mut Report)) -> std:
 pub struct Whole {
     pub report: Uuid,
     pub songs: Vec<WholeSong>,
+    /// The songs here that it put its own version in place of.
+    pub replaced: Vec<Replaced>,
     /// The libraries it put songs into, each with the songs' keys; empty of any other song.
     pub libraries: Vec<IntoLibrary>,
     /// The playlists it made that nobody has changed.
     pub lists: Vec<Service>,
+    /// Of an import by hand, which has no report: the playlist's items or the library's songs it added,
+    /// new ones and ones that were here. [`Added::AllSongs`] where it added to neither.
+    pub by_hand: Option<Box<Added>>,
 }
 
 /// A song of an import, as it was brought in.
@@ -860,6 +917,15 @@ pub struct WholeSong {
     /// The print the import wrote its file with ([`Came::print`]), where the file was looked at and
     /// found to have it still; else empty.
     pub print: String,
+}
+
+/// A song that was here and got the import's version.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replaced {
+    pub at: usize,
+    pub was: Arc<Presentation>,
+    /// As the import put it in.
+    pub now: Arc<Presentation>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -875,7 +941,8 @@ pub struct IntoLibrary {
 }
 
 impl Whole {
-    /// The songs a report names that are in the library, with their libraries as they are now.
+    /// The songs a report names that are in the library, with their libraries as they are now. (What it
+    /// put its own version in place of only the import itself knows.)
     pub fn of(report: &Report, songs: Vec<WholeSong>, state: &HomeState) -> Whole {
         let ids: HashMap<Uuid, Option<Uuid>> = report.songs.iter().map(|song| (song.id, song.library)).collect();
         let into: HashSet<Uuid> = report.songs.iter().filter_map(|song| song.library).collect();
@@ -906,7 +973,20 @@ impl Whole {
                 libraries[*into].gone.push(key);
             }
         }
-        Whole { report: report.id, songs, libraries, lists: playlists_in::of_import(&state.services, report.id) }
+        let lists = playlists_in::of_import(&state.services, report.id);
+        Whole { report: report.id, songs, replaced: Vec::new(), libraries, lists, by_hand: None }
+    }
+
+    /// An import by hand: the new songs it brought, as they came, and the step it left (`added`).
+    pub fn by_hand(songs: Vec<WholeSong>, added: Added) -> Whole {
+        Whole {
+            report: Uuid::new_v4(),
+            songs,
+            replaced: Vec::new(),
+            libraries: Vec::new(),
+            lists: Vec::new(),
+            by_hand: Some(Box::new(added)),
+        }
     }
 
     /// The same import with only the songs at these places: those that went, for Redo.
@@ -959,8 +1039,38 @@ impl Whole {
     /// Takes the songs being deleted for good out of it; whether any is left.
     pub fn forget(&mut self, gone: impl Fn(usize) -> bool, named: impl Fn(&str) -> bool) -> bool {
         self.songs.retain(|song| !gone(song.at));
+        self.replaced.retain(|song| !gone(song.at));
         self.libraries.iter_mut().for_each(|library| library.songs.retain(|key| !named(key)));
-        !self.songs.is_empty() || !self.lists.is_empty()
+        !self.songs.is_empty() || !self.lists.is_empty() || !self.replaced.is_empty()
+    }
+
+    /// Which of the songs it went over can be as they were again, and which stay as they are, each with
+    /// why, as [`Whole::judge`] tells it of the songs that came: changed since, on the screens or open.
+    pub fn judge_replaced(
+        &self,
+        show: &Show,
+        state: &HomeState,
+        announced: Option<usize>,
+        changed: impl Fn(usize) -> bool,
+    ) -> (Vec<Replaced>, Vec<(usize, Stays)>) {
+        let (mut again, mut stay) = (Vec::new(), Vec::new());
+        for song in self.replaced.iter().filter(|song| !state.removed_songs.contains(&song.at)) {
+            let Some(now) = show.presentations().get(song.at) else { continue };
+            if **now == *song.was {
+                continue;
+            }
+            let up = [show.live().map(|live| live.presentation), announced].contains(&Some(song.at));
+            if **now != *song.now || changed(song.at) {
+                stay.push((song.at, Stays::Changed));
+            } else if up {
+                stay.push((song.at, Stays::OnScreen));
+            } else if state.update_waits(song.at) {
+                stay.push((song.at, Stays::Open));
+            } else {
+                again.push(song.clone());
+            }
+        }
+        (again, stay)
     }
 
     /// What of it can go now, and what stays, each with why: a song goes only while it is as it
@@ -975,14 +1085,48 @@ impl Whole {
         announced: Option<usize>,
         changed: impl Fn(usize) -> bool,
     ) -> (Vec<usize>, Vec<(usize, Stays)>) {
+        self.judged(show, state, announced, changed, false)
+    }
+
+    /// The songs of an import by hand that stay whether or not it can come off the playlist or out of the
+    /// library it went into, each with why: they keep their place there.
+    pub fn stay_anyway(
+        &self,
+        show: &Show,
+        state: &HomeState,
+        announced: Option<usize>,
+        changed: impl Fn(usize) -> bool,
+    ) -> Vec<(usize, Stays)> {
+        self.judged(show, state, announced, changed, true).1
+    }
+
+    /// `off`: as if it was off the playlist or out of the library an import by hand went into.
+    fn judged(
+        &self,
+        show: &Show,
+        state: &HomeState,
+        announced: Option<usize>,
+        changed: impl Fn(usize) -> bool,
+        off: bool,
+    ) -> (Vec<usize>, Vec<(usize, Stays)>) {
         let songs = show.presentations();
         let finder = crate::studio::SongFinder::new(show, state);
-        let (playlists, titles) = in_playlists(&finder, state, &playlists_in::that_go(&state.services, &self.lists));
+        let went_into = self.by_hand.as_deref().filter(|_| off);
+        let mut but = playlists_in::that_go(&state.services, &self.lists);
+        if let Some(Added::Playlist(items)) = went_into {
+            but.push(items.playlist);
+        }
+        let (playlists, titles) = in_playlists(&finder, state, &but);
         let played = played(show, state, &finder);
         let mut own: HashMap<&str, HashSet<Uuid>> = HashMap::new();
         for library in &self.libraries {
             for key in &library.songs {
                 own.entry(key.as_str()).or_default().insert(library.id);
+            }
+        }
+        if let Some(Added::Library { id, songs }) = went_into {
+            for key in songs {
+                own.entry(key.as_str()).or_default().insert(*id);
             }
         }
         let mut others: HashMap<&str, &str> = HashMap::new();
@@ -1112,6 +1256,29 @@ pub(crate) mod tests {
     use crate::find_songs::tests::Tree;
     use crate::i18n::with_language;
 
+    /// A song the import went over is as it was again, unless somebody changed it since or it is on the
+    /// screens; the report names those that stay, and is kept with them.
+    #[test]
+    fn a_song_an_import_went_over_goes_back_to_what_it_was() {
+        let (mut show, state, mut whole) = library();
+        let was = Arc::new(sp_model::parse_song_text("Before", "Another line\n"));
+        let now = show.presentations()[0].clone();
+        whole.replaced = vec![Replaced { at: 0, was: was.clone(), now }];
+        let judged = |show: &Show, changed: bool| whole.judge_replaced(show, &state, None, |_| changed);
+        let (again, stay) = judged(&show, false);
+        assert!(stay.is_empty() && again.len() == 1 && again[0].was == was);
+        assert_eq!(judged(&show, true), (Vec::new(), vec![(0, Stays::Changed)]));
+        assert_eq!(whole.judge_replaced(&show, &state, Some(0), |_| false).1, [(0, Stays::OnScreen)]);
+        show.put_presentation(0, Arc::new(sp_model::parse_song_text("Before", "A third\n")));
+        assert_eq!(judged(&show, false).1, [(0, Stays::Changed)]);
+        show.put_presentation(0, was.clone());
+        assert_eq!(judged(&show, false), (Vec::new(), Vec::new()), "it is already");
+        let report = Report { replaced: vec![(was.id, "Before".to_owned())], ..Report::default() };
+        assert!(report.can_go_back());
+        let read: Report = serde_json::from_str("{\"format\":1}").expect("a report from before");
+        assert!(read.replaced.is_empty());
+    }
+
     /// Five songs of an import, in the library it made (Youth), and one there before.
     fn library() -> (Show, HomeState, Whole) {
         let songs: Vec<Arc<Presentation>> = ["Before", "Harbour", "Lantern", "Morning", "River", "Valley"]
@@ -1124,6 +1291,7 @@ pub(crate) mod tests {
         let whole = Whole {
             report: Uuid::new_v4(),
             songs: (1..songs.len()).map(|at| WholeSong { at, was: songs[at].clone(), print: String::new() }).collect(),
+            replaced: Vec::new(),
             libraries: vec![IntoLibrary {
                 id: youth.id,
                 name: youth.name.clone(),
@@ -1132,6 +1300,7 @@ pub(crate) mod tests {
                 gone: Vec::new(),
             }],
             lists: Vec::new(),
+            by_hand: None,
         };
         state.libraries = vec![youth];
         (Show::new(songs), state, whole)
@@ -1173,6 +1342,41 @@ pub(crate) mod tests {
         assert_eq!(go, [4, 5]);
         let sunday = || Stays::Playlist("Sunday".to_owned());
         assert_eq!(stay, [(1, sunday()), (2, sunday()), (3, Stays::Library("Hymns".to_owned()))]);
+    }
+
+    /// A song of an import by hand that stays for another reason than the playlist or library the import
+    /// went into is told beforehand, so that it keeps its place there.
+    #[test]
+    fn what_stays_anyway_is_told_apart_from_what_only_the_imports_own_list_holds() {
+        let (mut show, mut state, mut whole) = library();
+        let youth = whole.libraries.remove(0);
+        for at in 1..=5 {
+            let item = Item::song(state.song_keys[at].clone(), whole.songs[at - 1].was.title.clone());
+            state.services.list[0].items.push(item);
+        }
+        state.services.list[0].name = "Sunday".to_owned();
+        let changed = Presentation { title: "Harbour Lights".to_owned(), ..(*whole.songs[0].was).clone() };
+        show.replace_presentation(1, Arc::new(changed));
+        let anyway = |state: &HomeState, whole: &Whole| whole.stay_anyway(&show, state, None, |at| at == 4);
+        let changed = [(1, Stays::Changed), (4, Stays::Changed)];
+        // Into the library: the playlist holds them all.
+        whole.by_hand = Some(Box::new(Added::Library { id: youth.id, songs: youth.songs.clone() }));
+        assert_eq!(anyway(&state, &whole).len(), 5);
+        let items = std::mem::take(&mut state.services.list[0].items);
+        assert_eq!(anyway(&state, &whole), changed);
+        // Into the playlist: the library holds them all, until it is gone.
+        state.services.list[0].items = items;
+        whole.by_hand = Some(Box::new(Added::Playlist(crate::removed::RemovedItems {
+            playlist: 0,
+            name: "Sunday".to_owned(),
+            items: Vec::new(),
+            live_item: None,
+            chosen: None,
+        })));
+        assert_eq!(anyway(&state, &whole).len(), 5);
+        state.libraries.clear();
+        assert_eq!(anyway(&state, &whole), changed);
+        assert_eq!(judge(&show, &state, &whole).1.len(), 5, "once it can't come off, all stay");
     }
 
     #[test]

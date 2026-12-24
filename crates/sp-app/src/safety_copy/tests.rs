@@ -1134,7 +1134,7 @@ fn all_filled() -> Vec<(&'static str, Value)> {
     .unwrap();
     let prefs: crate::service::Prefs = serde_json::from_value(json!({
         "language": "ru", "room_name": "Hall", "pictures_lost": ["speaker.jpg"], "songbooks_part_in": ["ru"],
-        "packs_part_in": [{"pack": id(7), "new": [id(8)]}],
+        "packs_part_in": [{"pack": id(7), "new": [id(8)]}], "pack_folder": "/sticks/church",
     }))
     .unwrap();
     let read = |text: String| serde_json::from_str(&text).unwrap();

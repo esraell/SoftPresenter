@@ -744,6 +744,8 @@ pub struct HomeState {
     pub(crate) pack_offered: bool,
     /// The song pack being made, while its window is open.
     pub(crate) pack_to_take: Option<pack_sheet::Taking>,
+    /// The window of the songs an import brought in (See Songs in its notice).
+    pub(crate) songs_in: Option<pack_sheet::SongsIn>,
     /// The line a screen for the stream is being tried with: that screen, and when the line goes
     /// (`screens::test_line_still`).
     pub test_line: Option<(sp_model::Uuid, std::time::Instant)>,
@@ -795,6 +797,8 @@ pub struct HomeState {
     pub songbooks_part_in: Vec<String>,
     /// The song packs of which only some songs are in the library (`Prefs::packs_part_in`).
     pub packs_part_in: Vec<crate::service::PackPartIn>,
+    /// Where the last song pack was saved (`Prefs::pack_folder`).
+    pub pack_folder: Option<std::path::PathBuf>,
     /// A view asked for from the menu bar: 0 Show, 1 Edit, 2 Bible, 3 Themes. The toolbar
     /// takes it as if its tab had been clicked.
     pub view_request: Option<usize>,
@@ -3205,6 +3209,7 @@ impl Default for HomeState {
             songs_coming: Vec::new(),
             songbooks_part_in: Vec::new(),
             packs_part_in: Vec::new(),
+            pack_folder: None,
             slide_clip: Vec::new(),
             slide_clip_text: String::new(),
             playlist_scroll_to: None,
@@ -3279,6 +3284,7 @@ impl Default for HomeState {
             packs_to_bring: std::collections::VecDeque::new(),
             pack_offered: false,
             pack_to_take: None,
+            songs_in: None,
             test_line: None,
             stream_adding: None,
             stream_request: false,
@@ -4734,7 +4740,7 @@ impl HomeState {
     /// notices). The show runs on under it: it keeps only its own keys (`input_window_takes` in
     /// `main.rs`).
     pub fn pack_sheet_open(&self) -> bool {
-        self.pack_to_take.is_some() || self.packs_to_bring.iter().any(|pack| pack.open)
+        self.pack_to_take.is_some() || self.songs_in.is_some() || self.packs_to_bring.iter().any(|pack| pack.open)
     }
 
     /// True while a question asking whether to delete something is open: then no key reaches
@@ -5232,6 +5238,7 @@ impl HomeState {
             pictures_lost: self.pictures_lost.iter().chain(&self.songs_coming).cloned().collect(),
             songbooks_part_in: self.songbooks_part_in.clone(),
             packs_part_in: self.packs_part_in.clone(),
+            pack_folder: self.pack_folder.clone(),
             ..crate::service::Prefs::default()
         }
     }
@@ -5303,6 +5310,7 @@ impl HomeState {
         self.pictures_lost.clone_from(&prefs.pictures_lost);
         self.songbooks_part_in.clone_from(&prefs.songbooks_part_in);
         self.packs_part_in.clone_from(&prefs.packs_part_in);
+        self.pack_folder.clone_from(&prefs.pack_folder);
         self.backdrop_missing = false;
     }
 

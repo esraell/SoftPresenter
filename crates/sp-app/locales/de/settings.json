@@ -387,6 +387,8 @@
   "settings.import_report.stays.played": "ein Makro oder eine andere Folie spielt es ab",
   "settings.import_report.stayed": ["{n} Lied bleibt: Es wurde geändert, kam in einen Ablauf oder eine andere Bibliothek oder wird gerade benutzt.", "{n} Lieder bleiben: Sie wurden geändert, kamen in einen Ablauf oder eine andere Bibliothek oder werden gerade benutzt."],
   "settings.import_report.back": ["{n} Lied des Imports wurde zurückgenommen.", "{n} Lieder des Imports wurden zurückgenommen."],
+  "settings.import_report.as_before": ["{n} Lied ist wieder wie vorher.", "{n} Lieder sind wieder wie vorher."],
+  "settings.import_report.stays.went_over": "es hat das Lied hier ersetzt; dieses liegt im Sicherungsordner im Ordner der Bibliothek",
   "settings.import_report.none_left": "Keines der importierten Lieder ist noch in der Bibliothek.",
   "settings.import_report.day_format": "%d.%m.%Y, %H:%M",
   "settings.import_report.none": "Es gibt keinen Import zum Zurücknehmen.",

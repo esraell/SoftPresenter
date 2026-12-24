@@ -1493,11 +1493,20 @@ pub(crate) mod tests {
         let notices = &mut state.notices;
         let versions = [WrittenVersion::new(paired, written)];
         crate::i18n::with_language(crate::i18n::Language::English, || {
-            notices.imported(crate::notices::Kind::Info, "Imported Rain.".to_owned(), &versions, None);
+            let report = Some(sp_model::Uuid::nil());
+            notices.imported(
+                crate::notices::Kind::Info,
+                "Imported Rain.".to_owned(),
+                &versions,
+                report,
+                Vec::new(),
+                None,
+            );
         });
         let notice = notices.entries().next().unwrap();
         assert!(notice.text.contains("Imported in two languages: Rain"));
-        assert_eq!(notice.actions[0].label, "Import as written");
+        let keys: Vec<_> = notice.actions.iter().map(|action| action.label.as_str()).collect();
+        assert_eq!(keys, ["See Songs", "Undo", "Import as written"]);
         let notice_id = notice.id;
         let (crate::outside::Waiting::AsWritten(batch), true) =
             notices.answer(notice_id, crate::notices::AS_WRITTEN).unwrap()
@@ -1511,6 +1520,7 @@ pub(crate) mod tests {
         assert_eq!(at, 0);
         show.put_presentation(at, written);
         assert!(notices.answer(notice_id, crate::notices::AS_WRITTEN).is_none());
+        assert!(notices.answer(notice_id, crate::notices::SEE_SONGS).is_some(), "its songs can still be seen");
         let [song] = show.presentations() else { panic!("exactly one song") };
         assert_eq!(song.id, id);
         assert_eq!(song.title, "Rain");

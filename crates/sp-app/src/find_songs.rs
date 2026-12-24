@@ -2453,7 +2453,8 @@ impl Choosing {
         self.shown_of(lists.len(), |at| playlists_in::full_name(&lists[at].list).to_lowercase())
     }
 
-    fn shown_of(&mut self, all: usize, title: impl Fn(usize) -> String) -> &[usize] {
+    /// The same of any `all` things with a `title` in small letters.
+    pub fn shown_of(&mut self, all: usize, title: impl Fn(usize) -> String) -> &[usize] {
         if self.shown_for.as_ref() != Some(&self.query) {
             let words: Vec<String> = self.query.split_whitespace().map(str::to_lowercase).collect();
             let has = |at: usize| {
