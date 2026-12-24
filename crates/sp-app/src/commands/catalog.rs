@@ -1011,7 +1011,6 @@ pub const CATALOG: &[Spec] = &[
     row("slides", Slides, &["slides"], Read, Everyone)
         .read()
         .room()
-        .touches(REDRAW)
         .params(&[SONG])
         .says("A song's slides.")
         .ex(&["slides \"Amazing Grace\"", "slides 3"]),
@@ -1025,7 +1024,6 @@ pub const CATALOG: &[Spec] = &[
         .by_number()
         .read()
         .room()
-        .touches(REDRAW)
         .params(&[Param::Optional(&PLAYLIST)])
         .says("A playlist's items: the one in front, or the one named.")
         .ex(&["playlist", "playlist 2", "playlist Sunday"]),
@@ -1033,7 +1031,6 @@ pub const CATALOG: &[Spec] = &[
         .params(&[IDS])
         .read()
         .room()
-        .touches(REDRAW)
         .says("The pictures and videos of the media bin; with --ids, each one's id and kind.")
         .ex(&["media", "media --ids"]),
     row("themes", Themes, &["themes"], Read, Everyone)
@@ -1053,21 +1050,18 @@ pub const CATALOG: &[Spec] = &[
     row("audio", Media, &["audio"], Read, Everyone)
         .read()
         .room()
-        .touches(REDRAW)
         .says("What the audio player is playing.")
         .ex(&["audio"]),
-    row("menu", Settings, &["menu"], Read, Everyone).room().touches(REDRAW).says("The menu bar's items.").ex(&["menu"]),
+    row("menu", Settings, &["menu"], Read, Everyone).room().says("The menu bar's items.").ex(&["menu"]),
     row("slides.item", Slides, &["slides", "item"], Read, Everyone)
         .read()
         .room()
-        .touches(REDRAW)
         .params(&[ITEM_NUMBER, IN_PLAYLIST])
         .says("The slides of a playlist's item: a song, or a saved Bible passage.")
         .ex(&["slides item 2", "slides item 2 in Sunday"]),
     row("slides.full", Slides, &["slides"], Read, Everyone)
         .read()
         .room()
-        .touches(REDRAW)
         .params(&[SONG, Param::Flag { word: "--full" }])
         .says("Every slide of a song with its objects and looks, in one go.")
         .ex(&["slides \"Amazing Grace\" --full"]),
@@ -1248,7 +1242,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["stage message clear"]),
     row("stage.layouts", Stage, &["stage", "layouts"], Read, Everyone)
         .room()
-        .touches(REDRAW)
         .logged()
         .says("The stage layouts.")
         .ex(&["stage layouts"]),
@@ -1260,7 +1253,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["stage layout Stage Lyrics"]),
     row("stage.objects", Stage, &["stage", "objects"], Read, Everyone)
         .room()
-        .touches(REDRAW)
         .logged()
         .params(&[LAYOUT])
         .says("A stage layout's objects, what each shows and where.")
@@ -1442,7 +1434,6 @@ pub const CATALOG: &[Spec] = &[
         .says("Whether an input tile's sound is heard when it is up.")
         .ex(&["media input mute Pulpit on"]).seen(Seen::Always),
     row("backdrop", Media, &["backdrop"], Read, Admin)
-        .touches(REDRAW)
         .says("The picture the screens show where they would be black.")
         .ex(&["backdrop"]),
     row("backdrop.set", Media, &["backdrop", "set"], Configure, Computer).shows()
@@ -1460,7 +1451,6 @@ pub const CATALOG: &[Spec] = &[
     row("media-playlist", Media, &["media-playlist"], Read, Everyone)
         .read()
         .room()
-        .touches(REDRAW)
         .since(UNRELEASED)
         .params(&[IDS])
         .says("The media playlists; with --ids, each one's id.")
@@ -2026,7 +2016,6 @@ pub const CATALOG: &[Spec] = &[
     row("audio.playlists", Media, &["audio", "playlists"], Read, Everyone)
         .read()
         .room()
-        .touches(REDRAW)
         .says("The audio playlists.")
         .ex(&["audio playlists"]),
     row("audio.playlist.new", Media, &["audio", "playlist", "new"], Prepare, NotButtons).runs(&MEDIA_ROWS)
@@ -2084,7 +2073,6 @@ pub const CATALOG: &[Spec] = &[
     row("media-playlist.items", Media, &["media-playlist", "items"], Read, NotButtons)
         .read()
         .room()
-        .touches(REDRAW)
         .params(&[MEDIA_PLAYLIST])
         .says("What is in a media playlist, what is off, and how long each is shown.")
         .ex(&["media-playlist items Loop"]),
@@ -2124,12 +2112,10 @@ pub const CATALOG: &[Spec] = &[
     // VoxLive.
     row("voxlive", Settings, &["voxlive"], Read, Everyone)
         .room()
-        .touches(REDRAW)
         .says("Whether VoxLive is connected, and how many screens it has.")
         .ex(&["voxlive"]),
     row("voxlive.screens", Show, &["voxlive", "screens"], Read, Everyone)
         .room()
-        .touches(REDRAW)
         .says("The church's VoxLive screens.")
         .ex(&["voxlive screens"]),
     row("voxlive.connect", Settings, &["voxlive", "connect"], Secret, Computer)
@@ -2144,7 +2130,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["voxlive show 1"]),
     row("voxlive.look", Settings, &["voxlive", "look"], Read, Everyone)
         .room()
-        .touches(REDRAW)
         .logged()
         .params(&[VOXLIVE_SCREEN])
         .says("A VoxLive screen's look.")
@@ -2176,7 +2161,6 @@ pub const CATALOG: &[Spec] = &[
     // Canva Sync.
     row("canva", Settings, &["canva"], Read, Everyone)
         .room()
-        .touches(REDRAW)
         .says("Canva Sync: signed in or not, the presentation, a sync under way, the last video made.")
         .ex(&["canva", "canva status"]),
     row("canva.sync", Settings, &["canva", "sync"], Prepare, NotButtons)
@@ -2206,7 +2190,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["canva presentation https://www.canva.com/design/EXAMPLE/view"]).seen(Seen::Always),
     row("canva.pages", Settings, &["canva", "pages"], Read, Everyone)
         .room()
-        .touches(REDRAW)
         .logged()
         .says("The presentation's pages.")
         .ex(&["canva pages"]),
@@ -2228,7 +2211,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["canva retry"]),
     // TimelyChurch.
     row("timelychurch", Settings, &["timelychurch"], Read, Admin)
-        .touches(REDRAW)
         .says("Whether TimelyChurch is connected, to which church, and when it last checked.")
         .ex(&["timelychurch"]),
     row("timelychurch.connect", Settings, &["timelychurch", "connect"], Secret, Computer)
@@ -2242,11 +2224,9 @@ pub const CATALOG: &[Spec] = &[
         .says("Check TimelyChurch for changes now.")
         .ex(&["timelychurch check"]).seen(Seen::Never),
     row("timelychurch.services", Settings, &["timelychurch", "services"], Read, Admin)
-        .touches(REDRAW)
         .says("The playlists made from TimelyChurch's services.")
         .ex(&["timelychurch services"]),
     row("timelychurch.newer", Settings, &["timelychurch", "newer"], Read, Admin)
-        .touches(REDRAW)
         .says("What TimelyChurch has newer, waiting.")
         .ex(&["timelychurch newer"]),
     row("timelychurch.use-newer", Settings, &["timelychurch", "use-newer"], Edit, Admin)
@@ -2670,20 +2650,17 @@ pub const CATALOG: &[Spec] = &[
     row("bible.text", Bible, &["bible", "text"], Read, Everyone)
         .read()
         .room()
-        .touches(REDRAW)
         .params(&[REFERENCE])
         .says("A passage's verses in the page's translations, leaving the page as it is.")
         .ex(&["bible text \"John 3:16\""]),
     row("bible.search", Bible, &["bible", "search"], Read, Everyone)
         .read()
         .room()
-        .touches(REDRAW)
         .params(&[TEXT])
         .says("Verses with those words, in the first translation.")
         .ex(&["bible search \"living water\""]),
     row("bible.rows", Bible, &["bible", "rows"], Read, NotButtons)
         .room()
-        .touches(REDRAW)
         .logged()
         .says("The translations the Bible page shows, first to last.")
         .ex(&["bible rows"]),
@@ -2694,7 +2671,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["bible rows ASV WEB"]).seen(Seen::Never),
     row("bible.options", Bible, &["bible", "options"], Read, NotButtons)
         .room()
-        .touches(REDRAW)
         .logged()
         .says("The Bible page's options.")
         .ex(&["bible options"]),
@@ -2704,13 +2680,11 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["bible options verses=on reference=passage"]).seen(Seen::Never),
     row("bible.history", Bible, &["bible", "history"], Read, Everyone)
         .room()
-        .touches(REDRAW)
         .logged()
         .says("The passages looked up.")
         .ex(&["bible history"]),
     row("bible.view", Bible, &["bible", "view"], Read, NotButtons)
         .room()
-        .touches(REDRAW)
         .logged()
         .says("Whether the Bible page shows the chapter as a page or the slides.")
         .ex(&["bible view"]),
@@ -2721,7 +2695,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["bible view page"]).seen(Seen::Never),
     row("bible.books", Bible, &["bible", "books"], Read, NotButtons)
         .room()
-        .touches(REDRAW)
         .logged()
         .says("Whether the Bible page offers the books as a keypad or as lists.")
         .ex(&["bible books"]),
@@ -2731,7 +2704,6 @@ pub const CATALOG: &[Spec] = &[
         .says("Offer the books as a keypad, or as lists.")
         .ex(&["bible books lists"]).seen(Seen::Never),
     row("bible.language", Bible, &["bible", "language"], Read, NotButtons)
-        .touches(REDRAW)
         .logged()
         .says("The language the operator reads the Bible page in.")
         .ex(&["bible language"]),
@@ -2824,7 +2796,6 @@ pub const CATALOG: &[Spec] = &[
         ]),
     row("songs.report", Import, &["songs", "report"], Read, NotButtons)
         .room()
-        .touches(REDRAW)
         .params(&[
             Param::Optional(&Param::Words { key: "--from", most: 1 }),
             Param::Optional(&Param::Words { key: "--to", most: 1 }),
@@ -2869,7 +2840,6 @@ pub const CATALOG: &[Spec] = &[
     row("library", Songs, &["library"], Read, Everyone)
         .by_number()
         .room()
-        .touches(REDRAW)
         .logged()
         .params(&[LIBRARY])
         .says("A library's songs.")
@@ -2999,13 +2969,11 @@ pub const CATALOG: &[Spec] = &[
     row("playlist.list", Playlists, &["playlist", "list"], Read, Everyone)
         .read()
         .room()
-        .touches(REDRAW)
         .says("The playlists, as the window lists them.")
         .ex(&["playlist list"]),
     row("library.list", Songs, &["library", "list"], Read, Everyone)
         .read()
         .room()
-        .touches(REDRAW)
         .says("The libraries, as the window lists them.")
         .ex(&["library list"]),
     row("library.move", Songs, &["library", "move"], Edit, NotButtons)
@@ -3029,7 +2997,6 @@ pub const CATALOG: &[Spec] = &[
     // Rewrites every song's file and can read the folder they came from: at the computer, even
     // to look.
     row("library.tidy", Songs, &["library", "tidy"], Read, Computer)
-        .touches(REDRAW)
         .logged()
         .params(&[
             Param::Optional(&Param::Flag { word: "--keep-numbers" }),
@@ -3088,7 +3055,6 @@ pub const CATALOG: &[Spec] = &[
         ]).seen(Seen::WhenUp(Kind::Song)),
     row("song.info", Songs, &["song", "info"], Read, Everyone)
         .room()
-        .touches(REDRAW)
         .logged()
         .params(&[SONG])
         .says("A song's details: artist, author, publisher, year, CCLI number.")
@@ -3122,7 +3088,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["search grace"]),
     row("song.arrangements", Songs, &["song", "arrangements"], Read, Everyone)
         .room()
-        .touches(REDRAW)
         .logged()
         .params(&[SONG])
         .says("A song's arrangements.")
@@ -3162,18 +3127,15 @@ pub const CATALOG: &[Spec] = &[
     // The song catalog.
     row("catalog", Songs, &["catalog"], Read, Everyone)
         .room()
-        .touches(REDRAW)
         .says("The catalog's languages downloaded: songs, sizes, when fetched and checked.")
         .ex(&["catalog", "catalog status", "catalog languages"]),
     row("catalog.search", Songs, &["catalog", "search"], Read, Everyone)
         .room()
-        .touches(REDRAW)
         .params(&[TEXT, Param::Optional(&Param::Number { key: "--limit", min: 1.0, max: f64::MAX, unit: Unit::Count })])
         .says("Songs of the catalog with those words in their title or first lines.")
         .ex(&["catalog search grace", "catalog search grace --limit 5"]),
     row("catalog.list", Songs, &["catalog", "list"], Read, Everyone)
         .room()
-        .touches(REDRAW)
         .params(&[
             Param::Name { key: "language", of: Kind::Language },
             Param::Optional(&Param::Words { key: "range", most: 2 }),
@@ -3191,7 +3153,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["catalog add abc123", "catalog add abc123 --second ru"]).seen(Seen::Never),
     row("catalog.newer", Songs, &["catalog", "newer"], Read, Everyone)
         .room()
-        .touches(REDRAW)
         .says("Songs of the library with a newer version waiting, or dropped.")
         .ex(&["catalog newer"]),
     row("catalog.use-newer", Songs, &["catalog", "use-newer"], Edit, NotButtons)
@@ -3225,7 +3186,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["catalog remove en --yes"]),
     // Decides what to download; --ask asks the source, from the computer.
     row("catalog.sizes", Settings, &["catalog", "sizes"], Read, Admin)
-        .touches(REDRAW)
         .params(&[
             Param::Optional(&Param::Words { key: "languages", most: usize::MAX }),
             Param::Optional(&Param::Flag { word: "--ask" }),
@@ -3250,7 +3210,6 @@ pub const CATALOG: &[Spec] = &[
     // Themes.
     row("theme.templates", Themes, &["theme", "templates"], Read, Everyone)
         .room()
-        .touches(REDRAW)
         .logged()
         .params(&[THEME])
         .says("A theme's templates.")
@@ -3366,7 +3325,6 @@ pub const CATALOG: &[Spec] = &[
     row("version.list", Themes, &["version", "list"], Read, Everyone)
         .read()
         .room()
-        .touches(REDRAW)
         .says("The theme versions, the themes that have each, and the one on.")
         .ex(&["version list"]),
     row("version.add", Themes, &["version", "add"], Prepare, NotButtons).restyles()
@@ -3421,7 +3379,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["playlist item 2 show-with Offering", "playlist item 2 show-with usual in Sunday"]).seen(Seen::Always),
     row("song.text", Songs, &["song", "text"], Read, Everyone)
         .room()
-        .touches(REDRAW)
         .logged()
         .params(&[SONG])
         .says("A song as song text.")
@@ -3484,14 +3441,12 @@ pub const CATALOG: &[Spec] = &[
         .by_number()
         .read()
         .room()
-        .touches(REDRAW)
         .params(&[SONG, SLIDE])
         .says("A slide's objects: words, place and look.")
         .ex(&["slide \"Amazing Grace\" 2", "slide 3 2"]),
     row("slide.item", Slides, &["slide", "item"], Read, Everyone)
         .read()
         .room()
-        .touches(REDRAW)
         .params(&[ITEM_NUMBER, SLIDE, IN_PLAYLIST])
         .says("The same for a slide of a playlist's item.")
         .ex(&["slide item 2 1", "slide item 2 1 in Sunday"]),
@@ -3511,7 +3466,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["slide style \"Amazing Grace\" 2 size=90", "slide style \"Amazing Grace\" all size=90"]).seen(Seen::WhenUp(Kind::Song)),
     row("slide.style.keys", Slides, &["slide", "style", "keys"], Read, NotButtons)
         .room()
-        .touches(REDRAW)
         .logged()
         .says("The settings slide style takes.")
         .ex(&["slide style keys"]),
@@ -3909,7 +3863,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["screen delete Stage --yes"]),
     row("settings", Settings, &["settings"], Read, Everyone)
         .room()
-        .touches(REDRAW)
         .says("The choices kept between runs.")
         .ex(&["settings"]),
     row("groups", Settings, &["groups"], Read, Everyone)
@@ -4025,7 +3978,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["front"]),
     // Updates.
     row("update", Updates, &["update"], Read, Computer)
-        .touches(REDRAW)
         .says("What the last check for a newer version found, and when.")
         .ex(&["update", "update status"]),
     row("update.check", Updates, &["update", "check"], Machine, Computer)
@@ -4061,7 +4013,6 @@ pub const CATALOG: &[Spec] = &[
     row("notices", Settings, &["notices"], Read, Everyone)
         .read()
         .room()
-        .touches(REDRAW)
         .says("The notices: information, trouble and questions, each with its answers.")
         .ex(&["notices"]),
     row("notices.answer", Settings, &["notices", "answer"], Edit, NotButtons)
@@ -4124,11 +4075,9 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["notices clear"]),
     // Anonymous reports.
     row("reports", Settings, &["reports"], Read, Admin)
-        .touches(REDRAW)
         .says("Whether anonymous reports are on, and how many have gone this run.")
         .ex(&["reports"]),
     row("reports.show", Settings, &["reports", "show"], Read, Admin)
-        .touches(REDRAW)
         .says("The next regular report, as it stands now.")
         .ex(&["reports show"]),
     row("reports.switch", Settings, &["reports"], Configure, Computer)
@@ -4142,7 +4091,6 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["reports reset-id"]),
     // Remote Control.
     row("remote", Remote, &["remote"], Read, Admin)
-        .touches(REDRAW)
         .says("Remote Control: on or off, its address, the pages connected and the devices remembered.")
         .ex(&["remote", "remote status"]),
     row("remote.switch", Remote, &["remote"], Configure, Computer)
@@ -4208,7 +4156,6 @@ pub const CATALOG: &[Spec] = &[
     // computer (plain HTTP on 127.0.0.1, no password), set at the computer, and a pairing to read
     // for one on another computer, as `remote.pair-read` is.
     row("remote.overlays", Remote, &["remote", "overlays"], Read, Admin)
-        .touches(REDRAW)
         .since(UNRELEASED)
         .says("Where the overlay pages are, on this computer and over Remote Control, and how many read now.")
         .ex(&["remote overlays", "remote overlays status"]),
@@ -4245,7 +4192,6 @@ pub const CATALOG: &[Spec] = &[
         .says("Take the corner mark's picture away.")
         .ex(&["remote overlays logo off"]),
     row("remote.overlays-custom", Remote, &["remote", "overlays", "custom"], Read, Admin)
-        .touches(REDRAW)
         .since(UNRELEASED)
         .says("Where your own overlay pages go, and those there, each with its address.")
         .ex(&["remote overlays custom"]),
@@ -4256,7 +4202,6 @@ pub const CATALOG: &[Spec] = &[
     // SoftPresenter Room boxes this computer drives: attached and let go at the computer
     // (`CLOSED`).
     row("room", Remote, &["room"], Read, Admin)
-        .touches(REDRAW)
         .since(UNRELEASED)
         .says("Each room attached: connected or not, and what it last applied.")
         .ex(&["room", "room list"]),
@@ -4294,7 +4239,6 @@ pub const CATALOG: &[Spec] = &[
     // 2026: "should be able to disconnect box from main if admin says so").
     row("room.main", Remote, &["room", "main"], Read, NotButtons)
         .password()
-        .touches(REDRAW)
         .since(UNRELEASED)
         .says("At a Room box: the main computer paired with it, and whether it follows it.")
         .ex(&["room main"]),
@@ -4312,7 +4256,6 @@ pub const CATALOG: &[Spec] = &[
         .seen(Seen::Always),
     // AirPlay.
     row("mirror", Settings, &["mirror"], Read, Admin)
-        .touches(REDRAW)
         .says("AirPlay: on or off, the name devices see, who is showing a screen, who waits.")
         .ex(&["mirror", "mirror status"]),
     row("mirror.switch", Settings, &["mirror"], Configure, Computer)
@@ -4544,6 +4487,15 @@ mod tests {
             said.push_str(&format!("    {id} {check}: {}\n", seen.join("; ")));
         }
         assert!(said.is_empty(), "{} rows; what is made from them differs here:\n{said}", CATALOG.len());
+    }
+
+    /// A program that asks often costs the window nothing: what only reads never has it drawn again,
+    /// but the search for songs, whose card shows how it goes.
+    #[test]
+    fn what_only_reads_never_draws_the_window_again() {
+        let reads = CATALOG.iter().filter(|spec| spec.access == Access::Read);
+        let draws: Vec<&str> = reads.filter(|spec| spec.touches.contains(&Part::Redraw)).map(|spec| spec.id).collect();
+        assert_eq!(draws, ["songs.find"]);
     }
 
     #[test]

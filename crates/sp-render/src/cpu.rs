@@ -23,7 +23,7 @@ use vello::low_level::vello_encoding::{
 use vello::peniko::color::{AlphaColor, PremulRgba8, Srgb};
 use vello::peniko::{
     self, BlendMode, Compose, Extend, Fill, Gradient, ImageAlphaType, ImageData, ImageFormat, ImageQuality,
-    ImageSampler, Mix, WeakBlob,
+    ImageSampler, Mix,
 };
 use vello::wgpu;
 use vello_cpu::{Glyph, ImageSource, PaintType, Pixmap, RenderContext, RenderSettings, Resources};
@@ -95,15 +95,15 @@ impl std::fmt::Display for NotDrawn {
 }
 
 /// Paints scenes into pixels on the processor. It keeps its working memory, the glyphs it has
-/// prepared and the pictures it has made ready between paintings; one per thread that paints.
+/// prepared between paintings; one per thread that paints. The pictures made ready for it are kept
+/// with the pictures themselves, for every thread (`pictures.rs`).
 pub struct ProcessorPainter {
     context: Option<RenderContext>,
     resources: Resources,
     /// The last picture [`ProcessorPainter::paint`] painted.
     last: Option<Arc<Painted>>,
-    /// Pictures made ready for the processor's painter (premultiplied, red first), by the name
-    /// of the pixels they were made from, each kept for as long as something else holds those.
-    pictures: HashMap<u64, (WeakBlob<u8>, Arc<Pixmap>)>,
+    /// The painting under way, once it has drawn a picture ([`crate::pictures::next_painting`]).
+    painting: Option<u64>,
 }
 
 impl Default for ProcessorPainter {
@@ -288,7 +288,7 @@ enum Brush {
 
 impl ProcessorPainter {
     pub fn new() -> ProcessorPainter {
-        ProcessorPainter { context: None, resources: Resources::new(), last: None, pictures: HashMap::new() }
+        ProcessorPainter { context: None, resources: Resources::new(), last: None, painting: None }
     }
 
     /// Paints a scene `w` by `h` pixels and gives its pixels: rows of four bytes, red first. On
@@ -342,11 +342,6 @@ impl ProcessorPainter {
         }
     }
 
-    /// How many pictures are kept ready for the processor's painter.
-    pub fn pictures_kept(&self) -> usize {
-        self.pictures.len()
-    }
-
     fn paint_inner(
         &mut self,
         encoding: &Encoding,
@@ -355,8 +350,9 @@ impl ProcessorPainter {
         see_through: bool,
         moving: &[Moving],
     ) -> Result<Painted, NotDrawn> {
-        // Pictures nothing else holds any more are let go.
-        self.pictures.retain(|_, (pixels, _)| pixels.upgrade().is_some());
+        // The ready copies of pictures nothing else holds any more are let go.
+        crate::pictures::let_go_of_spare_copies();
+        self.painting = None;
         // Read first, whole: nothing is drawn of a scene that cannot be drawn whole.
         let shapes = shapes(encoding)?;
         let draws = self.draws(encoding, &shapes, moving)?;
@@ -654,11 +650,12 @@ impl ProcessorPainter {
     }
 
     /// A picture's pixels as the processor's painter takes them (premultiplied, red first),
-    /// made once for as long as the picture is kept.
+    /// made once for as long as there is room for it ([`crate::pictures`]).
     fn picture(&mut self, image: &ImageData) -> Result<Arc<Pixmap>, NotDrawn> {
         let name = image.data.id();
-        if let Some((_, ready)) = self.pictures.get(&name) {
-            return Ok(ready.clone());
+        let painting = *self.painting.get_or_insert_with(crate::pictures::next_painting);
+        if let Some(ready) = crate::pictures::ready_copy(name, painting) {
+            return Ok(ready);
         }
         let (Ok(width), Ok(height)) = (u16::try_from(image.width), u16::try_from(image.height)) else {
             return Err(NotDrawn::TooLarge);
@@ -685,7 +682,7 @@ impl ProcessorPainter {
             .map(|pixel| ready_pixel(*pixel, blue_first, straight, &mut clear))
             .collect();
         let ready = Arc::new(Pixmap::from_parts_with_opacity(ready, width, height, clear));
-        self.pictures.insert(name, (image.data.downgrade(), ready.clone()));
+        crate::pictures::keep_ready_copy(&image.data, &ready, painting);
         Ok(ready)
     }
 }
@@ -1090,7 +1087,8 @@ mod tests {
         assert!(close(at(180, 100), [0, 0, 255, 255]), "the picture, its blue put first: {:?}", at(180, 100));
         assert!(close(at(162, 82), [0, 0, 0, 255]), "the picture's corner, cut off by the circle: {:?}", at(162, 82));
         assert!(close(at(30, 40), [228, 128, 128, 255]), "half-solid white over red: {:?}", at(30, 40));
-        assert_eq!(painter.pictures_kept(), 1);
+        let name = picture.image.data.id();
+        assert!(crate::pictures::ready_copy(name, 0).is_some(), "kept ready for the next painting");
 
         let again = painter.paint(&scene, w, h, false, &[]).expect("painted again").to_vec();
         assert!(first == again, "the same scene painted twice gives the same bytes");
@@ -1102,7 +1100,7 @@ mod tests {
         drop(picture);
         drop(scene);
         painter.paint(&Scene::new(), w, h, false, &[]).expect("an empty scene");
-        assert_eq!(painter.pictures_kept(), 0);
+        assert!(crate::pictures::ready_copy(name, 0).is_none());
     }
 
     /// A picture painted on clear keeps its pixels once until its straight ones are asked for.

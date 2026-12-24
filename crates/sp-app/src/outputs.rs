@@ -344,8 +344,9 @@ impl Outputs {
             output.paused = !here.has(&output.id);
         }
         let hub = Arc::new(Hub::new(Box::new(wake)));
+        let saved = hub.clone();
         let mut outputs = Outputs {
-            saver: Saver::new(settings, What::Outputs, computer, config::write),
+            saver: Saver::new(settings, What::Outputs, computer, config::write, move || (saved.wake)()),
             unread: loaded.unread,
             elsewhere,
             configs: loaded.outputs,
@@ -455,6 +456,11 @@ impl Outputs {
     /// Makes the change planned (`commands::carry_out`).
     pub fn carry_out(&mut self, planned: Planned) -> Reply {
         commands::carry_out(self, planned).unwrap_or_else(commands::Refused::reply)
+    }
+
+    /// The last save asked for, for the reply of the command that asked.
+    pub fn saving(&self) -> here::Saving {
+        self.saver.saving()
     }
 
     /// The notices the outputs' threads gave since the last look.

@@ -793,7 +793,7 @@ fn question(ui: &mut egui::Ui, view: &mut View) {
         ui,
         t(
             "mcp.full.ask.about",
-            "Every AI assistant connected to SoftPresenter on this computer can then run and change almost everything, without asking you first. It lasts until you take it back here, press Stop assistants at the top of the window, or quit SoftPresenter.",
+            "Every AI assistant connected to SoftPresenter on this computer can then run and change almost everything, without asking you first. It lasts until you take it back here or press Stop assistants at the top of the window. Quitting SoftPresenter or restarting the computer doesn\u{2019}t end it.",
         ),
         egui::FontId::proportional(13.0),
         TEXT_DIM,

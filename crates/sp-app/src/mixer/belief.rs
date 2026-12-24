@@ -65,7 +65,7 @@ struct Belief {
     /// When it was last changed on the desk itself.
     changed: Option<Instant>,
     /// That may not have been a hand on it: the desk had never said the value before, so it may have
-    /// been its answer, come very late.
+    /// been its first answer.
     perhaps: bool,
     /// The last step that may have changed it.
     step: u64,
@@ -170,12 +170,15 @@ impl Beliefs {
     pub(super) fn heard(&mut self, param: Param, raw: u16, value: Value, by: By, now: Instant) -> bool {
         let belief = self.held.entry(param).or_insert(Belief::NONE);
         let since = self.done >= belief.step;
+        // Neither what the desk last said nor what was last sent. A value it never said is new too.
+        let new = belief.from_desk != Some(value) && belief.value != Some(value);
         let by_hand = match by {
             By::Desk => true,
-            // It counts as one when it is new, of a value the desk never said too, as nothing tells
-            // a hand from a late answer or a scene, and the engineer is to win.
-            By::LateOrDesk => belief.from_desk != Some(value) && belief.value != Some(value),
-            By::Us | By::Answer => false,
+            // Nothing tells a hand from a late answer or a scene, and the engineer is to win.
+            By::LateOrDesk => new,
+            // What is new in an answer is a scene's. A hand taken for the answer to a get still open
+            // is said again by the answer itself, unasked, so it is the desk's then.
+            By::Answer | By::Us => false,
         };
         if by_hand {
             belief.changed = Some(now);
@@ -251,7 +254,7 @@ impl Beliefs {
         self.held.get(&param)?.changed
     }
 
-    /// Whether that may have been the desk's first answer for it, come very late, and no hand.
+    /// Whether that may have been the desk's first answer for it, and no hand.
     pub(super) fn perhaps_no_hand(&self, param: Param) -> bool {
         self.held.get(&param).is_some_and(|belief| belief.perhaps)
     }
@@ -502,6 +505,20 @@ mod tests {
         assert!(!changed(&desk), "what was sent");
         mute(&mut desk, true, By::LateOrDesk);
         assert!(changed(&desk), "shut at the desk since");
+    }
+
+    /// A scene's mutes are read twice, and the first reading may be from before the scene: neither
+    /// is a hand. One made while a get is open is said twice, and the second time it is the desk's.
+    #[test]
+    fn something_new_in_an_answer_is_no_hand() {
+        let changed = |desk: &Beliefs| desk.changed(Param::Mute(CH1)).is_some();
+        let mut desk = read();
+        scene(&mut desk);
+        mute(&mut desk, true, By::Answer);
+        mute(&mut desk, false, By::Answer);
+        assert!(!changed(&desk) && desk.sure().muted(CH1) == Ok(false), "the scene's");
+        mute(&mut desk, false, By::Desk);
+        assert!(changed(&desk), "opened at the desk");
     }
 
     #[test]
