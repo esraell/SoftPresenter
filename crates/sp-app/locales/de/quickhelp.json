@@ -243,5 +243,16 @@
   "quickhelp.remote.overlays.pair": "Einen Code zeigen, der in einer Browserquelle auf einem anderen Computer eingegeben wird.",
   "quickhelp.remote.overlays.copy": "Die Adresse kopieren, um sie in einem Browser zu öffnen.",
   "quickhelp.about.clear_install": "Die Bildschirme leeren, dann die neue Version installieren und SoftPresenter neu starten.",
-  "quickhelp.about.keep_screens": "Die Bildschirme so lassen, wie sie sind. Nichts wird neu gestartet."
+  "quickhelp.about.keep_screens": "Die Bildschirme so lassen, wie sie sind. Nichts wird neu gestartet.",
+  "quickhelp.pack.videos": "Ob die Videos in die Datei kommen. Ohne sie zeigen ihre Folien nur den Text, außer der andere Computer hat sie.",
+  "quickhelp.pack.save": "Wähle, wohin die Datei soll: auf einen Stick oder in einen Ordner, der den anderen Computer erreicht.",
+  "quickhelp.pack.take_cancel": "Dieses Fenster schließen. Es wird keine Datei erstellt.",
+  "quickhelp.pack.bring": "Die Lieder, den Ablauf und was sie zeigen in deine Bibliothek holen. Auf den Bildschirmen ändert sich nichts.",
+  "quickhelp.pack.cancel": "Dieses Fenster schließen. Es kommt nichts herein.",
+  "quickhelp.pack.next": "Das nächste Lied, das hier anders ist.",
+  "quickhelp.pack.previous": "Das Lied davor, das hier anders ist.",
+  "quickhelp.pack.keep_both": "Das von zu Hause kommt neben deins, und sein Ablauf verwendet es. Deins bleibt.",
+  "quickhelp.pack.use_home": "Das von zu Hause ersetzt deins. Deins wird vorher in einen Ordner kopiert.",
+  "quickhelp.pack.use_here": "Deins bleibt, und der Ablauf verwendet es. Das von zu Hause kommt nicht herein.",
+  "quickhelp.pack.for_all": "Das für jedes Lied wählen, das hier anders ist."
 }

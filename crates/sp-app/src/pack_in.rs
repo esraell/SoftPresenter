@@ -110,7 +110,7 @@ impl App {
         while self.take_pack_song(&mut waiting, &places) {}
         match self.pack_again(waiting) {
             Ok(step) => step,
-            Err(waiting) => Step::Done(self.pack_is_in(*waiting)),
+            Err(waiting) => Step::Done(self.pack_is_in(*waiting).0),
         }
     }
 
@@ -126,12 +126,12 @@ impl App {
             return (Some(waiting), false);
         }
         let job = waiting.job;
-        let result = match self.pack_again(*waiting) {
+        let (result, playlist) = match self.pack_again(*waiting) {
             Ok(Step::Copying(_)) => return (None, false),
-            Ok(Step::Done(result)) => result,
+            Ok(Step::Done(result)) => (result, None),
             Err(waiting) => self.pack_is_in(*waiting),
         };
-        self.pack_finished(job, result);
+        self.pack_finished(job, result, playlist);
         (None, true)
     }
 
@@ -150,8 +150,8 @@ impl App {
     pub(crate) fn stop_pack(&mut self, mut waiting: Waiting) -> Option<String> {
         let (job, came, all) = (waiting.job, waiting.going.here(), waiting.opened.songs.len());
         if waiting.going.left.is_empty() && waiting.going.again.is_empty() {
-            let result = self.pack_is_in(waiting);
-            self.pack_finished(job, result);
+            let (result, playlist) = self.pack_is_in(waiting);
+            self.pack_finished(job, result, playlist);
             return None;
         }
         self.pack_pass_over(&mut waiting.going);
@@ -167,6 +167,9 @@ impl App {
     /// come, or no more of them does. Gives what the next start says of each.
     pub(crate) fn stop_packs(&mut self) -> Vec<String> {
         let mut lost = Vec::new();
+        for asked in self.running.iter_mut().flat_map(|running| running.home_state.packs_to_bring.drain(..)) {
+            let _ = std::fs::remove_dir_all(&asked.opened.staging);
+        }
         for (job, name) in std::mem::take(&mut self.packs_under_way) {
             let copying = self.packs_copying.iter().find(|copying| copying.job == Some(job));
             let (said, told) = match copying.and_then(|copying| copying.part.as_ref()) {
@@ -423,13 +426,15 @@ impl App {
         more
     }
 
-    /// All of a pack's songs are in: its playlist comes, as a new playlist. Says what came in.
-    fn pack_is_in(&mut self, mut waiting: Waiting) -> Result<String, String> {
+    /// All of a pack's songs are in: its playlist comes, as a new playlist. Says what came in, and
+    /// what its playlist is called here.
+    fn pack_is_in(&mut self, mut waiting: Waiting) -> (Result<String, String>, Option<String>) {
         let began = Instant::now();
         self.pack_pass_over(&mut waiting.going);
         let _ = std::fs::remove_dir_all(&waiting.opened.staging);
         let Some(dir) = crate::bible_store::data_dir() else {
-            return Err(crate::i18n::t("notices.no_library_folder", "Could not find the library folder.").to_owned());
+            let problem = crate::i18n::t("notices.no_library_folder", "Could not find the library folder.").to_owned();
+            return (Err(problem), None);
         };
         let Waiting { opened, how, look, kept, brought, going, .. } = waiting;
         let mut brought = brought.unwrap_or_default();
@@ -485,7 +490,7 @@ impl App {
         self.save_unsaved();
         self.refresh_playlist_song_titles();
         // The playlist, as a new playlist.
-        let mut playlist_name = None;
+        let (mut playlist_name, mut playlist_here) = (None, None);
         if let Some(playlist) = playlist
             && let Some(running) = self.running.as_mut()
         {
@@ -501,6 +506,7 @@ impl App {
             // The same playlist again (opening the pack a second time) isn't added twice.
             let here = services.list.iter().any(|have| have.name == playlist.name && have.items == playlist.items);
             if here {
+                playlist_here = Some(playlist.name.clone());
                 playlist_name = Some(format!("{} (here already)", playlist.name));
             } else {
                 let mut name = playlist.name.clone();
@@ -512,6 +518,7 @@ impl App {
                 playlist.name.clone_from(&name);
                 services.list.push(playlist);
                 services.changed = true;
+                playlist_here = Some(name.clone());
                 playlist_name = Some(name);
             }
         }
@@ -652,7 +659,7 @@ impl App {
             parts.join(" ")
         };
         self.say_pack_took(&kept, &pace, came, began.elapsed());
-        if anything { Ok(said) } else { Err(said) }
+        (if anything { Ok(said) } else { Err(said) }, playlist_here)
     }
 
     /// Says in the log how long a pack's songs took to come in. The folder of copies goes when none

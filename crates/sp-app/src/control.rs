@@ -5107,7 +5107,7 @@ impl crate::App {
                     .notices
                     .answer(id, answer)
                     .ok_or_else(|| format!("Notice {id} isn't a question that takes the answer {answer}."))?;
-                if matches!(what, crate::outside::Waiting::AsWritten(_)) {
+                if matches!(what, crate::outside::Waiting::AsWritten(_) | crate::outside::Waiting::Pack(_)) {
                     self.only_at_the_computer(crate::remote::policy::AtComputer::ImportSongs)?;
                 }
                 // An assistant's question is the person's, at the computer: never a page's, nor an

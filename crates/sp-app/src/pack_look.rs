@@ -18,13 +18,20 @@ use std::sync::Arc;
 
 use sp_model::{Announced, Object, ObjectKind, Presentation, ShowAction, Slide, Theme, Uuid};
 
+use crate::home::pack_sheet::Bringing;
 use crate::i18n::{t, tf, tn};
+use crate::outside::Waiting;
 use crate::pack::{self, MEDIA_PREFIX, Opened, Same, shown};
+use crate::pack_keep::Step;
 use crate::service::Item;
 use crate::{App, media};
 
 /// How many names a sentence gives before it counts the rest.
 const NAMED: usize = 6;
+
+/// How many slides of a song, and how much of the words of each, are put side by side.
+const SLIDES_BESIDE: usize = 300;
+const WORDS_BESIDE: usize = 400;
 
 /// What a slide or a playlist asks of the computer it is on, by its id, that a pack doesn't hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -164,6 +171,15 @@ pub(crate) struct Differs {
     pub(crate) kept_as: String,
 }
 
+/// The words of one slide of a song from home and of the one here, side by side. (`None`: that
+/// one has no such slide.)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SlideBeside {
+    pub(crate) home: Option<String>,
+    pub(crate) here: Option<String>,
+    pub(crate) same: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SongLook {
     pub(crate) id: Uuid,
@@ -187,6 +203,8 @@ pub(crate) struct Look {
     pub(crate) file: String,
     pub(crate) playlist: Option<String>,
     pub(crate) songs: Vec<SongLook>,
+    /// The slides of each song that is different here, beside the ones here, by the pack's song.
+    pub(crate) beside: HashMap<Uuid, Vec<SlideBeside>>,
     pub(crate) themes: Vec<Beside>,
     pub(crate) lists: Vec<Beside>,
     /// Fonts, Bibles and other things it needs that aren't on this computer.
@@ -533,6 +551,16 @@ fn numbered(song: &mut Presentation) {
     }
 }
 
+/// The words on a slide, to be read in the window.
+fn words_on(slide: &Slide) -> String {
+    let texts = slide.objects.iter().filter_map(|object| match &object.kind {
+        ObjectKind::Text { text, .. } => Some(text.trim()).filter(|text| !text.is_empty()),
+        _ => None,
+    });
+    let words = texts.collect::<Vec<_>>().join("\n");
+    words.chars().filter(|c| *c == '\n' || !c.is_control()).take(WORDS_BESIDE).collect()
+}
+
 /// A pack being compared with what is here.
 struct Comparing<'a> {
     opened: &'a Opened,
@@ -691,6 +719,50 @@ impl Comparing<'_> {
         [home, here]
     }
 
+    /// Whether a slide of the pack is as one here, whatever their ids.
+    fn same_slide(&mut self, home: &Slide, here: &Slide) -> bool {
+        let (mut home, mut here) = (home.clone(), here.clone());
+        self.settle_slide(&home, &mut here);
+        for slide in [&mut home, &mut here] {
+            slide.id = Uuid::nil();
+            slide.objects.iter_mut().for_each(|object| object.id = Uuid::nil());
+        }
+        home == here
+    }
+
+    /// The slides of a song of the pack beside those of the one here: the same ones at the start
+    /// and at the end stand by each other, so one slide more in the middle isn't a change of all
+    /// that follow.
+    fn slides_beside(&mut self, home: &Presentation, here: &Presentation) -> Vec<SlideBeside> {
+        let home = plain_song(home.clone(), Some(self.opened));
+        // (Read as the pack's was.)
+        let here = sp_model::from_json(&sp_model::to_json(here)).unwrap_or_else(|_| here.clone());
+        let here = plain_song(here, None);
+        let home: Vec<&Slide> = home.slides().map(|(_, slide)| slide).collect();
+        let here: Vec<&Slide> = here.slides().map(|(_, slide)| slide).collect();
+        let least = home.len().min(here.len());
+        let start = (0..least).take_while(|at| self.same_slide(home[*at], here[*at])).count();
+        let ends = |at: &usize| (home[home.len() - 1 - at], here[here.len() - 1 - at]);
+        let end = (0..least - start)
+            .take_while(|at| {
+                let (home, here) = ends(at);
+                self.same_slide(home, here)
+            })
+            .count();
+        let row = |home: Option<&&Slide>, here: Option<&&Slide>, same| SlideBeside {
+            home: home.map(|slide| words_on(slide)),
+            here: here.map(|slide| words_on(slide)),
+            same,
+        };
+        let (home_changed, here_changed) = (&home[start..home.len() - end], &here[start..here.len() - end]);
+        let changed = home_changed.len().max(here_changed.len());
+        let middle = (0..changed).map(|at| row(home_changed.get(at), here_changed.get(at), false));
+        let last = home[home.len() - end..].iter().zip(&here[here.len() - end..]);
+        let first = home[..start].iter().zip(&here[..start]).map(|(home, here)| row(Some(home), Some(here), true));
+        let last = last.map(|(home, here)| row(Some(home), Some(here), true));
+        first.chain(middle).chain(last).take(SLIDES_BESIDE).collect()
+    }
+
     fn same_song(&mut self, home: &Presentation, here: &Presentation, apart: bool) -> bool {
         let slides = |song: &Presentation| song.slides().count();
         if slides(home) != slides(here) {
@@ -719,6 +791,7 @@ impl Here {
         // A song here stands for one of the pack's by its title only once.
         let mut stood = HashSet::new();
         let mut songs = Vec::new();
+        let mut beside_here = HashMap::new();
         for song in &opened.songs {
             let title = clean(&song.title);
             let mut beside = |by_title: bool, with: Uuid| {
@@ -750,6 +823,11 @@ impl Here {
                     Found::New
                 }
             };
+            if let Found::Differs(differs) = &found
+                && let Some(have) = by_id.get(&differs.with)
+            {
+                beside_here.insert(song.id, comparing.slides_beside(song, have));
+            }
             songs.push(SongLook { id: song.id, title: shown(&title), found });
         }
         let themes = self.themes_beside(&mut comparing, &songs);
@@ -758,6 +836,7 @@ impl Here {
             file: shown(&opened.name),
             playlist: opened.playlist.as_ref().map(|playlist| shown(&playlist.name)),
             songs,
+            beside: beside_here,
             themes,
             lists,
             damaged: opened.ignored.iter().map(|name| clean(name)).collect(),
@@ -858,6 +937,126 @@ fn once(all: impl Iterator<Item = String>) -> Vec<String> {
 }
 
 impl App {
+    /// Whether somebody is at a window that can ask about a pack. (In the first-start setup it is
+    /// not asked: the library is new.)
+    pub(crate) fn asks_about_packs(&self) -> bool {
+        let at_window = |running: &crate::Running| running.home_window.window().is_some();
+        self.quitting.is_none()
+            && self.running.as_ref().is_some_and(|running| at_window(running) && running.home_state.setup.is_none())
+    }
+
+    /// Asks in the window about a pack just opened. Nothing of it comes in before the answer.
+    pub(crate) fn ask_about_pack(&mut self, opened: Opened, look: Look, library: Option<Uuid>, job: u64) {
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
+        let asked = tf("pack.in.asks", "{name} is ready. Bring it in?", &[("name", &look.file)]);
+        state.notices.ask_about_pack(job, asked);
+        state.packs_to_bring.push_back(Bringing::new(opened, look, library, job));
+        running.home_window.request_redraw();
+    }
+
+    /// The answer to a pack's question given in the notices, or by `sp`, with the choices its
+    /// window has.
+    pub(crate) fn answer_pack(&mut self, job: u64, bring: bool) {
+        if let Some(running) = self.running.as_mut()
+            && let Some(asked) = running.home_state.packs_to_bring.iter_mut().find(|asked| asked.job == job)
+        {
+            asked.answer = Some(bring);
+        }
+        self.answer_packs();
+    }
+
+    /// Does what the packs' windows were answered.
+    pub(crate) fn answer_packs(&mut self) {
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
+        let mut answered = Vec::new();
+        while let Some(at) = state.packs_to_bring.iter().position(|asked| asked.answer.is_some()) {
+            answered.extend(state.packs_to_bring.remove(at));
+        }
+        for asked in &answered {
+            state.notices.settle(Waiting::Pack(asked.job));
+        }
+        if let Some(taking) = state.pack_to_take.take_if(|taking| taking.answer.is_some())
+            && taking.answer == Some(true)
+        {
+            let mut export = taking.export;
+            if !taking.videos {
+                export.leave_out_videos();
+            }
+            self.ask_where_to_save(export, taking.file);
+        }
+        for asked in answered {
+            if asked.answer == Some(true) {
+                let how = How::Each(asked.look.choices(&asked.picked));
+                // (What there was to tell was in the window.)
+                let step = self.bring_in_pack(*asked.opened, how, None, asked.library, Some(asked.job));
+                if let Step::Done(result) = step {
+                    self.pack_finished(Some(asked.job), result, None);
+                }
+                continue;
+            }
+            let said = tf("pack.in.closed", "Nothing came in from {name}.", &[("name", &asked.look.file)]);
+            crate::applog::event("pack", &said);
+            self.finish_job(Some(asked.job), Err(said));
+            // On a thread of its own: there may be videos in it.
+            let staging = asked.opened.staging;
+            std::thread::spawn(move || {
+                let _ = std::fs::remove_dir_all(staging);
+            });
+        }
+    }
+
+    /// Go to It: the playlist a pack brought is opened in the left column. Nothing goes on screen.
+    pub(crate) fn go_to_playlist_in(&mut self, notice: u64) {
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
+        let name = state.notices.take_playlist_in(notice);
+        let Some(at) = name.and_then(|name| state.services.list.iter().position(|list| list.name == name)) else {
+            state.notices.info(t("pack.go_to_gone", "That playlist isn't here any more."));
+            return;
+        };
+        state.services.show(at);
+        (state.playlist_open, state.chooser_open, state.bible_open) = (true, false, false);
+        state.filter.clear();
+        running.home_window.request_redraw();
+    }
+
+    /// What a pack about to be made leaves for the other computer to have, a sentence for each
+    /// thing.
+    pub(crate) fn not_in_pack(&self, export: &pack::Export) -> Vec<String> {
+        let items = export.playlist.as_ref().map_or(&[][..], |list| list.items.as_slice());
+        let theme = |song: &Presentation| export.themes.iter().find(|theme| Some(theme.id) == song.theme);
+        let fonts = once(export.songs.iter().flat_map(|song| fonts_of(song, theme(song))));
+        let fonts = fonts.iter().filter(|font| *font != sp_model::DEFAULT_FONT_FAMILY);
+        let mut names: Vec<String> =
+            fonts.map(|font| tf("pack.thing.font", "the font {name}", &[("name", font)])).collect();
+        names.extend(once(export.things.iter().map(|(thing, _, name)| thing.said(name))));
+        names.extend(
+            bibles_of(items)
+                .iter()
+                .map(|bible| tf("pack.thing.bible", "the Bible {name}", &[("name", &bible.to_uppercase())])),
+        );
+        let mut said = Vec::new();
+        if !names.is_empty() {
+            said.push(tf(
+                "pack.take.not_in",
+                "Not in this file, so the other computer needs: {names}.",
+                &[("names", &listed(&names))],
+            ));
+        }
+        // (Songs alone are asked about only for a reason: this isn't one.)
+        let passage = items.iter().any(|item| matches!(item, Item::Passage(_)));
+        if export.playlist.is_some() && (passage || export.songs.iter().any(|song| song.theme.is_none())) {
+            let words = t(
+                "pack.take.main_theme",
+                "The main theme isn't in it: Bible passages, and songs with no theme of their own, are shown in the other computer's.",
+            );
+            said.push(words.to_owned());
+        }
+        said
+    }
+
     /// What a message, prop, timer, macro or theme version of this computer is called.
     pub(crate) fn thing_name(&self, thing: Thing, id: Uuid) -> Option<String> {
         let state = &self.running.as_ref()?.home_state;
@@ -975,6 +1174,28 @@ mod tests {
         let none =
             in_english(|| church(Vec::new(), Vec::new()).look(&packed(&dir.0, vec![home.clone()], &[], Vec::new())));
         assert_eq!(none.songs[0].found, Found::New);
+    }
+
+    #[test]
+    fn a_slide_more_at_home_is_the_only_one_marked() {
+        let dir = TestDir::new("look-beside");
+        let here = song("River Song");
+        let mut home = here.clone();
+        let mut more = home.groups[0].slides[0].clone();
+        more.id = Uuid::new_v4();
+        for object in &mut more.objects {
+            object.id = Uuid::new_v4();
+            if let ObjectKind::Text { text, .. } = &mut object.kind {
+                *text = "A boat comes home".to_owned();
+            }
+        }
+        home.groups[0].slides.insert(1, more);
+        let opened = packed(&dir.0, vec![home.clone()], &[], Vec::new());
+        let look = in_english(|| church(vec![here], Vec::new()).look(&opened));
+        let rows = &look.beside[&home.id];
+        assert_eq!(rows.iter().map(|row| row.same).collect::<Vec<_>>(), [true, false, true]);
+        assert_eq!((rows[1].home.as_deref(), rows[1].here.as_deref()), (Some("A boat comes home"), None));
+        assert_eq!(rows[2].home, rows[2].here);
     }
 
     #[test]

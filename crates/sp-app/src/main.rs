@@ -2521,7 +2521,7 @@ fn show_key_command(
     show: &Show,
     f_keys: bool,
 ) -> Option<KeyPress> {
-    if state.new_song_sheet.is_some() || state.alert_open() {
+    if state.new_song_sheet.is_some() || state.question_open() {
         return None;
     }
     let press = held_down(show_key_press(key, &state.keys, show, f_keys)?, repeat);
@@ -2738,12 +2738,13 @@ fn home_key_command(
     Some(press)
 }
 
-/// Whether the window that chooses a video input keeps `key`, pressed in the home window. It is
-/// opened while media runs, so the show goes on under it (a clicker's Page Down, the clears, the F
-/// rows): it keeps only its own keys (Escape, Return, Space, ← and →), as an open menu does
-/// (`popup_takes_show_keys`). The screens' windows don't have it, so every key runs the show there.
+/// Whether the window that chooses a video input, or a song pack's, keeps `key`, pressed in the
+/// home window. They are open while the show runs, so it goes on under them (a clicker's Page
+/// Down, the clears, the F rows): they keep only their own keys (Escape, Return, Space, ← and →),
+/// as an open menu does (`popup_takes_show_keys`). The screens' windows don't have them, so every
+/// key runs the show there.
 fn input_window_takes(state: &home::HomeState, key: &Pressed) -> bool {
-    state.choosing_input.is_some()
+    (state.choosing_input.is_some() || state.pack_sheet_open())
         && matches!(
             key.logical,
             Key::Named(
@@ -12525,6 +12526,8 @@ impl App {
             | outside::Waiting::Drop(_)
             | outside::Waiting::AsWritten(_)
             | outside::Waiting::Import(_)
+            | outside::Waiting::Pack(_)
+            | outside::Waiting::Playlist(_)
             | outside::Waiting::Camera
             | outside::Waiting::Agent(_) => return,
             outside::Waiting::Song(index) => self.show.presentations().get(index).map_or_else(
@@ -12938,6 +12941,14 @@ impl App {
             self.stop_import(id);
             return;
         }
+        if let outside::Waiting::Pack(job) = what {
+            self.answer_pack(job, reload);
+            return;
+        }
+        if let outside::Waiting::Playlist(id) = what {
+            self.go_to_playlist_in(id);
+            return;
+        }
         // An AI assistant's command waiting on the person's yes: Allow or Don't Allow.
         if let outside::Waiting::Agent(number) = what {
             self.agent_answered(number, reload);
@@ -12954,6 +12965,8 @@ impl App {
                 | outside::Waiting::Drop(_)
                 | outside::Waiting::AsWritten(_)
                 | outside::Waiting::Import(_)
+                | outside::Waiting::Pack(_)
+                | outside::Waiting::Playlist(_)
                 | outside::Waiting::Camera
                 | outside::Waiting::Agent(_),
                 _,
@@ -13268,8 +13281,10 @@ impl App {
         }
     }
 
-    /// Makes a song pack from the window: asks whether to put the videos in (with their size)
-    /// and where to save it, in windows that leave the app going meanwhile (`dialogs`).
+    /// Makes a song pack from the window: says what will be in the file and what won't, asks
+    /// whether the videos go in it (`home/pack_sheet.rs`), and where to save it, in a window that
+    /// leaves the app going meanwhile (`dialogs`). Songs that use no videos, with nothing to be
+    /// told of, are only asked where to.
     fn export_from_window(&mut self, indices: &[usize], playlist: Option<usize>) {
         let export = match self.plan_pack(indices, playlist) {
             Ok(export) => export,
@@ -13293,33 +13308,17 @@ impl App {
             ),
             pack::ENDING
         );
-        if export.videos.is_empty() {
+        let left_out = self.not_in_pack(&export);
+        if playlist.is_none() && export.videos.is_empty() && left_out.is_empty() {
             return self.ask_where_to_save(Box::new(export), file);
         }
-        let size = pack::size_words(export.video_bytes());
-        let videos = if export.videos.len() == 1 {
-            crate::i18n::t("notices.export.a_video", "a video").to_owned()
-        } else {
-            crate::i18n::tf(
-                "notices.export.videos",
-                "{n} videos",
-                &[("n", &crate::i18n::count(export.videos.len() as u64))],
-            )
-        };
-        let question = dialogs::Question {
-            title: crate::i18n::t("notices.export.title", "Export Songs").to_owned(),
-            words: crate::i18n::tf(
-                "notices.export.ask_videos",
-                "The songs use {videos} ({size}). Put them in the song pack?",
-                &[("videos", &videos), ("size", &size)],
-            ),
-            buttons: [
-                crate::i18n::tf("notices.export.include", "Include Videos ({size})", &[("size", &size)]),
-                crate::i18n::t("notices.export.leave_out", "Leave Them Out").to_owned(),
-                crate::i18n::t("notices.dialog.cancel", "Cancel").to_owned(),
-            ],
-        };
-        self.ask(dialogs::For::ExportVideos { export: Box::new(export), file }, dialogs::Window::Question(question));
+        let mut told = vec![export.holds()];
+        told.extend(left_out);
+        let size = (!export.videos.is_empty()).then(|| pack::size_words(export.video_bytes()));
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.pack_to_take = Some(home::pack_sheet::Taking::new(export, file, told, size));
+            running.home_window.request_redraw();
+        }
     }
 
     /// Opens a song pack on a thread of its own, where it is compared with what is here
@@ -13426,6 +13425,11 @@ impl App {
                 PackJob::Opened { job, result, same, library } => match *result {
                     Ok((opened, look)) => {
                         applog::event("pack", &format!("opened: {}", look.told().join(" ")));
+                        if same.is_none() && self.asks_about_packs() {
+                            self.ask_about_pack(opened, look, library, job);
+                            continue;
+                        }
+                        // Nobody to ask: both are kept of what is different here, and it is told.
                         let how = same.map_or_else(
                             || pack_look::How::Each(look.choices(&std::collections::HashMap::new())),
                             pack_look::How::All,
@@ -13439,21 +13443,25 @@ impl App {
                 },
                 PackJob::Kept(waiting) => {
                     if let Some((job, result)) = self.pack_songs_copied(*waiting) {
-                        self.pack_finished(job, result);
+                        self.pack_finished(job, result, None);
                     }
                     continue;
                 }
             };
-            self.pack_finished(Some(job), result);
+            self.pack_finished(Some(job), result, None);
         }
     }
 
-    /// Says how a song pack's job went: in the log, to `job N`, and in the window.
-    fn pack_finished(&mut self, job: Option<u64>, result: Result<String, String>) {
+    /// Says how a song pack's job went: in the log, to `job N`, and in the window, with a key that
+    /// opens the playlist that came, if one did.
+    fn pack_finished(&mut self, job: Option<u64>, result: Result<String, String>, playlist: Option<String>) {
         applog::event("pack", result.as_ref().unwrap_or_else(|problem| problem));
         self.finish_job(job, result.clone());
         if let Some(running) = self.running.as_mut() {
-            running.home_state.notices.outcome(result);
+            match (result, playlist) {
+                (Ok(said), Some(playlist)) => running.home_state.notices.came_in(said, playlist),
+                (result, _) => running.home_state.notices.outcome(result),
+            }
             running.home_window.request_redraw();
         }
     }
@@ -17986,7 +17994,11 @@ impl App {
             A::CloseWindow => {
                 // A screen's own window closes by switching that screen off; Settings (Screens
                 // too, one of its pages), open in the main window, closes as its window did.
-                if state.alert_open() {
+                if let Some(taking) = state.pack_to_take.as_mut() {
+                    taking.answer = Some(false);
+                } else if let Some(bringing) = state.packs_to_bring.front_mut() {
+                    bringing.answer = Some(false);
+                } else if state.alert_open() {
                     state.confirm_delete_theme = None;
                     state.confirm_delete_songs.clear();
                     state.confirm_delete_media.clear();
@@ -19081,13 +19093,14 @@ impl App {
                 running.home_window.request_redraw();
             }
         }
-        // Export…, from a song's or a playlist's right-click menu.
+        // Export…, from a song's right-click menu, or Take to Another Computer…, from a playlist's.
         if let Some(request) = self.running.as_mut().and_then(|r| r.home_state.export_request.take()) {
             match request {
                 home::ExportRequest::Songs(songs) => self.export_from_window(&songs, None),
                 home::ExportRequest::Playlist(at) => self.export_from_window(&[], Some(at)),
             }
         }
+        self.answer_packs();
         if let Some(range) = self.running.as_mut().and_then(|r| r.home_state.song_report_save.take()) {
             self.save_song_report(range);
         }
@@ -26298,6 +26311,26 @@ mod tests {
         assert_eq!(from_a_screen(&f3, false), does(KeyAction::RemoveFromPlaylist));
         assert_eq!(from_a_screen(&f2, false), does(KeyAction::AddToPlaylist));
         assert_eq!(from_a_screen(&Key::Named(NamedKey::Space), true), does(KeyAction::Next), "Space held goes on");
+    }
+
+    #[test]
+    fn the_show_runs_on_while_a_song_pack_asks_and_escape_only_closes_its_window() {
+        use NamedKey as N;
+        let mut state = home::HomeState::default();
+        state.packs_to_bring.push_back(home::pack_sheet::Bringing::sample(1));
+        let mut keyboard = Keyboard::new(state);
+        keyboard.press(Key::Named(N::PageDown));
+        assert_eq!(keyboard.live(), Some((0, 1)), "a clicker went to the next slide");
+        for key in [N::Space, N::ArrowRight, N::Enter] {
+            keyboard.press(Key::Named(key));
+            keyboard.draw();
+            assert_eq!(keyboard.live(), Some((0, 1)), "{key:?} is the window's");
+            assert_eq!(keyboard.state.packs_to_bring[0].answer, None, "{key:?} answered nothing");
+        }
+        keyboard.press(Key::Named(N::Escape));
+        keyboard.draw();
+        assert_eq!(keyboard.state.packs_to_bring[0].answer, Some(false), "Escape closed the window");
+        assert_eq!(keyboard.live(), Some((0, 1)), "and cleared nothing");
     }
 
     #[test]

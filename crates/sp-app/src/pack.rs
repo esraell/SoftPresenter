@@ -434,8 +434,8 @@ impl Export {
         Ok(words + self.pictures.len() + self.videos.len())
     }
 
-    /// What the pack holds, in words.
-    pub fn summary(&self, to: &Path) -> String {
+    /// How many songs, themes, pictures and videos go in it.
+    fn counted(&self) -> String {
         let mut parts = vec![tn("notices.pack.songs", self.songs.len() as u64, "{n} song", "{n} songs", &[])];
         if !self.themes.is_empty() {
             parts.push(tn("notices.pack.themes", self.themes.len() as u64, "{n} theme", "{n} themes", &[]));
@@ -454,8 +454,25 @@ impl Export {
                 &[("size", &size)],
             ));
         }
-        let (file, list) = (file_name(to), parts.join(", "));
-        let mut text = match &self.playlist {
+        parts.join(", ")
+    }
+
+    /// What a pack about to be written holds, in words, and what it can't.
+    pub(crate) fn holds(&self) -> String {
+        let list = self.counted();
+        let text = match &self.playlist {
+            Some(playlist) => {
+                tf("pack.take.holds", "{name}: {list}.", &[("name", &shown(&playlist.name)), ("list", &list)])
+            }
+            None => tf("pack.take.holds_songs", "In the file: {list}.", &[("list", &list)]),
+        };
+        self.with_what_stays(text)
+    }
+
+    /// What the pack holds, in words.
+    pub fn summary(&self, to: &Path) -> String {
+        let (file, list) = (file_name(to), self.counted());
+        let text = match &self.playlist {
             Some(playlist) => tf(
                 "notices.pack.saved_with_playlist",
                 "Saved {file}: {list}, and the playlist {playlist}.",
@@ -463,6 +480,11 @@ impl Export {
             ),
             None => tf("notices.pack.saved", "Saved {file}: {list}.", &[("file", &file), ("list", &list)]),
         };
+        self.with_what_stays(text)
+    }
+
+    /// The sentence, and one for each thing that didn't go in.
+    fn with_what_stays(&self, mut text: String) -> String {
         if !self.videos_left_out.is_empty() {
             let left = self.videos_left_out.len() as u64;
             text.push(' ');
@@ -645,6 +667,7 @@ pub(crate) fn shown(name: &str) -> String {
 }
 
 /// A pack read and checked, its pictures and videos put in a folder of the app's own.
+#[derive(Default)]
 pub struct Opened {
     /// The pack's file, as it is called.
     pub name: String,
@@ -927,17 +950,6 @@ pub fn safe_file_name(title: &str) -> String {
         name if name.is_empty() => "Untitled".to_owned(),
         name if kept => format!("{name}_"),
         name => name.chars().take(120).collect(),
-    }
-}
-
-/// The choice made in a dialog of three buttons, as 0, 1 or 2: by the button's words, or by its
-/// place on a system whose dialogs answer Yes, No or Cancel. `None` when it was closed.
-pub fn three_way(result: rfd::MessageDialogResult, words: [&str; 3]) -> Option<usize> {
-    match result {
-        rfd::MessageDialogResult::Custom(choice) => words.iter().position(|word| *word == choice),
-        rfd::MessageDialogResult::Yes | rfd::MessageDialogResult::Ok => Some(0),
-        rfd::MessageDialogResult::No => Some(1),
-        rfd::MessageDialogResult::Cancel => Some(2),
     }
 }
 

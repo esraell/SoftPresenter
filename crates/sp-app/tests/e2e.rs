@@ -14746,8 +14746,9 @@ fn openlyrics_songs_come_in_where_you_are_from_the_import_key_and_a_drop() {
     copy.quit().assert_clean(&run);
 }
 
-/// A song pack imported with All Presentations listed comes in as a pack always has: its songs
-/// into the library and its playlist as a new playlist; the left column stays where it was.
+/// A song pack imported with All Presentations listed asks first, and nothing of it is in before
+/// the answer. Cancelled, nothing came; brought in, its songs are in the library and its playlist is
+/// a new playlist, and the left column stays where it was until Go to It.
 #[test]
 fn a_pack_imported_with_all_songs_listed_brings_its_own_playlist() {
     let Some(run) = Run::new("a_pack_imported_with_all_songs_listed_brings_its_own_playlist") else { return };
@@ -14765,8 +14766,22 @@ fn a_pack_imported_with_all_songs_listed_brings_its_own_playlist() {
 
     let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", &pack.to_string_lossy())]);
     copy.ok(&["library", "open", "all"]);
-    copy.ok(&["menu", "Import"]);
     let playlists = || copy.ok(&["playlists"]).data.to_string();
+    // The notice with this answer, by its number.
+    let offers = |answer: &str| {
+        let notices = copy.ok(&["notices"]).data;
+        let offers = |notice: &&Value| {
+            notice["actions"].as_array().is_some_and(|all| all.iter().any(|action| action["id"] == answer))
+        };
+        notices.as_array().and_then(|all| all.iter().find(offers)).map(|notice| notice["id"].to_string())
+    };
+    for answer in ["pack:cancel", "pack:bring-in"] {
+        copy.ok(&["menu", "Import"]);
+        wait_until(&run, "the pack's window", Duration::from_secs(15), || offers(answer).is_some());
+        assert!(!playlists().contains("Harbour Evening") && !copy.ok(&["songs"]).text.contains("Harbour Hymn"));
+        copy.ok(&["notices", "answer", &offers(answer).expect("the question"), answer]);
+        assert!(offers(answer).is_none(), "answered once");
+    }
     wait_until(&run, "the pack's playlist", Duration::from_secs(15), || playlists().contains("Harbour Evening"));
     let items: Vec<String> = copy
         .ok(&["playlist", "Harbour Evening"])
@@ -14782,6 +14797,11 @@ fn a_pack_imported_with_all_songs_listed_brings_its_own_playlist() {
     assert!(notices.contains("Imported 1 song: Harbour Hymn."), "{notices}");
     assert!(!notices.contains("Skipped"), "{notices}");
     assert_eq!(copy.status()["playlist"]["listed"], false, "All Presentations stays listed");
+    copy.ok(&["notices", "answer", &offers("pack:go-to").expect("Go to It"), "pack:go-to"]);
+    let status = copy.status();
+    assert_eq!(status["playlist"]["listed"], true);
+    assert_eq!(status["playlist"]["name"], "Harbour Evening");
+    assert!(status["live"].is_null(), "nothing went on screen");
     copy.quit().assert_clean(&run);
 }
 

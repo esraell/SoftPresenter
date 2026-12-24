@@ -24,6 +24,7 @@ use crate::quick_help::Hint;
 
 pub(crate) mod backdrop_sheet;
 mod new_sheet;
+pub(crate) mod pack_sheet;
 pub(crate) mod settings;
 mod slides;
 pub(crate) use new_sheet::playlist_listed;
@@ -361,7 +362,7 @@ pub struct HomeState {
     /// Songs dropped on a playlist, counted by drop: those of a drop of more than
     /// [`crate::file_drop::ASK_OVER`] held back until the operator says Add or Library Only.
     pub dropped_songs: crate::file_drop::DroppedSongs,
-    /// Export…, chosen on a song's or a playlist's right-click menu.
+    /// Export…, chosen on a song's right-click menu, or Take to Another Computer… on a playlist's.
     pub export_request: Option<ExportRequest>,
     /// The slide being edited. While this is set the window shows the Edit view.
     pub editing: Option<EditDraft>,
@@ -702,6 +703,11 @@ pub struct HomeState {
     pub backdrop_request: Option<crate::backdrop::Request>,
     /// The Choose a Backdrop window, while it is open (`home/backdrop_sheet.rs`).
     pub backdrop_choosing: Option<backdrop_sheet::Choosing>,
+    /// Song packs opened and waiting for an answer, the one asked about first
+    /// (`home/pack_sheet.rs`).
+    pub(crate) packs_to_bring: std::collections::VecDeque<pack_sheet::Bringing>,
+    /// The song pack being made, while its window is open.
+    pub(crate) pack_to_take: Option<pack_sheet::Taking>,
     /// On a Mac, the offer to move the app into the Applications folder, while it waits for an
     /// answer or the move goes on (`move_app.rs`).
     pub move_offer: Option<crate::move_app::Offer>,
@@ -2880,6 +2886,8 @@ impl Default for HomeState {
             backdrop_missing: false,
             backdrop_request: None,
             backdrop_choosing: None,
+            packs_to_bring: std::collections::VecDeque::new(),
+            pack_to_take: None,
             backdrop_small: None,
             backdrop_texture: None,
             library_search: None,
@@ -4288,9 +4296,21 @@ impl HomeState {
         again
     }
 
+    /// Whether something is asked over the page (whether to delete something, a song pack's
+    /// window): the keys that change the page behind it wait.
+    pub fn alert_open(&self) -> bool {
+        self.question_open() || self.pack_sheet_open()
+    }
+
+    /// Whether a song pack's window is open, going out or coming in. The show runs on under it: it
+    /// keeps only its own keys (`input_window_takes` in `main.rs`).
+    pub fn pack_sheet_open(&self) -> bool {
+        self.pack_to_take.is_some() || !self.packs_to_bring.is_empty()
+    }
+
     /// True while a question asking whether to delete something is open: then no key reaches
     /// the show (Space, the arrows and Escape answer it or wait).
-    pub fn alert_open(&self) -> bool {
+    pub fn question_open(&self) -> bool {
         !self.confirm_delete_songs.is_empty()
             || !self.confirm_delete_media.is_empty()
             || self.confirm_delete_theme.is_some()
@@ -4354,7 +4374,11 @@ impl HomeState {
         // find box asking for the keyboard there would take it from the window's own fields.
         // Nor under the window that chooses a video input: the box would open behind the dim,
         // unseen, and hold the show's keys once the window closed.
-        if self.new_song_sheet.is_some() || self.choosing_input.is_some() || self.move_offer.is_some() {
+        if self.new_song_sheet.is_some()
+            || self.choosing_input.is_some()
+            || self.move_offer.is_some()
+            || self.pack_sheet_open()
+        {
             return;
         }
         self.close_settings();
@@ -5151,9 +5175,9 @@ fn home_view(
         state.new_song = true;
     }
     // New Song, from anywhere, opens the sheet that asks for the song's title, theme and words;
-    // not over the window that chooses a video input, where the asking is dropped (never kept
-    // for when that window closes).
-    if std::mem::take(&mut state.new_song) && state.choosing_input.is_none() {
+    // not over the window that chooses a video input or a song pack's, where the asking is dropped
+    // (never kept for when that window closes).
+    if std::mem::take(&mut state.new_song) && state.choosing_input.is_none() && !state.pack_sheet_open() {
         let taken = |name: &str| show.presentations().iter().any(|song| song.title == name);
         let base = t("dialogs.new.untitled", "New Presentation");
         let title = std::iter::once(base.to_owned())
@@ -5167,6 +5191,8 @@ fn home_view(
     crate::video_inputs::window(ui, show, state, &mut *thumb);
     // Choose a Backdrop, from the Backdrop's card in Settings › Screens.
     backdrop_sheet::window(ui, show, state, &mut *thumb);
+    // A song pack to be made, or one opened, before anything of it comes in.
+    pack_sheet::window(ui, state);
     // The Free Songbooks window, from the File menu (its downloads go on when it is closed).
     if state.free_songbooks.open {
         crate::free_songbooks::window(ui.ctx(), &mut state.free_songbooks);

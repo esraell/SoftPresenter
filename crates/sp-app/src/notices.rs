@@ -66,6 +66,11 @@ pub const LIBRARY_ONLY: &str = "drop:library";
 pub const AS_WRITTEN: &str = "import:as-written";
 /// The answer the notice that songs are still being read offers.
 pub const STOP_IMPORT: &str = "import:stop";
+/// The answers to a song pack opened, as its window's two keys.
+pub const BRING_IN: &str = "pack:bring-in";
+pub const LEAVE_OUT: &str = "pack:cancel";
+/// Opens the playlist a song pack brought.
+pub const GO_TO: &str = "pack:go-to";
 
 /// What kind of entry a notice is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -240,6 +245,8 @@ pub struct Notices {
     keychain_retrying: bool,
     keychain_retries: std::collections::VecDeque<keychain::SignIn>,
     written_versions: HashMap<u64, Vec<crate::load::WrittenVersion>>,
+    /// The playlists song packs brought, by the notice whose Go to It opens each.
+    playlists_in: HashMap<u64, String>,
     next: u64,
     /// The list was open when last drawn: closing it marks everything seen.
     pub was_open: bool,
@@ -371,6 +378,33 @@ impl Notices {
 
     fn drop_cleared_versions(&mut self) {
         self.written_versions.retain(|id, _| self.list.iter().any(|notice| notice.id == *id));
+        self.playlists_in.retain(|id, _| self.list.iter().any(|notice| notice.id == *id));
+    }
+
+    /// Says that a song pack is in, with a key that opens its playlist.
+    pub fn came_in(&mut self, text: String, playlist: String) {
+        let id = self.next + 1;
+        let action = Action { id: GO_TO.to_owned(), label: t("pack.go_to", "Go to It").to_owned() };
+        self.push(Kind::Info, text, Some(Waiting::Playlist(id)), vec![action]);
+        self.playlists_in.insert(id, playlist);
+    }
+
+    /// The playlist a notice's Go to It opens. What the notice says stays; its key goes.
+    pub fn take_playlist_in(&mut self, id: u64) -> Option<String> {
+        if let Some(notice) = self.list.iter_mut().find(|notice| notice.id == id) {
+            notice.actions.clear();
+            notice.about = None;
+        }
+        self.playlists_in.remove(&id)
+    }
+
+    /// A song pack waits for its window's answer: it can be given here too.
+    pub fn ask_about_pack(&mut self, job: u64, text: String) {
+        let actions = vec![
+            Action { id: BRING_IN.to_owned(), label: t("pack.in.bring", "Bring It In").to_owned() },
+            Action { id: LEAVE_OUT.to_owned(), label: t("dialogs.new_song.cancel", "Cancel").to_owned() },
+        ];
+        self.push(Kind::Question, text, Some(Waiting::Pack(job)), actions);
     }
 
     /// Asks whether to take a file's version of something changed outside SoftPresenter
@@ -506,6 +540,8 @@ impl Notices {
                 || action == KEEP_REPORTS
                 || action == ADD_DROPPED
                 || action == AS_WRITTEN
+                || action == BRING_IN
+                || action == GO_TO
                 || action == AGENT_ALLOW,
         ))
     }

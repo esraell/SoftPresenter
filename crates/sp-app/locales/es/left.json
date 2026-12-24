@@ -49,6 +49,7 @@
   "left.add.voxlive.hint": "Tus pantallas de VoxLive, una diapositiva cada una: al hacer clic en una, sus subtítulos pasan a las pantallas",
   "left.rename": "Renombrar",
   "left.export": "Exportar…",
+  "left.playlist.take": "Llevar a otro ordenador…",
   "left.export.hint": "Guardar la lista y sus canciones como un paquete de canciones",
   "left.playlist.delete": "Eliminar lista",
   "left.playlist.last": "Siempre tiene que haber una lista",

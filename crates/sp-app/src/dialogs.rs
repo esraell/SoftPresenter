@@ -1,5 +1,5 @@
-//! The system's windows for choosing files, a folder or where to save, and its questions with
-//! three answers, shown without holding up the window's thread.
+//! The system's windows for choosing files, a folder or where to save, shown without holding up
+//! the window's thread.
 //!
 //! Shown the old way (`rfd::FileDialog::pick_files()` called from an event), such a window
 //! stopped the app's event loop until it was closed: the operator's window stood still, `sp`,
@@ -70,18 +70,9 @@ impl Files {
     }
 }
 
-/// A question with three buttons; the third is the one closing the window gives.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Question {
-    pub title: String,
-    pub words: String,
-    pub buttons: [String; 3],
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Window {
     Files(Files),
-    Question(Question),
 }
 
 #[cfg(test)]
@@ -89,42 +80,29 @@ impl Window {
     pub fn title(&self) -> &str {
         match self {
             Window::Files(files) => &files.title,
-            Window::Question(question) => &question.title,
         }
     }
 }
 
-/// What came of a window: the files or folder chosen (none when it was cancelled), or the
-/// button pressed (0, 1 or 2; `None` when it was closed).
+/// What came of a window: the files or folder chosen (none when it was cancelled).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
     Paths(Vec<PathBuf>),
-    Button(Option<usize>),
 }
 
 impl Answer {
     pub fn paths(self) -> Vec<PathBuf> {
         match self {
             Answer::Paths(paths) => paths,
-            Answer::Button(_) => Vec::new(),
         }
     }
 
-    pub fn button(&self) -> Option<usize> {
-        match self {
-            Answer::Button(button) => *button,
-            Answer::Paths(_) => None,
-        }
-    }
-
-    /// For the log: how many were chosen, or the button's place; never a file's name.
+    /// For the log: how many were chosen; never a file's name.
     fn said(&self) -> String {
         match self {
             Answer::Paths(paths) if paths.is_empty() => "cancelled".to_owned(),
             Answer::Paths(paths) if paths.len() == 1 => "1 file chosen".to_owned(),
             Answer::Paths(paths) => format!("{} files chosen", paths.len()),
-            Answer::Button(None) => "closed".to_owned(),
-            Answer::Button(Some(button)) => format!("button {} pressed", button + 1),
         }
     }
 }
@@ -358,7 +336,7 @@ impl Drop for Answering {
     fn drop(&mut self) {
         if self.done.is_some() {
             applog::event("dialog", "the window's thread ended without an answer: taken as cancelled");
-            let cancelled = self.cancelled.take().unwrap_or(Answer::Button(None));
+            let cancelled = self.cancelled.take().unwrap_or(Answer::Paths(Vec::new()));
             self.answer(cancelled);
         }
     }
@@ -387,11 +365,10 @@ fn on_its_own_thread(answering: Answering, show: impl FnOnce() -> Answer + Send 
 }
 
 impl Answer {
-    /// What a window that couldn't be shown answers: nothing chosen, or closed.
+    /// What a window that couldn't be shown answers: nothing chosen.
     fn cancelled(window: &Window) -> Answer {
         match window {
             Window::Files(_) => Answer::Paths(Vec::new()),
-            Window::Question(_) => Answer::Button(None),
         }
     }
 }
@@ -401,7 +378,6 @@ impl Answer {
 #[cfg(not(target_os = "macos"))]
 enum Built {
     Files(rfd::FileDialog, Choose),
-    Question(rfd::MessageDialog, [String; 3]),
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -424,20 +400,6 @@ impl Built {
                 }
                 Built::Files(dialog, files.choose)
             }
-            Window::Question(question) => {
-                let mut dialog = rfd::MessageDialog::new()
-                    .set_title(&question.title)
-                    .set_description(&question.words)
-                    .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
-                        question.buttons[0].clone(),
-                        question.buttons[1].clone(),
-                        question.buttons[2].clone(),
-                    ));
-                if let Some(owner) = owner {
-                    dialog = dialog.set_parent(owner);
-                }
-                Built::Question(dialog, question.buttons)
-            }
         }
     }
 
@@ -450,11 +412,6 @@ impl Built {
                 Choose::Folder => dialog.pick_folder().into_iter().collect(),
                 Choose::Save => dialog.save_file().into_iter().collect(),
             }),
-            Built::Question(dialog, buttons) => {
-                let result = dialog.show();
-                let [first, second, third] = &buttons;
-                Answer::Button(pack::three_way(result, [first, second, third]))
-            }
         }
     }
 }
@@ -498,23 +455,6 @@ fn mac_sheet(window: Window, parent: &dyn Parent) -> std::pin::Pin<Box<dyn Futur
                     Box::pin(async move { handle(chosen.await) })
                 }
             }
-        }
-        Window::Question(question) => {
-            let result = rfd::AsyncMessageDialog::new()
-                .set_title(&question.title)
-                .set_description(&question.words)
-                .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
-                    question.buttons[0].clone(),
-                    question.buttons[1].clone(),
-                    question.buttons[2].clone(),
-                ))
-                .set_parent(parent)
-                .show();
-            Box::pin(async move {
-                let result = result.await;
-                let [first, second, third] = &question.buttons;
-                Answer::Button(pack::three_way(result, [first, second, third]))
-            })
         }
     }
 }
@@ -572,11 +512,7 @@ pub enum For {
     LocateMedia {
         item: Uuid,
     },
-    /// Whether to put a song pack's videos in it, then where to save it.
-    ExportVideos {
-        export: Box<pack::Export>,
-        file: String,
-    },
+    /// Where to save a song pack.
     ExportTo {
         export: Box<pack::Export>,
     },
@@ -613,8 +549,7 @@ impl Purpose for For {
             For::AddMedia { .. } => "Add Media",
             For::LocateMedia { .. } => "Locate Media",
             For::Backdrop => "Backdrop Picture",
-            For::ExportVideos { .. } => "Export Songs (videos?)",
-            For::ExportTo { .. } => "Export Songs (where?)",
+            For::ExportTo { .. } => "Export Songs",
             For::SongReport { .. } => "Save Song Report",
             For::ImportPictures(_) => "Import Pictures as Slides",
             For::ImportPresentations(_) => "Import a Presentation",
@@ -689,14 +624,6 @@ impl crate::App {
                     self.locate_media(item, path);
                 }
             }
-            For::ExportVideos { mut export, file } => match answer.button() {
-                Some(0) => self.ask_where_to_save(export, file),
-                Some(1) => {
-                    export.leave_out_videos();
-                    self.ask_where_to_save(export, file);
-                }
-                _ => {}
-            },
             For::SongReport { text } => {
                 if let Some(to) = answer.paths().into_iter().next() {
                     self.write_song_report(&to, &text);
@@ -930,7 +857,7 @@ mod tests {
     #[test]
     fn an_answer_for_no_window_open_is_let_go() {
         let (mut dialogs, _stand, _answers) = dialogs();
-        assert!(dialogs.answered(Answered { id: 7, answer: Answer::Button(Some(0)) }, 0).is_none());
+        assert!(dialogs.answered(Answered { id: 7, answer: Answer::Paths(Vec::new()) }, 0).is_none());
     }
 
     #[test]
@@ -938,7 +865,5 @@ mod tests {
         assert_eq!(Answer::Paths(Vec::new()).said(), "cancelled");
         assert_eq!(Answer::Paths(vec![PathBuf::from("/secret/name.mp4")]).said(), "1 file chosen");
         assert_eq!(Answer::Paths(vec![PathBuf::from("a"), PathBuf::from("b")]).said(), "2 files chosen");
-        assert_eq!(Answer::Button(None).said(), "closed");
-        assert_eq!(Answer::Button(Some(0)).said(), "button 1 pressed");
     }
 }
