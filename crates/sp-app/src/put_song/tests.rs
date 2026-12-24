@@ -43,6 +43,7 @@ impl Bench {
     }
 
     /// What is typed in, picked and selected, and on which slide.
+    #[allow(clippy::type_complexity)]
     fn held(&mut self) -> (Uuid, Option<Uuid>, Option<Uuid>, Option<(usize, usize)>) {
         let draft = self.draft();
         (draft.slide.id, draft.typing, draft.selected, draft.typing_range)
