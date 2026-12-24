@@ -6479,11 +6479,44 @@ const REMOTE_WORDS = {
    "The new presentation’s name.": "Der Name der neuen Präsentation.",
    "The theme the new presentation is drawn with.": "Das Design, in dem die neue Präsentation gezeigt wird.",
    "Make the presentation and open its slides.": "Die Präsentation erstellen und ihre Folien öffnen.",
-   "Worship": "Lobpreis",
-   "Sermon slides": "Predigtfolien",
-   "Sunday Morning": "Sonntagmorgen",
-   "Sunday Evening": "Sonntagabend",
-   "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Lieder, Bibliotheken und Einstellungen werden vorerst am Computer geändert. Den Gottesdienst fahren und Abläufe zusammenstellen kannst du von hier aus."
+   "Worship": {
+    "in": [
+     [
+      "#askVal",
+      "Lobpreis"
+     ]
+    ],
+    "else": "Worship"
+   },
+   "Sermon slides": {
+    "in": [
+     [
+      "#askVal",
+      "Predigtfolien"
+     ]
+    ],
+    "else": "Sermon slides"
+   },
+   "Sunday Morning": {
+    "in": [
+     [
+      "#askVal",
+      "Sonntagmorgen"
+     ]
+    ],
+    "else": "Sunday Morning"
+   },
+   "Sunday Evening": {
+    "in": [
+     [
+      "#askVal",
+      "Sonntagabend"
+     ]
+    ],
+    "else": "Sunday Evening"
+   },
+   "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Lieder, Bibliotheken und Einstellungen werden vorerst am Computer geändert. Den Gottesdienst fahren und Abläufe zusammenstellen kannst du von hier aus.",
+   "It is open now, so another playlist opens in its place.": "Er ist gerade geöffnet; an seiner Stelle öffnet sich ein anderer Ablauf."
   },
   "patterns": [
    {
@@ -7395,11 +7428,44 @@ const REMOTE_WORDS = {
    "The new presentation’s name.": "El nombre de la presentación nueva.",
    "The theme the new presentation is drawn with.": "El tema con el que se muestra la presentación nueva.",
    "Make the presentation and open its slides.": "Crear la presentación y abrir sus diapositivas.",
-   "Worship": "Alabanza",
-   "Sermon slides": "Diapositivas del sermón",
-   "Sunday Morning": "Domingo por la mañana",
-   "Sunday Evening": "Domingo por la tarde",
-   "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Por ahora, las canciones, las bibliotecas y los ajustes se cambian en el ordenador. Llevar la presentación y ordenar las listas sí se puede desde aquí."
+   "Worship": {
+    "in": [
+     [
+      "#askVal",
+      "Alabanza"
+     ]
+    ],
+    "else": "Worship"
+   },
+   "Sermon slides": {
+    "in": [
+     [
+      "#askVal",
+      "Diapositivas del sermón"
+     ]
+    ],
+    "else": "Sermon slides"
+   },
+   "Sunday Morning": {
+    "in": [
+     [
+      "#askVal",
+      "Domingo por la mañana"
+     ]
+    ],
+    "else": "Sunday Morning"
+   },
+   "Sunday Evening": {
+    "in": [
+     [
+      "#askVal",
+      "Domingo por la tarde"
+     ]
+    ],
+    "else": "Sunday Evening"
+   },
+   "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Por ahora, las canciones, las bibliotecas y los ajustes se cambian en el ordenador. Llevar la presentación y ordenar las listas sí se puede desde aquí.",
+   "It is open now, so another playlist opens in its place.": "Ahora está abierta, así que se abre otra lista en su lugar."
   },
   "patterns": [
    {
@@ -8311,11 +8377,44 @@ const REMOTE_WORDS = {
    "The new presentation’s name.": "Название новой презентации.",
    "The theme the new presentation is drawn with.": "Тема, в которой показывается новая презентация.",
    "Make the presentation and open its slides.": "Создать презентацию и открыть её слайды.",
-   "Worship": "Прославление",
-   "Sermon slides": "Слайды проповеди",
-   "Sunday Morning": "Воскресенье утром",
-   "Sunday Evening": "Воскресенье вечером",
-   "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Песни, библиотеки и настройки пока меняются за компьютером. Вести показ и составлять списки можно отсюда."
+   "Worship": {
+    "in": [
+     [
+      "#askVal",
+      "Прославление"
+     ]
+    ],
+    "else": "Worship"
+   },
+   "Sermon slides": {
+    "in": [
+     [
+      "#askVal",
+      "Слайды проповеди"
+     ]
+    ],
+    "else": "Sermon slides"
+   },
+   "Sunday Morning": {
+    "in": [
+     [
+      "#askVal",
+      "Воскресенье утром"
+     ]
+    ],
+    "else": "Sunday Morning"
+   },
+   "Sunday Evening": {
+    "in": [
+     [
+      "#askVal",
+      "Воскресенье вечером"
+     ]
+    ],
+    "else": "Sunday Evening"
+   },
+   "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Песни, библиотеки и настройки пока меняются за компьютером. Вести показ и составлять списки можно отсюда.",
+   "It is open now, so another playlist opens in its place.": "Сейчас он открыт, поэтому вместо него откроется другой список."
   },
   "patterns": [
    {
@@ -9227,11 +9326,44 @@ const REMOTE_WORDS = {
    "The new presentation’s name.": "Назва нової презентації.",
    "The theme the new presentation is drawn with.": "Тема, у якій показується нова презентація.",
    "Make the presentation and open its slides.": "Створити презентацію й відкрити її слайди.",
-   "Worship": "Прославлення",
-   "Sermon slides": "Слайди проповіді",
-   "Sunday Morning": "Неділя вранці",
-   "Sunday Evening": "Неділя ввечері",
-   "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Пісні, бібліотеки й налаштування поки що змінюють за компʼютером. Керувати служінням і складати списки можна звідси."
+   "Worship": {
+    "in": [
+     [
+      "#askVal",
+      "Прославлення"
+     ]
+    ],
+    "else": "Worship"
+   },
+   "Sermon slides": {
+    "in": [
+     [
+      "#askVal",
+      "Слайди проповіді"
+     ]
+    ],
+    "else": "Sermon slides"
+   },
+   "Sunday Morning": {
+    "in": [
+     [
+      "#askVal",
+      "Неділя вранці"
+     ]
+    ],
+    "else": "Sunday Morning"
+   },
+   "Sunday Evening": {
+    "in": [
+     [
+      "#askVal",
+      "Неділя ввечері"
+     ]
+    ],
+    "else": "Sunday Evening"
+   },
+   "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Пісні, бібліотеки й налаштування поки що змінюють за компʼютером. Керувати служінням і складати списки можна звідси.",
+   "It is open now, so another playlist opens in its place.": "Зараз він відкритий, тому замість нього відкриється інший список."
   },
   "patterns": [
    {
@@ -10251,13 +10383,13 @@ const remoteFromSheet = change => { const sheet = state.sheet; change.then(r => 
 remoteWrap('playlistNew', (orig, name) => remoteFromSheet(remoteChange(['playlist', 'new', name])));      // it isn't opened: that would put it in front at the computer too
 remoteWrap('playlistRename', (orig, id, name) => { const p = byId(DOC.playlists, id), l = remoteList(id); if (p && p.name === name) return; return remoteFromSheet(remoteChange(['playlist', 'rename', l.name, 'to', name, ...l.rev], ['playlists'])); });
 remoteWrap('playlistDelete', (orig, id) => { const p = byId(DOC.playlists, id), seen = remoteSeen(['playlists']); if (!p) return; if (!remoteMay('password')) return refuse(AT_THE_COMPUTER);
-  remoteConfirm(`Delete “${p.name}”?`, 'Its songs stay in the library.', 'Delete', () => { const now = byId(DOC.playlists, id), l = remoteList(id); remoteChange(['playlist', 'delete', l.name, ...l.rev], now && now.rev === p.rev ? ['playlists'] : seen); }); });      // changed while it was asked: refused, and looked at again
+  remoteConfirm(`Delete “${p.name}”?`, html`<span>Its songs stay in the library.</span>${p.front ? html` <span>It is open now, so another playlist opens in its place.</span>` : ''}`, 'Delete', () => { const now = byId(DOC.playlists, id), l = remoteList(id); remoteChange(['playlist', 'delete', l.name, ...l.rev], now && now.rev === p.rev ? ['playlists'] : seen); }); });      // changed while it was asked: refused, and looked at again
 async function remoteSongsInto(name, songs) { const said = []; let r = { ok: true };
   for (const song of songs) { const l = name(); r = await remoteChange(['playlist', 'add', song, 'to', l.name, ...l.rev], ['playlists']); if (!r.ok) break; if (r.text) said.push(r.text); }
   if (said.length) toast(said.join(' ')); return r; }
 remoteWrap('songsInto', (orig, id, songs) => { const ids = remoteSongIds(songs); if (!ids.length) return refuse(AT_THE_COMPUTER); remoteSongsInto(() => remoteList(id), ids); });
 remoteWrap('playlistNewWith', (orig, name, songs) => { const ids = remoteSongIds(songs); if (!ids.length) return refuse(AT_THE_COMPUTER);
-  return remoteFromSheet(remoteChange(['playlist', 'new', name]).then(r => { if (r.ok) remoteSongsInto(() => ({ name, rev: [] }), ids); return r; })); });
+  return remoteFromSheet(remoteChange(['playlist', 'new', name]).then(r => { if (r.ok) remoteSongsInto(() => { const p = DOC.playlists.find(x => x.name === name); return p ? remoteList(p.id) : { name, rev: [] }; }, ids); return r; })); });
 // Into the playlist in front, at its place; or, when another has been put in front while a sheet was open, at the end of the one meant
 remoteWrap('addItem', (orig, it, into = (playlist() || {}).id, at) => {
   const f = frontPl() || {}, front = f.id === into, l = remoteList(into), where = front ? ['at', String((at == null ? afterOpen(f) : at) + 1)] : [], mp = it.mp && byId(DOC.mediaPlaylists, it.mp), m = it.media && mediaById(it.media);
@@ -10266,11 +10398,11 @@ remoteWrap('addItem', (orig, it, into = (playlist() || {}).id, at) => {
   return remoteFromSheet(remoteChange(['playlist', ...what, ...where, ...(front ? [] : [it.kind === 'song' ? 'to' : 'in', l.name, ...l.rev])], [front ? 'playlist' : 'playlists'])); });
 remoteWrap('moveItems', (orig, ids, to) => { remoteChange(['playlist', 'move', ...remoteItems(ids), 'to', String(to + 1)], ['playlist']); });
 remoteWrap('fillItem', (orig, id, { song, media }) => { const m = media && mediaById(media), what = media ? ['media', m && (REMOTE.mediaById ? m.id : String(m.num || m.name))] : remoteSongIds([song]);
-  if (!what[what.length - 1]) return refuse(AT_THE_COMPUTER); remoteChange(['playlist', 'fill', remoteItem(id), 'with', ...what]); });
+  if (!what[what.length - 1]) return refuse(AT_THE_COMPUTER); remoteChange(['playlist', 'fill', remoteItem(id), 'with', ...what], ['playlist']); });
 // The computer takes items out at once, since its Undo puts them back; here it is asked
 remoteWrap('removeItems', (orig, ids) => { if (!remoteMay('change')) return refuse(AT_THE_COMPUTER);
-  const gone = playlist().items.filter(i => ids.includes(i.id)), named = gone.map(i => (decks().find(d => d.key === i.id) || {}).title || i.name || ''); if (!gone.length) return;
-  remoteConfirm('Remove from Playlist', html`<span class="rm-content">${named.join(', ')}</span>`, 'Remove', () => { remoteChange(['playlist', 'remove', ...remoteItems(gone.map(i => i.id))]); }); });
+  const rev = playlist().rev, seen = remoteSeen(['playlist']), gone = playlist().items.filter(i => ids.includes(i.id)), named = gone.map(i => (decks().find(d => d.key === i.id) || {}).title || i.name || ''); if (!gone.length) return;
+  remoteConfirm('Remove from Playlist', html`<span class="rm-content">${named.join(', ')}</span>`, 'Remove', () => { remoteChange(['playlist', 'remove', ...remoteItems(gone.map(i => i.id))], (frontPl() || {}).rev === rev ? ['playlist'] : seen); }); });
 // Only what these take can be dropped: items and songs, pictures and videos, in the playlists
 remoteWrap('dropFor', (orig, ...a) => { const t = orig(...a); if (!t || t.what === 'stay' || !remoteMay('change')) return null;
   return ['moveItem', 'mediaAfterItem', 'mediaInSlot'].includes(t.what) || (t.what === 'songTo' && t.type === 'pl') || (['findToItem', 'findInSlot'].includes(t.what) && dragging.args[0] === 'song') ? t : null; });

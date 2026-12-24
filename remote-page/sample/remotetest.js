@@ -14,6 +14,8 @@
   // Harbour Lights' item in the playlist in front: by its own id ("ru" + uid) since the app gives items one, else by number
   const HARB = () => playlist().items.find(x => x.song && byId(DOC.songs, x.song) && byId(DOC.songs, x.song).title === 'Harbour Lights'), HK = () => HARB().id;
   const aimText = (n, rev) => HARB().uid ? `--aim ${HARB().uid}` + (n != null ? ` ${n}` : '') : `--aim ${HARB().num}` + (n != null ? ` ${n}` : '') + ` --rev ${rev}`;
+  // The page in another role: the sample page takes it from its address, the served one from the app
+  const asRole = (role, f) => { const you = REMOTE.you, here = location.pathname + location.search + location.hash; REMOTE.you = { ...(you || {}), role }; history.replaceState(null, '', location.pathname + (location.search ? location.search + '&' : '?') + 'role=' + role + location.hash); try { return f(); } finally { REMOTE.you = you; history.replaceState(null, '', here); } };
   const run = async (name, fn) => { area = name; try { await fn(); } catch (e) { fails.push(`${name}: threw after ${n} checks: ${e.message}`); } };
 
   await run('Connecting', async () => {
@@ -601,7 +603,7 @@
         ok('an item can be dropped among the items, and a slide nowhere: its order isn’t changed from here', !!a && a.what === 'moveItem' && b === null); } }
       // adding, right after the open item
       state.openItem = key(2); ok('Add to Playlist offers what the app takes from here', M.addItem().filter(i => i.t).map(i => i.t).filter(x => x !== 'A media playlist').join('|') === 'A song…|A header…|A placeholder…|A picture or video');
-      line(M.addItem(), 'A song').f(); await until(() => !!state.sheet); ok('a song is picked from the whole library', all('#pickList .rowbtn').length === REMOTE.library.songs.length && !/0 slides/.test(q('#sheet').textContent));
+      line(M.addItem(), 'A song').f(); await until(() => !!state.sheet); ok('a song is picked from the whole library', all('#pickList .rowbtn').length === REMOTE.library.songs.length && REMOTE.library.songs.length > 1 && !/0 slides/.test(q('#sheet').textContent));
       { const f = q('#sheet .search'); f.value = 'harb'; f.dispatchEvent(new Event('input', { bubbles: true })); ok('narrowed by what is typed', all('#pickList .rowbtn').length === 1 && /Harbour Lights/.test(q('#pickList').textContent)); }
       s = await sent(() => click(q('#pickList .rowbtn'))); ok('and goes in right after the open item', words(s) === `playlist add ${P.items[1].id} at 3` && counts(s[0]) === 'playlist' && !state.sheet);
       line(M.addItem(), 'A header').f(); s = await sent(() => type('Offering, at 5')); ok('a header is one name, whatever is in it', s.length === 1 && s[0].args.length === 5 && s[0].args[2] === 'Offering, at 5' && words(s) === 'playlist header Offering, at 5 at 3' && !state.sheet);
@@ -612,16 +614,18 @@
       s = await sent(() => type('Late')); ok('another playlist put in front meanwhile: it still goes into the one it was meant for', words(s) === 'playlist header Late in Sunday Morning' && counts(s[0]) === 'playlists');
       change({ playlists: pls(), playlist: P }); state.openItem = key(2);
       // a placeholder
-      A.fillSlot([key(6)]); await until(() => !!state.sheet); s = await sent(() => click(all('#pickList .rowbtn').find(b => /Morning Hills/.test(b.textContent)))); ok('a placeholder is filled by its own id', words(s) === `playlist fill ${uid(6)} with ${P.items[2].id}`);
+      A.fillSlot([key(6)]); await until(() => !!state.sheet); s = await sent(() => click(all('#pickList .rowbtn').find(b => /Morning Hills/.test(b.textContent)))); ok('a placeholder is filled by its own id', words(s) === `playlist fill ${uid(6)} with ${P.items[2].id}` && counts(s[0]) === 'playlist');
       s = await sent(() => listDrop({ what: 'mediaInSlot', id: key(6) }, { args: [DOC.media[0].id] })); ok('with a picture too', words(s) === `playlist fill ${uid(6)} with media ${REMOTE.mediaById ? DOC.media[0].id : DOC.media[0].num}`);
       // taking out asks, since this page has no Undo
       s = await sent(() => line(M.item([key(3)]), 'Remove from Playlist').f()); ok('Remove asks first, naming the item', !s.length && !!state.sheet && /Morning Hills/.test(q('#sheet').textContent));
       s = await sent(() => click(button('Cancel'))); ok('Cancel sends nothing', !s.length && !state.sheet);
-      removeItems([key(3), key(4)]); s = await sent(() => click(button('Remove'))); ok('Remove takes out what was named, by each one’s id', words(s) === `playlist remove #${uid(3)} #${uid(4)}`);
+      removeItems([key(3), key(4)]); s = await sent(() => click(button('Remove'))); ok('Remove takes out what was named, by each one’s id', words(s) === `playlist remove #${uid(3)} #${uid(4)}` && counts(s[0]) === 'playlist');
+      { removeItems([key(3)]); const v = REMOTE.version; change({ playlist: { ...P, items: P.items.filter(i => i.uid !== uid(4)).map((i, n) => ({ ...i, item: n + 1 })), rev: 'f4' } }); s = await sent(() => click(button('Remove'))); ok('changed by somebody else while it was asked, it is counted on as it was, so the app refuses', s.length === 1 && s[0].expect.version === v); change({ playlist: P }); state.openItem = key(2); }
       // another playlist
       s = await sent(() => line(line(M.song([HARB().song, frontPl().id, HK()]), 'Add to Playlist').sub, 'Friday').f()); ok('a song goes into another playlist by that one’s name, as one word', s.length === 1 && s[0].args.length === 5 && words(s) === `playlist add ${P.items[1].id} to Friday to Sunday, at 7` && counts(s[0]) === 'playlists');
       ok('and the app’s word of it is in the notices', NOTES.length > n0 && /^Done: playlist add/.test(NOTES[0].text));
       line(line(M.song([HARB().song, frontPl().id, HK()]), 'Add to Playlist').sub, 'New Playlist').f(); s = await sent(() => type('Easter')); ok('a new playlist with the song in it', words(s) === `playlist new Easter | playlist add ${P.items[1].id} to Easter`);
+      { playlistDelete(frontPl().id); ok('the open one says that another opens in its place', /another playlist opens/.test(q('#sheet .ui-sb').textContent)); closeSheet(); }
       // new, rename, delete
       A.newPlaylist(); s = await sent(() => type('Christmas')); ok('New Playlist makes it and puts nothing in front', words(s) === 'playlist new Christmas' && !state.sheet && playlist().name === 'Sunday Morning');
       answer = { ok: false, text: 'There is already a playlist called Friday.' }; A.newPlaylist(); s = await sent(() => type('Friday')); ok('one the app refuses keeps the sheet and what was typed, with the app’s words', !!state.sheet && $('askVal').value === 'Friday' && hint() === answer.text); closeSheet(); answer = null;
@@ -635,8 +639,9 @@
       s = await sent(() => line(M.item([key(3)]), 'Move Up').f()); ok('moved by somebody else meanwhile, the app’s words say so and the page stays as the app has it', hint() === moved && made() === page0); answer = null;
       ok('nothing here changed the page’s copy, or what the congregation sees', made() === page0 && on() === shown);
       // who may
-      const you = REMOTE.you, role = pageRole; try { pageRole = () => 'room'; ok('a phone in a room isn’t offered to delete a playlist', !line(M.pl([other().id]), 'Delete') && !!line(M.pl([other().id]), 'Rename')); } catch (_) { /* a page's role can't be put on here */ }
-      finally { try { pageRole = role; } catch (_) {} REMOTE.you = you; }
+      asRole('room', () => { ok('a phone in a room may rename a playlist, and isn’t offered to delete it', pageRole() === 'room' && !line(M.pl([other().id]), 'Delete') && !!line(M.pl([other().id]), 'Rename')); });
+      asRole('buttons', () => { ok('a page of buttons has no playlist menus', pageRole() === 'buttons' && !['pl', 'item', 'song', 'addItem'].some(remoteHasMenu)); });
+      s = await sent(async () => { const back = { ...REMOTE.you }; asRole('buttons', () => { moveItems([key(3)], 1); fillItem(key(6), { song: HARB().song }); playlistDelete(other().id); removeItems([key(3)]); }); REMOTE.you = back; }); ok('and sends none of it', !s.length && !state.sheet);
       if (phApp()) { click('phTab:playlist'); await wait(80); const k = q('.ph-svc [data-a="phEdit"]'); ok('the phone has Reorder or Remove', !!k && k.getClientRects().length > 0); click(k); await wait(30);
         ok('its rows are the playlist’s items, with no Undo it can’t keep', all('#phEdit .ph-ed-row').length === 6 && !q('#phEdit [data-a="phEditUndo"]'));
         s = await sent(() => click(`phMove:${key(3)},-1`)); ok('Up moves an item up', words(s) === `playlist move ${uid(3)} to 2` && !q('#phEdit [data-a="phEditUndo"]'));
@@ -687,12 +692,12 @@
       said['audio playlists'] = { ok: true, text: '', data: ['Playlist (3 tracks)', 'Before the service (1 tracks)'] }; await since(() => A.audioNew([])); ok('a new audio playlist offers a name that is free', !!state.sheet && $('askVal').value === 'Playlist 2');
       s = await since(() => click(button('OK'))); ok('and is made by it', s.join() === 'audio playlist new Playlist 2');
       // buttons only
-      box(true, { role: 'buttons' }); if (pageRole() === 'buttons') { r0 = refusals; s = await since(async () => { A.newSong([]); A.audioNew([]); TYPED.soundLevel('30', null); remoteLevel(); await remoteChange(['song', 'loop', id, 'on']); }, 500); ok('a page of buttons gets none of it', !s.length && refusals >= r0 + 3 && !state.sheet && !remoteHasMenu('song') && !remoteHasMenu('pl') && !remoteHasMenu('addItem')); }
+r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRole() === 'buttons'; A.newSong([]); A.audioNew([]); TYPED.soundLevel('30', null); remoteLevel(); remoteChange(['song', 'loop', id, 'on']); ok('a page of buttons is one here', is); }), 500); ok('and gets none of it', !s.length && refusals === r0 + 4 && !state.sheet);
     } finally { delete sock.send; REMOTE.you = you; DOC.libraries = libs0; if (state.sheet) closeSheet(); state.src = src0; state.openItem = open0; NOTES.splice(0, NOTES.length - n0); renderNote(); render(); }
   });
   await run('New words are in the app’s languages', async () => {
     const box = REMOTE.you, themes = REMOTE.themes; REMOTE.you = { ...(box || {}), room_box: true }; REMOTE.themes = []; const el = document.createElement('button'); el.className = 'sh-add'; const plain = document.createElement('button'); document.body.append(el, plain);
-    const seen = () => { const out = []; const w = document.createTreeWalker($('sheet'), NodeFilter.SHOW_TEXT); for (let n = w.nextNode(); n; n = w.nextNode()) if (n.nodeValue.trim() && !n.parentElement.closest('textarea, .rm-content')) out.push(n.nodeValue.trim()); for (const e of all('#sheet [title]')) out.push(e.title); return out; };
+    const seen = () => { const out = []; const w = document.createTreeWalker($('sheet'), NodeFilter.SHOW_TEXT); for (let n = w.nextNode(); n; n = w.nextNode()) if (n.nodeValue.trim() && !n.parentElement.closest('textarea, .rm-content')) out.push(n.nodeValue.trim()); for (const e of all('#sheet [title]')) out.push(e.title); for (const e of all('#sheet input[placeholder]')) out.push(e.placeholder); return out; };
     const sheets = { new: () => A.newPlaylist(), rename: () => renameAt('', 'Friday', () => false, 'Rename playlist', 'Name', APP_KEEPS), header: () => ask('New header', 'Name', '', () => false, APP_KEEPS), place: () => ask('New placeholder', 'What it keeps a place for', '', () => false, APP_KEEPS), song: () => remoteWrapped.newSong() };
     const remoteWrapped = { newSong: () => { state.sheet = null; openNewSong(); } }, openNewSong = () => { const sock = REMOTE.socket, real = sock.send.bind(sock); sock.send = text => { const m = JSON.parse(text); if (m.args && m.args[0] === 'themes') return remoteTake({ type: 'reply', id: m.id, reply: { ok: true, text: '', data: { themes: [] } } }); real(text); }; A.newSong([]); setTimeout(() => { delete sock.send; }, 20); };
     try { for (const [name, open] of Object.entries(sheets)) { open(); await wait(40); const en = seen(); for (const l of ['es', 'ru', 'uk', 'de']) { await UI.set(l); await wait(40); const now = seen(), same = en.filter((w, i) => now[i] === w && !/^(OK|Name|Text)$/.test(w)); ok(`in ${l}, the ${name} sheet has no English left${same.length ? ': ' + same.join(' | ') : ''}`, en.length > 2 && !same.length); } await UI.set('en'); await wait(20); closeSheet(); }
