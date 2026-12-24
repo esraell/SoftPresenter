@@ -711,17 +711,24 @@ impl Shared {
         }
     }
 
-    /// The turn now, and where its planes go.
-    fn turn_of_planes(&self) -> (u64, sp_video::LiveFrames) {
+    /// The turn now.
+    fn turn(&self) -> u64 {
+        self.screen().turn
+    }
+
+    /// Where the planes of this turn's pictures go; none once it is over.
+    fn frames_of(&self, turn: u64) -> Option<sp_video::LiveFrames> {
         let mut screen = self.screen();
+        if screen.turn != turn {
+            return None;
+        }
         let frames = screen.frames.get_or_insert_with(|| {
             let frames = sp_video::LiveFrames::new();
             // So the screens fade it as they do a picture that is painted.
             frames.set_source(sp_model::AIRPLAY_SOURCE);
             frames
         });
-        let frames = frames.clone();
-        (screen.turn, frames)
+        Some(frames.clone())
     }
 }
 
@@ -999,14 +1006,20 @@ impl Held {
         self.holding.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn take(&self, coming: &mut Coming, shared: &Arc<Shared>, wake: &Waker) -> bool {
+    /// Hands a picture on, unless its device has gone since it came. False when the computer's own
+    /// decoder has failed on it.
+    fn take(&self, coming: &mut Coming, shared: &Arc<Shared>, door: &Door, wake: &Waker) -> bool {
         let Coming { picture, bytes, at, .. } = coming;
-        self.taker.lock().unwrap_or_else(PoisonError::into_inner).take(*picture, *at, bytes, shared, wake)
+        let mut taker = self.taker.lock().unwrap_or_else(PoisonError::into_inner);
+        // (The turn first: the door is shut to a device before its turn ends, so while it is
+        // still open this is that device's turn, and none let in after it.)
+        let turn = shared.turn();
+        !door.lets_in(picture.session) || taker.take(turn, *picture, *at, bytes, shared, wake)
     }
 
     /// A picture came: handed on now, or held; its buffer is changed for another. False when
     /// nothing is handed on any more.
-    fn came(&self, picture: Header, bytes: &mut Vec<u8>, shared: &Arc<Shared>, wake: &Waker) -> bool {
+    fn came(&self, picture: Header, bytes: &mut Vec<u8>, shared: &Arc<Shared>, door: &Door, wake: &Waker) -> bool {
         let now = Instant::now();
         let (at, until) = shared.sound.picture(picture.session, picture.stamp, now);
         let mut coming = Coming { picture, bytes: std::mem::take(bytes), at, until: until.unwrap_or(now) };
@@ -1018,7 +1031,7 @@ impl Held {
         if until.is_none() && holding.waiting.is_empty() && !holding.handing {
             holding.spare.clear();
             drop(holding);
-            let taken = self.take(&mut coming, shared, wake);
+            let taken = self.take(&mut coming, shared, door, wake);
             *bytes = coming.bytes;
             return taken;
         }
@@ -1042,8 +1055,7 @@ impl Held {
                 Ok(mut coming) => {
                     holding.handing = true;
                     drop(holding);
-                    // Its device may have gone meanwhile.
-                    let taken = !door.lets_in(coming.picture.session) || self.take(&mut coming, shared, wake);
+                    let taken = self.take(&mut coming, shared, door, wake);
                     holding = self.holding();
                     holding.handing = false;
                     holding.over |= !taken;
@@ -1165,7 +1177,7 @@ fn read_messages(mut pictures: impl Read, shared: &Arc<Shared>, door: &Door, wak
             }
         };
         if let Some(picture) = whole
-            && !held.came(picture, &mut bytes, shared, wake)
+            && !held.came(picture, &mut bytes, shared, door, wake)
         {
             return;
         }
@@ -1187,10 +1199,11 @@ impl Default for Taker {
 }
 
 impl Taker {
-    /// Takes a whole picture, which belongs at `stamped`; false when the computer's own decoder has
-    /// failed on it.
+    /// Takes a whole picture of this turn, which belongs at `stamped`; none is taken once the turn
+    /// is over. False when the computer's own decoder has failed on it.
     fn take(
         &mut self,
+        turn: u64,
         picture: Header,
         stamped: Option<Instant>,
         bytes: &mut Vec<u8>,
@@ -1201,13 +1214,12 @@ impl Taker {
         shared.sound.handed(session, stamp, Instant::now());
         match kind {
             Kind::Rgba => {
-                let turn = shared.screen().turn;
                 if let Some(picture) = sp_render::Picture::from_rgba(width, height, std::mem::take(bytes)) {
                     shared.take(turn, picture, (width, height), (false, None), wake);
                 }
             }
             Kind::Planes => {
-                let (turn, frames) = shared.turn_of_planes();
+                let Some(frames) = shared.frames_of(turn) else { return true };
                 let (luma, chroma) = bytes.split_at(width as usize * height as usize);
                 frames.put_planes(width, height, COLOURS, stamped, |to_luma, to_chroma| {
                     to_luma.copy_from_slice(luma);
@@ -1218,7 +1230,7 @@ impl Taker {
                 shared.take_planes(turn, &planes, wake);
             }
             Kind::Coded => {
-                let (turn, frames) = shared.turn_of_planes();
+                let Some(frames) = shared.frames_of(turn) else { return true };
                 if self.decoder.as_ref().is_none_or(|(of, _)| *of != turn) {
                     self.decoder = Some((turn, coded_decoder(turn, frames, shared, wake)));
                     self.colours = COLOURS;
@@ -1562,6 +1574,10 @@ impl Mirror {
 
     /// This device is let in.
     pub(crate) fn let_in(&mut self, id: u64, name: String) {
+        // (One at a time: the door is shut to one before it, should its going not have been said.)
+        if let Some(before) = self.connected.as_ref().map(|(before, _)| *before).filter(|before| *before != id) {
+            self.left(before);
+        }
         self.shared.let_in();
         self.told = None;
         self.shared.first_due.store(true, Ordering::Release);
@@ -3097,7 +3113,7 @@ mod tests {
         let (luma, pairs) = (vec![63_u8; 64 * 32], [102_u8, 240].repeat(32 * 16));
         let chroma = sp_video::Chroma::Interleaved(&pairs);
         let planes = sp_video::Planes { width: 64, height: 32, luma: &luma, chroma, colours: COLOURS, room: None };
-        let (turn, _) = shared.turn_of_planes();
+        let turn = shared.turn();
         shared.next_turn();
         shared.take_planes(turn, &planes, &quiet_waker());
         assert_eq!(lent(), None, "the device before");
@@ -3182,7 +3198,7 @@ mod tests {
         mirror.shared.boxes_show(true);
         for stopped in [false, true] {
             mirror.let_in(1, "A phone".to_owned());
-            let (turn, _) = mirror.shared.turn_of_planes();
+            let turn = mirror.shared.turn();
             mirror.shared.take_planes(turn, &planes, &quiet_waker());
             assert!(kept(), "on the box");
             assert!(!mirror.left(2) && kept(), "another, turned away");
@@ -3196,6 +3212,42 @@ mod tests {
             assert!(!kept(), "a late one of it");
         }
         mirror.shared.boxes_show(false);
+    }
+
+    /// A device that goes, and another let in, while a picture of the first is on its way: it is not
+    /// taken as the second's.
+    #[test]
+    fn a_picture_on_its_way_is_not_taken_as_the_next_devices() {
+        let shared = Arc::new(Shared::default());
+        let picture = |kind, len| {
+            let header = Header::read(&message(b"SPM2", kind, (64, 32), len as u32)).expect("a header");
+            (header, vec![63_u8; len])
+        };
+        for (kind, len) in [(1, 64 * 32 * 4), (2, sp_video::Planes::bytes(64, 32))] {
+            let turn = shared.turn();
+            let mut taker = Taker::default();
+            let (header, mut bytes) = picture(kind, len);
+            assert!(taker.take(turn, header, None, &mut bytes, &shared, &quiet_waker()));
+            assert!(shared.has_picture(), "its own, kind {kind}");
+            shared.next_turn();
+            let (header, mut bytes) = picture(kind, len);
+            assert!(taker.take(turn, header, None, &mut bytes, &shared, &quiet_waker()));
+            assert!(!shared.has_picture() && shared.frames().is_none(), "the next one's, kind {kind}");
+        }
+        // One that waited for its sound: its device has gone meanwhile.
+        let (door, held) = (Door::default(), Held::default());
+        for open in [true, false] {
+            if open {
+                door.open(1);
+            } else {
+                door.over(1);
+            }
+            shared.next_turn();
+            let (header, bytes) = picture(2, sp_video::Planes::bytes(64, 32));
+            let mut coming = Coming { picture: header, bytes, at: None, until: Instant::now() };
+            assert!(held.take(&mut coming, &shared, &door, &quiet_waker()));
+            assert_eq!(shared.has_picture(), open);
+        }
     }
 
     /// A Room box is found under its room's name, and two rooms of one name are not one.

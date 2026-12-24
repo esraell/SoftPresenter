@@ -7554,10 +7554,18 @@ impl Output {
         let capture = self
             .capture_pictures
             .iter()
-            // (Asked at every drawing: not every one looks for new pictures first, and the
-            // screen of an AirPlay device that has gone is not to show as another is let in.)
-            .filter(|(source, drawn)| capture_frames::shows(source, drawn.device))
-            .filter_map(|(source, drawn)| Some((source.clone(), drawn.picture.clone()?)))
+            .filter_map(|(source, drawn)| {
+                let picture = drawn.picture.clone()?;
+                if !crate::ndi_in::is_airplay(source) {
+                    return Some((source.clone(), picture, 1.0));
+                }
+                // Asked at every drawing: not every one looks for new pictures first, and the
+                // screen of a device that has gone is not to show as another is let in. How far
+                // it has faded is read before: should that happen from here on, while the scene
+                // is being built, it is no more visible in it than it was.
+                let visible = sp_render::ndi_visibility([source]).first().copied().unwrap_or(0.0);
+                capture_frames::shows(source, drawn.device).then(|| (source.clone(), picture, visible))
+            })
             .collect();
         sp_render::with_capture_pictures(capture, || {
             sp_render::with_screen_pictures(pictures, || build(fonts, &layers, theme))

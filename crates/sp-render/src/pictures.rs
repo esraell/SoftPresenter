@@ -1675,13 +1675,16 @@ pub fn show_input_thumbnail(source: &str, picture: Picture) {
 }
 
 thread_local! {
-    static CAPTURE_PICTURES: std::cell::RefCell<Vec<(String, Picture)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static CAPTURE_PICTURES: std::cell::RefCell<Vec<(String, Picture, f32)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Uses the screens' textures while building their scene. The operator's own painter can
 /// only draw the CPU thumbnail, since the texture is registered with the screens' painter.
-pub fn with_capture_pictures<R>(pictures: Vec<(String, Picture)>, build: impl FnOnce() -> R) -> R {
-    struct Restore(Vec<(String, Picture)>);
+/// Beside each is how visible it may be at most (0 to 1), whatever is said of its source while
+/// the scene is being built.
+pub fn with_capture_pictures<R>(pictures: Vec<(String, Picture, f32)>, build: impl FnOnce() -> R) -> R {
+    struct Restore(Vec<(String, Picture, f32)>);
     impl Drop for Restore {
         fn drop(&mut self) {
             CAPTURE_PICTURES.replace(std::mem::take(&mut self.0));
@@ -1703,15 +1706,19 @@ pub(crate) struct NdiShown {
 pub(crate) fn ndi_shown(source: &str) -> NdiShown {
     let now = Instant::now();
     let timing = NDI.lock().ok().and_then(|all| all.as_ref().and_then(|all| all.get(source).copied()));
-    let picture = CAPTURE_PICTURES
-        .with_borrow(|pictures| pictures.iter().find(|(name, _)| name == source).map(|(_, picture)| picture.clone()))
-        .or_else(|| shown(&ndi_key(source)));
+    let lent = CAPTURE_PICTURES.with_borrow(|pictures| {
+        pictures.iter().find(|(name, ..)| name == source).map(|(_, picture, most)| (picture.clone(), *most))
+    });
+    let (picture, most) = match lent {
+        Some((picture, most)) => (Some(picture), most),
+        None => (shown(&ndi_key(source)), 1.0),
+    };
     match timing {
-        None => NdiShown { visible: if picture.is_some() { 1.0 } else { 0.0 }, picture, stopped: false },
+        None => NdiShown { visible: if picture.is_some() { most } else { 0.0 }, picture, stopped: false },
         Some(timing) => {
             let quiet = now.saturating_duration_since(timing.last) > NDI_HOLD;
             NdiShown {
-                visible: if picture.is_some() { ndi_visible(timing.last, timing.back, now) } else { 0.0 },
+                visible: if picture.is_some() { ndi_visible(timing.last, timing.back, now).min(most) } else { 0.0 },
                 stopped: timing.receiving && (timing.missing || quiet),
                 picture,
             }
@@ -1873,6 +1880,22 @@ mod ndi_tests {
         // Back during the fade-out, at 0.4: it rises from there.
         let partway = Some((began, 0.4));
         assert!((ndi_visible(began, partway, began) - 0.4).abs() < 0.01);
+    }
+
+    /// A texture handed over with how visible it was is no more visible than that, though its source
+    /// is forgotten, or begins again, while the scene is being built.
+    #[test]
+    fn a_picture_handed_over_is_never_more_visible_than_it_was_said_to_be() {
+        let source = "TEST-PC (handed over)";
+        let seen = |most: f32| {
+            let picture = Picture::from_rgba(2, 2, vec![255; 16]).unwrap();
+            with_capture_pictures(vec![(source.to_owned(), picture, most)], || ndi_shown(source).visible)
+        };
+        forget_ndi(source);
+        assert_eq!([seen(0.0), seen(0.25), seen(1.0)], [0.0, 0.25, 1.0], "nothing is said of it");
+        set_ndi_receiving(source, true, false);
+        assert_eq!([seen(0.0), seen(0.25), seen(1.0)], [0.0, 0.25, 1.0], "it begins again");
+        forget_ndi(source);
     }
 
     #[test]
