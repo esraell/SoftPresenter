@@ -500,17 +500,11 @@ impl crate::App {
         self.unsaved_since = Some(std::time::Instant::now());
         self.themes_changed();
         if let Some(running) = self.running.as_mut()
-            && let Some(edit) = running.home_state.theme_edit.as_mut()
-            && changed.contains(&edit.index)
-            && let Some(theme) = self.themes.get(edit.index)
+            && let Some(at) = running.home_state.theme_edit.as_ref().map(|edit| edit.index)
+            && changed.contains(&at)
+            && let Some(theme) = self.themes.get(at)
         {
-            edit.theme = theme.clone();
-            let (version, template) = show.unwrap_or((edit.version, edit.template));
-            let open = running.home_state.editing.take().filter(|_| show.is_none());
-            running.home_state.editing = edit.show(version, template).map(|draft| match &open {
-                Some(open) => draft.going_on(open),
-                None => draft,
-            });
+            running.home_state.theme_editor_takes(theme, show);
             running.home_state.renaming_template = None;
             running.canvas_for = None;
         }

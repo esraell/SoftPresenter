@@ -490,11 +490,18 @@ impl crate::App {
         }
     }
 
-    /// After a theme was changed here: saved (unless its file changed outside the app), and
-    /// everything drawn with it brought up to date.
+    /// After a theme was changed here: saved (unless its file changed outside the app), the Theme
+    /// Editor's copy of it brought up to date, so the operator's next change there doesn't put the
+    /// old theme back, and everything drawn with it too.
     pub(crate) fn theme_saved_and_shown(&mut self, at: usize) {
         if !self.themes_unsaved.contains(&at) {
             self.themes_unsaved.push(at);
+        }
+        if let Some(running) = self.running.as_mut()
+            && running.home_state.theme_edit.as_ref().is_some_and(|edit| edit.index == at)
+            && let Some(theme) = self.themes.get(at)
+        {
+            running.home_state.theme_editor_takes(theme, None);
         }
         self.themes_changed();
         self.refresh_output();

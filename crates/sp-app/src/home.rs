@@ -3070,6 +3070,24 @@ impl HomeState {
         }
     }
 
+    /// The theme open in the Theme Editor as a command has just changed it: the editor's copy is
+    /// `theme` now, and the canvas shows `show` (a set and a template of it), or stays on the
+    /// template it has open, with what is typed there going on. (With its draft put away the
+    /// editor is on its way out, and isn't opened again.)
+    pub fn theme_editor_takes(&mut self, theme: &Theme, show: Option<(Option<sp_model::Uuid>, usize)>) {
+        let Some(edit) = self.theme_edit.as_mut() else { return };
+        edit.theme = theme.clone();
+        if show.is_none() && self.editing.is_none() {
+            return;
+        }
+        let (version, template) = show.unwrap_or((edit.version, edit.template));
+        let open = self.editing.take().filter(|_| show.is_none());
+        self.editing = edit.show(version, template).map(|draft| match &open {
+            Some(open) => draft.going_on(open),
+            None => draft,
+        });
+    }
+
     /// Which kind of the Edit view is open, if it is: the one answer to "is the editor open".
     pub fn edit_kind(&self) -> Option<EditKind> {
         // The Theme Editor is open while it has its draft: with the draft put away to show
@@ -15024,6 +15042,29 @@ mod tests {
             Event::Key { key: Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND };
         frame_events(&ctx, &show, &mut state, vec![undo], 1.0);
         assert_eq!((state.song_undo, state.edit_redo.as_slice()), (Some(false), &[EditStep::Deleted][..]));
+    }
+
+    /// `theme box` on the theme open in the Theme Editor: the operator's next change there keeps
+    /// it (the app takes the editor's whole copy of the theme then, `App::handle_themes`).
+    #[test]
+    fn a_theme_changed_by_a_command_stays_changed_after_the_next_change_in_its_editor() {
+        let (ctx, show) = (egui::Context::default(), three_songs());
+        let mut theme = Theme::builtin();
+        let mut edit = ThemeEdit::of(0, theme.clone());
+        let editing = edit.show(None, 0);
+        let mut state = HomeState { theme_edit: Some(edit), editing, ..HomeState::default() };
+        theme.name = "Night".to_owned();
+        theme.templates[0].boxes[0].size = 81.0;
+        state.theme_editor_takes(&theme, None);
+        assert!(state.editing.is_some(), "still open");
+        // The operator moves the box one to the right.
+        let draft = state.editing.as_mut().expect("open");
+        draft.select_only(draft.slide.objects.iter().find(|object| object.role.is_some()).map(|object| object.id));
+        frame_with(&ctx, &show, &mut state, Some(Key::ArrowRight));
+        let edit = state.theme_edit.as_ref().expect("open");
+        assert!(edit.changed, "the app takes the editor's copy");
+        assert_ne!(edit.theme.templates[0].boxes[0].rect, theme.templates[0].boxes[0].rect, "moved");
+        assert_eq!((edit.theme.name.as_str(), edit.theme.templates[0].boxes[0].size), ("Night", 81.0));
     }
 
     /// Where the Objects list (at the foot of the left column) draws the names of the objects
