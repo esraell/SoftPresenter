@@ -38,7 +38,9 @@ You can look up a Bible passage on a phone and show it, send pictures and videos
 ### Better
 
 - **A phone held sideways.** On the Remote Control page, a phone turned sideways used to get the computer's layout, with Prev and Next below the edge of the screen. It now keeps the phone view. The tabs, Prev and Next share one row along the bottom, and on Remote what is on screen sits beside the big Next key. Turning the phone keeps the tab you are on. Tablets are unchanged. Thanks to melvinbraun2009-hash on GitHub, who built it first.
-- **Small windows.** On a laptop with a low screen, the window draws a little smaller and the preview gives way first, so the layer keys, Clear All and the tools stay whole. The window no longer opens past the edge of a small display.
+- **More room for the slides in a small window.** The right column is narrower in a window less than 1440 points wide. In one less than 1100 wide or 700 high, the layer keys stand two in a row, and the lines under the preview stand one under another.
+- **Names on the layer keys.** Where the right column is narrower, a name too long for its key shows its short form instead of being set very small.
+- **Clear All stays in sight.** On a laptop with a low screen, the window draws a little smaller and the preview gives way first. Clear All and the six layer keys stay on screen, also while the video controls are open, which then scroll. The window no longer opens past the edge of a small display.
 - **Finding a song by its words.** The find box takes the words in any order, also when a line breaks between them. It lists each song once, with a line of it, and puts the best match first. The filter of a library and the choice of a song for a playlist now look in the words too.
 - **Song packs during a service.** A pack's window opens by itself only when nothing has been on the screens for ten minutes and you aren't typing or in another window. Until then the pack waits in the notices, where Choose Songs… opens it.
 - **Replacing songs from a song pack keeps a copy.** The songs as they were are first copied into a dated folder in the library, and a notice names it. A song that can't be copied isn't replaced, and the notice says which.
@@ -75,6 +77,7 @@ You can look up a Bible passage on a phone and show it, send pictures and videos
 - **The end of a video.** Skipping or dragging to the very end of a video could take it off the screens and say that it can't be played. It now stops on its last picture, and what you chose for its end is done. This was about videos that SoftPresenter plays with FFmpeg and that don't loop.
 - **Moving the end point of a video that has ended.** The video no longer plays its last moment again, and what you chose for its end isn't done a second time.
 - **A start point past the end of a video.** A video whose start point was after its last picture was said to be unplayable. It now plays from its beginning.
+- **A double click on Clear All.** With the video controls open, the keys moved up when the video was taken off, so the second click could press something else. It now goes to Clear All.
 - **Skipping in a video on a busy computer.** If the computer couldn't start FFmpeg at that moment, the video was taken off the screens. SoftPresenter now tries once more, with the last picture still up.
 - **Videos keep their shape on a Mac.** Old camera and DVD videos whose pixels aren't square were drawn too narrow or too wide. They now have their own shape.
 - **An announcement video that can't play.** A media playlist on the Announcements layer stayed on the video's first picture. It now goes on after eight seconds and says why the video can't play. The video plays again once its file has been put right.

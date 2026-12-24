@@ -1945,7 +1945,7 @@ mod tests {
 
     #[test]
     fn every_settings_page_fits_and_scrolls_in_the_smallest_main_window() {
-        use crate::studio::{LEFT_WIDTH, RIGHT_WIDTH, TOP_BAR};
+        use crate::studio::{LEFT_WIDTH, TOP_BAR};
         use egui::{Event, Modifiers, MouseWheelUnit, RawInput};
 
         fn visible_words(shape: &egui::Shape, clip: Rect, page: Rect, out: &mut Vec<(String, Rect)>) {
@@ -1971,10 +1971,14 @@ mod tests {
         crate::i18n::with_language(crate::i18n::Language::English, || {
             let show = Show::new(Vec::new());
             let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0));
-            let page = Rect::from_min_max(
-                pos2(LEFT_WIDTH + 2.0 * GAP, TOP_BAR),
-                pos2(1100.0 - RIGHT_WIDTH - 2.0 * GAP, 700.0 - GAP),
-            );
+            // The page is the middle column: from the left column to the right one, which is
+            // as wide as its words need in this window (`small_window::right_width`) and is
+            // read off Clear All, which spans it.
+            let page_to =
+                |right: f32| Rect::from_min_max(pos2(LEFT_WIDTH + 2.0 * GAP, TOP_BAR), pos2(right - GAP, 700.0 - GAP));
+            // Before the first drawing: as far as the right column at its widest.
+            let widest = 1100.0 - GAP - crate::studio::RIGHT_WIDTH;
+            let mut page = page_to(widest);
             for (pane, details) in Pane::all().map(|pane| (pane, false)).chain([(Pane::Screens, true)]) {
                 let ctx = crate::studio::tests::styled();
                 let mut state = HomeState {
@@ -2019,6 +2023,9 @@ mod tests {
                     });
                     assert!(state.preview_painted, "{pane:?}: preview");
                     assert_eq!(output.viewport_output.len(), 1, "{pane:?}: one viewport");
+                    let clear_all = ctx.read_response(egui::Id::unique("clear all")).expect("Clear All").rect;
+                    page = page_to(clear_all.min.x - crate::small_window::RIGHT_INSET);
+                    assert!(page.max.x >= page_to(widest).max.x - 0.01, "{pane:?}: the page ends at {page:?}");
                     let mut words = Vec::new();
                     for painted in &output.shapes {
                         visible_words(&painted.shape, painted.clip_rect, page, &mut words);

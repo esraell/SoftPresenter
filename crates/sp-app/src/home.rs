@@ -17753,8 +17753,9 @@ mod tests {
                         }
                     }
                     // The names on the layer keys, the screens' keys, the notices' key and the tab
-                    // keys are set at 10 of the screen's points or more, or (a name too long for
-                    // its key, set smaller to fit) at the 8.5 they are at the least at 100%.
+                    // keys are set at 10 of the screen's points or more, or (a layer's name too
+                    // long for its key in a right column of the usual width, set smaller to fit)
+                    // at the 8.5 they are at the least there.
                     let mut names = 0;
                     for (name, key) in
                         keys.iter().filter(|(name, _)| !matches!(name.as_str(), "Clear All" | "Settings" | "the clock"))
@@ -17766,7 +17767,7 @@ mod tests {
                             names += 1;
                             let on_screen = size * zoom;
                             check!(on_screen >= 8.49, "{at}: {name} says {words:?} at {on_screen} points");
-                            if !name.starts_with("layer key") {
+                            if !name.starts_with("layer key") || panels[2].width() < crate::studio::RIGHT_WIDTH - 0.01 {
                                 check!(on_screen >= 9.99, "{at}: {name} says {words:?} at {on_screen} points");
                             }
                         }
@@ -24956,7 +24957,8 @@ mod tests {
 
     /// Where these words were drawn in the middle column (the slides), first.
     fn drawn_middle(drawn: &Drawn, words: &str) -> Rect {
-        let middle = crate::studio::LEFT_WIDTH + 20.0..1280.0 - crate::studio::RIGHT_WIDTH - 20.0;
+        // (The right column takes a quarter of this window: `small_window::right_width`.)
+        let middle = crate::studio::LEFT_WIDTH + 20.0..1280.0 * (1.0 - crate::small_window::RIGHT_SHARE) - 20.0;
         drawn
             .texts
             .iter()
@@ -25883,7 +25885,7 @@ mod tests {
         state.renaming_song = Some((show.presentations()[0].id, "Alpha".to_owned()));
         let busy = found_step(&ctx, &mut show, &mut state, vec![], time + 0.01, &mut commands);
         assert!(!clash(&busy));
-        let middle = left + 20.0..1280.0 - crate::studio::RIGHT_WIDTH - 20.0;
+        let middle = left + 20.0..1280.0 * (1.0 - crate::small_window::RIGHT_SHARE) - 20.0;
         let reloads = busy.texts.iter().filter(|(text, rect)| text == "Reload" && middle.contains(&rect.min.x)).count();
         assert_eq!(reloads, 1, "the question is under one copy's bar");
         state.renaming_song = None;
