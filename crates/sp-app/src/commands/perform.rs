@@ -638,9 +638,10 @@ mod tests {
         // input opens as it is shown, and its reply waits on it. `media-playlist play`: a
         // followed folder is read again as it starts (`check_folders`, `&mut`), so what it starts
         // with is known only then. `media add`, `audio add`, `backdrop set`: the files are read
-        // as they are added. `media samples`: it writes the sample pictures first. `media input
+        // as they are added. `media samples`: it writes the sample pictures first. `media copy`: its
+        // file is read and copied after the reply, and a followed folder's is refused. `media input
         // add|set`: the inputs are looked for as they are named (`input_typed`, `&mut`).
-        (Area::Media, 11),
+        (Area::Media, 12),
         (Area::Themes, 0),
         (Area::Screens, 0),
         (Area::Timers, 0),

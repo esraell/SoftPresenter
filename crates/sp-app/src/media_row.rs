@@ -931,6 +931,7 @@ pub(crate) fn item_menu(
     let (file, look) = (crate::file_window::Place::of_media(item), crate::file_window::Look::Plate { ticks: true });
     let missing = state.files.unavailable(&item.path) == Some(crate::media::Unavailable::Missing);
     crate::file_window::row(ui, look, file, missing, &mut state.show_file_request);
+    copy_in_row(ui, state, item, missing);
     kit::menu_line(ui);
     // One place at a time, as a drag moves it: greyed at either end (and in a media playlist
     // that follows a folder, whose order is the folder's).
@@ -979,6 +980,38 @@ pub(crate) fn item_menu(
         }
     }
     shown
+}
+
+/// Copy into the Library, for a picture or video whose file is somewhere else: greyed with why while it is
+/// being copied, while its file is missing, and in a folder that a media playlist follows. One added from a
+/// stick or a share is copied by itself (`library_copies`).
+fn copy_in_row(ui: &mut egui::Ui, state: &mut HomeState, item: &sp_model::MediaItem, missing: bool) {
+    if item.ndi.is_some() || crate::library_copies::in_library(&item.path) {
+        return;
+    }
+    let words = t("mediarow.copy_in", "Copy into the Library");
+    let followed = state.media_playlists.iter().any(|playlist| playlist.folder.is_some() && playlist.has(&item.path));
+    let why = if state.library_copies.has(item.id) {
+        t("mediarow.copy_in.under_way", "It is being copied, or its turn comes").to_owned()
+    } else if missing {
+        t(
+            "notices.file.missing",
+            "Its file isn't on this computer now (it was moved, or is on a drive that isn't plugged in)",
+        )
+        .to_owned()
+    } else if followed {
+        crate::library_copies::followed(&item.name)
+    } else {
+        let hint = t(
+            "mediarow.copy_in.hint",
+            "Keep a copy of its file with your songs, so that it shows without the drive or folder it is in now",
+        );
+        if kit::menu_row(ui, Some(false), None, words).hint(hint).clicked() {
+            state.media_request = Some(MediaRequest::CopyIn(item.id));
+        }
+        return;
+    };
+    kit::menu_row_greyed(ui, true, words).greyed(why);
 }
 
 /// What a tile's menu adds in a media playlist's own view, for the item in that playlist (and
@@ -1194,6 +1227,32 @@ mod tests {
         state.files.no_picture(&show.media()[0].path, crate::media::Unavailable::Missing);
         click_row(&ctx, &show, &mut state, 0, file, &mut time);
         assert_eq!(state.show_file_request, None);
+    }
+
+    /// A picture's menu offers to copy its file into the library, greyed once it is being copied and
+    /// while its file is missing; a video input has no file and no such row.
+    #[test]
+    fn a_menu_copies_a_file_into_the_library_unless_it_is_being_copied_or_gone() {
+        let mut show = Show::new(Vec::new());
+        show.add_media(sp_model::MediaItem::new("Candle.jpg".into(), "/media/Candle.jpg".into()));
+        let settings = sp_model::NdiMedia { source: Some("PC (Camera)".to_owned()), muted: false };
+        show.add_media(sp_model::MediaItem::ndi(sp_model::Uuid::new_v4(), "Camera".to_owned(), settings));
+        let ctx = egui::Context::default();
+        crate::studio::apply_style(&ctx);
+        let (mut state, mut time) = (HomeState::default(), 0.0);
+        let words = "Copy into the Library";
+        let candle = show.media()[0].id;
+        click_row(&ctx, &show, &mut state, 0, words, &mut time);
+        assert_eq!(state.media_request.take(), Some(MediaRequest::CopyIn(candle)));
+        let drawn = menu_frame(&ctx, &show, &mut state, 1, Vec::new(), &mut time);
+        assert!(!drawn.iter().any(|(said, _)| said == words), "{drawn:?}");
+        state.library_copies.waiting = vec![candle];
+        click_row(&ctx, &show, &mut state, 0, words, &mut time);
+        assert_eq!(state.media_request, None, "its turn comes");
+        state.library_copies.waiting.clear();
+        state.files.no_picture(&show.media()[0].path, crate::media::Unavailable::Missing);
+        click_row(&ctx, &show, &mut state, 0, words, &mut time);
+        assert_eq!(state.media_request, None, "its file is missing");
     }
 
     /// The Scaling menu of a new upright video has Scale to Fit ticked, and only that; a click on

@@ -344,6 +344,7 @@ impl App {
     /// was asked for since, while it waits for the saves (`hand_over_since`). The songs that did go where they were
     /// asked for, and whoever waits is told. Gives what the next start is to say didn't come.
     pub(crate) fn stop_all_coming(&mut self) -> Vec<String> {
+        self.stop_library_copies();
         let mut lost = self.leave_files_not_begun();
         let (names, told) = self.bringing.let_go();
         lost.extend(names);

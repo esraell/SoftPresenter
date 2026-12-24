@@ -27508,6 +27508,49 @@ fn a_picture_slow_to_copy_holds_up_neither_clear_nor_the_window() {
     copy.quit().assert_clean(&run);
 }
 
+/// A picture added from a stick is copied into the library by itself, and shows with the stick gone; one
+/// on the computer's own disk stays where it is until `media copy` asks. Neither original is changed.
+#[test]
+fn a_picture_from_a_stick_is_copied_into_the_library_and_shows_without_it() {
+    let name = "a_picture_from_a_stick_is_copied_into_the_library_and_shows_without_it";
+    let Some(run) = Run::new(name) else { return };
+    let stick = run.file("Stick");
+    std::fs::create_dir_all(&stick).expect("the stick");
+    let (red, blue) = (stick.join("Red.png"), run.file("Blue.png"));
+    write_png(&red, [220, 20, 20]);
+    write_png(&blue, [20, 20, 220]);
+    let was = std::fs::read(&red).expect("the picture");
+    let (drive, media) = (stick.to_string_lossy().into_owned(), run.data.join("Media"));
+    // Testing aid: SOFTPRESENTER_OTHER_DRIVE makes that folder count as a stick.
+    let copy = run.start(&[("SOFTPRESENTER_OTHER_DRIVE", &drive)]);
+    let in_library = |name: &str| {
+        let bin = copy.ok(&["media", "--ids"]).data["media"].as_array().cloned().unwrap_or_default();
+        let item = bin.into_iter().find(|item| item["name"] == name).unwrap_or_else(|| panic!("{name} in the bin"));
+        item["in_library"] == true
+    };
+    copy.ok(&["media", "add", &red.to_string_lossy(), &blue.to_string_lossy()]);
+    wait_for(&run, "the picture copied into the library", &|| in_library("Red.png"));
+    assert!(!in_library("Blue.png"), "one on the computer's own disk stays there");
+    assert_eq!(std::fs::read(&red).expect("the original"), was, "the original is as it was");
+    assert_eq!(std::fs::read(media.join("Red.png")).expect("the copy"), was);
+    std::fs::remove_dir_all(&stick).expect("the stick taken out");
+    copy.ok(&["media", "show", "Red.png"]);
+
+    let copied = copy.ok(&["media", "copy", "Blue.png"]);
+    assert_eq!(copied.text, "Blue.png is in the library now.");
+    assert!(in_library("Blue.png") && blue.is_file() && media.join("Blue.png").is_file());
+    assert_eq!(copy.ok(&["media", "copy", "Blue.png"]).text, "Blue.png is in the library already.");
+    let part_written = std::fs::read_dir(&media)
+        .expect("the library's media")
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".copying"))
+        .count();
+    assert_eq!(part_written, 0);
+    let log = run.log();
+    assert!(!log.contains("file work on the window's thread"), "{log}");
+    copy.quit().assert_clean(&run);
+}
+
 /// A picture that takes longer to copy than a reply is held (12 s) becomes a job then, and `sp`
 /// waits for it: until it is in, or until a quit cuts it short.
 #[test]

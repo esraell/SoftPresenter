@@ -487,6 +487,8 @@ pub struct HomeState {
     pub picked_media: Vec<usize>,
     /// How long each video of the media bin is, in seconds, once read (for its tile).
     pub media_lengths: std::collections::HashMap<sp_model::Uuid, f64>,
+    /// The media bin's items being copied into the library, and those that wait to be.
+    pub library_copies: crate::library_copies::Shown,
     /// The library's song files that couldn't be read at start: listed after the songs, marked
     /// "can't be read", never dropped, and never written over (`load::Unreadable`).
     pub unreadable_songs: Vec<crate::load::Unreadable>,
@@ -3248,6 +3250,7 @@ impl Default for HomeState {
             song_anchor: None,
             picked_media: Vec::new(),
             media_lengths: std::collections::HashMap::new(),
+            library_copies: crate::library_copies::Shown::default(),
             unreadable_songs: Vec::new(),
             files: crate::file_facts::FileFacts::default(),
             look_again: None,
@@ -8537,6 +8540,8 @@ pub enum MediaRequest {
     /// Locate…: choose where this item's file is now (by its id): one missing or that can't be
     /// read.
     Locate(sp_model::Uuid),
+    /// Copy into the Library: this item's file (by its id), so that it shows without its drive.
+    CopyIn(sp_model::Uuid),
     /// Add the sample backgrounds the bin hasn't got, in a media playlist of their own.
     AddSamples,
     /// Take these items out of the bin (the files stay where they are).

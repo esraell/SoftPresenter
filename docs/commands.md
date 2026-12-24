@@ -211,6 +211,7 @@ its number but not its name, say, or, for a phone away from a Room box, a transi
 | `media add` | `media add sunrise.jpg` | Add pictures and videos to the media bin. | Computer | Adds something new |
 | `media samples` | `media samples` | Add the sample backgrounds to the media bin. | Computer | Adds something new |
 | `media delete` | `media delete 2 --yes` | Delete pictures or videos from the media bin: one, or several (1,3,5, 2-4, #IDs) found first. | Computer, Control, Room (at a Room box) | Deletes, or takes out of a list; nothing takes it back |
+| `media copy` | `media copy 2` | Copy a picture's or video's file into the library, so that it shows without its drive. | Computer, Control | Something kept |
 | `media move` | `media move 2 earlier` | Move a picture or video earlier or later in the media bin. | Computer, Control, Room | Something kept |
 | `media move` | `media move 2 to 1` | Move a picture or video to a place in the media bin. | Computer, Control, Room | Something kept |
 | `inputs` | `inputs` | The video inputs to add: NDI sources on the network, this computer's cameras and capture cards, and AirPlay. | Computer, Control, Buttons, Room | Nothing |

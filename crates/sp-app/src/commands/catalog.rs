@@ -1441,6 +1441,13 @@ pub const CATALOG: &[Spec] = &[
         .undo(Irreversible)
         .says("Delete pictures or videos from the media bin: one, or several (1,3,5, 2-4, #IDs) found first.")
         .ex(&["media delete 2 --yes", "media delete 1,3 --yes"]),
+    // The same picture from another place: nothing on the screens changes.
+    row("media.copy", Media, &["media", "copy"], Edit, NotButtons)
+        .params(&[MEDIA])
+        .finishes(Job)
+        .since(UNRELEASED)
+        .says("Copy a picture's or video's file into the library, so that it shows without its drive.")
+        .ex(&["media copy 2"]).seen(Seen::Never),
     row("media.move", Media, &["media", "move"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[MEDIA, Param::Choice { key: "move", values: &["earlier", "later"] }])

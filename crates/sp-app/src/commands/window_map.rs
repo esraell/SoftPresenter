@@ -402,6 +402,7 @@ routes! {
         MediaRequest::NdiMute(..) => Screens, Command("media.input.mute");
         MediaRequest::Rename(..) => Screens, Command("media.input.rename");
         MediaRequest::Locate(_) => Media, Missing("`media locate ITEM FILE`, at the computer (M6)");
+        MediaRequest::CopyIn(_) => Media, Command("media.copy");
         MediaRequest::AddSamples => Media, Command("media.samples");
         // part: one item at a time (M10).
         MediaRequest::Delete(_) => Media, Command("media.delete");
@@ -989,6 +990,7 @@ mod tests {
             M::NdiMute(ID, true),
             M::Rename(ID, "Camera".to_owned()),
             M::Locate(ID),
+            M::CopyIn(ID),
             M::AddSamples,
             M::Delete(vec![0]),
             M::Move(vec![0], 1),

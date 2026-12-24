@@ -92,6 +92,10 @@ pub struct Entry {
     /// written before the samples.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample: Option<String>,
+    /// Its file is still to be copied into the library (`library_copies`): a quit, or a drive taken out,
+    /// came first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub to_library: bool,
 }
 
 fn filled() -> sp_model::ImageFit {
@@ -843,6 +847,8 @@ impl List {
                     video: item.video,
                     followed: followed.contains(&item.id),
                     sample: item.sample.clone(),
+                    // (Kept by the app: `App::media_list`.)
+                    to_library: false,
                 });
             }
         }
@@ -864,6 +870,7 @@ impl List {
                     video: Default::default(),
                     followed: false,
                     sample: None,
+                    to_library: false,
                 })
                 .collect();
             return Ok(List { entries, ..List::default() });
@@ -2084,6 +2091,7 @@ mod tests {
             video: Default::default(),
             followed: false,
             sample: None,
+            to_library: false,
         });
         list.playlists.push(Playlist::new("Loop".to_owned()));
         let good = serde_json::to_string_pretty(&list).unwrap();
@@ -2219,6 +2227,7 @@ mod tests {
                     video: Default::default(),
                     followed: false,
                     sample: None,
+                    to_library: true,
                 },
                 Entry {
                     id: sp_model::Uuid::new_v4(),
@@ -2229,12 +2238,14 @@ mod tests {
                     video: Default::default(),
                     followed: true,
                     sample: None,
+                    to_library: false,
                 },
             ],
             playlists: vec![backgrounds],
         };
         let text = serde_json::to_string(&list).unwrap();
         assert_eq!(text.matches("followed").count(), 1, "only an item a folder brought in says so");
+        assert_eq!(text.matches("to_library").count(), 1, "only one still to be copied into the library says so");
         assert_eq!(List::from_json(&text), Ok(list));
         // A list saved before items said where they came from: every item was added by hand.
         let before = r#"{"entries":[{"id":"6f9619ff-8b86-d011-b42d-00c04fc964ff","path":"/a/sky.png","fit":"fill","looping":true}]}"#;
@@ -2319,6 +2330,7 @@ mod tests {
             video: Default::default(),
             followed: false,
             sample: Some("Olive.jpg".to_owned()),
+            to_library: false,
         };
         let other = Entry { sample: None, path: "/media/Sky.png".into(), ..sample.clone() };
         let list = List {

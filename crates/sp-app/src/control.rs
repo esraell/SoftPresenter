@@ -2806,6 +2806,7 @@ Running the show
 Layers and controls
   media show ITEM | media add FILE… | media samples | media delete ITEM --yes
   media --ids | themes --ids | media-playlist --ids   each with its id
+  media copy ITEM              its file copied into the library, so it needs no drive
   media move ITEM earlier|later | media move ITEM to N
   inputs                       the video inputs to add: NDI sources, cameras, capture cards
   media input add INPUT        a tile for one, in the media bin (INPUT as inputs lists it)
@@ -6185,10 +6186,32 @@ impl crate::App {
                     Some(crate::bringing::Due { job, page_waits: true, late: late.clone(), at_quit });
                 Ok(late)
             }
-            // `media --ids`: each with its id too (`#ID` names it) and whether it is a picture,
-            // a video or an input; the names as they were beside.
+            // Copied after its reply, one file after another: `sp` waits for the job.
+            Some("copy") => {
+                let at = crate::control::find_media(self.show.media(), &rest(args, 2))?;
+                let (id, name) = (self.show.media()[at].id, self.show.media()[at].name.clone());
+                match self.copy_into_library(id)? {
+                    crate::library_copies::Asked::There => Ok(Reply::with(
+                        format!("{name} is in the library already."),
+                        serde_json::json!({ "in_library": true }),
+                    )),
+                    crate::library_copies::Asked::ToCome => {
+                        // (The reply is given the job's number as every other is.)
+                        let number = self.start_job();
+                        self.library_copies.tell(id, number);
+                        Ok(Reply::with(
+                            format!("Copying {name} into the library; it can be shown meanwhile."),
+                            serde_json::json!({ "in_library": false, "wait": true }),
+                        ))
+                    }
+                }
+            }
+            // `media --ids`: each with its id too (`#ID` names it), whether it is a picture,
+            // a video or an input, and whether its file is in the library or being copied there;
+            // the names as they were beside.
             Some("--ids") => {
                 let names = self.media_names();
+                let library = crate::bible_store::data_dir();
                 let media: Vec<serde_json::Value> = self
                     .show
                     .media()
@@ -6202,7 +6225,14 @@ impl crate::App {
                         } else {
                             "picture"
                         };
-                        serde_json::json!({"number": at + 1, "id": item.id, "name": item.name, "kind": kind})
+                        let mut said =
+                            serde_json::json!({"number": at + 1, "id": item.id, "name": item.name, "kind": kind});
+                        if item.ndi.is_none() {
+                            let there = library.as_deref().is_some_and(|l| crate::library_copies::is_in(&item.path, l));
+                            said["in_library"] = there.into();
+                            said["being_copied"] = self.library_copies.is_to_come(item.id).into();
+                        }
+                        said
                     })
                     .collect();
                 Ok(Reply::with(numbered(&names), serde_json::json!({"names": names, "media": media})))
