@@ -607,6 +607,11 @@ pub struct Player {
     /// While none has been: how long it has played so. `None` with no pictures in the file, and once
     /// one has come.
     no_picture: Option<crate::gate::NoPicture>,
+    /// Whether it stands still though it should play (see [`Player::notice_standing`]).
+    notice: crate::stand::Notice,
+    /// The clock its sound is heard by, taken once the video has run: it is asked, while the video
+    /// stands, on a thread that may be kept waiting.
+    heard_by: Option<Arc<tap::Clock>>,
     /// It played for the limit with no picture (see [`Player::gave_none`]).
     gave_none: Option<Duration>,
     /// Its pictures a second, and how they reach the screens (see [`crate::pace`]).
@@ -648,6 +653,19 @@ const SEEK_NEAR: f64 = 0.05;
 /// A seek the video output still doesn't show after this long is taken to have gone where it
 /// says (a time past the end, say, which the player cuts to the end).
 const SEEK_LANDS_WITHIN: Duration = Duration::from_secs(2);
+
+/// Why the system can't play an item, once it has tried and failed.
+fn failure(item: &AVPlayerItem) -> Option<String> {
+    // SAFETY: plain getters on a live object.
+    unsafe {
+        (item.status() == AVPlayerItemStatus::Failed).then(|| {
+            item.error().map_or_else(
+                || "The video could not be played.".to_owned(),
+                |error| format!("The video could not be played: {}", error.localizedDescription()),
+            )
+        })
+    }
+}
 
 /// Where a video is, from what its video output reads (`clock`), with a seek asked for that may
 /// not have reached it yet: the seek's time until it reads near it (or as far past it
@@ -839,6 +857,8 @@ impl Player {
             parked: Arc::default(),
             given: Arc::default(),
             no_picture: pictures.map(|_| crate::gate::NoPicture::default()),
+            notice: crate::stand::Notice::default(),
+            heard_by: None,
             gave_none: None,
             fps,
             pace,
@@ -980,6 +1000,7 @@ impl Player {
         self.gate.moved();
         let to = to.max(0.0);
         self.seeking = Some(Seeking { to, at: Instant::now() });
+        self.notice.sent_to(to);
         // SAFETY: plain values; zero tolerance asks for the exact time.
         unsafe {
             self.player.seekToTime_toleranceBefore_toleranceAfter(at_seconds(to), kCMTimeZero, kCMTimeZero);
@@ -991,11 +1012,41 @@ impl Player {
     /// 25 s by a sound output that won't start); with a seek that hasn't reached it yet taken into
     /// account. The output follows the item's clock wherever the item puts it.
     pub fn position(&self) -> f64 {
+        place(self.clock(), self.seeking, Instant::now())
+    }
+
+    /// What its video output says the time is (0 until it has one).
+    fn clock(&self) -> f64 {
         let host = i64::try_from(CVGetCurrentHostTime()).unwrap_or(i64::MAX);
         // SAFETY: a video output may be asked from any thread (the screens ask it on theirs);
         // these are plain values.
         let time = seconds(unsafe { self.output.itemTimeForMachAbsoluteTime(host) });
-        place(time.unwrap_or(0.0).max(0.0), self.seeking, Instant::now())
+        time.unwrap_or(0.0).max(0.0)
+    }
+
+    /// Notices that it stands still though it should play, with no failure reported, and has that said
+    /// in the log (see [`crate::stand`]): not while it waits for its sound's output, nor for a video so
+    /// short that it is all but a picture. At each tick; nothing is looked at more often for it.
+    pub fn notice_standing(&mut self, path: &Path) {
+        let (start, end) = self.range.lock().unwrap_or_else(std::sync::PoisonError::into_inner).bounds(self.length);
+        let long = end.is_none_or(|end| end - start >= 1.0);
+        let plays = self.gate.playing() && self.waiting.is_none() && long;
+        let has_sound = self.gate.has_sound();
+        if has_sound && self.heard_by.is_none() && plays && self.notice.ran() {
+            self.heard_by = tap::Clock::of(&self.item).map(Arc::new);
+        }
+        let clock = self.clock();
+        let Player { notice, notes, item, heard_by, coded, length, .. } = self;
+        let about = || {
+            let sound = heard_by.clone().map(|clock| Box::new(move || clock.now().0) as crate::stand::SoundClock);
+            failure(item).is_none().then(|| crate::stand::About {
+                kind: crate::stand::kind(path, *coded, has_sound),
+                path: path.to_owned(),
+                length: *length,
+                sound,
+            })
+        };
+        notes.extend(notice.look(plays, clock, Instant::now(), about));
     }
 
     /// How long it is, once that is known: read with its file.
@@ -1064,15 +1115,7 @@ impl Player {
                 limit.as_secs_f64().round().max(1.0)
             ));
         }
-        // SAFETY: plain getters on a live object.
-        unsafe {
-            (self.item.status() == AVPlayerItemStatus::Failed).then(|| {
-                self.item.error().map_or_else(
-                    || "The video could not be played.".to_owned(),
-                    |error| format!("The video could not be played: {}", error.localizedDescription()),
-                )
-            })
-        }
+        failure(&self.item)
     }
 
     /// Keeps it going: a looping video starts again at its end, and one that doesn't stops
