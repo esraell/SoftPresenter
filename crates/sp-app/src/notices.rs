@@ -472,12 +472,13 @@ impl Notices {
         self.playlists_in.remove(&id)
     }
 
-    /// A song pack waits for an answer: it can be given here, or in its window, which Look Inside
-    /// opens.
-    pub fn ask_about_pack(&mut self, job: u64, text: String) {
+    /// A song pack waits for an answer: it can be given here, or in its window, which Choose
+    /// Songs… opens. `rest`: part of it is damaged, and it is the rest that can come in.
+    pub fn ask_about_pack(&mut self, job: u64, text: String, rest: bool) {
+        let bring = if rest { t("pack.in.bring_rest", "Bring In the Rest") } else { t("pack.in.bring", "Bring It In") };
         let actions = vec![
-            Action { id: LOOK.to_owned(), label: t("pack.in.look", "Look Inside\u{2026}").to_owned() },
-            Action { id: BRING_IN.to_owned(), label: t("pack.in.bring", "Bring It In").to_owned() },
+            Action { id: BRING_IN.to_owned(), label: bring.to_owned() },
+            Action { id: LOOK.to_owned(), label: t("settings.find.choose_songs", "Choose Songs\u{2026}").to_owned() },
             Action { id: LEAVE_OUT.to_owned(), label: t("dialogs.new_song.cancel", "Cancel").to_owned() },
         ];
         self.push(Kind::Question, text, Some(Waiting::Pack(job)), actions);
@@ -1644,9 +1645,9 @@ mod tests {
     #[test]
     fn a_song_pack_is_looked_into_or_answered_from_its_notice() {
         let mut notices = Notices::default();
-        notices.ask_about_pack(4, "Sunday.sppack is ready. Bring it in?".to_owned());
+        notices.ask_about_pack(4, "Sunday.sppack is ready. Bring it in?".to_owned(), false);
         let question = notices.entries().next().unwrap().clone();
-        assert_eq!(question.actions.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), [LOOK, BRING_IN, LEAVE_OUT]);
+        assert_eq!(question.actions.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), [BRING_IN, LOOK, LEAVE_OUT]);
         assert_eq!(notices.answer(question.id, LOOK), Some((Waiting::LookInPack(4), true)));
         assert_eq!(notices.answer(question.id, BRING_IN), Some((Waiting::Pack(4), true)));
         assert_eq!(notices.answer(question.id, LEAVE_OUT), Some((Waiting::Pack(4), false)));
@@ -1809,8 +1810,8 @@ mod tests {
             open
         };
         assert!(!open_after(|notices| notices.came_in("In.".to_owned(), "Sunday".to_owned()), 0), "Go to It");
-        let pack = |notices: &mut Notices| notices.ask_about_pack(1, "Sunday.sppack is ready.".to_owned());
-        assert!(!open_after(pack, 0), "Look Inside");
+        let pack = |notices: &mut Notices| notices.ask_about_pack(1, "Sunday.sppack is ready.".to_owned(), false);
+        assert!(!open_after(pack, 0), "Choose Songs");
         assert!(open_after(pack, 2), "Cancel: the next can be answered");
         assert!(open_after(|notices| notices.ask(Waiting::Theme(0), "Changed."), 0), "Reload");
     }

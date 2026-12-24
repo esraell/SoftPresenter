@@ -180,6 +180,7 @@
   "notices.pack.too_much": "{name} містить більше пісень і тем, ніж уміщує пакет пісень.",
   "notices.pack.bad_playlist": "список ({error})",
   "notices.pack.second_copy": "{name} (друга копія пісні)",
+  "notices.pack.not_there": "{name} (немає у файлі)",
   "notices.pack.newer": "{name} створено в новішій версії SoftPresenter (версія пакета {version}); оновіть SoftPresenter, щоб відкрити його.",
   "notices.pack.too_large": "завеликий",
   "notices.pack.not_text": "не текст",

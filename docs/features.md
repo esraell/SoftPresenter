@@ -361,19 +361,25 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   at its end; one that is here already keeps its own, and the window says where they differ) and its
   media playlists (with theirs, the time each is shown and which are switched off, but not a folder
   one follows; one this computer has already is used as it is; such a pack is version 2, which an older SoftPresenter
-  asks to be updated to open). A pack opened in the window is asked about in the notices, and when
-  nothing has been on the screens for ten minutes its window opens by itself. It doesn't during a
-  service (between two songs neither), while a field is being typed in, or with Settings, the editor or
-  another window open, so that it never comes over the show: Look Inside… in the notice opens it when
-  the person wants it. With two packs, the second waits until the first is in, and is compared with
-  the library again, so a song that is in both comes in once. Once it is open the page behind it takes no clicks, and Escape, Return, Space,
-  ← and → are the window's own (Escape closes it), while a clicker's Page Down and Page Up, the F rows
-  and the Clear keys do what they always do. In the window nothing comes in before **Bring It In**: the window
-  says what is new (up to three titles, then how many more), how many pictures and videos are in the
-  file, and what is the same, different and missing here, and shows each song that is different
-  slide by slide beside the one here, with Keep Both (chosen; the one from home comes in as
-  "Amazing Grace (from home)"), Use the One from Home and Use the One at Church. Songs are compared
-  by all that is in them, pictures too, and one typed on both computers is found by its title.
+  asks to be updated to open). A pack opened in the window is asked about in the notices as soon as its
+  own list is read, before its videos are, and when nothing has been on the screens for ten minutes
+  its window opens by itself. It doesn't during a service (between two songs neither), while a field is
+  being typed in, or with Settings, the editor or another window open, so that it never comes over the
+  show: Choose Songs… in the notice opens it when the person wants it. With two packs, the second waits
+  until the first is in, and is compared with the library again, so a song that is in both comes in
+  once. Once it is open the page behind it takes no clicks, and Escape, Return, Space, ← and → are the
+  window's own (Escape closes it, Return is its main key), while a clicker's Page Down and Page Up, the
+  F rows and the Clear keys do what they always do. The window is small: how many songs, pictures and
+  videos there are, how many songs are different here, what of it isn't on this computer or is
+  damaged, and **Bring It In**, which works while the pack is still being opened and compared: both are
+  kept of what is different. If part of it then proves damaged, nothing comes in, and it asks once more
+  whether to bring in the rest. **Choose Songs…** makes the window larger: every song with a tick and
+  how it stands (New, Already here, Different), its words when it is pressed, Untick All and Tick All,
+  and a field to look for a title with more than twelve. A song unticked stays out, and its playlist
+  leaves it out too. One that is different is shown slide by slide beside the one here, with Keep Both
+  (chosen; the one from home comes in as "Amazing Grace (from home)"), Use the One from Home and Use the
+  One at Church. Songs are compared by all that is in them, pictures too, and one typed on both
+  computers is found by its title.
   Closing the window brings in nothing. A theme or media playlist that is different here comes in
   beside the one here; a theme whose songs are all the same here is left as it is here, and named. The screens and the open playlist stay as they are; Go to It in the notice
   opens the pack's playlist. `sp` doesn't ask: `--check` only says, and `--keep-different`,

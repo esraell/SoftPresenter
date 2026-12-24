@@ -65,6 +65,7 @@ pub(crate) struct Progress {
     replaced: Vec<String>,
     waits: Vec<String>,
     skipped: Vec<String>,
+    left_out: Vec<String>,
     not_kept: Vec<String>,
     not_written: Vec<String>,
     pace: Pace,
@@ -254,7 +255,9 @@ impl App {
     pub(crate) fn stop_packs(&mut self) -> Vec<String> {
         let mut lost = Vec::new();
         for asked in self.running.iter_mut().flat_map(|running| running.home_state.packs_to_bring.drain(..)) {
-            // (One being compared again is taken away at the next start, as one being opened is.)
+            // (One being compared again is taken away at the next start, as one being opened is if its
+            // thread doesn't get to it.)
+            asked.stop.store(true, std::sync::atomic::Ordering::Relaxed);
             if let Some(opened) = asked.opened {
                 let _ = std::fs::remove_dir_all(&opened.staging);
             }
@@ -309,6 +312,7 @@ impl App {
             replaced,
             waits,
             skipped,
+            left_out,
             not_kept,
             not_written,
             ..
@@ -316,6 +320,10 @@ impl App {
         let Some(n) = left.pop_front() else { return false };
         let more = !left.is_empty();
         let song = &opened.songs[n];
+        if how.leaves_out(song.id) {
+            left_out.push(song.title.clone());
+            return more;
+        }
         // `with`: the one here it is compared with, by its id, or by its title.
         let with = how.with(song.id);
         // A song whose file can't be read is skipped as here already: never a second copy, and
@@ -564,6 +572,7 @@ impl App {
             replaced,
             waits,
             skipped,
+            left_out,
             not_kept,
             not_written,
             pace,
@@ -577,6 +586,11 @@ impl App {
         // The playlist's pictures and videos, and its media playlists (with theirs), come into the
         // media bin and the media playlists, and the items point at them.
         let mut playlist = opened.playlist.clone();
+        // A song left out isn't in it either.
+        if let Some(playlist) = &mut playlist {
+            let out = |key: &str| Uuid::parse_str(key).is_ok_and(|id| how.leaves_out(id));
+            playlist.items.retain(|item| !matches!(item, service::Item::Song { key, .. } if out(key)));
+        }
         for item in playlist.iter_mut().flat_map(|playlist| playlist.items.iter_mut()) {
             match item {
                 service::Item::Song { key, .. } => remap(key),
@@ -663,6 +677,9 @@ impl App {
                 "Skipped, already here: {names}.",
                 &[("names", &list(&skipped))],
             ));
+        }
+        if !left_out.is_empty() {
+            parts.push(crate::i18n::tf("pack.look.damaged", "Left out: {names}.", &[("names", &list(&left_out))]));
         }
         if !waits.is_empty() {
             parts.push(crate::i18n::tf(
@@ -762,7 +779,7 @@ impl App {
         // Nothing usable in the pack (only things left out) is a failure; songs skipped because
         // they are here already are not.
         let anything =
-            !added.is_empty() || !replaced.is_empty() || !skipped.is_empty() || !waits.is_empty() || playlist_in;
+            [&added, &replaced, &skipped, &left_out, &waits].iter().any(|some| !some.is_empty()) || playlist_in;
         let said = if parts.is_empty() {
             crate::i18n::t("notices.pack.empty", "The pack had no songs in it.").to_owned()
         } else {

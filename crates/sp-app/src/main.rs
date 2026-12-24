@@ -1876,6 +1876,13 @@ enum PackJob {
         job: u64,
         result: Result<String, String>,
     },
+    /// What a pack's list says is in it, while it is being opened: its window comes with this.
+    Contents {
+        job: u64,
+        contents: pack::Contents,
+        library: Option<Uuid>,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+    },
     Opened {
         job: u64,
         /// The pack, and how it stands to what is here.
@@ -1883,6 +1890,8 @@ enum PackJob {
         /// Who says what is to come of songs here already.
         asked: pack_look::Asked,
         library: Option<Uuid>,
+        /// Set once its window was closed: it is to go again.
+        stop: Arc<std::sync::atomic::AtomicBool>,
     },
     /// A pack compared again, as songs came in since it was opened (`App::answer_packs`). No look:
     /// the comparing went wrong (a panic).
@@ -13871,20 +13880,35 @@ impl App {
         let job = self.start_job();
         self.packs_under_way.push((job, name.clone()));
         let called = pack::shown(&name);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         std::thread::spawn(move || {
             bringing::window_reads("a song pack opened");
-            // A fault in either is the pack's failure, and is said, as one in comparing it again is.
+            // A fault in any of it is the pack's failure, and is said, as one in comparing it again is.
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                pack::open(&path, &staging).map(|opened| {
+                // Its list first: whoever is asked about it needn't wait for its videos.
+                if asked == pack_look::Asked::Window
+                    && let Some(contents) = pack::contents(&path)
+                {
+                    let _ = tx.send(PackJob::Contents { job, contents, library, stop: stop.clone() });
+                    if let Some(waker) = &waker {
+                        let _ = waker.send_event(AppEvent::PackDone);
+                    }
+                    bringing::window_reads("a song pack's pictures and videos");
+                }
+                pack::open_until(&path, &staging, &stop).map(|opened| {
                     let look = here.look(&opened);
                     (opened, look)
                 })
             }));
             let result = read.unwrap_or_else(|_| Err(file_import::went_wrong(&called)));
-            if result.is_err() {
+            let closed = stop.load(std::sync::atomic::Ordering::Relaxed);
+            if closed || result.is_err() {
                 let _ = std::fs::remove_dir_all(&staging);
             }
-            let _ = tx.send(PackJob::Opened { job, result: Box::new(result), asked, library });
+            if closed {
+                return;
+            }
+            let _ = tx.send(PackJob::Opened { job, result: Box::new(result), asked, library, stop });
             if let Some(waker) = waker {
                 let _ = waker.send_event(AppEvent::PackDone);
             }
@@ -13950,7 +13974,25 @@ impl App {
         while let Ok(done) = self.pack_rx.try_recv() {
             let (job, result) = match done {
                 PackJob::Wrote { job, result } => (job, result),
-                PackJob::Opened { job, result, asked, library } => match *result {
+                PackJob::Contents { job, contents, library, stop } => {
+                    if self.asks_about_packs() {
+                        self.ask_about_pack(home::pack_sheet::Bringing::early(contents, library, job, stop));
+                    }
+                    continue;
+                }
+                // Its window was closed as it had just been opened.
+                PackJob::Opened { result, stop, .. } if stop.load(std::sync::atomic::Ordering::Relaxed) => {
+                    if let Ok((opened, _)) = *result {
+                        pack_look::throw_away(opened.staging);
+                    }
+                    continue;
+                }
+                PackJob::Opened { job, result, asked, library, .. } => match *result {
+                    Ok((opened, look)) if self.pack_asked_ahead(job) => {
+                        applog::event("pack", &format!("opened: {}", look.told().join(" ")));
+                        self.pack_is_open(job, opened, look);
+                        continue;
+                    }
                     Ok((opened, look)) => {
                         if let Some(running) = self.running.as_mut() {
                             running.home_state.notices.came_that_far(job);
@@ -13963,7 +14005,7 @@ impl App {
                                 continue;
                             }
                             pack_look::Asked::Window if self.asks_about_packs() => {
-                                self.ask_about_pack(opened, look, library, job);
+                                self.ask_about_pack(home::pack_sheet::Bringing::new(opened, look, library, job));
                                 continue;
                             }
                             // Nobody to ask: both are kept of what is different, and it is told.
@@ -13978,7 +14020,13 @@ impl App {
                             pack_keep::Step::Copying(_) => continue,
                         }
                     }
-                    Err(problem) => (job, Err(problem)),
+                    Err(problem) => {
+                        // Its window, if it came ahead, goes: nothing of the pack is in.
+                        self.with_state(|state| {
+                            state.let_pack_go(job);
+                        });
+                        (job, Err(problem))
+                    }
                 },
                 PackJob::LookedAgain { job, opened, look } => {
                     self.pack_looked_again(job, opened, look.map(|look| *look));
@@ -27753,12 +27801,16 @@ mod tests {
         let mut keyboard = Keyboard::new(state);
         keyboard.press(Key::Named(N::PageDown));
         assert_eq!(keyboard.live(), Some((0, 1)), "a clicker went to the next slide");
-        for key in [N::Space, N::ArrowRight, N::Enter] {
+        for key in [N::Space, N::ArrowRight] {
             keyboard.press(Key::Named(key));
             keyboard.draw();
             assert_eq!(keyboard.live(), Some((0, 1)), "{key:?} is the window's");
             assert_eq!(keyboard.state.packs_to_bring[0].answer, None, "{key:?} answered nothing");
         }
+        keyboard.press(Key::Named(N::Enter));
+        keyboard.draw();
+        assert_eq!(keyboard.state.packs_to_bring[0].answer.take(), Some(true), "Return is Bring It In");
+        assert_eq!(keyboard.live(), Some((0, 1)), "and nothing went on");
         keyboard.press(Key::Named(N::Escape));
         keyboard.draw();
         assert_eq!(keyboard.state.packs_to_bring[0].answer, Some(false), "Escape closed the window");

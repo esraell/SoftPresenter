@@ -2792,7 +2792,8 @@ SoftPresenter runs on.
   is left out and its item shows as missing. Pictures go into `Images/`, videos into `Media/`; a
   file already there with the same contents is reused.
 - Opened in the window, a pack is asked about first: `sp notices` has the question, and
-  `sp notices answer N pack:bring-in` or `pack:cancel` answers it. `pack:look` opens its window, which
+  `sp notices answer N pack:bring-in` or `pack:cancel` answers it. `pack:look` opens its window
+  with the list of its songs. The question comes before the pack's videos are read. The window
   opens by itself only when nothing has been on the screens for ten minutes and nothing else is open. Once it is in, `pack:go-to`
   on its notice opens its playlist.
 - Before a pack is written, the disk is asked for room; it is read back before it takes the

@@ -180,6 +180,7 @@
   "notices.pack.too_much": "{name}: в нём больше песен и тем, чем может вместить набор песен.",
   "notices.pack.bad_playlist": "список ({error})",
   "notices.pack.second_copy": "{name} (вторая копия песни)",
+  "notices.pack.not_there": "{name} (нет в файле)",
   "notices.pack.newer": "{name}: создан более новой версией SoftPresenter (версия набора {version}); обновите SoftPresenter, чтобы открыть его.",
   "notices.pack.too_large": "слишком большой",
   "notices.pack.not_text": "не текст",

@@ -27508,6 +27508,52 @@ fn a_pack_not_begun_as_the_app_quits_is_named_at_the_next_start() {
     copy.quit().assert_clean(&run);
 }
 
+/// A pack is asked about while it is still being opened. Bring It In pressed then brings it in once it
+/// is open; closed then, nothing comes in, and the folder it was being opened in goes.
+#[test]
+fn a_pack_is_answered_while_it_is_still_being_opened() {
+    let Some(run) = Run::new("a_pack_is_answered_while_it_is_still_being_opened") else { return };
+    let folder = songs_in(&run, "Lamp", 2);
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &folder]);
+    let pack = run.file("Lamps.sppack").to_string_lossy().into_owned();
+    copy.ok(&["song", "export", "Lamp 0000", "Lamp 0001", "--to", &pack]);
+    for title in ["Lamp 0000", "Lamp 0001"] {
+        copy.ok(&["song", "delete", title, "--yes"]);
+    }
+    copy.quit().assert_clean(&run);
+
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", &pack), ("SOFTPRESENTER_SLOW_FILES", "3000")]);
+    let question = || {
+        let notices = copy.ok(&["notices"]).data;
+        let asks = |notice: &&Value| {
+            let actions = notice["actions"].as_array();
+            actions.is_some_and(|all| all.iter().any(|action| action["id"] == "pack:bring-in"))
+        };
+        notices.as_array().and_then(|all| all.iter().find(asks)).map(|notice| notice["id"].to_string())
+    };
+    let opening = || {
+        let all = std::fs::read_dir(&run.data).expect("the data folder").flatten();
+        all.filter(|entry| entry.file_name().to_string_lossy().starts_with(".opening-pack-")).count()
+    };
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "it asks", &|| question().is_some());
+    copy.ok(&["notices", "answer", &question().expect("the question"), "pack:cancel"]);
+    assert!(question().is_none(), "answered once");
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!((titles_like(&copy, "Lamp"), opening()), (0, 0), "nothing of it is left{}", run.context());
+
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "it asks again", &|| question().is_some());
+    copy.ok(&["notices", "answer", &question().expect("the question"), "pack:bring-in"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 0, "it is still being opened{}", run.context());
+    assert!(copy.ok(&["notices"]).text.contains("Opening Lamps.sppack"), "{}", run.context());
+    wait_for(&run, "its songs are in", &|| titles_like(&copy, "Lamp") == 2);
+    wait_for(&run, "its folder is gone", &|| opening() == 0);
+    assert!(!copy.ok(&["notices"]).text.contains("Opening Lamps.sppack"), "said only while it is so");
+    copy.quit().assert_clean(&run);
+}
+
 /// A crash while a pack's songs come in beside those here is told of at the next start; Keep both
 /// again brings only what is missing (a song that came under its own id came too), and once that is
 /// whole, another copy.

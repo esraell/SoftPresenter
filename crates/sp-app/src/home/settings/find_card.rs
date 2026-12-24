@@ -407,7 +407,7 @@ fn done(ui: &mut egui::Ui, state: &mut Card) {
 }
 
 /// How high a song's row is in the list to choose from, and how many show at once.
-const SONG_ROW: f32 = 28.0;
+pub(crate) const SONG_ROW: f32 = 28.0;
 const CHOOSING_ROWS: f32 = 11.0;
 /// The same for the songs that couldn't come in, once an import has ended.
 const LEFT_OUT_ROW: f32 = 22.0;
@@ -428,7 +428,7 @@ pub(crate) fn left_out_rows(ui: &mut egui::Ui, out: &[crate::find_songs::LeftOut
 }
 
 /// Rows of one height, only those in view drawn, scrolling in `height` at most.
-fn song_rows(
+pub(crate) fn song_rows(
     ui: &mut egui::Ui,
     salt: &str,
     row: f32,
@@ -465,10 +465,23 @@ struct SongRow<'a> {
 impl SongRow<'_> {
     /// True when it was clicked.
     fn show(self, ui: &mut egui::Ui) -> bool {
-        let SongRow { height, indent, over, title, note, ink, tick } = self;
-        let width = ui.available_width();
+        let tick = self.tick;
         let sense = if tick.is_some() { Sense::click() } else { Sense::hover() };
-        let (place, response) = ui.allocate_exact_size(vec2(width, height), sense);
+        let (place, response) = ui.allocate_exact_size(vec2(ui.available_width(), self.height), sense);
+        let whole = self.draw(ui, place);
+        match tick {
+            Some((_, hint)) => response.full_name_and_hint(hint, whole.as_deref()).clicked(),
+            None => {
+                response.full_name(whole.unwrap_or_default());
+                false
+            }
+        }
+    }
+
+    /// Draws it in `place`. Its title and note, whole, when either was cut short.
+    fn draw(self, ui: &egui::Ui, place: Rect) -> Option<String> {
+        let SongRow { height: _, indent, over, title, note, ink, tick } = self;
+        let width = place.width();
         // Room at the right for the list's scroll bar.
         let room = (width - indent - 14.0).max(1.0);
         let noted = parts::lines_at_most(ui, note, FontId::proportional(12.0), ink, (room * 0.62, 16.0), 1);
@@ -491,15 +504,43 @@ impl SongRow<'_> {
         painter.galley(pos2(place.min.x + indent, place.center().y - named.size().y / 2.0), named, title_ink);
         let at = pos2(place.min.x + indent + room - noted.size().x, place.center().y - noted.size().y / 2.0);
         painter.galley(at, noted, ink);
-        let whole = cut.then(|| if note.is_empty() { title.to_owned() } else { format!("{title}\n{note}") });
-        match tick {
-            Some((_, hint)) => response.full_name_and_hint(hint, whole.as_deref()).clicked(),
-            None => {
-                response.full_name(whole.unwrap_or_default());
-                false
-            }
-        }
+        cut.then(|| if note.is_empty() { title.to_owned() } else { format!("{title}\n{note}") })
     }
+}
+
+/// What was pressed on a [`song_to_look_at`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowPress {
+    Tick,
+    Row,
+}
+
+/// How far in a song's title starts, past its tick box.
+const PAST_THE_TICK: f32 = 30.0;
+
+/// A song's row whose tick box and title are pressed apart: the box takes the song in or leaves it
+/// out (`tick`: whether it is ticked, none where there is nothing to choose, and its hint), and the title
+/// shows the song beside the list. The one `shown` there is on a lighter ground.
+pub(crate) fn song_to_look_at(
+    ui: &mut egui::Ui,
+    (title, note, ink): (&str, &str, egui::Color32),
+    tick: Option<(bool, &str)>,
+    shown: bool,
+    hint: &str,
+) -> Option<RowPress> {
+    let (place, row) = ui.allocate_exact_size(vec2(ui.available_width(), SONG_ROW), Sense::click());
+    if shown || row.hovered() {
+        let ground = if shown { crate::studio::HOVER } else { crate::studio::ROW_HOVER };
+        ui.painter().rect_filled(Rect::from_min_max(pos2(place.min.x + 24.0, place.min.y), place.max), 6.0, ground);
+    }
+    let song = SongRow { height: SONG_ROW, indent: PAST_THE_TICK, over: false, title, note, ink, tick };
+    let whole = song.draw(ui, place);
+    let id = row.id.with("tick");
+    let pressed = row.full_name_and_hint(hint, whole.as_deref()).clicked().then_some(RowPress::Row);
+    let Some((_, hint)) = tick else { return pressed };
+    let at = Rect::from_min_size(place.min, vec2(PAST_THE_TICK - 6.0, SONG_ROW));
+    let ticked = ui.interact(at, id, Sense::click()).hint(hint).clicked();
+    if ticked { Some(RowPress::Tick) } else { pressed }
 }
 
 /// Over a list to choose from: `name` and `said`, Untick All, Tick All (each with its hint) and

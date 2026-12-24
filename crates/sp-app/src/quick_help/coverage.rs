@@ -212,6 +212,12 @@ fn cases() -> Vec<(String, Drawn)> {
     let mut state = HomeState::default();
     state.packs_to_bring.push_back(crate::home::pack_sheet::Bringing::sample(2));
     case("Bring In", home(&show, &mut state));
+    // With its list, a field to look for a title, and a song that is different here.
+    let mut choosing = crate::home::pack_sheet::Bringing::sample(20);
+    choosing.choosing = true;
+    let mut state = HomeState::default();
+    state.packs_to_bring.push_back(choosing);
+    case("Bring In, Choose Songs", home(&show, &mut state));
     // A video input on the screens: its meter, its SOUND key and its stats under the preview.
     let mut state = HomeState { input_stats_open: true, ..HomeState::default() };
     state.input_live = Some(crate::video_inputs::Live {

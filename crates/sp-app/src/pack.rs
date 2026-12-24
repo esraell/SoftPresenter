@@ -24,6 +24,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use serde::{Deserialize, Serialize};
 use sp_model::{MediaItem, Object, ObjectKind, Presentation, ShowAction, Theme, Uuid, VideoEnd, VideoSettings};
@@ -907,6 +908,8 @@ enum Why {
     SecondCopyOf(String),
     /// It couldn't be read, for this reason.
     NotRead(String),
+    /// The pack's list names it (by its title), and it isn't in the file.
+    NotThere,
 }
 
 impl Refused {
@@ -946,6 +949,7 @@ impl Refused {
                 tf("notices.pack.second_copy", "{name} (a second copy of a song)", &[("name", &title)])
             }
             Why::NotRead(why) => format!("{name} ({why})"),
+            Why::NotThere => tf("notices.pack.not_there", "{name} (not in the file)", &[("name", &quoted(&self.raw))]),
         }
     }
 }
@@ -1005,9 +1009,77 @@ fn starts_as_a_pack(file: &mut (impl Read + std::io::Seek)) -> bool {
     read.is_ok() && (zipped || head.iter().all(|byte| *byte == 0))
 }
 
+/// What a pack says it holds, before it is opened: enough for its window, read from its list, which is
+/// its first entry. What is really in it may be another thing, and counts once it is open.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Contents {
+    /// The pack's file, as it is called.
+    pub(crate) name: String,
+    pub(crate) playlist: Option<String>,
+    pub(crate) songs: Vec<(Uuid, String)>,
+    pub(crate) pictures: usize,
+    pub(crate) videos: usize,
+}
+
+/// The songs a pack's list names, each once.
+fn songs_listed(manifest: &serde_json::Value) -> Vec<(Uuid, String)> {
+    let mut seen = HashSet::new();
+    let all = manifest.get("songs").and_then(serde_json::Value::as_array).into_iter().flatten().take(MOST_ENTRIES);
+    let songs = all.filter_map(|song| {
+        let id = song.get("id")?.as_str().and_then(|id| Uuid::parse_str(id).ok())?;
+        Some((id, shown(song.get("title")?.as_str()?)))
+    });
+    songs.filter(|(id, _)| seen.insert(*id)).collect()
+}
+
+/// Reads only what a pack says it holds: a moment's work, however large its videos are. `None` for a
+/// file that can't be opened as a pack here: [`open`] says why.
+pub(crate) fn contents(path: &Path) -> Option<Contents> {
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(path).ok()?)).ok()?;
+    if zip.is_empty() || zip.len() > MOST_ENTRIES {
+        return None;
+    }
+    let mut first = zip.by_index(0).ok()?;
+    let name = first.name().map(|name| name.into_owned()).unwrap_or_default();
+    if classify(&name) != Some(Entry::Manifest) || first.is_symlink() || first.encrypted() {
+        return None;
+    }
+    let manifest: serde_json::Value = serde_json::from_str(&read_words(&mut first).ok()?).ok()?;
+    let version = manifest.get("version").and_then(serde_json::Value::as_u64)?;
+    if manifest.get("format").and_then(|format| format.as_str()) != Some(FORMAT) || !(1..=VERSION).contains(&version) {
+        return None;
+    }
+    let many = |of: &str| manifest.get(of).and_then(serde_json::Value::as_array).map_or(0, Vec::len);
+    Some(Contents {
+        name: file_name(path),
+        playlist: manifest.get("playlist").and_then(|name| name.as_str()).map(shown),
+        songs: songs_listed(&manifest),
+        pictures: many("pictures"),
+        videos: many("videos"),
+    })
+}
+
+/// Reads as long as nothing says to stop.
+struct Until<'a, R> {
+    from: R,
+    stop: &'a AtomicBool,
+}
+
+impl<R: Read> Read for Until<'_, R> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        if self.stop.load(Relaxed) { Err(std::io::Error::other("stopped")) } else { self.from.read(into) }
+    }
+}
+
 /// Reads a pack into `staging` (a new folder of the app's), checking everything as the module's
 /// notes say. The error is a sentence for the operator.
 pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
+    open_until(path, staging, &AtomicBool::new(false))
+}
+
+/// The same, given up once `stop` is set, in the middle of a video too. What is in `staging` by then is
+/// the caller's to take away.
+pub(crate) fn open_until(path: &Path, staging: &Path, stop: &AtomicBool) -> Result<Opened, String> {
     let name = file_name(path);
     let not_a_pack = || tf("notices.pack.not_pack", "{name} isn't a SoftPresenter song pack.", &[("name", &name)]);
     let file = std::fs::File::open(path).map_err(|e| {
@@ -1100,6 +1172,9 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
     let mut manifest = None;
     for (at, kind) in kinds.into_iter().enumerate() {
         let Some(kind) = kind else { continue };
+        if stop.load(Relaxed) {
+            return Err(tf("pack.in.closed", "Nothing came in from {name}.", &[("name", &name)]));
+        }
         let mut entry = zip.by_index(at).map_err(|_| not_a_pack())?;
         let raw = entry.name().map(|n| n.into_owned()).unwrap_or_default();
         if !matches!(kind, Entry::Picture(_) | Entry::Video(_)) {
@@ -1151,7 +1226,7 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
                     .extension()
                     .map_or_else(String::new, |e| format!(".{}", e.to_string_lossy().to_lowercase()));
                 let into = staging.join(format!("{}{ending}", Uuid::new_v4()));
-                match put_file(&mut entry, &into, cap) {
+                match put_file(&mut Until { from: &mut entry, stop }, &into, cap) {
                     Ok(size) => {
                         written += size;
                         let list = if video { &mut opened.videos } else { &mut opened.pictures };
@@ -1174,6 +1249,12 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
             "{name} was made by a newer SoftPresenter (pack version {version}); update SoftPresenter to open it.",
             &[("name", &name), ("version", &version.to_string())],
         ));
+    }
+    // Songs its list names that aren't in the file at all.
+    for (id, title) in songs_listed(&manifest) {
+        if !seen.contains(&format!("songs/{id}.sppres")) && !opened.songs.iter().any(|song| song.id == id) {
+            refused.push(Refused::new(&title, Some(Entry::Song), Why::NotThere));
+        }
     }
     opened.media_items = manifest
         .get("media_items")
@@ -2295,6 +2376,41 @@ mod tests {
         assert_eq!(said(b"a letter somebody named so"), none);
         assert_eq!(said(b"PK\x03\x04 and then the start of another zip altogether"), none);
         assert!(open(&pack, &dir.join("staging")).is_ok());
+    }
+
+    /// A pack's window needs only its list; its opening stops when it is told to; and a song the list
+    /// names that isn't in the file is said by its title.
+    #[test]
+    fn a_pack_says_what_it_holds_before_it_is_opened_and_its_opening_can_be_stopped() {
+        let folder = crate::whole_file::tests::TestDir::new("pack-list");
+        let dir = &folder.0;
+        let song = sp_model::parse_song_text("River Song", "Light rises\n\nEvening falls\n");
+        let list = PlaylistFile { name: "Sunday".to_owned(), items: Vec::new() };
+        let export = Export::plan(vec![song.clone()], &[], Some(list), |_| None, &|_| None, |_| None);
+        let pack = dir.join("Sunday.sppack");
+        export.write(&pack).unwrap();
+        let said = contents(&pack).expect("its list");
+        let songs = vec![(song.id, "River Song".to_owned())];
+        assert_eq!((said.name.as_str(), said.playlist.as_deref()), ("Sunday.sppack", Some("Sunday")));
+        assert_eq!((&said.songs, said.pictures, said.videos), (&songs, 0, 0));
+        assert!(open_until(&pack, &dir.join("stopped"), &AtomicBool::new(true)).is_err());
+        let other = dir.join("letter.sppack");
+        std::fs::write(&other, "a letter").unwrap();
+        assert_eq!(contents(&other), None);
+
+        let less = dir.join("Less.sppack");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&less).unwrap());
+        zip.start_file("manifest.json", zip::write::SimpleFileOptions::default()).unwrap();
+        let songs = [serde_json::json!({ "id": song.id, "title": song.title })];
+        let manifest = serde_json::json!({ "format": FORMAT, "version": 1, "songs": songs });
+        zip.write_all(manifest.to_string().as_bytes()).unwrap();
+        zip.finish().unwrap();
+        assert_eq!(contents(&less).expect("its list").songs.len(), 1);
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let opened = open(&less, &dir.join("less")).unwrap();
+            assert!(opened.songs.is_empty());
+            assert_eq!(opened.ignored, ["\u{201c}River Song\u{201d} (not in the file)"]);
+        });
     }
 
     #[test]
