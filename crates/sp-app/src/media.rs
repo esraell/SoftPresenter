@@ -1050,17 +1050,6 @@ fn decode_here(path: &Path, max_side: u32, bounds: &Bounds) -> Result<Picture, U
     })
 }
 
-/// A picture scaled to no more than `max_side` on its longer side; one that is not larger is
-/// handed back as it is. Takes the picture, so the original is dropped as soon as the copy is
-/// made.
-pub(crate) fn shrink(picture: image::DynamicImage, max_side: u32) -> image::DynamicImage {
-    if max_side > 0 && picture.width().max(picture.height()) > max_side {
-        picture.resize(max_side, max_side, image::imageops::FilterType::Triangle)
-    } else {
-        picture
-    }
-}
-
 /// What a Mac's own reader will take for a picture, or why it may not be asked for it.
 fn system_need(path: &Path, bounds: &Bounds) -> Result<u64, String> {
     let need = match picture_reading::system_need(path, bounds) {
