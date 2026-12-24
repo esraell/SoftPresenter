@@ -596,6 +596,9 @@ its number but not its name, say, or a transition with no direction.
 | `update agree` | `update agree` | Say yes to the version ready, so it goes in at quit (Update When I Quit), or take it back. | Computer | The app or the computer |
 | `update cancel` | `update cancel` | Stop the download under way and delete what came down. | Computer | The app or the computer |
 | `update daily` | `update daily on` | Check for a newer version once a day by itself, or only when asked. | Computer | A setting |
+| `update copies` | `update copies` | The copies of the songs, playlists, themes and settings made before updates, numbered, newest first. | Computer | Nothing |
+| `update put-back` | `update put-back 1 --yes` | Put one of those copies back and start again, everything as it is now copied first; refused while anything is on the screens. | Computer | The app or the computer |
+| `update go-back` | `update go-back --yes` | Put the version before this one back in and start again, the songs and settings staying; refused while anything is on the screens. | Computer | The app or the computer |
 
 ## Remote
 
