@@ -7391,6 +7391,7 @@ impl App {
                     end_action,
                     in_playlist,
                     settings: item.video,
+                    start_past: None,
                 });
                 // The screens wait for its first picture from now, for so long at most.
                 self.video_wait =
@@ -8871,8 +8872,10 @@ impl App {
             let changed = live.position.floor() != position.floor()
                 || live.duration != duration
                 || live.playing != playing
-                || live.in_playlist != in_playlist;
-            *live = home::VideoLive { position, duration, playing, in_playlist, ..live.clone() };
+                || live.in_playlist != in_playlist
+                || live.start_past != player.start_past();
+            let start_past = player.start_past();
+            *live = home::VideoLive { position, duration, playing, in_playlist, start_past, ..live.clone() };
             if changed {
                 if running.home_state.preview_painted {
                     running.home_window.request_redraw();

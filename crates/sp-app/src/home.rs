@@ -8267,15 +8267,22 @@ pub struct VideoLive {
     pub end_action: sp_model::VideoEnd,
     pub in_playlist: bool,
     pub settings: sp_model::VideoSettings,
+    /// Its start point, when that is past its last picture ([`sp_video::Player::start_past`]).
+    pub start_past: Option<f64>,
 }
 
 impl VideoLive {
+    /// The points it plays between, as its player has them.
+    fn points(&self) -> sp_video::PlaybackRange {
+        crate::video_range(self.settings).played(self.start_past)
+    }
+
     pub fn bounds(&self) -> (f64, Option<f64>) {
-        crate::video_range(self.settings).bounds(self.duration)
+        self.points().bounds(self.duration)
     }
 
     pub fn clamp(&self, position: f64) -> f64 {
-        crate::video_range(self.settings).clamp(position, self.duration)
+        self.points().clamp(position, self.duration)
     }
 
     /// Its end action, its points and `level`, how loud every video plays
