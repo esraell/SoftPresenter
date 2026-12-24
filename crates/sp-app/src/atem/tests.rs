@@ -353,9 +353,9 @@ fn a_damaged_file_is_kept_aside_told_and_never_saved_over() {
 #[test]
 fn a_switch_this_version_doesnt_know_leaves_the_rest_as_it_was() {
     let dir = crate::whole_file::tests::TestDir::new("atem-later");
-    let path = dir.0.join(FILE);
-    std::fs::write(&path, r#"{"address": "192.168.10.240:9910", "allowed": ["cut", "later"]}"#).unwrap();
-    let (config, unread) = load(Some(&path), None);
+    let later = r#"{"address": "192.168.10.240:9910", "allowed": ["cut", "later"]}"#;
+    std::fs::write(dir.0.join("atem-on-here.json"), format!(r#"{{"connect": true, "settings": {later}}}"#)).unwrap();
+    let (config, unread) = load(Some(&dir.0.join(FILE)), Some("here"));
     assert_eq!((config.address.as_str(), unread), ("192.168.10.240:9910", None));
     assert_eq!(config.allowed.on().collect::<Vec<_>>(), [Switch::Cut]);
 }
@@ -504,13 +504,13 @@ fn the_commands_do_only_what_is_switched_on() {
         assert!(check.text.contains("Pre Multiplied Key is off on downstream keyer 2."));
 
         // The switches are kept, and can be taken away again.
-        let kept = load(Some(&folder.join(FILE)), None).0;
+        let kept = load(Some(&folder.join(FILE)), Some("here")).0;
         assert!(
             kept.allowed.has(Switch::Preview) && kept.allowed.has(Switch::DskOnAir) && !kept.allowed.has(Switch::Cut)
         );
         assert_eq!((kept.keyer, kept.fill, kept.key, kept.premultiplied), (1, 7, 8, true));
         cli::command(&mut atem, &args("atem forbid all")).unwrap();
-        assert!(load(Some(&folder.join(FILE)), None).0.allowed.read_only());
+        assert!(load(Some(&folder.join(FILE)), Some("here")).0.allowed.read_only());
         assert!(cli::command(&mut atem, &args("atem dsk off")).is_err());
         let _ = std::fs::remove_dir_all(folder);
     });
@@ -618,7 +618,7 @@ fn an_inputs_sound_is_set_only_with_its_switch_on_and_read_back() {
         assert!(cli::command(&mut atem, &args("atem audio 7 off")).unwrap_err().contains("switch (audio) is off"));
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(fake.inner().received.len(), 4);
-        assert!(load(Some(&folder.join(FILE)), None).0.allowed.read_only());
+        assert!(load(Some(&folder.join(FILE)), Some("here")).0.allowed.read_only());
         let _ = std::fs::remove_dir_all(folder);
     });
 }

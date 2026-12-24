@@ -146,17 +146,17 @@ impl Gear {
         let mixer = self.mixer.take_never_here().then(|| match rules {
             true => t(
                 "notices.mixer.not_here_rules",
-                "This library has a mixer set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › Mixer. The rule that opens and closes microphones with the cameras is off here too: look at its cameras, then turn on Mixer automations there. What you change here stays on this computer.",
+                "This library has a mixer set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › Mixer, check the address and connect. The rule that opens and closes microphones with the cameras is off here too: look at its cameras, then turn on Mixer automations there. What SoftPresenter may send is off here until you allow it, and what you change stays on this computer.",
             ),
             false => t(
                 "notices.mixer.not_here",
-                "This library has a mixer set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › Mixer. What you change here stays on this computer.",
+                "This library has a mixer set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › Mixer, check the address and connect. What SoftPresenter may send is off here until you allow it, and what you change stays on this computer.",
             ),
         });
         let atem = self.atem.take_never_here().then(|| {
             t(
                 "notices.atem.not_here",
-                "This library has an ATEM set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › ATEM. What you change here stays on this computer.",
+                "This library has an ATEM set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › ATEM, check the address and connect. What SoftPresenter may send is off here until you allow it, and what you change stays on this computer.",
             )
         });
         mixer.into_iter().chain(atem).collect()
@@ -1005,7 +1005,7 @@ mod tests {
                 "mixer allow levels on",
                 "mixer link 7",
                 "mixer ceiling -6",
-                "mixer name 2 Pastor",
+                "mixer name 2 Reader",
                 "atem keyer fill 5 key 6",
             ],
         ];
@@ -1069,6 +1069,7 @@ mod tests {
         drop(gear);
         let mut gear = open_at("church");
         gear.mixer_command_here(&words("mixer name 3 Choir")).expect("a name");
+        gear.atem_command(&words("atem allow cut")).expect("a switch");
         drop(gear);
         assert_eq!(open_at("chapel").mixer.where_to(), chapel.typed());
         // Never switched on at the office: it is offered what the library has, before and after that
@@ -1085,6 +1086,20 @@ mod tests {
         let mut gear = open_at("office");
         assert_eq!(gear.mixer.where_to(), chapel.typed(), "taken once");
         assert!(gear.take_never_here().is_empty() && !gear.mixer.settings.connect);
+        drop(gear);
+        // Connected in the hall on what it is offered: what the church allowed isn't allowed there.
+        let (_, desk, switcher, _) = &rooms[0];
+        let (changes, received) = (desk.changes().len(), switcher.inner().received.len());
+        let mut gear = open_at("hall");
+        gear.mixer_command_here(&words("mixer connect")).expect("the address offered");
+        gear.atem_command(&words("atem on")).expect("the address offered");
+        assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program().is_some()));
+        let refused = gear.mixer_command_here(&words("mixer mute 1")).expect_err("not allowed in the hall");
+        assert!(refused.contains("allow mutes on"), "{refused}");
+        let refused = gear.atem_command(&words("atem cut")).expect_err("not allowed in the hall");
+        assert!(refused.contains("switch (cut) is off"), "{refused}");
+        a_while(&mut gear);
+        assert_eq!((desk.changes().len(), switcher.inner().received.len()), (changes, received), "nothing sent");
         drop(gear);
         let _ = std::fs::remove_dir_all(&dir);
     }

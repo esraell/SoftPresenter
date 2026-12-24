@@ -77,10 +77,9 @@ impl Belief {
         step: 0,
     };
 
-    /// Whether a value found where nothing says who changed it (read as a connection opens, or in
-    /// what may be a late answer) was changed on the desk by hand, which rules leave alone for a
-    /// while: when it is neither what the desk last said nor what was last sent to it. A scene's is
-    /// taken for one too, as nothing tells them apart and the engineer is to win.
+    /// Whether a value read as a connection opens was changed on the desk by hand, which rules
+    /// leave alone for a while: when it is neither what the desk last said nor what was last sent
+    /// to it. One it never said before was only never read.
     fn by_hand(&self, value: Value) -> bool {
         self.from_desk.is_some_and(|said| said != value) && self.value != Some(value)
     }
@@ -158,7 +157,14 @@ impl Beliefs {
     pub(super) fn heard(&mut self, param: Param, raw: u16, value: Value, by: By, now: Instant) -> bool {
         let belief = self.held.entry(param).or_insert(Belief::NONE);
         let since = self.done >= belief.step;
-        if by == By::Desk || (by == By::LateOrDesk && belief.by_hand(value)) {
+        let by_hand = match by {
+            By::Desk => true,
+            // It counts as one when it is new, of a value the desk never said too, as nothing tells
+            // a hand from a late answer or a scene, and the engineer is to win.
+            By::LateOrDesk => belief.from_desk != Some(value) && belief.value != Some(value),
+            By::Us | By::Answer => false,
+        };
+        if by_hand {
             belief.changed = Some(now);
         } else if !since {
             return false;
@@ -443,6 +449,25 @@ mod tests {
         let mut desk = read();
         mute(&mut desk, true, By::Desk);
         assert!(changed(&desk), "said unasked");
+    }
+
+    /// A mute the desk never answered for: what it says of it unasked may be the engineer's, unless
+    /// it is what was just sent.
+    #[test]
+    fn a_hand_on_a_value_the_desk_never_said_counts() {
+        let changed = |desk: &Beliefs| desk.changed(Param::Mute(CH1)).is_some();
+        let mut desk = Beliefs::default();
+        mute(&mut desk, true, By::LateOrDesk);
+        assert!(changed(&desk), "never heard of before");
+
+        let mut desk = Beliefs::default();
+        let step = desk.next_step();
+        desk.sent(Param::Mute(CH1), 0, Value::Mute(false), step);
+        desk.done(step);
+        mute(&mut desk, false, By::LateOrDesk);
+        assert!(!changed(&desk), "what was sent");
+        mute(&mut desk, true, By::LateOrDesk);
+        assert!(changed(&desk), "shut at the desk since");
     }
 
     #[test]

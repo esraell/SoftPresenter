@@ -1173,6 +1173,10 @@ fn a_name_never_means_another_strip() {
         let said = command(&mut mixer, &words(&format!("mixer name 1 {taken}"))).expect_err(taken);
         assert!(said.starts_with(&format!("{taken} can't be a name")), "{said}");
     }
+    for word in ["mute", "Unmute", "open", "close"] {
+        let said = command(&mut mixer, &words(&format!("mixer name 1 {word}"))).expect_err(word);
+        assert!(said.contains("the camera rows' own"), "{said}");
+    }
     let said = command(&mut mixer, &words("mixer name 2 pastor")).expect_err("another's name");
     assert!(said.starts_with("ch1 is called Pastor already"), "{said}");
     assert_eq!(
@@ -1188,6 +1192,11 @@ fn a_name_never_means_another_strip() {
     // Taken off, the name is free.
     command(&mut mixer, &words("mixer name 1")).expect("off");
     command(&mut mixer, &words("mixer name 5 Pastor")).expect("free");
+    // A file kept before names were checked may have two alike.
+    mixer.settings.names.insert(ch(6), "pastor".to_owned());
+    let said = command(&mut mixer, &words("mixer follow 1 unmute Pastor")).expect_err("which?");
+    assert!(said.starts_with("ch5 and ch6 are both called pastor"), "{said}");
+    assert!(mixer.settings.follow.is_empty());
 }
 
 fn words(text: &str) -> Vec<String> {
