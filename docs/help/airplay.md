@@ -8,7 +8,7 @@ It is unofficial. Apple doesn't make or support it, and an Apple update may stop
 
 1. Open **Settings › AirPlay** and switch on **Show an iPhone, iPad or Mac screen**.
 2. In the media bin, press **Add Video Input** and choose **AirPlay**. It is now a tile in the bin.
-3. On the device, open Control Centre, tap Screen Mirroring and choose the name shown in **Settings › AirPlay**.
+3. On the device, open Control Center, tap Screen Mirroring and choose the name shown in **Settings › AirPlay**.
 4. SoftPresenter asks in the notices whether the device may show its screen. Press **Allow**.
 5. Click the tile. The device's screen goes on the screens, behind the words, with its sound.
 

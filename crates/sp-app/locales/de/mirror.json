@@ -1,7 +1,8 @@
 {
   "_note": "German (du, lower case; German capitalisation; „…“ for quotation marks), not yet reviewed by a German speaker. The glossary is in docs/translating.md. Settings › AirPlay (an iPhone, iPad or Mac shows its screen in an AirPlay-Feld on a slide, through Apple's own Bildschirmsynchronisierung and Kontrollzentrum), the notices it gives and the inspector's line for an AirPlay box; AirPlay keeps its name, mirror.unofficial keeps all three points (inoffiziell: not made by Apple, not supported by Apple, an Apple update may stop it), and a device's name ({name}) is never given a gender (den Bildschirm, not seinen).",
   "mirror.a_device": "Ein Gerät",
-  "mirror.problem.no_program": "Der Teil von SoftPresenter, der AirPlay empfängt (softpresenter-mirror), liegt nicht neben der App.",
+  "mirror.problem.no_program": "SoftPresenter fehlt der Teil, der AirPlay empfängt. Installiere SoftPresenter noch einmal, um ihn zurückzuholen.",
+  "mirror.problem.not_on_windows": "SoftPresenter kann unter Windows noch kein AirPlay empfangen.",
   "mirror.problem.no_ffmpeg": "AirPlay braucht FFmpeg, und FFmpeg ist auf diesem Computer nicht vorhanden.",
   "mirror.problem.start": "AirPlay konnte nicht starten: {why}.",
   "mirror.problem.stopped": "AirPlay hat sich von selbst beendet und startet neu. Ein Gerät, das gerade seinen Bildschirm übertragen hat, muss sich neu verbinden.",

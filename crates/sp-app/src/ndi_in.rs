@@ -413,7 +413,7 @@ impl NdiView {
                 }
                 InputKind::AirPlay => {
                     return match &self.airplay {
-                        None => Some(airplay_missing().into()),
+                        None => Some(crate::mirror::no_program_words().into()),
                         Some(airplay) if !airplay.on => Some(t("inputs.airplay.off", "AirPlay is switched off").into()),
                         Some(airplay) if airplay.device.is_none() => Some(airplay.how().into()),
                         Some(_) => None,
@@ -443,14 +443,6 @@ impl NdiView {
     pub fn is_stopped(&self, source: &str) -> bool {
         self.stopped.iter().any(|name| name == source)
     }
-}
-
-/// What is said where this copy has no part that receives AirPlay.
-fn airplay_missing() -> &'static str {
-    t(
-        "mirror.problem.no_program",
-        "The part of SoftPresenter that receives AirPlay (softpresenter-mirror) isn\u{2019}t beside the app.",
-    )
 }
 
 /// Keeps the previous Media layer until a newly chosen source has a picture or time is up.

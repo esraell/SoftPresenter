@@ -300,7 +300,7 @@ Mirror server". We go plainer:
 
 - In the app: **"Show an iPhone, iPad or Mac screen"**. The box is a **Phone or iPad Screen**
   box. The help line under the switch says what to do on the phone: "On the iPhone or iPad,
-  open Control Centre, tap Screen Mirroring and choose *SoftPresenter (Front Mac)*."
+  open Control Center, tap Screen Mirroring and choose *SoftPresenter (Front Mac)*."
 - AirPlay is named once, as a fact, where someone would look for it (the help line's second
   sentence, the README, `docs/features.md`): "This uses the phone's own Screen Mirroring
   (AirPlay)."
@@ -711,7 +711,7 @@ helper is a second small program, a few megabytes.
 
 **Without an iPhone.** The parsers, the pairing, the ciphers, the stream handling and the
 FFmpeg pipe are all tested by the test sender above, with no device and no network beyond
-127.0.0.1. A second Mac is a real sender too (Control Centre › Screen Mirroring). What only a
+127.0.0.1. A second Mac is a real sender too (Control Center › Screen Mirroring). What only a
 real device proves: that phones find the receiver, FairPlay against a real sender, each iOS
 version's habits, the delay, and sound in step. Each milestone ends with the owner's iPhone.
 
@@ -831,7 +831,7 @@ way); FairPlay against a real sender; H.264 or HEVC; the delay on glass.
    (7100 and 7101).
 3. In the Edit view add a **Phone or iPad Screen** box to a slide, and put that slide on
    screen.
-4. On the iPhone: Control Centre › Screen Mirroring. "SoftPresenter — <this Mac's name>" should
+4. On the iPhone: Control Center › Screen Mirroring. "SoftPresenter — <this Mac's name>" should
    be in the list within a few seconds. Tap it.
 5. In SoftPresenter the notices button turns amber with a "?" (the question does not open by
    itself). Open the notices: "<the iPhone's name> wants to show its screen." Choose **Allow**

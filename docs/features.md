@@ -813,9 +813,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   names it with why; nothing on the screens changes, and Redo puts the others back. While songs
   come in (another import, a song pack) it waits: they pass over the songs that are here already. Its pictures and videos stay in the media
   bin. Its notice has See Songs (the list of what came in, with the words) and Undo, as a song pack's
-  has, whose report is kept with these. Files dropped on the window and File › Import leave no
+  has, whose report is kept with these. Files dropped on the window or chosen with the Import files button (File › Import… on a Mac) leave no
   report: they come in at once and go where they were put. Their notice has See Songs too when two
-  songs or more came, and that of File › Import has Undo until something else is changed. It takes back
+  songs or more came, and that of the Import files button has Undo until something else is changed. It takes back
   what the import brought, by the same rules: its new songs, and its items in the playlist or its songs
   in the library they went into; what is on the screens stays there, a song that stays keeps its place in
   that playlist or library, and the notice says which songs stay and why. (Edit › Undo only takes them off that playlist or library; after an
@@ -2838,9 +2838,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **AirPlay** on slides (AirPlay in the Add toolbar, in slides, props and
   stage layouts): a box, over the whole slide and under the words when added, and see-through
   until a device shows its screen, as a web page box is, that shows the screen of an iPhone, iPad or Mac whose owner chose this computer in Screen Mirroring
-  (Control Centre on the device). **Unofficial:** it works with Screen Mirroring (AirPlay) from
+  (Control Center on the device). **Unofficial:** it works with Screen Mirroring (AirPlay) from
   an iPhone, iPad or Mac, but isn't made or supported by Apple, and an Apple update may stop it
-  working; Settings says so beside the switch. It is off until switched on in **Settings ›
+  working; Settings says so beside the switch, and on Windows that SoftPresenter can't receive AirPlay there yet. It is off until switched on in **Settings ›
   AirPlay**, where the name devices see ("SoftPresenter — " and the computer's name
   unless changed), **Ask me each time** (on unless changed), who is connected (with Stop) and
   the ports are. A device can never put itself on a screen: its picture shows only in a box the
