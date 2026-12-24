@@ -95,6 +95,12 @@ impl Pace {
     }
 }
 
+/// Testing aid: SOFTPRESENTER_SCREEN_PACE=0 leaves the pace of the screens' windows on a Mac to
+/// the system, as it was, to compare the two on one computer with no new build.
+pub(super) fn paced_on_macs() -> bool {
+    crate::testing_aids::var("SOFTPRESENTER_SCREEN_PACE").is_none_or(|asked| asked.trim() != "0")
+}
+
 /// For a window whose pictures are paced here (see [`NextPicture::new`]): how long to wait now
 /// before giving the next, and the time it then counts as given, when the one before was given
 /// at `last`. Pictures asked for one after another are given exactly `pace` apart (a wait that
@@ -157,8 +163,9 @@ impl NextPicture {
     ///
     /// With `refresh`, which says how often the display the window is on refreshes (in
     /// thousandths of a hertz, `None` while that isn't known), a picture is given no sooner
-    /// than one such refresh after the one before. It is for a surface that gives its next picture at once however many it has been given (a
-    /// Wayland window's, see `surface_setup::present_mode`): the wait for the next picture is
+    /// than one such refresh after the one before. It is for a surface that gives its next
+    /// picture at once however many it has been given (a Wayland window's, see
+    /// `surface_setup::present_mode`, and a Mac's): the wait for the next picture is
     /// what paces a fade to the display, and there the window's thread keeps it, here, where
     /// it holds nothing up but this window.
     pub(super) fn new(

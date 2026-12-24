@@ -3097,7 +3097,7 @@ fn add_surface(
     context: &RenderContext,
     device_id: usize,
     screen: &screens::Screen,
-    window: &Arc<Window>,
+    (window, on): (&Arc<Window>, &output::OnDisplay),
     notices: &mut notices::Notices,
 ) -> bool {
     let surface = match context.instance.create_surface(window.clone()) {
@@ -3112,6 +3112,7 @@ fn add_surface(
         }
     };
     let size = window.inner_size();
+    on.note(window);
     let adapter = context.devices[device_id].adapter();
     // Named as the screens' other lines in the log name a window.
     let whose = format!("the window of \"{}\"", screen.name);
@@ -3128,6 +3129,7 @@ fn add_surface(
         name: screen.name.clone(),
         surface,
         window: Arc::downgrade(window),
+        on: on.clone(),
         format,
         w: size.width,
         h: size.height,
@@ -3852,6 +3854,8 @@ struct ScreenWindow {
     window: Arc<Window>,
     placed: Placed,
     name: String,
+    /// The display it is on, told to the thread that paces its pictures.
+    on: output::OnDisplay,
     /// When the window was last put on its display.
     placed_at: Instant,
     /// Hidden (macOS keeps a hidden window to show again), with its picture let go.
@@ -14235,7 +14239,7 @@ impl App {
             .map(|have| window_plan::Seen {
                 screen: have.screen,
                 shown: !have.hidden,
-                on: have.window.current_monitor().map(|monitor| monitor_rect(&monitor)),
+                on: have.on.note(&have.window).map(|monitor| monitor_rect(&monitor)),
                 put_on: have.put_on,
                 tries: have.tries,
                 settled: have.placed_at.elapsed() >= Duration::from_secs(2),
@@ -14351,7 +14355,7 @@ impl App {
                                     context,
                                     *device_id,
                                     screen,
-                                    &kept.window,
+                                    (&kept.window, &kept.on),
                                     &mut home_state.notices,
                                 );
                             }
@@ -14445,7 +14449,8 @@ impl App {
             }
             log_placement(&screen.name, place, &window, &displays);
             window.set_cursor_visible(!matches!(place, Placed::Fullscreen(_)));
-            if !add_surface(output, context, *device_id, screen, &window, &mut home_state.notices) {
+            let on = output::OnDisplay::default();
+            if !add_surface(output, context, *device_id, screen, (&window, &on), &mut home_state.notices) {
                 window.set_visible(false);
                 continue;
             }
@@ -14454,6 +14459,7 @@ impl App {
                 window,
                 placed: place.clone(),
                 name: screen.name.clone(),
+                on,
                 placed_at: Instant::now(),
                 hidden: false,
                 put_on,

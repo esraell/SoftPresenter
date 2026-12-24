@@ -435,6 +435,26 @@ impl Backdrop {
     }
 }
 
+/// The display a screen's window is on, kept up to date by the operator's window's thread for
+/// the window's own, which paces its pictures to it.
+#[derive(Clone, Default)]
+pub struct OnDisplay(Arc<Mutex<Option<winit::monitor::MonitorHandle>>>);
+
+impl OnDisplay {
+    /// Notes the display the window is on now. One that isn't known leaves the last.
+    pub fn note(&self, window: &winit::window::Window) -> Option<winit::monitor::MonitorHandle> {
+        let now = window.current_monitor();
+        if now.is_some() {
+            self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone_from(&now);
+        }
+        now
+    }
+
+    fn now(&self) -> Option<winit::monitor::MonitorHandle> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+}
+
 pub enum OutputMsg {
     Show(Frame),
     /// A window to draw a screen in. The thread takes ownership of its surface. The screen's
@@ -448,6 +468,8 @@ pub enum OutputMsg {
         surface: wgpu::Surface<'static>,
         /// The window, asked how often the display it is on refreshes (see `next_picture`).
         window: std::sync::Weak<winit::window::Window>,
+        /// The display the window is on, as the operator's window's thread last found it.
+        on: OnDisplay,
         format: wgpu::TextureFormat,
         w: u32,
         h: u32,
@@ -3930,10 +3952,10 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     output.look = going.look;
                     output.frame = frame;
                 }
-                OutputMsg::AddSurface { id, name, adapter, surface, window, format, w, h } => {
+                OutputMsg::AddSurface { id, name, adapter, surface, window, on, format, w, h } => {
                     let setting_up = Instant::now();
                     output.adapter = Some(adapter);
-                    output.add_surface(id, name, surface, window, format, (w, h));
+                    output.add_surface(id, name, surface, (window, on), format, (w, h));
                     output.held.since(Part::Setup, For::Window(id), setting_up);
                 }
                 OutputMsg::PreviewTargets(targets) => {
@@ -4536,7 +4558,7 @@ impl Output {
         id: Uuid,
         name: String,
         surface: wgpu::Surface<'static>,
-        window: std::sync::Weak<winit::window::Window>,
+        (window, on): (std::sync::Weak<winit::window::Window>, OnDisplay),
         format: wgpu::TextureFormat,
         (w, h): (u32, u32),
     ) {
@@ -4571,11 +4593,17 @@ impl Output {
         let came = move || {
             let _ = tell.send(OutputMsg::NextPictureCame);
         };
-        // A surface that never waits for its display is paced by its window's thread, to the
-        // refresh of the display the window is on, asked of the window as it goes: a Wayland
-        // desktop says which display that is only once the window is up.
-        let refresh = (config.present_mode == wgpu::PresentMode::Mailbox)
-            .then_some(move || window.upgrade()?.current_monitor()?.refresh_rate_millihertz());
+        // A surface that doesn't wait for its display is paced by its window's thread, to the
+        // refresh of the display the window is on, asked as it goes: a Wayland desktop says
+        // which display that is only once the window is up. A Mac's surface gives pictures
+        // faster than its display refreshes, for all that it is asked to keep to it (up to 234
+        // a second seen in a fade on a 60 Hz iMac). There the operator's window's thread says
+        // which display it is: asked of the window here, the answer would wait for that thread.
+        let mailbox = config.present_mode == wgpu::PresentMode::Mailbox;
+        let refresh = (mailbox || (cfg!(target_os = "macos") && next_picture::paced_on_macs())).then_some(move || {
+            let display = if mailbox { window.upgrade()?.current_monitor() } else { on.now() };
+            display?.refresh_rate_millihertz()
+        });
         let next = NextPicture::new(Arc::new(surface), slow, refresh, &name, came);
         let (blitter, close_mark) = self.window_tools(format);
         // A screen has one window: a new one takes the old one's place.
