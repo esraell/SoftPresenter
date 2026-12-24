@@ -40,6 +40,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::load::{self, Loaded, NotRead, Unreadable};
+use crate::outside::Stamp;
 use crate::song_ids::FileStamp;
 
 /// A smaller library has no copy: opening this many files costs little anywhere.
@@ -66,8 +67,8 @@ struct Look {
 }
 
 impl Look {
-    fn stamp(&self) -> Option<crate::outside::Stamp> {
-        Some(crate::outside::Stamp::new(SystemTime::UNIX_EPOCH.checked_add(self.modified)?, self.size))
+    fn stamp(&self) -> Option<Stamp> {
+        Some(Stamp::new(SystemTime::UNIX_EPOCH.checked_add(self.modified)?, self.size))
     }
 
     /// The look of the file at `path`, asked of the file itself, its words not opened. `None` for
@@ -138,11 +139,10 @@ struct Listed {
     taken: Option<Taken>,
 }
 
-/// A file's text, with the stamps and the look the file had just before it was read.
+/// A file's text, with the stamp and the look the file had just before it was read.
 struct Taken {
     text: String,
-    was: Option<FileStamp>,
-    stamp: Option<crate::outside::Stamp>,
+    stamp: Option<Stamp>,
     look: Option<Look>,
 }
 
@@ -426,23 +426,21 @@ impl SongFiles {
     pub fn read_each<T: Send>(
         &mut self,
         at: &[usize],
-        see: impl Fn(&Path, Result<(&str, Option<FileStamp>), &NotRead>) -> T + Sync,
+        see: impl Fn(&Path, Result<(&str, Option<Stamp>), &NotRead>) -> T + Sync,
     ) -> Vec<T> {
         let pack = self.pack();
         let read = load::by_readers(at, |&at| {
             let file = &self.files[at];
             let had = match &file.taken {
-                Some(taken) => Some((taken.text.as_str(), taken.was)),
-                None => file.look.and_then(|look| Some((pack?.text(file.name()?, look)?.0, file.stamp))),
+                Some(taken) => Some((taken.text.as_str(), taken.stamp)),
+                None => file.look.and_then(|look| Some((pack?.text(file.name()?, look)?.0, look.stamp()))),
             };
             if let Some(text) = had {
                 return (see(&file.path, Ok(text)), None);
             }
-            let looks =
-                |open: &File| (Look::of_open(open), open.metadata().ok().and_then(|meta| FileStamp::new(&meta)));
-            match load::read_text(&file.path, looks) {
-                Ok(((text, stamp), (look, was))) => {
-                    (see(&file.path, Ok((&text, was))), Some((at, Taken { text, was, stamp, look })))
+            match load::read_text(&file.path, Look::of_open) {
+                Ok(((text, stamp), look)) => {
+                    (see(&file.path, Ok((&text, stamp))), Some((at, Taken { text, stamp, look })))
                 }
                 Err(why) => (see(&file.path, Err(&why)), None),
             }
@@ -469,7 +467,20 @@ impl SongFiles {
     /// The songs they hold (`load::read_files`).
     pub fn songs(self) -> Start {
         let began = Instant::now();
-        let (read, unreadable) = load::read_files(&self.files, |file| &file.path, |file| read_one(file, self.pack()));
+        let (read, mut unreadable) =
+            load::read_files(&self.files, |file| &file.path, |file| read_one(file, self.pack()));
+        // One deleted or renamed since the listing isn't there to be read; under its new name it
+        // comes in as a song added outside. (With the folder itself away, every song stays listed.)
+        let gone = |file: &Path| {
+            std::fs::symlink_metadata(file).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+                && file.parent().is_some_and(Path::is_dir)
+        };
+        let told = unreadable.len();
+        unreadable.retain(|file| !gone(&file.path));
+        if unreadable.len() < told {
+            let count = told - unreadable.len();
+            crate::applog::event("start", &format!("songs: {count} files listed had gone when they were to be read"));
+        }
         let took = began.elapsed().as_millis();
         let SongFiles { files, whole, copy, opened } = self;
         let early = if opened > 0 { format!(" ({opened} of them as the ids were settled)") } else { String::new() };
