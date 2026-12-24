@@ -2472,10 +2472,12 @@ fn item_bar(
     // The name; for the song chosen a double click turns it into a field to retype it.
     let mut name_response = None;
     let font = crate::studio::title(14.0);
-    let renaming = state.renaming_song.is_some()
-        && song.is_some_and(|(at, _)| at == show.selected())
+    let renaming = state
+        .renaming_song
+        .as_ref()
+        .is_some_and(|(id, _)| song.is_some_and(|(at, song)| at == show.selected() && song.id == *id))
         && slides.is_none_or(|slides| slides.lead);
-    if renaming && let (Some(typed), Some((at, song))) = (state.renaming_song.as_mut(), song) {
+    if renaming && let (Some((_, typed)), Some((at, song))) = (state.renaming_song.as_mut(), song) {
         // The field takes the room the title had, so the tools after it stay where they were;
         // a longer title scrolls inside it.
         let shown = if song.title.is_empty() { t("left.untitled", "Untitled") } else { song.title.as_str() };
@@ -2515,7 +2517,7 @@ fn item_bar(
                 &[],
             ));
             if name.double_clicked() {
-                state.renaming_song = Some(song.title.clone());
+                state.renaming_song = Some((song.id, song.title.clone()));
                 state.rename_started = true;
                 if at != show.selected() {
                     commands.push(Command::Select(at));
@@ -3450,8 +3452,7 @@ fn nothing_open(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
                     let name = t("left.add.header.name", "Header");
                     state.services.add(Item::Header { name: name.to_owned() });
                     let at = state.services.front().items.len() - 1;
-                    state.renaming_header = Some((at, name.to_owned()));
-                    state.rename_started = true;
+                    state.rename_item(at);
                 }
             } else if ui
                 .button(t("left.new_presentation", "New presentation"))

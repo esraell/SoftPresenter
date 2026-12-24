@@ -17835,12 +17835,14 @@ impl App {
                     }
                     "song" => {
                         state.renaming_song =
-                            self.show.presentations().get(self.show.selected()).map(|s| s.title.clone());
+                            self.show.presentations().get(self.show.selected()).map(|s| (s.id, s.title.clone()));
                     }
                     "header" => {
                         let items = &state.services.front().items;
                         let at = items.iter().position(|item| matches!(item, service::Item::Header { .. }));
-                        state.renaming_header = at.map(|at| (at, items[at].title().to_owned()));
+                        if let Some(at) = at {
+                            state.rename_item(at);
+                        }
                     }
                     "theme" => {
                         state.renaming_theme = state
@@ -25771,7 +25773,7 @@ mod tests {
             state.picked_slides = vec![other, theirs];
             state.selected_slide = Some(theirs);
             state.spotlight = Some((theirs, None));
-            state.renaming_song = Some("Typed".to_owned());
+            state.renaming_song = Some((keyboard.show.presentations()[beta].id, "Typed".to_owned()));
             state.picking = picking;
             state.set_pick(&keyboard.show, theirs, false);
             keyboard.draw();
@@ -26463,6 +26465,63 @@ mod tests {
             assert!(playlist_items(&keyboard).is_empty(), "{key:?}: nothing added");
             assert_eq!(keyboard.state.notices.refused(), said, "{key:?} in Scripture Lookup");
         }
+    }
+
+    /// A phone or `sp` puts an item in above a header whose name is being typed: the keys stay the
+    /// name's, and don't step the slide on screen.
+    #[test]
+    fn a_space_in_a_headers_name_steps_no_slide_when_an_item_goes_in_above_it() {
+        let header = |name: &str| crate::service::Item::Header { name: name.to_owned() };
+        let mut keyboard = Keyboard::new(alpha_and_beta_listed());
+        keyboard.state.services.put_at(2, header("Welcome"));
+        keyboard.state.rename_item(2);
+        let typed = |keyboard: &Keyboard| keyboard.state.renaming_header.as_ref().map(|(_, typed)| typed.clone());
+        keyboard.draw();
+        keyboard.press(Key::Named(NamedKey::Space));
+        keyboard.draw();
+        assert_eq!(typed(&keyboard).as_deref(), Some("Welcome "), "typed at the end");
+        let at = keyboard.state.services.put_at(0, header("Before"));
+        keyboard.state.item_put_in(at);
+        keyboard.draw();
+        keyboard.draw();
+        keyboard.press(Key::Named(NamedKey::Space));
+        keyboard.draw();
+        assert_eq!(keyboard.live(), Some((0, 0)), "the slide on screen stays");
+        assert_eq!(typed(&keyboard).as_deref(), Some("Welcome  "), "typed on");
+    }
+
+    /// A phone or `sp` chooses another song, or brings another playlist to the front, while a name is
+    /// being typed: what was typed stays the name of the one it was begun for.
+    #[test]
+    fn a_name_being_typed_never_goes_to_another_song_or_header() {
+        let mut state = alpha_and_beta_listed();
+        open_and_pick(&mut state, 0);
+        let mut keyboard = Keyboard::new(state);
+        keyboard.state.renaming_song = Some((keyboard.show.presentations()[0].id, "Alpha".to_owned()));
+        keyboard.state.rename_started = true;
+        keyboard.draw();
+        keyboard.press(Key::Character("s".into()));
+        keyboard.draw();
+        keyboard.show.apply(Command::Select(1));
+        keyboard.draw();
+        assert_eq!(keyboard.state.pending_title, Some((0, "Alphas".to_owned())));
+        assert_eq!(keyboard.state.renaming_song, None);
+
+        let header = |name: &str| crate::service::Item::Header { name: name.to_owned() };
+        let services = &mut keyboard.state.services;
+        services.put_at(0, header("Welcome"));
+        services.add_service();
+        services.add(header("Worship"));
+        services.show(0);
+        keyboard.state.rename_item(0);
+        keyboard.draw();
+        keyboard.press(Key::Character("s".into()));
+        keyboard.draw();
+        keyboard.state.services.show(1);
+        keyboard.draw();
+        let firsts: Vec<&str> = keyboard.state.services.list.iter().map(|list| list.items[0].title()).collect();
+        assert_eq!(firsts, ["Welcomes", "Worship"]);
+        assert_eq!(keyboard.state.renaming_header, None);
     }
 
     #[test]
@@ -28167,7 +28226,7 @@ mod tests {
         state.reflow = Some((0, "Words".to_owned()));
         assert_eq!(says(state), (true, false, false), "words being typed");
         state.reflow = None;
-        state.renaming_song = Some("A new na".to_owned());
+        state.renaming_song = Some((Uuid::nil(), "A new na".to_owned()));
         assert_eq!(says(state), (true, false, false), "a title being typed");
         state.renaming_song = None;
         // A song's slide in the editor, then one of the Bible page's.
@@ -28633,7 +28692,7 @@ mod tests {
         state.stage_rename = Some((sp_model::Uuid::nil(), "Words".to_owned()));
         assert_eq!((home(&state, &period), screen(&state, &period)), (None, None), "a stage layout's name");
         state.stage_rename = None;
-        state.renaming_song = Some("Song".to_owned());
+        state.renaming_song = Some((sp_model::Uuid::nil(), "Song".to_owned()));
         assert_eq!(screen(&state, &period), None, "a song's name");
         state.renaming_song = None;
         // Nothing typed: it clears again.

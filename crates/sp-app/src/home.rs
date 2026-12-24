@@ -311,9 +311,9 @@ pub struct HomeState {
     /// The New Song sheet while it is open, and a song it asked to be made.
     pub new_song_sheet: Option<NewSong>,
     pub new_song_request: Option<NewSong>,
-    /// The song's title while it is being retyped in the heading, and the title just typed,
-    /// with the song's place, for the app to take.
-    pub renaming_song: Option<String>,
+    /// The song's title while it is being retyped in the heading, with the song's id, and the title
+    /// just typed, with the song's place, for the app to take.
+    pub renaming_song: Option<(sp_model::Uuid, String)>,
     pub pending_title: Option<(usize, String)>,
     /// The group being renamed in the editor's slide list (its place in the song) and the name
     /// as typed; and a name just typed, with the song's and group's places, for the app to take.
@@ -807,8 +807,8 @@ pub struct HomeState {
     pub screen_status: Vec<(String, bool)>,
     /// The screen chosen in the Screens window.
     pub screen_selected: usize,
-    /// A service header being renamed, by its place, and its name as typed so far.
-    pub renaming_header: Option<(usize, String)>,
+    /// A header or placeholder being renamed, by its id (`Service::uids`), and its name as typed so far.
+    pub renaming_header: Option<(sp_model::Uuid, String)>,
 
     /// The left column lists a playlist's items, not a library's songs.
     pub playlist_open: bool,
@@ -3885,9 +3885,7 @@ impl HomeState {
     }
 
     /// Keeps a playlist's or a library's name being retyped in the list, as Return does, for a
-    /// quit. A header's and a song's are left: what they name isn't kept with them (a header's
-    /// place is in whichever playlist is in front, a song's is the song chosen), so if that
-    /// changed without the field seeing it the name would go to the wrong one.
+    /// quit. A header's and a song's are left.
     pub fn finish_renames(&mut self) {
         if let Some((at, typed)) = self.renaming_service.take() {
             self.services.rename_at(at, &typed);
@@ -4364,9 +4362,8 @@ impl HomeState {
     /// screen the list last followed (`live_row_seen`), the open item the slides last saw
     /// (`open_seen`), an item the slides are to jump to (`slides_jump_to`), the item at the top
     /// of the slides and one they hold there (`slides_top`, `slides_hold`), a row the list is to
-    /// bring into view (`playlist_scroll_to`), a header or placeholder being renamed
-    /// (`renaming_header`), and the item last on screen and the one a theme version is on for
-    /// (`version_switch`). The open item itself (`services.chosen`) is moved by what put the
+    /// bring into view (`playlist_scroll_to`), and the item last on screen and the one a theme
+    /// version is on for (`version_switch`). The open item itself (`services.chosen`) is moved by what put the
     /// item in ([`crate::service::Services::put_at`]).
     pub fn item_put_in(&mut self, at: usize) {
         self.item_picks.kept_across(Some(at), &self.services);
@@ -4380,12 +4377,49 @@ impl HomeState {
             if let Some((at, _)) = self.item_picks.of.as_mut() {
                 *at = self.services.current;
             }
-            if let Some((at, _)) = self.renaming_service.as_mut() {
-                *at = crate::service::moved_place(*at, from, to);
-            }
+            self.playlists_moved(|at| Some(crate::service::moved_place(at, from, to)));
             if let Some(ExportRequest::Playlist(at)) = self.export_request.as_mut() {
                 *at = crate::service::moved_place(*at, from, to);
             }
+        }
+    }
+
+    /// The playlists changed places: one was deleted, moved, or put back by Undo. `now` says where
+    /// the playlist at a place is now (`None` for the one deleted), and the name being typed
+    /// (`renaming_service`) stays its playlist's.
+    pub(crate) fn playlists_moved(&mut self, now: impl Fn(usize) -> Option<usize>) {
+        self.renaming_service = self.renaming_service.take().and_then(|(at, typed)| Some((now(at)?, typed)));
+    }
+
+    /// Opens the field that retypes the name of the header or placeholder at `at` in the playlist in
+    /// front.
+    pub fn rename_item(&mut self, at: usize) {
+        let front = self.services.front();
+        if let (Some(uid), Some(item)) = (front.uids().get(at), front.items.get(at)) {
+            self.renaming_header = Some((*uid, item.title().to_owned()));
+            self.rename_started = true;
+        }
+    }
+
+    /// Keeps a song's or a header's name being typed, as a click elsewhere does, once a command has
+    /// chosen another song or brought another playlist to the front: its field is gone, and what was
+    /// typed must not become the name of the one there now.
+    fn keep_names_left(&mut self, show: &Show) {
+        // The field of one just begun hasn't been drawn, nor its song chosen yet.
+        if self.rename_started {
+            return;
+        }
+        let chosen = show.presentations().get(show.selected()).map(|song| song.id);
+        if let Some((id, typed)) = self.renaming_song.take_if(|(id, _)| chosen != Some(*id))
+            && let Some(at) = show.presentations().iter().position(|song| song.id == id)
+            && !typed.trim().is_empty()
+            && typed.trim() != show.presentations()[at].title
+        {
+            self.pending_title = Some((at, typed.trim().to_owned()));
+        }
+        let front = self.services.front();
+        if let Some((uid, typed)) = self.renaming_header.take_if(|(uid, _)| front.place_of_uid(*uid).is_none()) {
+            self.services.rename_header(uid, &typed);
         }
     }
 
@@ -4415,7 +4449,6 @@ impl HomeState {
         }
         self.slides_top = self.slides_top.and_then(|(top, into)| Some((now(top)?, into)));
         self.slides_hold = self.slides_hold.and_then(|(top, into, passes)| Some((now(top)?, into, passes)));
-        self.renaming_header = self.renaming_header.take().and_then(|(place, name)| Some((now(place)?, name)));
         self.version_switch.items_moved(&now);
     }
 
@@ -5006,6 +5039,7 @@ pub fn home_ui(
         egui::DragAndDrop::clear_payload(ui.ctx());
     }
     crate::quick_help::set_on(ui.ctx(), state.quick_help);
+    state.keep_names_left(show);
     state.ndi_media_tiles.clear();
     state.visible_capture_cards.clear();
     state.ndi_media_discovery = false;
@@ -14998,7 +15032,7 @@ mod tests {
         let mut state = HomeState {
             picked_slides: vec![SlideRef { presentation: 1, slide: 0 }],
             picking: Picking::Slides,
-            renaming_song: Some("Two".to_owned()),
+            renaming_song: Some((show.presentations()[1].id, "Two".to_owned())),
             rename_started: true,
             ..HomeState::default()
         };
@@ -19964,7 +19998,8 @@ mod tests {
         assert_eq!(takes(&props_open(&["Logo"], 0)), [true; 4]);
         assert_eq!(takes(&HomeState::default()), [false; 4]);
         assert_eq!(takes(&HomeState { bible_open: true, ..HomeState::default() }), [false; 4]);
-        let naming = HomeState { renaming_song: Some("Half a ti".to_owned()), ..HomeState::default() };
+        let naming =
+            HomeState { renaming_song: Some((sp_model::Uuid::nil(), "Half a ti".to_owned())), ..HomeState::default() };
         assert_eq!(takes(&naming), [false, true, true, true]);
     }
 
@@ -24653,7 +24688,7 @@ mod tests {
         assert!(!clash(&drawn));
         let asked = "Alpha was changed outside SoftPresenter.";
         state.notices.ask(crate::outside::Waiting::Song(0), asked);
-        state.renaming_song = Some("Alpha".to_owned());
+        state.renaming_song = Some((show.presentations()[0].id, "Alpha".to_owned()));
         let busy = found_step(&ctx, &mut show, &mut state, vec![], time + 0.01, &mut commands);
         assert!(!clash(&busy));
         let middle = left + 20.0..1280.0 - crate::studio::RIGHT_WIDTH - 20.0;

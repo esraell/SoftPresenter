@@ -3807,7 +3807,6 @@ fn add_to_playlist_menu(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, c
         ui.close();
     }
     let Some((item, rename)) = made else { return };
-    let name = item.title().to_owned();
     // As every add: after the open item, which it becomes.
     let added = add_items(state, state.services.front_at(), vec![item]) > 0;
     if added
@@ -3815,8 +3814,7 @@ fn add_to_playlist_menu(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, c
         && let Some(at) = state.services.chosen
     {
         // A header or a placeholder is named as it is made.
-        state.renaming_header = Some((at, name));
-        state.rename_started = true;
+        state.rename_item(at);
     }
     let _ = commands;
 }
@@ -5253,7 +5251,7 @@ pub fn song_menu(
         commands.push(Command::Select(index));
         state.bible_open = false;
         state.editing = None;
-        state.renaming_song = show.presentations().get(index).map(|song| song.title.clone());
+        state.renaming_song = show.presentations().get(index).map(|song| (song.id, song.title.clone()));
         state.rename_started = true;
         ui.close();
     }
@@ -5735,11 +5733,7 @@ pub fn items_to_take_out(state: &mut HomeState) -> Vec<usize> {
 pub fn carry_out_item_ask(show: &Show, state: &mut HomeState, commands: &mut Vec<Command>, ask: ItemAsk) {
     use crate::service::Item;
     match ask {
-        ItemAsk::Rename(index) => {
-            let name = state.services.front().items.get(index).map(|item| item.title().to_owned());
-            state.renaming_header = Some((index, name.unwrap_or_default()));
-            state.rename_started = true;
-        }
+        ItemAsk::Rename(index) => state.rename_item(index),
         ItemAsk::Open(index) => {
             let Some(item) = state.services.front().items.get(index).cloned() else { return };
             state.services.chosen = Some(index);
@@ -6006,7 +6000,9 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
     let mut dropped = None;
     // The row clicked, picked out once every row is known (a Shift-click picks a run of them).
     let mut clicked = None;
-    let mut renamed: Option<Option<(usize, String)>> = None;
+    let mut renamed: Option<Option<String>> = None;
+    // The header or placeholder whose name is being typed.
+    let renaming_at = state.renaming_header.as_ref().and_then(|(uid, _)| state.services.front().place_of_uid(*uid));
     let mut rename_started = std::mem::take(&mut state.rename_started);
     // The row of the item on screen is brought into view when another item goes on screen.
     let on_screen = items.iter().enumerate().position(|(index, item)| match item {
@@ -6068,12 +6064,12 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
                     pos2(row.max.x - MORE_EDGE - MORE_BUTTON / 2.0, at.y),
                     egui::Vec2::splat(MORE_BUTTON),
                 );
-                match state.renaming_header.as_mut().filter(|(at, _)| *at == index) {
+                match state.renaming_header.as_mut().filter(|_| renaming_at == Some(index)) {
                     Some((_, typed)) => {
                         let starts = std::mem::take(&mut rename_started);
                         let look = Lettering::cap(TEXT_DIM);
                         if let Some(done) = rename_in_row(ui, typed, &look, at, more.min.x - 8.0, starts) {
-                            renamed = Some(done.map(|name| (index, name)));
+                            renamed = Some(done);
                         }
                     }
                     None => {
@@ -6139,10 +6135,7 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
                 Item::Header { .. } => continue,
             };
             let chosen = state.services.chosen == Some(index);
-            let renaming = state
-                .renaming_header
-                .as_ref()
-                .is_some_and(|(at, _)| *at == index && matches!(item, Item::Placeholder { .. }));
+            let renaming = renaming_at == Some(index) && matches!(item, Item::Placeholder { .. });
             // The version it shows in, lit while it is on screen in it.
             let version = item.show_with().and_then(|wanted| {
                 let found = state.versions.iter().find(|version| version.id == wanted.version)?;
@@ -6195,7 +6188,7 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
                 };
                 let right = more.min.x - MORE_EDGE - 14.0 - 8.0;
                 if let Some(done) = rename_in_row(ui, typed, &look, at, right, starts) {
-                    renamed = Some(done.map(|name| (index, name)));
+                    renamed = Some(done);
                 }
             }
             rows.push(response.rect);
@@ -6366,13 +6359,11 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
         }
     }
     state.rename_started = rename_started;
-    match renamed {
-        Some(Some((index, name))) => {
-            state.services.rename_header(index, &name);
-            state.renaming_header = None;
-        }
-        Some(None) => state.renaming_header = None,
-        None => {}
+    if let Some(done) = renamed
+        && let Some((uid, _)) = state.renaming_header.take()
+        && let Some(name) = done
+    {
+        state.services.rename_header(uid, &name);
     }
     // ↑ and ↓ open the item above or below, passing over headers (and items the filter hides).
     if ask.is_none() && list_keys_work(ui, state) {
@@ -13016,9 +13007,7 @@ pub mod tests {
         let placeholder = letters(items_frame(&mut state, vec![]), "Offering");
         assert_eq!(header.0, (fixed_semibold(11.5), 0.6, TEXT_DIM), "as a small capital label");
         for (at, words, before) in [(0, "WORSHIP", &header), (1, "Offering", &placeholder)] {
-            let typed = state.services.front().items[at].title().to_owned();
-            state.renaming_header = Some((at, typed));
-            state.rename_started = true;
+            state.rename_item(at);
             items_frame(&mut state, vec![]).drop_without_applying_deltas();
             same_letters(before, &letters(items_frame(&mut state, vec![]), words), words);
             items_frame(&mut state, vec![key(egui::Key::Escape)]).drop_without_applying_deltas();
