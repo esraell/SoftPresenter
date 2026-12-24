@@ -4424,6 +4424,7 @@ fn small_video(run: &Run, what: &str, file: &str) -> Option<PathBuf> {
 fn video_of_shape(run: &Run, what: &str, file: &str, filter: &str, turned: &str) -> Option<PathBuf> {
     let video = run.file(file);
     let flat = run.file(&format!("flat-{file}"));
+    // (A `scale` needs `setsar=1` after it: FFmpeg otherwise keeps the first shape by stretching the pixels.)
     let red = format!("color=red:s=320x180:r=30:d=4,{filter}");
     let coded = ["-f", "lavfi", "-i", &red, "-pix_fmt", "yuv420p", "-c:v", "libx264"];
     let made = made_with_ffmpeg(what, &flat, &coded)
@@ -4458,12 +4459,12 @@ fn a_new_upright_video_is_shown_whole_and_the_rest_fills_the_screen() {
     let Some(run) = Run::new(name) else { return };
     let mut files = Vec::new();
     for (file, filter, turned) in [
-        ("Tall.mp4", "scale=180:320", "0"),
-        ("Tall.mkv", "scale=180:320", "0"),
+        ("Tall.mp4", "scale=180:320,setsar=1", "0"),
+        ("Tall.mkv", "scale=180:320,setsar=1", "0"),
         ("Phone.mp4", "null", "90"),
         ("Wide.mp4", "null", "0"),
-        ("Square.mp4", "scale=240:240", "0"),
-        ("Lying.mp4", "scale=180:320", "90"),
+        ("Square.mp4", "scale=240:240,setsar=1", "0"),
+        ("Lying.mp4", "scale=180:320,setsar=1", "90"),
         // Stored taller than wide, and shown wide.
         ("WidePixels.mp4", "scale=180:240,setsar=2", "0"),
     ] {
@@ -4535,7 +4536,7 @@ fn an_upright_video_shown_before_the_bin_has_read_it_is_whole_from_its_first_pic
     let Some(run) = Run::new(name) else { return };
     let Some(shown) = video_of_shape(&run, name, "Slow phone.mp4", "null", "90") else { return };
     let Some(set) = video_of_shape(&run, name, "Slow set.mp4", "null", "90") else { return };
-    let Some(ffmpegs) = video_of_shape(&run, name, "Slow tall.mkv", "scale=180:320", "0") else { return };
+    let Some(ffmpegs) = video_of_shape(&run, name, "Slow tall.mkv", "scale=180:320,setsar=1", "0") else { return };
     let on_screen = run.file("on-screen.png");
     // Testing aids: SOFTPRESENTER_SLOW_PICTURES has the bin take 12 s over each video, and
     // SOFTPRESENTER_CAPTURE_OUTPUT saves the first screen's picture 7 s after the screens first drew.
