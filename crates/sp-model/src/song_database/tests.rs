@@ -159,6 +159,36 @@ fn words_of_older_versions_part_at_empty_lines_and_names_on_a_line() {
     assert_eq!(slides(&one(gap)), [("", "One\nTwo", ""), ("", "Three", "")]);
 }
 
+/// The form most songs of a real library had, brought along from the version of 2009: tables of
+/// lists before the words, an empty line first, names on lines of their own, some with a remark,
+/// and soft hyphens out of a web page.
+#[test]
+fn words_brought_along_from_2009_come_whole() {
+    let words = concat!(
+        r"{\rtf1\ansi\deff0\deftab254{\fonttbl{\f0\fnil\fcharset1 Arial;}{\f1\fnil\fcharset204 Verdana;}}",
+        r"{\colortbl\red0\green0\blue0;\red255\green0\blue0;}\paperw12240\margl1880",
+        r"{\*\pnseclvl1\pnucrm\pnstart1{\pntxta .}}{\*\pnseclvl2\pnlcltr\pnhang{\pntxtb (}{\pntxta )}}",
+        "\r\n",
+        r"\pard\li0\fi0\plain\f0\fntnamaut\par Verse 1 :\par",
+        "\r\n",
+        r"Morn\u173?ing on the wa\'adter\par   Lights \u8217?long the shore\par\par ",
+        r"Chorus (pre)\par Sing\par      \par [BRIDGE]\par\plain\f1 \'d2\'e8\'f5\'ee\par\plain\f0\par ",
+        r"Chorus (when we all sing it)\par Hey\par}"
+    );
+    assert_eq!(
+        slides(&one(words)),
+        [
+            ("Verse 1", "Morning on the water\nLights ’long the shore", ""),
+            ("Chorus (pre)", "Sing", ""),
+            ("Bridge", "Тихо", ""),
+            // Too long a remark for a name: words, and none of them lost.
+            ("Bridge", "Chorus (when we all sing it)\nHey", ""),
+        ]
+    );
+    let marked = r"{\rtf1{\pard\sdparawysiwghidden Chorus (2x)\par}{\pard Sing\par}{\pard\sdslidemarker\par}{\pard Chorus (2x)\par}}";
+    assert_eq!(slides(&one(marked)), [("Chorus (2x)", "Sing", ""), ("Chorus (2x)", "Chorus (2x)", "")]);
+}
+
 #[test]
 fn a_part_named_on_every_slide_is_one_part_and_a_long_hidden_line_is_words() {
     let song = one(rich_text(&[("Verse 1", &["A"]), ("Verse 1", &["B"]), ("Chorus", &["C"]), ("Chorus", &["C"])]));
@@ -277,6 +307,12 @@ fn only_a_number_that_looks_like_one_is_the_songs_number() {
         ("00012345", "", ""),
         ("123456789", "-1", ""),
         ("٢٢٠٢٥", "", ""),
+        // From the CCLI's own service, as the program says by the 2: short ones are numbers too.
+        ("1234", "2", "1234"),
+        ("7065049", "2", "7065049"),
+        ("", "2", ""),
+        ("123", "2", ""),
+        ("1234", "1", ""),
     ] {
         assert_eq!(song_number(reference, vendor), number, "{reference} {vendor}");
     }

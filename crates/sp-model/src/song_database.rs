@@ -181,24 +181,29 @@ fn songs_listed(songs: &[u8], until: &dyn Fn() -> bool) -> Result<HashMap<i64, D
     Ok(listed)
 }
 
-/// The song's number in the CCLI catalogue, from the two places it may be in. Programs that read
-/// these files disagree about which of the two holds it, and either may hold something else (a
-/// hymn's number in a book, 0 or 1), so only a number that looks like one is taken: 5 to 8 digits,
-/// and none at all when the two disagree.
+/// The song's number in the CCLI catalogue. `vendor_id` says where the song came from: with 2 (the
+/// CCLI's own service) `reference_number` is its number there, from four digits up. Where it says
+/// something else, either of the two may hold anything (a hymn's number in a book, 0 or 1), so
+/// only a number that looks like one is taken: 5 to 8 digits, and none when the two disagree.
 fn song_number(reference: &str, vendor: &str) -> String {
-    let looks_like_one = |said: &&str| {
-        (5..=8).contains(&said.len()) && said.bytes().all(|b| b.is_ascii_digit()) && !said.starts_with('0')
+    let one = |said: &str, shortest: usize| {
+        let said = said.trim();
+        let number = (shortest..=8).contains(&said.len()) && said.bytes().all(|b| b.is_ascii_digit());
+        (number && !said.starts_with('0')).then(|| said.to_owned())
     };
-    let one = |said: &str| Some(said.trim()).filter(looks_like_one).map(str::to_owned);
-    match (one(reference), one(vendor)) {
+    let shortest = if vendor.trim() == "2" { 4 } else { 5 };
+    match (one(reference, shortest), one(vendor, 5)) {
         (Some(a), Some(b)) if a != b => String::new(),
         (a, b) => a.or(b).unwrap_or_default(),
     }
 }
 
-/// Text as one tidy line: breaks and other signs that aren't letters as spaces, one at a time.
+/// Text as one tidy line: breaks and other signs that aren't letters as spaces, one at a time, and
+/// no soft hyphens (unseen marks of where a word may be broken, which words copied from a web page
+/// bring along: with them, the word isn't found).
 fn one_line(text: &str) -> String {
-    let spaced: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let seen = text.chars().filter(|c| *c != '\u{ad}');
+    let spaced: String = seen.map(|c| if c.is_control() { ' ' } else { c }).collect();
     spaced.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -344,7 +349,7 @@ fn parts_of(paragraphs: &[Paragraph]) -> Vec<Part> {
             }
             if !marked
                 && !named
-                && let Some(name) = part_name(&line)
+                && let Some(name) = part_line(&line)
             {
                 start_part(&mut parts, name);
                 new_slide = true;
@@ -388,6 +393,16 @@ fn start_part(parts: &mut Vec<Part>, name: String) {
 fn part_name(name: &str) -> Option<String> {
     let inside = name.trim().strip_prefix(['[', '(']).and_then(|name| name.strip_suffix([']', ')'])).unwrap_or(name);
     section_name(inside)
+}
+
+/// The name of the part a line of words without marks names: one alone on its line, or one with a
+/// short remark after it ("Chorus (pre)", "Chorus (2x)"), kept as the person wrote it.
+fn part_line(line: &str) -> Option<String> {
+    part_name(line).or_else(|| {
+        let (name, remark) = line.strip_suffix(')')?.split_once('(')?;
+        let name = section_name(name)?;
+        (remark.chars().count() <= 12).then(|| format!("{name} ({remark})"))
+    })
 }
 
 /// The two files made for tests, for other crates' tests too.
