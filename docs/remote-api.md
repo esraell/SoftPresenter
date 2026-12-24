@@ -764,7 +764,9 @@ last had, and `seq`, the last event it had, to be sent the events it missed. `pa
 name the page makes up, at most 64 characters: the same each time it connects again by itself, a
 new one when a person loads it again or asks to connect. A page disconnected at the computer while
 its network was silent never heard so; with the same `page` it is closed with 4000 when it comes
-back, for up to an hour. The answer is a snapshot, or (resuming) a change with exactly what was
+back, for up to an hour. An older connection of the same device with the same `page` is closed with
+4009, and its place is free at once: give each page or program connected at the same time a name of
+its own. The answer is a snapshot, or (resuming) a change with exactly what was
 missed.
 Commands can run and receive replies as soon as the WebSocket opens. The 10-second deadline
 for `hello` still applies, and state updates begin after it.
@@ -1252,6 +1254,7 @@ browser answers pings by itself) for 45 seconds.
 | 1001 | Remote Control was switched off | reconnect with the usual pauses |
 | 1009 | A message exceeded 64 KB | reduce the message size before retrying |
 | 4008 | Too slow to take what it was sent, silent too long, or no hello in time | reconnect and resume |
+| 4009 | The same page connected again (its `hello` had the same `page`): this is its old connection | nothing: the new one goes on |
 | 1013 | Too many pages connected | try again later |
 | 4409 | Another phone joined the room: this room phone is forgotten | say so, and offer nothing to reconnect; the person scans the room's code to join again |
 | 4410 | The room was let go at the computer (`sp remote room release`): this room phone is forgotten | say so, and offer nothing to reconnect; the room's code is on its screen again |

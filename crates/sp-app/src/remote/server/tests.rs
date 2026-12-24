@@ -767,16 +767,18 @@ fn a_page_disconnected_in_a_silence_is_told_when_it_connects_again_by_itself() {
     });
 }
 
-/// After a silence a page is listed twice for a while, its old connection not given up yet. Either
-/// row disconnects it, at once: left connected, it would stop at its next lost signal. Other pages
-/// of the device stay.
+/// A page that connects again by itself takes its old connection's place at once, however often a
+/// phone is locked and unlocked with nothing heard of its old connections. Another tab of the device,
+/// a page that gives no name, and another device giving the same name all stay.
 #[test]
-fn disconnecting_a_page_listed_twice_closes_both_its_connections() {
-    let test = start_test("listed-twice");
-    let token = test.token();
+fn a_page_that_connects_again_takes_its_old_connections_place() {
+    let test = start_test("again");
+    let (token, other_token) = (test.token(), test.token());
+    let device = |token: &str| test.shared.store.lock().unwrap().device_of(token).expect("remembered").id.clone();
+    assert_ne!(device(&token), device(&other_token));
     test.runtime.block_on(async {
-        let hello = async |page: Option<&str>| {
-            let mut socket = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let hello = async |token: &str, page: Option<&str>| {
+            let mut socket = test.socket(token, Some(&test.origin())).await.expect("connected");
             let mut hello = serde_json::json!({"type": "hello"});
             if let Some(page) = page {
                 hello["page"] = page.into();
@@ -785,26 +787,38 @@ fn disconnecting_a_page_listed_twice_closes_both_its_connections() {
             assert_eq!(next_json(&mut socket).await["type"], "snapshot");
             socket
         };
-        let mut old = hello(Some("one")).await;
-        let row = test.shared.pages()[0].id;
-        let mut live = hello(Some("one")).await;
-        let (mut two, mut unnamed) = (hello(Some("two")).await, hello(None).await);
-        test.shared.disconnect(row);
-        for page in [&mut live, &mut old] {
-            assert_eq!(closed_with(page).await, Some(close::DISCONNECTED));
-            // Its answer to that goes out as it reads on.
-            let _ = page.next().await;
+        let (mut tab, mut unnamed) = (hello(&token, Some("two")).await, hello(&token, None).await);
+        let mut other = hello(&other_token, Some("one")).await;
+        // More of them than a device may have pages. None is read, as a locked phone reads none.
+        let mut old = Vec::new();
+        for _ in 0..=MOST_PAGES_A_DEVICE {
+            old.push(hello(&token, Some("one")).await);
+            assert_eq!(test.shared.pages().len(), 4, "listed once");
+            assert_eq!(test.shared.pages.lock().unwrap().len(), 4, "its old place is free at once");
         }
-        for page in [&mut two, &mut unnamed] {
+        let mut live = old.pop().expect("the last");
+        for page in &mut old {
+            assert_eq!(closed_with(page).await, Some(close::REPLACED));
+        }
+        for page in [&mut live, &mut tab, &mut unnamed, &mut other] {
             let status = serde_json::json!({"type": "command", "id": 1, "args": ["status"]});
             page.send(tungstenite::Message::text(status.to_string())).await.expect("sent");
             assert_eq!(next_json(page).await["reply"]["ok"], true);
         }
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert_eq!(test.shared.pages().len(), 2);
-        // Connect Again: a new name, let in and left in.
-        let mut again = hello(Some("three")).await;
-        assert!(tokio::time::timeout(Duration::from_millis(300), closed_with(&mut again)).await.is_err());
+        // No name is none, not one that pages share.
+        let mut nameless = hello(&other_token, Some("")).await;
+        let _second = hello(&other_token, Some("")).await;
+        assert!(tokio::time::timeout(Duration::from_millis(300), closed_with(&mut nameless)).await.is_err());
+        // Disconnected at the computer, the page is gone, and its tab stays.
+        let whose = device(&token);
+        let row = |name: &str| {
+            let pages = test.shared.pages.lock().unwrap();
+            let of = |c: &&Connected| c.page.device == whose && c.called.as_deref() == Some(name);
+            pages.iter().find(of).map(|c| c.page.id)
+        };
+        test.shared.disconnect(row("one").expect("listed"));
+        assert_eq!(closed_with(&mut live).await, Some(close::DISCONNECTED));
+        assert!(row("two").is_some());
     });
 }
 
