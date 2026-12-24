@@ -522,6 +522,11 @@ fn place(clock: f64, seeking: Option<Seeking>, now: Instant) -> f64 {
     if reached || since >= SEEK_LANDS_WITHIN { clock } else { to }
 }
 
+/// The output macOS sends sound to now, by the system's number for it; `None` when there is none.
+pub(crate) fn default_sound_output() -> Option<u32> {
+    output::default_output().ok()
+}
+
 /// A video with sound (or an audio track) that has waited this long for its output says so in
 /// the log.
 const SAY_WAITING_AFTER: Duration = Duration::from_secs(2);

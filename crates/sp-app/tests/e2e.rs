@@ -3141,12 +3141,16 @@ fn filled(status: &Value) -> [bool; 6] {
 /// machines have none); any other refusal fails the test.
 fn play_or_skip(copy: &Copy, track: &str, what: &str) -> bool {
     let reply = copy.sp(&["audio", "play", track]);
-    if reply.ok {
-        return true;
-    }
+    // With none, the track waits for one, and the reply says so.
     if reply.text.contains("sound output") {
         say_skipped(what, &format!("this computer has no sound output ({})", reply.text));
+        if reply.ok {
+            copy.ok(&["audio", "stop"]);
+        }
         return false;
+    }
+    if reply.ok {
+        return true;
     }
     panic!("audio play {track} was refused: {}{}", reply.text, copy.run.context());
 }

@@ -1160,7 +1160,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   both go by starts with that picture put out for the screens, so the pictures after it each wait
   for their time instead of going out together, most of them never shown. FFmpeg decodes
   the sound at the sound output's own sample rate, so it keeps in step with the pictures
-  on computers whose sound output runs at 44.1 kHz or another rate. Until the first
+  on computers whose sound output runs at 44.1 kHz or another rate. What plays through the app's
+  own sound output (audio, live NDI sound, and the videos FFmpeg plays) follows the computer's:
+  when another is chosen, or the one in use goes away, the sound goes on through the present one
+  (`Keeper` in `sound.rs`), a video's still with its pictures. Until the first
   picture of a video behind the words
   has come, the screens keep what they showed, the video that played before still playing; then
   they go to the new one by the media's transition. They keep it for ten seconds at most: a
@@ -1698,6 +1701,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   A jump is heard within about 50 ms. Each minute something plays, the log says how many 5 ms
   blocks went short because decoding fell behind (0 is right) and the least sound that was
   ready ahead (`[audio] last minute: …`).
+  While the computer has no sound output at all (the TV or the mixer is off), a track waits where
+  it is, a notice says so after two seconds, and once there is one the track goes on from there
+  and the notice goes. The log's `[sound]` lines name each output as it is opened.
 - **Stage**: Edit layouts… sits at the right of the heading. With more than one stage screen,
   the chooser starts on All stage screens and can be set to one screen. Layouts are shown two
   across, each with its name, a lamp and a picture of what the stage would show now. The layout

@@ -200,6 +200,7 @@
   "tools.audio.track_name": "Pista",
   "tools.audio.no_output": "No se pudo abrir la salida de sonido del ordenador: {error}",
   "tools.audio.no_output.none": "No hay salida de sonido.",
+  "tools.audio.no_output.waiting": "Este ordenador no tiene ahora ninguna salida de sonido. El audio seguirá en cuanto tenga una.",
   "tools.audio.not_opened": "No se pudo abrir {name}: {error}",
   "tools.audio.not_playable": "{name} no es un audio que SoftPresenter pueda reproducir ({error}).",
   "tools.audio.not_saved": "No se pudo guardar la lista de audio: {error}",

@@ -1908,7 +1908,7 @@ fn sound_may_start(picture_out: bool, waited: Duration) -> bool {
 }
 
 /// What the sound output plays: the decoded sound, as it comes. It plays silence and takes
-/// nothing until the run's first picture is out (see [`sound_may_start`]), nor while a broken
+/// nothing until the run's first picture is out (see [`sound_may_start`]), nor while a lost
 /// output's gap is let go (see [`crate::sound::catching_up`]), then starts the clock
 /// with its first sample, and plays silence for a moment if FFmpeg falls behind. That silence
 /// is made up for: as much of the sound that comes after it is skipped, so the sound is where
@@ -3750,7 +3750,7 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
     let sound_opened = asked_at.elapsed();
     tell(told, |told| {
         told.info = Some(info);
-        told.sound_output = direct.stream.is_some();
+        told.sound_output = direct.stream.as_ref().is_some_and(|output| output.gone().is_none());
     });
     let (mut start, mut seeks, mut starts, mut told_seeks) = (Some(0.0), 0u64, 0u32, 0u64);
     let (mut said_opened, mut said_first, mut said_decoding) = (false, false, false);
@@ -5759,6 +5759,125 @@ mod tests {
         seen
     }
 
+    /// Plays a looping video of 4 s with sound on a computer whose sound output is `first` (or
+    /// none): what there was is gone at 1 s, the video goes round, is sought at 6 s, and another
+    /// output comes at 8 s. Its pictures keep to the computer's clock throughout.
+    fn plays_on_with_no_sound_output(test: &str, first: Option<u32>) {
+        let Some((dir, path)) = numbered_video(test, 4, Some(4), false) else { return };
+        let outputs = crate::sound::tests::Fake::default();
+        outputs.change(first, None);
+        let stop = AtomicBool::new(false);
+        let (asks, asked) = std::sync::mpsc::channel();
+        let (going, gone) = std::sync::mpsc::channel::<()>();
+        let (told, slot): (Arc<Mutex<Told>>, Arc<Mutex<Slot>>) = Default::default();
+        let (came, pace): (Arc<OnceLock<Instant>>, Arc<crate::pace::Pace>) = Default::default();
+        let opening = Opening {
+            path: path.clone(),
+            planes: false,
+            hardware: None,
+            begin: Begin { looping: true, ..Default::default() },
+            wait: Duration::ZERO,
+            slot: slot.clone(),
+            first: came.clone(),
+            pace: pace.clone(),
+        };
+        let mut player = Player {
+            looping: true,
+            paused: true,
+            seeks: 0,
+            sought: 0.0,
+            told: told.clone(),
+            slot,
+            first: came,
+            pace,
+            asks: Some(asks),
+            gone,
+        };
+        let (seen, sought_at, by_first, by_second, still_gone) = std::thread::scope(|scope| {
+            scope.spawn(|| outputs.play_on(&stop));
+            let stand_in = outputs.clone();
+            scope.spawn(move || {
+                let _going = going;
+                crate::sound::tests::STAND_IN.set(Some(stand_in));
+                play_on_this_thread(opening, &asked, &told);
+            });
+            let frames = player.frames();
+            player.play();
+            let (mut lost, mut sought, mut back) = (false, None, false);
+            let seen = watch(Duration::from_secs(10), |at| {
+                if !lost && at >= Duration::from_secs(1) {
+                    outputs.change(None, first);
+                    lost = true;
+                }
+                if sought.is_none() && at >= Duration::from_secs(6) {
+                    player.seek(1.0);
+                    sought = Some(at);
+                }
+                if !back && at >= Duration::from_secs(8) {
+                    outputs.change(Some(2), None);
+                    back = true;
+                }
+                (player.position(), frames.next())
+            });
+            let still_gone = player.told(|told| told.problem.clone());
+            drop(player);
+            stop.store(true, Ordering::Relaxed);
+            (seen, sought.unwrap(), outputs.played(1), outputs.played(2), still_gone)
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(still_gone, None);
+        assert_eq!(by_first > 0, first.is_some(), "the output it began with took its sound");
+        assert!(by_second > 24_000, "the output that came later plays it: {by_second} frames");
+        let pictures = &seen.pictures;
+        assert!(pictures.len() > 200, "it played: {} pictures", pictures.len());
+        // Never standing: neither as the output went, nor going round, nor as the next came. The
+        // seek starts FFmpeg again, which takes a moment.
+        for two in pictures.windows(2) {
+            let most = if two[1].0 > sought_at && two[0].0 <= sought_at + Duration::from_millis(100) {
+                GO_ROUND_HOLD
+            } else {
+                Duration::from_millis(300)
+            };
+            assert!(
+                two[1].0 - two[0].0 < most,
+                "it stood on picture {} from {:?} to {:?}",
+                two[0].1,
+                two[0].0,
+                two[1].0
+            );
+        }
+        // And at the pace of the clock, before the seek and after it.
+        let (before, after): (Vec<_>, Vec<_>) =
+            pictures.iter().copied().partition(|(at, _)| *at <= sought_at + Duration::from_millis(100));
+        let before: Vec<_> = before.into_iter().filter(|(at, _)| *at <= sought_at).collect();
+        assert!(after[0].1.abs_diff(30) <= 3, "it went to 1 s: picture {}", after[0].1);
+        for (what, pictures) in [("before the seek", before), ("after the seek", after)] {
+            let (began, from) = pictures[0];
+            for (at, number) in &pictures {
+                let due = f64::from(from) / 30.0 + (*at - began).as_secs_f64();
+                let off = (f64::from(*number) / 30.0 - due).rem_euclid(4.0);
+                let off = off.min(4.0 - off);
+                assert!(off < 0.25, "{what}, picture {number} came {off:.2} s off the clock, at {at:?}");
+            }
+        }
+    }
+
+    /// A video keeps playing by the computer's clock while there is no sound output: its pictures
+    /// don't wait for a sound card that isn't there, whatever is asked of it meanwhile, and its
+    /// sound joins in when an output comes. Here it is opened with none.
+    #[test]
+    fn a_video_opened_with_no_sound_output_plays_on_by_the_clock() {
+        plays_on_with_no_sound_output("no-output", None);
+    }
+
+    /// The same for one whose output goes away while it plays. (It stood on its first picture
+    /// from the next seek on: its clock starts with its sound, which nothing took.)
+    #[test]
+    fn a_video_whose_sound_output_goes_away_plays_on_by_the_clock() {
+        plays_on_with_no_sound_output("output-gone", Some(1));
+    }
+
     /// The longest a looping video's last picture may stay up while its next pass is started
     /// afresh. Measured on a Mac mini (M4 Pro, FFmpeg 8.1) busy with other builds: 31 to 65 ms
     /// for these small videos, against 29 to 40 ms between two pictures FFmpeg takes round by
@@ -6704,7 +6823,7 @@ mod tests {
     }
 
     /// A run's sound that hasn't begun doesn't begin while what a broken sound output missed
-    /// is let go (Linux, `sound::catching_up`): that is let go unheard, and the run's first
+    /// is let go (`sound::catching_up`): that is let go unheard, and the run's first
     /// sample and its clock would go with it. It begins with the stream that plays on; a run
     /// already playing is taken on through the gap, as its pictures were.
     #[test]

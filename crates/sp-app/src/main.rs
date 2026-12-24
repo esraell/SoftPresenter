@@ -7444,6 +7444,8 @@ impl App {
                         state.notices.trouble(problem);
                     }
                 }
+                audio::Event::NoOutput { problem } => state.notices.lasting_trouble(problem),
+                audio::Event::OutputBack { problem } => state.notices.withdraw(&problem),
             }
         }
         // What follows the track heard.
@@ -19263,6 +19265,7 @@ fn main() -> ExitCode {
     let to_documents = if options.list_displays { Vec::new() } else { library_folder::move_to_documents() };
     start_steps::mark("library moved");
     applog::start();
+    sp_video::sound::log_with(|line| applog::event("sound", line));
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     sp_video::web::log_rule_failures_with(|message| applog::problem("web", message));
     #[cfg(windows)]
