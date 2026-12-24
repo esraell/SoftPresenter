@@ -1682,7 +1682,7 @@ mod tests {
         let keys = |keys: &[&str]| keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
         let whole = |at: &[usize]| {
             use crate::import_report::{IntoLibrary, Whole, WholeSong};
-            let song = |at: &usize| WholeSong { at: *at, was: show.presentations()[*at].clone() };
+            let song = |at: &usize| WholeSong { at: *at, was: show.presentations()[*at].clone(), print: String::new() };
             let into = IntoLibrary { id, name: "Youth".to_owned(), made: true, songs: keys(&["b", "c"]) };
             Added::Whole(Whole { report: id, songs: at.iter().map(song).collect(), libraries: vec![into] })
         };

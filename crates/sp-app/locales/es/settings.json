@@ -361,6 +361,7 @@
   "settings.import_report.check": ["{n} diapositiva marcada para revisar", "{n} diapositivas marcadas para revisar"],
   "settings.import_report.wordless": "partes sin letra: {list}",
   "settings.import_report.stays.changed": "cambiada desde entonces",
+  "settings.import_report.stays.file": "no se puede borrar su archivo ({error})",
   "settings.import_report.stays.open": "abierta en un editor",
   "settings.import_report.stays.on_screen": "en las pantallas",
   "settings.import_report.stays.playlist": "en la lista {name}",

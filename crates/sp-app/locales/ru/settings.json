@@ -349,6 +349,7 @@
   "settings.import_report.check": ["{n} слайд отмечен для проверки", "{n} слайда отмечены для проверки", "{n} слайдов отмечено для проверки"],
   "settings.import_report.wordless": "части без слов: {list}",
   "settings.import_report.stays.changed": "изменена с тех пор",
+  "settings.import_report.stays.file": "её файл не удаётся удалить ({error})",
   "settings.import_report.stays.open": "открыта в редакторе",
   "settings.import_report.stays.on_screen": "на экранах",
   "settings.import_report.stays.playlist": "в списке {name}",

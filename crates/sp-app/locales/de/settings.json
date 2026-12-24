@@ -349,6 +349,7 @@
   "settings.import_report.check": ["{n} Folie zum Prüfen markiert", "{n} Folien zum Prüfen markiert"],
   "settings.import_report.wordless": "Teile ohne Text: {list}",
   "settings.import_report.stays.changed": "seitdem geändert",
+  "settings.import_report.stays.file": "die Datei lässt sich nicht löschen ({error})",
   "settings.import_report.stays.open": "in einem Editor geöffnet",
   "settings.import_report.stays.on_screen": "auf den Bildschirmen",
   "settings.import_report.stays.playlist": "im Ablauf {name}",

@@ -349,6 +349,7 @@
   "settings.import_report.check": ["{n} слайд позначено для перевірки", "{n} слайди позначено для перевірки", "{n} слайдів позначено для перевірки"],
   "settings.import_report.wordless": "частини без слів: {list}",
   "settings.import_report.stays.changed": "змінена відтоді",
+  "settings.import_report.stays.file": "її файл не вдається видалити ({error})",
   "settings.import_report.stays.open": "відкрита в редакторі",
   "settings.import_report.stays.on_screen": "на екранах",
   "settings.import_report.stays.playlist": "у списку {name}",

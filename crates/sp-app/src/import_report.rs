@@ -110,6 +110,8 @@ pub struct Stayed {
 pub enum Stays {
     /// Somebody changed it since, in the app or in its file.
     Changed,
+    /// Its file can't be deleted: what the system says.
+    File(String),
     /// It is open in an editor.
     Open,
     OnScreen,
@@ -419,6 +421,15 @@ impl Report {
         self.back = Some(Back { when, taken: all, stayed });
     }
 
+    /// Notes that these, said to be taken back, stay after all.
+    pub fn stayed_after_all(&mut self, stayed: &[Stayed]) {
+        let Some(back) = &mut self.back else { return };
+        let ids: HashSet<Uuid> = stayed.iter().map(|song| song.id).collect();
+        back.taken.retain(|id| !ids.contains(id));
+        back.stayed.retain(|song| !ids.contains(&song.id));
+        back.stayed.extend_from_slice(stayed);
+    }
+
     /// Notes that these are in the library again (Redo).
     pub fn put_back(&mut self, songs: &[Uuid]) {
         let songs: HashSet<Uuid> = songs.iter().copied().collect();
@@ -476,6 +487,11 @@ impl Stays {
     pub fn words(&self) -> String {
         match self {
             Stays::Changed => t("settings.import_report.stays.changed", "changed since").to_owned(),
+            Stays::File(error) => tf(
+                "settings.import_report.stays.file",
+                "its file can\u{2019}t be deleted ({error})",
+                &[("error", error)],
+            ),
             Stays::Open => t("settings.import_report.stays.open", "open in an editor").to_owned(),
             Stays::OnScreen => t("settings.import_report.stays.on_screen", "on the screens").to_owned(),
             Stays::Playlist(name) => {
@@ -625,6 +641,9 @@ pub struct WholeSong {
     /// Its place among the app's songs.
     pub at: usize,
     pub was: Arc<Presentation>,
+    /// The print the import wrote its file with ([`Came::print`]), where the file was looked at and
+    /// found to have it still; else empty.
+    pub print: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -871,7 +890,7 @@ pub(crate) mod tests {
         youth.songs = state.song_keys[1..].to_vec();
         let whole = Whole {
             report: Uuid::new_v4(),
-            songs: (1..songs.len()).map(|at| WholeSong { at, was: songs[at].clone() }).collect(),
+            songs: (1..songs.len()).map(|at| WholeSong { at, was: songs[at].clone(), print: String::new() }).collect(),
             libraries: vec![IntoLibrary {
                 id: youth.id,
                 name: youth.name.clone(),
@@ -1053,6 +1072,14 @@ pub(crate) mod tests {
             report.taken_back(1_766_500_200, &ids[3..], Vec::new());
             assert_eq!(report.back.as_ref().map(|back| back.taken.len()), Some(4));
             assert!(!report.can_go_back());
+            // The file of one couldn't be deleted after all.
+            let why = Stays::File("in use".to_owned());
+            report.stayed_after_all(&[Stayed { id: ids[1], title: "Lantern".to_owned(), why }]);
+            assert!(report.can_go_back(), "it may go another time");
+            let parts = report.parts();
+            assert!(parts[0].said.ends_with("3 songs."), "{parts:?}");
+            let lantern = ("Lantern".to_owned(), "its file can\u{2019}t be deleted (in use)".to_owned());
+            assert_eq!(parts[1].names, [lantern]);
             // Redo puts them back.
             report.put_back(&ids);
             assert!(report.back.is_none() && report.can_go_back());
