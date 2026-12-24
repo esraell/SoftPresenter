@@ -22,6 +22,8 @@ const LISTS: &str = "Playlists";
 /// The folders in it that are the library: the rest (its pictures, what somebody put beside them)
 /// is looked through as any folder is.
 pub const OWN: &[&str] = &[SONGS, LISTS];
+/// The file of its playlists, as it is said.
+pub const LISTS_FILE: &str = "Playlists/Library";
 /// The files in `Playlists`: of the playlists, and of its lists of pictures and videos and of
 /// sounds, which are only counted.
 const PLAYLISTS: &str = "Library";
@@ -196,7 +198,7 @@ fn playlists(folder: &Path, until: &dyn Fn() -> bool, songs: &[ProSongKnown], ea
             lists.playlists.into_iter().for_each(|list| each(Carried::Playlist(list)));
             lists.left.into_iter().for_each(|left| each(Carried::Left(left)));
         }
-        Err(why) => each(Carried::Said(Said::PlaylistsUnread { file: format!("{LISTS}/{PLAYLISTS}"), why })),
+        Err(why) => each(Carried::Said(Said::PlaylistsUnread { file: LISTS_FILE.to_owned(), why })),
     }
     for (file, kind) in OTHER_LISTS {
         let behind = match read(file) {

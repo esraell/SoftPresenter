@@ -18,6 +18,7 @@
 //! the operator ticks some and imports them (`find_songs_cli`), each through the import's own
 //! path, a songbook into a library of its name, with only its new songs.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -26,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use sp_model::carried::{Carried, LeftBehind, LeftKind};
+use sp_model::carried::{Carried, LeftBehind, LeftKind, NotRead, Said};
 use sp_model::{NoWords, Presentation, Uuid};
 
 use crate::i18n::{count, t, tf, tn};
@@ -41,16 +42,20 @@ pub const MOST_DEPTH: usize = 8;
 pub const MOST_ENTRIES: usize = 200_000;
 /// How long a search looks, at most.
 pub const MOST_TIME: Duration = Duration::from_secs(90);
+/// How many bytes the playlists of all the libraries a search finds may hold together, at most.
+pub const MOST_LISTS: usize = 64 * 1024 * 1024;
 
 /// How far a search goes: how many files and folders it looks at, and for how long, at most.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub entries: usize,
     pub time: Duration,
+    /// How many bytes the playlists of all it finds may hold.
+    pub lists: usize,
 }
 
 impl Limits {
-    pub const NORMAL: Limits = Limits { entries: MOST_ENTRIES, time: MOST_TIME };
+    pub const NORMAL: Limits = Limits { entries: MOST_ENTRIES, time: MOST_TIME, lists: MOST_LISTS };
 }
 
 /// How a search ended.
@@ -819,6 +824,8 @@ struct Walk<'a> {
     walked: HashSet<PathBuf>,
     /// The folders listed as one library, so a folder added inside one isn't listed again.
     libraries: Vec<PathBuf>,
+    /// The room the playlists found so far take, over all the libraries.
+    lists: RefCell<Room>,
     /// Each folder's look takes this much longer (`SOFTPRESENTER_FIND_SONGS_SLOW`).
     slow: Duration,
     marks: fn(&std::fs::DirEntry) -> Marks,
@@ -862,6 +869,7 @@ impl<'a> Walk<'a> {
             entries: 0,
             walked: HashSet::new(),
             libraries: Vec::new(),
+            lists: RefCell::new(Room::for_lists(limits.lists)),
             slow: slow(),
             marks,
             survey: which_library::Survey::default(),
@@ -991,7 +999,7 @@ impl<'a> Walk<'a> {
                     |entry: &&std::fs::DirEntry| own.iter().any(|own| entry.file_name().eq_ignore_ascii_case(own));
                 self.libraries.extend(entries.iter().filter(its).map(std::fs::DirEntry::path));
             }
-            if let Ok(mut source) = library_source(dir, at, Kind::Folder, self.known, &|| self.cut()) {
+            if let Ok(mut source) = library_source(dir, at, Kind::Folder, self.known, &self.lists, &|| self.cut()) {
                 self.say_older(&mut source, dir);
                 self.say(Found::Source(Box::new(source)));
             }
@@ -1094,7 +1102,7 @@ impl<'a> Walk<'a> {
         // and nothing of it is listed.
         let until = || self.cut();
         for book in books {
-            let Ok(sources) = songbook_sources(&book, at, self.known, &until) else { return Ok(()) };
+            let Ok(sources) = songbook_sources(&book, at, self.known, &self.lists, &until) else { return Ok(()) };
             for source in sources {
                 self.say(Found::Source(Box::new(source)));
             }
@@ -1287,9 +1295,15 @@ fn listed_unread(path: &Path) -> bool {
 /// The sources in a songbook file, read through the import's own reader: one for each songbook
 /// in it (a database holds several), or one saying why it couldn't be read. `Cut` when `until`
 /// said to stop part way.
-fn songbook_sources(path: &Path, place: &Where, known: &Known, until: &dyn Fn() -> bool) -> Result<Vec<Source>, Cut> {
+fn songbook_sources(
+    path: &Path,
+    place: &Where,
+    known: &Known,
+    lists: &RefCell<Room>,
+    until: &dyn Fn() -> bool,
+) -> Result<Vec<Source>, Cut> {
     if load::song_pair::is_one(path) {
-        return library_source(path, place, Kind::Database, known, until).map(|source| vec![source]);
+        return library_source(path, place, Kind::Database, known, lists, until).map(|source| vec![source]);
     }
     let file_name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     // Songs naming no songbook are named after the file: SoftProjector's own database's are its
@@ -1358,12 +1372,14 @@ fn songbook_sources(path: &Path, place: &Where, known: &Known, until: &dyn Fn() 
 }
 
 /// Another program's library, the file or folder at `path`, read as [`songbook_sources`] reads a
-/// songbook, with the songs that can't come and why.
+/// songbook, with the songs that can't come and why. Its playlists are kept when `lists` has room
+/// for them all; when it hasn't, none is, and that is said.
 fn library_source(
     path: &Path,
     place: &Where,
     kind: Kind,
     known: &Known,
+    lists: &RefCell<Room>,
     until: &dyn Fn() -> bool,
 ) -> Result<Source, Cut> {
     let mut counted = Counted::default();
@@ -1371,6 +1387,7 @@ fn library_source(
     // Its songs by their keys there, for its playlists, which come after them.
     let mut keys: HashMap<String, u64> = HashMap::new();
     let (mut playlists, mut left): (Vec<playlists_in::Found>, Vec<LeftBehind>) = Default::default();
+    let (before, mut full) = (lists.borrow().held(), false);
     let read = load::library::read_each(path, until, &mut |carried| match carried {
         Carried::Song(stored) => match stored.song {
             Ok(song) => {
@@ -1383,7 +1400,16 @@ fn library_source(
             }
         },
         Carried::Said(what) => said.push(what),
-        Carried::Playlist(list) => playlists.push(found_playlist(list, &keys, &counted)),
+        Carried::Playlist(_) if full => {}
+        Carried::Playlist(list) => {
+            let found = found_playlist(list, &keys, &counted);
+            if lists.borrow_mut().takes(playlists_in::held(&found)) {
+                playlists.push(found);
+            } else {
+                full = true;
+                playlists = Vec::new();
+            }
+        }
         Carried::Left(behind) => left.push(behind),
         // Not taken in yet: the report says how many there are.
         Carried::Media(file) => leave(&mut left, LeftKind::Media, file.name),
@@ -1391,6 +1417,11 @@ fn library_source(
     });
     if until() {
         return Err(Cut);
+    }
+    if full {
+        lists.borrow_mut().back_to(before);
+        let why = NotRead::Reader(sp_model::Reason::PlaylistsTooLarge);
+        said.push(Said::PlaylistsUnread { file: load::library::lists_file(path), why });
     }
     let why = match read {
         Err(refused) => Some(refused.why),
@@ -2653,6 +2684,35 @@ pub(crate) mod tests {
         assert_eq!(went, [1]);
     }
 
+    /// However many libraries lie about, their playlists together keep within the search's room.
+    #[test]
+    fn the_playlists_of_all_the_libraries_found_share_one_room() {
+        let tree = Tree::new("lists-room");
+        let names = ["First", "Other", "Third"];
+        for name in names {
+            let list = format!("{name}\n{}{}|{name}\n", load::library::made_up::PLAYLIST, "Sunday ".repeat(100));
+            tree.write(&format!("{name}/{}", load::library::made_up::LIST), list.as_bytes());
+        }
+        let found = |lists: usize| {
+            let limits = Limits { lists, ..Limits::NORMAL };
+            listen(&search_within(no_stop(), at(&tree, &names), limits, || {})).0
+        };
+        let all = found(MOST_LISTS);
+        let sizes: Vec<usize> = all.iter().map(|source| playlists_in::held(&source.playlists[0])).collect();
+        assert!(sizes.len() == 3 && sizes[0] > 700, "the names count: {sizes:?}");
+        // Each has room by itself, and two together.
+        let few = found(sizes.iter().sum::<usize>() - 1);
+        let kept: usize = few.iter().map(|source| source.playlists.len()).sum();
+        assert_eq!(kept, 2);
+        for source in &few {
+            let unread = matches!(
+                source.said.as_slice(),
+                [Said::PlaylistsUnread { why: NotRead::Reader(sp_model::Reason::PlaylistsTooLarge), .. }]
+            );
+            assert_eq!((source.fresh(), unread), (1, source.playlists.is_empty()), "its song comes all the same");
+        }
+    }
+
     #[test]
     fn a_library_whose_titles_may_be_wrong_shows_one_on_its_row_and_never_in_the_log() {
         use sp_model::older_song_database_example::{Song, files};
@@ -3170,7 +3230,8 @@ pub(crate) mod tests {
             asked.set(asked.get() + 1);
             asked.get() > 10
         };
-        assert_eq!(songbook_sources(&book, &place, &known, &until), Err(Cut));
+        let lists = RefCell::new(Room::for_lists(MOST_LISTS));
+        assert_eq!(songbook_sources(&book, &place, &known, &lists, &until), Err(Cut));
         assert!(asked.get() < 20, "it stopped within a few songs, not after {} of them", asked.get());
         asked.set(0);
         let files: Vec<PathBuf> = (0..40).map(|n| tree.0.join(format!("Folder/Song {n}.cho"))).collect();
@@ -3185,7 +3246,7 @@ pub(crate) mod tests {
         assert_eq!(cut, Err(Cut));
         assert!(asked.get() < 20, "{}", asked.get());
         // Unstopped, both are read whole.
-        let whole = songbook_sources(&book, &place, &known, &|| false).unwrap();
+        let whole = songbook_sources(&book, &place, &known, &lists, &|| false).unwrap();
         assert_eq!(whole[0].songs, 2000);
         let whole = folder_source(&tree.0.join("Folder"), &place, lyrics(files), &known, &|| false);
         assert_eq!(whole.unwrap().unwrap().songs, 40);
