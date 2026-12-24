@@ -258,7 +258,7 @@ pub(crate) struct Seen<'a> {
     themes: &'a [sp_model::Theme],
     bin: &'a [MediaItem],
     live: Option<usize>,
-    /// The picture asked for that is still being read (`App::picture_waited_for`).
+    /// The picture asked for that is still being read (`HomeState::asked_picture`).
     waited: Option<usize>,
     /// The player's own state (`Player::playing`), not the tab's copy, which is brought up to
     /// date only each tick: a second `audio pause on` sent at once is told "already".
@@ -328,7 +328,7 @@ impl<'a> Seen<'a> {
             themes: &app.themes,
             bin: app.show.media(),
             live: app.show.live_media(),
-            waited: app.picture_waited_for(),
+            waited: app.asked_picture_at(),
             playing: app.player.playing(),
             here: app.only_at_the_computer(crate::remote::policy::AtComputer::FollowFolder),
             videos: Videos::of(app),

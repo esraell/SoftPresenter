@@ -750,6 +750,7 @@ impl crate::App {
         let state = self.running.as_ref().map(|r| &r.home_state);
         let showing =
             self.show.live_media().and_then(|at| self.show.media().get(at)).map(|item| (item.id, item.name.clone()));
+        let coming = self.media_coming().map(|item| json!({"id": item.id, "name": item.name}));
         let level = state.map_or(100, |s| s.video_level);
         let video = state.and_then(|s| s.video_live.clone());
         let set_to_go_on =
@@ -786,6 +787,7 @@ impl crate::App {
         });
         json!({
             "showing": showing.map(|(id, name)| json!({"id": id, "name": name})),
+            "coming": coming,
             "video": video,
             "ndi_muted": self.live_ndi_item().and_then(|item| item.ndi.as_ref()).map(|ndi| ndi.muted),
             "media_playlist": media_playlist,

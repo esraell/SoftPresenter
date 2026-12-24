@@ -4147,6 +4147,10 @@ impl crate::App {
             media_line.push_str(&format!(" ({} left)", crate::audio::clock(Duration::from_secs(seconds))));
         }
         lines.push(media_line);
+        let coming = self.media_coming().map(|item| item.name.clone());
+        if let Some(name) = &coming {
+            lines.push(format!("Coming on the Media layer: {name}"));
+        }
         // The Backdrop is no layer: with only it up, nothing is on screen, and it is named here.
         let backdrop = self.backdrop_status();
         if let Some((name, missing)) = &backdrop {
@@ -4314,6 +4318,9 @@ impl crate::App {
         #[cfg(target_os = "linux")]
         if let Some(sound_out) = sound_out {
             data["sound_out"] = sound_out;
+        }
+        if let Some(name) = coming {
+            data["media_coming"] = name.into();
         }
         if let Some(words) = stage_message {
             data["stage_message"] = words.into();

@@ -4011,8 +4011,7 @@ struct NextLineAt {
     words_cleared_over: Option<Uuid>,
     gone_on_from: Option<Uuid>,
     announced_last: Option<announcements::Announce>,
-    waited_for: Option<Uuid>,
-    given_up: u128,
+    asked_picture: Option<Uuid>,
     // An open picture or video that can't be shown is gone past (`App::item_refused`), and a
     // media playlist plays past those of its own: the files and the inputs that can't be shown
     // now, each as the sum of their ids (which another in place of one changes, as a count
@@ -4075,8 +4074,7 @@ impl NextLineAt {
             media: show.media().len(),
             live_media: show.live_media(),
             media_playing: state.media_playing,
-            waited_for: state.picture_waited_for,
-            given_up: ids_sum(state.pictures_given_up.iter().copied()),
+            asked_picture: state.asked_picture.as_ref().map(|asked| asked.id),
             words_cleared_over: state.words_cleared_over,
             gone_on_from: state.gone_on_from,
             announced_last: state.announced_last,
@@ -4460,10 +4458,11 @@ struct App {
     /// ready (`show_kept_ndi`), unless the item changes or goes, or something else is shown on
     /// the Media layer, or it is cleared, meanwhile.
     ndi_show_kept: Option<(Uuid, sp_model::NdiMedia)>,
-    /// A picture of the media bin asked for while it was still being read
-    /// (`without_unavailable_media`): shown once it has been (`show_kept_picture`).
-    picture_show_kept: Option<KeptPicture>,
-    /// That picture, for the reply to the command that asked for it.
+    /// The video on the Media layer whose own time in the media playlist is up, since it was opened: it
+    /// goes on without its sound until the next item is there.
+    video_had_its_time: Option<Uuid>,
+    /// The picture still being read that the command under way asked for
+    /// (`HomeState::asked_picture`), for its reply.
     picture_reply_due: Option<Uuid>,
     ndi_network: ndi_network::Check,
     ndi_media_thumbnails: std::collections::HashMap<Uuid, sp_render::Picture>,
@@ -5533,22 +5532,13 @@ impl App {
             }
             return Err(why);
         };
-        self.media_cycle = Some(MediaCycle {
-            playlist: id,
-            at: 0,
-            since: Instant::now(),
-            shown: first,
-            had_others: None,
-            video_time: media::VideoTime::default(),
-        });
         self.cycle_failed = 0;
         if let Some(running) = self.running.as_mut() {
             running.home_state.media_playing = Some(id);
             running.home_window.request_redraw();
         }
         applog::event("media", &format!("playing media playlist {id}"));
-        self.apply(vec![Command::ShowMedia(first)]);
-        self.read_ahead_in_cycle();
+        self.go_on_in_cycle(id, 0, first);
         Ok(())
     }
 
@@ -5667,17 +5657,18 @@ impl App {
     ///
     /// An NDI source asked for while the app makes NDI ready by itself is kept instead, and shown
     /// once NDI is ready (`ndi_show_kept`); a later Show on the Media layer, or a clear of it, lets
-    /// it go. So is a picture still being read (`picture_show_kept`), which is read next: the
-    /// screens keep what they show until it is there, and if it can't be read.
+    /// it go. So is a picture still being read (`HomeState::asked_picture`), which is read next: what
+    /// is live stays live until it is there, and if it can't be read.
     fn without_unavailable_media(&mut self, commands: Vec<Command>) -> Vec<Command> {
         let Some(running) = self.running.as_mut() else { return commands };
+        let mut asked = running.home_state.asked_picture.take();
+        let told = asked.as_ref().and_then(|asked| asked.wait.notice.clone());
         let state = &running.home_state;
         let mut refused = None;
         let mut look_at = None;
         let mut ndi_kept = self.ndi_show_kept.take();
         let mut keeping = None;
         let live = self.show.live_media();
-        let mut picture_kept = self.picture_show_kept.take();
         let mut waits_for = None;
         // The ended video a picture waited for was to replace is still up, and what was asked for
         // instead can't be shown.
@@ -5685,11 +5676,11 @@ impl App {
         let mut kept: Vec<Command> = commands
             .into_iter()
             .filter(|command| {
-                let clear_after = picture_kept.as_ref().is_some_and(|kept| kept.clear_after);
+                let clear_after = asked.as_ref().is_some_and(|asked| asked.clear_after);
                 if lets_kept_go(command) {
                     ended_stays = false;
                     ndi_kept = None;
-                    picture_kept = None;
+                    asked = None;
                 }
                 let Command::ShowMedia(at) = command else { return true };
                 let Some(item) = self.show.media().get(*at) else { return true };
@@ -5709,7 +5700,9 @@ impl App {
                     && self.bin_pictures.small(item.id).is_none()
                     && (self.bin_pictures.reading(item.id) || self.bin_pictures.short(item.id).is_some());
                 if unread && live != Some(*at) {
-                    picture_kept = Some(KeptPicture::new(item.id, clear_after));
+                    let cycle = self.media_cycle.as_ref().filter(|cycle| cycle.shown == *at);
+                    asked =
+                        Some(video_wait::AskedPicture::new(item.id, clear_after, cycle.map(|cycle| cycle.playlist)));
                     waits_for = Some((item.id, item.name.clone(), item.path.clone()));
                     return false;
                 }
@@ -5733,7 +5726,15 @@ impl App {
             running.home_window.request_redraw();
         }
         self.ndi_show_kept = ndi_kept;
-        let waits_for = waits_for.filter(|(id, ..)| picture_kept.as_ref().is_some_and(|kept| kept.id == *id));
+        // The one before it isn't to go up any more (or is waited for anew): nor is what was said of it true.
+        if let Some(told) = told
+            && asked.as_ref().is_none_or(|asked| asked.wait.notice.is_none())
+        {
+            running.home_state.notices.withdraw(&told);
+            running.home_window.request_redraw();
+        }
+        let waits_for = waits_for.filter(|(id, ..)| asked.as_ref().is_some_and(|asked| asked.id == *id));
+        running.home_state.asked_picture = asked;
         if let Some((id, name, path)) = waits_for {
             applog::event("media", &format!("{name} is shown once it has been read"));
             // One there was no memory for is tried again now.
@@ -5744,14 +5745,6 @@ impl App {
             }
             self.picture_reply_due = Some(id);
         }
-        if let Some(running) = self.running.as_mut() {
-            running.home_state.picture_waited_for = picture_kept.as_ref().map(|kept| kept.id);
-            // Asked for again, it is waited for again.
-            if let Some(kept) = &picture_kept {
-                running.home_state.pictures_given_up.remove(&kept.id);
-            }
-        }
-        self.picture_show_kept = picture_kept;
         // Other media asked for: a media playlist going round stops, as it does once that is up.
         if keeping.is_some() {
             self.stop_media_playlist();
@@ -5759,104 +5752,100 @@ impl App {
         kept
     }
 
-    /// Where the picture asked for that is still being read is in the bin.
-    pub(crate) fn picture_waited_for(&self) -> Option<usize> {
-        let kept = self.picture_show_kept.as_ref()?;
-        self.show.media().iter().position(|item| item.id == kept.id)
+    /// The picture asked for on the Media layer that is still being read.
+    pub(crate) fn asked_picture(&self) -> Option<&video_wait::AskedPicture> {
+        self.running.as_ref()?.home_state.asked_picture.as_ref()
     }
 
-    /// Takes the picture waited for out of `picture_show_kept`: shown now, or let go.
-    fn take_kept_picture(&mut self) -> Option<KeptPicture> {
-        if let Some(running) = self.running.as_mut() {
-            running.home_state.picture_waited_for = None;
-        }
-        self.picture_show_kept.take()
+    /// Where it is in the media bin.
+    pub(crate) fn asked_picture_at(&self) -> Option<usize> {
+        let id = self.asked_picture()?.id;
+        self.show.media().iter().position(|item| item.id == id)
     }
 
-    /// Lets go of a picture waited for that has left the bin, or has been waited for as long as a
-    /// video's first picture is. Says when to look again.
-    fn tick_waited_picture(&mut self) -> Option<Instant> {
+    /// What is to go up on the Media layer and isn't there yet: a picture still being read, or the
+    /// video that is live and hasn't given its first picture.
+    pub(crate) fn media_coming(&self) -> Option<&MediaItem> {
+        let video =
+            || self.show.live_media().filter(|_| self.video_wait.as_ref().is_some_and(|w| w.keeps() || w.overdue()));
+        self.show.media().get(self.asked_picture_at().or_else(video)?)
+    }
+
+    /// Lets go of a picture asked for that has left the bin, and says so when one has been waited for as
+    /// long as a video's first picture is. Says when to look again.
+    fn tick_asked_picture(&mut self) -> Option<Instant> {
         self.let_go_of_a_picture_gone();
-        if let Some(running) = self.running.as_mut() {
-            running.home_state.pictures_given_up.retain(|id| self.bin_pictures.reading(*id));
-        }
-        let due = self.picture_show_kept.as_ref()?.since + video_wait::limit();
+        let asked = self.asked_picture()?;
+        let (id, due) = (asked.id, asked.due()?);
         if Instant::now() < due {
             return Some(due);
         }
         // (It may have come just now.)
-        let waited_for = self.picture_show_kept.as_ref().map(|kept| kept.id);
         self.take_media_read();
-        if self.picture_show_kept.as_ref().map(|kept| kept.id) == waited_for {
-            self.give_up_on_picture();
+        if self.asked_picture().is_some_and(|asked| asked.id == id) {
+            self.asked_picture_is_late();
         }
-        self.picture_show_kept.as_ref().map(|kept| kept.since + video_wait::limit())
+        self.asked_picture()?.due()
     }
 
-    /// Waits no longer for a picture whose file doesn't answer (on a network drive, say), and says so:
-    /// it doesn't come up by itself over what is shown later. A media playlist that was to show it goes
-    /// on to its next item, and an ended video is taken off.
-    fn give_up_on_picture(&mut self) {
-        let Some(kept) = self.take_kept_picture() else { return };
-        let Some(at) = self.show.media().iter().position(|item| item.id == kept.id) else { return };
-        let name = self.show.media()[at].name.clone();
-        let live = self.show.live_media();
-        let cycle = self.media_cycle.as_ref().filter(|cycle| cycle.shown == at && live != Some(at));
-        let cycle = cycle.map(|cycle| (cycle.playlist, cycle.at));
-        let next = cycle.and_then(|(playlist, place)| {
-            let (items, all) = (self.playlist_media(playlist), self.playlist_media_all(playlist));
-            let round = media::Round { items: &items, all: &all, at: place, shown: at };
-            round.others().then(|| (playlist, round.next(), items[round.next()]))
-        });
-        let seconds = video_wait::limit().as_secs_f64().round().max(1.0) as u64;
-        let why = if let Some((playlist, ..)) = next {
-            let lists = self.running.as_ref().map(|running| &running.home_state.media_playlists);
-            let list = lists.and_then(|lists| lists.iter().find(|list| list.id == playlist));
-            crate::i18n::tn(
-                "notices.media.picture_not_read_skipped",
-                seconds,
-                "this picture is still being read after {n} second, so the media playlist \u{201c}{playlist}\u{201d} \
-                 goes on to its next item.",
-                "this picture is still being read after {n} seconds, so the media playlist \u{201c}{playlist}\u{201d} \
-                 goes on to its next item.",
-                &[("playlist", list.map_or("", |list| list.name.as_str()))],
-            )
-        } else {
-            crate::i18n::tn(
-                "notices.media.picture_not_read",
-                seconds,
-                "this picture is still being read after {n} second, so it isn\u{2019}t shown. Show it again in a moment.",
-                "this picture is still being read after {n} seconds, so it isn\u{2019}t shown. Show it again in a moment.",
-                &[],
-            )
+    /// The picture asked for has been waited for as long as a video's first picture is (its file may not
+    /// answer, on a network drive, say): a media playlist with others goes on from it to its next item.
+    /// Otherwise it goes up as soon as it has been read, and the operator is told so, once. An ended
+    /// video isn't kept for it.
+    fn asked_picture_is_late(&mut self) {
+        let Some(asked) = self.running.as_mut().and_then(|running| running.home_state.asked_picture.as_mut()) else {
+            return;
         };
-        let text = format!("{name}: {why}");
-        applog::event("media", &format!("{name} is still being read after {seconds} s: it is waited for no more"));
-        for held in &mut self.held_adding {
-            held.refused(kept.id, &text);
-        }
-        if let Some(running) = self.running.as_mut() {
-            running.home_state.pictures_given_up.insert(kept.id);
-            if next.is_some() {
-                // Said once, however many rounds it takes.
-                running.home_state.notices.lasting_trouble(text);
-            } else {
-                running.home_state.notices.trouble(text);
-            }
-            running.home_window.request_redraw();
-        }
-        if let Some((playlist, place, item)) = next {
-            self.go_on_in_cycle(playlist, place, item);
-            if let Some(then) = self.picture_show_kept.as_mut() {
-                then.clear_after |= kept.clear_after;
-            }
+        if asked.wait.look(false, Instant::now()) != video_wait::Change::GaveUp {
             return;
         }
-        if cycle.is_some() {
-            self.stop_media_playlist();
+        let asked = asked.clone();
+        let Some(at) = self.asked_picture_at() else { return };
+        let name = self.show.media()[at].name.clone();
+        let limit = asked.wait.limit();
+        let seconds = limit.as_secs_f64().round().max(1.0) as u64;
+        applog::event("media", &format!("{name} is still being read after {seconds} s"));
+        let cycle = self.media_cycle.as_ref().filter(|cycle| Some(cycle.playlist) == asked.playlist);
+        let next = cycle.and_then(|cycle| {
+            let (items, all) = (self.playlist_media(cycle.playlist), self.playlist_media_all(cycle.playlist));
+            let round = media::Round { items: &items, all: &all, at: cycle.at, shown: at };
+            round.others().then(|| (cycle.playlist, round.next(), items[round.next()]))
+        });
+        let Some(running) = self.running.as_mut() else { return };
+        let Some((playlist, place, item)) = next else {
+            let text = video_wait::not_read(&name, limit);
+            running.home_state.notices.trouble(text.clone());
+            if let Some(asked) = running.home_state.asked_picture.as_mut() {
+                asked.wait.notice = Some(text);
+                asked.clear_after = false;
+            }
+            running.home_window.request_redraw();
+            if asked.clear_after {
+                self.take_ended_video_off();
+            }
+            return;
+        };
+        let list = running.home_state.media_playlists.iter().find(|list| list.id == playlist);
+        let why = crate::i18n::tn(
+            "notices.media.picture_not_read_skipped",
+            seconds,
+            "this picture is still being read after {n} second, so the media playlist \u{201c}{playlist}\u{201d} \
+             goes on to its next item.",
+            "this picture is still being read after {n} seconds, so the media playlist \u{201c}{playlist}\u{201d} \
+             goes on to its next item.",
+            &[("playlist", list.map_or("", |list| list.name.as_str()))],
+        );
+        // Said once, however many rounds it takes.
+        let text = format!("{name}: {why}");
+        running.home_state.notices.lasting_trouble(text.clone());
+        running.home_window.request_redraw();
+        for held in &mut self.held_adding {
+            held.refused(asked.id, &text);
         }
-        if kept.clear_after {
-            self.take_ended_video_off();
+        self.go_on_in_cycle(playlist, place, item);
+        // (Its next may still be being read too.)
+        if let Some(next) = self.running.as_mut().and_then(|running| running.home_state.asked_picture.as_mut()) {
+            next.clear_after |= asked.clear_after;
         }
     }
 
@@ -5864,37 +5853,63 @@ impl App {
     /// since it was to be taken off).
     fn take_ended_video_off(&mut self) {
         if self.video.as_ref().is_some_and(|(_, player)| player.ended()) {
-            self.apply(vec![Command::Clear(sp_engine::Layer::Media)]);
+            self.clear_media_for_asked();
+        }
+    }
+
+    /// Clears the Media layer as an ended video asks.
+    fn clear_media_for_asked(&mut self) {
+        self.keeping_asked_picture(|app| app.apply(vec![Command::Clear(sp_engine::Layer::Media)]));
+    }
+
+    /// Does what the Media layer does by itself (an ended video taken off, a media playlist's next
+    /// item), which doesn't end the wait for a picture asked for there, unless it asks for one itself.
+    fn keeping_asked_picture(&mut self, act: impl FnOnce(&mut App)) {
+        let asked = self.running.as_mut().and_then(|running| running.home_state.asked_picture.take());
+        act(self);
+        if let Some(running) = self.running.as_mut()
+            && running.home_state.asked_picture.is_none()
+        {
+            running.home_state.asked_picture = asked;
+        } else if let (Some(told), Some(running)) = (asked.and_then(|asked| asked.wait.notice), self.running.as_mut()) {
+            running.home_state.notices.withdraw(&told);
         }
     }
 
     /// Ends the wait for a picture that has left the bin: a media playlist that was to show it goes
     /// on, as from one that can't be read, and an ended video is taken off.
     fn let_go_of_a_picture_gone(&mut self) {
-        let Some(kept) = self.picture_show_kept.as_ref() else { return };
-        let (id, playlist) = (kept.id, kept.playlist);
-        if self.show.media().iter().any(|item| item.id == id) {
+        let Some(asked) = self.asked_picture() else { return };
+        let (id, playlist) = (asked.id, asked.playlist);
+        if self.asked_picture_at().is_some() {
             return;
         }
         if let Some(playlist) = playlist.filter(|id| self.media_cycle.as_ref().is_some_and(|c| c.playlist == *id)) {
             self.play_again_without_it(playlist);
         }
         // (Unless what the playlist went on to has taken its place.)
-        if self.picture_show_kept.as_ref().is_some_and(|kept| kept.id == id) {
-            self.show_kept_picture();
+        if self.asked_picture().is_some_and(|asked| asked.id == id) {
+            self.show_asked_picture();
         }
     }
 
-    /// Shows the picture asked for while it was still being read, now that it has been. One that
-    /// couldn't be, or that has left the bin, leaves the screens as they are.
-    fn show_kept_picture(&mut self) {
-        let Some(id) = self.picture_show_kept.as_ref().map(|kept| kept.id) else { return };
+    /// Shows the picture asked for while it was still being read, now that it has been, late or not.
+    /// One that couldn't be, or that has left the bin, leaves the screens as they are.
+    fn show_asked_picture(&mut self) {
+        let Some(id) = self.asked_picture().map(|asked| asked.id) else { return };
         let read = self.bin_pictures.small(id).is_some();
-        if !read && self.bin_pictures.reading(id) {
+        // (One there was no memory for is tried again: `tick_short_pictures`.)
+        if !read && (self.bin_pictures.reading(id) || self.bin_pictures.short(id).is_some()) {
             return;
         }
-        let clear_after = self.take_kept_picture().is_some_and(|kept| kept.clear_after);
-        if let Some(at) = self.show.media().iter().position(|item| item.id == id) {
+        let at = self.asked_picture_at();
+        let Some(running) = self.running.as_mut() else { return };
+        let Some(asked) = running.home_state.asked_picture.take() else { return };
+        if let Some(told) = &asked.wait.notice {
+            running.home_state.notices.withdraw(told);
+            running.home_window.request_redraw();
+        }
+        if let Some(at) = at {
             if read {
                 self.apply(vec![Command::ShowMedia(at)]);
                 // In a media playlist its time counts from now.
@@ -5904,17 +5919,14 @@ impl App {
                 self.read_ahead_in_cycle();
                 return;
             }
-            if let Some(running) = self.running.as_mut() {
-                let short = self.bin_pictures.short(id).map(str::to_owned);
-                if let Some(why) = short.or_else(|| media_refusal(&running.home_state, &self.show.media()[at])) {
-                    running.home_state.notices.refuse(why);
-                    running.home_window.request_redraw();
-                }
+            if let Some(why) = media_refusal(&running.home_state, &self.show.media()[at]) {
+                running.home_state.notices.refuse(why);
+                running.home_window.request_redraw();
             }
         }
         applog::event("media", "the picture asked for couldn't be read: the screens stay as they are");
         // The video that ended meanwhile was to be taken off.
-        if clear_after {
+        if asked.clear_after {
             self.take_ended_video_off();
         }
     }
@@ -6182,7 +6194,10 @@ impl App {
         }
     }
 
-    /// Has a playing media playlist show its item at `at`, in the bin at `shown`.
+    /// Has a playing media playlist show its item at `at`, in the bin at `shown`: the one way each of
+    /// them goes up. A video that is up already (the item between couldn't be shown, or the playlist starts
+    /// with it) plays on, or again from its start if it has ended or had its time in the playlist
+    /// (`video_had_its_time`).
     fn go_on_in_cycle(&mut self, playlist: Uuid, at: usize, shown: usize) {
         self.media_cycle = Some(MediaCycle {
             playlist,
@@ -6193,16 +6208,21 @@ impl App {
             video_time: media::VideoTime::default(),
         });
         let quiet = self.quiet();
-        if self.show.live_media() != Some(shown) {
-            self.apply(vec![Command::ShowMedia(shown)]);
-        } else if let Some((_, player)) = self.video.as_mut() {
-            // Up still, as the one between couldn't be shown: a video starts again, with the sound its
-            // own time in the playlist may have ended.
+        let up_already = self.show.live_media() == Some(shown);
+        self.apply(vec![Command::ShowMedia(shown)]);
+        if up_already
+            && self.show.live_media() == Some(shown)
+            && let Some((_, player)) = self.video.as_mut().filter(|(_, player)| player.ready())
+        {
             let state = self.running.as_ref().map(|running| &running.home_state);
             let muted = state.and_then(|state| state.video_live.as_ref()).is_some_and(|live| live.muted);
             let level = state.map_or(100, |state| state.video_level);
             let from = self.show.media()[shown].video.starts_at.unwrap_or(0.0);
-            start_video_again(player, from, level, quiet || muted);
+            let had_its_time = self.video_had_its_time.take().is_some_and(|id| id == self.show.media()[shown].id);
+            if had_its_time || player.ended() {
+                start_video_again(player, from, level, quiet || muted);
+            }
+            self.loop_as_playlist_asks(followed::OnLayer::Media);
         }
         self.read_ahead_in_cycle();
     }
@@ -6216,8 +6236,8 @@ impl App {
         let cycle = self.media_cycle.as_ref()?;
         let (id, at, since, shown) = (cycle.playlist, cycle.at, cycle.since, cycle.shown);
         // A picture asked for (its own next, or another) is still being read: it goes on, or
-        // stops, once that is there.
-        if self.picture_show_kept.is_some() {
+        // stops, once that is there. Another that is late isn't stood still for.
+        if self.asked_picture().is_some_and(|asked| !asked.late() || asked.playlist.is_some()) {
             return Some(Instant::now() + Duration::from_millis(500));
         }
         if self.show.live_media() != Some(shown) {
@@ -6260,9 +6280,10 @@ impl App {
             if timed
                 && others
                 && !ended
-                && let Some((_, player)) = self.video.as_mut()
+                && let Some((id, player)) = self.video.as_mut()
             {
                 player.set_volume(0.0);
+                self.video_had_its_time = Some(*id);
             }
             (media::video_done(others, ended, timed, wont_play, dwelt), wont_play, None)
         } else {
@@ -6284,7 +6305,7 @@ impl App {
             // or had things taken out, while it played.
             let next_at = round.next();
             let next = items[next_at];
-            self.go_on_in_cycle(id, next_at, next);
+            self.keeping_asked_picture(|app| app.go_on_in_cycle(id, next_at, next));
         } else {
             // A video loops while nothing else in the playlist is on, and plays to its end once
             // something is: told when that changes (an item switched on again while it loops).
@@ -6520,10 +6541,15 @@ impl App {
     fn video_finished(&mut self, layer: sp_engine::Layer, end: sp_model::VideoEnd, id: Uuid) {
         use sp_model::VideoEnd;
         match (end, layer) {
-            // A picture asked for is still being read: it takes the video's place.
-            (VideoEnd::Clear, sp_engine::Layer::Media) if self.picture_show_kept.is_some() => {
-                if let Some(kept) = self.picture_show_kept.as_mut() {
-                    kept.clear_after = true;
+            // A picture asked for is still being read: it takes the video's place, unless it is late.
+            (VideoEnd::Clear, sp_engine::Layer::Media) if self.asked_picture().is_some_and(|asked| asked.late()) => {
+                self.clear_media_for_asked();
+            }
+            (VideoEnd::Clear, sp_engine::Layer::Media) if self.asked_picture().is_some() => {
+                if let Some(running) = self.running.as_mut()
+                    && let Some(asked) = running.home_state.asked_picture.as_mut()
+                {
+                    asked.clear_after = true;
                 }
             }
             (VideoEnd::Clear, _) => self.apply(vec![Command::Clear(layer)]),
@@ -6656,6 +6682,7 @@ impl App {
                 self.video_wait =
                     (!player.ready()).then(|| video_wait::FirstPicture::new(started, video_wait::limit()));
                 self.video = Some((item.id, player));
+                self.video_had_its_time = None;
             }
             Err(problem) => {
                 applog::event("video", &format!("could not open {}: {problem}", item.path.display()));
@@ -8741,11 +8768,8 @@ impl App {
             };
             // The keys never stick on an item that would be refused. A video input that isn't
             // there may be back in a moment: it is asked for all the same, and says why.
-            // One whose picture wasn't read in time counts too, while it is still being read.
-            let refused = open.is_some_and(|item| {
-                self.item_refused(item, &stops) && !self.waits_for_input(item, &stops)
-                    || self.item_given_up(item, &stops)
-            });
+            let refused =
+                open.is_some_and(|item| self.item_refused(item, &stops) && !self.waits_for_input(item, &stops));
             // A media playlist with nothing to play is one too: started, it says so.
             let empty = open.filter(|item| stops.get(*item) == Some(&running::Stop::MediaPlaylist(false)));
             if let Some(item) = empty {
@@ -9254,28 +9278,12 @@ impl App {
         self.show.media().get(*at).is_some_and(|item| media_refusal(&running.home_state, item).is_some())
     }
 
-    /// Whether an item of the playlist in front is a picture that wasn't read in time and is still
-    /// being read (`give_up_on_picture`), or a media playlist of nothing else.
-    fn item_given_up(&self, item: usize, stops: &[running::Stop]) -> bool {
-        let Some(state) = self.running.as_ref().map(|running| &running.home_state) else { return false };
-        let given_up =
-            |at: &usize| self.show.media().get(*at).is_some_and(|item| state.pictures_given_up.contains(&item.id));
-        let up = match (stops.get(item), state.services.front().items.get(item)) {
-            (Some(running::Stop::Media(Some(at))), _) => given_up(at),
-            (Some(running::Stop::MediaPlaylist(true)), Some(service::Item::MediaPlaylist { id, .. })) => {
-                self.playlist_media(*id).iter().all(given_up)
-            }
-            _ => false,
-        };
-        up && self.announced_item(item, stops).is_none()
-    }
-
     /// Whether an item of the playlist in front is a picture or video on the Media layer now (a
     /// media playlist going round may have put it there), or the media playlist going round there.
-    /// So is one asked for whose picture is still being read (`picture_show_kept`): the keys don't
+    /// So is one asked for whose picture is still being read (`asked_picture`), late or not: the keys don't
     /// stick on it. One of the announcements isn't: it plays on its own layer, over the slides.
     fn item_is_up(&self, item: usize, stops: &[running::Stop]) -> bool {
-        self.item_shows(item, stops, self.show.live_media()) || self.item_shows(item, stops, self.picture_waited_for())
+        self.item_shows(item, stops, self.show.live_media()) || self.item_shows(item, stops, self.asked_picture_at())
     }
 
     /// Whether an item of the playlist in front puts the bin's item `media` on the Media layer.
@@ -10347,8 +10355,11 @@ impl App {
         let mut turned_away = Vec::new();
         for arrived in arrived {
             let bin_pictures::Arrived::Refused(id, problem, gone) = arrived else { continue };
-            for held in &mut self.held_adding {
-                held.refused(*id, problem);
+            // (One the bin had that there was no memory for just then is still being read, for a reply.)
+            if self.added_by_hand.contains(id) || self.bin_pictures.short(*id).is_none() {
+                for held in &mut self.held_adding {
+                    held.refused(*id, problem);
+                }
             }
             if self.added_by_hand.contains(id)
                 && self.bin_pictures.small(*id).is_none()
@@ -10480,11 +10491,9 @@ impl App {
                         continue;
                     }
                     // This computer hadn't the memory for it just then: it isn't marked, and is
-                    // tried again (`tick_short_pictures`).
+                    // tried again (`tick_short_pictures`). Asked for on the screens, it is waited for
+                    // as while it is being read.
                     if self.bin_pictures.short(id).is_some() {
-                        if let Some(playlist) = playing.filter(|_| never_read) {
-                            self.play_again_without_it(playlist);
-                        }
                         continue;
                     }
                     // One the bin had when the app last closed is never taken out: its file may be
@@ -10530,7 +10539,7 @@ impl App {
             self.say_unavailable_media();
         }
         self.say_unread_with_songs();
-        self.show_kept_picture();
+        self.show_asked_picture();
         if added {
             self.save_media_list();
         }
@@ -10660,9 +10669,8 @@ impl App {
     /// it. True when that took media off the screens.
     fn remove_bin_item(&mut self, index: usize) -> bool {
         let Some(id) = self.show.media().get(index).map(|item| item.id) else { return false };
-        // One waited for on the screens: the wait ends at the next look (`let_go_of_a_picture_gone`).
-        if let Some(kept) = self.picture_show_kept.as_mut().filter(|kept| kept.id == id) {
-            kept.playlist = self.media_cycle.as_ref().filter(|cycle| cycle.shown == index).map(|cycle| cycle.playlist);
+        // One waited for on the screens: the wait ends at the next look (`tick_asked_picture`).
+        if self.asked_picture().is_some_and(|asked| asked.id == id) {
             for held in &mut self.held_adding {
                 held.refused(id, "That picture or video is no longer in the media bin.");
             }
@@ -20510,7 +20518,7 @@ impl App {
         let audio_at = self.tick_audio();
         let announce_at = self.tick_announcements();
         self.show_announcement_in_window();
-        let waited_picture_at = self.tick_waited_picture();
+        let asked_picture_at = self.tick_asked_picture();
         let cycle_at = self.tick_media_cycle();
         self.check_folders(false);
         let folders_at = self
@@ -20626,7 +20634,7 @@ impl App {
             (keychain_at, "saved sign-ins"),
             (audio_at, "audio"),
             (announce_at, "announcements"),
-            (waited_picture_at, "a picture still being read"),
+            (asked_picture_at, "a picture still being read"),
             (cycle_at, "a media playlist"),
             (folders_at, "media folders"),
             (waiting_at, "status waits"),
@@ -21671,7 +21679,7 @@ fn main() -> ExitCode {
         ndi: ndi_in::Inputs::default(),
         ndi_wanted: false,
         ndi_show_kept: None,
-        picture_show_kept: None,
+        video_had_its_time: None,
         picture_reply_due: None,
         ndi_network: ndi_network::Check::default(),
         ndi_media_thumbnails: std::collections::HashMap::new(),
@@ -21841,26 +21849,8 @@ fn chooses_ndi_source(kind: &sp_model::ObjectKind) -> bool {
     matches!(kind, sp_model::ObjectKind::Ndi { source, .. } if source.is_empty() || !ndi_in::is_capture(source))
 }
 
-/// A picture asked for while it was still being read (`App::picture_show_kept`).
-struct KeptPicture {
-    id: Uuid,
-    /// When it was asked for: it is waited for no longer than a video's first picture.
-    since: Instant,
-    /// The video on the screens has come to its end since, and was to be taken off then: it is,
-    /// if this picture can't be read.
-    clear_after: bool,
-    /// The media playlist that was to show it, once it has been deleted from the bin.
-    playlist: Option<Uuid>,
-}
-
-impl KeptPicture {
-    fn new(id: Uuid, clear_after: bool) -> KeptPicture {
-        KeptPicture { id, since: Instant::now(), clear_after, playlist: None }
-    }
-}
-
 /// Whether a command lets go of a Show kept until NDI is ready (`App::ndi_show_kept`) or until its
-/// picture has been read (`App::picture_show_kept`): another Show on the Media layer (whatever it
+/// picture has been read (`HomeState::asked_picture`): another Show on the Media layer (whatever it
 /// shows, or whether it can), or a clear of that layer.
 fn lets_kept_go(command: &Command) -> bool {
     matches!(command, Command::ShowMedia(_) | Command::ClearAll | Command::Clear(sp_engine::Layer::Media))
@@ -26921,15 +26911,16 @@ mod tests {
     }
 
     #[test]
-    fn the_next_line_is_worked_out_again_when_a_picture_is_given_up_on() {
+    fn the_next_line_is_worked_out_again_when_a_picture_still_being_read_is_asked_for() {
         let show = Show::new(vec![Arc::new(parse_song_text("Song", "One\n\nTwo\n"))]);
         let mut state = home::HomeState::default();
         let from = NextLineFrom::of(&show, &state);
-        state.picture_waited_for = Some(Uuid::new_v4());
-        assert!(!from.holds(&show, &state), "waited for");
+        state.asked_picture = Some(video_wait::AskedPicture::new(Uuid::new_v4(), false, None));
+        assert!(!from.holds(&show, &state), "asked for");
         let from = NextLineFrom::of(&show, &state);
-        state.pictures_given_up.extend(state.picture_waited_for);
-        assert!(!from.holds(&show, &state), "given up on");
+        assert!(from.holds(&show, &state));
+        state.asked_picture = None;
+        assert!(!from.holds(&show, &state), "let go of");
     }
 
     #[test]
