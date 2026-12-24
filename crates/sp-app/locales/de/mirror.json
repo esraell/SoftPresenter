@@ -17,7 +17,7 @@
   "mirror.who.caption": "WER SICH VERBINDEN DARF",
   "mirror.ask": "Jedes Mal fragen",
   "mirror.ask.hint": "Wenn ein Gerät seinen Bildschirm übertragen will, fragt SoftPresenter dich in den Meldungen, bevor es das Bild des Geräts annimmt",
-  "mirror.ask.off": "Jeder in diesem Netzwerk kann sich verbinden, ohne dass du gefragt wirst. Der Bildschirm erscheint trotzdem nur, wenn du ihn zeigst.",
+  "mirror.ask.off": "Jeder in diesem Netzwerk kann sich verbinden, ohne dass du gefragt wirst. Der Bildschirm erscheint nur, wenn du ihn zeigst, oder sofort, wenn schon ein AirPlay-Feld auf den Bildschirmen ist.",
   "mirror.now.caption": "JETZT VERBUNDEN",
   "mirror.stop": "Stopp",
   "mirror.nobody": "Niemand",
@@ -29,10 +29,12 @@
   "mirror.answer.allowed": "{name} darf den Bildschirm übertragen.",
   "mirror.answer.denied": "{name} wurde nicht zugelassen.",
   "mirror.asks": "{name} möchte den Bildschirm übertragen.",
+  "mirror.asks.at_once": "Gerade ist ein AirPlay-Feld auf den Bildschirmen, das Bild erscheint also sofort.",
   "mirror.connected": "{name} überträgt den Bildschirm.",
   "mirror.no_sound": "Der Ton von {name} kann hier nicht wiedergegeben werden. Das Bild ist weiter zu sehen.",
   "mirror.stopped": "{name} überträgt den Bildschirm nicht mehr.",
   "mirror.refused.busy": "{name} wollte den Bildschirm übertragen, aber ein anderes Gerät überträgt gerade seinen.",
+  "mirror.refused.keeps_asking": "{name} hat mehrmals gefragt und wieder abgebrochen und wird deshalb ein, zwei Minuten lang abgewiesen.",
   "mirror.refused.lately": "{name} hat es erneut versucht und wurde abgewiesen: Du hast vor weniger als einer Minute „Nicht erlauben“ gewählt.",
   "mirror.refused.timeout": "{name} wollte den Bildschirm übertragen und hat nicht rechtzeitig eine Antwort bekommen. Das Gerät kann es erneut versuchen."
 }

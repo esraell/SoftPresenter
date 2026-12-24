@@ -264,6 +264,17 @@ impl Sender {
         Sender { stream, cseq: 0 }
     }
 
+    /// From another address of this computer's.
+    #[cfg(not(target_os = "macos"))]
+    fn connect_from(address: Ipv4Addr, port: u16) -> Sender {
+        let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        socket.bind(&std::net::SocketAddr::from((address, 0)).into()).unwrap();
+        socket.connect(&std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, port)).into()).unwrap();
+        let stream = TcpStream::from(socket);
+        stream.set_read_timeout(Some(WAIT * 3)).unwrap();
+        Sender { stream, cseq: 0 }
+    }
+
     fn send(&mut self, method: &str, url: &str, content_type: Option<&str>, body: &[u8]) {
         self.cseq += 1;
         let mut head = format!("{method} {url} RTSP/1.0\r\nCSeq: {}\r\nUser-Agent: AirPlay/test\r\n", self.cseq);
@@ -971,6 +982,92 @@ fn a_sender_the_operator_does_not_allow_gets_nothing() {
     assert_eq!(sender.answer().unwrap().0, 453);
     assert!(helper.events.try_iter().all(|event| event["event"] == "log"));
     helper.finish();
+}
+
+/// Anyone on the network can do this without being let in, so it must cost next to nothing: the
+/// connections end, and SoftPresenter's log gets a few lines, not one for each request.
+#[test]
+fn a_flood_of_requests_before_a_sender_is_let_in_is_cut_off_and_hardly_said() {
+    let mut helper = Helper::start(true, None);
+    let mut answered = 0;
+    for _ in 0..6 {
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, helper.control)).unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        for _ in 0..1000 {
+            if stream.write_all(b"GET /x HTTP/1.1\r\n\r\n").is_err() {
+                break;
+            }
+        }
+        // It is closed: with an end, or broken off with requests still unread.
+        let mut answers = Vec::new();
+        if let Err(error) = stream.read_to_end(&mut answers) {
+            assert!(!matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut), "{error}");
+        }
+        answered += answers.windows(4).filter(|four| four == b" 501").count();
+    }
+    assert!(answered <= 300, "{answered} answered");
+    // The receiver is still well.
+    helper.say(r#"{"stop":true}"#);
+    std::thread::sleep(Duration::from_millis(300));
+    let said: Vec<serde_json::Value> = helper.events.try_iter().collect();
+    assert!(said.iter().all(|event| event["event"] == "log"), "{said:?}");
+    assert!(said.len() < 120, "{} lines", said.len());
+    helper.finish();
+}
+
+/// One that asks, hangs up and asks again, over and over, is turned away for a while.
+#[test]
+fn a_sender_that_keeps_asking_and_hanging_up_is_turned_away() {
+    let helper = Helper::start(true, None);
+    for _ in 0..3 {
+        let mut sender = Sender::connect(helper.control);
+        let (ekey, _) = sender.begin(1);
+        sender.setup_session(&ekey, "Someone");
+        helper.expect("asks");
+        drop(sender);
+        assert_eq!(helper.expect("refused")["why"], "gone");
+    }
+    for told in [true, false] {
+        let mut sender = Sender::connect(helper.control);
+        let (ekey, _) = sender.begin(1);
+        sender.setup_session(&ekey, "Someone");
+        assert_eq!(sender.answer().unwrap().0, 453);
+        if told {
+            assert_eq!(helper.expect("refused")["why"], "keeps_asking");
+        }
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(helper.events.try_iter().all(|event| event["event"] == "log"));
+}
+
+/// The real phone is asked about while a stranger's question stands. (A second address of this
+/// computer's own: Linux and Windows have all of 127.x.x.x, a Mac only the first.)
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn a_strangers_question_does_not_keep_the_real_phone_out() {
+    let mut helper = Helper::start(true, None);
+    let mut stranger = Sender::connect(helper.control);
+    let (ekey, _) = stranger.begin(2);
+    stranger.setup_session(&ekey, "Stranger");
+    let theirs = helper.expect("asks")["id"].as_u64();
+    let mut phone = Sender::connect_from([127, 0, 0, 2].into(), helper.control);
+    let (ekey, _) = phone.begin(3);
+    phone.setup_session(&ekey, "The real phone");
+    let id = helper.expect("asks")["id"].as_u64().unwrap();
+    helper.say(&format!(r#"{{"allow":{id}}}"#));
+    assert_eq!(phone.answer().unwrap().0, 200);
+    // The stranger's question ends with that. (The two are said by two threads, in either order.)
+    let mut said = Vec::new();
+    while said.len() < 2 {
+        let event = helper.events.recv_timeout(WAIT).expect("both are said");
+        if event["event"] != "log" {
+            said.push((event["event"].to_string(), event["id"].as_u64(), event["why"].as_str().map(str::to_owned)));
+        }
+    }
+    said.sort();
+    let connected = ("\"connected\"".to_owned(), Some(id), None);
+    assert_eq!(said, [connected, ("\"refused\"".to_owned(), theirs, Some("busy".to_owned()))]);
+    assert_eq!(stranger.answer().unwrap().0, 401);
 }
 
 #[test]

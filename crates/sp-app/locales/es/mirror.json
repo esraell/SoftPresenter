@@ -17,7 +17,7 @@
   "mirror.who.caption": "QUIÉN PUEDE CONECTARSE",
   "mirror.ask": "Preguntarme cada vez",
   "mirror.ask.hint": "Cuando un dispositivo quiere mostrar su pantalla, SoftPresenter te pregunta en los avisos antes de recibir su imagen",
-  "mirror.ask.off": "Cualquiera en esta red puede conectarse sin que se te pregunte. Su pantalla sigue viéndose solo cuando tú la muestras.",
+  "mirror.ask.off": "Cualquiera en esta red puede conectarse sin que se te pregunte. Su pantalla se ve solo cuando tú la muestras, o enseguida si ya hay un cuadro de AirPlay en las pantallas.",
   "mirror.now.caption": "CONECTADO AHORA",
   "mirror.stop": "Detener",
   "mirror.nobody": "Nadie",
@@ -29,10 +29,12 @@
   "mirror.answer.allowed": "{name} puede mostrar su pantalla.",
   "mirror.answer.denied": "No se dejó entrar a {name}.",
   "mirror.asks": "{name} quiere mostrar su pantalla.",
+  "mirror.asks.at_once": "Ahora hay un cuadro de AirPlay en las pantallas, así que su imagen aparecerá enseguida.",
   "mirror.connected": "{name} está mostrando su pantalla.",
   "mirror.no_sound": "El sonido de {name} no se puede reproducir aquí. Su imagen se sigue viendo.",
   "mirror.stopped": "{name} dejó de mostrar su pantalla.",
   "mirror.refused.busy": "{name} intentó mostrar su pantalla, pero otro dispositivo ya está mostrando la suya.",
+  "mirror.refused.keeps_asking": "{name} preguntó y colgó varias veces, así que no se le deja entrar durante uno o dos minutos.",
   "mirror.refused.lately": "{name} lo intentó de nuevo y no se le dejó entrar: elegiste No permitir hace menos de un minuto.",
   "mirror.refused.timeout": "{name} quería mostrar su pantalla y no se le respondió a tiempo. Puede intentarlo de nuevo."
 }

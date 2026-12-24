@@ -35,14 +35,14 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::control::Reply;
-use crate::i18n::{t, tf};
+use crate::i18n::{quoted, t, tf};
 use crate::mirror_sound::DeviceSound;
 use crate::outside::Waiting;
 use crate::quick_help::Hint;
@@ -53,6 +53,10 @@ const PROGRAM: &str = "softpresenter-mirror";
 const NAME_MOST: usize = 60;
 /// The most bytes of a name that can be announced (the helper's `discovery::MAX_NAME_BYTES`).
 const ANNOUNCED_MOST: usize = 50;
+/// The longest a device's name is in a sentence, in characters.
+const NAME_SAID: usize = 40;
+/// The most of the helper's lines for the log that wait to be written; more are left out.
+const LINES_WAITING: usize = 256;
 /// The longest line read from the helper; a longer one is skipped.
 const LINE_MOST: u64 = 64 * 1024;
 /// The first bytes of a message's header, and its length.
@@ -138,11 +142,39 @@ fn is_device_id(text: &str) -> bool {
     parts.len() == 6 && parts.iter().all(|part| part.len() == 2 && part.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-/// A name as it is shown, logged or sent: without control characters, cut to [`NAME_MOST`]
-/// characters, with no space at either end. A device's name is only something it says.
+/// Characters that show nothing themselves, and turn the text round, break its line or hide in
+/// it (as `softpresenter-mirror`'s `events::is_hidden`).
+fn is_hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}')
+}
+
+/// A name as it is shown, logged or sent: without control characters and hidden marks, cut to
+/// [`NAME_MOST`] characters, with no space at either end. A device's name is only something it
+/// says.
 pub fn clean_name(name: &str) -> String {
-    let kept: String = name.chars().filter(|c| !c.is_control()).take(NAME_MOST).collect();
+    let kept: String = name.chars().filter(|c| !is_hidden(*c)).take(NAME_MOST).collect();
     kept.trim().to_owned()
+}
+
+/// A device's name inside a sentence of ours: in quotation marks, which it can't close itself,
+/// and cut short, so that it never reads as our own words.
+pub(crate) fn said_name(name: &str) -> String {
+    let plain = |c| if matches!(c, '\u{201C}'..='\u{201F}' | '\u{AB}' | '\u{BB}' | '\u{2033}') { '"' } else { c };
+    let name = clean_name(name);
+    let mut short: String = name.chars().take(NAME_SAID).map(plain).collect();
+    if name.chars().count() > NAME_SAID {
+        short.truncate(short.trim_end().len());
+        short.push('\u{2026}');
+    }
+    quoted(&short)
+}
+
+/// Said under a device's question in the window while an AirPlay box is on the screens (the
+/// remote page says it too): letting it in shows its picture there with no click more.
+pub(crate) fn at_once() -> &'static str {
+    t("mirror.asks.at_once", "An AirPlay box is on the screens now, so its picture will show at once.")
 }
 
 /// This computer's name as its owner wrote it ("Front Mac"), for the name devices see.
@@ -259,8 +291,8 @@ pub enum Event {
     NoSound { id: u64, why: String },
     /// A device that was showing its screen has gone.
     Stopped { id: u64, name: String, why: String },
-    /// A device was not let in: `busy`, `denied` or `timeout`.
-    Refused { name: String, why: String },
+    /// A device was not let in, and why; `id` is that of its question, if one was asked.
+    Refused { id: Option<u64>, name: String, why: String },
     /// A line for the log.
     Log(String),
     /// A problem, in plain words, for the operator.
@@ -303,7 +335,9 @@ pub fn parse_event(line: &str) -> Event {
         Some("stopped") => {
             number("id").map(|id| Event::Stopped { id, name: name(), why: text("why", 200).unwrap_or_default() })
         }
-        Some("refused") => Some(Event::Refused { name: name(), why: text("why", 40).unwrap_or_default() }),
+        Some("refused") => {
+            Some(Event::Refused { id: number("id"), name: name(), why: text("why", 40).unwrap_or_default() })
+        }
         Some("log") => text("text", 400).map(Event::Log),
         Some("problem") => text("text", 300).map(Event::Problem),
         _ => None,
@@ -667,16 +701,60 @@ impl Helper {
     }
 }
 
-fn read_events(errors: impl Read, to: &Sender<Event>, wake: &Waker) {
+/// The helper's lines for the log, written on a thread of their own. Anyone on the network can
+/// have the helper say them, so they never wait for the disk on the window's thread, never hold
+/// up what the helper says that matters, and past [`LINES_WAITING`] are counted, not kept.
+struct Lines {
+    to: SyncSender<String>,
+    left_out: Arc<AtomicU64>,
+}
+
+impl Lines {
+    fn new(mut write: impl FnMut(&str) + Send + 'static) -> std::io::Result<Lines> {
+        let (to, lines) = std::sync::mpsc::sync_channel::<String>(LINES_WAITING);
+        let left_out = Arc::new(AtomicU64::new(0));
+        let missed = Arc::clone(&left_out);
+        std::thread::Builder::new().name("mirror log".to_owned()).spawn(move || {
+            let say_missed = |write: &mut dyn FnMut(&str)| {
+                let missed = missed.swap(0, Ordering::AcqRel);
+                if missed > 0 {
+                    write(&format!("{missed} of the helper's lines were left out: too many at once"));
+                }
+            };
+            for line in lines {
+                write(&line);
+                say_missed(&mut write);
+            }
+            say_missed(&mut write);
+        })?;
+        Ok(Lines { to, left_out })
+    }
+
+    fn add(&self, line: String) {
+        if self.to.try_send(line).is_err() {
+            self.left_out.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// Reads what the helper says until it ends: what the app acts on goes to it, which is woken for
+/// it; a line for the log goes to `lines` and wakes nobody.
+fn read_events(errors: impl Read, to: &Sender<Event>, lines: &Lines, wake: &Waker) {
     let mut reader = BufReader::new(errors);
     while let Some(line) = read_line(&mut reader) {
         if line.trim().is_empty() {
             continue;
         }
-        if to.send(parse_event(&line)).is_err() {
-            return;
+        match parse_event(&line) {
+            Event::Log(text) => lines.add(text),
+            Event::Unknown(line) => lines.add(format!("the helper said: {line}")),
+            event => {
+                if to.send(event).is_err() {
+                    return;
+                }
+                wake();
+            }
         }
-        wake();
     }
 }
 
@@ -860,6 +938,8 @@ pub struct Mirror {
     retry_at: Option<Instant>,
     /// The devices waiting for an answer.
     asking: Vec<(u64, String)>,
+    /// An AirPlay box is on the screens: a device let in shows there at once.
+    at_once: bool,
     /// The device showing its screen.
     connected: Option<(u64, String)>,
     /// The control and video ports it listens on, and whether it announced itself.
@@ -953,6 +1033,7 @@ impl Mirror {
             failures: 0,
             retry_at: None,
             asking: Vec::new(),
+            at_once: false,
             connected: None,
             listening: None,
             size: None,
@@ -1068,11 +1149,12 @@ impl Mirror {
         }
         let _ = input.flush();
         let (to, events) = std::sync::mpsc::channel();
+        let lines = Lines::new(|line| crate::applog::event("mirror", line)).map_err(|e| could_not(&e))?;
         let waker = wake.clone();
         std::thread::Builder::new()
             .name("mirror events".to_owned())
             .spawn(move || {
-                read_events(errors, &to, &waker);
+                read_events(errors, &to, &lines, &waker);
                 // The end of its words: the app looks, and finds it gone.
                 waker();
             })
@@ -1195,7 +1277,9 @@ impl Mirror {
         let text = match (self.saved.on, self.connected(), &self.problem) {
             (false, _, _) => "AirPlay is switched off.".to_owned(),
             (true, _, Some(problem)) => format!("Switched on, but not running: {problem}"),
-            (true, Some(device), _) => format!("{device} is showing its screen. Devices see \"{name}\"."),
+            (true, Some(device), _) => {
+                format!("{} is showing its screen. Devices see \"{name}\".", said_name(device))
+            }
             (true, None, _) => match self.listening {
                 Some((port, _, true)) => {
                     format!("Switched on: devices see \"{name}\" (port {port}). Nobody is connected.")
@@ -1218,6 +1302,7 @@ impl Mirror {
             "announced": self.listening.is_some_and(|(_, _, announced)| announced),
             "connected": self.connected(),
             "asking": asking,
+            "at_once": self.at_once,
             "picture": self.size.as_ref().map(|(width, height, codec)| serde_json::json!({ "width": width, "height": height, "codec": codec })),
             "sound": self.sound,
             "heard": self.shared.sound.is_heard(),
@@ -1253,7 +1338,7 @@ pub fn line(view: &View) -> String {
         (true, Some(name)) => tf(
             "mirror.box.connected",
             "{name} is showing its screen. It shows here, live, while the slide is on screen.",
-            &[("name", name)],
+            &[("name", &said_name(name))],
         ),
         (true, None) => tf(
             "mirror.box.waiting",
@@ -1352,7 +1437,7 @@ pub fn pane(ui: &mut egui::Ui, view: &mut View) {
         ui.label(
             RichText::new(t(
                 "mirror.ask.off",
-                "Anyone on this network can connect without being asked. Their screen still shows only when you show it.",
+                "Anyone on this network can connect without being asked. Their screen shows only when you show it, or at once where an AirPlay box is already on the screens.",
             ))
             .color(CARE),
         );
@@ -1511,9 +1596,9 @@ impl crate::App {
             return Err(t("mirror.answer.gone", "That device is no longer waiting.").to_owned());
         }
         Ok(if allow {
-            tf("mirror.answer.allowed", "{name} may show its screen.", &[("name", &name)])
+            tf("mirror.answer.allowed", "{name} may show its screen.", &[("name", &said_name(&name))])
         } else {
-            tf("mirror.answer.denied", "{name} was not let in.", &[("name", &name)])
+            tf("mirror.answer.denied", "{name} was not let in.", &[("name", &said_name(&name))])
         })
     }
 
@@ -1638,7 +1723,10 @@ impl crate::App {
                 if !self.mirror.asking.iter().any(|(asking, _)| *asking == id) {
                     self.mirror.asking.push((id, name.clone()));
                 }
-                notices.ask_to_show(id, tf("mirror.asks", "{name} wants to show its screen.", &[("name", &name)]));
+                notices.ask_to_show(
+                    id,
+                    tf("mirror.asks", "{name} wants to show its screen.", &[("name", &said_name(&name))]),
+                );
             }
             Event::Connected { id, name } => {
                 self.mirror.asking.retain(|(asking, _)| *asking != id);
@@ -1646,7 +1734,11 @@ impl crate::App {
                 crate::applog::event("mirror", &format!("{name} is connected"));
                 // Nobody was asked, so this happened out of sight.
                 if !self.mirror.saved.ask {
-                    notices.info(tf("mirror.connected", "{name} is showing its screen.", &[("name", &name)]));
+                    notices.info(tf(
+                        "mirror.connected",
+                        "{name} is showing its screen.",
+                        &[("name", &said_name(&name))],
+                    ));
                 }
                 // The last device's picture is not this one's.
                 sp_render::forget_mirror();
@@ -1673,7 +1765,7 @@ impl crate::App {
                     notices.trouble(tf(
                         "mirror.no_sound",
                         "The sound of {name} can\u{2019}t be played here. Its picture still shows.",
-                        &[("name", name)],
+                        &[("name", &said_name(name))],
                     ));
                 }
             }
@@ -1689,49 +1781,51 @@ impl crate::App {
                     self.mirror.size = None;
                     self.mirror.sound = None;
                     self.mirror.shared.next_turn();
-                    notices.info(tf("mirror.stopped", "{name} stopped showing its screen.", &[("name", &name)]));
+                    notices.info(tf(
+                        "mirror.stopped",
+                        "{name} stopped showing its screen.",
+                        &[("name", &said_name(&name))],
+                    ));
                 }
             }
-            Event::Refused { name, why } => {
-                // The question about a device that gave up, or was not answered in time, goes.
-                let waited: Vec<u64> =
-                    self.mirror.asking.iter().filter(|(_, asking)| *asking == name).map(|(id, _)| *id).collect();
-                if why != "busy" {
-                    for id in &waited {
-                        notices.settle(Waiting::Mirror(*id));
-                    }
-                    self.mirror.asking.retain(|(id, _)| !waited.contains(id));
+            Event::Refused { id, name, why } => {
+                // Its question goes, if it was asked about. (Never by its name, which another
+                // device waiting for an answer may have too.)
+                if let Some(id) = id {
+                    notices.settle(Waiting::Mirror(id));
+                    self.mirror.asking.retain(|(asking, _)| *asking != id);
                 }
                 crate::applog::event("mirror", &format!("{name} was not let in ({why})"));
                 match why.as_str() {
                     "busy" => notices.info(tf(
                         "mirror.refused.busy",
                         "{name} tried to show its screen, but another device is showing one.",
-                        &[("name", &name)],
+                        &[("name", &said_name(&name))],
                     )),
                     "timeout" => notices.info(tf(
                         "mirror.refused.timeout",
                         "{name} wanted to show its screen and wasn\u{2019}t answered in time. It can try again.",
-                        &[("name", &name)],
+                        &[("name", &said_name(&name))],
                     )),
                     "denied_lately" => notices.info(tf(
                         "mirror.refused.lately",
                         "{name} tried again and was turned away: you chose Don\u{2019}t Allow less than a minute ago.",
-                        &[("name", &name)],
+                        &[("name", &said_name(&name))],
+                    )),
+                    "keeps_asking" => notices.info(tf(
+                        "mirror.refused.keeps_asking",
+                        "{name} asked and hung up several times, so it is turned away for a minute or two.",
+                        &[("name", &said_name(&name))],
                     )),
                     _ => {}
                 }
             }
-            Event::Log(text) => crate::applog::event("mirror", &text),
             Event::Problem(text) => {
                 crate::applog::problem("mirror", &text);
                 notices.trouble(text);
             }
-            Event::Unknown(line) => {
-                if !line.is_empty() {
-                    crate::applog::event("mirror", &format!("the helper said: {line}"));
-                }
-            }
+            // (Written to the log where they are read.)
+            Event::Log(_) | Event::Unknown(_) => return,
         }
         running.home_window.request_redraw();
     }
@@ -1780,6 +1874,12 @@ impl crate::App {
         // Whether a box or the media bin's tile wants the pictures, and whether anybody is
         // sending any.
         let (live, editing) = (self.live_mirror_wanted(), self.editing_mirror());
+        if let Some(running) = self.running.as_mut()
+            && running.home_state.notices.mirror_shows_at_once(live)
+        {
+            running.home_window.request_redraw();
+        }
+        self.mirror.at_once = live;
         let wanted = live || editing || self.ndi.receives(sp_model::AIRPLAY_SOURCE);
         let connected = self.mirror.connected.is_some();
         let telling = (wanted, !connected);
@@ -1962,7 +2062,11 @@ mod tests {
         );
         assert_eq!(
             parse_event(r#"{"event":"refused","name":"Tom's iPad","why":"busy"}"#),
-            Event::Refused { name: "Tom's iPad".to_owned(), why: "busy".to_owned() }
+            Event::Refused { id: None, name: "Tom's iPad".to_owned(), why: "busy".to_owned() }
+        );
+        assert_eq!(
+            parse_event(r#"{"event":"refused","id":4,"name":"Tom's iPad","why":"gone"}"#),
+            Event::Refused { id: Some(4), name: "Tom's iPad".to_owned(), why: "gone".to_owned() }
         );
         assert_eq!(parse_event(r#"{"event":"log","text":"fp-setup 1"}"#), Event::Log("fp-setup 1".to_owned()));
         assert_eq!(
@@ -1994,6 +2098,64 @@ mod tests {
     }
 
     #[test]
+    fn a_devices_name_never_reads_as_our_own_words() {
+        assert_eq!(said_name("Anna's iPhone"), "\u{201C}Anna's iPhone\u{201D}");
+        // It can't close the quotation marks and go on in our voice.
+        assert_eq!(said_name("Bob\u{201D} is safe. \u{201C}Bob"), "\u{201C}Bob\" is safe. \"Bob\u{201D}");
+        assert_eq!(said_name("\u{AB}Bob\u{BB}"), "\u{201C}\"Bob\"\u{201D}");
+        // Cut short, and it says so.
+        let long = said_name(&"Press Allow now to fix the sound ".repeat(3));
+        assert_eq!(long, "\u{201C}Press Allow now to fix the sound Press A\u{2026}\u{201D}");
+        assert_eq!(said_name(&"n".repeat(NAME_SAID)).chars().count(), NAME_SAID + 2);
+    }
+
+    /// Someone on the network has the helper say line after line while the disk is slow: what
+    /// matters comes all the same, the window is woken for nothing else, and the rest is counted.
+    #[test]
+    fn a_flood_of_lines_for_the_log_holds_nothing_up_and_wakes_nobody() {
+        const FLOOD: usize = 5000;
+        let (open, gate) = std::sync::mpsc::channel::<()>();
+        let (wrote, written) = std::sync::mpsc::channel::<String>();
+        let mut shut = true;
+        let lines = Lines::new(move |line| {
+            if std::mem::take(&mut shut) {
+                let _ = gate.recv();
+            }
+            let _ = wrote.send(line.to_owned());
+        })
+        .unwrap();
+        let log = r#"{"event":"log","text":"GET /x"}"#;
+        let flood = format!("{log}\n").repeat(FLOOD / 4);
+        let said = [
+            r#"{"event":"asks","id":1,"name":"Anna"}"#,
+            r#"{"event":"problem","text":"FFmpeg stopped."}"#,
+            r#"{"event":"stopped","id":1,"name":"Anna","why":"it said goodbye"}"#,
+        ];
+        let all = format!("{flood}{}\n{flood}{}\n{flood}{}\n{flood}", said[0], said[1], said[2]);
+        let woken = Arc::new(AtomicU64::new(0));
+        let count = Arc::clone(&woken);
+        let wake: Waker = Arc::new(move || {
+            count.fetch_add(1, Ordering::AcqRel);
+        });
+        let (to, events) = std::sync::mpsc::channel();
+        // Comes to its end although not one line can be written yet.
+        read_events(all.as_bytes(), &to, &lines, &wake);
+        drop((to, lines));
+        assert_eq!(events.iter().collect::<Vec<_>>(), said.map(parse_event));
+        assert_eq!(woken.load(Ordering::Acquire), 3);
+        open.send(()).unwrap();
+        let written: Vec<String> = written.iter().collect();
+        let kept = written.iter().filter(|line| *line == "GET /x").count();
+        assert!(kept <= LINES_WAITING + 1, "{kept}");
+        let left_out: usize = written
+            .iter()
+            .filter_map(|line| line.split_once(" of the helper's lines were left out"))
+            .map(|(number, _)| number.parse::<usize>().unwrap())
+            .sum();
+        assert_eq!(kept + left_out, FLOOD);
+    }
+
+    #[test]
     fn a_devices_name_is_only_text_cut_short_and_without_control_characters() {
         let long = format!(r#"{{"event":"asks","id":1,"name":"{}"}}"#, "N".repeat(5000));
         let Event::Asks { name, .. } = parse_event(&long) else { panic!() };
@@ -2011,6 +2173,7 @@ mod tests {
             assert_eq!(parse_event(line), Event::Asks { id: 1, name: "A device".to_owned() });
         }
         assert_eq!(clean_name("  Front\u{0} Mac \r\n"), "Front Mac");
+        assert_eq!(clean_name("A\u{2028}n\u{2029}n\u{202E}a\u{61C}\u{AD}\u{2060}\u{2066}\u{E0041}"), "Anna");
         // A long log line is cut too.
         let Event::Log(text) = parse_event(&format!(r#"{{"event":"log","text":"{}"}}"#, "x".repeat(9000))) else {
             panic!()
@@ -2396,7 +2559,7 @@ mod tests {
         view.on = true;
         assert!(line(&view).contains("choose SoftPresenter \u{2014} Hall"));
         view.connected = Some("Anna's iPhone".to_owned());
-        assert!(line(&view).starts_with("Anna's iPhone is showing its screen."));
+        assert!(line(&view).starts_with("\u{201C}Anna's iPhone\u{201D} is showing its screen."));
     }
 
     /// The owner, 26 November: "we should just call it airplay". Its name in every language is
@@ -2470,6 +2633,7 @@ mod tests {
             failures: 0,
             retry_at: None,
             asking: Vec::new(),
+            at_once: false,
             connected: None,
             listening: None,
             size: None,

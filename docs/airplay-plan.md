@@ -553,7 +553,7 @@ phone beside the screen.
 - **A box on a slide**: *Phone or iPad Screen*, added like an NDI box. Its Source menu offers
   "Whoever is connected" (the default) and the devices seen. Fit and Fill as for pictures.
   Empty, on the screens, it shows nothing, exactly as an NDI box with no source.
-- **In the operator's window**, when a device asks: "Anna's iPhone wants to show its screen",
+- **In the operator's window**, when a device asks: "“Anna's iPhone” wants to show its screen",
   with Allow and Don't Allow. It never appears on the audience screens.
 - **`sp`**: `sp mirror` to list, allow, refuse and stop, so Remote Control and scripts can do
   what the window does.
@@ -645,14 +645,15 @@ The network is not trusted: a church's Wi-Fi password is on the notice board.
    lists (size and depth), video packets (4 MB), NAL lengths inside a packet, sound packets
    (2 KB). Too big ends the connection.
 6. **Everything has a time limit and a count limit:** a few control connections at once, a
-   few a minute from one address, seconds to finish a request, one live session. A flood
+   few a minute from one address, seconds to finish a request, a hundred requests and thirty
+   log lines before a sender is let in, one live session. A flood
    costs the feature, never the service.
 7. **FFmpeg is told exactly what it is reading.** The format is always named (`-f h264`,
    `-f hevc`, `-f matroska`) and never guessed, so a sender cannot make it open a playlist or
    a file by sending bytes that look like one. No argument ever contains text from a sender.
    Our FFmpeg is built with no network protocols.
-8. **Names from senders are untrusted text.** A device's name is shown, cut to a length, with
-   control characters removed, and never used as a file name or in a command.
+8. **Names from senders are untrusted text.** A device's name is shown in quotation marks, cut
+   to a length, with control characters and hidden marks removed, and never used as a file name or in a command.
 9. **Keys stay private.** The receiver's Ed25519 key is made on first use and kept in the
    system's own store (`secrets.rs`); the device id is random, not the computer's real
    address. No key, code or stream key is ever logged.
@@ -787,7 +788,12 @@ and 26 MB.
 - Pictures cross the pipes as RGBA (8 MB each at 1080p), as the renderer's door takes them;
   NV12 would be a third of that and is worth it if a slower computer struggles (M3).
 - Legacy pairing is not advertised (as planned), but a sender that pairs anyway is answered.
-- Limits beyond the plan's: three connections from one address; an address the operator
+- Asking takes no place: up to four devices are asked about at once, one from each address, and
+  the first allowed is the session; the others' questions end.
+- SoftPresenter writes the helper's log lines on a thread of their own, 256 waiting at most (more
+  are counted and left out), so they never hold up a question or an end, and never redraw.
+- Limits beyond the plan's: three connections from one address; an address that asked and hung up
+  three times in two minutes is turned away for the rest of them; an address the operator
   refused with Don't Allow is not asked about again for a minute (the operator is told once
   that it tried); a picture may change size eight times in ten seconds; a property list may
   unfold to 2048 values and 256 KB.
