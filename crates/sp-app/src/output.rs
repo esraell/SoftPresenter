@@ -18,7 +18,7 @@ mod gpu_memory;
 mod held;
 pub(crate) mod next_picture;
 mod slide_changes;
-mod wake;
+pub(crate) mod wake;
 use crate::reports::drawing::NotShown;
 #[cfg(target_os = "linux")]
 mod planes;
