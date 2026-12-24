@@ -15957,7 +15957,7 @@ fn a_pack_imported_with_all_songs_listed_brings_its_own_playlist() {
     };
     // Looked at from the command line: told, and nothing is in.
     let said = copy.ok(&["song", "import", &pack.to_string_lossy(), "--check"]).text;
-    assert!(said.contains("1 song is new."), "{said}");
+    assert!(said.contains("1 song is new: \u{201c}Harbour Hymn\u{201d}."), "{said}");
     assert!(!copy.ok(&["songs"]).text.contains("Harbour Hymn"));
     for answer in ["pack:cancel", "pack:bring-in"] {
         copy.ok(&["menu", "Import"]);
@@ -16132,7 +16132,7 @@ fn songs_a_pack_replaces_are_copied_first() {
             allow(0o000);
             copy.refused(
                 &["song", "import", &alone, "--replace"],
-                "no copy could be kept first (SoftPresenter isn't allowed to read the file): Harbour",
+                "no copy could be kept first (SoftPresenter isn't allowed to read the file): \u{201c}Harbour\u{201d}.",
             );
             assert!(words(&copy, "Harbour").contains("at church"), "as it was{}", run.context());
             assert_eq!(backups(), Vec::<PathBuf>::new(), "no empty folder is left");

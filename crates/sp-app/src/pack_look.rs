@@ -246,6 +246,9 @@ pub(crate) struct Look {
     /// The themes here that differ from home's and stay as they are: every song in them is the same.
     pub(crate) themes_left: Vec<String>,
     pub(crate) lists: Vec<Beside>,
+    /// How many pictures and videos the file holds, those that were damaged not counted.
+    pub(crate) pictures: usize,
+    pub(crate) video_files: usize,
     /// The videos here that play otherwise at home: they stay as they are.
     pub(crate) videos: Vec<String>,
     /// Fonts, Bibles and other things it needs that aren't on this computer.
@@ -370,17 +373,37 @@ impl Look {
     /// What there is to know before it comes in, a sentence for each thing.
     pub(crate) fn told(&self) -> Vec<String> {
         let mut said = self.songs_told();
+        said.extend(self.files_told());
         said.extend(self.rest_told());
         said
+    }
+
+    /// How many pictures and videos are in the file.
+    fn files_told(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.pictures > 0 {
+            parts.push(tn("notices.pack.pictures", self.pictures as u64, "{n} picture", "{n} pictures", &[]));
+        }
+        if self.video_files > 0 {
+            parts.push(tn("notices.pack.videos_plain", self.video_files as u64, "{n} video", "{n} videos", &[]));
+        }
+        (!parts.is_empty()).then(|| tf("pack.take.holds_songs", "In the file: {list}.", &[("list", &parts.join(", "))]))
     }
 
     /// How its songs stand to the ones here.
     pub(crate) fn songs_told(&self) -> Vec<String> {
         let mut said = Vec::new();
         let count = |of: fn(&Found) -> bool| self.songs.iter().filter(|song| of(&song.found)).count() as u64;
-        let new = count(|found| matches!(found, Found::New));
-        if new > 0 {
-            said.push(tn("pack.look.new", new, "{n} song is new.", "{n} songs are new.", &[]));
+        let new: Vec<String> =
+            self.songs.iter().filter(|song| song.found == Found::New).map(|song| song.title.clone()).collect();
+        if !new.is_empty() {
+            said.push(tn(
+                "pack.look.new",
+                new.len() as u64,
+                "{n} song is new: {names}.",
+                "{n} songs are new: {names}.",
+                &[("names", &titles(&new))],
+            ));
         }
         let same = count(|found| matches!(found, Found::Same(_)));
         if same > 0 {
@@ -922,6 +945,8 @@ impl Here {
             themes,
             themes_left,
             lists,
+            pictures: opened.pictures.len(),
+            video_files: opened.videos.len(),
             videos,
             damaged: opened.ignored.iter().map(|name| clean(name)).collect(),
             stood: self.stood,
@@ -1545,6 +1570,29 @@ mod tests {
                 format!("\u{ab}Amazing Grace\u{bb}, \u{ab}Holy, Holy, Holy\u{bb}, \u{ab}It Is Well\u{bb} {more}")
             );
         }
+    }
+
+    /// The new songs are named, and the pictures and videos counted, in the plural forms of the language.
+    #[test]
+    fn what_comes_in_is_named_and_counted() {
+        let new = |title: &str| SongLook { id: Uuid::new_v4(), title: title.to_owned(), found: Found::New };
+        let mut look = Look { songs: vec![new("Dawn"), new("Holy, Holy, Holy")], pictures: 1, ..Look::default() };
+        let told = |look: &Look, language| with_language(language, || look.told());
+        let songs = "2 songs are new: \u{201c}Dawn\u{201d}, \u{201c}Holy, Holy, Holy\u{201d}.";
+        assert_eq!(told(&look, Language::English), [songs, "In the file: 1 picture."]);
+        (look.pictures, look.video_files) = (1, 1);
+        assert_eq!(told(&look, Language::English)[1], "In the file: 1 picture, 1 video.");
+        (look.pictures, look.video_files) = (2, 5);
+        assert_eq!(told(&look, Language::English)[1], "In the file: 2 pictures, 5 videos.");
+        assert_eq!(told(&look, Language::German)[1], "In der Datei: 2 Bilder, 5 Videos.");
+        assert_eq!(told(&look, Language::Russian)[1], "В файле: 2 картинки, 5 видео.");
+        look.songs = ["1", "2", "3", "4", "5"].map(new).to_vec();
+        assert_eq!(
+            told(&look, Language::Russian)[0],
+            "5 песен новые: \u{ab}1\u{bb}, \u{ab}2\u{bb}, \u{ab}3\u{bb} и ещё 2."
+        );
+        look = Look { songs: vec![new("Dawn")], ..Look::default() };
+        assert_eq!(told(&look, Language::English), ["1 song is new: \u{201c}Dawn\u{201d}."]);
     }
 
     #[test]

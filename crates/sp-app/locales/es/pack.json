@@ -13,7 +13,7 @@
   "pack.names.more": "{names} y {n} más",
   "pack.from_home": "{name} (de casa)",
   "pack.from_home_again": "{name} (de casa {n})",
-  "pack.look.new": ["{n} canción es nueva.", "{n} canciones son nuevas."],
+  "pack.look.new": ["{n} canción es nueva: {names}.", "{n} canciones son nuevas: {names}."],
   "pack.look.same": ["{n} es igual aquí.", "{n} son iguales aquí."],
   "pack.look.different": ["{n} es distinta aquí: {names}.", "{n} son distintas aquí: {names}."],
   "pack.look.title": ["{n} tiene el título de otra canción de aquí: {names}.", "{n} tienen títulos de otras canciones de aquí: {names}."],

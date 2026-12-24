@@ -32,10 +32,16 @@ use crate::studio::{LINE, TEXT, TEXT_DIM, TEXT_FAINT, fixed_semibold, semibold, 
 /// The room inside a window's frame (`kit::sheet_frame` adds 18 each side).
 const INSIDE: f32 = 684.0;
 const TITLE_ROW: f32 = 30.0;
-/// What is told: as tall as it needs, and past this it scrolls by itself.
+/// What is told: as tall as it needs, and past this it scrolls by itself. Less in a low window ([`Rooms`]).
 const TOLD: f32 = 132.0;
-/// The slides side by side: this tall whatever they hold, scrolling by themselves.
+/// The slides side by side: this tall whatever they hold, scrolling by themselves. Less in a low window.
 const SLIDES: f32 = 176.0;
+/// All else of the Bring In window with a song that is different here, its lead on two lines.
+const REST: f32 = 316.0;
+/// The least there is of the operator's window above and under one of these.
+const EDGE: f32 = 4.0;
+/// How far above the middle a window stands, where there is room.
+const ABOVE_MIDDLE: f32 = 20.0;
 const SONG_ROW: f32 = 30.0;
 const COLUMN_HEAD: f32 = 20.0;
 const BETWEEN: f32 = 10.0;
@@ -243,6 +249,28 @@ impl HomeState {
     }
 }
 
+/// How tall the parts that scroll may be, so that the keys at the foot are always in the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rooms {
+    told: f32,
+    slides: f32,
+    /// Where the window stands from the middle.
+    offset: egui::Vec2,
+}
+
+impl Rooms {
+    fn of(screen: f32) -> Rooms {
+        let all = TOLD + SLIDES;
+        let part = ((screen - REST - 2.0 * EDGE) / all).clamp(0.25, 1.0);
+        let over = (screen - REST - all * part) / 2.0 - EDGE;
+        Rooms {
+            told: (TOLD * part).floor(),
+            slides: (SLIDES * part).floor(),
+            offset: vec2(0.0, -over.clamp(0.0, ABOVE_MIDDLE)),
+        }
+    }
+}
+
 fn in_id() -> egui::Id {
     egui::Id::unique("Bring In a Song Pack")
 }
@@ -276,14 +304,15 @@ pub(crate) fn window(ui: &mut egui::Ui, state: &mut HomeState) {
 
 fn take_window(ui: &egui::Ui, taking: &mut Taking) {
     let mut answer = ui.input(|input| input.key_pressed(egui::Key::Escape)).then_some(false);
-    kit::sheet(ui.ctx(), out_id(), vec2(0.0, -20.0), |ui| {
+    let rooms = Rooms::of(ui.ctx().content_rect().height());
+    kit::sheet(ui.ctx(), out_id(), rooms.offset, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         ui.set_width(INSIDE);
         if head(ui, t("pack.take.title", "Take to Another Computer")) {
             answer = Some(false);
         }
         ui.add_space(BETWEEN);
-        sentences(ui, &taking.told, TOLD + SLIDES);
+        sentences(ui, &taking.told, rooms.told + rooms.slides);
         if let Some(size) = &taking.size {
             ui.add_space(14.0);
             let (row, _) = ui.allocate_exact_size(vec2(INSIDE, SONG_ROW), Sense::hover());
@@ -315,7 +344,8 @@ fn take_window(ui: &egui::Ui, taking: &mut Taking) {
 
 fn bring_window(ui: &egui::Ui, bringing: &mut Bringing) {
     let mut answer = ui.input(|input| input.key_pressed(egui::Key::Escape)).then_some(false);
-    kit::sheet(ui.ctx(), in_id(), vec2(0.0, -20.0), |ui| {
+    let rooms = Rooms::of(ui.ctx().content_rect().height());
+    kit::sheet(ui.ctx(), in_id(), rooms.offset, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         ui.set_width(INSIDE);
         if head(ui, &bringing.title()) {
@@ -328,10 +358,11 @@ fn bring_window(ui: &egui::Ui, bringing: &mut Bringing) {
         );
         ui.add(egui::Label::new(egui::RichText::new(lead).size(13.0).color(TEXT_DIM)).wrap());
         ui.add_space(BETWEEN);
-        sentences(ui, &bringing.told, TOLD);
+        // (With no slides under them there is room for the sentences in any window.)
+        sentences(ui, &bringing.told, if bringing.different.is_empty() { TOLD } else { rooms.told });
         if !bringing.different.is_empty() {
             ui.add_space(12.0);
-            different(ui, bringing);
+            different(ui, bringing, rooms.slides);
         }
         ui.add_space(14.0);
         let bring = if bringing.look.damaged.is_empty() {
@@ -392,7 +423,7 @@ fn key_left_of(ui: &egui::Ui, right: &mut f32, top: f32, id: &str, words: &str) 
 
 /// The songs that are different here, one at a time: its title, its slides beside the ones here,
 /// and what is to come of it.
-fn different(ui: &mut egui::Ui, bringing: &mut Bringing) {
+fn different(ui: &mut egui::Ui, bringing: &mut Bringing, tall: f32) {
     let many = bringing.different.len();
     bringing.at = bringing.at.min(many - 1);
     let at = bringing.at;
@@ -422,7 +453,7 @@ fn different(ui: &mut egui::Ui, bringing: &mut Bringing) {
     let rows = bringing.look.beside.get(&id).map_or(&[][..], Vec::as_slice);
     let to_change = bringing.seen != Some(at);
     bringing.seen = Some(at);
-    side_by_side(ui, id, rows, to_change);
+    side_by_side(ui, id, rows, to_change, tall);
     ui.add_space(8.0);
     let choices = [Same::KeepBoth, Same::Replace, Same::Skip];
     let words = [
@@ -468,7 +499,7 @@ fn different(ui: &mut egui::Ui, bringing: &mut Bringing) {
 
 /// A song's slides beside those of the one here, the ones that aren't the same marked. With
 /// `to_change`, the first of those is brought in sight.
-fn side_by_side(ui: &mut egui::Ui, id: Uuid, rows: &[SlideBeside], to_change: bool) {
+fn side_by_side(ui: &mut egui::Ui, id: Uuid, rows: &[SlideBeside], to_change: bool, tall: f32) {
     let column = (INSIDE - BETWEEN) / 2.0;
     let (heads, _) = ui.allocate_exact_size(vec2(INSIDE, COLUMN_HEAD), Sense::hover());
     let names = [t("pack.in.from_home", "From Home"), t("pack.in.at_church", "At Church")];
@@ -477,7 +508,7 @@ fn side_by_side(ui: &mut egui::Ui, id: Uuid, rows: &[SlideBeside], to_change: bo
         let line = spaced_within(ui, &name.to_uppercase(), fixed_semibold(10.5), TEXT_FAINT, 0.63, column);
         ui.painter().galley(pos2(left, heads.min.y), line, TEXT_FAINT);
     }
-    let (well, _) = ui.allocate_exact_size(vec2(INSIDE, SLIDES), Sense::hover());
+    let (well, _) = ui.allocate_exact_size(vec2(INSIDE, tall), Sense::hover());
     kit::sheet_well(ui.painter(), well, false);
     let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(well.shrink(6.0)));
     let first = rows.iter().position(|row| !row.same);
@@ -534,6 +565,8 @@ mod tests {
 
     /// The smallest the operator's window goes.
     const SMALLEST: egui::Vec2 = vec2(1100.0, 700.0);
+    /// A window on a small screen at a large scale.
+    const LOW: egui::Vec2 = vec2(1054.0, 502.0);
 
     fn walk(shape: &egui::Shape, into: &mut Vec<(String, Rect)>) {
         match shape {
@@ -544,8 +577,17 @@ mod tests {
     }
 
     fn frame(ctx: &egui::Context, state: &mut HomeState, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
+        frame_in(ctx, state, SMALLEST, events)
+    }
+
+    fn frame_in(
+        ctx: &egui::Context,
+        state: &mut HomeState,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, Rect)> {
         let raw = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, SMALLEST)),
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
             events,
             ..Default::default()
         };
@@ -599,12 +641,21 @@ mod tests {
 
     #[test]
     fn the_window_fits_the_smallest_window_with_one_song_and_with_five_hundred() {
-        for language in [Language::English, Language::German, Language::Russian] {
+        let sizes = [(1, SMALLEST), (500, SMALLEST), (1, LOW), (500, LOW)];
+        for language in Language::ALL {
             with_language(language, || {
-                for songs in [1, 500] {
+                for (songs, size) in sizes {
                     let mut state = asking(songs);
-                    let drawn = settled(&ctx(), &mut state);
-                    let screen = Rect::from_min_size(egui::Pos2::ZERO, SMALLEST);
+                    // As much to tell as there can be.
+                    let told = "The font Montserrat is not on this computer, so its words are shown in another.";
+                    state.packs_to_bring[0].told = vec![told.to_owned(); 12];
+                    let ctx = ctx();
+                    let frames = (0..3).map(|_| frame_in(&ctx, &mut state, size, Vec::new()));
+                    let drawn = frames.last().expect("three frames");
+                    let screen = Rect::from_min_size(egui::Pos2::ZERO, size);
+                    let title = state.packs_to_bring[0].title().to_uppercase();
+                    let (_, at) = drawn.iter().find(|(said, _)| *said == title).unwrap_or_else(|| panic!("{title}"));
+                    assert!(screen.contains_rect(*at), "{size}, {title}: {at:?}");
                     let mut keys = vec![t("pack.in.bring", "Bring It In"), t("dialogs.new_song.cancel", "Cancel")];
                     if songs > 1 {
                         keys.push(t("pack.in.for_all", "Same for All"));
@@ -613,7 +664,7 @@ mod tests {
                     for key in keys {
                         let key = key.to_uppercase();
                         let (_, at) = drawn.iter().find(|(said, _)| *said == key).unwrap_or_else(|| panic!("{key}"));
-                        assert!(screen.contains_rect(*at), "{songs} songs, {key}: {at:?}");
+                        assert!(screen.contains_rect(*at), "{size}, {songs} songs, {key}: {at:?}");
                     }
                 }
             });
@@ -780,7 +831,12 @@ mod tests {
             state.open_pack_window(0);
             let drawn = settled(&ctx(), &mut state);
             let has = |words: &str| drawn.iter().any(|(said, _)| said == words);
-            assert!(has("BRING IN SUNDAY.SPPACK") && has("1 song is new.") && has("BRING IT IN"), "{drawn:?}");
+            assert!(
+                has("BRING IN SUNDAY.SPPACK")
+                    && has("1 song is new: \u{201c}River Song\u{201d}.")
+                    && has("BRING IT IN"),
+                "{drawn:?}"
+            );
             assert!(!has("Keep Both"), "{drawn:?}");
         });
     }
