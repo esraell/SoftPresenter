@@ -5950,13 +5950,30 @@ impl crate::App {
             }
             Some("samples") => {
                 self.only_at_the_computer(crate::remote::policy::AtComputer::Samples)?;
-                let job = self.add_sample_backgrounds(|app, job, added| {
-                    let reply = app.samples_reply(&added);
-                    app.answer_brought(job, Ok(reply));
-                })?;
-                let late =
-                    Reply::done("The sample backgrounds are still being copied. They go in as soon as they have been.");
-                let at_quit = Reply::failed("SoftPresenter is quitting, so the sample backgrounds didn't go in.");
+                // As `song import`: the reply waits for them (`bringing`), and when that takes long,
+                // `sp` waits for the job.
+                let number = self.start_job();
+                self.last_job = None;
+                let asked = self.add_sample_backgrounds(move |app, job, added| {
+                    let result = added.map(|added| app.samples_reply(&added));
+                    let said = result.as_ref().map(|reply| reply.text.clone()).map_err(Clone::clone);
+                    app.finish_job(Some(number), said);
+                    app.answer_brought(job, result);
+                });
+                let job = match asked {
+                    Ok(job) => job,
+                    Err(why) => {
+                        self.finish_job(Some(number), Err(why.clone()));
+                        return Err(why);
+                    }
+                };
+                let late = Reply::with(
+                    "The sample backgrounds are still being copied. They go in as soon as they have been.",
+                    serde_json::json!({ "job": number, "run": self.run_word, "wait": true }),
+                );
+                let why = "SoftPresenter is quitting, so the sample backgrounds didn't go in.";
+                self.bringing.told_at_quit(job, why);
+                let at_quit = Reply::failed(why);
                 self.bringing.reply_due =
                     Some(crate::bringing::Due { job, page_waits: true, late: late.clone(), at_quit });
                 Ok(late)

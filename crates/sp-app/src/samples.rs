@@ -234,9 +234,13 @@ impl crate::App {
     /// what was added. Gives the work's number.
     pub(crate) fn add_sample_backgrounds(
         &mut self,
-        then: impl FnOnce(&mut crate::App, u64, Added) + 'static,
+        then: impl FnOnce(&mut crate::App, u64, Result<Added, String>) + 'static,
     ) -> Result<u64, String> {
         self.copy_samples(None, move |app, job, added| {
+            let added = match added {
+                Ok(added) => added,
+                Err(problem) => return then(app, job, Err(problem)),
+            };
             crate::applog::event(
                 "media",
                 &format!("added {} sample backgrounds in the playlist {}", added.items.len(), PLAYLIST_NAME),
@@ -244,15 +248,16 @@ impl crate::App {
             // Anything deleted just before is in the history first, so Undo takes the steps in order.
             app.keep_removed();
             app.history.remember_removed(crate::removed::Removed::Samples(Box::new(added.clone())));
-            then(app, job, added);
+            then(app, job, Ok(added));
         })
     }
 
-    /// Copies the samples the bin hasn't got, on a thread, and puts them in the bin.
+    /// Copies the samples the bin hasn't got, on a thread, and puts them in the bin. `then` is told
+    /// how it went.
     fn copy_samples(
         &mut self,
         again: Option<Added>,
-        then: impl FnOnce(&mut crate::App, u64, Added) + 'static,
+        then: impl FnOnce(&mut crate::App, u64, Result<Added, String>) + 'static,
     ) -> Result<u64, String> {
         let media = crate::bible_store::data_dir().map(|dir| dir.join("Media")).ok_or_else(|| {
             t("media.samples.no_place", "Could not find where to keep pictures on this computer.").to_owned()
@@ -270,7 +275,7 @@ impl crate::App {
             move |app, job, placed| {
                 let placed = match placed {
                     Ok(placed) => placed,
-                    Err(problem) => return app.answer_brought(job, Err(problem)),
+                    Err(problem) => return then(app, job, Err(problem)),
                 };
                 // Put back by Redo, and taken away again since.
                 if again.is_some() && app.samples_turn != turn {
@@ -278,20 +283,29 @@ impl crate::App {
                 }
                 // (Another add may have been quicker.)
                 if let Err(problem) = to_add(app.show.media(), &cannot_play) {
-                    return app.answer_brought(job, Err(problem));
+                    return then(app, job, Err(problem));
                 }
                 app.changed_by(by, |app| {
                     let bin = app.show.media().to_vec();
-                    let Some(running) = app.running.as_mut() else { return };
+                    let Some(running) = app.running.as_mut() else {
+                        return then(app, job, Err("The window isn't open.".to_owned()));
+                    };
                     let state = &mut running.home_state;
                     let (playlists, shown) = (&mut state.media_playlists, &mut state.media_playlist_shown);
                     let added = add(placed, &bin, playlists, shown, again.as_ref());
                     state.media_playlists_changed = true;
                     app.bring_in(&added);
-                    then(app, job, added);
+                    then(app, job, Ok(added));
                 });
             },
         ))
+    }
+
+    /// What an add asked for in the window does when it is done: says why it failed.
+    pub(crate) fn samples_failed(&mut self, job: u64, added: Result<Added, String>) {
+        if let Err(problem) = added {
+            self.answer_brought(job, Err(problem));
+        }
     }
 
     /// Puts the items of an add in the bin; their pictures are read on the readers' threads, as
@@ -312,7 +326,7 @@ impl crate::App {
     pub(crate) fn redo_samples(&mut self, added: &Added, put_back: bool) -> bool {
         self.samples_turn += 1;
         if put_back {
-            return self.copy_samples(Some(added.clone()), |_, _, _| {}).is_ok();
+            return self.copy_samples(Some(added.clone()), Self::samples_failed).is_ok();
         }
         let Some(running) = self.running.as_mut() else { return false };
         let state = &mut running.home_state;

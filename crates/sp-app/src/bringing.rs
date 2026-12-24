@@ -50,6 +50,9 @@ struct Job {
     told: Option<String>,
     /// What tells it to stop. Only songs being read have it: a picture being copied hasn't.
     stop: Option<Arc<AtomicBool>>,
+    /// What `then` is told when the app quits first, so that a job of `sp`'s ends with it too. None
+    /// for work whose command only has its reply (`Held::at_quit`).
+    at_quit: Option<&'static str>,
 }
 
 /// A command's reply, held until its work is ready, and until when at the latest.
@@ -145,7 +148,7 @@ impl Bringing {
             };
             then(app, id, result);
         });
-        self.waiting.insert(id, Job { then, names, since: Instant::now(), told: None, stop: None });
+        self.waiting.insert(id, Job { then, names, since: Instant::now(), told: None, stop: None, at_quit: None });
         if let Err(e) = std::thread::Builder::new().name("bringing a file in".to_owned()).spawn(run) {
             // (The work was let go with its thread: what it was for is told that it failed.)
             crate::applog::event("media", &format!("could not start bringing a file in: {e}"));
@@ -169,7 +172,15 @@ impl Bringing {
         if let Some(job) = self.waiting.get_mut(&id) {
             job.stop = Some(stop);
         }
+        self.told_at_quit(id, SONGS_AT_QUIT);
         id
+    }
+
+    /// Has this work's `then` told `why` when the app quits before the work is done.
+    pub(crate) fn told_at_quit(&mut self, id: u64, why: &'static str) {
+        if let Some(job) = self.waiting.get_mut(&id) {
+            job.at_quit = Some(why);
+        }
     }
 
     /// Whether a command's reply still waits for this work.
@@ -238,22 +249,24 @@ impl Bringing {
 
     /// The app quits: nothing under way goes in any more, and a copy made for it is deleted
     /// (`Brought`). Whoever waits for one is told. Gives what the files are called that don't
-    /// come, and what is to be told that its songs don't.
-    fn let_go(&mut self) -> (Vec<String>, Vec<Then>) {
+    /// come, and what is to be told so, with its words.
+    fn let_go(&mut self) -> (Vec<String>, Vec<(Then, &'static str)>) {
         let mut jobs: Vec<(u64, Job)> = self.waiting.drain().collect();
         jobs.sort_by_key(|(id, _)| *id);
-        let (mut lost, mut songs) = (Vec::new(), Vec::new());
+        let (mut lost, mut told) = (Vec::new(), Vec::new());
         for (id, job) in jobs {
             lost.extend(job.names);
             if let Some(stop) = job.stop {
                 stop.store(true, Relaxed);
-                songs.push(job.then);
+            }
+            if let Some(why) = job.at_quit {
+                told.push((job.then, why));
             } else if let Some(held) = self.replies.remove(&id) {
                 (held.send)(held.at_quit);
             }
         }
         lost.extend(self.stills.drain(..).map(|waits| waits.name));
-        (lost, songs)
+        (lost, told)
     }
 
     fn ready(&self) -> Option<u64> {
@@ -313,10 +326,10 @@ impl App {
     /// asked for, and whoever waits is told. Gives what the next start is to say didn't come.
     pub(crate) fn stop_all_coming(&mut self) -> Vec<String> {
         let mut lost = self.leave_files_not_begun();
-        let (names, songs) = self.bringing.let_go();
+        let (names, told) = self.bringing.let_go();
         lost.extend(names);
-        for then in songs {
-            then(self, Some(SONGS_AT_QUIT.to_owned()));
+        for (then, why) in told {
+            then(self, Some(why.to_owned()));
         }
         lost.extend(self.stop_coming_in());
         lost.extend(self.stop_file_imports());
@@ -536,6 +549,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Work an `sp` job waits for is told of the quit itself, so that the job ends however long ago
+    /// its command had its reply.
+    #[test]
+    fn work_with_a_job_is_told_that_the_app_quits() {
+        let mut bringing = Bringing::new(|| {});
+        let why = "SoftPresenter is quitting, so the sample backgrounds didn't go in.";
+        let job = bringing.start(vec!["Sample Backgrounds".to_owned()], || Ok(()), |_, _, _| {});
+        bringing.told_at_quit(job, why);
+        bringing.start(vec!["Red.png".to_owned()], || Ok(()), |_, _, _| {});
+        let (lost, told) = bringing.let_go();
+        assert_eq!(lost, ["Sample Backgrounds", "Red.png"]);
+        assert_eq!(told.iter().map(|(_, why)| *why).collect::<Vec<_>>(), [why]);
+    }
+
     /// Work that takes long is told of once, but not while a command waits for it, nor when
     /// nobody does.
     #[test]
@@ -574,8 +601,9 @@ mod tests {
         let id = bringing.start_songs(vec!["Hymns".to_owned()], read, |_, _, _| {});
         let said = "Hymns is still being read. Its songs come in as soon as it has been.";
         assert_eq!(bringing.taking_long(Instant::now() + LONG), [(said.to_owned(), Some(id))]);
-        let (lost, songs) = bringing.let_go();
-        assert_eq!((lost, songs.len()), (vec!["Hymns".to_owned()], 1));
+        let (lost, told) = bringing.let_go();
+        assert_eq!((lost, told.len()), (vec!["Hymns".to_owned()], 1));
+        assert_eq!(told[0].1, SONGS_AT_QUIT);
         assert_eq!(stopped_rx.recv_timeout(Duration::from_secs(10)), Ok(true));
     }
 }

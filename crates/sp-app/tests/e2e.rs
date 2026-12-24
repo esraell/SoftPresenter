@@ -26567,6 +26567,23 @@ fn songs_slow_to_import_hold_up_neither_clear_nor_the_window() {
     copy.quit().assert_clean(&run);
 }
 
+/// The sample backgrounds take longer than a reply is held (12 s), and the copy quits before they
+/// are in: `sp`, which waits for their job by then, is told so.
+#[test]
+fn sample_backgrounds_a_quit_cuts_short_are_told_of() {
+    let Some(run) = Run::new("sample_backgrounds_a_quit_cuts_short_are_told_of") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_FILES", "5000")]);
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(|| run.sp(&["media", "samples"]));
+        std::thread::sleep(Duration::from_secs(15));
+        assert!(!asked.is_finished(), "sp waits for them{}", run.context());
+        copy.quit().assert_clean(&run);
+        let said = asked.join().expect("its reply");
+        assert!(!said.ok, "{}", said.text);
+        assert_eq!(said.text, "SoftPresenter is quitting, so the sample backgrounds didn't go in.");
+    });
+}
+
 /// A big library comes in without holding up the window: its files are read on a thread, and its
 /// songs taken in a few milliseconds' worth at a time.
 #[test]

@@ -12290,7 +12290,7 @@ impl App {
                 self.ask(dialogs::For::LocateMedia { item: id }, dialogs::Window::Files(window));
             }
             MediaRequest::AddSamples => {
-                if let Err(problem) = self.add_sample_backgrounds(|_, _, _| {})
+                if let Err(problem) = self.add_sample_backgrounds(Self::samples_failed)
                     && let Some(running) = self.running.as_mut()
                 {
                     running.home_state.notices.refuse(problem);
