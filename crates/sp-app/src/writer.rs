@@ -499,18 +499,19 @@ impl Slow {
     /// quit looks, and before what the writer did is taken in: a save that failed is kept in "Not saved"
     /// there, or named ([`Slow::lost`]).
     pub fn look(&mut self, writer: &Writer, since: Instant, name: impl Fn(&Path) -> String) {
-        let doing = writer.doing();
+        let (now, doing) = (Instant::now(), writer.doing());
         if self.standing.map(|(at, _)| at) != doing {
-            self.standing = doing.map(|at| (at, Instant::now()));
+            self.standing = doing.map(|at| (at, now));
         }
         if since.elapsed() < LEAVE_WITHIN {
             return;
         }
         let idle = writer.is_idle();
-        if !idle && self.looked.is_some_and(|at| at.elapsed() < Slow::EVERY) {
+        if !idle && self.looked.is_some_and(|at| now.duration_since(at) < Slow::EVERY) {
             return;
         }
-        self.looked = Some(Instant::now());
+        // (What is handed over once the writer had done everything is looked at right away.)
+        self.looked = (!idle).then_some(now);
         let (own, imported) = writer.unwritten();
         let (named, written): (Vec<_>, Vec<_>) = std::mem::take(&mut self.named)
             .into_iter()
@@ -531,7 +532,7 @@ impl Slow {
         }
         let some_left = |slow: &Slow, held: &[PathBuf]| !held.iter().all(|path| slow.names(path));
         let of_own = some_left(self, &own);
-        let standing = self.standing.is_some_and(|(_, since)| since.elapsed() >= Slow::EVERY);
+        let standing = self.standing.is_some_and(|(_, since)| now.duration_since(since) >= Slow::EVERY);
         if standing && !of_own && own.len() + imported.len() <= Slow::MOST {
             imported.iter().for_each(|path| _ = self.add(path, &name));
         }
@@ -1225,9 +1226,15 @@ mod tests {
         let name = |path: &Path| path.file_stem().unwrap().to_string_lossy().into_owned();
         let named =
             || -> Vec<String> { last_run::lost().into_iter().filter(|name| name.starts_with("bulk-")).collect() };
-        let writer = Writer::spawn(Box::new(|| {}), Some(Duration::from_millis(100)));
+        // It stands still at the first, so all the others wait, however busy the computer is.
+        let writer = quiet();
+        let (answer, answers) = mpsc::channel::<()>();
+        writer.write(Save::new(file("bulk-first"), Kind::Song, Guard::Any, move || {
+            let _ = answers.recv();
+            b"own".to_vec()
+        }));
         let write = |name: &str| writer.write(Save::new(file(name), Kind::Song, Guard::Any, || b"own".to_vec()));
-        for number in 0..60 {
+        for number in 1..60 {
             write(&format!("bulk-{number}"));
         }
         write("bulk-edit");
@@ -1235,15 +1242,16 @@ mod tests {
         let mut slow = Slow::default();
         slow.look(&writer, since, name);
         let first = named();
-        assert_eq!((first.len(), first[0].as_str()), (Slow::MOST, "bulk-edit"));
-        assert!(slow.others.is_some() && slow.import.is_none(), "one line for the rest");
+        let one_line = slow.others.is_some() && slow.import.is_none();
         // Changed once all places are taken.
         write("bulk-later");
         std::thread::sleep(Slow::EVERY + Duration::from_millis(50));
         slow.look(&writer, since, name);
         let then = named();
+        drop(answer);
         assert!(["bulk-later", "bulk-edit"].iter().all(|name| then.iter().any(|named| named == name)), "{then:?}");
-        assert!(then.len() <= Slow::MOST);
+        assert_eq!((first.len(), first[0].as_str(), then.len()), (Slow::MOST, "bulk-edit", Slow::MOST));
+        assert!(one_line, "one line for the rest");
         writer.drain();
         slow.look(&writer, since, name);
         assert!(named().is_empty() && slow.others.is_none() && slow.files().next().is_none());
