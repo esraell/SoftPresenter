@@ -141,11 +141,7 @@ mod tests {
     fn playing_in(place: Place) -> Option<BoxVideo> {
         let made = open_box(Path::new("/x/none.mkv"), true, volume(None, false, place));
         let Ok(player) = made else {
-            assert!(
-                !(cfg!(target_os = "linux") && std::env::var_os("GITHUB_ACTIONS").is_some()),
-                "the Linux job installs FFmpeg"
-            );
-            println!("skipped: this computer has no FFmpeg");
+            crate::tests::skipped("how loud a box's video is: this computer has no FFmpeg");
             return None;
         };
         Some(BoxVideo { file: "none.mkv".to_owned(), player, place })

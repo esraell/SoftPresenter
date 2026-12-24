@@ -511,7 +511,8 @@ impl crate::App {
     }
 
     pub(crate) fn announcement_playlist_media(&self, id: Uuid, all: bool) -> Vec<usize> {
-        let mut items = if all { self.playlist_media_all(id) } else { self.playlist_media(id) };
+        let layer = crate::followed::OnLayer::Announcements;
+        let mut items = if all { self.playlist_media_all_on(id, layer) } else { self.playlist_media_on(id, layer) };
         items.retain(|&at| self.show.media()[at].ndi.is_none());
         items
     }

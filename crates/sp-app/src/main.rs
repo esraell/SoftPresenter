@@ -5559,17 +5559,36 @@ impl App {
         }
     }
 
-    /// Whether a media playlist goes past this item: its file is missing or can't be read, or playing
-    /// it failed, in a box on a slide or a stage screen. (One that failed on the Media layer is still the
-    /// item shown until the playlist goes on from it, and is tried again when it comes round.)
-    fn playlist_goes_past(&self, state: &home::HomeState, item: &MediaItem) -> bool {
-        let shown = self.show.live_media().and_then(|at| self.show.media().get(at));
-        state.files.unavailable(&item.path).is_some()
-            || state.files.failed_to_play(&item.path) && shown.is_none_or(|shown| shown.id != item.id)
+    /// Whether `layer` itself has a player for this media bin item. A file's failure to play is one
+    /// record, wherever it failed (the other layer, a box on a slide or on a stage screen): it says
+    /// nothing of a player that has the file open already and plays on.
+    fn layer_plays(&self, layer: followed::OnLayer, item: Uuid) -> bool {
+        match layer {
+            followed::OnLayer::Media => self.video.as_ref().is_some_and(|(id, _)| *id == item),
+            followed::OnLayer::Announcements => {
+                self.announcing.as_ref().is_some_and(|on| on.item == Some(item) && on.video.is_some())
+            }
+        }
     }
 
-    /// The media bin places of a media playlist's files, in its order (as its view shows them).
+    /// Whether a media playlist on `layer` goes past this item: its file is missing or can't be read, or
+    /// playing it failed and the layer doesn't play it. (One that failed on the Media layer itself is
+    /// still the item shown until the playlist goes on from it: a whole round of those stops it.)
+    fn playlist_goes_past(&self, state: &home::HomeState, item: &MediaItem, layer: followed::OnLayer) -> bool {
+        let shown = self.show.live_media().and_then(|at| self.show.media().get(at));
+        let failed_there = layer == followed::OnLayer::Media && shown.is_some_and(|shown| shown.id == item.id);
+        state.files.unavailable(&item.path).is_some()
+            || state.files.failed_to_play(&item.path) && !failed_there && !self.layer_plays(layer, item.id)
+    }
+
+    /// The media bin places of a media playlist's files, in its order (as its view shows them), for
+    /// playing it on the Media layer.
     fn playlist_media(&self, id: Uuid) -> Vec<usize> {
+        self.playlist_media_on(id, followed::OnLayer::Media)
+    }
+
+    /// The same, for playing it on `layer`.
+    fn playlist_media_on(&self, id: Uuid, layer: followed::OnLayer) -> Vec<usize> {
         let Some(running) = self.running.as_ref() else { return Vec::new() };
         let Some(playlist) = running.home_state.media_playlists.iter().find(|p| p.id == id) else { return Vec::new() };
         // Items missing or that can't be read are gone past, as if not in it; so are those
@@ -5580,7 +5599,7 @@ impl App {
             .into_iter()
             .filter(|at| {
                 self.show.media().get(*at).is_none_or(|item| {
-                    !self.playlist_goes_past(state, item)
+                    !self.playlist_goes_past(state, item, layer)
                         && self.bin_pictures.short(item.id).is_none()
                         && state.ndi.media_reason(item).is_none()
                 })
@@ -5588,15 +5607,20 @@ impl App {
             .collect()
     }
 
-    /// The same with the items switched off in it too: for telling an item switched off
-    /// (still in the playlist) from one taken out, or gone missing.
+    /// Those for the Media layer with the items switched off in it too: for telling an item switched
+    /// off (still in the playlist) from one taken out, or gone missing.
     fn playlist_media_all(&self, id: Uuid) -> Vec<usize> {
+        self.playlist_media_all_on(id, followed::OnLayer::Media)
+    }
+
+    /// The same, for `layer`.
+    fn playlist_media_all_on(&self, id: Uuid, layer: followed::OnLayer) -> Vec<usize> {
         let Some(running) = self.running.as_ref() else { return Vec::new() };
         let Some(playlist) = running.home_state.media_playlists.iter().find(|p| p.id == id) else { return Vec::new() };
         let state = &running.home_state;
         media::playlist_places(&playlist.files, self.show.media())
             .into_iter()
-            .filter(|at| self.show.media().get(*at).is_none_or(|item| !self.playlist_goes_past(state, item)))
+            .filter(|at| self.show.media().get(*at).is_none_or(|item| !self.playlist_goes_past(state, item, layer)))
             .collect()
     }
 
@@ -6209,7 +6233,9 @@ impl App {
             let ended = self.video.as_ref().is_some_and(|(_, player)| player.ended());
             let overdue = self.video.as_ref().is_some_and(|(id, _)| Some(*id) == shown_id)
                 && self.video_wait.as_ref().is_some_and(video_wait::FirstPicture::overdue);
-            let refused = self.show.media().get(shown).is_some_and(|item| self.failed_to_play(&item.path));
+            let refused = (self.show.media().get(shown)).is_some_and(|item| {
+                self.failed_to_play(&item.path) && !self.layer_plays(followed::OnLayer::Media, item.id)
+            });
             let wont_play = !ended && (overdue || refused);
             // Its own time counts while it is seen playing: from its first picture on the
             // screens, not while paused or waiting for the sound's output, and only with another
@@ -22101,6 +22127,19 @@ mod tests {
         assert_eq!(lend_over(), sp_video::Lend::Planes);
     }
 
+    /// A test that can't check something here (no FFmpeg, say) says so where it is seen, past the
+    /// harness, which holds back what a passing test prints; and on a Linux GitHub run, which installs
+    /// FFmpeg, it fails instead.
+    pub(super) fn skipped(what: &str) {
+        use std::io::Write;
+        let on_github = std::env::var_os("GITHUB_ACTIONS").is_some();
+        assert!(!(on_github && cfg!(target_os = "linux")), "{what}: the Linux job installs FFmpeg");
+        let _ = writeln!(std::io::stderr(), "sp-app: skipped: {what}");
+        if on_github {
+            let _ = writeln!(std::io::stdout(), "::notice title=App test skipped::{what}");
+        }
+    }
+
     pub(super) fn assert_box_video_formats(
         name: &str,
         open: impl Fn(&std::path::Path, bool) -> Result<sp_video::Player, String>,
@@ -26877,7 +26916,7 @@ mod tests {
         let begin = sp_video::Begin { looping: false, range: video_range(sp_model::VideoSettings::default()) };
         let file = std::path::Path::new("/x/none.mkv");
         let Ok(mut player) = sp_video::Player::open_with_ffmpeg(file, sp_video::Lend::Planes, begin) else {
-            println!("skipped: this computer has no FFmpeg");
+            skipped("a video started again has its sound back: this computer has no FFmpeg");
             return;
         };
         player.set_volume(0.0);

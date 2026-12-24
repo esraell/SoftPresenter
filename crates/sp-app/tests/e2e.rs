@@ -4242,12 +4242,50 @@ fn a_refused_file_saved_again_under_its_name_is_shown_when_asked_for_again() {
     copy.quit().assert_clean(&run);
 }
 
-/// A video that fails in a box on the slide on screen is said once and let go of: the bin says why
-/// beside its name, a media playlist goes past it, and mended and asked for again it plays in its box
-/// with the slide still up.
-#[test]
-fn a_video_that_failed_in_a_box_plays_there_once_it_is_mended() {
-    let name = "a_video_that_failed_in_a_box_plays_there_once_it_is_mended";
+/// Puts another file under `path`'s name, as one saved again is: whoever has the old one open reads on.
+fn replace_file(run: &Run, path: &Path, with: &[u8]) {
+    let new = run.file("Saving.tmp");
+    std::fs::write(&new, with).expect("the new file");
+    std::fs::rename(&new, path).expect("the new file in its place");
+}
+
+/// What the pages are told of the media bin's items just now: a new sign-in's first snapshot.
+fn bin_on_a_page(copy: &Copy<'_>) -> Value {
+    const PASSWORD: &str = "a password for this test";
+    let run = copy.run;
+    if copy.ok(&["remote"]).data["on"] != true {
+        assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+        let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+        copy.ok(&["remote", "port", &port.to_string()]);
+        copy.ok(&["remote", "on"]);
+    }
+    let address = copy.ok(&["remote"]).data["address"].as_str().expect("the page's address").to_owned();
+    let port = address.rsplit(':').next().and_then(|port| port.parse().ok()).expect("its port");
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let signed = page.http(
+        "POST",
+        "/api/login",
+        &[("Origin", &page.origin()), ("Content-Type", "application/json")],
+        &serde_json::json!({"password": PASSWORD}).to_string(),
+    );
+    assert_eq!(signed.status, 200, "{}", signed.body);
+    let cookie = signed.header("set-cookie").and_then(|cookie| cookie.strip_prefix(&format!("{}=", remote::COOKIE)));
+    let token = cookie.and_then(|rest| rest.split(';').next()).expect("the device's token");
+    let mut socket = page.socket(token);
+    page.send(&mut socket, serde_json::json!({"type": "hello"}));
+    page.receive_type(&mut socket, "snapshot")["parts"]["bin"]["items"].clone()
+}
+
+/// How often the log says that this video failed in a box.
+fn failed_in_a_box(run: &Run, file: &str) -> usize {
+    run.log().matches(&format!("{file} in a box on the slide: ")).count()
+}
+
+/// A video that fails in a box is said once and let go of: the bin says why beside its name, a media
+/// playlist goes past it, and mended and asked for again it plays in its box with the slide, or the
+/// stage's layout, still up.
+fn a_box_video_mended(name: &str, on_stage: bool) {
     let Some(run) = Run::new(name) else { return };
     let Some(video) = video_for_ffmpeg(&run, name) else { return };
     let picture = run.file("Blue.png");
@@ -4258,21 +4296,41 @@ fn a_video_that_failed_in_a_box_plays_there_once_it_is_mended() {
     bin_read(&run);
     copy.ok(&["media-playlist", "new", "Loop"]);
     copy.ok(&["media-playlist", "add", "grey", "blue", "to", "Loop"]);
-    copy.ok(&["song", "new", "Hill Road", "--words", "Morning light"]);
-    copy.ok(&["object", "add", "slide", "Hill Road", "1", "media", "Grey.mkv"]);
-
-    std::fs::write(&video, "not a video at all").expect("junk");
-    copy.ok(&["go", "Hill Road", "1"]);
-    let failures = || run.log().matches("Grey.mkv in a box on the slide: ").count();
+    if on_stage {
+        copy.ok(&["object", "add", "stage", "Words Only", "media", "Grey.mkv"]);
+    } else {
+        copy.ok(&["song", "new", "Hill Road", "--words", "Morning light"]);
+        copy.ok(&["object", "add", "slide", "Hill Road", "1", "media", "Grey.mkv"]);
+    }
+    replace_file(&run, &video, b"not a video at all");
+    if on_stage {
+        copy.ok(&["screen", "add", "stage", "Band", "on", "window"]);
+        copy.ok(&["screen", "set", "Band", "layout=Words Only"]);
+    } else {
+        copy.ok(&["go", "Hill Road", "1"]);
+    }
+    let failures = || failed_in_a_box(&run, "Grey.mkv");
     wait_until(&run, "the box's video failing", Duration::from_secs(15), || failures() == 1);
     let listed = copy.ok(&["media"]).text;
     assert!(listed.contains("Grey.mkv ("), "the bin says that it failed: {listed}{}", run.context());
+    // The pages say why, in the words `media show` refuses it with; a part sent seldom, so it is waited for.
+    let refused_on_a_page = |file: &str| {
+        let items = bin_on_a_page(&copy);
+        let item = items.as_array().into_iter().flatten().find(|item| item["name"] == file).cloned();
+        item.unwrap_or_else(|| panic!("{file} in {items}"))["refused"].clone()
+    };
+    if !on_stage {
+        assert_eq!(refused_on_a_page("Blue.png"), Value::Null, "{}", run.context());
+        wait_until(&run, "the pages told why", Duration::from_secs(20), || {
+            refused_on_a_page("Grey.mkv").as_str().is_some_and(|why| why.contains("Grey.mkv"))
+        });
+    }
     copy.ok(&["media-playlist", "play", "Loop"]);
     assert_eq!(copy.status()["media"], "Blue.png", "the playlist goes past it{}", run.context());
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(failures(), 1, "told once, not at each look{}", run.context());
 
-    std::fs::write(&video, whole_video).expect("whole again");
+    replace_file(&run, &video, &whole_video);
     let whole = run.log().len();
     let _ = copy.sp(&["media", "show", "grey"]);
     wait_until(&run, "the box's video playing", Duration::from_secs(15), || {
@@ -4283,6 +4341,62 @@ fn a_video_that_failed_in_a_box_plays_there_once_it_is_mended() {
     assert_eq!(failures(), 1, "it plays{}", run.context());
     let listed = copy.ok(&["media"]).text;
     assert!(!listed.contains("Grey.mkv ("), "nothing is wrong with it now: {listed}{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+#[test]
+fn a_video_that_failed_in_a_box_plays_there_once_it_is_mended() {
+    a_box_video_mended("a_video_that_failed_in_a_box_plays_there_once_it_is_mended", false);
+}
+
+#[test]
+fn a_video_that_failed_on_a_stage_layout_plays_there_once_it_is_mended() {
+    a_box_video_mended("a_video_that_failed_on_a_stage_layout_plays_there_once_it_is_mended", true);
+}
+
+/// A file replaced while a media playlist plays it fails in a box on the slide put up next. Where it
+/// plays already it plays on: on the Announcements layer, whose playlist has nothing else (it was
+/// cleared), and on the Media layer, whose playlist has a picture to go on to (it went on to it after
+/// 8 s, in the middle of the video).
+#[test]
+fn a_video_failing_in_a_box_plays_on_where_a_layer_plays_it() {
+    let name = "a_video_failing_in_a_box_plays_on_where_a_layer_plays_it";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Long.mkv", 120) else { return };
+    let picture = run.file("Blue.png");
+    write_png(&picture, [30, 90, 200]);
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video.to_string_lossy(), &picture.to_string_lossy()]);
+    bin_read(&run);
+    for (list, items) in [("Alone", &["long"][..]), ("Loop", &["long", "blue"][..])] {
+        copy.ok(&["media-playlist", "new", list]);
+        for item in items {
+            copy.ok(&["media-playlist", "add", item, "to", list]);
+        }
+    }
+    copy.ok(&["song", "new", "Hill Road", "--words", "Morning light"]);
+    copy.ok(&["object", "add", "slide", "Hill Road", "1", "media", "Long.mkv"]);
+    copy.ok(&["announce", "media-playlist", "Alone"]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    let place = |layer: &str| {
+        // (0 while the layer has no video yet, or no more.)
+        copy.sp(&["video", "status", "--layer", layer]).data["position"].as_f64().unwrap_or(0.0)
+    };
+    wait_until(&run, "both layers playing it", Duration::from_secs(30), || {
+        ["media", "announcements"].into_iter().all(|layer| place(layer) > 0.5)
+    });
+
+    replace_file(&run, &video, b"not a video at all");
+    copy.ok(&["go", "Hill Road", "1"]);
+    wait_until(&run, "the box's video failing", Duration::from_secs(15), || failed_in_a_box(&run, "Long.mkv") == 1);
+    let before = [place("media"), place("announcements")];
+    // (A picture's time in a playlist, 8 s, is how long a video that won't play is stayed on.)
+    std::thread::sleep(Duration::from_secs(10));
+    let status = copy.status();
+    assert_eq!(status["media"], "Long.mkv", "the Media layer plays on{}", run.context());
+    assert_eq!(status["announcements"], "Alone (Long.mkv)", "so do the announcements{}", run.context());
+    let after = [place("media"), place("announcements")];
+    assert!(after[0] > before[0] + 5.0 && after[1] > before[1] + 5.0, "{before:?} then {after:?}{}", run.context());
     copy.quit().assert_clean(&run);
 }
 

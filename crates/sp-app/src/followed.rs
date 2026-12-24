@@ -189,7 +189,7 @@ impl crate::App {
                 self.loop_as_playlist_asks(layer);
                 continue;
             }
-            let items = self.playlist_media(from.playlist);
+            let items = self.playlist_media_on(from.playlist, layer);
             let ready: Vec<PathBuf> =
                 items.iter().filter_map(|at| self.show.media().get(*at)).map(|item| item.path.clone()).collect();
             let coming = self.running.as_ref().is_some_and(|running| {
@@ -473,7 +473,7 @@ impl crate::App {
                 let Some(what) = self.announcing.as_ref().map(|on| on.what) else { return };
                 let (what, at) = match what {
                     Announce::MediaPlaylist(playlist) => {
-                        (what, self.playlist_media(playlist).iter().position(|i| *i == index).unwrap_or(0))
+                        (what, self.playlist_media_on(playlist, layer).iter().position(|i| *i == index).unwrap_or(0))
                     }
                     Announce::Media(_) | Announce::Song(_) => (Announce::Media(id), 0),
                 };
