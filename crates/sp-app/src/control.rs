@@ -5763,7 +5763,7 @@ impl crate::App {
                         Err(problem) => done.problem(adding::named(&name, &problem)),
                     }
                 }
-                let reply = done.reply(&[])?;
+                let reply = done.reply(&[], &[])?;
                 self.adding_reply_due = Some(done).filter(adding::Added::being_read);
                 Ok(reply)
             }
