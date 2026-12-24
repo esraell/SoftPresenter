@@ -486,20 +486,24 @@ pub(crate) fn present_mode(offered: &[wgpu::PresentMode]) -> wgpu::PresentMode {
 
 /// The present mode the operator's window is given.
 ///
-/// On a Mac its pictures never wait for the display. They are drawn through the same graphics
+/// On an Intel Mac its pictures never wait for the display. They are drawn through the same graphics
 /// queue as the screens' windows, and a picture that waited there for the display's next refresh
 /// held up what the screens drew behind it: on two Intel Macs a video's every picture then took
 /// a refresh longer (20 ms each where 4 were enough), so a video at 60 pictures a second showed
 /// 28 of them, and one at 30 lost one a second. macOS puts a window's pictures on the display
 /// whole either way. What keeps the window from being drawn faster than its display is then
-/// [`Paced`]. Elsewhere it is given what a screen's window is.
+/// [`Paced`]. Elsewhere it is given what a screen's window is: an Apple silicon Mac and a Windows
+/// computer, their windows waiting as ever, lost under one in a hundred of that video's pictures.
 ///
-/// Testing aid: SOFTPRESENTER_WINDOW_UNSYNCED=0 has a Mac's window wait for the display as it
+/// Testing aid: SOFTPRESENTER_WINDOW_UNSYNCED=0 has an Intel Mac's window wait for the display as it
 /// used to, and 1 has another system's not wait where its surface offers that.
 pub(crate) fn operator_present_mode(offered: &[wgpu::PresentMode]) -> wgpu::PresentMode {
     let asked = crate::testing_aids::var("SOFTPRESENTER_WINDOW_UNSYNCED").map(|asked| asked.trim() != "0");
-    operator_present_mode_on(asked.unwrap_or(cfg!(target_os = "macos")), on_wayland(), offered)
+    operator_present_mode_on(asked.unwrap_or(INTEL_MAC), on_wayland(), offered)
 }
+
+/// This is the app for Intel Macs.
+const INTEL_MAC: bool = cfg!(all(target_os = "macos", target_arch = "x86_64"));
 
 fn operator_present_mode_on(unsynced: bool, wayland: bool, offered: &[wgpu::PresentMode]) -> wgpu::PresentMode {
     if unsynced && offered.contains(&wgpu::PresentMode::Immediate) {
@@ -752,16 +756,20 @@ mod tests {
         );
     }
 
-    /// A Mac's operator window never waits for the display in the queue it shares with the
-    /// screens; where that isn't offered, and on other systems, it is given what a screen's is.
+    /// An Intel Mac's operator window never waits for the display in the queue it shares with the
+    /// screens; where that isn't offered, and on every other computer, it is given what a screen's
+    /// is.
     #[test]
-    fn a_macs_operator_window_never_waits_for_the_display() {
+    fn an_intel_macs_operator_window_never_waits_for_the_display() {
         use wgpu::PresentMode::{AutoVsync, Fifo, Immediate, Mailbox};
         assert_eq!(operator_present_mode_on(true, false, &[Fifo, Immediate]), Immediate);
         assert_eq!(operator_present_mode_on(true, false, &[Fifo]), AutoVsync);
         assert_eq!(operator_present_mode_on(false, false, &[Fifo, Immediate]), AutoVsync);
         assert_eq!(operator_present_mode_on(false, true, &[Mailbox, Fifo, Immediate]), Mailbox);
-        assert_eq!(operator_present_mode(&[Fifo, Immediate]) == Immediate, cfg!(target_os = "macos"));
+        assert_eq!(
+            operator_present_mode(&[Fifo, Immediate]) == Immediate,
+            cfg!(all(target_os = "macos", target_arch = "x86_64"))
+        );
         assert_eq!(
             operator_modes_words_on(true, "the operator's window", &[Fifo, Immediate], (1440, 900)),
             "the operator's window: the surface offers the present modes [Fifo, Immediate]; Immediate is asked for, \

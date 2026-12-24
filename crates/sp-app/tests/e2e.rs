@@ -854,8 +854,12 @@ fn starts_answers_and_quits_cleanly() {
     say(&format!("the copy's log: {listed}"));
     let modes = after_gpu("the operator's window: the surface offers the present modes")
         .unwrap_or_else(|| panic!("the log says the window's present modes{}", run.context()));
-    // A Mac's operator window waits for no display (`surface_setup::operator_present_mode`).
-    let given = if cfg!(target_os = "macos") { "Immediate is asked for" } else { "which works out to Fifo" };
+    // An Intel Mac's operator window waits for no display (`surface_setup::operator_present_mode`).
+    let given = if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        "Immediate is asked for"
+    } else {
+        "which works out to Fifo"
+    };
     assert!(modes.contains(given), "the mode given is said: {modes}{}", run.context());
     say(&format!("the copy's log: {modes}"));
     // Said only by a copy whose window was shown a picture (a covered one may never be).
