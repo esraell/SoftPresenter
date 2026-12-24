@@ -763,6 +763,9 @@ fade as a `Fade`: the two scenes, and, when the fade is cached, a texture of eac
   layer (`Output::steady_input`). The renderer still paints a picture that is cut at the slide's
   edges, a slide area between two pixels (1366 x 768), a theme's or the Backdrop's picture under it, an input that is fading, and
   see-through screens. Not on a display's planes, nor where slides are painted on the processor.
+  Nor where the graphics refuse the pass as it is made (the log says why). Words that scroll anywhere,
+  the Announcements layer, a layout's own boxes and a screen's own theme too (`Output::scrolling`), have
+  every picture painted whole.
   `SOFTPRESENTER_MEDIA_PASS=0` has the renderer paint all.
 - **A slide over a playing video** (`Output::steady_scene`): the screens used to lay out and draw the
   whole picture again for every picture of the video. Now, once only the video is moving (the

@@ -16,7 +16,7 @@
 use sp_model::Rgba;
 use vello::wgpu;
 
-use crate::gpu::Behind;
+use crate::gpu::{Behind, refused};
 use crate::{Painter, Picture};
 
 /// Where a picture that is all of a screen's lower part goes, and the colour under and beside it.
@@ -82,10 +82,17 @@ pub struct MediaPass {
     /// picture, whose pixels are kept: another can't be taken for it. Several screens showing
     /// one picture have it sent once.
     sent: Option<(Picture, wgpu::Texture)>,
+    uploads: u64,
 }
 
 impl MediaPass {
-    pub fn new(device: &wgpu::Device) -> MediaPass {
+    /// Fails if the graphics refuse the pass, saying why: drawn with it, a target would only stay
+    /// as it was. The renderer then draws every picture.
+    pub fn new(device: &wgpu::Device) -> Result<MediaPass, String> {
+        refused(device, || MediaPass::with_shader(device, SHADER))
+    }
+
+    fn with_shader(device: &wgpu::Device, shader: &str) -> MediaPass {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sp-render media pass"),
             entries: &[
@@ -118,7 +125,7 @@ impl MediaPass {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sp-render media pass"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl(shader.into()),
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sp-render media pass"),
@@ -151,7 +158,12 @@ impl MediaPass {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        MediaPass { pipeline, layout, uniform, sent: None }
+        MediaPass { pipeline, layout, uniform, sent: None, uploads: 0 }
+    }
+
+    /// How many pictures whose pixels are in memory were sent to the GPU, for tests.
+    pub fn uploads(&self) -> u64 {
+        self.uploads
     }
 
     /// Lets go of the texture and the picture kept for a live input, which is on no more.
@@ -263,7 +275,29 @@ impl MediaPass {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None },
             size,
         );
+        self.uploads += 1;
         self.sent = Some((picture.clone(), texture.clone()));
         Some(texture)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The graphics give back a pipeline that can never be used where they refuse one, and
+    /// drawing with it would say that a picture was drawn: it is known as the pass is made.
+    #[test]
+    fn a_pass_the_graphics_refuse_is_no_pass() {
+        let mut context = vello::util::RenderContext::new();
+        if pollster::block_on(context.device(None)).is_none() {
+            println!("SKIPPED: a_pass_the_graphics_refuse_is_no_pass: no GPU here");
+            return;
+        }
+        let device = &context.devices[0].device;
+        assert!(MediaPass::new(device).is_ok());
+        let other = SHADER.replace("fn lay(", "fn another(");
+        let made = refused(device, || MediaPass::with_shader(device, &other));
+        assert!(made.is_err_and(|why| why.contains("media pass")), "the refused pipeline is named");
     }
 }

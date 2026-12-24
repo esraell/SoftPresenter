@@ -2363,6 +2363,24 @@ pub fn scrolls(slide: &Slide, theme: &Theme) -> bool {
     })
 }
 
+/// The same for the texts of the slide's layout that are drawn with it ([`layout_objects`]): not
+/// for a prop, which is drawn without its layout's.
+pub fn scrolls_in_layout(slide: &Slide, theme: &Theme) -> bool {
+    let Some(template) = theme.template_for(slide) else { return false };
+    template
+        .objects
+        .iter()
+        .filter(|object| !object.hidden && !slide.objects.iter().any(|own| own.id == object.id))
+        .map(|object| slide.layout_filled.iter().find(|filled| filled.id == object.id).unwrap_or(object))
+        .filter(|object| !object.hidden)
+        .any(|object| match &object.kind {
+            ObjectKind::Text { style, .. } => template
+                .text_style(object.role.as_ref(), style)
+                .is_some_and(|look| look.scroll != sp_model::Scroll::None),
+            _ => false,
+        })
+}
+
 /// Lays the text out at the style's size, shrinking in small steps until it fits the box's
 /// height or reaches the smallest allowed size. Returns the layout and whether it still
 /// overflows.
