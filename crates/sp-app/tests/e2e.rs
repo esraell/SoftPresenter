@@ -15718,6 +15718,9 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
     // a page goes in the bin alone, so it can't come up by itself in a list that is playing.
     copy.quit().assert_clean(&run);
     let copy = run.start(&[("SOFTPRESENTER_CAPTURE_MEDIA_PLAYLIST", "1")]);
+    wait_until(&run, "the page's server on again", Duration::from_secs(20), || {
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+    });
     let listed = || copy.ok(&["media-playlist", "items", "Walk-in"]).data.to_string();
     let added = page.post_bytes("/api/media/upload", &headers, &bytes);
     assert_eq!(added.status, 200, "{}", added.body);
@@ -22286,7 +22289,10 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     }
     let disconnect = page.command(&mut program, 25, &["room", "main", "disconnect"]);
     assert_eq!(disconnect["ok"], false, "{disconnect}");
-    assert!(disconnect["text"].as_str().is_some_and(|text| text.contains("can't use the command")), "{disconnect}");
+    assert!(
+        disconnect["text"].as_str().is_some_and(|text| text.starts_with("Only the room's admin can use")),
+        "{disconnect}"
+    );
     let (asked, sent) = send_picture(&program_token, "Program.png");
     assert_eq!((asked.status, sent.status), (423, 423), "{} {}", asked.body, sent.body);
     assert!(followed(&boxed, "Sweet the rain's new fall"), "{}", at_box(&boxed));
