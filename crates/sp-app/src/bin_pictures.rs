@@ -18,6 +18,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crate::media_check::Stamp;
+
 use sp_model::Uuid;
 use sp_render::Picture;
 
@@ -63,6 +65,8 @@ struct Read {
     /// A small copy that couldn't be read because its file isn't there to read: gone, or on a
     /// drive or share that isn't reachable (looked at by the reader, never the window).
     gone: bool,
+    /// For a small copy, the file as it was before it was read.
+    file: Option<Stamp>,
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -160,6 +164,7 @@ fn read_all(queue: &Mutex<(VecDeque<Job>, usize)>, first: bool, done: &Sender<Re
                 }
             }
         };
+        let file = (job.want == Want::Small).then(|| Stamp::of(&job.path)).flatten();
         if job.want == Want::Small {
             slow_for_a_test(&job.path);
         }
@@ -188,7 +193,7 @@ fn read_all(queue: &Mutex<(VecDeque<Job>, usize)>, first: bool, done: &Sender<Re
         // Whether a small copy refused is a file that isn't there at all (a drive not plugged
         // in, a cloud file not on this computer): asked here, as it can take a while.
         let gone = job.want == Want::Small && result.is_err() && !matches!(job.path.try_exists(), Ok(true));
-        if done.send(Read { id: job.id, want: job.want, stamp: job.stamp, result, length, gone }).is_err() {
+        if done.send(Read { id: job.id, want: job.want, stamp: job.stamp, result, length, gone, file }).is_err() {
             if let Ok(mut queue) = queue.lock() {
                 queue.1 -= 1;
             }
@@ -235,6 +240,8 @@ pub struct BinPictures {
     /// let go when it comes. An item without one has left the bin.
     stamps: HashMap<Uuid, u64>,
     last_stamp: u64,
+    /// Each item's file as it was when its small copy was last read, or refused.
+    files: HashMap<Uuid, Stamp>,
     small_coming: HashSet<Uuid>,
     full: Vec<Kept>,
     full_coming: HashSet<Uuid>,
@@ -272,6 +279,7 @@ impl BinPictures {
             whole: HashSet::new(),
             stamps: HashMap::new(),
             last_stamp: 0,
+            files: HashMap::new(),
             small_coming: HashSet::new(),
             full: Vec::new(),
             full_coming: HashSet::new(),
@@ -299,6 +307,15 @@ impl BinPictures {
     /// True while any small copy is being read.
     pub fn any_coming(&self) -> bool {
         !self.small_coming.is_empty()
+    }
+
+    /// Has an item's picture read again if its file, quiet now, isn't as it was when it was read: it was
+    /// still being copied then, or was written over since.
+    pub fn read_if_changed(&mut self, id: Uuid, path: &Path, now: Stamp) {
+        if !self.reading(id) && self.files.get(&id).is_some_and(|read| *read != now) {
+            crate::applog::event("media", &format!("{} changed after it was read: it is read again", path.display()));
+            self.read(id, path);
+        }
     }
 
     /// True while an item's small copy is being read.
@@ -430,6 +447,7 @@ impl BinPictures {
         self.drop_full(id);
         self.small_readers.drop_waiting(|job| job.id == id);
         self.stamps.remove(&id);
+        self.files.remove(&id);
         self.small.remove(&id);
         self.whole.remove(&id);
         self.small_coming.remove(&id);
@@ -574,6 +592,7 @@ impl BinPictures {
         match read.want {
             Want::Small => {
                 self.small_coming.remove(&id);
+                self.files.extend(read.file.map(|file| (id, file)));
                 match read.result {
                     Ok((picture, whole)) => {
                         self.short.remove(&id);
@@ -662,6 +681,7 @@ mod tests {
             result: Ok((picture(side), false)),
             length: None,
             gone: false,
+            file: None,
         }
     }
 
@@ -751,6 +771,7 @@ mod tests {
             result: Err("half written".to_owned().into()),
             length: None,
             gone: false,
+            file: None,
         };
         assert!(matches!(pictures.arrived(refused), Some(Arrived::Refused(..))));
         assert_eq!(pictures.for_screens(Some((id, path))).map(|p| p.width()), Some(16));
@@ -764,6 +785,7 @@ mod tests {
             result: Ok((picture(9), false)),
             length: None,
             gone: false,
+            file: None,
         };
         assert_eq!(pictures.arrived(new), Some(Arrived::Small(id)));
         assert!(!pictures.screens_have_full() && pictures.full_kept().is_empty());
@@ -780,6 +802,7 @@ mod tests {
             result: Ok((picture(16), false)),
             length: None,
             gone: false,
+            file: None,
         });
         pictures.arrived(Read {
             id: other,
@@ -788,6 +811,7 @@ mod tests {
             result: Ok((picture(8), false)),
             length: None,
             gone: false,
+            file: None,
         });
         assert!(pictures.full_kept().contains(&other));
     }
@@ -873,6 +897,7 @@ mod tests {
             result: Err(Unread { said: "none.png: not enough".to_owned(), passing: true }),
             length: None,
             gone: false,
+            file: None,
         };
         pictures.read(id, path);
         let read = refused(&pictures, Want::Small);
@@ -935,6 +960,7 @@ mod tests {
             result,
             length: None,
             gone: false,
+            file: None,
         };
         let short = || Err(Unread { said: "none.png: not enough".to_owned(), passing: true });
         for came in [Ok((picture(8), false)), Err("half written".to_owned().into())] {
