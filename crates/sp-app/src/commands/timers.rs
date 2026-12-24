@@ -434,7 +434,7 @@ mod tests {
         let planned = |state: &HomeState, name: &str| read(state, &resolved(&["timer", "delete", name]).words);
         let early = planned(&state, "Countdown").expect("planned").change;
         state.typing_field = Some(egui::Id::unique(("timer name", state.timers[0].id)));
-        let why = planned(&state, "Countdown").err().expect("refused");
+        let why = planned(&state, "Countdown").expect_err("refused");
         assert!(why.starts_with("Countdown is being edited at the computer"), "{why}");
         let Err(Refusal(refused)) = change(&mut state, early) else { panic!("done") };
         assert_eq!((refused.text, refused.code.as_deref()), (why, Some("editing_at_computer")));

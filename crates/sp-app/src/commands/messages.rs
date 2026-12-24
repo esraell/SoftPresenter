@@ -382,7 +382,7 @@ mod tests {
         let planned = |state: &HomeState, name: &str| read(state, &resolved(&["message", "delete", name]).words);
         let early = planned(&state, "Parking").expect("planned").0;
         state.typing_field = Some(egui::Id::unique(("message words", state.messages[1].id)));
-        let why = planned(&state, "Parking").err().expect("refused");
+        let why = planned(&state, "Parking").expect_err("refused");
         assert!(why.starts_with("Parking is being edited at the computer"), "{why}");
         let Err(Refusal(refused)) = change(&mut state, early) else { panic!("done") };
         assert_eq!((refused.text, refused.code.as_deref()), (why, Some("editing_at_computer")));
