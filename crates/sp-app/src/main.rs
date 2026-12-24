@@ -26192,7 +26192,7 @@ mod tests {
     }
 
     #[test]
-    fn the_keys_of_a_track_a_tile_or_a_header_that_went_away_are_ignored_too() {
+    fn the_keys_of_a_name_whose_track_tile_playlist_or_header_went_away_are_ignored_too() {
         // A track of the audio playlist, taken out by a command.
         let mut keyboard = Keyboard::new(home::HomeState { live_tab: 5, ..alpha_and_beta_listed() });
         let track = crate::audio::Track::of("/nowhere/Walk-in.mp3".into());
@@ -26216,6 +26216,21 @@ mod tests {
         assert!(keyboard.ctx.text_edit_focused(), "the tile's field has the keyboard");
         let _ = keyboard.show.remove_media(at);
         the_next_space_is_ignored(keyboard, "a tile");
+
+        // The media playlist the strip shows, deleted by a command.
+        let playlist = media::Playlist::new("Loop".to_owned());
+        let id = playlist.id;
+        let mut keyboard = Keyboard::new(home::HomeState {
+            media_playlist_shown: Some(id),
+            media_playlists: vec![playlist],
+            ..alpha_and_beta_listed()
+        });
+        media_row::rename(&keyboard.ctx, id);
+        keyboard.draw();
+        keyboard.draw();
+        assert!(keyboard.ctx.text_edit_focused(), "the media playlist's field has the keyboard");
+        keyboard.state.media_playlists.clear();
+        the_next_space_is_ignored(keyboard, "a media playlist");
 
         // The Bible view opened by a phone's `playlist go` to a passage, over a header.
         let mut keyboard = naming_a_header();
