@@ -322,8 +322,16 @@ impl Worker {
             asked.again(ahead, newest);
             return false;
         }
-        if let Some(job) = state.asked.iter_mut().find(|job| job.key == key) {
-            job.asked.again(ahead, newest);
+        if let Some(at) = state.asked.iter().position(|job| job.key == key) {
+            let waited_for = state.asked[at].asked.now == newest.now;
+            state.asked[at].asked.again(ahead, newest);
+            // One that waited only as painted ahead, or for an earlier drawing, is wanted now.
+            if !ahead
+                && !waited_for
+                && let Some(job) = state.asked.remove(at)
+            {
+                put_in_line(&mut state.asked, job, newest);
+            }
             return false;
         }
         let (scene, moving) = scene();
@@ -331,7 +339,7 @@ impl Worker {
         state.asked.retain(|job| job.asked.wanted(newest));
         let mut asked = Asked::default();
         asked.again(ahead, newest);
-        state.asked.push_back(Job { key, scene, w, h, see_through, moving, asked });
+        put_in_line(&mut state.asked, Job { key, scene, w, h, see_through, moving, asked }, newest);
         drop(state);
         self.shared.asked.notify_one();
         false
@@ -362,6 +370,16 @@ impl Drop for Worker {
         state.asked.clear();
         drop(state);
         self.shared.asked.notify_one();
+    }
+}
+
+/// Puts a scene in line: one wanted now after the others wanted now and before every one
+/// painted ahead, so that a slide or a Clear waits at most for the picture being painted.
+fn put_in_line(line: &mut VecDeque<Job>, job: Job, newest: Asked) {
+    let ahead_from = line.iter().position(|waiting| waiting.asked.now != newest.now);
+    match ahead_from {
+        Some(at) if job.asked.now == newest.now => line.insert(at, job),
+        _ => line.push_back(job),
     }
 }
 
