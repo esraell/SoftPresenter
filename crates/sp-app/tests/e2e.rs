@@ -3722,8 +3722,8 @@ const PICTURES_ASKED: &[&str] = if cfg!(target_os = "macos") { &["", "brief"] } 
 fn a_window_resized_while_its_pictures_are_late_is_drawn_at_its_size_after() {
     let name = "a_window_resized_while_its_pictures_are_late_is_drawn_at_its_size_after";
     let Some(run) = Run::new(name) else { return };
-    for (folder, how) in ["c", "d"].into_iter().zip(PICTURES_ASKED) {
-        resized_while_late(name, &run.beside_in(folder), *how);
+    for (folder, how) in ["c", "d"].into_iter().zip(PICTURES_ASKED.iter().copied()) {
+        resized_while_late(name, &run.beside_in(folder), how);
     }
 }
 
@@ -3815,9 +3815,9 @@ fn a_window_whose_picture_is_late_does_not_hold_up_sp() {
         }
         (asked, slow, longest)
     };
-    for (folder, how) in ["c", "d"].into_iter().zip(PICTURES_ASKED) {
+    for (folder, how) in ["c", "d"].into_iter().zip(PICTURES_ASKED.iter().copied()) {
         let run = run.beside_in(folder);
-        let copy = run.start(&[LATE, ALWAYS, ("SOFTPRESENTER_WINDOW_WAITS", *how)]);
+        let copy = run.start(&[LATE, ALWAYS, ("SOFTPRESENTER_WINDOW_WAITS", how)]);
         let (asked, slow, longest) = answers(&copy);
         say(&format!(
             "{name} (asked for {how:?}): with each window picture 0.9 s late, status answered {asked} times in 8 s, {slow} of them in \
