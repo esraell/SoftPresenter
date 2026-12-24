@@ -261,6 +261,11 @@ impl Reader {
                 Some(path) => crate::media::read_for_screens(path, &wanted),
                 None => Err("no place to keep it on this computer".to_owned().into()),
             };
+            // Given up: nobody is told. Undo brings a backdrop back with the id it had, so its next
+            // reading would take this for its own answer.
+            if !wanted.still() {
+                return;
+            }
             let read = read.map(|full| Read { small: full.shrunk(SMALL_SIDE), full });
             if tx.send((id, read)).is_ok() {
                 wake();
@@ -811,6 +816,51 @@ mod tests {
         // None set: what was read is let go.
         reader.want(None);
         assert!(reader.read(there).is_none() && !reader.missing(there));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A picture of one colour, large enough to wait for its turn however it is read.
+    fn large(folder: &Path) -> PathBuf {
+        const SIDE: u32 = 5100;
+        let pixels = SIDE * SIDE * 3;
+        let mut start = b"BM".to_vec();
+        start.extend((54 + pixels).to_le_bytes());
+        start.extend([0; 4]);
+        for number in [54, 40, SIDE, SIDE, 1 | (24 << 16), 0, pixels, 2835, 2835, 0, 0] {
+            start.extend(number.to_le_bytes());
+        }
+        let path = folder.join("Large.bmp");
+        std::fs::write(&path, start).expect("written");
+        let file = std::fs::OpenOptions::new().write(true).open(&path).expect("opened");
+        file.set_len(u64::from(54 + pixels)).expect("as long as it says");
+        path
+    }
+
+    /// Taken off while it is still being read, and brought back by Undo with the id it had: the
+    /// first reading, given up, isn't taken for the answer of the second.
+    #[test]
+    fn a_backdrop_brought_back_while_it_was_being_read_is_never_missing() {
+        use crate::picture_reading::{Bounds, turn};
+        let folder = temp("back");
+        let (id, path) = (Uuid::new_v4(), large(&folder));
+        let mut reader = Reader::new(|| {});
+        let held = turn(256 * 1024 * 1024, &Bounds { free: || None, ..Bounds::default() }).expect("given");
+        assert!(held.is_some());
+        let time_to_get_in_line = std::time::Duration::from_millis(200);
+        reader.want(Some((id, Some(path.clone()))));
+        std::thread::sleep(time_to_get_in_line);
+        reader.want(None);
+        reader.want(Some((id, Some(path))));
+        // The first has given up its place by now; the second still waits.
+        std::thread::sleep(time_to_get_in_line);
+        assert!(!reader.take() && !reader.missing(id), "the first's end is nobody's answer");
+        drop(held);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !reader.take() {
+            assert!(std::time::Instant::now() < until, "the reader never answered");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(reader.read(id).is_some() && !reader.missing(id));
         let _ = std::fs::remove_dir_all(&folder);
     }
 }
