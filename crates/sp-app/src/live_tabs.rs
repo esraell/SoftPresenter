@@ -525,11 +525,23 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         if let Some(Some(action)) = kit::context_menu(&head, timer_menu) {
             asked = Some((index, action));
         }
-        if let Some((kind, overrun, renamed)) = shown.fold {
+        if let Some(TimerSettings { kind, days, overrun, clears, renamed }) = shown.fold {
             let timer = &mut state.timers[index];
-            if kind != timer.kind || overrun != timer.allow_overrun {
+            // 00:00 on set days would never count: the time or the days asked for aren't taken.
+            let (kind, days) = if timers::never_counts(kind, days) && (kind, days) != (timer.kind, timer.days) {
+                state.notices.refuse(t(
+                    "tools.timer.midnight.refused",
+                    "A countdown on set days counts from midnight, so 00:00 leaves it nothing to count. Set a later time.",
+                ));
+                (timer.kind, timer.days)
+            } else {
+                (kind, days)
+            };
+            let switches = (overrun, clears) != (timer.allow_overrun, timer.clear_after_zero);
+            if kind != timer.kind || days != timer.days || switches {
                 timer.set_kind(kind, day);
-                timer.allow_overrun = overrun;
+                timer.set_days(days, day);
+                (timer.allow_overrun, timer.clear_after_zero) = (overrun, clears);
                 state.timers_changed = true;
                 ui.ctx().request_repaint();
             }
@@ -562,7 +574,9 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             let name = kit::fresh_name(state.timers.iter().map(|timer| timer.name.as_str()), &source.name);
             let mut copy = Timer::new(name);
             copy.kind = source.kind;
+            copy.set_days(source.days, day);
             copy.allow_overrun = source.allow_overrun;
+            copy.clear_after_zero = source.clear_after_zero;
             copy.reset(day);
             state.timers.insert(index + 1, copy);
             state.timers_changed = true;
@@ -673,12 +687,16 @@ fn timer_field(
     edited.kept
 }
 
-fn timer_settings(
-    ui: &mut egui::Ui,
-    timer: &Timer,
-    form: &crate::clock::TimeForm,
-    select_name: bool,
-) -> (timers::Kind, bool, Option<String>) {
+/// A timer's settings as its fold leaves them, and the name typed there.
+struct TimerSettings {
+    kind: timers::Kind,
+    days: timers::Days,
+    overrun: bool,
+    clears: bool,
+    renamed: Option<String>,
+}
+
+fn timer_settings(ui: &mut egui::Ui, timer: &Timer, form: &crate::clock::TimeForm, select_name: bool) -> TimerSettings {
     use timers::Kind;
     let id = egui::Id::unique(("timer settings", timer.id));
     let name_id = egui::Id::unique(("timer name", timer.id));
@@ -745,6 +763,18 @@ fn timer_settings(
             Kind::Elapsed { start: from.flatten().unwrap_or(start), end: stops.unwrap_or(end) }
         }
     };
+    let days = if matches!(kind, Kind::CountdownTo { .. }) {
+        let days = kit::fold_row(ui, t("tools.timer.days", "Days"), |ui, rect| {
+            timer_days(ui, rect, id.with("days"), timer.days)
+        });
+        // Before one in the morning there is less than an hour of it.
+        if !days.is_empty() && matches!(kind, Kind::CountdownTo { hour: 0, .. }) {
+            kit::note(ui, t("tools.timer.midnight", "Counts from midnight only"));
+        }
+        days
+    } else {
+        timer.days
+    };
     let (keys, overrun) = kit::fold_switch(
         ui,
         id.with("overrun"),
@@ -755,7 +785,76 @@ fn timer_settings(
     for key in keys {
         key.hint(t("quickhelp.tools.timer.overrun", "Go on counting past the end, so a running-over shows."));
     }
-    (kind, overrun.unwrap_or(timer.allow_overrun), renamed)
+    let clears = if matches!(kind, Kind::Elapsed { .. }) {
+        None
+    } else {
+        let (keys, clears) = kit::fold_switch(
+            ui,
+            id.with("clears"),
+            t("dash.timer.clears", "Clear after zero"),
+            t("dash.timer.clears.about", "Leaves the screens at zero"),
+            timer.clear_after_zero,
+        );
+        for key in keys {
+            key.hint(t(
+                "quickhelp.tools.timer.clears",
+                "At zero, take off the message or prop that shows this countdown, or its box on the slide on screen.",
+            ));
+        }
+        clears
+    };
+    TimerSettings {
+        kind,
+        days,
+        overrun: overrun.unwrap_or(timer.allow_overrun),
+        clears: clears.unwrap_or(timer.clear_after_zero),
+        renamed,
+    }
+}
+
+/// The days of the week a countdown to a time of day counts by itself on: a field that says them
+/// in short, and opens a key for each day. It stays open, for there may be several.
+fn timer_days(ui: &mut egui::Ui, rect: Rect, id: egui::Id, days: timers::Days) -> timers::Days {
+    let hint = || {
+        t(
+            "quickhelp.tools.timer.days",
+            "The days this countdown counts by itself, every week. It goes on a screen only when somebody shows it.",
+        )
+    };
+    let said = if days.is_empty() {
+        t("tools.timer.days.none", "No set days").to_owned()
+    } else {
+        days.listed(crate::home::weekday_short)
+    };
+    let field = kit::choice(ui, rect, id, &said, kit::ChoiceLook::Window).hint(hint());
+    let picked = egui::Popup::menu(&field)
+        .frame(kit::menu_frame().inner_margin(egui::Margin { left: 10, right: 10, top: 10, bottom: 9 }))
+        .gap(6.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            const TALL: f32 = 26.0;
+            const GAP: f32 = 5.0;
+            let week = timers::Days::week();
+            let names = week.map(|day| spaced(ui, timers::day_name(day), crate::studio::medium(12.5), TEXT, 0.0));
+            let wide = names.iter().map(|name| name.size().x).fold(110.0, f32::max) + 24.0;
+            let tall = week.len() as f32 * (TALL + GAP);
+            let (keys, _) = ui.allocate_exact_size(vec2(wide, tall), Sense::hover());
+            let mut picked = None;
+            for (at, (day, name)) in week.into_iter().zip(names).enumerate() {
+                let rect = Rect::from_min_size(keys.min + vec2(0.0, at as f32 * (TALL + GAP)), vec2(wide, TALL));
+                let on = days.has(day);
+                let (key, face) = kit::key(ui, rect, id.with(("day", at)), &kit::Key::small().latched(on));
+                let ink = if on { TEXT } else { TEXT_DIM };
+                ui.painter().galley_with_override_text_color(face.center() - name.size() / 2.0, name, ink);
+                key.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, timers::day_name(day)));
+                if key.hint(hint()).clicked() {
+                    picked = Some(day);
+                }
+            }
+            picked
+        })
+        .and_then(|popup| popup.inner);
+    picked.map_or(days, |day| days.toggled(day))
 }
 
 /// A duration, or an empty field when the timer may count with no end.
@@ -3868,11 +3967,82 @@ mod tests {
         verify(&mut state, 2.0, TEXT_FAINT);
     }
 
+    /// The field Days opens a key for each day, and stays open for the next one.
+    #[test]
+    fn a_countdown_to_a_time_of_day_takes_several_days_in_one_go() {
+        let (ctx, show, mut state) = (egui::Context::default(), show(), HomeState::default());
+        let kind = timers::Kind::CountdownTo { hour: 10, minute: 0, second: 0 };
+        let timer = Timer { kind, ..Timer::new("Service".to_owned()) };
+        let field = egui::Id::unique(("timer settings", timer.id)).with("days");
+        state.timer_open = Some(timer.id);
+        state.timers.push(timer);
+        for _ in 0..20 {
+            frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        }
+        click(&ctx, &show, &mut state, field, egui::Vec2::ZERO);
+        for day in ["Sunday", "Wednesday"] {
+            let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+            point(&ctx, &show, &mut state, place_of(&texts, day), true);
+        }
+        assert_eq!(state.timers[0].days.in_english(), "Sunday, Wednesday");
+        assert!(state.timers_changed);
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        assert!(texts.iter().any(|(words, _)| words == "Sun, Wed"), "the field says them: {texts:?}");
+        point(&ctx, &show, &mut state, place_of(&texts, "Sunday"), true);
+        assert_eq!(state.timers[0].days.in_english(), "Wednesday");
+    }
+
+    #[test]
+    fn a_countdown_just_after_midnight_says_so_and_one_to_midnight_takes_no_days() {
+        let (ctx, show, mut state) = (egui::Context::default(), show(), HomeState::default());
+        let kind = timers::Kind::CountdownTo { hour: 0, minute: 0, second: 0 };
+        let timer = Timer { kind, ..Timer::new("Service".to_owned()) };
+        let field = egui::Id::unique(("timer settings", timer.id)).with("days");
+        state.timer_open = Some(timer.id);
+        state.timers.push(timer);
+        let says = |texts: &[(String, Rect)]| texts.iter().any(|(words, _)| words == "Counts from midnight only");
+        for _ in 0..20 {
+            frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        }
+        click(&ctx, &show, &mut state, field, egui::Vec2::ZERO);
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        point(&ctx, &show, &mut state, place_of(&texts, "Sunday"), true);
+        assert!(state.timers[0].days.is_empty() && !state.timers_changed, "refused");
+        assert!(state.notices.refused().is_some_and(|why| why.contains("00:00")), "and says why");
+        // The keys are open still, for ten past midnight.
+        state.timers[0].kind = timers::Kind::CountdownTo { hour: 0, minute: 10, second: 0 };
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        assert!(!says(&texts));
+        point(&ctx, &show, &mut state, place_of(&texts, "Sunday"), true);
+        assert!(says(&frame(&ctx, &show, &mut state, vec![], next(&ctx))));
+        assert!(!state.timers[0].days.is_empty());
+    }
+
+    /// The switch Clear after zero is on a countdown's card, off at first, and not on a count up's.
+    #[test]
+    fn a_countdowns_card_has_clear_after_zero() {
+        let (ctx, show, mut state) = (egui::Context::default(), show(), HomeState::default());
+        let timer = Timer::new("Break".to_owned());
+        let on = egui::Id::unique(("timer settings", timer.id)).with("clears").with("on");
+        state.timer_open = Some(timer.id);
+        state.timers.push(timer);
+        let says = |texts: &[(String, Rect)]| texts.iter().any(|(words, _)| words == "Clear after zero");
+        for _ in 0..20 {
+            frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        }
+        assert!(!state.timers[0].clear_after_zero);
+        click(&ctx, &show, &mut state, on, egui::Vec2::ZERO);
+        assert!(state.timers[0].clear_after_zero && state.timers_changed);
+        assert!(says(&frame(&ctx, &show, &mut state, vec![], next(&ctx))));
+        state.timers[0].kind = timers::Kind::Elapsed { start: 0, end: None };
+        assert!(!says(&frame(&ctx, &show, &mut state, vec![], next(&ctx))));
+    }
+
     #[test]
     fn duplicating_a_timer_places_a_stopped_copy_after_it() {
         let (ctx, show, mut state) = (egui::Context::default(), show(), HomeState::default());
         let mut sermon = Timer::new("Sermon".to_owned());
-        sermon.allow_overrun = true;
+        (sermon.allow_overrun, sermon.clear_after_zero) = (true, true);
         sermon.start(Instant::now() - Duration::from_secs(20));
         let id = sermon.id;
         state.timers = vec![sermon, Timer::new("Walk-in".to_owned())];
@@ -3885,7 +4055,7 @@ mod tests {
         assert!(state.timers[0].running());
         assert_ne!(copy.id, id);
         assert_eq!(copy.kind, state.timers[0].kind);
-        assert!(copy.allow_overrun);
+        assert!(copy.allow_overrun && copy.clear_after_zero);
         assert!(!copy.running());
         assert_eq!(copy.text(Instant::now(), 0), "00:05:00");
         assert!(state.timers_changed);

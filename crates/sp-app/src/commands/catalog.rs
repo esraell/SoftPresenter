@@ -1566,15 +1566,15 @@ pub const CATALOG: &[Spec] = &[
     row("timer.new", Timers, &["timer", "new"], Prepare, NotButtons)
         .runs(&TIMER_ROWS)
         .room()
-        .params(&[TIMER, Param::Words { key: "counts", most: 3 }])
+        .params(&[TIMER, Param::Words { key: "counts", most: 12 }])
         .says("A new timer: a countdown, to a time of day, or counting up.")
-        .ex(&["timer new Countdown countdown 5:00", "timer new Service to 10:30", "timer new Elapsed up"]).seen(Seen::Never),
+        .ex(&["timer new Countdown countdown 5:00", "timer new Service to 10:30 on sunday", "timer new Elapsed up"]).seen(Seen::Never),
     row("timer.set", Timers, &["timer", "set"], Edit, NotButtons)
         .runs(&TIMER_ROWS)
         .room()
-        .params(&[TIMER, Param::Words { key: "settings", most: 3 }])
-        .says("A timer's kind and time, whether it runs over, or its name.")
-        .ex(&["timer set Countdown countdown 10:00", "timer set Countdown overrun on"]).seen(Seen::Always),
+        .params(&[TIMER, Param::Words { key: "settings", most: 12 }])
+        .says("A timer's kind and time, the days it counts by itself, whether it runs over or clears after zero, or its name.")
+        .ex(&["timer set Countdown countdown 10:00", "timer set Countdown overrun on", "timer set Service days sun,wed", "timer set Countdown clear on"]).seen(Seen::Always),
     row("timer.rename", Timers, &["timer", "rename"], Edit, NotButtons)
         .runs(&TIMER_ROWS)
         .room()

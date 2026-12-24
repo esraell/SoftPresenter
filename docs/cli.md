@@ -760,8 +760,8 @@ playlists use the picture time for NDI items, including any time set for the ind
 | `prop set NAME key=value…` | The Props tab's settings: `name=`, `clears=SECONDS\|on\|off` (Clears itself; `on` is 30 seconds, as the switch starts) and `picture=ITEM`, a picture of the media bin that becomes all the prop shows (one step for `sp undo`, as the tab's Picture is). Nothing changes when one setting is wrong; a prop on screen shows the change when it is next shown. Its objects are changed with `object … prop NAME` |
 | `prop link PROP OBJECT fields\|picture PATH\|fill PATH [/ PATH]\|show-when PATH\|off [WHAT]` | What live values one of a prop's objects follows, in the same words as `slide link` ([Live values](#live-values)). A prop on screen shows the change at once and keeps its time there; `sp undo` takes it back. `props --json` gives a prop on screen that follows values its `shown_words` and `shown_pictures`, as the screens show them. The object is named as `object … prop PROP` names it: its number, name or `#ID` |
 | `timer start\|stop\|reset NAME` | A timer |
-| `timer new NAME countdown M:SS \| to HH:MM \| up [to M:SS]` | A timer counting down from a length (`30` alone is 30 minutes), down to a time of day (`23:00` or `11:00 pm`), or up. Replies show the target in the app computer's clock format |
-| `timer set NAME countdown …\|to …\|up …\|overrun on\|off\|name NEW`, `timer rename OLD to NEW`, `timer delete NAME` | Changes a timer, or deletes it (at once; `sp undo` puts it back). As its settings in the window: a new length keeps it running, and another kind starts it again, stopped. A new name goes into every message that shows the timer, in the same change; a name another timer has is refused |
+| `timer new NAME countdown M:SS \| to HH:MM [on DAYS] \| up [to M:SS]` | A timer counting down from a length (`30` alone is 30 minutes), down to a time of day (`23:00` or `11:00 pm`), or up. With `on` and days of the week (`on sunday`, `on sun,wed`) a countdown to a time of day counts by itself on those days, every week, from midnight to its time (`0:00` is refused with days). It goes on a screen only when it is shown. Replies show the target in the app computer's clock format |
+| `timer set NAME countdown …\|to …\|up …\|days DAYS\|off\|overrun on\|off\|clear on\|off\|name NEW`, `timer rename OLD to NEW`, `timer delete NAME` | Changes a timer, or deletes it (at once; `sp undo` puts it back). As its settings in the window: a new length keeps it running, and another kind starts it again, stopped. `days sun,wed` sets the days a countdown to a time of day counts by itself, `days off` none; a new time keeps them. `clear on` is the window's Clear after zero, for a countdown: the message or prop that shows it, or its box on a slide, leaves the screens a second after it reaches zero, and stays when somebody shows it again. A new name goes into every message that shows the timer, in the same change; a name another timer has is refused |
 | `macro run NAME` | Runs a macro's steps in turn. A step whose message, prop, timer, song, picture, media playlist or version is gone, or whose picture or video can't be shown now, does nothing: the reply names each (`data.did_nothing`, each with its `step`, what it `does` and, for one that can't be shown, `why`). When a step's picture is still being read, the reply waits for it as `media show`'s does; one that isn't shown after all is said first, before the rest (`data.media`: `not_read`, `not_shown`, or `being_read` when it takes longer), and the macro has run |
 | `macro new NAME`, `macro add NAME STEP [then STEP…]`, `macro remove NAME N`, `macro delete NAME` | Makes a macro and gives it steps (deleted at once; `sp undo` puts it back) |
 | `macro step NAME N STEP` | Step N does STEP instead, at the same point among the steps (STEP in the words `macro add` takes; one step) |
@@ -800,6 +800,8 @@ deleted)".
     Made the timer Sermon: it counts down from 30:00.
     $ sp timer new Service to 10:30am
     Made the timer Service: it counts down to 10:30.
+    $ sp timer set Service days sunday
+    The timer Service counts by itself every week on Sunday.
     $ sp timer new Bad countdown abc
     abc isn't a length of time: say 5:00 (minutes and seconds), 1:15:00, or 30 (minutes).
     $ sp prop new Logo pics/Blue.png
@@ -1027,7 +1029,7 @@ outputs `failed`.
 `/softpresenter/now/KEY`: a string as `s`, a whole number as `i` (one too big for 32 bits, such
 as a time in milliseconds since 1970, as `s` of its digits), a fraction as `f`, true or false as
 `i` 1 or 0, nothing as `s` "", and a list (`lines`, `props`) as one argument for each entry. Each
-timer as `/softpresenter/timer/ID/name` (`s`), `…/elapsed_ms` and `…/left_ms` (a countdown) as
+timer as `/softpresenter/timer/ID/name` (`s`), `…/elapsed_ms` and `…/left_ms` (a countdown, one to a time of day too) as
 `i`, and `…/running` (`i` 1 or 0); while one runs, its times are sent `--rate` times a second.
 Each live value as `/softpresenter/value/NAME`, `f` for a number and `s` for anything else. Each
 event as `/softpresenter/event/NAME`, with the event's JSON as `s`. A part of an address that
@@ -1040,7 +1042,9 @@ be on the local network.
 `words.txt` (empty while the words are hidden), `next.txt` (the next slide's words, or the next
 song's name when there are none), `message.txt`, `timer-NAME.txt` for each timer (its time as
 the window shows it: what is left of a countdown, else the time counted), `value-NAME.txt` for
-each live value, and `now.json`, the whole set. Each is UTF-8 without a byte-order mark, with LF
+each live value, and `now.json`, the whole set. A countdown that counts by itself on its days of
+the week, while no screen shows it, isn't followed: its file keeps the last time written until a
+screen shows it or something else changes. Each is UTF-8 without a byte-order mark, with LF
 line ends. A file is written only when what it holds changes (a running timer's once a second),
 to a new file beside it that is then renamed over it, so a program reading it never sees half of
 one. A name in a file name keeps its letters, digits, `-` and `_` (anything else becomes `-`, so

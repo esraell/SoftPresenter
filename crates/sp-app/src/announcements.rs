@@ -1511,10 +1511,17 @@ impl crate::App {
                 shown
             })
         };
-        if drawn(&was) != drawn(&now) {
+        // Its slide too, for the timers it shows (`studio::timers_on_screen`).
+        let slide = self.announcing.as_ref().map(|on| (on.shown.slide.clone(), on.shown.on_slide_screens));
+        let same = match (&running.home_state.announcement_slide, &slide) {
+            (Some((was, over)), Some((now, now_over))) => std::sync::Arc::ptr_eq(was, now) && over == now_over,
+            (was, now) => was.is_none() && now.is_none(),
+        };
+        if drawn(&was) != drawn(&now) || !same {
             running.home_window.request_redraw();
         }
         running.home_state.announcement_media = now;
+        running.home_state.announcement_slide = slide;
     }
 
     /// Carries out what the operator asked of the video on the layer, from the keys under the

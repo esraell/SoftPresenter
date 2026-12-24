@@ -621,6 +621,88 @@ fn preview_from_screens(
     shown.filter(|screen| stage_on && screen.on).map(|screen| screen.id)
 }
 
+/// Takes off what shows a countdown set to clear after zero, once it has stood at zero for a
+/// second: the message or the prop as if somebody took it off, and on the slide on screen the
+/// countdown's own box, the rest of the slide staying (`left_out`). Only what was up while it
+/// counted: anything put up since stays. The box comes back when somebody has the countdown count
+/// again (`timers::Gone`). Says when the next leaves, and whether the slide changed.
+fn leave_at_zero(
+    state: &mut HomeState,
+    slide: Option<&Slide>,
+    now: Instant,
+    seconds_into_day: u32,
+) -> (Option<Instant>, bool) {
+    let gone = state.slide_up.as_ref().is_some_and(|up| !up.gone.is_empty());
+    if !gone && !state.timers.iter().any(timers::Timer::clears) {
+        return (None, false);
+    }
+    let HomeState { at_zero, timers, message_live, props_live, slide_up, .. } = state;
+    let timers: &[timers::Timer] = timers;
+    at_zero.look(timers, now, seconds_into_day);
+    let mut next: Option<Instant> = None;
+    let mut goes = |timer: Uuid, since: Instant| match at_zero.leaves(timer, since) {
+        Some(at) if at <= now => true,
+        at => {
+            next = next.into_iter().chain(at).min();
+            false
+        }
+    };
+    if let Some((message, _)) =
+        message_live.take_if(|(message, since)| studio::timers_said(message, timers).any(|timer| goes(timer, *since)))
+    {
+        showstate::overlay_by("message", false, message.id, &message.name, &showstate::Who::Clock);
+    }
+    props_live.retain(|(prop, since)| {
+        let mut shown = prop.slide.objects.iter().filter_map(|object| studio::linked_timer(object, timers));
+        let leaves = shown.any(|timer| goes(timer, *since));
+        if leaves {
+            showstate::overlay_by("prop", false, prop.id, &prop.name, &showstate::Who::Clock);
+        }
+        !leaves
+    });
+    let Some(slide) = slide else {
+        *slide_up = None;
+        return (next, false);
+    };
+    if slide_up.as_ref().is_none_or(|up| up.slide != slide.id) {
+        *slide_up = Some(timers::SlideUp { slide: slide.id, since: now, gone: Default::default() });
+    }
+    let mut changed = false;
+    if let Some(up) = slide_up {
+        let before = up.gone.len();
+        up.gone.retain(|id, gone| {
+            !timers.iter().any(|timer| timer.id == *id && gone.comes_back(timer, now, seconds_into_day))
+        });
+        changed = up.gone.len() != before;
+        for timer in slide.objects.iter().filter_map(|object| studio::linked_timer(object, timers)) {
+            if !up.gone.contains_key(&timer)
+                && goes(timer, up.since)
+                && let Some(kind) = timers.iter().find(|have| have.id == timer).map(|have| have.kind)
+            {
+                up.gone.insert(timer, timers::Gone { at: now, kind });
+                changed = true;
+            }
+        }
+    }
+    (next, changed)
+}
+
+/// The slide on screen without the boxes of the countdowns that have left it (`leave_at_zero`), or
+/// `None` when none has: it is shown as it is.
+fn left_out(state: &HomeState, slide: &Slide) -> Option<Slide> {
+    let up = state.slide_up.as_ref().filter(|up| up.slide == slide.id && !up.gone.is_empty())?;
+    let gone = |object: &sp_model::Object| {
+        studio::linked_timer(object, &state.timers).is_some_and(|timer| up.gone.contains_key(&timer))
+    };
+    slide.objects.iter().any(gone).then(|| {
+        let mut slide = slide.clone();
+        for object in &mut slide.objects {
+            object.hidden = object.hidden || gone(object);
+        }
+        slide
+    })
+}
+
 /// Expires timed overlays and returns a new snapshot if the output needs one.
 fn overlay_update(
     state: &mut HomeState,
@@ -6145,6 +6227,9 @@ impl App {
         let live = self.show.live();
         let source = self.running.as_mut().and_then(|r| r.home_state.song_report_from.take());
         if reselected || live != live_before {
+            // Put up again, a slide has every box, a countdown's that left after its zero too.
+            let up = self.running.as_mut().and_then(|running| running.home_state.slide_up.take());
+            output_changed |= up.is_some_and(|up| !up.gone.is_empty());
             if let Some(live) = live {
                 if let Some(item) = source {
                     self.live_song_report = item.and_then(|item| {
@@ -10711,7 +10796,7 @@ impl App {
         };
         redraw_video_sound(running);
         running.end_mark_sent = end_mark;
-        let slide = frame_slide(&self.show);
+        let slide = frame_slide(&self.show).map(|slide| left_out(&running.home_state, &slide).map_or(slide, Arc::new));
         // The slide Next would show, in the song's play order, for the stage screens.
         let next = self.show.upcoming_slide().cloned().map(Arc::new);
         // The screens get the item's full-size picture; until it is read, its small copy.
@@ -10856,6 +10941,8 @@ impl App {
         let slide_in = |version: Option<Uuid>, words_hidden: bool, end_mark: Option<f32>| {
             self.show.live_slide().map(|(_, slide)| {
                 let clock = sp_model::BuildClock::settled(step);
+                let left = left_out(state, slide);
+                let slide = left.as_ref().unwrap_or(slide);
                 output::drawn_slide(slide, &theme, version, clock, &values, words_hidden, end_mark)
             })
         };
@@ -19033,6 +19120,11 @@ impl App {
         };
         let state = &mut running.home_state;
         let now = Instant::now();
+        // Countdowns with days of the week count by themselves on them.
+        timers::keep_days(&mut state.timers, now, || when::now().datetime());
+        // What shows a countdown that clears after zero leaves.
+        let (zero_end, slide_changed) =
+            leave_at_zero(state, self.show.live_slide().map(|(_, slide)| slide), now, timers::seconds_into_day());
         let overlay = overlay_update(state, running.overlay_sent.as_ref(), copyright_line, now);
         // Draw when the displayed count changes or a timed overlay comes off.
         let message_end = state.message_live.as_ref().and_then(|(message, since)| {
@@ -19042,13 +19134,19 @@ impl App {
             .props_live
             .iter()
             .filter_map(|(prop, since)| prop.auto_clear.map(|after| *since + Duration::from_secs(u64::from(after))));
-        let timer_tick = state
+        let up = state
             .timers
             .iter()
-            .any(timers::Timer::running)
-            .then(|| timers::next_change(&state.timers, now, when::into_day(when::now().time())))
+            .any(timers::Timer::by_clock)
+            .then(|| studio::timers_up(&self.show, state, self.announcing.as_ref().map(|on| &*on.shown.slide)))
+            .unwrap_or_default();
+        let timer_wake = state
+            .timers
+            .iter()
+            .any(|timer| timer.running() || !timer.days.is_empty())
+            .then(|| timers::next_wake(&state.timers, &up, now, when::into_day(when::now().time())))
             .flatten();
-        if let Some(at) = timer_tick.into_iter().chain(message_end).chain(props_end).min() {
+        if let Some(at) = timer_wake.into_iter().chain(message_end).chain(props_end).chain(zero_end).min() {
             repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Readout);
         }
         // The screen the output thread draws the preview for, as that screen draws it: the
@@ -19087,7 +19185,9 @@ impl App {
             repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Readout);
         }
         let Some(overlay) = overlay else {
-            if switched || stage_tick {
+            if slide_changed {
+                self.refresh_output();
+            } else if switched || stage_tick {
                 self.refresh_preview(switched);
             }
             return;
@@ -19100,7 +19200,7 @@ impl App {
             output.send(OutputMsg::Overlay(overlay.clone()));
         }
         running.overlay_sent = Some(overlay);
-        if message_changed {
+        if message_changed || slide_changed {
             self.refresh_output();
         } else if switched || stage_tick || clock_changed || running.preview_shows_stage {
             // The stage picture shows timers and the stage message, so any change redraws it.
@@ -24791,6 +24891,300 @@ mod tests {
         assert!(state.message_live.is_some(), "still on screen four seconds after it was shown again");
         let left = overlay_update(&mut state, Some(&shown), None, again + Duration::from_secs(10)).expect("it leaves");
         assert!(left.message.is_none() && state.message_live.is_none());
+    }
+
+    /// Five seconds of a countdown that clears after zero, started at `start`.
+    fn clearing_timer(start: Instant) -> timers::Timer {
+        let mut timer = timers::Timer::new("Break".to_owned());
+        (timer.kind, timer.clear_after_zero) = (timers::Kind::Countdown { seconds: 5 }, true);
+        timer.start(start);
+        timer
+    }
+
+    /// A message whose words show the timer.
+    fn message_with(timer: &timers::Timer) -> messages::Message {
+        let mut message = messages::Message::new("Back soon".to_owned());
+        message.text = format!("Back in {}", messages::timer_token(&timer.name));
+        message
+    }
+
+    /// A box that shows the timer.
+    fn timer_box(timer: &timers::Timer) -> sp_model::Object {
+        let mut readout = props::Prop::new("Readout".to_owned()).slide.objects[0].clone();
+        readout.id = Uuid::new_v4();
+        readout.set_text("[Timer]");
+        let format = sp_model::TimerFormat::Automatic;
+        readout.link = Some(sp_model::TextLink::Timer { id: Some(timer.id), format });
+        readout
+    }
+
+    #[test]
+    fn a_countdowns_message_leaves_after_zero_and_stays_when_shown_again() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let timer = clearing_timer(start);
+        let message = message_with(&timer);
+        let show = sp_model::ShowAction::Message { id: message.id, show: true };
+        let mut state = HomeState { messages: vec![message], timers: vec![timer], ..HomeState::default() };
+        do_state_action(&mut state, &show, start);
+        assert_eq!(leave_at_zero(&mut state, None, at(100), 0), (None, false));
+        assert_eq!(leave_at_zero(&mut state, None, at(5000), 0), (Some(at(6000)), false), "woken for it");
+        assert!(state.message_live.is_some(), "it stands at zero for a second");
+        assert_eq!(leave_at_zero(&mut state, None, at(6000), 0), (None, false));
+        assert!(state.message_live.is_none());
+        assert!(state.timers[0].running(), "the timer is left as it is");
+        // Shown again after zero, it stays, and nobody is woken for it.
+        do_state_action(&mut state, &show, at(7000));
+        assert_eq!(leave_at_zero(&mut state, None, at(60_000), 0), (None, false));
+        assert!(state.message_live.is_some());
+    }
+
+    #[test]
+    fn a_countdown_that_isnt_set_so_leaves_its_message_up() {
+        let start = Instant::now();
+        let timer = timers::Timer { clear_after_zero: false, ..clearing_timer(start) };
+        let message = message_with(&timer);
+        let mut state = HomeState { message_live: Some((message, start)), timers: vec![timer], ..HomeState::default() };
+        for seconds in [0, 5, 60] {
+            let now = start + Duration::from_secs(seconds);
+            assert_eq!(leave_at_zero(&mut state, None, now, 0), (None, false));
+        }
+        assert!(state.message_live.is_some());
+    }
+
+    /// The prop with the countdown leaves; another prop, and a message that came up in the
+    /// countdown's place meanwhile, stay.
+    #[test]
+    fn only_what_shows_the_countdown_leaves_after_zero() {
+        let start = Instant::now();
+        let timer = clearing_timer(start);
+        let mut counts = props::Prop::new("Starts in".to_owned());
+        counts.slide.objects.push(timer_box(&timer));
+        let logo = props::Prop::new("Logo".to_owned());
+        let logo_id = logo.id;
+        let mut other = messages::Message::new("Parking".to_owned());
+        other.text = "A car\u{2019}s lights are on".to_owned();
+        let mut state = HomeState {
+            message_live: Some((message_with(&timer), start)),
+            props_live: vec![(counts, start), (logo, start)],
+            timers: vec![timer],
+            ..HomeState::default()
+        };
+        leave_at_zero(&mut state, None, start, 0);
+        state.message_live = Some((other, start + Duration::from_secs(2)));
+        leave_at_zero(&mut state, None, start + Duration::from_secs(5), 0);
+        leave_at_zero(&mut state, None, start + Duration::from_secs(6), 0);
+        assert_eq!(state.props_live.iter().map(|(prop, _)| prop.id).collect::<Vec<_>>(), [logo_id]);
+        assert!(state.message_live.as_ref().is_some_and(|(message, _)| message.name == "Parking"));
+    }
+
+    /// On a slide only the countdown's box leaves, and comes back when the slide is put up again
+    /// (`App::apply` forgets `slide_up` then); after zero it then stays.
+    #[test]
+    fn a_countdowns_box_leaves_the_slide_and_the_rest_of_the_slide_stays() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let timer = clearing_timer(start);
+        let mut slide = props::Prop::new("Welcome".to_owned()).slide;
+        slide.objects.push(timer_box(&timer));
+        let mut state = HomeState { timers: vec![timer], ..HomeState::default() };
+        assert_eq!(leave_at_zero(&mut state, Some(&slide), at(1), 0), (None, false));
+        assert_eq!(leave_at_zero(&mut state, Some(&slide), at(5), 0), (Some(at(6)), false));
+        assert!(left_out(&state, &slide).is_none(), "whole until then");
+        assert_eq!(leave_at_zero(&mut state, Some(&slide), at(6), 0), (None, true));
+        let left = left_out(&state, &slide).expect("without its box");
+        assert_eq!(left.objects.iter().map(|object| object.hidden).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(leave_at_zero(&mut state, Some(&slide), at(7), 0), (None, false), "once");
+        state.slide_up = None;
+        assert_eq!(leave_at_zero(&mut state, Some(&slide), at(8), 0), (None, false));
+        assert_eq!(leave_at_zero(&mut state, Some(&slide), at(60), 0), (None, false));
+        assert!(left_out(&state, &slide).is_none(), "put up again after zero, it stays");
+    }
+
+    /// Five more minutes, with the slide still up: Reset and Start bring the box back, and it
+    /// leaves at the next zero.
+    #[test]
+    fn a_countdown_started_again_has_its_box_back_on_the_slide() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let timer = clearing_timer(start);
+        let id = timer.id;
+        let mut slide = props::Prop::new("Welcome".to_owned()).slide;
+        slide.objects.push(timer_box(&timer));
+        let mut state = HomeState { timers: vec![timer], ..HomeState::default() };
+        for seconds in [1, 5, 6] {
+            leave_at_zero(&mut state, Some(&slide), at(seconds), 0);
+        }
+        assert!(left_out(&state, &slide).is_some(), "gone");
+        let mut does = |act, now| {
+            do_state_action(&mut state, &sp_model::ShowAction::Timer { id, act }, now);
+            let (next, changed) = leave_at_zero(&mut state, Some(&slide), now, 0);
+            (next, changed, left_out(&state, &slide).is_some())
+        };
+        assert_eq!(does(sp_model::TimerDo::Reset, at(10)), (None, false, true), "not counting yet");
+        assert_eq!(does(sp_model::TimerDo::Start, at(11)), (None, true, false), "back");
+        assert_eq!(leave_at_zero(&mut state, Some(&slide), at(16), 0), (Some(at(17)), false));
+        assert_eq!(leave_at_zero(&mut state, Some(&slide), at(17), 0), (None, true), "and off again");
+        // Also when it isn't to clear any more.
+        state.timers[0].clear_after_zero = false;
+        do_state_action(&mut state, &sp_model::ShowAction::Timer { id, act: sp_model::TimerDo::Reset }, at(20));
+        do_state_action(&mut state, &sp_model::ShowAction::Timer { id, act: sp_model::TimerDo::Start }, at(20));
+        assert_eq!(leave_at_zero(&mut state, Some(&slide), at(20), 0), (None, true));
+        assert!(left_out(&state, &slide).is_none());
+    }
+
+    /// A countdown to 10:00 on a Saturday, started by hand or counting by itself on Saturdays and
+    /// Sundays, whose box has left the slide: what brings the box back at once, and that nothing
+    /// done before midnight brings it back when the countdown counts again after it.
+    #[test]
+    fn a_box_that_left_comes_back_only_for_a_countdown_somebody_had_count_again() {
+        type Does = fn(&mut HomeState, Instant, u32);
+        const FIVE_PAST_TEN: (i8, i8, i8) = (19, 10, 5);
+        const AFTER_MIDNIGHT: (i8, i8, i8) = (20, 0, 5);
+        fn to(hour: u8, minute: u8) -> timers::Kind {
+            timers::Kind::CountdownTo { hour, minute, second: 0 }
+        }
+        fn weekend() -> timers::Days {
+            timers::Days::read(&["sat,sun".to_owned()]).expect("days")
+        }
+        // What is done, when (the day, the hour and the minute), and whether the box is back at
+        // once: of the one started by hand, and of the one with days.
+        let table: [(&str, (i8, i8, i8), Does, bool, bool); 14] = [
+            ("nothing", FIVE_PAST_TEN, |_, _, _| {}, false, false),
+            ("stopped", FIVE_PAST_TEN, |state, now, day| state.timers[0].stop(now, day), false, false),
+            (
+                "stopped and started",
+                FIVE_PAST_TEN,
+                |state, now, day| {
+                    state.timers[0].stop(now, day);
+                    state.timers[0].start(now);
+                },
+                false,
+                false,
+            ),
+            ("reset", FIVE_PAST_TEN, |state, _, day| state.timers[0].reset(day), false, false),
+            (
+                "given a later time",
+                FIVE_PAST_TEN,
+                |state, _, day| {
+                    state.timers[0].set_kind(to(10, 15), day);
+                },
+                true,
+                true,
+            ),
+            // Stopped, it counts to its new time only if it does so by itself.
+            (
+                "stopped and given a later time",
+                FIVE_PAST_TEN,
+                |state, now, day| {
+                    state.timers[0].stop(now, day);
+                    state.timers[0].set_kind(to(10, 15), day);
+                },
+                false,
+                true,
+            ),
+            (
+                "given a time that has passed",
+                FIVE_PAST_TEN,
+                |state, _, day| {
+                    state.timers[0].set_kind(to(9, 0), day);
+                },
+                false,
+                false,
+            ),
+            ("given days", FIVE_PAST_TEN, |state, _, day| state.timers[0].set_days(weekend(), day), false, false),
+            (
+                "its days taken away",
+                FIVE_PAST_TEN,
+                |state, _, day| state.timers[0].set_days(timers::Days::default(), day),
+                false,
+                false,
+            ),
+            (
+                "given five minutes and started",
+                FIVE_PAST_TEN,
+                |state, now, day| {
+                    state.timers[0].set_kind(timers::Kind::Countdown { seconds: 300 }, day);
+                    state.timers[0].start(now);
+                },
+                true,
+                true,
+            ),
+            (
+                "made to count up and started",
+                FIVE_PAST_TEN,
+                |state, now, day| {
+                    state.timers[0].set_kind(timers::Kind::Elapsed { start: 0, end: None }, day);
+                    state.timers[0].start(now);
+                },
+                true,
+                true,
+            ),
+            // The slide is put up anew, with every box, and no timer runs.
+            (
+                "the app restarted",
+                FIVE_PAST_TEN,
+                |state, _, _| {
+                    state.slide_up = None;
+                    state.at_zero = timers::AtZero::default();
+                    state.timers[0].run = Default::default();
+                },
+                true,
+                true,
+            ),
+            ("reset after midnight", AFTER_MIDNIGHT, |state, _, day| state.timers[0].reset(day), false, false),
+            (
+                "stopped and started after midnight",
+                AFTER_MIDNIGHT,
+                |state, now, day| {
+                    state.timers[0].stop(now, day);
+                    state.timers[0].start(now);
+                },
+                true,
+                true,
+            ),
+        ];
+        let begun = Instant::now();
+        // The moment and the clock at a time of the 19th, a Saturday, or the 20th.
+        let moment = |(day, hour, minute): (i8, i8, i8), second: i8| {
+            let seconds = (i64::from(day) - 19) * 86_400
+                + (i64::from(hour) - 9) * 3600
+                + i64::from(minute) * 60
+                + i64::from(second);
+            let now = begun + Duration::from_secs(u64::try_from(seconds).expect("from 9:00 on the 19th"));
+            (now, jiff::civil::date(2026, 12, day).at(hour, minute, second, 0))
+        };
+        for (what, at, does, by_hand, with_days) in table {
+            for (days, back) in [(timers::Days::default(), by_hand), (weekend(), with_days)] {
+                let mut timer =
+                    timers::Timer { kind: to(10, 0), days, clear_after_zero: true, ..clearing_timer(begun) };
+                if !days.is_empty() {
+                    timer.run = Default::default();
+                }
+                let mut slide = props::Prop::new("Welcome".to_owned()).slide;
+                slide.objects.push(timer_box(&timer));
+                let mut state = HomeState { timers: vec![timer], ..HomeState::default() };
+                // A pass of the loop, and whether the box is on the slide after it.
+                let pass = |state: &mut HomeState, (now, clock): (Instant, jiff::civil::DateTime)| {
+                    timers::keep_days(&mut state.timers, now, || clock);
+                    leave_at_zero(state, Some(&slide), now, when::seconds_into_day(clock.time()));
+                    left_out(state, &slide).is_none()
+                };
+                let row = format!("{what}, with days: {}", !days.is_empty());
+                assert!(pass(&mut state, moment((19, 9, 0), 0)) && state.timers[0].running(), "{row}");
+                assert!(pass(&mut state, moment((19, 10, 0), 0)), "{row}");
+                assert!(!pass(&mut state, moment((19, 10, 0), 1)), "{row}");
+                if at == AFTER_MIDNIGHT {
+                    assert!(!pass(&mut state, moment((20, 0, 0), 1)), "{row}");
+                }
+                let (now, clock) = moment(at, 0);
+                does(&mut state, now, when::seconds_into_day(clock.time()));
+                assert_eq!(pass(&mut state, (now, clock)), back, "{row}");
+                if !back {
+                    assert!(!pass(&mut state, moment((20, 0, 5), 1)), "{row}: by itself after midnight");
+                }
+            }
+        }
     }
 
     #[test]

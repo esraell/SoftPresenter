@@ -1,8 +1,16 @@
 //! Timers: counting down from a length of time, counting down to a time of day, or counting
 //! up. Their settings are kept in `timers.json`; whether each is running is not kept.
+//!
+//! A countdown to a time of day may have days of the week ([`Days`]). On such a day it counts by
+//! itself, from midnight (or from when the app is started) to its time, and stands at zero after
+//! it until the day is over ([`keep_days`]). It counts within its day only, so the time left is
+//! worked out as for any countdown to a time of day, here and on the pages. Nothing is put on a
+//! screen by it, and while it is on none, nobody is woken each second for it.
 
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use jiff::civil::{Date, DateTime, Weekday};
 use serde::{Deserialize, Serialize};
 use sp_model::{TimerFormat, Uuid};
 
@@ -21,6 +29,118 @@ pub enum Kind {
     Elapsed { start: u32, end: Option<u32> },
 }
 
+/// Days of the week, each once. Kept as their short English names (`["sun", "wed"]`); a name not
+/// known is left out, so it never makes the file unreadable.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "Vec<String>", into = "Vec<String>")]
+pub struct Days(u8);
+
+/// The week as the commands and the file have it: each day and its English name.
+const WEEK: [(Weekday, &str); 7] = [
+    (Weekday::Sunday, "Sunday"),
+    (Weekday::Monday, "Monday"),
+    (Weekday::Tuesday, "Tuesday"),
+    (Weekday::Wednesday, "Wednesday"),
+    (Weekday::Thursday, "Thursday"),
+    (Weekday::Friday, "Friday"),
+    (Weekday::Saturday, "Saturday"),
+];
+
+impl From<Vec<String>> for Days {
+    fn from(names: Vec<String>) -> Days {
+        names.iter().filter_map(|name| day_named(name)).fold(Days::default(), Days::toggled_on)
+    }
+}
+
+impl From<Days> for Vec<String> {
+    fn from(days: Days) -> Vec<String> {
+        days.names().map(|name| name[..3].to_lowercase()).collect()
+    }
+}
+
+/// Whether a countdown to a time of day would never count by itself: it counts within its day, and
+/// at 00:00 that has nothing before it. One without days counts when somebody starts it.
+pub fn never_counts(kind: Kind, days: Days) -> bool {
+    kind == Kind::CountdownTo { hour: 0, minute: 0, second: 0 } && !days.is_empty()
+}
+
+/// The day an English name stands for, or its first letters, three or more (`sun`, `Thurs`).
+fn day_named(typed: &str) -> Option<Weekday> {
+    let typed = typed.trim().to_lowercase();
+    let fits = |name: &str| typed.len() >= 3 && name.to_lowercase().starts_with(&typed);
+    WEEK.iter().find(|(_, name)| fits(name)).map(|(day, _)| *day)
+}
+
+/// A day's name in the app's language.
+pub fn day_name(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Sunday => t("tools.day.sun", "Sunday"),
+        Weekday::Monday => t("tools.day.mon", "Monday"),
+        Weekday::Tuesday => t("tools.day.tue", "Tuesday"),
+        Weekday::Wednesday => t("tools.day.wed", "Wednesday"),
+        Weekday::Thursday => t("tools.day.thu", "Thursday"),
+        Weekday::Friday => t("tools.day.fri", "Friday"),
+        Weekday::Saturday => t("tools.day.sat", "Saturday"),
+    }
+}
+
+impl Days {
+    fn bit(day: Weekday) -> u8 {
+        1 << day.to_sunday_zero_offset()
+    }
+
+    fn toggled_on(self, day: Weekday) -> Days {
+        Days(self.0 | Days::bit(day))
+    }
+
+    pub fn toggled(self, day: Weekday) -> Days {
+        Days(self.0 ^ Days::bit(day))
+    }
+
+    pub fn has(self, day: Weekday) -> bool {
+        self.0 & Days::bit(day) != 0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0 == 0
+    }
+
+    /// The week in the order the app's language has it: from Sunday in English, else from Monday.
+    pub fn week() -> [Weekday; 7] {
+        let mut week = WEEK.map(|(day, _)| day);
+        if crate::i18n::current() != crate::i18n::Language::English {
+            week.rotate_left(1);
+        }
+        week
+    }
+
+    /// The days in the app's language, each as `name` says it ("Sunday, Wednesday").
+    pub fn listed(self, name: impl Fn(Weekday) -> &'static str) -> String {
+        Days::week().into_iter().filter(|day| self.has(*day)).map(name).collect::<Vec<_>>().join(", ")
+    }
+
+    /// Their English names, for the commands' replies and the file.
+    fn names(self) -> impl Iterator<Item = &'static str> {
+        WEEK.into_iter().filter(move |(day, _)| self.has(*day)).map(|(_, name)| name)
+    }
+
+    /// The days in English, as the commands' replies are.
+    pub fn in_english(self) -> String {
+        self.names().collect::<Vec<_>>().join(", ")
+    }
+
+    /// Days as a command gives them: `sunday`, `sun,wed`, `Sun Wed`.
+    pub fn read(words: &[String]) -> Result<Days, String> {
+        let mut days = Days::default();
+        for word in words.iter().flat_map(|word| word.split([',', ' '])).filter(|word| !word.is_empty()) {
+            let day = day_named(word)
+                .ok_or_else(|| format!("{word} isn't a day of the week: say sunday, or several as sun,wed."))?;
+            days = days.toggled_on(day);
+        }
+        if days.is_empty() { Err("Say which days: sunday, or several as sun,wed.".to_owned()) } else { Ok(days) }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Timer {
     pub id: Uuid,
@@ -29,6 +149,14 @@ pub struct Timer {
     /// Keep counting past the end (shown with a minus sign), rather than stopping there.
     #[serde(default)]
     pub allow_overrun: bool,
+    /// The days of the week a countdown to a time of day counts by itself on; none for one that
+    /// only counts when it is started, and for every other kind.
+    #[serde(default, skip_serializing_if = "Days::is_empty")]
+    pub days: Days,
+    /// What shows this countdown on the screens is taken off after it reaches zero ([`AtZero`]).
+    /// It does nothing for a count up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_after_zero: bool,
     /// Running or not, and the time counted so far. Not kept between runs.
     #[serde(skip)]
     pub run: Run,
@@ -43,6 +171,12 @@ pub struct Run {
     pub banked: Duration,
     /// The local time when a countdown to a time of day was stopped or reset.
     stopped_at: u32,
+    /// Started by the clock on one of its days ([`keep_days`]), and by nobody since.
+    by_clock: bool,
+    /// The day the clock last looked at a countdown with days.
+    day: Option<Date>,
+    /// Stopped or reset by somebody on that day: the clock leaves it so until the day is over.
+    held: bool,
 }
 
 impl Timer {
@@ -53,6 +187,8 @@ impl Timer {
             name,
             kind: Kind::Countdown { seconds: 5 * 60 },
             allow_overrun: false,
+            days: Days::default(),
+            clear_after_zero: false,
             run: Run::default(),
         }
     }
@@ -61,13 +197,30 @@ impl Timer {
         self.run.started.is_some()
     }
 
+    /// Whether it runs because it is one of its days, and nobody started it. Such a one is shown
+    /// only where it is asked for by name, and wakes nobody while it isn't shown.
+    pub fn by_clock(&self) -> bool {
+        self.running() && self.run.by_clock
+    }
+
+    /// Whether what shows it leaves the screens after it reaches zero.
+    pub fn clears(&self) -> bool {
+        self.clear_after_zero && self.is_countdown()
+    }
+
+    pub fn is_countdown(&self) -> bool {
+        !matches!(self.kind, Kind::Elapsed { .. })
+    }
+
     /// The time counted at `now`.
     fn counted(&self, now: Instant) -> Duration {
         self.run.banked + self.run.started.map_or(Duration::ZERO, |started| now.saturating_duration_since(started))
     }
 
-    /// Starts it (said to readers as `timer.started`, whoever started it).
+    /// Starts it (said to readers as `timer.started`, whoever started it). One the clock started
+    /// runs on, as started by whoever does this.
     pub fn start(&mut self, now: Instant) {
+        self.run.by_clock = false;
         if self.run.started.is_none() {
             self.run.started = Some(now);
             self.say("timer.started");
@@ -78,6 +231,7 @@ impl Timer {
         if self.running() {
             self.run.banked = self.counted(now);
             self.run.started = None;
+            (self.run.by_clock, self.run.held) = (false, true);
             self.hold_wall_time(seconds_into_day);
             self.say("timer.stopped");
         }
@@ -86,7 +240,7 @@ impl Timer {
     /// Back to the start, stopped (said as `timer.reset` when it had counted anything).
     pub fn reset(&mut self, seconds_into_day: u32) {
         let counted = self.running() || !self.run.banked.is_zero();
-        self.run = Run::default();
+        self.run = Run { day: self.run.day, held: true, ..Run::default() };
         self.hold_wall_time(seconds_into_day);
         if counted {
             self.say("timer.reset");
@@ -97,15 +251,80 @@ impl Timer {
     /// set`): with the same kind it keeps running, or keeps what it has counted (a countdown given
     /// a new length goes on from where it is); another kind, or another time of day for a
     /// countdown to one while it is stopped, starts it again from the beginning, stopped. Returns
-    /// whether it started again.
+    /// whether it started again. A countdown to a time of day that has days counts by itself
+    /// again from then on, on its day; another kind has none.
     pub fn set_kind(&mut self, kind: Kind, seconds_into_day: u32) -> bool {
         let reset = std::mem::discriminant(&kind) != std::mem::discriminant(&self.kind)
             || (kind != self.kind && matches!(kind, Kind::CountdownTo { .. }) && !self.running());
+        let changed = kind != self.kind;
         self.kind = kind;
         if reset {
             self.reset(seconds_into_day);
         }
+        if changed {
+            self.run.held = false;
+        }
+        if !matches!(kind, Kind::CountdownTo { .. }) {
+            self.days = Days::default();
+        }
         reset
+    }
+
+    /// Takes the days a countdown to a time of day counts by itself on (another kind has none). One
+    /// running because of its days stops when none is left; one somebody started runs on.
+    pub fn set_days(&mut self, days: Days, seconds_into_day: u32) {
+        let days = if matches!(self.kind, Kind::CountdownTo { .. }) { days } else { Days::default() };
+        if days == self.days {
+            return;
+        }
+        self.days = days;
+        if days.is_empty() && self.run.by_clock {
+            self.reset(seconds_into_day);
+        }
+        self.run.held = false;
+    }
+
+    /// What the clock does with a countdown that has days, at `now`, which is `at` on the
+    /// computer's clock (see [`keep_days`]).
+    fn keep_day(&mut self, now: Instant, at: DateTime) {
+        let Kind::CountdownTo { hour, minute, second } = self.kind else { return };
+        if self.days.is_empty() {
+            return;
+        }
+        let target = u32::from(hour) * 3600 + u32::from(minute) * 60 + u32::from(second);
+        let today = at.date();
+        if self.run.day != Some(today) {
+            // One of its days is over (or the clock was set to another date), whoever started it.
+            if self.running() && self.run.day.is_some_and(|before| self.days.has(before.weekday())) {
+                self.rest(target);
+            }
+            (self.run.day, self.run.held) = (Some(today), false);
+        }
+        let its_day = self.days.has(today.weekday());
+        if self.run.by_clock && !its_day {
+            self.rest(target);
+        }
+        if self.running() || self.run.held {
+            return;
+        }
+        if its_day && crate::when::seconds_into_day(at.time()) < target {
+            self.run = Run { started: Some(now), by_clock: true, day: self.run.day, ..Run::default() };
+            self.say_by_clock("timer.started");
+        } else if self.run.stopped_at != target {
+            // Its time has passed, or it is another day: nothing is left to count.
+            self.run.stopped_at = target;
+        }
+    }
+
+    /// Stopped by the clock, with nothing left (`target`: its time, in seconds into the day).
+    fn rest(&mut self, target: u32) {
+        self.run = Run { stopped_at: target, day: self.run.day, ..Run::default() };
+        self.say_by_clock("timer.stopped");
+    }
+
+    fn say_by_clock(&self, event: &str) {
+        let data = serde_json::json!({"id": self.id.to_string(), "name": self.name});
+        crate::showstate::emit_by(event, data, &crate::showstate::Who::Clock);
     }
 
     fn say(&self, event: &str) {
@@ -202,7 +421,8 @@ impl Timer {
     }
 
     /// What the timer counts, in words, as the tooltip on its card says it: "Counts down from
-    /// 30:00", "Counts down to 11:00 AM", "Counts up".
+    /// 30:00", "Counts down to 11:00 AM", "Counts up"; and its days, if it has any: "Counts down to
+    /// 11:00 AM (Sunday, Wednesday)".
     pub fn describe(&self, form: &TimeForm) -> String {
         // A length under an hour is said in minutes and seconds.
         let short = |seconds: u32| {
@@ -216,11 +436,12 @@ impl Timer {
             Kind::CountdownTo { hour, minute, second } => {
                 let time = form.time_of_day(hour, minute, second);
                 // One o'clock has a word of its own in some languages ("la 1:00", "las 11:00").
-                if hour == 1 || (form.twelve && hour == 13) {
+                let said = if hour == 1 || (form.twelve && hour == 13) {
                     tf("tools.timer.down_to.one", "Counts down to {time}", &[("time", &time)])
                 } else {
                     tf("tools.timer.down_to", "Counts down to {time}", &[("time", &time)])
-                }
+                };
+                if self.days.is_empty() { said } else { format!("{said} ({})", self.days.listed(day_name)) }
             }
             Kind::Elapsed { start: 0, end: None } => t("tools.timer.up", "Counts up").to_owned(),
             Kind::Elapsed { start, end: None } => {
@@ -235,11 +456,127 @@ impl Timer {
     }
 }
 
+/// How long a countdown that clears after zero stands at 00:00 before what shows it leaves.
+const STANDS_AT_ZERO: Duration = Duration::from_secs(1);
+
+/// The countdowns that clear after zero, as the loop has seen them count: what tells something
+/// shown while one was counting, which leaves once it has reached zero, from what somebody put up
+/// after that, which stays.
+#[derive(Debug, Default)]
+pub struct AtZero(HashMap<Uuid, Count>);
+
+#[derive(Clone, Copy, Debug)]
+struct Count {
+    /// When it was last seen counting, with time left, and what it counted then.
+    counting: Instant,
+    set_to: (Kind, Days),
+    /// When it was first seen with none left after that.
+    zero: Option<Instant>,
+}
+
+impl AtZero {
+    /// Looks at the timers, on every pass of the loop. One that starts to count again, or is
+    /// given more time, is on its way to zero anew; one never seen counting reaches no zero, nor
+    /// does one with nothing left only because somebody set it to another time (its time stepped
+    /// through an hour that has passed).
+    pub fn look(&mut self, timers: &[Timer], now: Instant, seconds_into_day: u32) {
+        self.0.retain(|id, _| timers.iter().any(|timer| timer.id == *id && timer.clears()));
+        for timer in timers.iter().filter(|timer| timer.clears()) {
+            let set_to = (timer.kind, timer.days);
+            if timer.value(now, seconds_into_day) <= 0 {
+                match self.0.get_mut(&timer.id) {
+                    Some(count) if count.set_to == set_to => {
+                        count.zero.get_or_insert(now);
+                    }
+                    Some(_) => {
+                        self.0.remove(&timer.id);
+                    }
+                    None => {}
+                }
+            } else if timer.running() {
+                self.0.insert(timer.id, Count { counting: now, set_to, zero: None });
+            } else {
+                self.0.remove(&timer.id);
+            }
+        }
+    }
+
+    /// When something that shows this timer, up `since` then, leaves the screens; `None` while the
+    /// timer counts, and for what somebody put up after it reached zero.
+    pub fn leaves(&self, timer: Uuid, since: Instant) -> Option<Instant> {
+        let count = self.0.get(&timer).filter(|count| since <= count.counting)?;
+        Some(count.zero? + STANDS_AT_ZERO)
+    }
+}
+
+/// The slide on screen, since when somebody has it up, and the timers whose boxes have left it
+/// after their zero. Another slide, or this one put up again, starts without any.
+#[derive(Clone, Debug)]
+pub struct SlideUp {
+    pub slide: Uuid,
+    pub since: Instant,
+    pub gone: HashMap<Uuid, Gone>,
+}
+
+/// A countdown whose box has left the slide.
+#[derive(Clone, Copy, Debug)]
+pub struct Gone {
+    /// The last look at which it had nothing left to count, and what it counted then.
+    pub at: Instant,
+    pub kind: Kind,
+}
+
+impl Gone {
+    /// Whether the box comes back, looked at on every pass of the loop: the countdown counts again
+    /// because somebody started it, or gave it a time still to come. Not one that counts again by
+    /// itself, at midnight or because the computer's clock was set back, nor for what was done to
+    /// it while it had nothing left: that is forgotten here.
+    pub fn comes_back(&mut self, timer: &Timer, now: Instant, seconds_into_day: u32) -> bool {
+        if timer.is_countdown() && timer.value(now, seconds_into_day) <= 0 {
+            *self = Gone { at: now, kind: timer.kind };
+            return false;
+        }
+        let started = timer.run.started.is_some_and(|started| started > self.at) && !timer.by_clock();
+        timer.running() && (timer.kind != self.kind || started)
+    }
+}
+
+/// Has each countdown with days do what the clock says: on one of its days it counts by itself, if
+/// its time hasn't passed and nobody stopped or reset it that day; when the day is over it stops,
+/// with nothing left. Done on every pass of the loop, and only looks where nothing is to change.
+/// It goes by the date and the time alone (`clock`, asked only when a timer has days), so a
+/// computer that slept, a clock set anew and daylight saving are right at the next pass.
+pub fn keep_days(timers: &mut [Timer], now: Instant, clock: impl FnOnce() -> DateTime) {
+    if timers.iter().any(|timer| !timer.days.is_empty()) {
+        let at = clock();
+        for timer in timers {
+            timer.keep_day(now, at);
+        }
+    }
+}
+
+/// When the loop is woken next for the timers: when the time shown by a running one changes, but
+/// for one that counts because it is its day only while something up shows it (`up`), for it runs
+/// for hours; and, with any that have days, to look at the date ([`keep_days`]): at midnight, but
+/// within the hour, for a wait begun before the computer slept isn't over when the night is.
+pub fn next_wake(timers: &[Timer], up: &HashSet<Uuid>, now: Instant, into_day: Duration) -> Option<Instant> {
+    const DAY: Duration = Duration::from_secs(24 * 3600);
+    const HOUR: Duration = Duration::from_secs(3600);
+    let tick = next_change(timers.iter().filter(|timer| !timer.by_clock() || up.contains(&timer.id)), now, into_day);
+    let midnight = DAY.saturating_sub(into_day) + crate::clock::LATE;
+    let look = timers.iter().any(|timer| !timer.days.is_empty()).then(|| now + midnight.min(HOUR));
+    tick.into_iter().chain(look).min()
+}
+
 /// When the time shown by any of the running timers next changes: the one moment everything that
 /// shows them (the top bar, the Timers tab, the loop for the rest) is drawn again at. `None` when
 /// none runs, or those that do stand still.
-pub fn next_change(timers: &[Timer], now: Instant, into_day: Duration) -> Option<Instant> {
-    timers.iter().filter_map(|timer| timer.next_tick(now, into_day)).min()
+pub fn next_change<'a>(
+    timers: impl IntoIterator<Item = &'a Timer>,
+    now: Instant,
+    into_day: Duration,
+) -> Option<Instant> {
+    timers.into_iter().filter_map(|timer| timer.next_tick(now, into_day)).min()
 }
 
 /// Has the window drawn again when the time of a running timer next changes ([`next_change`]).
@@ -588,5 +925,347 @@ mod tests {
         let mut to = Timer { kind: Kind::CountdownTo { hour: 11, minute: 0, second: 0 }, ..Timer::new("To".into()) };
         to.start(now);
         assert!(!to.finished(later(86_400)));
+    }
+
+    // Countdowns with days, on a given clock. 20 December 2026 is a Sunday.
+
+    fn at(day: i8, hour: i8, minute: i8, second: i8) -> DateTime {
+        jiff::civil::date(2026, 12, day).at(hour, minute, second, 0)
+    }
+
+    /// A countdown to 10:00 on `days`, not looked at by the clock yet.
+    fn weekly(days: &str) -> Timer {
+        let kind = Kind::CountdownTo { hour: 10, minute: 0, second: 0 };
+        Timer { kind, days: Days::read(&[days.to_owned()]).unwrap(), ..Timer::new("Service".to_owned()) }
+    }
+
+    /// What the clock makes of it at `at`: whether it runs, and what it shows.
+    fn looked(timer: &mut Timer, at: DateTime) -> (bool, String) {
+        let now = Instant::now();
+        keep_days(std::slice::from_mut(timer), now, || at);
+        (timer.running(), timer.text(now, crate::when::seconds_into_day(at.time())))
+    }
+
+    fn shows(runs: bool, text: &str) -> (bool, String) {
+        (runs, text.to_owned())
+    }
+
+    #[test]
+    fn a_countdown_with_days_counts_by_itself_on_its_day() {
+        let mut timer = weekly("sunday");
+        assert_eq!(looked(&mut timer, at(19, 23, 59, 59)), shows(false, "00:00:00"), "Saturday");
+        assert_eq!(looked(&mut timer, at(20, 0, 0, 0)), shows(true, "10:00:00"), "midnight");
+        assert!(timer.by_clock());
+        assert_eq!(looked(&mut timer, at(20, 9, 59, 59)), shows(true, "00:00:01"));
+    }
+
+    /// A second after its time it stands at zero, never at the time left until next week.
+    #[test]
+    fn after_its_time_it_stands_at_zero_until_the_day_is_over() {
+        let mut timer = weekly("sunday");
+        looked(&mut timer, at(20, 9, 0, 0));
+        for late in [at(20, 10, 0, 0), at(20, 10, 0, 1), at(20, 23, 59, 59)] {
+            assert_eq!(looked(&mut timer, late), shows(true, "00:00:00"), "{late}");
+        }
+        assert_eq!(looked(&mut timer, at(21, 0, 0, 0)), shows(false, "00:00:00"), "Monday");
+        assert_eq!(looked(&mut timer, at(27, 9, 30, 0)), shows(true, "00:30:00"), "the next Sunday");
+    }
+
+    #[test]
+    fn one_that_may_run_over_runs_over_until_its_day_is_over() {
+        let mut timer = Timer { allow_overrun: true, ..weekly("sunday") };
+        looked(&mut timer, at(20, 9, 0, 0));
+        assert_eq!(looked(&mut timer, at(20, 10, 0, 12)), shows(true, "-00:00:12"));
+        assert_eq!(looked(&mut timer, at(21, 0, 0, 0)), shows(false, "00:00:00"));
+    }
+
+    #[test]
+    fn the_app_opened_after_its_time_leaves_it_at_zero_until_the_next_day_of_two() {
+        let mut timer = weekly("sun,wed");
+        assert_eq!(looked(&mut timer, at(20, 10, 0, 1)), shows(false, "00:00:00"));
+        assert_eq!(looked(&mut timer, at(22, 9, 0, 0)), shows(false, "00:00:00"), "Tuesday");
+        assert_eq!(looked(&mut timer, at(23, 9, 0, 0)), shows(true, "01:00:00"), "Wednesday");
+    }
+
+    /// Two chosen days one after the other: the first ends at midnight and the second begins.
+    #[test]
+    fn two_days_in_a_row_each_count_for_themselves() {
+        let mut timer = weekly("sat,sun");
+        looked(&mut timer, at(19, 9, 0, 0));
+        assert_eq!(looked(&mut timer, at(20, 0, 0, 1)), shows(true, "09:59:59"));
+        assert!(timer.by_clock());
+    }
+
+    /// The computer slept from Sunday morning to Sunday a week later, or to its Monday.
+    #[test]
+    fn a_computer_that_slept_is_right_at_the_next_look() {
+        for (woke, expected) in [
+            (at(20, 9, 45, 0), shows(true, "00:15:00")),
+            (at(20, 11, 0, 0), shows(true, "00:00:00")),
+            (at(21, 9, 0, 0), shows(false, "00:00:00")),
+            (at(27, 9, 0, 0), shows(true, "01:00:00")),
+        ] {
+            let mut timer = weekly("sunday");
+            looked(&mut timer, at(20, 8, 0, 0));
+            assert_eq!(looked(&mut timer, woke), expected, "{woke}");
+        }
+    }
+
+    #[test]
+    fn a_clock_set_anew_is_followed() {
+        // Set back past its time, running or not started because it had passed.
+        for first in [at(20, 9, 0, 0), at(20, 11, 0, 0)] {
+            let mut timer = weekly("sunday");
+            looked(&mut timer, first);
+            looked(&mut timer, at(20, 11, 0, 0));
+            assert_eq!(looked(&mut timer, at(20, 8, 0, 0)), shows(true, "02:00:00"), "{first}");
+        }
+        // Set to another date.
+        let mut timer = weekly("sunday");
+        looked(&mut timer, at(20, 9, 0, 0));
+        assert_eq!(looked(&mut timer, at(18, 9, 0, 0)), shows(false, "00:00:00"));
+    }
+
+    /// Where summer time begins the clock goes from 1:59 to 3:00, and it still reaches zero at 10:00.
+    #[test]
+    fn it_reaches_zero_at_its_time_when_the_clocks_change() {
+        let sunday = |hour, minute, second| jiff::civil::date(2027, 3, 14).at(hour, minute, second, 0);
+        let mut timer = weekly("sunday");
+        looked(&mut timer, sunday(1, 59, 59));
+        assert_eq!(looked(&mut timer, sunday(3, 0, 0)), shows(true, "07:00:00"));
+        assert_eq!(looked(&mut timer, sunday(9, 59, 59)), shows(true, "00:00:01"));
+        assert_eq!(looked(&mut timer, sunday(10, 0, 0)), shows(true, "00:00:00"));
+    }
+
+    #[test]
+    fn stopped_or_reset_on_its_day_it_stays_so_until_its_next_day() {
+        let nine = 9 * 3600;
+        for reset in [false, true] {
+            let mut timer = weekly("sunday");
+            looked(&mut timer, at(20, 9, 0, 0));
+            if reset {
+                timer.reset(nine)
+            } else {
+                timer.stop(Instant::now(), nine)
+            }
+            assert_eq!(looked(&mut timer, at(20, 9, 30, 0)), shows(false, "01:00:00"), "reset: {reset}");
+            assert_eq!(looked(&mut timer, at(27, 9, 30, 0)), shows(true, "00:30:00"), "reset: {reset}");
+        }
+    }
+
+    #[test]
+    fn one_somebody_started_on_another_day_counts_on_and_ends_with_its_day() {
+        let mut timer = weekly("sunday");
+        looked(&mut timer, at(19, 9, 0, 0));
+        timer.start(Instant::now());
+        assert_eq!(looked(&mut timer, at(19, 9, 0, 1)), shows(true, "00:59:59"), "to 10:00 that day");
+        assert_eq!(looked(&mut timer, at(20, 9, 0, 0)), shows(true, "01:00:00"));
+        assert!(!timer.by_clock(), "somebody started it");
+        assert_eq!(looked(&mut timer, at(21, 9, 0, 0)), shows(false, "00:00:00"));
+    }
+
+    #[test]
+    fn new_days_and_times_are_followed_at_once() {
+        let nine = 9 * 3600;
+        let days = |days: &str| Days::read(&[days.to_owned()]).unwrap();
+        let mut timer = Timer { days: Days::default(), ..weekly("sunday") };
+        looked(&mut timer, at(20, 9, 0, 0));
+        assert!(!timer.running(), "no days");
+        timer.set_days(days("sunday"), nine);
+        assert_eq!(looked(&mut timer, at(20, 9, 0, 0)), shows(true, "01:00:00"));
+        timer.set_kind(Kind::CountdownTo { hour: 11, minute: 0, second: 0 }, nine);
+        assert_eq!(looked(&mut timer, at(20, 9, 0, 0)), shows(true, "02:00:00"));
+        timer.set_days(days("monday"), nine);
+        assert_eq!(looked(&mut timer, at(20, 9, 0, 0)), shows(false, "00:00:00"), "not its day any more");
+        timer.set_days(days("sunday"), nine);
+        looked(&mut timer, at(20, 9, 0, 0));
+        timer.set_days(Days::default(), nine);
+        assert_eq!(looked(&mut timer, at(20, 9, 0, 0)), shows(false, "02:00:00"), "as Reset leaves it");
+        timer.set_days(days("sunday"), nine);
+        timer.set_kind(Kind::Countdown { seconds: 60 }, nine);
+        assert!(timer.days.is_empty(), "only a time of day has days");
+    }
+
+    // Clear after zero.
+
+    /// What shows a countdown leaves a second after its zero, if it was up while it counted; what
+    /// is put up later stays, until the countdown has counted to zero once more.
+    #[test]
+    fn what_showed_a_countdown_leaves_a_second_after_zero_and_once_only() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut timer = Timer::new("Break".to_owned());
+        (timer.kind, timer.clear_after_zero) = (Kind::Countdown { seconds: 5 }, true);
+        timer.start(start);
+        let id = timer.id;
+        let (mut timers, mut zero) = ([timer], AtZero::default());
+        zero.look(&timers, at(4900), 0);
+        assert_eq!(zero.leaves(id, start), None, "still counting");
+        zero.look(&timers, at(5000), 0);
+        assert_eq!(zero.leaves(id, start), Some(at(6000)));
+        zero.look(&timers, at(5500), 0);
+        assert_eq!(zero.leaves(id, start), Some(at(6000)), "its zero stays where it was");
+        assert_eq!(zero.leaves(id, at(7000)), None, "shown again after zero");
+        // Started again from the beginning, it takes that off at its next zero.
+        timers[0].reset(0);
+        zero.look(&timers, at(8000), 0);
+        timers[0].start(at(8000));
+        zero.look(&timers, at(8000), 0);
+        assert_eq!(zero.leaves(id, at(7000)), None);
+        zero.look(&timers, at(13_000), 0);
+        assert_eq!(zero.leaves(id, at(7000)), Some(at(14_000)));
+    }
+
+    #[test]
+    fn one_that_wasnt_seen_counting_or_isnt_set_so_takes_nothing_off() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(9);
+        let kind = Kind::Countdown { seconds: 5 };
+        let clears = Timer { kind, clear_after_zero: true, ..Timer::new("Break".to_owned()) };
+        let up = Kind::Elapsed { start: 0, end: Some(5) };
+        for (mut timer, seen, why) in [
+            (Timer { clear_after_zero: false, ..clears.clone() }, true, "off, as at first"),
+            (Timer { kind: up, ..clears.clone() }, true, "a count up"),
+            (clears.clone(), false, "at zero before the setting was put on"),
+        ] {
+            timer.start(start);
+            let mut zero = AtZero::default();
+            if seen {
+                zero.look(std::slice::from_ref(&timer), start, 0);
+            }
+            zero.look(std::slice::from_ref(&timer), later, 0);
+            assert_eq!(zero.leaves(timer.id, start), None, "{why}");
+        }
+        // Stopped with time left, it reaches no zero.
+        let mut timer = clears;
+        timer.start(start);
+        let mut zero = AtZero::default();
+        zero.look(std::slice::from_ref(&timer), start, 0);
+        timer.stop(start + Duration::from_secs(1), 0);
+        zero.look(std::slice::from_ref(&timer), later, 0);
+        assert_eq!(zero.leaves(timer.id, start), None, "stopped");
+    }
+
+    /// The time stepped through an hour that has passed, on its way to a later one, and days taken
+    /// off a countdown that counts by itself, are no zero.
+    #[test]
+    fn a_time_set_by_hand_to_one_that_has_passed_is_no_zero() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let nine = 9 * 3600;
+        let mut timers = [Timer { clear_after_zero: true, days: Days::default(), ..weekly("sunday") }];
+        timers[0].start(start);
+        let mut zero = AtZero::default();
+        zero.look(&timers, start, nine);
+        timers[0].set_kind(Kind::CountdownTo { hour: 8, minute: 0, second: 0 }, nine);
+        for seconds in [1, 5] {
+            zero.look(&timers, at(seconds), nine);
+            assert_eq!(zero.leaves(timers[0].id, start), None, "{seconds}");
+        }
+        // Set to a later time, it counts to that one's zero.
+        timers[0].set_kind(Kind::CountdownTo { hour: 9, minute: 1, second: 0 }, nine);
+        zero.look(&timers, at(6), nine);
+        zero.look(&timers, at(66), nine + 60);
+        assert_eq!(zero.leaves(timers[0].id, start), Some(at(67)));
+
+        let mut timers = [Timer { clear_after_zero: true, ..weekly("sunday") }];
+        let mut zero = AtZero::default();
+        for days in ["sunday", "monday"] {
+            timers[0].set_days(Days::read(&[days.to_owned()]).unwrap(), nine);
+            keep_days(&mut timers, start, || self::at(20, 9, 0, 0));
+            zero.look(&timers, start, nine);
+        }
+        assert!(!timers[0].running());
+        assert_eq!(zero.leaves(timers[0].id, start), None);
+    }
+
+    #[test]
+    fn a_countdown_to_midnight_has_nothing_to_count_on_its_days() {
+        let at = |hour, minute| Kind::CountdownTo { hour, minute, second: 0 };
+        let days = weekly("sunday").days;
+        assert!(never_counts(at(0, 0), days));
+        assert!(!never_counts(at(0, 0), Days::default()), "started by hand");
+        assert!(!never_counts(at(0, 1), days));
+    }
+
+    /// A computer that slept past the time of a countdown to a time of day, and one with days that
+    /// slept past its whole day: what showed it leaves at the first look.
+    #[test]
+    fn a_zero_slept_through_counts() {
+        for woke in [at(20, 10, 30, 0), at(21, 9, 0, 0)] {
+            let start = Instant::now();
+            let later = start + Duration::from_secs(60);
+            let mut timers = [Timer { clear_after_zero: true, ..weekly("sunday") }];
+            let mut zero = AtZero::default();
+            for (now, clock) in [(start, at(20, 9, 0, 0)), (later, woke)] {
+                keep_days(&mut timers, now, || clock);
+                zero.look(&timers, now, crate::when::seconds_into_day(clock.time()));
+            }
+            assert_eq!(zero.leaves(timers[0].id, start), Some(later + STANDS_AT_ZERO), "{woke}");
+        }
+    }
+
+    /// Saved only where it is on, and read as off from a file without it.
+    #[test]
+    fn clear_after_zero_is_off_unless_it_is_put_on() {
+        let mut saved = serde_json::to_value(Timer::new("T".to_owned())).unwrap();
+        assert!(saved.get("clear_after_zero").is_none(), "{saved}");
+        assert!(!serde_json::from_value::<Timer>(saved.clone()).unwrap().clear_after_zero);
+        saved["clear_after_zero"] = serde_json::json!(true);
+        let timer: Timer = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&timer).unwrap(), saved);
+    }
+
+    /// Hours of counting on no screen wake the app once an hour and at midnight, not each second.
+    #[test]
+    fn one_nobody_shows_wakes_the_app_only_to_look_at_the_date() {
+        let now = Instant::now();
+        let mut timer = weekly("sunday");
+        keep_days(std::slice::from_mut(&mut timer), now, || at(20, 9, 0, 0));
+        let (id, nine) = (timer.id, Duration::from_secs(9 * 3600));
+        let wait = |timers: &[Timer], up: &[Uuid], into_day| {
+            next_wake(timers, &up.iter().copied().collect(), now, into_day).map(|at| at - now)
+        };
+        let timers = [timer];
+        assert_eq!(wait(&timers, &[], nine), Some(Duration::from_secs(3600)));
+        assert_eq!(wait(&timers, &[id], nine), Some(Duration::from_secs(1) + crate::clock::LATE), "shown");
+        let midnight = wait(&timers, &[], Duration::from_secs(24 * 3600 - 60)).unwrap();
+        assert_eq!(midnight, Duration::from_secs(60) + crate::clock::LATE);
+        // With no days in any, as ever: nothing unless one runs.
+        assert_eq!(wait(&[Timer::new("T".to_owned())], &[], nine), None);
+    }
+
+    /// A timer without days is saved as 1.1 saves it. One with days is read by an older version,
+    /// which knows no such field, as a countdown to a time of day; and days not known here do no harm.
+    #[test]
+    fn days_are_saved_so_that_an_older_version_reads_the_file() {
+        /// A timer as 1.0 to 1.1 read it.
+        #[derive(Deserialize)]
+        struct Older {
+            name: String,
+            kind: Kind,
+        }
+        let plain = serde_json::to_value(Timer::new("T".to_owned())).unwrap();
+        assert!(plain.get("days").is_none(), "{plain}");
+        let timer = weekly("wed,sun");
+        let saved = serde_json::to_value(&timer).unwrap();
+        assert_eq!(saved["days"], serde_json::json!(["sun", "wed"]));
+        let older: Older = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!((older.name.as_str(), older.kind), ("Service", timer.kind));
+        let mut again: Timer = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(again.days, timer.days);
+        assert_eq!(looked(&mut again, at(20, 9, 0, 0)), shows(true, "01:00:00"), "read back, it counts by itself");
+        let mut newer = saved;
+        newer["days"] = serde_json::json!(["sun", "holiday"]);
+        assert_eq!(serde_json::from_value::<Timer>(newer).unwrap().days, Days::read(&["sun".to_owned()]).unwrap());
+    }
+
+    #[test]
+    fn its_days_are_said_in_the_apps_language() {
+        use crate::i18n::{Language, with_language};
+        let timer = weekly("sun,wed");
+        let said = |language| with_language(language, || timer.describe(&TimeForm::default()));
+        assert_eq!(said(Language::English), "Counts down to 10:00 (Sunday, Wednesday)");
+        assert_eq!(said(Language::German), "Countdown bis 10:00 (Mittwoch, Sonntag)", "the week begins on Monday");
     }
 }

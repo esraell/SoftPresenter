@@ -70,6 +70,8 @@
   "dash.timer.pad.up": "Subir",
   "dash.timer.runs_over": "Se pasa",
   "dash.timer.runs_over.about": "Sigue contando tras el final",
+  "dash.timer.clears": "Quitar al llegar a cero",
+  "dash.timer.clears.about": "Sale de las pantallas en cero",
   "dash.translation.from": "de VoxLive",
   "dash.translation.on_screen": "En pantalla"
 }

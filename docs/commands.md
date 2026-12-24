@@ -310,7 +310,7 @@ its number but not its name, say, or, for a phone away from a Room box, a transi
 | `timer stop` | `timer stop Countdown` | Stop a timer. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `timer reset` | `timer reset Countdown` | Set a timer back to its start. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `timer new` | `timer new Countdown countdown 5:00` | A new timer: a countdown, to a time of day, or counting up. | Computer, Control, Room | Adds something new |
-| `timer set` | `timer set Countdown countdown 10:00` | A timer's kind and time, whether it runs over, or its name. | Computer, Control, Room | Something kept |
+| `timer set` | `timer set Countdown countdown 10:00` | A timer's kind and time, the days it counts by itself, whether it runs over or clears after zero, or its name. | Computer, Control, Room | Something kept |
 | `timer rename` | `timer rename Countdown to Walk-in` | Rename a timer. | Computer, Control, Room | Something kept |
 | `timer delete` | `timer delete Countdown` | Delete a timer. | Computer, Control | Deletes, or takes out of a list; undo takes it back |
 

@@ -373,12 +373,26 @@ pub const SECTIONS: &[Section] = &[
             line("prop show NAME | prop hide NAME", &["prop.show", "prop.hide"], &[]),
             line("timer start|stop|reset NAME", &["timer.start", "timer.stop", "timer.reset"], &[]),
             line(
-                "timer new NAME countdown M:SS | to HH:MM | up [to M:SS]",
+                "timer new NAME countdown M:SS | to HH:MM [on DAYS] | up [to M:SS]",
                 &["timer.new"],
-                &["(30 alone is 30 minutes)"],
-            )
-            .at(62),
-            line("timer set NAME countdown …|to …|up … | overrun on|off | name NEW", &["timer.set"], &[]),
+                &[
+                    "(30 alone is 30 minutes; DAYS as sunday or sun,wed: on them a",
+                    "countdown to a time of day counts by itself, each week)",
+                ],
+            ),
+            line(
+                "timer set NAME countdown …|to …|up … | days DAYS|off | overrun on|off | name NEW",
+                &["timer.set"],
+                &[],
+            ),
+            line(
+                "timer set NAME clear on|off",
+                &["timer.set"],
+                &[
+                    "on: the message or prop that shows the countdown, or its box on a",
+                    "slide, leaves the screens after zero",
+                ],
+            ),
             line("timer rename OLD to NEW", &["timer.rename"], &[]),
             line("timer delete NAME", &["timer.delete"], &[]),
             line("values | value list", &["values", "value.list"], &[]),
@@ -2361,9 +2375,10 @@ mod tests {
         // wall test picture, and 3 for the safety copies (`update copies|put-back|go-back`), and 1
         // for a passage shown only as it was looked up (`bible … --expect`), and 1 for a step that
         // only goes on in what is on screen (`next --going-on`), and 1 for a file copied into the
-        // library (`media copy`), less the one that
+        // library (`media copy`), and 1 for a countdown that clears after zero (`timer set …
+        // clear`), less the one that
         // gives the general names (`presentation …`), which names words, not a shape of its own.
-        assert_eq!(commands, 363, "the help's command lines");
+        assert_eq!(commands, 364, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

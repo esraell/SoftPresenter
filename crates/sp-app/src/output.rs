@@ -287,18 +287,36 @@ fn only_end_look_differs(was: &Theme, now: &Theme) -> bool {
     was.end_look != now.end_look && Theme { end_look: now.end_look, ..was.clone() } == *now
 }
 
+/// Whether two slides are the same but for which of their boxes are hidden.
+fn only_hides(was: Option<&Slide>, now: Option<&Slide>) -> bool {
+    let (Some(was), Some(now)) = (was, now) else { return false };
+    let hidden = |slide: &Slide| slide.objects.iter().map(|object| object.hidden).collect::<Vec<_>>();
+    if was.id != now.id || was.objects.len() != now.objects.len() || hidden(was) == hidden(now) {
+        return false;
+    }
+    let mut as_now = was.clone();
+    for (object, now) in as_now.objects.iter_mut().zip(&now.objects) {
+        object.hidden = now.hidden;
+    }
+    as_now == *now
+}
+
 /// How the screens go on from the frame they show (`was`) to a new one (`now`): a slide whose
 /// words are only hidden or shown again is the same slide, so its builds stay where they are.
 fn going_on(was: &Frame, now: &Frame) -> GoingOn {
+    // A box of the slide hidden or shown is the same slide too: nothing else on it moves again.
+    let hides = only_hides(was.slide.as_deref(), now.slide.as_deref());
     // Another version over the same slide gives way to it as another slide does.
-    let new_slide =
-        was.slide.as_deref() != now.slide.as_deref() || was.enabled != now.enabled || was.version != now.version;
+    let new_slide = (was.slide.as_deref() != now.slide.as_deref() && !hides)
+        || was.enabled != now.enabled
+        || was.version != now.version;
     // The mark under the words given another look, and nothing else of the theme changed: only
     // the mark changes, so it dissolves as it does when it is switched on, and the slide's own
     // transition isn't played again.
     let mark_looks_new =
         was.end_mark.is_some() && now.end_mark.is_some() && only_end_look_differs(&was.theme, &now.theme);
-    let words = !new_slide && (was.words_hidden != now.words_hidden || was.end_mark != now.end_mark || mark_looks_new);
+    let words =
+        !new_slide && (hides || was.words_hidden != now.words_hidden || was.end_mark != now.end_mark || mark_looks_new);
     // (A live source shown as a playing video, `Frames::Live`, has no still: it counts as the
     // NDI picture it stands for, so it comes and goes by the media's transition as that does.)
     let live = |frame: &Frame| frame.video.as_ref().filter(|video| video.is_live()).cloned();
@@ -2519,9 +2537,15 @@ pub struct Announcement {
     pub on_slide_screens: bool,
 }
 
+/// Whether a screen with this look shows what the Announcements layer has, which is on the screens
+/// that show slides too, or not (`Announcement::on_slide_screens`).
+pub(crate) fn announcements_on(look: &crate::screens::Look, on_slide_screens: bool) -> bool {
+    look.announcements && (on_slide_screens || !look.slides)
+}
+
 impl Announcement {
     pub(crate) fn shows_on(&self, look: &crate::screens::Look) -> bool {
-        look.announcements && (self.on_slide_screens || !look.slides)
+        announcements_on(look, self.on_slide_screens)
     }
 
     #[cfg(test)]
@@ -13884,6 +13908,62 @@ mod tests {
         assert!(show.apply(click).slides);
         assert!(switch.follow(here, &services, &known));
         assert_eq!(template(&frame(&show, &switch)), template(&changed));
+    }
+
+    /// A box hidden on the slide on screen, or shown again, dissolves: the slide's transition isn't
+    /// played, and what has built in stays as far as it has got.
+    #[test]
+    fn a_box_hidden_on_a_slide_with_builds_is_no_new_slide() {
+        use sp_engine::{Command, SlideRef};
+        use sp_model::{Build, BuildClock, BuildEffect, Object, Shape, Transition, TransitionKind};
+        // Words; a shape that comes in by itself with the slide; and two that take a click each.
+        let mut song = sp_model::parse_song_text("Song", "One\n");
+        for on_click in [false, true, true] {
+            let mut shape = Object::shape(Shape::Rectangle);
+            shape.build_in = Some(Build { on_click, ..Build::of(BuildEffect::Fly) });
+            song.groups[0].slides[0].objects.push(shape);
+        }
+        let mut show = sp_engine::Show::new(vec![Arc::new(song)]);
+        show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
+        show.apply(Command::Next);
+        let shown = frame_of(&show, Transition::of(TransitionKind::Push));
+        let hidden = |frame: &Frame| {
+            let slide = frame.slide.as_deref().expect("on screen");
+            let (built, _) = slide.built(&frame.theme, BuildClock::settled(frame.build_step));
+            built.objects.iter().map(|object| object.hidden).collect::<Vec<_>>()
+        };
+        assert_eq!(hidden(&shown), [false, false, false, true], "one click done");
+        // The words' box, one built in and one still to come: the others stay where they are.
+        for at in [0, 2, 3] {
+            let mut left = shown.clone();
+            Arc::make_mut(left.slide.as_mut().expect("on screen")).objects[at].hidden = true;
+            for (was, now) in [(&shown, &left), (&left, &shown)] {
+                let going = going_on(was, now);
+                assert!(!going.new_slide && going.words && going.look == words_look(), "{at}: {going:?}");
+            }
+            let mut wanted = [false, false, false, true];
+            wanted[at] = true;
+            assert_eq!(hidden(&left), wanted, "{at}");
+        }
+    }
+
+    #[test]
+    fn a_box_leaving_the_slide_is_no_new_slide() {
+        use sp_engine::{Command, SlideRef};
+        use sp_model::{Transition, TransitionKind};
+        let mut show = sp_engine::Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+        show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
+        let push = Transition::of(TransitionKind::Push);
+        let shown = frame_of(&show, push);
+        let mut left = shown.clone();
+        Arc::make_mut(left.slide.as_mut().expect("on screen")).objects[0].hidden = true;
+        for (was, now) in [(&shown, &left), (&left, &shown)] {
+            let going = going_on(was, now);
+            assert!(!going.new_slide && going.words && going.look == words_look(), "{going:?}");
+        }
+        // With anything else changed too, it is another picture of the slide, as ever.
+        Arc::make_mut(left.slide.as_mut().expect("on screen")).objects[0].opacity = 0.5;
+        assert!(going_on(&shown, &left).new_slide);
     }
 
     #[test]

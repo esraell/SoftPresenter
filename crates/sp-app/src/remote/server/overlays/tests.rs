@@ -528,6 +528,17 @@ fn the_pages_script_and_style_keep_to_the_pages_policy() {
     assert!(OVERLAY_CSS.contains("background: transparent"));
 }
 
+/// A countdown to a time of day stands at zero from its time until midnight, as in the window: its
+/// page never goes on to the next day's. (Nothing here runs a script: this holds the page to
+/// adding no day, and what it is sent to what it reads.)
+#[test]
+fn a_timers_page_adds_no_day_to_a_countdown_to_a_time_of_day() {
+    assert!(OVERLAY_JS.contains("left = to - day;"));
+    assert!(!OVERLAY_JS.contains("left += "));
+    let kept = overlay_now(r#"{"timers":{"a":{"by_itself":true}}}"#).expect("kept");
+    assert_eq!(kept, r#"{"timers":{"a":{"by_itself":true}}}"#);
+}
+
 #[test]
 fn the_list_names_the_timers_and_values_there_are_with_their_names_made_safe() {
     let now = serde_json::json!({

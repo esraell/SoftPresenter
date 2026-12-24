@@ -451,6 +451,9 @@ pub struct HomeState {
     /// the media strip, its video's keys under the preview), and what the operator asked of that
     /// video.
     pub announcement_media: Option<crate::announcements::Shown>,
+    /// The slide the Announcements layer shows, and whether the screens that show slides have it
+    /// too (`Announcement::on_slide_screens`).
+    pub announcement_slide: Option<(std::sync::Arc<sp_model::Slide>, bool)>,
     pub announcement_video_request: Option<VideoRequest>,
     /// A song given a transition of its own (or none, to follow the one for all).
     pub song_transition_request: Option<(usize, Option<sp_model::Transition>)>,
@@ -1005,6 +1008,10 @@ pub struct HomeState {
     pub message_name_focus: bool,
     /// The message showing over the slides, and since when.
     pub message_live: Option<(crate::messages::Message, std::time::Instant)>,
+    /// What takes a countdown's message, prop or slide box off after its zero, for the countdowns
+    /// set so.
+    pub at_zero: crate::timers::AtZero,
+    pub slide_up: Option<crate::timers::SlideUp>,
     /// The note for the people on stage, and whether it is showing on the stage screens.
     pub stage_message: String,
     pub stage_message_live: bool,
@@ -3233,6 +3240,7 @@ impl Default for HomeState {
             announced_last: None,
             announcement_click: None,
             announcement_media: None,
+            announcement_slide: None,
             announcement_video_request: None,
             libraries: Vec::new(),
             library_shown: None,
@@ -3437,6 +3445,8 @@ impl Default for HomeState {
             stage_message_draft: None,
             message_name_focus: false,
             message_live: None,
+            at_zero: Default::default(),
+            slide_up: None,
             stage_message: String::new(),
             stage_message_live: false,
             stage_on: true,
@@ -13224,7 +13234,7 @@ pub(crate) fn history_when(at: &str, today: jiff::civil::Date) -> String {
 }
 
 /// A day of the week in short, as the history writes it ("Tue").
-fn weekday_short(day: jiff::civil::Weekday) -> &'static str {
+pub(crate) fn weekday_short(day: jiff::civil::Weekday) -> &'static str {
     match day {
         jiff::civil::Weekday::Monday => t("bible.day.mon", "Mon"),
         jiff::civil::Weekday::Tuesday => t("bible.day.tue", "Tue"),

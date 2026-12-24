@@ -122,12 +122,13 @@ const WORK: [&str; 15] = [
     "services.json",
     "stage-layouts.json",
     THEMES_IN_USE,
-    "timers.json",
+    TIMERS,
 ];
 /// The small choices, one of which lets the app ask for newer versions by itself: off now, it
 /// stays off ([`with_checks_off`]).
 const PREFERENCES: &str = "preferences.json";
 const SCREENS: &str = "screens.json";
+const TIMERS: &str = "timers.json";
 /// TimelyChurch's note of what came from it: only its lists go back ([`with_lists_of`]).
 const TIMELYCHURCH: &str = "TimelyChurch/settings.json";
 
@@ -1120,7 +1121,10 @@ enum Holder {
     /// An object of a slide, a theme's template, a prop or a stage layout. One made another kind
     /// of object meanwhile gets nothing back.
     Object,
-    /// The same, of one kind only: another kind can have a field of that name from before.
+    /// A timer. One set to count another way meanwhile gets nothing back.
+    Timer,
+    /// The same as [`Holder::Object`], of one kind only: another kind can have a field of that
+    /// name from before.
     ObjectOf(&'static str),
 }
 
@@ -1133,7 +1137,7 @@ enum Holder {
 /// `mirror.json`): an older version drops it only as AirPlay's settings are changed there, and off
 /// is then somebody's choice, which stays; that file never goes back. And a video's `fit_by_shape`,
 /// which 1.0.2 added and 1.0.1 drops: `media-scaling.json` keeps what it says (`media.rs`).
-static ADDED: [Added; 12] = [
+static ADDED: [Added; 14] = [
     Added { version: "1.1.0-0", of: Holder::Object, field: "value_links" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "mask" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "corner" },
@@ -1146,6 +1150,8 @@ static ADDED: [Added; 12] = [
     Added { version: "1.1.0-0", of: Holder::Preferences, field: "songbooks_part_in" },
     Added { version: "1.1.0-0", of: Holder::Preferences, field: "packs_part_in" },
     Added { version: "1.1.0-0", of: Holder::Preferences, field: "pack_folder" },
+    Added { version: "1.2.0-0", of: Holder::Timer, field: "days" },
+    Added { version: "1.2.0-0", of: Holder::Timer, field: "clear_after_zero" },
 ];
 
 impl Added {
@@ -1160,6 +1166,10 @@ impl Added {
         match self.of {
             Holder::Preferences => file == PREFERENCES && list.is_empty(),
             Holder::Screen => file == SCREENS && list == "screens" && same("output"),
+            Holder::Timer => {
+                let counts = |timer: &Map<String, Value>| timer.get("kind").and_then(|kind| kind.get("type")).cloned();
+                file == TIMERS && list.is_empty() && counts(was) == counts(now)
+            }
             Holder::Object => list == "objects" && same("kind"),
             Holder::ObjectOf(kind) => {
                 list == "objects" && same("kind") && was.get("kind").and_then(Value::as_str) == Some(kind)
