@@ -477,6 +477,11 @@ impl Pictures {
                     }
                     continue;
                 }
+                // It ended by itself, with the stream still going on: whatever it took last, the
+                // video isn't over.
+                Ok(None) if decoder.ended() && !feeder.finished => {
+                    return End::Failed(shown, "it ended before the video did".to_owned());
+                }
                 Ok(None) if decoder.ended() => {
                     return match feeder.stopped_short(last) {
                         Some(why) if shown > 0 => End::Failed(shown, why),

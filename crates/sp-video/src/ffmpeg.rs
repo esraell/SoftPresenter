@@ -3434,12 +3434,6 @@ impl Drop for Run {
         if let Some(sound) = &self.sound {
             sound.end_passes();
         }
-        // With the lock held: the pictures' thread starts no other after this (it looks at
-        // `stop` with the lock held too).
-        for mut child in self.pictures.lock().unwrap_or_else(PoisonError::into_inner).drain(..) {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
         // A run whose decoder (the computer's own) has stopped answering is not waited for:
         // its thread may be held in the kernel for many seconds, opening or closing the
         // decoder, and ends by itself after that. The video goes on without it meanwhile.
@@ -6902,6 +6896,8 @@ mod tests {
         FailsAfter(u32),
         /// Gives no more after so many, and says nothing.
         StopsAfter(u32),
+        /// Says after so many that it has ended, with units still coming.
+        EndsAfter(u32),
     }
 
     static DOES: Mutex<Does> = Mutex::new(Does::All);
@@ -6961,6 +6957,7 @@ mod tests {
                     self.times.clear();
                     return Ok(None);
                 }
+                Does::EndsAfter(most) if self.gave >= most => return Ok(None),
                 _ => {}
             }
             let Some(micros) = self.times.pop_front() else { return Ok(None) };
@@ -6969,7 +6966,7 @@ mod tests {
             Ok(Some(crate::ChipPicture { room, micros, width: 64, height: 36, chroma_at: 64 * 36, packed: false }))
         }
         fn ended(&self) -> bool {
-            self.finished && self.times.is_empty()
+            matches!(self.does, Does::EndsAfter(most) if self.gave >= most) || self.finished && self.times.is_empty()
         }
     }
 
@@ -7021,7 +7018,12 @@ mod tests {
     /// from there with FFmpeg's to its end: not from its start, and not taken to have ended.
     #[test]
     fn a_video_the_computers_own_decoder_gives_up_in_the_middle_goes_on_from_there() {
-        for (test, does) in [("own-fails", Does::FailsAfter(45)), ("own-stops", Does::StopsAfter(45))] {
+        let gives_up = [
+            ("own-fails", Does::FailsAfter(45)),
+            ("own-stops", Does::StopsAfter(45)),
+            ("own-ends", Does::EndsAfter(45)),
+        ];
+        for (test, does) in gives_up {
             let Some((pictures, said)) = played_on_a_stand_in(test, does, |_| {}) else { return };
             let from =
                 said.split("in the app from ").nth(1).and_then(|rest| rest.split(' ').next()?.parse::<f64>().ok());

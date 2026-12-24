@@ -1316,8 +1316,6 @@ impl Lead {
 mod tests {
     use super::*;
 
-    /// A look asked for with nothing on its way is on the display at the next refresh; with a
-    /// commit on its way, a refresh later. Never sooner than now, never more than two away.
     /// A display that can't be taken is tried again for as long as that lasts, soon at first and
     /// then every two seconds. One still held by what drove it before is said only once it lasts.
     #[test]
@@ -1339,6 +1337,8 @@ mod tests {
         }
     }
 
+    /// A look asked for with nothing on its way is on the display at the next refresh; with a
+    /// commit on its way, a refresh later. Never sooner than now, never more than two away.
     #[test]
     fn a_look_lands_at_the_next_refresh_or_the_one_after_a_commit_in_flight() {
         // 1080p23.976: a refresh every 41 708 µs.
