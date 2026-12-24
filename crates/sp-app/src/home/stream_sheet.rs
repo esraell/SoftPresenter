@@ -119,7 +119,24 @@ struct Beside {
     tall: f32,
 }
 
-fn beside(ui: &egui::Ui, room: f32, added: bool) -> Beside {
+/// Whether the system may ask about the network as the screen is first sent: Windows does.
+fn asks_about_network() -> bool {
+    #[cfg(test)]
+    if tests::AS_ON_WINDOWS.get() {
+        return true;
+    }
+    cfg!(windows)
+}
+
+/// What to choose when the system asks about the network, where it does.
+fn network(ui: &egui::Ui, room: f32) -> Option<Arc<Galley>> {
+    let says =
+        t("screens.stream.windows_network", "Windows may ask about the network. Choose Allow for private networks.");
+    asks_about_network().then(|| ui.painter().layout(says.to_owned(), FontId::proportional(12.0), TEXT_DIM, room))
+}
+
+/// `with_network`: with the line about the network under the rest, where the system asks.
+fn beside(ui: &egui::Ui, room: f32, added: bool, with_network: bool) -> Beside {
     let small = FontId::proportional(12.0);
     let what = if added {
         t("screens.stream.there", "Your stream has its own screen now. The words stand low, over your camera.")
@@ -130,17 +147,12 @@ fn beside(ui: &egui::Ui, room: f32, added: bool) -> Beside {
     let lead = t("screens.stream.lead", "Your other screens stay as they are.");
     let lead = ui.painter().layout(lead.to_owned(), FontId::proportional(13.0), TEXT_DIM, room);
     let covers = t("screens.stream.covers", "A PDF page or a full picture on a slide covers the camera.");
-    let covers = ui.painter().layout(covers.to_owned(), small.clone(), TEXT, room - 12.0);
+    let covers = ui.painter().layout(covers.to_owned(), small, TEXT, room - 12.0);
     let lead_at = what.size().y + 6.0;
     let mark = (lead_at + lead.size().y + GAP, covers.size().y);
     let mut tall = mark.0 + mark.1;
     let mut words = vec![(0.0, 0.0, what), (0.0, lead_at, lead), (12.0, mark.0, covers)];
-    if cfg!(windows) {
-        let network = t(
-            "screens.stream.windows_network",
-            "Windows may ask about the network. Choose Allow for private networks.",
-        );
-        let network = ui.painter().layout(network.to_owned(), small, TEXT_DIM, room);
+    if let Some(network) = network(ui, room).filter(|_| with_network) {
         let at = tall + 8.0;
         tall = at + network.size().y;
         words.push((0.0, at, network));
@@ -159,49 +171,55 @@ struct Top {
     rule: f32,
 }
 
-fn top(ui: &egui::Ui, picture: Option<egui::Vec2>, added: bool) -> Top {
+fn top(ui: &egui::Ui, picture: Option<egui::Vec2>, added: bool, with_network: bool) -> Top {
     let left = picture.map_or(0.0, |picture| picture.x + 20.0);
-    let told = beside(ui, WIDE - left, added);
+    let told = beside(ui, WIDE - left, added, with_network);
     let rule = told.tall.max(picture.map_or(0.0, |picture| picture.y)) + GAP;
     Top { picture, left, told, rule }
 }
 
 /// How the window stands in an operator's window `high`: its top, the room there is between the
-/// title and the foot, and whether the state line keeps its spare row.
+/// title and the foot, whether the state line keeps its spare row, and whether the line about the
+/// network has gone from the top to beside the key.
 struct Fit {
     top: Top,
     room: f32,
     spare_row: bool,
+    network_below: bool,
 }
 
 /// The window gives way to a low operator's window in this order, by that window's height alone,
 /// so that the state line and the test line's key stay in sight: the picture gets smaller (never
 /// too small for its line of words); then the room round the window and the state line's spare
-/// row go; then the picture stands away and the words take its place. `rest` is how tall
+/// row go; then the picture stands away and the words take its place; then the line about the
+/// network, where there is one, goes beside the key. `rest` is how tall
 /// everything under the line is, `spare` how much of that is the spare row. From the height
 /// that holds all of it, nothing changes.
 fn fit(ui: &egui::Ui, added: bool, rest: f32, spare: f32, high: f32) -> Fit {
     let usual = (high - AROUND - HEAD - FOOT).max(80.0);
-    let whole = top(ui, Some(PICTURE), added);
+    let whole = top(ui, Some(PICTURE), added, true);
     let lacks = whole.rule + rest - usual;
     if lacks <= 0.0 {
-        return Fit { top: whole, room: usual, spare_row: true };
+        return Fit { top: whole, room: usual, spare_row: true, network_below: false };
     }
     // The least picture still holds its line of words whole.
     let words = t("screens.stream.test_line", "The words stand here");
     let line = ui.painter().layout_no_wrap(words.to_owned(), semibold(13.0), TEXT).size().x;
     let least = ((line + 32.0 + 16.0) / PICTURE.x).clamp(0.6, 1.0);
     let smaller = ((PICTURE.y - lacks) / PICTURE.y).clamp(least, 1.0);
-    let small = top(ui, Some(PICTURE * smaller), added);
+    let small = top(ui, Some(PICTURE * smaller), added, true);
     if small.rule + rest <= usual {
-        return Fit { top: small, room: usual, spare_row: true };
+        return Fit { top: small, room: usual, spare_row: true, network_below: false };
     }
     let low = (high - AROUND_LOW - HEAD - FOOT).max(80.0);
-    let small = top(ui, Some(PICTURE * least), added);
+    let small = top(ui, Some(PICTURE * least), added, true);
     if small.rule + rest - spare <= low {
-        return Fit { top: small, room: low, spare_row: false };
+        return Fit { top: small, room: low, spare_row: false, network_below: false };
     }
-    Fit { top: top(ui, None, added), room: low, spare_row: false }
+    let words = top(ui, None, added, true);
+    let network_below = asks_about_network() && words.rule + rest - spare > low;
+    let words = if network_below { top(ui, None, added, false) } else { words };
+    Fit { top: words, room: low, spare_row: false, network_below }
 }
 
 /// A stand-in for the camera's picture, somebody at a pulpit in front of a lit wall, with a line
@@ -296,7 +314,7 @@ pub fn window(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
             // (Two rows at the least: the question about the network has that many.)
             let spare = (2.0 * row - stands.size().y).max(0.0);
             let rest = GAP + kit::STRIP + 10.0 + steps_tall + GAP + stands.size().y + spare + 10.0 + KEY + 4.0;
-            let Fit { top, room, spare_row } = fit(ui, screen.is_some(), rest, spare, high);
+            let Fit { top, room, spare_row, network_below } = fit(ui, screen.is_some(), rest, spare, high);
             let under = top.rule + GAP;
             let steps_at = under + kit::STRIP + 10.0;
             let status = steps_at + steps_tall + GAP;
@@ -357,9 +375,13 @@ pub fn window(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
                     } else {
                         t("screens.stream.watched_then", "Anyone watching the stream will see it.")
                     };
-                    let seen = ui.painter().layout(seen.to_owned(), small, TEXT_DIM, WIDE - wide - GAP);
-                    let at = pos2(place.max.x + GAP, place.center().y - seen.size().y / 2.0);
-                    ui.painter().galley(at, seen, TEXT_DIM);
+                    beside_key(ui, place, ui.painter().layout(seen.to_owned(), small, TEXT_DIM, WIDE - wide - GAP));
+                } else if network_below
+                    && !matches!(sending, NdiStatus::On(_, Some(1..)))
+                    && let Some(network) = network(ui, WIDE - wide - GAP)
+                {
+                    // (Once a program receives it, the network has been allowed.)
+                    beside_key(ui, place, network);
                 }
             });
         } else {
@@ -369,7 +391,7 @@ pub fn window(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
             );
             let needs = ui.painter().layout(needs.to_owned(), body, TEXT, WIDE);
             let rest = GAP + needs.size().y + GAP + KEY + 4.0;
-            let Fit { top, room, .. } = fit(ui, screen.is_some(), rest, 0.0, high);
+            let Fit { top, room, network_below, .. } = fit(ui, screen.is_some(), rest, 0.0, high);
             let under = top.rule + GAP;
             let key = under + needs.size().y + GAP;
             between(ui, key + KEY + 4.0, room, |ui, whole| {
@@ -381,6 +403,9 @@ pub fn window(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
                 install = kit::caps_key(ui, place, id.with("install"), words, look)
                     .hint(install_hint(screen.is_some()))
                     .clicked();
+                if network_below && let Some(network) = network(ui, WIDE - wide - GAP) {
+                    beside_key(ui, place, network);
+                }
             });
         }
         // The foot.
@@ -427,6 +452,12 @@ pub fn window(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
         state.stream_adding = Some(adding);
         ui.ctx().request_repaint();
     }
+}
+
+/// Words beside a key, at its middle.
+fn beside_key(ui: &egui::Ui, key: Rect, words: Arc<Galley>) {
+    let at = pos2(key.max.x + GAP, key.center().y - words.size().y / 2.0);
+    ui.painter().galley(at, words, TEXT_DIM);
 }
 
 /// Closes the window, and takes its test line away.
@@ -540,6 +571,11 @@ fn steps(ui: &egui::Ui, screen: Option<&Screen>, sending: &NdiStatus) -> [Arc<Ga
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// The window as it is on Windows, which may ask about the network, on any system.
+        pub(super) static AS_ON_WINDOWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
 
     fn walk(shape: &egui::Shape, into: &mut Vec<(String, Rect)>) {
         match shape {
@@ -859,10 +895,14 @@ mod tests {
 
     /// In a low operator's window (1080p at 200%) the window gives way, so that how the screen
     /// stands and the test line's key are in sight without scrolling, in every language, whatever
-    /// is receiving it. From the usual height up nothing moves.
+    /// is receiving it, on Windows too, where a line about the network stands in it: that one is
+    /// in sight as well while nothing receives the stream. From the usual height up nothing moves.
     #[test]
     fn a_low_window_keeps_the_state_line_and_the_test_key_in_sight() {
-        for language in crate::i18n::Language::ALL {
+        let everywhere =
+            crate::i18n::Language::ALL.into_iter().flat_map(|language| [(language, false), (language, true)]);
+        for (language, windows) in everywhere {
+            AS_ON_WINDOWS.set(windows);
             crate::i18n::with_language(language, || {
                 let title = t("screens.stream.title.there", "The Screen for the Stream").to_uppercase();
                 let done = t("screens.stream.done", "Done").to_uppercase();
@@ -883,6 +923,21 @@ mod tests {
                         let piece = piece(&low, words);
                         assert!(piece.seen, "{language:?}, {receivers} receiving: {words} at {:?}", piece.place);
                     }
+                    if windows && receivers == 0 {
+                        let network = piece(
+                            &low,
+                            t(
+                                "screens.stream.windows_network",
+                                "Windows may ask about the network. Choose Allow for private networks.",
+                            ),
+                        );
+                        assert!(network.seen, "{language:?}: the network at {:?}", network.place);
+                        let key = piece(&low, line).place;
+                        assert!(
+                            network.place.max.y <= key.min.y || network.place.min.x > key.max.x,
+                            "{language:?}: over the key"
+                        );
+                    }
                     // The key from the title, in the smallest usual window and in a higher one.
                     let down = |all: &[Piece]| piece(all, line).place.min.y - piece(all, &title).place.min.y;
                     let (usual, high) =
@@ -897,6 +952,7 @@ mod tests {
                 }
             });
         }
+        AS_ON_WINDOWS.set(false);
     }
 
     /// The smallest the operator's window is made has all of it in sight, in every language. On
