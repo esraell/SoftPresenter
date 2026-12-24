@@ -1252,7 +1252,7 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
         ok('with no room kept for a picture that isn’t sent, and nothing to scroll sideways', all('#sheet .ndi-pic').every(e => e.getBoundingClientRect().height < 40) && all('#sheet, #sheet *').every(e => e.scrollWidth <= e.clientWidth + 1 || getComputedStyle(e).overflowX === 'visible')); }
       // what the open list says of the one on the media layer follows the app, and the list stays where it was
       low.replaceSync('#sheet .ndi-sheet .ui-sb { min-height: 0 !important; height: 90px; }'); lower(true); cards()[2].focus({ preventScroll: true }); q('#sheet .ui-sb').scrollTop = 40;
-      const says = async up => { change({ media: { ...was.media, showing: { id: 'lclip' }, video: null, input: { id: 'lclip', state: up } } }); await wait(60); return (cards()[0].querySelector('.ndi-known') || { textContent: '' }).textContent; };
+      const says = async up => { change({ media: { ...was.media, showing: { id: 'lclip' }, video: null, input: { id: 'lclip', state: up } } }); await wait(60); return ((cards()[0] || document).querySelector('.ndi-known') || { textContent: '' }).textContent; };
       { const s = [await says('waiting'), await says('showing'), await says('none')], top = q('#sheet .ui-sb').scrollTop; ok(`the open list follows whether the input has a picture (${s.join(' | ')})`, /Waiting for a picture/.test(s[0]) && s[1] === '' && /No picture/.test(s[2]));
         ok(`and stays scrolled where it was, with the same row in focus (${top})`, top === 40 && document.activeElement === cards()[2]); }
       lower(false); change({ media: was.media, inputs: { ndi: 'found', sources: [{ ...L[0], name: 'Stage' }] } }); await UI.set('ru'); await wait(60);
@@ -1260,6 +1260,9 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
       closeSheet(); await wait(60);
       if (phApp()) { const at = e => e.getBoundingClientRect(), long = q('.clip[data-a="media:lclip"]'), by = ['lshort1', 'lshort2'].map(id => q(`.clip[data-a="media:${id}"]`)).find(e => e && Math.abs(at(e).top - at(long).top) < 1);
         ok('the picture beside a long name starts at the same height as its own', !!by && at(long.querySelector('.nm')).height > at(by.querySelector('.nm')).height + 8 && Math.abs(at(long.querySelector('.pic')).top - at(by.querySelector('.pic')).top) < 1); }
+      if (phApp()) { const bad = []; for (const up of ['waiting', 'none', 'showing']) { await says(up); const e = q(up === 'showing' ? '#pgFoot .in-name' : '#pgFoot .in-say'), box = q('#pgFoot > .pg-ctx').getBoundingClientRect(); e.style.flex = '0 0 156px'; const r = e.getBoundingClientRect();      // as wide as the bar leaves it on a phone 320 wide
+          if (!e.textContent || e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1 || r.top < box.top || r.bottom > box.bottom) bad.push(`${up}: ${e.textContent}`); e.style.flex = ''; }
+        ok(`the bar at the bottom has the whole name too${bad.length ? ` (cut: ${bad.join('; ')})` : ''}`, !bad.length); change({ media: was.media }); await wait(60); }
       if (phApp()) { const c = cut([q('.clip[data-a="media:lclip"] .nm')]); ok(`nor is its tile’s name on a phone${c.length ? ` (cut: ${c.join('; ')})` : ''}`, !c.length); }
     } finally { if (state.sheet) closeSheet(); lower(false); await UI.set('en'); change({ bin: was.bin, media: was.media, inputs: was.inputs || { ndi: 'looking', sources: [] } }); if (phApp() && tab) A.phTab([tab]); await wait(60); }
   });

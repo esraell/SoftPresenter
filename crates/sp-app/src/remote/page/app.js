@@ -11687,7 +11687,7 @@ A.phImpGo = () => { const m = phImp(), take = m.rows.filter(r => r.pick); if (!t
 // with the sample service and with the app behind it.
 // The top row's left end holds the way back, or Live's preview. How much room it has depends on the words on Audience and Stage,
 // which differ by language, so it is measured, not assumed.
-function phFree() { const first = [document.querySelector('.top-mid .findwrap'), document.querySelector('.top-right')].filter(e => e && e.offsetParent).map(e => e.getBoundingClientRect().left); if (first.length) document.body.style.setProperty('--ph-free', Math.max(0, Math.min(...first) - 18) + 'px'); }
+function phFree() { const first = [document.querySelector('.top-mid .findwrap'), document.querySelector('.top-right')].filter(e => e && e.offsetParent).map(e => e.getBoundingClientRect().left); if (first.length) document.body.style.setProperty('--ph-free', Math.max(0, Math.min(...first) - 15) + 'px'); }
 addEventListener('resize', phFree);
 function phRemoteDraw() {
   phFree(); phBDim();
