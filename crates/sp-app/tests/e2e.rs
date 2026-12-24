@@ -21076,8 +21076,9 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
     assert!(!listed().contains("Sent.png"), "a file sent from a page joined it: {}", listed());
 }
 
-/// A video sent from a page and shown while its still is being read, behind the words or as an announcement,
-/// plays on when the still can't be read, and its file, which is the app's own, isn't deleted under it.
+/// A video sent from a page and announced while its still is being read plays on when the still can't be
+/// read, and its file, which is the app's own, isn't deleted under it. (Behind the words, one just added
+/// waits for its still, so it can't be playing yet: `without_unavailable_media`.)
 #[cfg(unix)]
 #[test]
 fn a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_read() {
@@ -21114,11 +21115,10 @@ fn a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_rea
         ("X-SP-Name", "Sent.mkv"),
     ];
     let kept = run.data.join("Media").join("Uploads").join("Sent.mkv");
-    for (layer, show, shown) in [
-        ("media", ["media", "show", "Sent.mkv"], "media"),
-        ("announcements", ["announce", "media", "Sent.mkv"], "announcements"),
-    ] {
-        let (from, service) = (run.log().len(), format!("For {layer}"));
+    let layer = "announcements";
+    // The second time, another file of its name comes before its own could be deleted.
+    for (service, another_comes) in [("Morning", false), ("Evening", true)] {
+        let from = run.log().len();
         let place = || copy.sp(&["video", "status", "--layer", layer]).data["position"].as_f64().unwrap_or(0.0);
         let added = std::thread::scope(|scope| {
             // Answered only once the still has been read, or not.
@@ -21126,9 +21126,9 @@ fn a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_rea
             wait_until(&run, "the video in the bin", Duration::from_secs(5), || {
                 copy.ok(&["media"]).data == serde_json::json!(["Sent.mkv"])
             });
-            copy.ok(&["playlist", "new", &service]);
-            copy.ok(&["playlist", "media", "Sent.mkv", "in", &service]);
-            copy.ok(&show);
+            copy.ok(&["playlist", "new", service]);
+            copy.ok(&["playlist", "media", "Sent.mkv", "in", service]);
+            copy.ok(&["announce", "media", "Sent.mkv"]);
             wait_until(&run, "it playing", Duration::from_secs(10), || place() > 0.2);
             // Its player has the video open; the reader finds a file that is no video.
             let broken = run.file("Broken.mkv");
@@ -21136,15 +21136,15 @@ fn a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_rea
             std::fs::rename(&broken, &kept).expect("put in its place");
             sending.join().expect("the page's answer")
         });
-        assert!(kept.exists(), "{layer}: the file of the video on screen was deleted{}", run.context());
-        assert_eq!(added.status, 200, "{layer}: {}{}", added.body, run.context());
+        assert!(kept.exists(), "{service}: the file of the video on screen was deleted{}", run.context());
+        assert_eq!(added.status, 200, "{service}: {}{}", added.body, run.context());
         wait_for_log(&run, from, "the still of a video on the screens couldn't be read", Duration::from_secs(5));
-        let placed = names_in(&copy.ok(&["playlist", &service]));
-        assert_eq!(placed, ["Sent.mkv"], "{layer}: it left its service's playlist{}", run.context());
+        let placed = names_in(&copy.ok(&["playlist", service]));
+        assert_eq!(placed, ["Sent.mkv"], "{service}: it left its service's playlist{}", run.context());
         let before = place();
         std::thread::sleep(Duration::from_secs(2));
-        assert_eq!(copy.status()[shown], "Sent.mkv", "it stays{}", run.context());
-        assert!(place() > before + 1.0, "{layer}: and plays on from {before}{}", run.context());
+        assert_eq!(copy.status()[layer], "Sent.mkv", "it stays{}", run.context());
+        assert!(place() > before + 1.0, "{service}: and plays on from {before}{}", run.context());
         assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Sent.mkv"]));
         // Out of the way for the next. Its file can't be deleted at first, as on Windows while a player has
         // it open: it goes once it can be. (Nothing keeps root from it, so for root the file goes at once.)
@@ -21155,7 +21155,7 @@ fn a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_rea
         let waits = kept.exists();
         assert_eq!(waits, said.contains("tries again for a minute"), "{said}");
         // Another file of the same name by then isn't the one to be deleted.
-        let another = waits && layer == "announcements";
+        let another = waits && another_comes;
         if another {
             std::fs::write(&kept, b"another file").expect("another file in its place");
         }
