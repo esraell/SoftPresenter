@@ -21,7 +21,9 @@ pub fn resolve(file: &str) -> Option<PathBuf> {
     if file.is_empty() {
         return None;
     }
-    if path.has_root() {
+    // (Not `has_root`: Windows has spellings beginning so that lead to another computer or a device.)
+    let as_on_a_mac = file.starts_with('/') && !matches!(file.as_bytes().get(1), Some(b'/' | b'\\' | b'?'));
+    if path.is_absolute() || as_on_a_mac {
         return Some(path.to_path_buf());
     }
     if !path.components().all(|part| matches!(part, std::path::Component::Normal(_))) {
@@ -577,6 +579,10 @@ mod tests {
             assert_eq!(resolve(whole), Some(PathBuf::from(whole)));
         }
         assert_eq!(resolve("../logo.png"), None);
+        #[cfg(windows)]
+        for odd in [r"\??\UNC\server\share\logo.png", r"\logo.png", "/??/logo.png", "C:logo.png"] {
+            assert_eq!(resolve(odd), None, "{odd}");
+        }
         if let Some(found) = resolve("abc.png") {
             assert!(found.ends_with("Images/abc.png"), "{found:?}");
         }
