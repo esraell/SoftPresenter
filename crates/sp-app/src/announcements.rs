@@ -398,8 +398,8 @@ pub fn for_media_playlist(state: &crate::home::HomeState, id: Uuid) -> Option<(A
 
 /// A media playlist no longer always plays on the Announcements layer. That it played there this
 /// run would keep sending its clicks there (see [`chosen`]), so it is forgotten: at once, or, while
-/// it plays there now, once it has left the layer (until then a click goes on in what the audience
-/// sees).
+/// it plays there now, once it has left the layer, or a slide has taken it off all but a lobby
+/// screen (until then a click goes on in what the audience sees).
 pub fn clicks_let_go(state: &mut crate::home::HomeState, id: Uuid) {
     if state.announced_last != Some(Announce::MediaPlaylist(id)) {
         return;
@@ -411,11 +411,17 @@ pub fn clicks_let_go(state: &mut crate::home::HomeState, id: Uuid) {
     }
 }
 
+/// Whether a media playlist let go of ([`clicks_let_go`]) plays on the layer still, over the slides:
+/// not one that a slide took off all but a lobby screen, which would go over that slide again.
+fn let_go_and_up(state: &crate::home::HomeState, id: Uuid) -> bool {
+    state.announced_let_go == Some(id) && plays_playlist(state, id) && !state.announced_in_lobby_only
+}
+
 /// What last played on the layer this run, less a media playlist let go of since
-/// ([`clicks_let_go`]) that has left the layer.
+/// ([`clicks_let_go`]) that isn't over the slides any more.
 pub fn last_announced(state: &crate::home::HomeState) -> Option<Announce> {
     state.announced_last.filter(|last| match last {
-        Announce::MediaPlaylist(id) => state.announced_let_go != Some(*id) || plays_playlist(state, *id),
+        Announce::MediaPlaylist(id) => state.announced_let_go != Some(*id) || let_go_and_up(state, *id),
         Announce::Song(_) | Announce::Media(_) => true,
     })
 }
@@ -434,9 +440,9 @@ pub fn stops_as_a_playlist(state: &crate::home::HomeState) -> bool {
 
 /// Whether a media playlist started now (Play This Playlist, `media-playlist play`) plays on the
 /// Announcements layer: one set to always play there, or one let go of that plays there still
-/// ([`clicks_let_go`]), which would else go round behind the words too.
+/// ([`let_go_and_up`]), which would else go round behind the words too.
 pub fn starts_announced(state: &crate::home::HomeState, id: Uuid) -> bool {
-    always_announced(&state.media_playlists, id) || plays_playlist(state, id) && stops_as_a_playlist(state)
+    always_announced(&state.media_playlists, id) || let_go_and_up(state, id)
 }
 
 /// The media playlist on the layer now, by name, and whether `media-playlist stop` ends it there
@@ -943,6 +949,9 @@ impl crate::App {
             on.on_slide_screens = false;
             on.shown.on_slide_screens = false;
             let shown = on.shown.clone();
+            if let Some(running) = self.running.as_mut() {
+                running.home_state.announced_in_lobby_only = true;
+            }
             if let Some(output) = self.running.as_ref().and_then(|running| running.output.as_ref()) {
                 output.send(OutputMsg::Announcement(Some(shown)));
             }
@@ -1017,6 +1026,7 @@ impl crate::App {
             }
             running.home_state.announcement_live = Some((what, title));
             running.home_state.announced_last = Some(what);
+            running.home_state.announced_in_lobby_only = !shown.on_slide_screens;
             running.home_window.request_redraw();
         }
     }
@@ -2029,6 +2039,15 @@ mod tests {
         clicks_let_go(&mut state, id);
         assert!(starts_announced(&state, id), "it plays there still");
         assert!(!starts_announced(&state, Uuid::new_v4()), "another");
+        // A slide took it off all but a lobby screen: started or clicked, it doesn't go over the slide.
+        assert_eq!(for_media_playlist(&state, id), Some((what, None)));
+        state.announced_in_lobby_only = true;
+        assert_eq!((starts_announced(&state, id), for_media_playlist(&state, id)), (false, None));
+        assert!(stops_as_a_playlist(&state), "Stop still ends it there");
+        state.media_playlists[0].announce = true;
+        assert!(starts_announced(&state, id), "with the tick it goes there all the same");
+        state.media_playlists[0].announce = false;
+        state.announced_in_lobby_only = false;
         state.announcement_live = None;
         assert!(!starts_announced(&state, id));
         assert_eq!(playlist_up(&state), None);

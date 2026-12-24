@@ -8202,6 +8202,39 @@ fn a_media_playlist_set_to_the_announcements_plays_there() {
     copy.quit().assert_clean(&run);
 }
 
+/// With its tick switched off while it plays, and then taken off by a slide on all but a lobby screen,
+/// a media playlist plays behind the words, started or from its tile, and never over the slide.
+#[test]
+fn a_playlist_left_on_a_lobby_screen_does_not_go_over_the_slide_again() {
+    let Some(run) = Run::new("a_playlist_left_on_a_lobby_screen_does_not_go_over_the_slide_again") else { return };
+    let copy = run.start(&[]);
+    for picture in ["One.png", "Two.png"] {
+        write_png(&run.file(picture), [200, 40, 30]);
+        copy.ok(&["media", "add", &run.file(picture).to_string_lossy()]);
+    }
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "One.png", "Two.png", "to", "Loop"]);
+    copy.ok(&["song", "new", "Hill Road", "--words", "Morning light"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "media-playlist", "Loop"]);
+    copy.ok(&["screen", "add", "audience", "Lobby", "on", "window"]);
+    copy.ok(&["screen", "set", "Lobby", "layers=announcements"]);
+    for start in [&["media-playlist", "play", "Loop"][..], &["playlist", "go", "1", "1"]] {
+        copy.ok(&["media-playlist", "announce", "Loop", "on"]);
+        copy.ok(&["media-playlist", "play", "Loop"]);
+        copy.ok(&["media-playlist", "announce", "Loop", "off"]);
+        copy.ok(&["go", "Hill Road", "1"]);
+        let status = copy.status();
+        assert!(!status["announcements"].is_null() && status["media"].is_null(), "the lobby keeps it: {status}");
+        let said = copy.ok(start).text;
+        assert!(!said.contains("Announcements layer"), "{start:?}: {said}");
+        let status = copy.status();
+        assert!(!status["media"].is_null() && status["live"]["slide"] == 1, "behind the words: {start:?} {status}");
+        copy.ok(&["clear"]);
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// The same of a playlist that isn't in front, with a reference begun at the computer, so it isn't
 /// opened there: what is missing, or has nothing to play, is refused with why, not said to show, and
 /// nothing on the screens or in the window changes. One that is there plays.

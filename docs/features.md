@@ -1807,7 +1807,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   ("Clicks here play on the Announcements layer") and on its tile in the middle ("Plays on
   Announcements"). The same picture in All Media goes where it always went. A pack doesn't carry
   the tick. Switched off, clicks go behind the words again (while it still plays there they go on
-  there, and so does its Play, until it has left the layer). Switched on while it goes round behind
+  there, and so does its Play, until it has left the layer or a
+  slide has taken it off all but a lobby screen). Switched on while it goes round behind
   the words, its next start takes the round to the Announcements layer; the picture behind stays. A video input in it always goes behind the words, and the
   line then says so. `sp media-playlist stop` ends its round there when none goes round behind the
   words. A phone's or browser's media strip says the same line and does the same, and so does its tile in the middle.

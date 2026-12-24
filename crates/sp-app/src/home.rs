@@ -446,6 +446,9 @@ pub struct HomeState {
     /// The media playlist that stopped being set to always play there while it did: once it has
     /// left the layer, its clicks don't go there any more (see `announcements::last_announced`).
     pub announced_let_go: Option<sp_model::Uuid>,
+    /// A slide took what plays on the layer off every screen that shows slides, and a lobby screen
+    /// alone shows it still (`announcement_live`).
+    pub announced_in_lobby_only: bool,
     /// A picture, video or media playlist clicked (or started by the keys) that belongs to the
     /// announcements: it plays there, a media playlist from the item clicked when one was, unless
     /// the layer shows it already. Or a song asked to play there from one of its slides (by the
@@ -3224,6 +3227,7 @@ impl Default for HomeState {
             announcement_live: None,
             announced_last: None,
             announced_let_go: None,
+            announced_in_lobby_only: false,
             announcement_click: None,
             announcement_media: None,
             announcement_video_request: None,
