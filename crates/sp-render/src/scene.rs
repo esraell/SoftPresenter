@@ -2920,14 +2920,16 @@ mod tests {
     /// Words by themselves, with no outline, box or picture, are something drawn; no slide is not.
     #[test]
     fn a_slide_of_plain_words_draws_something_and_no_slide_draws_nothing() {
-        let theme = Theme::default();
+        let theme = Theme::builtin();
         let mut fonts = Fonts::bundled_only();
         let words = Slide::new(vec![sp_model::Object::text(sp_model::Role::primary(), "Morning light")]);
         let mut over = |slide| {
             let layers = Layers { slide, ..Default::default() };
             build_layer_parts(&mut fonts, &layers, &theme, 640, 360).over
         };
-        assert!(!draws_nothing(&over(Some(&words))));
+        let drawn = over(Some(&words));
+        assert!(drawn.encoding().is_empty(), "the words come with a shape: this test shows nothing");
+        assert!(!draws_nothing(&drawn));
         assert!(draws_nothing(&over(None)));
     }
 
