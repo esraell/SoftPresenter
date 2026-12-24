@@ -515,7 +515,7 @@ fn read(library: &Path, copy: &Copy) -> Made<BTreeMap<String, Held>> {
     let mut held = BTreeMap::new();
     for at in 0..archive.len() {
         let mut entry = archive.by_index(at).map_err(|e| damaged(e.to_string()))?;
-        let name = entry.name().to_owned();
+        let name = entry.name().map_err(|e| damaged(e.to_string()))?.into_owned();
         if !is_covered(&name) {
             return Err(damaged(format!("it holds {name}")));
         }
@@ -536,7 +536,7 @@ fn names(library: &Path, copy: &Copy) -> Made<HashSet<String>> {
     let file = std::fs::File::open(library.join(FOLDER).join(&copy.name).join(ZIP))
         .map_err(|e| Failed::at("the copy could not be read", &e))?;
     let archive = zip::ZipArchive::new(io::BufReader::new(file)).map_err(damaged)?;
-    Ok(archive.file_names().map(str::to_owned).collect())
+    archive.file_names().map(|name| name.map(std::borrow::Cow::into_owned).map_err(damaged)).collect()
 }
 
 /// Each file in the zip of a copy at `zip`, for the library's tidy: what a copy refers to stays.

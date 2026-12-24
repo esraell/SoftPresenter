@@ -404,7 +404,7 @@ pub enum Trouble {
 impl Trouble {
     /// Why, in a few words, after "couldn't be downloaded: " (or, for a `check`, "Couldn't
     /// check: ", where it is GitHub that was asked).
-    fn why(&self, check: bool) -> String {
+    pub(crate) fn why(&self, check: bool) -> String {
         match (self, check) {
             (Trouble::NoNetwork, _) => t("settings.updates.why.no_network", "there is no internet connection"),
             (Trouble::Blocked, _) => {
@@ -2437,6 +2437,8 @@ mod tests {
         asking: false,
         keys: false,
         cancelling: false,
+        copying: Copying::No,
+        went_back: false,
     };
     /// A development build, whose updater fetches its versions.
     const FETCHES: Build = Build {
@@ -2447,6 +2449,8 @@ mod tests {
         asking: false,
         keys: true,
         cancelling: false,
+        copying: Copying::No,
+        went_back: false,
     };
     /// A picture on screen.
     const PICTURE: OnScreen = OnScreen::NOTHING.with(Up::Picture);
@@ -2460,6 +2464,8 @@ mod tests {
         asking: false,
         keys: true,
         cancelling: false,
+        copying: Copying::No,
+        went_back: false,
     };
     const ASKS_LIVE: Build = Build { up: PICTURE, ..ASKS };
 

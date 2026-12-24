@@ -190,9 +190,9 @@ fn a_copy_stopped_half_way_is_never_offered() {
     let making = library.join(FOLDER).join(format!("{MAKING}1"));
     std::fs::create_dir(&making).unwrap();
     std::fs::write(making.join(ZIP), "PK half").unwrap();
-    assert_eq!(list(&library), [good.clone()]);
+    assert_eq!(list(&library), std::slice::from_ref(&good));
     std::fs::copy(library.join(FOLDER).join(&good.name).join(RECORD), making.join(RECORD)).unwrap();
-    assert_eq!(list(&library), [good.clone()]);
+    assert_eq!(list(&library), std::slice::from_ref(&good));
     // A named one whose zip was cut short, or that has no record, neither.
     for (name, record) in [("2026-12-01 cut", true), ("2026-12-02 bare", false)] {
         let folder = library.join(FOLDER).join(name);
@@ -202,7 +202,7 @@ fn a_copy_stopped_half_way_is_never_offered() {
             std::fs::copy(library.join(FOLDER).join(&good.name).join(RECORD), folder.join(RECORD)).unwrap();
         }
     }
-    assert_eq!(list(&library), [good.clone()]);
+    assert_eq!(list(&library), std::slice::from_ref(&good));
     at_start(&library, "1.1.0", Some("1.1.0"), NOW, &free);
     assert!(!making.exists());
     assert_eq!(list(&library), [good]);

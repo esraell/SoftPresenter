@@ -335,7 +335,7 @@ fn go_back(
                 );
             }
             let with_data = data.map(|copy| copy.name.clone());
-            let anyway = with_data.is_none().then(|| Wish::GoBack { with_data: None, anyway: true });
+            let anyway = with_data.is_none().then_some(Wish::GoBack { with_data: None, anyway: true });
             question(
                 ui,
                 doing,
