@@ -26551,7 +26551,9 @@ fn songs_slow_to_import_hold_up_neither_clear_nor_the_window() {
     assert_eq!(said.data["changed"].as_array().map(Vec::len), Some(2), "the song and the playlist: {}", said.data);
 
     // A pack with a picture: written, and brought in again.
-    meanwhile(&["object", "add", "Star", "1", "media", &red.to_string_lossy()]);
+    copy.ok(&["media", "add", &red.to_string_lossy()]);
+    bin_read(&run);
+    copy.ok(&["object", "add", "slide", "Star", "1", "media", "Red.png"]);
     let pack = run.file("Star.sppack").to_string_lossy().into_owned();
     let said = meanwhile(&["song", "export", "Star", "--to", &pack]);
     assert!(std::fs::metadata(&pack).is_ok_and(|meta| meta.len() > 0), "{}", said.text);
