@@ -83,9 +83,16 @@ Hold, Live lock and the rate of 5 a second go by one rule, for every assistant's
   prepare during a service;
 - an edit that may reach what is up whatever it names counts always: a picture, video or camera
   of the media bin (another input on a tile), a theme or the main theme, a stage layout, a timer,
-  Undo, and most settings, **Live Edit** switched on among them (off doesn't count);
-- making something new, the order of a playlist or an audio playlist, a macro's steps and the window's own settings never
-  count.
+  Undo, pausing a source (its values may go stale on the screens), and most settings, **Live
+  Edit** switched on among them (off doesn't count);
+- an edit to what comes up by itself, nobody pressing a key, counts while it runs. With a slide up
+  that goes on after some seconds: its song, the steps of the macros its slides run, the messages,
+  props, songs and media playlists those bring up, and, with Continuous on, the playlist in front
+  and the songs it goes on into. The playlist in front too while the video that is up is set to go
+  on at its end; the order of a theme's templates, a template or a version added to it, while words
+  are up or come up; the order of the audio playlist whose track plays. While nothing runs, all of
+  these are preparing, and don't count;
+- making something new that goes into nothing running, and the window's own settings, never count.
 
 With neither Hold nor Live lock on, an edit to the words or objects of the slide that is up
 follows Live Edit, as the Edit view does: with it on the screens show the edit at once, and with it
@@ -94,7 +101,8 @@ it up.
 
 **Hold** (`sp agents hold on|off`, at the computer): while on, an assistant changes nothing
 people see. Every command that counts is refused with `held`, at every level, whether Live Edit is
-on or off. Reading goes on, and so does editing what isn't up.
+on or off; the refusal says so when it is for what comes up by itself. Reading goes on, and so
+does editing what neither is up nor comes up by itself.
 
 **Live lock** (`sp agents live-lock on|off`, at the computer): while on, every assistant's
 command that counts waits on the person's yes in SoftPresenter's window, at every level, as

@@ -21,6 +21,7 @@
 //! words.
 
 pub mod audit;
+mod by_itself;
 pub(crate) mod confirm;
 pub mod connect;
 mod grant;
@@ -694,13 +695,21 @@ impl crate::App {
         count: bool,
         now: std::time::Instant,
     ) -> Option<grant::Refusal> {
-        let live = self.changes_whats_up(kind, args);
+        let changes = self.changes_whats_up(kind, args);
+        let live = changes != policy::Changes::Nothing;
         let view = &mut self.running.as_mut()?.home_state.mcp;
-        match token {
+        let refused = match token {
             Some(token) if full => view.admit(token, args, live, count, now).err(),
             _ if live => view.hold_refusal(),
             _ => None,
-        }
+        };
+        refused.map(|mut refused| {
+            // Nothing it names is on the screens: the refusal says why it is held all the same.
+            if refused.code == Code::Held && changes == policy::Changes::ComesUp {
+                refused.text = policy::HELD_COMES_UP.to_owned();
+            }
+            refused
+        })
     }
 
     /// A session said hello, or sent a request while Full control is the choice: the window's
