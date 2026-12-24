@@ -1687,7 +1687,7 @@ mod tests {
             let mut follow = Follower::default();
             follow.connect(seen());
             assert!(again(&mut follow, &text));
-            assert_eq!(follow.missing, [doc.hash.clone()]);
+            assert_eq!(follow.missing, std::slice::from_ref(&doc.hash));
             assert!(!again(&mut follow, &text), "without its theme, nothing new");
             if admin {
                 follow.set_aside();

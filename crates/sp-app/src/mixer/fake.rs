@@ -68,6 +68,9 @@ pub enum Heard {
 /// (coarse, fine).
 type Waiting = (Instant, (u8, u8), (u8, u8));
 
+/// A value a scene or a soft key sets: which one, by its number, and what to.
+type Brings = ((u8, u8), (u8, u8));
+
 /// What the desk holds, and what it was sent.
 pub struct Desk {
     pub mode: Mode,
@@ -95,9 +98,9 @@ pub struct Desk {
     pub takes: Duration,
     /// What each scene, by its program number, sets its values to as it is recalled: silently,
     /// as the studio's desk may.
-    pub scenes: HashMap<u8, Vec<((u8, u8), (u8, u8))>>,
+    pub scenes: HashMap<u8, Vec<Brings>>,
     /// What each soft key, by its note, does the same way.
-    pub soft_keys: HashMap<u8, Vec<((u8, u8), (u8, u8))>>,
+    pub soft_keys: HashMap<u8, Vec<Brings>>,
     /// Slow to take a scene: each value it brings is answered once more as it was before.
     pub slow_scenes: bool,
     /// What a slow scene brings, not taken yet.
@@ -113,7 +116,7 @@ pub struct Desk {
 }
 
 impl Desk {
-    fn bring(&mut self, values: Vec<((u8, u8), (u8, u8))>) {
+    fn bring(&mut self, values: Vec<Brings>) {
         match self.slow_scenes {
             true => self.coming.extend(values),
             false => self.values.extend(values),
