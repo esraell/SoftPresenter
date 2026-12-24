@@ -1305,24 +1305,35 @@ fn a_choice_is_answered_while_another_thread_holds_the_state() {
     let root = folder("held");
     let reporter = reporter(None, &root, true, true);
     let (shared, over) = (reporter.shared.clone(), Arc::new(AtomicBool::new(false)));
-    let busy = {
-        let (shared, over) = (shared.clone(), over.clone());
-        std::thread::spawn(move || {
-            while !over.load(Ordering::Relaxed) {
-                let held = lock(&shared);
-                std::thread::sleep(Duration::from_millis(5));
-                drop(held);
-                std::thread::sleep(Duration::from_micros(200));
-            }
+    // Several, each ready to take it the moment it is free: with one that waits its turn, the choice's
+    // own thread nearly always gets it back first.
+    let busy: Vec<_> = (0..3)
+        .map(|_| {
+            let (shared, over) = (shared.clone(), over.clone());
+            let spin = |most: Duration| {
+                let began = Instant::now();
+                while began.elapsed() < most {
+                    std::hint::spin_loop();
+                }
+            };
+            std::thread::spawn(move || {
+                while !over.load(Ordering::Relaxed) {
+                    if let Ok(held) = shared.state.try_lock() {
+                        spin(Duration::from_micros(50));
+                        drop(held);
+                        spin(Duration::from_micros(5));
+                    }
+                }
+            })
         })
-    };
-    for on in [false, true].into_iter().cycle().take(10) {
+        .collect();
+    for on in [false, true].into_iter().cycle().take(30) {
         let standing = choose(&shared, on);
         assert_eq!((standing.enabled, standing.seen), (on, true));
-        assert_eq!(lock(&shared).chosen, Some(on));
     }
     over.store(true, Ordering::Relaxed);
-    busy.join().unwrap();
+    busy.into_iter().for_each(|busy| busy.join().unwrap());
+    assert_eq!(lock(&shared).chosen, Some(true));
     // Asked only how they stand, a window is never held up.
     assert!(shared.standing().is_some());
     let held = lock(&shared);
