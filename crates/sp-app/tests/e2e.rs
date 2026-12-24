@@ -23620,6 +23620,85 @@ fn an_if_rev_refusal_names_only_what_the_page_may_read() {
     copy.quit().assert_clean(&run);
 }
 
+/// A phone joined to the room undoes and redoes what such phones changed, and nothing of the
+/// operator's: not a change made at the computer, nor a phone's own that the computer took back. A dry
+/// run says so in the same words, and neither changes the song.
+#[test]
+fn a_room_phones_undo_and_redo_leave_what_the_computer_did() {
+    let Some(run) = Run::new("a_room_phones_undo_and_redo_leave_what_the_computer_did") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "Harbour Song", "--words", "Light the lamps"]);
+    let (page, _buttons, _editing) = two_programs_paired(&run, &copy);
+    let opened = copy.ok(&["remote", "room", "open"]);
+    let url = opened.data["url"].as_str().expect("the address to join").to_owned();
+    let body = serde_json::json!({ "code": url.rsplit('/').next().expect("the code") }).to_string();
+    let origin = page.origin();
+    let joined = page.http("POST", "/api/join", &[("Origin", &origin), ("Content-Type", "application/json")], &body);
+    assert_eq!(joined.status, 200, "{}", joined.body);
+    let cookie = joined.header("set-cookie").expect("a cookie").to_owned();
+    let token = cookie
+        .strip_prefix(&format!("{}=", remote::COOKIE))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token")
+        .to_owned();
+    let mut phone = page.socket(&token);
+    page.send(&mut phone, serde_json::json!({"type": "hello"}));
+    assert_eq!(page.receive_type(&mut phone, "snapshot")["you"]["role"], "room");
+
+    let mut number = 0;
+    let mut sent = |args: &[&str], dry_run: bool| {
+        number += 1;
+        let mut message = serde_json::json!({"type": "command", "id": number, "args": args});
+        if dry_run {
+            message["dry_run"] = Value::Bool(true);
+        }
+        page.send(&mut phone, message);
+        for _ in 0..500 {
+            let message = page.receive(&mut phone).unwrap_or_else(|code| panic!("closed ({code:?}): {args:?}"));
+            if message["type"] == "reply" && message["id"] == number {
+                return message["reply"].clone();
+            }
+        }
+        panic!("no reply to {args:?}");
+    };
+    let words = || copy.ok(&["slides", "Harbour Song"]).data[0]["words"].as_str().expect("its words").to_owned();
+    let refused = |reply: &Value, said: &str| {
+        assert_eq!((reply["ok"].as_bool(), reply["code"].as_str()), (Some(false), Some("refused_role")), "{reply}");
+        assert!(reply["text"].as_str().is_some_and(|text| text.contains(said)), "{said}: {reply}");
+    };
+    let before = words();
+    let changed = sent(&["slide", "text", "Harbour Song", "1", "From the hall"], false);
+    assert_eq!(changed["ok"], true, "{changed}");
+    copy.ok(&["slide", "text", "Harbour Song", "1", "From the desk"]);
+
+    // The computer's change is the last one: the phone takes nothing back, nor is told it may.
+    for dry_run in [true, false] {
+        refused(&sent(&["undo"], dry_run), "Undo it at the computer first");
+        assert_eq!(words(), "From the desk");
+    }
+    // Taken back at the computer, the phone's own is next, and goes back and forth from the phone.
+    copy.ok(&["undo"]);
+    assert_eq!(words(), "From the hall");
+    refused(&sent(&["redo"], false), "The change to redo was made");
+    for (word, left) in [("undo", before.as_str()), ("redo", "From the hall")] {
+        for dry_run in [true, false] {
+            let reply = sent(&[word], dry_run);
+            assert_eq!(reply["ok"], true, "{word}: {reply}");
+        }
+        assert_eq!(words(), left, "{word}");
+    }
+    // The phone's change taken back at the computer stays so.
+    copy.ok(&["undo"]);
+    for dry_run in [true, false] {
+        refused(&sent(&["redo"], dry_run), "Redo it at the computer");
+        assert_eq!(words(), before);
+    }
+    copy.ok(&["redo"]);
+    assert_eq!(words(), "From the hall", "the computer may");
+    copy.ok(&["remote", "off"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// A copy started with `--screens-only` opens no window of its own and paints nothing for one,
 /// yet runs the show as any copy does: `status`, a song shown and stepped through, a picture from
 /// the media bin behind it, a message over it, all cleared again. Its one screen (a fresh copy's,

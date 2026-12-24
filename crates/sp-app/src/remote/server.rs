@@ -3007,7 +3007,7 @@ fn too_late(message: &serde_json::Value, now: u64) -> Option<Duration> {
 fn takes_off<'a>(word: impl Fn(usize) -> Option<&'a str>) -> bool {
     match word(0) {
         Some("clear") => true,
-        Some("message" | "prop") => word(1) == Some("hide"),
+        Some("message" | "prop" | "words") => word(1) == Some("hide"),
         Some("stage") => word(1) == Some("message") && word(2) == Some("clear"),
         _ => false,
     }

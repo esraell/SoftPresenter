@@ -1281,6 +1281,13 @@ mod tests {
             assert_eq!(code, Code::RefusedRole, "{admin}");
             assert!(why.contains("Stream Deck key"), "{admin}: {why}");
         }
+        // Nor setting which camera opens a microphone, whoever put the command on the key (the
+        // owner, 24 Dec 2026), in any role a file can give a deck.
+        for text in ["mixer follow 1 unmute 1", "mixer link 1", "atem audio 2 afv"] {
+            for role in [policy::Role::Control, policy::Role::Buttons, policy::Role::Room, policy::Role::Read] {
+                assert!(key_refusal(role, &words(text), false).is_some(), "{text}: {role:?}");
+            }
+        }
         assert_eq!(control("output list"), None);
         assert_eq!(control("next"), None);
         // A key's refusals carry the codes a page's do: what no page may is refused_here, what

@@ -791,7 +791,8 @@ function screenHTML(scr, inner) {
     ctx.play = { steps: buildSteps(on.slide), done: state.build };
     // Hide the Words leaves the slide up without its words (its background and pictures stay); the end of a song's mark goes
     // under the words of a song's last slide as sung, when Settings › Slides asks for it (placed by placeEndMark once fitted)
-    const shown = on.hidden ? { ...on.slide, objects: on.slide.objects.filter(o => o.kind !== 'text') } : on.slide;
+    // (the app's own picture of the slide has the words in it, so with them hidden it isn't used)
+    const shown = on.hidden ? { ...on.slide, img: null, objects: on.slide.objects.filter(o => o.kind !== 'text') } : on.slide;
     const end = DOC.settings.endMark && song && on.kind === 'songs' && on.n === on.total && !on.hidden && !on.slide.img;
     h.push(html`<div class="lv-slide">${state.vox ? html`<div class="lv-vox"><b>${(byId(DOC.voxlive.screens, state.vox) || {}).name || ''}</b><span>live captions appear here</span></div>` : html`${slideHTML(shown, ctx)}${end ? (em => html`<div class="lv-end" aria-hidden="true" data-size="${em.size}" data-color="${em.color}" data-at="${em.at}">${endMarkText(em)}</div>`)(endMarkOf(themeFor(song))) : ''}`}</div>`);
     const where = DOC.settings.copyrightAt, cr = song && (where === 'every' || (where === 'first' && on.n === 1) || (where === 'last' && on.n === on.total)) ? copyrightLine(song) : '';

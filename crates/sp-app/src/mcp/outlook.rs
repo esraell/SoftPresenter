@@ -246,7 +246,6 @@ pub(super) fn leans_on(id: &str) -> Option<&'static [Part]> {
         | "voxlive.disconnect"
         | "canva.presentation"
         | "canva.divider"
-        | "mixer.follow-set"
         | "mixer.follow-off"
         | "mixer.follow-clear"
         | "atem.keyer"

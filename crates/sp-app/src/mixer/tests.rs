@@ -1749,6 +1749,33 @@ fn a_plan_of_the_desks_setup_changes_nothing_and_does_what_the_command_does() {
     });
 }
 
+/// An assistant links and parts no pair a camera's row names one of (the row would open another
+/// microphone than the one it was given), as it sets no such row; a person does, and any other
+/// pair is an assistant's to link.
+#[test]
+fn an_assistant_moves_no_microphone_a_cameras_row_names() {
+    let mut desk = mixer();
+    let planned = |desk: &Connection, typed: &str, assistant: bool| {
+        let parsed = crate::commands::resolve::resolve(&words(typed)).unwrap_or_else(|| panic!("{typed}"));
+        crate::commands::settings::desk(desk, &parsed, assistant)
+    };
+    let pairs = ["mixer link 1", "mixer link 2 off", "mixer link 7", "mixer link 8"];
+    for typed in pairs {
+        assert!(planned(&desk, typed, true).is_ok(), "{typed}: no rule");
+    }
+    command(&mut desk, &words("mixer follow 1 unmute 2 mute 8")).expect("a person's rule");
+    for typed in pairs {
+        assert!(planned(&desk, typed, false).is_ok(), "{typed}: a person");
+        let refused = planned(&desk, typed, true).err().unwrap_or_else(|| panic!("{typed}: an assistant"));
+        assert_eq!(refused.0.code.as_deref(), Some("refused_assistant"), "{typed}");
+        assert_eq!(refused.0.text, crate::mcp::OPENS_A_MIC, "{typed}");
+    }
+    for typed in ["mixer link 3", "mixer link out1", "mixer name 2 Pastor", "mixer follow 1 off"] {
+        assert!(planned(&desk, typed, true).is_ok(), "{typed}: names neither");
+    }
+    assert_eq!(desk.settings.follow.len(), 1, "a plan changes nothing: the person's rule stays");
+}
+
 /// `mixer connect` planned connects to nothing, says no address that wasn't typed, and leaves
 /// every write switch off; carried out, it connects.
 #[test]

@@ -1224,7 +1224,8 @@ function screenHTML(scr, inner) {
     ctx.play = { steps: buildSteps(on.slide), done: state.build };
     // Hide the Words leaves the slide up without its words (its background and pictures stay); the end of a song's mark goes
     // under the words of a song's last slide as sung, when Settings › Slides asks for it (placed by placeEndMark once fitted)
-    const shown = on.hidden ? { ...on.slide, objects: on.slide.objects.filter(o => o.kind !== 'text') } : on.slide;
+    // (the app's own picture of the slide has the words in it, so with them hidden it isn't used)
+    const shown = on.hidden ? { ...on.slide, img: null, objects: on.slide.objects.filter(o => o.kind !== 'text') } : on.slide;
     const end = DOC.settings.endMark && song && on.kind === 'songs' && on.n === on.total && !on.hidden && !on.slide.img;
     h.push(html`<div class="lv-slide">${state.vox ? html`<div class="lv-vox"><b>${(byId(DOC.voxlive.screens, state.vox) || {}).name || ''}</b><span>live captions appear here</span></div>` : html`${slideHTML(shown, ctx)}${end ? (em => html`<div class="lv-end" aria-hidden="true" data-size="${em.size}" data-color="${em.color}" data-at="${em.at}">${endMarkText(em)}</div>`)(endMarkOf(themeFor(song))) : ''}`}</div>`);
     const where = DOC.settings.copyrightAt, cr = song && (where === 'every' || (where === 'first' && on.n === 1) || (where === 'last' && on.n === on.total)) ? copyrightLine(song) : '';
@@ -9244,7 +9245,7 @@ const NO_ANSWER = 6000, LATE = 3000, OPEN_WITHIN = 10000, SILENT_FOR = 30000;
 const NO_ANSWER_SAID = 'Waiting for SoftPresenter to answer. Try again in a moment.';
 const AT_THE_COMPUTER = 'Changing songs, playlists and settings is done at the computer for now. Running the show works from here.';
 // Taking something off the screens is never refused for what else waits: the app refuses by its age one that comes too late.
-const takesOff = ([a, b, c]) => a === 'clear' || ((a === 'message' || a === 'prop') && b === 'hide') || (a === 'stage' && b === 'message' && c === 'clear');
+const takesOff = ([a, b, c]) => a === 'clear' || ((a === 'message' || a === 'prop' || a === 'words') && b === 'hide') || (a === 'stage' && b === 'message' && c === 'clear');
 const serverNow = () => Date.now() + REMOTE.offset;
 // The app's values are checked where they come in: ids are plain words (a Uuid, a hex rev), colours are #rrggbb. Anything
 // else is dropped, so nothing the app sends can change what an action's arguments are, or what a style does.
@@ -9606,7 +9607,7 @@ function remoteLive() {
     state.live = deck ? { deck: deck.key, q: deck.seq ? deck.seq.indexOf(s) : s, s } : null;
     const was = state.on;
     state.on = { slide: sl ? clone(sl) : wordsSlideFrom({ words: on.words, group: '' }, L.thumb), songId: song ? song.id : null, kind: on.kind === 'passage' ? 'bible' : 'songs', raw: true, bg: '#000000',
-      title: on.song || '', group: sl ? sl.group : '', n: on.slide, total: on.slides, tr: DOC.settings.transition, stamp: was && was.title === on.song && was.n === on.slide ? was.stamp : Date.now() };
+      title: on.song || '', group: sl ? sl.group : '', n: on.slide, total: on.slides, hidden: !!L.words_hidden, tr: DOC.settings.transition, stamp: was && was.title === on.song && was.n === on.slide ? was.stamp : Date.now() };
     state.on.slide.img = L.thumb || state.on.slide.img;
   }
   const media = REMOTE.parts.media || {};
@@ -9790,6 +9791,10 @@ remoteWrap('step', (orig, dir, at = Date.now()) => {
 // What the audience sees of the slides and pictures, as far as a step can change it
 const remoteUp = () => { const P = REMOTE.parts, L = P.live || {}, on = L.live || {}, M = P.media || {}; return JSON.stringify([L.live_item, on.id, on.song, on.slide, L.build, (M.showing || {}).id, (M.media_playlist || {}).id, (M.announcements || {}).item]); };
 remoteWrap('clear', (orig, layer) => { remoteSend(['clear', layer || 'all']); if (layer === 'messages' && state.stageMsg) remoteSend(['stage', 'message', 'clear']); });      // the stage's message has its own command (the app session, 15 December)
+// Hide the Words and Show Again are the app's to carry out: what is hidden, and what a clear took off, only it knows. The page's
+// picture changes when the app says the words are hidden (remoteLive), and stays as it is when it says no (its why is shown, as for any press).
+const WORDS_KEYS = { hideWords: 'hide', showAgain: 'show' };
+remoteWrap('runKeyAction', (orig, does, e) => { const word = WORDS_KEYS[does]; if (!word) return orig(does, e); if (e) e.preventDefault(); remoteSend(['words', word]); return true; });
 // A media item is named to the app by its own id where the app takes one (its bin part says by_id), never by its place in the
 // bin: with tiles dragged to new places a number can be a second stale, and a tap would show a different picture (the app's
 // media-updates review, 28 November). An older app, which knows only numbers and names, gets those.

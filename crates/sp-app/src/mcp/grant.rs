@@ -134,6 +134,9 @@ pub enum Never {
     /// The studio's gear set up at the computer: connecting the sound desk or the video
     /// switcher, the limits on what may be sent to them, and a Stream Deck key's picture file.
     Studio,
+    /// A rule that opens a microphone when a camera goes on air, on the sound desk or in the
+    /// switcher's own mixer: nobody presses anything when it acts (the owner, 24 Dec 2026).
+    OpensMic,
     /// What SoftPresenter does by itself later, when no agent's grant may be held: a macro run
     /// when it opens. Every session ends at quit, so what an agent left there would act with
     /// nobody's grant, and no Hold or rate to stop it.
@@ -158,6 +161,7 @@ impl Never {
             Never::TheApp => "the_app",
             Never::Egress => "egress",
             Never::Studio => "studio_setup",
+            Never::OpensMic => "opens_a_mic",
             Never::Unattended => "unattended",
             Never::AtComputer => "at_computer",
         }
@@ -190,6 +194,7 @@ impl Never {
             Never::Studio => {
                 "The studio's gear is set up at the computer, not by an agent: connecting or disconnecting the sound desk or the video switcher, what may be sent to them, the highest level sent to the desk, rules that act by themselves, the desk's soft keys and scenes (they may change its main output), and the pictures on a Stream Deck's keys."
             }
+            Never::OpensMic => OPENS_A_MIC,
             Never::Unattended => {
                 "What SoftPresenter does by itself when it opens is set at the computer, not by an agent: it would act after the agent's full control has ended."
             }
@@ -199,6 +204,9 @@ impl Never {
         }
     }
 }
+
+/// Why no agent sets, or changes, what opens a microphone when a camera goes on air.
+pub const OPENS_A_MIC: &str = "A person decides at the computer which camera opens a microphone, never an AI assistant, even with full control. The rules a person has set keep working.";
 
 /// The refusal for a command no agent may send, at any level of access; `None` for any other.
 pub fn never_for_agents(args: &[String]) -> Option<Refusal> {
@@ -288,6 +296,20 @@ fn named_never(args: &[String]) -> Option<Never> {
                 || (second == "ceiling" && count > 2) =>
         {
             Some(Never::Studio)
+        }
+        // Which camera opens which microphones: the desk's rule, and the switcher's own (an
+        // input's sound that follows the video). Taking a camera out of the rule opens none. A
+        // pair linked under a rule is refused by the handler, which knows the rule
+        // (`commands::settings`).
+        "mixer"
+            if second == "follow"
+                && crate::commands::resolve::resolve(args)
+                    .is_some_and(|parsed| parsed.spec.id == "mixer.follow-set") =>
+        {
+            Some(Never::OpensMic)
+        }
+        "atem" if second == "audio" && args.last().is_some_and(|last| last.trim().eq_ignore_ascii_case("afv")) => {
+            Some(Never::OpensMic)
         }
         "atem" if matches!(second.as_str(), "connect" | "on" | "off" | "disconnect" | "allow") => Some(Never::Studio),
         // This computer paired to drive a Room box's screens, with the code the box shows.
@@ -945,6 +967,12 @@ mod tests {
             ("atem allow all", Never::Studio),
             ("deck set 1 9 Logo --picture logo.png", Never::Studio),
             ("room attach 192.168.1.50:4316 --code 123456 --check 3FA2-0B1C-9D4E-77AA", Never::WhoConnects),
+            // What opens a microphone when a camera goes on air.
+            ("mixer follow 1 unmute 1 2 mute 3", Never::OpensMic),
+            ("mixer follow 1 mute 3", Never::OpensMic),
+            ("Mixer FOLLOW 2 open 1", Never::OpensMic),
+            ("atem audio 2 afv", Never::OpensMic),
+            ("ATEM Audio Camera 2 AFV", Never::OpensMic),
             // What would act after the grant has ended: a macro run when SoftPresenter opens.
             ("macro startup Start on", Never::Unattended),
             ("macro startup Start off", Never::Unattended),
@@ -953,7 +981,7 @@ mod tests {
         let mut logged: Vec<&str> = rows.iter().map(|(_, why)| why.word()).collect();
         logged.sort_unstable();
         logged.dedup();
-        assert_eq!(logged.len(), 10, "every part of the list, each with its own word for the log");
+        assert_eq!(logged.len(), 11, "every part of the list, each with its own word for the log");
         for (line, why) in rows {
             assert_eq!(never(line), Some(*why), "{line}");
             let refusal = never_for_agents(&words(line)).expect(line);
@@ -1115,7 +1143,11 @@ mod tests {
             "mixer level 1 -10",
             "mixer pan 1 main left",
             "mixer follow",
-            "mixer follow 1 unmute 1 2 mute 3",
+            "mixer follow 1 off",
+            "mixer follow clear",
+            "atem audio",
+            "atem audio 2 on",
+            "atem audio 2 off",
             "mixer link",
             "mixer link 7",
             "mixer name 1 Pastor",
@@ -1204,7 +1236,9 @@ mod tests {
             for example in spec.examples {
                 assert!(!example.contains(['"', '\'']), "{}: split “{example}” as the app would", spec.id);
                 let refused = never(example);
-                assert_eq!(refused.is_some(), spec.reach == Reach::Computer, "{}: “{example}”: {refused:?}", spec.id);
+                // Of the switcher's sound, following the video alone is refused.
+                let kept = spec.reach == Reach::Computer || *example == "atem audio 2 afv";
+                assert_eq!(refused.is_some(), kept, "{}: “{example}”: {refused:?}", spec.id);
                 checked += 1;
             }
         }

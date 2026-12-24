@@ -1201,6 +1201,20 @@ fn a_clear_is_taken_whatever_else_of_the_page_waits() {
     });
 }
 
+/// Hide the Words takes something off the screens as a Clear does, in words or by its id; showing
+/// them again doesn't.
+#[test]
+fn hide_the_words_counts_as_a_clear_and_show_again_does_not() {
+    for (command, clears) in [
+        (serde_json::json!({"type": "command", "args": ["words", "hide"]}), true),
+        (serde_json::json!({"type": "command", "cmd": "words.hide"}), true),
+        (serde_json::json!({"type": "command", "args": ["words", "show"]}), false),
+        (serde_json::json!({"type": "command", "cmd": "words.show"}), false),
+    ] {
+        assert_eq!(is_clear(&command), clears, "{command}");
+    }
+}
+
 /// Nor is a Clear refused for how much was sent before it, by its page or by all of them
 /// together, in words or by its id; Next is, straight after. Clears have a limit of their own.
 #[test]

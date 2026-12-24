@@ -33,6 +33,7 @@ mod skills;
 mod tools;
 mod untrusted;
 
+pub(crate) use grant::OPENS_A_MIC;
 pub use policy::Switches;
 pub use protocol::serve;
 #[cfg(test)]
