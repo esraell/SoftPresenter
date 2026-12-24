@@ -884,7 +884,11 @@ fn list(ui: &mut egui::Ui, state: &mut crate::home::HomeState, form: &crate::clo
     ui.painter().hline(head.x_range(), head.max.y - 0.5, Stroke::new(1.0, LINE));
     let entries: Vec<Notice> = state.notices.entries().cloned().collect();
     let mut answered = None;
-    egui::ScrollArea::vertical().max_height(LIST_HIGH - head.height()).auto_shrink([false, true]).show(ui, |ui| {
+    // (A popup gives its content the height it had last: without the least height, a list left open
+    // stays as tall as it was and cuts off a longer notice.)
+    let high = LIST_HIGH - head.height();
+    let area = egui::ScrollArea::vertical().max_height(high).min_scrolled_height(high).auto_shrink([false, true]);
+    area.show(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         if entries.is_empty() {
             let words = t(
@@ -1300,6 +1304,40 @@ mod tests {
         assert_eq!(notices.entries().count(), 2);
         notices.settle(Waiting::Mirror(7));
         assert!(!notices.asks_about(Waiting::Mirror(7)) && notices.asks_about(Waiting::Mirror(8)));
+    }
+
+    /// A list left open grows for a longer notice that comes, as tall as one opened then.
+    #[test]
+    fn an_open_list_shows_all_of_a_longer_notice() {
+        let key = Rect::from_min_size(pos2(420.0, 10.0), vec2(120.0, 32.0));
+        let form = crate::clock::TimeForm::default();
+        let long = "Baptism.mp4: ".to_owned() + &"this computer doesn't keep up with this video. ".repeat(8);
+        let high = |told_from: u32| {
+            let ctx = egui::Context::default();
+            crate::studio::apply_style(&ctx);
+            let mut state = crate::home::HomeState::default();
+            for step in 0..12_u32 {
+                if step == told_from {
+                    state.notices.trouble(long.clone());
+                }
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 800.0))),
+                    time: Some(f64::from(step) * 0.1),
+                    ..egui::RawInput::default()
+                };
+                ctx.run_ui(input, |ui| {
+                    if step == 1 {
+                        egui::Popup::open_id(ui.ctx(), list_id());
+                    }
+                    button(ui, &mut state, key, &form);
+                })
+                .drop_without_applying_deltas();
+            }
+            ctx.memory(|memory| memory.area_rect(list_id())).expect("the list is drawn").height()
+        };
+        let (opened_after, left_open) = (high(0), high(6));
+        assert!(opened_after > 150.0, "{opened_after}");
+        assert!((left_open - opened_after).abs() < 1.0, "left open: {left_open}, opened after: {opened_after}");
     }
 
     #[test]
