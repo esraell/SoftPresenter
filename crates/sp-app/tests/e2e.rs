@@ -4242,6 +4242,50 @@ fn a_refused_file_saved_again_under_its_name_is_shown_when_asked_for_again() {
     copy.quit().assert_clean(&run);
 }
 
+/// A video that fails in a box on the slide on screen is said once and let go of: the bin says why
+/// beside its name, a media playlist goes past it, and mended and asked for again it plays in its box
+/// with the slide still up.
+#[test]
+fn a_video_that_failed_in_a_box_plays_there_once_it_is_mended() {
+    let name = "a_video_that_failed_in_a_box_plays_there_once_it_is_mended";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_for_ffmpeg(&run, name) else { return };
+    let picture = run.file("Blue.png");
+    write_png(&picture, [30, 90, 200]);
+    let whole_video = std::fs::read(&video).expect("it");
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video.to_string_lossy(), &picture.to_string_lossy()]);
+    bin_read(&run);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "grey", "blue", "to", "Loop"]);
+    copy.ok(&["song", "new", "Hill Road", "--words", "Morning light"]);
+    copy.ok(&["object", "add", "slide", "Hill Road", "1", "media", "Grey.mkv"]);
+
+    std::fs::write(&video, "not a video at all").expect("junk");
+    copy.ok(&["go", "Hill Road", "1"]);
+    let failures = || run.log().matches("Grey.mkv in a box on the slide: ").count();
+    wait_until(&run, "the box's video failing", Duration::from_secs(15), || failures() == 1);
+    let listed = copy.ok(&["media"]).text;
+    assert!(listed.contains("Grey.mkv ("), "the bin says that it failed: {listed}{}", run.context());
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    assert_eq!(copy.status()["media"], "Blue.png", "the playlist goes past it{}", run.context());
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(failures(), 1, "told once, not at each look{}", run.context());
+
+    std::fs::write(&video, whole_video).expect("whole again");
+    let whole = run.log().len();
+    let _ = copy.sp(&["media", "show", "grey"]);
+    wait_until(&run, "the box's video playing", Duration::from_secs(15), || {
+        let log = run.log();
+        log[whole..].lines().any(|line| line.contains("playing ") && line.contains("Grey.mkv in a box on the slide"))
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(failures(), 1, "it plays{}", run.context());
+    let listed = copy.ok(&["media"]).text;
+    assert!(!listed.contains("Grey.mkv ("), "nothing is wrong with it now: {listed}{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// A video in a MOV that the system has no decoder for (it says it is ready, reports no failure, its
 /// clock runs, and no picture comes): lossless video, which no Mac's own player decodes.
 #[cfg(target_os = "macos")]

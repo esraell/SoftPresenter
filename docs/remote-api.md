@@ -1648,7 +1648,7 @@ With editing allowed, `["playlist", "move", "2", "1", "--rev", REV]` moves the w
 `["slides", "item", "3"]` (each slide with `id` and `thumb`).
 
 **`bin`** — the media bin: `{"items": [{"number", "id", "name", "kind": "picture|video", "fit",
-"loop", "poster": "/thumb/<id>/usual/<look>.jpg", "input": null, "sent": false}], "playlists": [{"id", "name", "items":
+"loop", "poster": "/thumb/<id>/usual/<look>.jpg", "input": null, "sent": false, "refused": null}], "playlists": [{"id", "name", "items":
 ["<item id>"], "seconds", "off": ["<item id>"], "times": {"<item id>": 5}}], "by_id": true}`.
 A media playlist's `items` array contains its bin item IDs in playlist order, including
 switched-off items. An empty playlist has `items: []`. Its `seconds` is how
@@ -1669,6 +1669,9 @@ part gives it, `name` its own name without the computer's, `computer` the comput
 (`""` for one on this computer). No picture of an input is sent.
 `sent` is `true` for a picture or video sent from a page ([below](#pictures-and-videos-from-a-page)),
 whose file is deleted with its item: a page says so before `media delete`.
+`refused` says why a picture or video can't be shown now, in the app's language, as `media show`
+would (its file is missing, can't be read or played here, or playing it failed); `null` when it can.
+Asking for it all the same has a file that is there looked at again.
 
 **`inputs`** — the video inputs on the network that a page may add to the bin:
 `{"ndi": "found|looking|getting_ready|none|failed", "sources": [{"id": "in0f3a…", "source": "STREAM-PC (Camera 1)",

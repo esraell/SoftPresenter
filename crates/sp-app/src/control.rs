@@ -5810,12 +5810,12 @@ impl crate::App {
             _ => {
                 let names = self.media_names();
                 // Beside a name, what is wrong with that video on this computer.
-                let files = self.running.as_ref().map(|running| &running.home_state.files);
+                let state = self.running.as_ref().map(|running| &running.home_state);
                 let said: Vec<String> = names
                     .iter()
                     .zip(self.show.media())
-                    .map(|(name, item)| match files.and_then(|files| files.marks(&item.path)) {
-                        Some(marks) => format!("{name} ({})", marks.word()),
+                    .map(|(name, item)| match state.and_then(|state| state.files.wrong_with(&item.path, &item.name)) {
+                        Some(wrong) => format!("{name} ({wrong})"),
                         None => name.clone(),
                     })
                     .collect();

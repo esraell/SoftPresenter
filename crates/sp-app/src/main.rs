@@ -5559,6 +5559,15 @@ impl App {
         }
     }
 
+    /// Whether a media playlist goes past this item: its file is missing or can't be read, or playing
+    /// it failed, in a box on a slide or a stage screen. (One that failed on the Media layer is still the
+    /// item shown until the playlist goes on from it, and is tried again when it comes round.)
+    fn playlist_goes_past(&self, state: &home::HomeState, item: &MediaItem) -> bool {
+        let shown = self.show.live_media().and_then(|at| self.show.media().get(at));
+        state.files.unavailable(&item.path).is_some()
+            || state.files.failed_to_play(&item.path) && shown.is_none_or(|shown| shown.id != item.id)
+    }
+
     /// The media bin places of a media playlist's files, in its order (as its view shows them).
     fn playlist_media(&self, id: Uuid) -> Vec<usize> {
         let Some(running) = self.running.as_ref() else { return Vec::new() };
@@ -5571,7 +5580,7 @@ impl App {
             .into_iter()
             .filter(|at| {
                 self.show.media().get(*at).is_none_or(|item| {
-                    state.files.unavailable(&item.path).is_none()
+                    !self.playlist_goes_past(state, item)
                         && self.bin_pictures.short(item.id).is_none()
                         && state.ndi.media_reason(item).is_none()
                 })
@@ -5587,7 +5596,7 @@ impl App {
         let state = &running.home_state;
         media::playlist_places(&playlist.files, self.show.media())
             .into_iter()
-            .filter(|at| self.show.media().get(*at).is_none_or(|item| state.files.unavailable(&item.path).is_none()))
+            .filter(|at| self.show.media().get(*at).is_none_or(|item| !self.playlist_goes_past(state, item)))
             .collect()
     }
 
@@ -7799,7 +7808,7 @@ impl App {
         let quiet = self.quiet();
         let mut wait = Duration::from_secs(1);
         let mut switched = false;
-        let mut failed: Vec<(std::path::PathBuf, String)> = Vec::new();
+        let mut failed: Vec<(String, std::path::PathBuf, String)> = Vec::new();
         for video in &mut self.slide_videos {
             let video_sound::BoxVideo { file, player, .. } = &mut *video;
             wait = wait.min(player.tick());
@@ -7808,13 +7817,9 @@ impl App {
             }
             let Some(problem) = player.problem() else { continue };
             let path = images::resolve(file).unwrap_or_else(|| std::path::PathBuf::from(file.as_str()));
-            // One that couldn't be played isn't tried again on every tick.
-            if self.running.as_ref().is_some_and(|running| running.home_state.files.failed_to_play(&path)) {
-                continue;
-            }
             // (A video FFmpeg can't play says so a moment after it was opened.)
             if player.uses_ffmpeg() {
-                failed.push((path, problem));
+                failed.push((file.clone(), path, problem));
                 continue;
             }
             match video.go_to_ffmpeg(&path, quiet) {
@@ -7822,11 +7827,16 @@ impl App {
                     applog::event("video", &format!("playing {} in a box with FFmpeg instead", path.display()));
                     switched = true;
                 }
-                Err(problem) => failed.push((path, problem)),
+                Err(problem) => failed.push((video.file.clone(), path, problem)),
             }
         }
-        for (path, problem) in failed {
+        // A player that failed is let go with that said once, as the Media layer's is: the file's
+        // record alone keeps it from being tried again (`sync_slide_video`), so that once the record
+        // is let go of, the box opens the file anew.
+        for (file, path, problem) in failed {
+            self.slide_videos.retain(|video| video.file != file);
             self.refuse_box_video(&path, problem);
+            switched = true;
         }
         if switched {
             self.refresh_output();

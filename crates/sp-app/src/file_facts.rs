@@ -126,6 +126,18 @@ impl FileFacts {
         self.unavailable(path) == Some(Unavailable::Unreadable) || self.failed_to_play(path)
     }
 
+    /// What to say beside a file's name in a list: the word for what its check found, or else why
+    /// playing it failed (those words without the name they may start with).
+    pub fn wrong_with(&self, path: &Path, name: &str) -> Option<String> {
+        if let Some(marks) = self.marks(path) {
+            return Some(marks.word().to_owned());
+        }
+        let why = self.of.get(path)?.play.as_deref()?;
+        let file = path.file_name().map(|file| file.to_string_lossy()).unwrap_or_default();
+        let named = [name, &file].into_iter().find_map(|name| why.strip_prefix(name)?.strip_prefix(": "));
+        Some(named.unwrap_or(why).trim_end_matches('.').to_owned())
+    }
+
     /// Why a file can't be shown now, in words, for the item called `name`; `None` when it can.
     pub fn refusal(&self, path: &Path, name: &str) -> Option<String> {
         let facts = self.of.get(path)?;
@@ -189,6 +201,20 @@ mod tests {
         facts.has_picture(video);
         facts.play_failed(video, "It failed.".to_owned());
         assert!(facts.to_look_at(video), "one that failed as it played");
+    }
+
+    #[test]
+    fn a_list_says_beside_the_name_that_playing_a_file_failed() {
+        let mut facts = FileFacts::default();
+        let video = Path::new("/a.mp4");
+        assert_eq!(facts.wrong_with(video, "Clip"), None);
+        facts.play_failed(video, "a.mp4: it failed.".to_owned());
+        assert_eq!(facts.wrong_with(video, "Clip").as_deref(), Some("it failed"));
+        facts.play_failed(video, "It failed.".to_owned());
+        assert_eq!(facts.wrong_with(video, "Clip").as_deref(), Some("It failed"));
+        let marks = Marks { cant: Some(Cant::OnlySound), ..Marks::default() };
+        facts.checked(video, marks.clone());
+        assert_eq!(facts.wrong_with(video, "Clip").as_deref(), Some(marks.word()), "what its check found goes first");
     }
 
     #[test]
