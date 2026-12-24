@@ -397,6 +397,50 @@ fn a_damaged_file_says_so() {
     assert_eq!(read(&lies, 100).unwrap_err(), Refused::Damaged);
 }
 
+/// Only a file that surely ends before its picture does is said to be cut short: a PNG without its last
+/// part. A JPEG without its end mark can be a whole one, and the other kinds can't say either.
+#[test]
+fn only_a_png_is_said_to_be_cut_short() {
+    let cut = |bytes: &[u8]| ends_early(&mut Cursor::new(bytes)).unwrap();
+    let png = sample(400, 300, ImageFormat::Png);
+    assert!(!cut(&png));
+    assert!(!cut(&[&png[..], b"more after its end"].concat()));
+    for keep in (8..png.len()).step_by(97).chain([33, 42, png.len() - 12, png.len() - 1]) {
+        assert!(cut(&png[..keep]), "cut at {keep} of {}", png.len());
+    }
+    let mut damaged = png.clone();
+    damaged[37..41].copy_from_slice(&[0, 1, 2, 3]);
+    assert!(!cut(&damaged), "damaged in some other way");
+    let jpeg = sample(400, 300, ImageFormat::Jpeg);
+    assert!(!cut(&jpeg[..jpeg.len() - 2]) && read(&jpeg[..jpeg.len() - 2], 100).is_ok());
+    for format in READ_HERE.into_iter().filter(|format| *format != ImageFormat::Png) {
+        let whole = sample(400, 300, format);
+        assert!(!cut(&whole) && !cut(&whole[..whole.len() / 2]), "{format:?}");
+    }
+    assert!(!cut(b"") && !cut(b"words"));
+}
+
+/// Of a PNG cut so short that no row of it came, there is nothing to draw; any more of it is a part of
+/// the picture, which a Mac draws.
+#[test]
+fn a_png_with_no_row_of_its_picture_holds_nothing() {
+    let file = std::env::temp_dir().join(format!("sp-holds-nothing-{}.png", std::process::id()));
+    let holds_nothing = |bytes: &[u8]| {
+        std::fs::write(&file, bytes).unwrap();
+        holds_nothing(&file)
+    };
+    let png = sample(400, 300, ImageFormat::Png);
+    for keep in [8, 20, 33, 42] {
+        assert!(holds_nothing(&png[..keep]), "cut at {keep}");
+    }
+    for keep in [png.len() / 2, png.len() - 12, png.len()] {
+        assert!(!holds_nothing(&png[..keep]), "cut at {keep}");
+    }
+    let jpeg = sample(400, 300, ImageFormat::Jpeg);
+    assert!(!holds_nothing(&jpeg[..jpeg.len() / 2]));
+    let _ = std::fs::remove_file(&file);
+}
+
 /// Files changed at random are read or refused, and nothing else: no panic reaches the caller.
 #[test]
 fn files_changed_at_random_are_read_or_refused() {

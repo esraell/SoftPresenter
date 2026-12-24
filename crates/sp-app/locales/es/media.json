@@ -20,6 +20,7 @@
   "media.check.slow_format": "{name}: puede ir a tirones, porque este ordenador no puede con él. Guárdalo como H.264 (.mp4) y vuelve a añadirlo.",
   "media.check.slow_smaller": "{name}: puede ir a tirones, porque este ordenador no puede con él. Cierra otros programas o usa un vídeo más pequeño.",
   "media.check.silent": "Sin sonido aquí",
+  "media.check.cut": "Parece cortada",
   "media.locate": "Buscar…",
   "media.fold": "Ocultar la tira multimedia",
   "media.transition.hint": "Cómo da paso una imagen o un vídeo al siguiente",

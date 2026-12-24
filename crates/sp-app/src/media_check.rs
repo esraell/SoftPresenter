@@ -133,7 +133,7 @@ impl Cant {
 }
 
 /// What a tile says of a video, and what is said when it is shown: only for one with something
-/// wrong.
+/// wrong. Of a picture, that it is cut short; it is shown all the same.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Marks {
     pub cant: Option<Cant>,
@@ -141,6 +141,8 @@ pub struct Marks {
     /// For a slow one, the copy this computer would play more easily.
     pub easier: Option<sp_video::Easier>,
     pub silent: bool,
+    /// A picture's file ends before the picture does ([`crate::picture_reading::cut_short`]).
+    pub cut: bool,
 }
 
 impl Marks {
@@ -151,6 +153,7 @@ impl Marks {
             Some(Cant::OnlySound) => t("media.check.no_picture", "No picture in it"),
             Some(Cant::NotAllowed { .. }) => t("inputs.badge.refused", "Not allowed"),
             Some(_) => t("media.check.cant", "Can't play here"),
+            None if self.cut => t("media.check.cut", "Looks cut off"),
             None if self.slow => t("media.check.slow", "May stutter"),
             None => t("media.check.silent", "No sound here"),
         }
@@ -163,6 +166,7 @@ impl Marks {
             None => [
                 self.slow.then(|| slow_said(name, self.easier.unwrap_or(sp_video::Easier::Smaller))),
                 self.silent.then(|| What::Silent.said(name)),
+                self.cut.then(|| What::Cut.said(name)),
             ]
             .into_iter()
             .flatten()
@@ -172,12 +176,13 @@ impl Marks {
     }
 }
 
-/// One thing told of a video.
+/// One thing told of a video, or of a picture.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum What {
     Cant(Cant),
     Silent,
+    Cut,
 }
 
 /// What is said of a video this computer is slow for, where its tile is pointed at: as it is said when
@@ -217,6 +222,11 @@ impl What {
                 "{name}: this computer can't play its sound. Save it as H.264 (.mp4) and add it again to hear it.",
                 &[("name", name)],
             ),
+            What::Cut => tf(
+                "notices.picture.cut",
+                "{name}: this picture looks cut off, as when it wasn't copied whole. Try copying it again.",
+                &[("name", name)],
+            ),
         }
     }
 
@@ -225,10 +235,11 @@ impl What {
         match self {
             What::Cant(_) => 0,
             What::Silent => 1,
+            What::Cut => 2,
         }
     }
 
-    /// The one notice for several videos.
+    /// The one notice for several videos, or pictures.
     fn said_of(kind: usize, n: u64) -> String {
         match kind {
             0 => tn(
@@ -236,6 +247,13 @@ impl What {
                 n,
                 "{n} video can't be played on this computer. Point at its tile in the media bin to see why.",
                 "{n} videos can't be played on this computer. Point at their tiles in the media bin to see why.",
+                &[],
+            ),
+            2 => tn(
+                "notices.picture.many_cut",
+                n,
+                "{n} picture looks cut off, as when it wasn't copied whole. Its tile in the media bin is marked.",
+                "{n} pictures look cut off, as when they weren't copied whole. Their tiles in the media bin are marked.",
                 &[],
             ),
             _ => tn(
@@ -291,6 +309,8 @@ struct Kept {
     cant: Option<Cant>,
     #[serde(default)]
     silent: bool,
+    #[serde(default)]
+    cut: bool,
     /// How fast it decodes, once measured; `measured` with none is one that can't be.
     #[serde(default)]
     speed: Option<f64>,
@@ -325,13 +345,15 @@ impl Kept {
             slow: self.cant.is_none() && self.behind.unwrap_or(self.speed.is_some_and(|speed| speed < SLOW_BELOW)),
             easier: None,
             silent: self.cant.is_none() && self.silent,
+            cut: self.cut,
         }
     }
 
     fn wrong(&self) -> Vec<What> {
         let marks = self.marks();
         let cant = marks.cant.map(What::Cant);
-        cant.into_iter().chain(marks.silent.then_some(What::Silent)).collect()
+        let silent = marks.silent.then_some(What::Silent);
+        cant.into_iter().chain(silent).chain(marks.cut.then_some(What::Cut)).collect()
     }
 }
 
@@ -356,9 +378,9 @@ impl Saved {
         for kept in &mut self.videos {
             // One with something wrong is always tried again: the system may have learnt to play it
             // since, and an earlier version may have blamed it for a bad moment of the computer's.
-            kept.anew |= self.with != with || kept.cant.is_some() || kept.silent;
+            kept.anew |= self.with != with || kept.cant.is_some() || kept.silent || kept.cut;
             kept.holds = !kept.anew;
-            (kept.cant, kept.silent) = (None, false);
+            (kept.cant, kept.silent, kept.cut) = (None, false, false);
             // And a slow one is measured again.
             kept.measured &= kept.speed.is_none_or(|speed| speed >= SLOW_BELOW);
         }
@@ -468,8 +490,10 @@ enum Ask {
 enum Found {
     /// Nothing can be said of a video: it is marked with nothing, and nobody waits for its check.
     Unknown(PathBuf),
-    /// What is so of a video now.
+    /// What is so of a video, or a picture, now.
     Video { path: PathBuf, marks: Marks },
+    /// A picture that was cut short is whole now: what was read of it was a part.
+    Whole(PathBuf),
     /// What is to be told now, of all that was waiting: several are told together.
     Tell(Vec<(PathBuf, What)>),
 }
@@ -609,6 +633,7 @@ impl Worker {
                         stamp,
                         cant: None,
                         silent: false,
+                        cut: false,
                         speed: None,
                         measured: false,
                         behind: Some(behind),
@@ -658,9 +683,9 @@ impl Worker {
         self.new.iter().position(|job| !plays || self.whatever_plays(job))
     }
 
-    /// Whether a file is looked at though a video plays.
+    /// Whether a file is looked at though a video plays. (A picture's costs nothing: a few bytes.)
     fn whatever_plays(&self, job: &Job) -> bool {
-        job.asked || (!job.library && self.no_picture.contains(&job.path))
+        job.asked || (!job.library && (self.no_picture.contains(&job.path) || !crate::media::is_video(&job.path)))
     }
 
     /// Does the most pressing thing there is to do; false when there is nothing now.
@@ -734,6 +759,9 @@ impl Worker {
             self.watch(&kept, job);
             return;
         }
+        if !crate::media::is_video(&job.path) {
+            return self.look_at_picture(job, stamp);
+        }
         let stop = match (job.library, self.whatever_plays(&job)) {
             (true, _) => &self.flags.stop,
             (false, true) => &self.flags.quit,
@@ -793,6 +821,7 @@ impl Worker {
             stamp,
             cant,
             silent,
+            cut: false,
             speed: None,
             measured: false,
             behind: before.as_ref().and_then(|kept| kept.behind),
@@ -809,6 +838,46 @@ impl Worker {
             // It plays, and is still being written: looked at again when it is whole.
             self.look_again(job, None);
         }
+    }
+
+    /// Looks whether a picture's file is cut short. One still being copied looks the same: it counts only
+    /// once the file has stopped changing.
+    fn look_at_picture(&mut self, job: Job, stamp: Stamp) {
+        let cut = crate::picture_reading::cut_short(&job.path);
+        let same = Stamp::of(&job.path) == Some(stamp);
+        if cut && job.was != Some(stamp) && (!same || fresh(&job.path)) {
+            return self.look_again(job, Some(stamp));
+        }
+        let before = self.kept.remove(&job.path);
+        if !cut {
+            self.changed |= before.is_some();
+            for untold in &mut self.untold {
+                untold.retain(|(path, _)| *path != job.path);
+            }
+            self.say(Found::Video { path: job.path.clone(), marks: Marks::default() });
+            if job.was.is_some() || before.is_some_and(|kept| kept.cut) {
+                self.say(Found::Whole(job.path));
+            }
+            return;
+        }
+        crate::applog::event("video check", &format!("{} is cut short", job.path.display()));
+        let kept = Kept {
+            path: job.path.clone(),
+            stamp,
+            cant: None,
+            silent: false,
+            cut,
+            speed: None,
+            measured: true,
+            behind: None,
+            told: before.filter(|kept| kept.stamp == stamp).map(|kept| kept.told).unwrap_or_default(),
+            anew: false,
+            holds: true,
+            ffmpeg: String::new(),
+            used: true,
+        };
+        self.found_of(&kept, job.library);
+        self.watch(&kept, job);
     }
 
     /// Keeps what was found of a video, and tells the window: what is so, and what is new to tell.
@@ -842,7 +911,7 @@ impl Worker {
     /// Goes on looking whether a file that seemed damaged has changed (a copy over a network can
     /// stand still for longer than it was waited for), or the app is let open one it wasn't.
     fn watch(&mut self, kept: &Kept, job: Job) {
-        if matches!(kept.cant, Some(Cant::Unreadable | Cant::OnlySound | Cant::NotAllowed { .. })) {
+        if kept.cut || matches!(kept.cant, Some(Cant::Unreadable | Cant::OnlySound | Cant::NotAllowed { .. })) {
             self.look_again(Job { asked: false, ..job }, None);
         }
     }
@@ -1068,20 +1137,20 @@ impl Checks {
     /// Says what is to be told: one video by its name, several of a kind as one notice with how
     /// many.
     fn tell(&mut self, telling: &[(PathBuf, What)], notices: &mut crate::notices::Notices) {
-        for kind in 0..2 {
+        for kind in 0..3 {
             let of_kind: Vec<&(PathBuf, What)> = telling.iter().filter(|(_, what)| what.kind() == kind).collect();
             let said = match of_kind.as_slice() {
                 [] => continue,
                 [(path, what)] => {
                     let said = what.said(&name_of(path));
-                    if kind == 0 {
+                    if kind != 1 {
                         self.said.insert(path.clone(), said.clone());
                     }
                     said
                 }
                 many => What::said_of(kind, many.len() as u64),
             };
-            if kind == 0 { notices.trouble(said) } else { notices.warning(said) }
+            if kind == 1 { notices.warning(said) } else { notices.trouble(said) }
         }
     }
 }
@@ -1132,7 +1201,8 @@ fn in_boxes<'a>(objects: impl IntoIterator<Item = &'a sp_model::Object>) -> impl
 
 impl crate::App {
     /// Every video the library names: the media bin's, and those in boxes on slides, themes,
-    /// props and stage layouts. One whose file is known to be away is left out until it is back.
+    /// props and stage layouts. One whose file is known to be away is left out until it is back. And the
+    /// bin's pictures whose files can say that they are cut short, once they have been read or refused.
     fn videos_named(&mut self) -> Vec<PathBuf> {
         let Some(running) = self.running.as_ref() else { return Vec::new() };
         let state = &running.home_state;
@@ -1141,7 +1211,13 @@ impl crate::App {
             .show
             .media()
             .iter()
-            .filter(|item| item.ndi.is_none() && crate::media::is_video(&item.path) && !away(item.id))
+            .filter(|item| {
+                let picture = || {
+                    let refused = state.media_unavailable.get(&item.id) == Some(&crate::media::Unavailable::Unreadable);
+                    crate::media::says_if_cut(&item.path) && (self.bin_pictures.small(item.id).is_some() || refused)
+                };
+                item.ndi.is_none() && (crate::media::is_video(&item.path) && !away(item.id) || picture())
+            })
             .map(|item| item.path.clone())
             .collect();
         let (version, songs) = &mut self.media_check.songs;
@@ -1232,7 +1308,7 @@ impl crate::App {
             match found {
                 Found::Video { path, marks } => {
                     state.videos_checked.insert(path.clone());
-                    if marks.cant.is_none() {
+                    if marks.cant.is_none() && !marks.cut {
                         // It plays: a notice that said it can't goes, and a tile that couldn't
                         // show its picture (the file was still being copied) tries again.
                         if let Some(said) = self.media_check.said.remove(&path) {
@@ -1240,6 +1316,7 @@ impl crate::App {
                         }
                         let unread = self.show.media().iter().find(|item| {
                             item.path == path
+                                && crate::media::is_video(&path)
                                 && state.media_unavailable.get(&item.id) == Some(&crate::media::Unavailable::Unreadable)
                         });
                         // Once: read and refused again, it is let be.
@@ -1264,7 +1341,23 @@ impl crate::App {
                     state.video_checks.remove(&path);
                     state.videos_checked.insert(path);
                 }
-                Found::Tell(told) => self.media_check.tell(&told, &mut state.notices),
+                Found::Whole(path) => {
+                    if let Some(item) = self.show.media().iter().find(|item| item.path == path) {
+                        self.bin_pictures.read(item.id, &path);
+                    }
+                }
+                Found::Tell(mut told) => {
+                    // A picture of which nothing can be drawn has a notice of its own: it can't be read.
+                    told.retain(|(path, what)| {
+                        *what != What::Cut
+                            || !self
+                                .show
+                                .media()
+                                .iter()
+                                .any(|item| item.path == *path && state.media_unavailable.contains_key(&item.id))
+                    });
+                    self.media_check.tell(&told, &mut state.notices);
+                }
             }
         }
         if let Some(running) = self.running.as_ref() {
@@ -1377,7 +1470,7 @@ mod tests {
     fn last_marks(found: &[Found]) -> Marks {
         let of = |found: &Found| match found {
             Found::Video { marks, .. } => Some(marks.clone()),
-            Found::Tell(_) | Found::Unknown(_) => None,
+            Found::Tell(_) | Found::Unknown(_) | Found::Whole(_) => None,
         };
         found.iter().rev().find_map(of).unwrap_or_default()
     }
@@ -1387,7 +1480,7 @@ mod tests {
             .iter()
             .flat_map(|found| match found {
                 Found::Tell(told) => told.iter().map(|(_, what)| what.clone()).collect(),
-                Found::Video { .. } | Found::Unknown(_) => Vec::new(),
+                Found::Video { .. } | Found::Unknown(_) | Found::Whole(_) => Vec::new(),
             })
             .collect()
     }
@@ -1636,6 +1729,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A picture cut short is marked and told of once its file is quiet; whole again, it is read again.
+    #[test]
+    fn a_picture_cut_short_is_marked_until_it_is_whole() {
+        let dir = folder("cut-picture");
+        let picture = dir.join("photo.png");
+        image::RgbImage::from_fn(200, 100, |x, y| image::Rgb([x as u8, y as u8, (x * y) as u8]))
+            .save(&picture)
+            .unwrap();
+        let whole = std::fs::read(&picture).unwrap();
+        std::fs::write(&picture, &whole[..whole.len() / 2]).unwrap();
+        let checked = |_: &Path, _: &AtomicBool| -> Check { panic!("a picture isn't checked as a video") };
+        let run = Run::new(tools(checked, 9.0), None);
+        run.new_file(&picture);
+        // The rest is on its way, for all anyone can tell: nothing is said of it yet.
+        assert!(run.all(QUIET).is_empty());
+        let found = run.all(SETTLE + QUIET);
+        assert!(last_marks(&found).cut, "{found:?}");
+        assert_eq!(last_marks(&found).cant, None, "it is shown all the same");
+        assert_eq!(told(&found), [What::Cut]);
+        std::fs::write(&picture, &whole).unwrap();
+        run.asks.send(Ask::Now(picture.clone())).expect("asked");
+        let found = run.all(QUIET);
+        assert_eq!(last_marks(&found), Marks::default(), "{found:?}");
+        assert!(found.contains(&Found::Whole(picture)), "{found:?}");
+        run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn what_was_found_holds_for_this_computer_and_this_app_only() {
         let kept = |cant| Kept {
@@ -1643,6 +1764,7 @@ mod tests {
             stamp: Stamp { len: 1, changed: 2 },
             cant,
             silent: false,
+            cut: false,
             speed: Some(4.0),
             measured: true,
             behind: None,
