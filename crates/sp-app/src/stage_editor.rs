@@ -325,10 +325,15 @@ pub fn list(
                 }
                 if renaming && let Some((_, typed)) = state.stage_rename.as_mut() {
                     let look = crate::studio::list_name_look(TEXT);
-                    let field = crate::studio::rename_field_at(ui, typed, &look, places.name, places.name_right);
-                    if std::mem::take(&mut state.stage_rename_started) {
-                        field.request_focus();
-                    }
+                    let field = crate::studio::rename_field_at(
+                        ui,
+                        "stage layout",
+                        std::mem::take(&mut state.stage_rename_started),
+                        typed,
+                        &look,
+                        places.name,
+                        places.name_right,
+                    );
                     let (enter, escape) =
                         ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
                     if escape {

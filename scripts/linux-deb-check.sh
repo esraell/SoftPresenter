@@ -55,7 +55,7 @@ trap finish EXIT
 ok() { echo "ok: $*"; }
 
 # The files: the program and its links, FFmpeg, the helper, the backgrounds through their link,
-# the menu entry, the icon and the AppStream file.
+# the menu entry, the icon, the AppStream file and the Stream Deck's rule.
 [ "$(readlink -f /usr/bin/sp)" = "$lib/softpresenter" ] || fail "/usr/bin/sp doesn't lead to $lib/softpresenter"
 [ "$(readlink -f /usr/bin/softpresenter)" = "$lib/softpresenter" ] || fail "/usr/bin/softpresenter doesn't lead to the program"
 for program in softpresenter softpresenter-mirror ffmpeg ffprobe; do
@@ -67,6 +67,9 @@ for file in /usr/share/applications/softpresenter.desktop /usr/share/icons/hicol
     /usr/share/man/man1/sp.1.gz /usr/share/doc/softpresenter/copyright; do
     [ -f "$file" ] || fail "$file isn't there"
 done
+rule=70-softpresenter-streamdeck.rules
+cmp -s "/usr/lib/udev/rules.d/$rule" "$here/packaging/linux/udev/$rule" ||
+    fail "/usr/lib/udev/rules.d/$rule isn't the Stream Deck's rule (packaging/linux/udev/$rule)"
 ok "the package's files are in place"
 
 # apt's source for SoftPresenter's repository, which the package wrote as it installed

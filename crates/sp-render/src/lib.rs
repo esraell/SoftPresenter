@@ -9,6 +9,7 @@ mod edit;
 mod fade_blend;
 mod fonts;
 mod gpu;
+mod lost;
 mod picture;
 mod pictures;
 mod scene;
@@ -23,9 +24,10 @@ pub use edit::{CaretLine, TextLine, TextPlace, text_place};
 pub use fade_blend::{FadeBlend, Weights, blend_weights};
 pub use fonts::{Fonts, bundled_regular, copy_large_fonts_into_caches};
 pub use gpu::{
-    CachedSide, MovingPicture, OverContent, PaintError, Painter, Pixels, early_stages_on_processor,
-    moving_textures_made, read_pixels, read_pixels_gently, target_texture, target_texture_for,
+    CachedSide, MovingPicture, OverContent, PaintError, Painter, Pixels, Turn, early_stages_on_processor,
+    forget_frame_textures, moving_textures_made, read_pixels, read_pixels_gently, target_texture, target_texture_for,
 };
+pub use lost::{device_lost, drawing, panic_is_the_loss, set_device_lost, unless_lost};
 pub use picture::{Picture, PixelOrder};
 pub use pictures::{MIRROR_SOURCE, forget_mirror, keep_mirror, mirror_quiet, set_mirror_receiving, show_mirror};
 pub use pictures::{

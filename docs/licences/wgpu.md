@@ -26,8 +26,13 @@ them.
 source and the list of changes. In short: the compiler of Intel's older Mac graphics aborts on
 a line wgpu writes into every compute shader for Metal (how many threads a workgroup has), so
 on such a Mac no graphics device could be made and the app did not start. For Intel's graphics
-on a Mac the copies leave the line out and give Metal the same number another way. Nothing
-changes for any other graphics.
+on a Mac the copies leave the line out and give Metal the same number another way. That
+changes nothing for any other graphics.
 
-wgpu has the fault as its issue 5827, with a fix proposed; when a version with a fix is out,
+The copy of `wgpu-hal` also has changes to the OpenGL layer on Windows, and one to the Vulkan
+layer: a window's picture that comes over a second late is asked for again, where the published
+crate takes the graphics device for lost (wgpu's issue 9029, mended in its pull request 11000,
+which no release has yet).
+
+wgpu has the first fault as its issue 5827, with a fix proposed; when a version with a fix is out,
 SoftPresenter moves to it and the copies go.

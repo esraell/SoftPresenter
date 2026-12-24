@@ -470,6 +470,31 @@ pub(crate) struct PacksAsked {
     alone: bool,
 }
 
+/// What `song import` was asked, before what its files are is known.
+struct SongImport {
+    options: crate::one_step_cli::ImportOptions,
+    to: crate::SongsTo,
+    /// Where the songs go, in words for the reply.
+    into_words: String,
+    asked: crate::coming_in::Asked,
+}
+
+/// The songs of a `song import` still to be read, and what the reply is made from.
+struct SongsToRead {
+    paths: Vec<std::path::PathBuf>,
+    to: crate::SongsTo,
+    done: crate::Imported,
+    place: Option<crate::one_step_cli::ImportPlace>,
+    into_words: String,
+    asked: crate::coming_in::Asked,
+}
+
+/// How a `song import` goes on once what its files are is known.
+enum Started {
+    Done(Reply),
+    Reading(Box<SongsToRead>),
+}
+
 impl PacksAsked {
     fn is_empty(&self) -> bool {
         self.done.is_empty() && self.going.is_empty()
@@ -542,6 +567,16 @@ impl Reply {
 
     pub(crate) fn warn(&mut self, warning: Warning, text: impl Into<String>) {
         self.warnings.push(Warned { code: warning.word().to_owned(), text: text.into() });
+    }
+
+    /// Says that what the command changed holds in the app but isn't on the disk, and why: a script
+    /// must be able to tell, and must not make the change again (`data.applied`).
+    pub(crate) fn not_saved(&mut self, why: impl Into<String>) {
+        let why = why.into();
+        self.text.push('\n');
+        self.text.push_str(&why);
+        self.warn(Warning::NotSaved, why);
+        self.put("applied", serde_json::json!(true));
     }
 
     /// Puts `value` under `key` in `data`, when `data` is nothing yet or an object (a list's
@@ -1593,6 +1628,19 @@ pub(crate) struct MixerReply {
     send: Box<dyn FnOnce(Reply)>,
 }
 
+/// The reply to a change of the live values' sources or the outputs, held until the thread that
+/// saves them is done, so it can say if it couldn't, or until [`SAVE_WAIT`] is up.
+pub(crate) struct SavingReply {
+    saving: Vec<crate::gear::here::Saving>,
+    until: Instant,
+    reply: Reply,
+    send: Box<dyn FnOnce(Reply)>,
+}
+
+/// How long such a reply waits: a save takes a few milliseconds, but a network folder may never
+/// answer.
+const SAVE_WAIT: Duration = Duration::from_secs(5);
+
 /// A media show reply waiting for the capture thread to start giving pictures or report a failure.
 pub(crate) struct CaptureReply {
     item: sp_model::Uuid,
@@ -1733,6 +1781,9 @@ fn reply_json(mut reply: Reply) -> String {
     // Scripts read the replies: in English whatever language the window speaks, even where a
     // reply repeats what the window said.
     reply.text = crate::i18n::english_of(&reply.text);
+    for warning in &mut reply.warnings {
+        warning.text = crate::i18n::english_of(&warning.text);
+    }
     serde_json::to_string(&reply).unwrap_or_default()
 }
 
@@ -1877,6 +1928,7 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
     } else {
         args
     };
+    let asked = Instant::now();
     // Help needs no app: it is printed here; `help COMMAND` prints that command's lines.
     let reply = if args.first().is_none_or(|w| w.eq_ignore_ascii_case("help")) {
         match args.get(1) {
@@ -1913,6 +1965,7 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
     };
     // `--wait`: a job the app does in the background (a song pack with videos) is waited for, and
     // its own reply printed.
+    let mut waiting = Waited { asked, said: Some(reply.text.clone()) };
     let waits = wait || reply.data.get("wait").and_then(serde_json::Value::as_bool) == Some(true);
     let jobs: Vec<u64> = reply
         .data
@@ -1922,11 +1975,13 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
         .unwrap_or_default();
     let reply = match reply.data.get("job").and_then(serde_json::Value::as_u64) {
         // Several song packs in one command: every one is waited for.
-        _ if waits && !jobs.is_empty() => all_done(&reply, jobs.into_iter().map(|job| (job, job_done(job))).collect()),
+        _ if waits && !jobs.is_empty() => {
+            all_done(&reply, jobs.into_iter().map(|job| (job, job_done(job, &mut waiting))).collect())
+        }
         // A reply may ask to be waited for without --wait: a Bible file installed from the
         // command line answers with what came in, as it did before it was read in the
         // background.
-        Some(job) if waits && reply.ok => job_done(job),
+        Some(job) if waits && reply.ok => job_done(job, &mut waiting),
         _ => reply,
     };
     // A command that did what it was asked always says so.
@@ -1968,14 +2023,38 @@ pub(crate) fn unsent(problem: String) -> Reply {
     Reply::refused(code, problem)
 }
 
+/// A wait for the app's jobs: since when, and what is said once it takes long.
+struct Waited {
+    asked: Instant,
+    said: Option<String>,
+}
+
+impl Waited {
+    /// How long `sp` waits before it says what it waits for.
+    const SILENT: Duration = Duration::from_secs(12);
+
+    /// How many seconds the app is asked to wait at most: it is said first, once it is time.
+    fn next(&mut self) -> f64 {
+        let left = Self::SILENT.saturating_sub(self.asked.elapsed()).as_secs_f64();
+        if left > 0.0 && self.said.is_some() {
+            return left;
+        }
+        // On the error output, so what a script reads stays the one reply.
+        if let Some(said) = self.said.take().filter(|said| !said.trim().is_empty()) {
+            say_err!("{said}");
+        }
+        until::MOST
+    }
+}
+
 /// Waits until the app's job is done, and gives how it went.
-fn job_done(job: u64) -> Reply {
+fn job_done(job: u64, waiting: &mut Waited) -> Reply {
     // One request the app answers when the job is done (`until job N`), asked again while it goes
     // on. An app from before `until` answers with no job in its reply, and is asked about the job
     // as before, less and less often.
-    let until = format!("until job {job} --timeout {}", until::MOST);
-    let until: Vec<String> = until.split(' ').map(str::to_owned).collect();
     loop {
+        let until = format!("until job {job} --timeout {}", waiting.next());
+        let until: Vec<String> = until.split(' ').map(str::to_owned).collect();
         match send(&until) {
             Ok(now) if now.data.get("job").is_none() => break poll_job(job),
             Ok(now) if now.code.as_deref() == Some(Code::Timeout.word()) => {}
@@ -2176,10 +2255,11 @@ pub fn only_reads(args: &[String]) -> bool {
 
 /// Whether a command asks for the operator's window to be drawn again once it is done: as its row
 /// says (`touches` holds `Redraw`). A command that is no row does. Those that don't change nothing
-/// the window shows: the help, `status`, a job's progress, the lists, a search, the displays, the
+/// the window shows: all that only read (but `songs find`, whose search the window shows), the
 /// sound desk and the switcher, the live values and the outputs. A drawing asked for by one of
 /// them would show nothing new, at the cost of the window's work each time a script, a page or
-/// `sp --wait` asks. A notice the screens give after a command is drawn all the same
+/// `sp --wait` asks. A notice given while one is carried out (a song's file found changed) is drawn
+/// all the same (`App::control`), as is one the screens give after it
 /// (`sync_screens_and_show_notices`).
 pub(crate) fn redraws_after(args: &[String]) -> bool {
     if args.first().is_none_or(String::is_empty) {
@@ -2187,6 +2267,19 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
     }
     crate::commands::resolve::resolve(args)
         .is_none_or(|parsed| parsed.spec.touches.contains(&crate::commands::catalog::Part::Redraw))
+}
+
+/// Asks for the window to be drawn after a command that has it drawn ([`redraws_after`]), and after
+/// any other that gave a notice: `said` is the notices' mark as it began.
+fn draw_after(
+    window: &crate::repaints::HomeWindow,
+    args: &[String],
+    said: Option<u64>,
+    notices: &crate::notices::Notices,
+) {
+    if redraws_after(args) || Some(notices.mark()) != said {
+        window.request_redraw();
+    }
 }
 
 /// A command's words as the log shows them. A secret (the key given to `voxlive connect`, the
@@ -3614,6 +3707,7 @@ impl crate::App {
     pub(crate) fn control(&mut self, el: &dyn Host, args: &[String]) -> Reply {
         self.refresh_playlist_song_titles();
         let held_before = self.held_songs.clone();
+        let said = self.running.as_ref().map(|running| running.home_state.notices.mark());
         self.last_job = None;
         self.packs_asked = PacksAsked::default();
         self.audio_reply_due = None;
@@ -3621,6 +3715,7 @@ impl crate::App {
         self.mixer_reply_due = None;
         self.source_test_due = None;
         self.output_test_due = None;
+        self.saves_due.clear();
         self.adding_reply_due = None;
         forget_noted();
         self.bringing.reply_due = None;
@@ -3799,10 +3894,8 @@ impl crate::App {
         };
         self.refresh_playlist_song_titles();
         // A command that changes nothing the window shows doesn't have it drawn again for nothing.
-        if redraws_after(args)
-            && let Some(running) = self.running.as_ref()
-        {
-            running.home_window.request_redraw();
+        if let Some(running) = self.running.as_ref() {
+            draw_after(&running.home_window, args, said, &running.home_state.notices);
         }
         // A change that couldn't be saved, because the song's file changed outside the app, is
         // said.
@@ -3823,16 +3916,11 @@ impl crate::App {
         }
         std::mem::take(&mut self.packs_asked).add_to(&mut reply);
         for at in self.held_songs.iter().filter(|at| !held_before.contains(at)) {
-            // The change is made in the app but not saved: a script must be able to tell, and
-            // must not make it again (`data.applied`).
             let title = self.show.presentations().get(*at).map_or("The song", |song| song.title.as_str());
             let said = format!(
                 "Not saved: {title}'s file was changed outside SoftPresenter. sp song reload {title} --now takes the file's version; sp song keep {title} saves this one."
             );
-            reply.text.push('\n');
-            reply.text.push_str(&said);
-            reply.warn(Warning::NotSaved, said);
-            reply.put("applied", serde_json::json!(true));
+            reply.not_saved(said);
         }
         // What it made, changed or removed, each with its new revision (`revs`).
         if let Some(before) = before.filter(|_| reply.ok) {
@@ -4562,6 +4650,41 @@ impl crate::App {
             }
         }
         self.held_mixer.iter().map(|held| held.until.min(now + Duration::from_millis(40))).min()
+    }
+
+    /// Holds the reply to a change until it is saved (`answer_saving`).
+    pub(crate) fn hold_saving_reply(
+        &mut self,
+        saving: Vec<crate::gear::here::Saving>,
+        reply: Reply,
+        send: impl FnOnce(Reply) + 'static,
+    ) {
+        let until = Instant::now() + SAVE_WAIT;
+        self.held_saving.push(SavingReply { saving, until, reply, send: Box::new(send) });
+    }
+
+    /// Sends each reply held for a save that is done, or whose wait is up, saying so if what was
+    /// changed isn't on the disk. Says when to look again: the thread that saves wakes the app
+    /// before that, as a rule.
+    pub(crate) fn answer_saving(&mut self, quitting: bool) -> Option<Instant> {
+        let now = Instant::now();
+        for mut held in std::mem::take(&mut self.held_saving) {
+            let done: Vec<_> = held.saving.iter().map(crate::gear::here::Saving::done).collect();
+            let waits = done.iter().any(Option::is_none);
+            if waits && !quitting && now < held.until {
+                self.held_saving.push(held);
+                continue;
+            }
+            if waits {
+                held.reply.not_saved(crate::i18n::t(
+                    "notices.save.not_yet",
+                    "The change is made, but it isn't saved yet: the disk is slow to answer.",
+                ));
+            }
+            done.into_iter().flatten().filter_map(Result::err).for_each(|why| held.reply.not_saved(why));
+            (held.send)(held.reply);
+        }
+        self.held_saving.iter().map(|held| held.until).min()
     }
 
     pub(crate) fn answer_capture(&mut self, quitting: bool) -> Option<Instant> {
@@ -5831,7 +5954,9 @@ impl crate::App {
                 })?;
                 let late =
                     Reply::done("The sample backgrounds are still being copied. They go in as soon as they have been.");
-                self.bringing.reply_due = Some(crate::bringing::Due { job, page_waits: true, late: late.clone() });
+                let at_quit = Reply::failed("SoftPresenter is quitting, so the sample backgrounds didn't go in.");
+                self.bringing.reply_due =
+                    Some(crate::bringing::Due { job, page_waits: true, late: late.clone(), at_quit });
                 Ok(late)
             }
             // `media --ids`: each with its id too (`#ID` names it) and whether it is a picture,
@@ -6389,9 +6514,6 @@ impl crate::App {
                 let mut asked = PacksAsked::default();
                 let mut any_in = false;
                 for path in packs {
-                    if !path.is_file() {
-                        return Err(format!("There is no file {}.", path.display()));
-                    }
                     let before = self.last_job.take();
                     let said = self.open_pack(path, Some(same), library).said();
                     let came_in = said.is_ok();
@@ -6422,56 +6544,106 @@ impl crate::App {
                     return Ok(Reply::done(""));
                 }
                 let to = crate::SongsTo { deck_as, text_mode, by_command: true, ..crate::SongsTo::default() };
-                let (to, place) = if options.any() { self.import_into(&paths, &options, to)? } else { (to, None) };
-                let (songs, done) = self.start_decks(&paths, &to);
-                if songs.is_empty() {
-                    self.say_imported(&done);
-                    return self.import_reply(&done, place, &into_words);
-                }
-                // Read on a thread of their own; the reply waits for them (`bringing`), and when
-                // that takes long, `sp` waits for the job.
-                let mut asked = std::mem::take(&mut self.packs_asked);
-                let packs = asked.clone();
-                let before = self.last_job.take();
-                let number = self.start_job();
-                self.last_job = before;
-                let job = self.read_songs(songs, to, done, move |app, job, mut done| {
-                    let before = done.before.take();
-                    let mut result = app.import_reply(&done, place, &into_words);
-                    if let (Ok(reply), Some(before)) = (&mut result, before) {
-                        app.name_changes(before, reply);
-                    }
-                    let said = result.as_ref().map(|reply| reply.text.clone()).map_err(Clone::clone);
-                    app.finish_job(Some(number), said);
-                    // (Not to be said twice: the import has said in the window how it went.)
-                    if app.bringing.is_waited_for(job) {
-                        let mut reply = result.unwrap_or_else(|why| refusal_of(why, "song"));
-                        packs.add_to(&mut reply);
-                        app.answer_brought(job, Ok(reply));
-                    }
-                });
-                let reading = "The songs are still being read; they come in when they have been.";
-                let run = &self.run_word;
-                let late = if asked.is_empty() {
-                    Reply::with(
-                        format!("{reading} (job {number}; sp job {number} says how it went)"),
-                        serde_json::json!({ "job": number, "run": run, "wait": true }),
-                    )
-                } else {
-                    asked.going.push(reading.to_owned());
-                    asked.jobs.push(number);
-                    let mut late = Reply::with("", serde_json::json!({ "run": run }));
-                    asked.alone = true;
-                    asked.add_to(&mut late);
-                    late
-                };
-                self.last_job = None;
-                self.bringing.reply_due =
-                    Some(crate::bringing::Due { job, page_waits: true, late: late.clone() });
-                Ok(late)
+                self.import_songs_asked(paths, SongImport { options, to, into_words, asked: self.as_asked() })
             }
             _ => Err("song new TITLE [FILE.txt], song import FILE…, song text SONG [FILE], song reload [SONG], song keep SONG, or song delete SONG --yes"
                 .to_owned()),
+        }
+    }
+
+    /// `song import` of files and folders that are no song packs: what each is told by its name, or
+    /// by a thread when one may be a folder; then slides start to be made, and the songs are read.
+    fn import_songs_asked(&mut self, paths: Vec<std::path::PathBuf>, import: SongImport) -> Result<Reply, String> {
+        let ready = match crate::deck::told_by_names(&paths) {
+            Some(found) => match self.start_song_import(&found, import)? {
+                Started::Done(reply) => return Ok(reply),
+                Started::Reading(songs) => Ok(songs),
+            },
+            None => Err(import),
+        };
+        // Read on a thread of their own; the reply waits for them (`bringing`), and when that
+        // takes long, `sp` waits for the job.
+        let mut asked = std::mem::take(&mut self.packs_asked);
+        let packs = asked.clone();
+        let before = self.last_job.take();
+        let number = self.start_job();
+        self.last_job = before;
+        let job = match ready {
+            Ok(songs) => self.read_songs_asked(*songs, number, packs),
+            Err(import) => {
+                let names = crate::import_ahead::names_of(&paths);
+                let look = move |_: &std::sync::atomic::AtomicBool| crate::deck::look_at(paths);
+                self.bringing.start_songs(names, look, move |app, job, found| {
+                    match found.and_then(|found| app.start_song_import(&found, import)) {
+                        Ok(Started::Reading(songs)) => {
+                            let next = app.read_songs_asked(*songs, number, packs);
+                            app.bringing.goes_on_as(job, next);
+                        }
+                        Ok(Started::Done(reply)) => app.end_song_import(job, number, packs, Ok(reply)),
+                        Err(why) => app.end_song_import(job, number, packs, Err(why)),
+                    }
+                })
+            }
+        };
+        let reading = "The songs are still being read; they come in when they have been.";
+        let run = &self.run_word;
+        let late = if asked.is_empty() {
+            Reply::with(
+                format!("{reading} (job {number}; sp job {number} says how it went)"),
+                serde_json::json!({ "job": number, "run": run, "wait": true }),
+            )
+        } else {
+            asked.going.push(reading.to_owned());
+            asked.jobs.push(number);
+            let mut late = Reply::with("", serde_json::json!({ "run": run }));
+            asked.alone = true;
+            asked.add_to(&mut late);
+            late
+        };
+        self.last_job = None;
+        let at_quit = Reply::failed(crate::bringing::SONGS_AT_QUIT);
+        self.bringing.reply_due = Some(crate::bringing::Due { job, page_waits: true, late: late.clone(), at_quit });
+        Ok(late)
+    }
+
+    /// Starts making slides of what becomes slides. What is left to read, or, with nothing left,
+    /// the reply.
+    fn start_song_import(&mut self, found: &[crate::deck::Found], import: SongImport) -> Result<Started, String> {
+        let SongImport { options, to, into_words, asked } = import;
+        let (to, place) = if options.any() { self.import_into(found, &options, to)? } else { (to, None) };
+        let library = self.library_for(&to);
+        let (paths, done) = self.start_decks(found, &to, library);
+        if paths.is_empty() {
+            self.say_imported(&done);
+            return self.import_reply(&done, place, &into_words).map(Started::Done);
+        }
+        Ok(Started::Reading(Box::new(SongsToRead { paths, to, done, place, into_words, asked })))
+    }
+
+    /// Reads an import's songs for the job `number`; the reply says what came in. Gives the work's
+    /// number.
+    fn read_songs_asked(&mut self, songs: SongsToRead, number: u64, packs: PacksAsked) -> u64 {
+        let SongsToRead { paths, to, done, place, into_words, asked } = songs;
+        self.read_songs(paths, to, done, asked, move |app, job, mut done| {
+            let (before, cut_short) = (done.before.take(), done.cut_short.take());
+            let mut result = app.import_reply(&done, place, &into_words);
+            if let (Ok(reply), Some(before)) = (&mut result, before) {
+                app.name_changes(before, reply);
+            }
+            let result = cut_short.map_or(result, Err);
+            app.end_song_import(job, number, packs, result);
+        })
+    }
+
+    /// Ends the job `number` of a `song import`, and answers the command if its reply still waits
+    /// for the work `job`.
+    fn end_song_import(&mut self, job: u64, number: u64, packs: PacksAsked, result: Result<Reply, String>) {
+        self.finish_job(Some(number), result.as_ref().map(|reply| reply.text.clone()).map_err(Clone::clone));
+        // (Not to be said twice: the import has said in the window how it went.)
+        if self.bringing.is_waited_for(job) {
+            let mut reply = result.unwrap_or_else(|why| refusal_of(why, "song"));
+            packs.add_to(&mut reply);
+            self.answer_brought(job, Ok(reply));
         }
     }
 
@@ -7005,6 +7177,23 @@ mod tests {
         });
     }
 
+    /// A reply's warnings are read by scripts too: in English whatever the window speaks.
+    #[test]
+    fn a_replys_warnings_are_in_english_on_the_wire() {
+        let german = crate::i18n::Language::German;
+        let (said, wire) = crate::i18n::with_language(german, || {
+            let full = std::io::Error::other("test 7141");
+            let said = crate::whole_file::What::Outputs.not_saved(&full);
+            let mut reply = super::Reply::done("Done.");
+            reply.not_saved(&said);
+            (said, super::reply_json(reply))
+        });
+        assert!(said.starts_with("Die Ausgaben konnten nicht gespeichert werden"), "{said}");
+        let wire: serde_json::Value = serde_json::from_str(&wire).expect("a reply");
+        let text = wire["warnings"][0]["text"].as_str().expect("its text");
+        assert!(text.starts_with("Could not save the outputs: "), "{text}");
+    }
+
     #[test]
     fn media_show_timeout_reports_success_when_the_camera_stays_live() {
         use super::{Reply, capture_show_reply};
@@ -7512,19 +7701,19 @@ mod tests {
             ("help", false),
             ("status", false),
             ("songs", false),
-            ("slides", true),
+            ("slides", false),
             ("slide", true),
             ("object", true),
             ("playlists", false),
             ("libraries", false),
-            ("library", true),
-            ("playlist", true),
-            ("media", true),
-            ("backdrop", true),
-            ("media-playlist", true),
-            ("voxlive", true),
-            ("canva", true),
-            ("timelychurch", true),
+            ("library", false),
+            ("playlist", false),
+            ("media", false),
+            ("backdrop", false),
+            ("media-playlist", false),
+            ("voxlive", false),
+            ("canva", false),
+            ("timelychurch", false),
             ("themes", false),
             ("screens", false),
             ("timers", false),
@@ -7533,7 +7722,7 @@ mod tests {
             ("messages", false),
             ("props", false),
             ("macros", false),
-            ("audio", true),
+            ("audio", false),
             ("next", true),
             ("previous", true),
             ("prev", true),
@@ -7569,23 +7758,23 @@ mod tests {
             ("test", true),
             ("bibles", false),
             ("screen", true),
-            ("settings", true),
+            ("settings", false),
             ("groups", false),
             ("displays", false),
             ("decklink", false),
             ("theme", true),
-            ("version", true),
-            ("menu", true),
+            ("version", false),
+            ("menu", false),
             ("front", true),
-            ("remote", true),
-            ("room", true),
-            ("mirror", true),
-            ("notices", true),
-            ("reports", true),
-            ("catalog", true),
+            ("remote", false),
+            ("room", false),
+            ("mirror", false),
+            ("notices", false),
+            ("reports", false),
+            ("catalog", false),
             ("songbooks", false),
             ("songbook", true),
-            ("update", true),
+            ("update", false),
             ("mixer", false),
             ("atem", false),
             ("deck", false),
@@ -7612,9 +7801,9 @@ mod tests {
             ("value clear Score", false),
             ("songs find", true),
             ("songs FIND --import 1", true),
-            ("songs report 2026-01-01 2026-12-31", true),
+            ("songs report 2026-01-01 2026-12-31", false),
             ("next --aim 2", true),
-            ("media", true),
+            ("media", false),
             ("words hide", true),
             ("PICK", false),
             ("pick 3", true),
@@ -7623,6 +7812,16 @@ mod tests {
             ("video level", false),
             ("video level 80", true),
             ("video play --layer announcements", true),
+            ("Notices", false),
+            ("notices clear", true),
+            ("slides item 2 in Sunday --full", false),
+            ("bible text John 3:16", false),
+            ("bible John 3:16", true),
+            ("bible view", false),
+            ("bible view slides", true),
+            ("library tidy", false),
+            ("library tidy --apply", true),
+            ("mirror on", true),
             ("KEYS", false),
             ("keys set esc clear_slide", true),
             ("keys reset", true),
@@ -7641,6 +7840,26 @@ mod tests {
         ] {
             assert_eq!(super::redraws_after(&words(line)), redraws, "{line:?}");
         }
+    }
+
+    /// A notice given while a command only reads (a song's file found changed) has the window drawn all
+    /// the same; reading alone doesn't.
+    #[test]
+    fn a_notice_given_while_a_command_reads_has_the_window_drawn() {
+        use crate::notices::Notices;
+        let mut notices = Notices::default();
+        notices.trouble("From before.");
+        let drawn = |line: &str, said: Option<u64>, notices: &Notices| {
+            let window = crate::repaints::HomeWindow::none();
+            super::draw_after(&window, &line.split(' ').map(str::to_owned).collect::<Vec<_>>(), said, notices);
+            window.pass_due(std::time::Duration::ZERO).is_some()
+        };
+        let said = Some(notices.mark());
+        assert!(!drawn("slides Harbour", said, &notices));
+        assert!(drawn("notices clear", said, &notices));
+        notices.trouble("Harbour could not be read again.");
+        assert!(drawn("slides Harbour", said, &notices));
+        assert!(!drawn("slides Harbour", Some(notices.mark()), &notices));
     }
 
     /// Every first word the app carries out a command for starts a command when typed after

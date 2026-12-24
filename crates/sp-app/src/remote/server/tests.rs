@@ -25,6 +25,9 @@ struct Fake {
     /// Each command's `dry_run`, as passed on.
     dry_runs: Mutex<Vec<bool>>,
     refreshed: AtomicUsize,
+    /// Whether the app is busy when asked to publish: the answers, held.
+    hold_refresh: AtomicBool,
+    held_refresh: Mutex<Vec<oneshot::Sender<()>>>,
     drawn: AtomicUsize,
     versions_asked: Mutex<Vec<Option<Uuid>>>,
     /// Something is on the audience screens.
@@ -107,7 +110,13 @@ impl Backend for FakeBackend {
     fn refresh(&self) -> oneshot::Receiver<()> {
         self.0.refreshed.fetch_add(1, Ordering::AcqRel);
         let (reply, answer) = oneshot::channel();
-        let _ = reply.send(());
+        if self.0.hold_refresh.load(Ordering::Acquire) {
+            if let Ok(mut held) = self.0.held_refresh.lock() {
+                held.push(reply);
+            }
+        } else {
+            let _ = reply.send(());
+        }
         answer
     }
 
@@ -1344,11 +1353,13 @@ fn a_page_asks_for_parts_and_events_and_catches_up_on_the_events_it_missed() {
         );
         // It asks for one part and the slide events: a snapshot of that part, then the events.
         let subscribe = serde_json::json!({"type": "subscribe", "parts": ["now"], "events": ["slide.*"]});
+        assert!(engine.reads("bin"), "it named no parts: it reads them all");
         page.send(tungstenite::Message::text(subscribe.to_string())).await.expect("sent");
         let snapshot = next_json(&mut page).await;
         assert_eq!(snapshot["type"], "snapshot");
         assert_eq!(snapshot["parts"].as_object().unwrap().keys().collect::<Vec<_>>(), ["now"]);
         assert_eq!(snapshot["seq"], 2);
+        assert!(engine.reads("now") && !engine.reads("bin"), "the bin is made for nobody now");
         say("timer.zero", 2);
         say("slide.changed", 3);
         let event = next_json(&mut page).await;
@@ -1368,6 +1379,16 @@ fn a_page_asks_for_parts_and_events_and_catches_up_on_the_events_it_missed() {
         let bad = serde_json::json!({"type": "subscribe", "events": ["Slide changed"]});
         page.send(tungstenite::Message::text(bad.to_string())).await.expect("sent");
         assert_eq!(next_json(&mut page).await["type"], "error");
+        // A part nothing read meanwhile may be from long ago: the app publishes it anew first, until
+        // it has published it for a reader.
+        let refreshed = test.fake.refreshed.load(Ordering::Acquire);
+        for (parts, asked) in [(["now", "timers"], 0), (["now", "bin"], 1), (["now", "bin"], 1)] {
+            let subscribe = serde_json::json!({"type": "subscribe", "parts": parts, "events": ["slide.*"]});
+            page.send(tungstenite::Message::text(subscribe.to_string())).await.expect("sent");
+            assert_eq!(next_json(&mut page).await["type"], "snapshot");
+            assert_eq!(test.fake.refreshed.load(Ordering::Acquire), refreshed + asked, "{parts:?}");
+            engine.went_through(&crate::remote::state::SLOW_PARTS);
+        }
         (snapshot["epoch"].as_str().unwrap().to_owned(), change["version"].as_u64().unwrap(), 4)
     });
     // Away, it misses two slide events and a timer's; back, saying its seq, it is sent the parts
@@ -4448,6 +4469,26 @@ fn a_program_reads_the_state_over_http_and_another_sites_page_cant() {
         assert_eq!(body["value"]["words"], "Mercy");
     }
     assert_eq!(get("/api/v1/state/nothing", &[("Authorization", &bearer)]).status, 404);
+    // An output that has only just come on: nothing is published for it yet, and `now` and the rest may
+    // be hours old.
+    let output = engine.listen(&["now"], &[]);
+    for path in ["/api/v1/now", "/api/v1/state/live"] {
+        *test.shared.refreshed.blocking_lock() = None;
+        let refreshed = test.fake.refreshed.load(Ordering::Acquire);
+        get(path, &[("Authorization", &bearer)]);
+        assert_eq!(test.fake.refreshed.load(Ordering::Acquire) - refreshed, 1, "{path}");
+    }
+    // Once the app has published for it, which reads `now` alone: `now` is as it published it, and
+    // the bin, which is made for nobody then, is asked for anew.
+    engine.went_through(&[]);
+    for (path, anew) in [("/api/v1/now", 0), ("/api/v1/state/live", 0), ("/api/v1/state/bin", 1), ("/api/v1/state", 1)]
+    {
+        *test.shared.refreshed.blocking_lock() = None;
+        let refreshed = test.fake.refreshed.load(Ordering::Acquire);
+        get(path, &[("Authorization", &bearer)]);
+        assert_eq!(test.fake.refreshed.load(Ordering::Acquire) - refreshed, anew, "{path}");
+    }
+    drop(output);
     let head = ask("HEAD", "/api/v1/now", &[("Authorization", &bearer)]);
     assert_eq!((head.status, head.body.len()), (200, 0));
     // Only GET and HEAD: a preflight is refused with no Access-Control header.
@@ -4489,6 +4530,66 @@ fn a_program_reads_the_state_over_http_and_another_sites_page_cant() {
     assert_eq!(slowed.header("retry-after"), Some("1"));
 }
 
+/// The app is asked for what nothing read until now, and is busy: a second program that asks
+/// meanwhile, beside a page that has just begun to read it, waits for the same publish. It was told
+/// "No such part", or what was so hours ago. So with the bin, which seldom changes, and with `now`.
+#[test]
+fn a_program_that_asks_while_another_is_waiting_has_the_same_fresh_part() {
+    for part in ["bin", "now"] {
+        second_asker_has_what_the_first_asked_for(part);
+    }
+}
+
+fn second_asker_has_what_the_first_asked_for(part: &'static str) {
+    let test = start_test(&format!("api-two-askers-{part}"));
+    let path = format!("/api/v1/state/{part}");
+    let (code, _) = test.shared.open_pairing(Role::Read).expect("opened");
+    let bearer = format!("Bearer {}", test.paired_token(&code, "Overlay"));
+    let headers = [("Authorization", bearer.as_str())];
+    let (engine, fake) = (&test.shared.engine, &test.fake);
+    let _output = engine.listen(&["now"], &[]);
+    let _page = engine.subscribe();
+    let before = fake.refreshed.load(Ordering::Acquire);
+    fake.hold_refresh.store(true, Ordering::Release);
+    let asked = || async {
+        for _ in 0..2_000 {
+            if fake.refreshed.load(Ordering::Acquire) > before {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the app was never asked");
+    };
+    let (first, second, ()) = test.runtime.block_on(async {
+        tokio::join!(
+            test.http("GET", &path, &headers, b""),
+            async {
+                asked().await;
+                test.http("GET", &path, &headers, b"").await
+            },
+            async {
+                asked().await;
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                engine.publish([(part, r#"{"words":"Sky"}"#.to_owned())]);
+                fake.hold_refresh.store(false, Ordering::Release);
+                for reply in fake.held_refresh.lock().expect("kept").drain(..) {
+                    let _ = reply.send(());
+                }
+            }
+        )
+    });
+    for answer in [first, second] {
+        assert_eq!(answer.status, 200, "{part}: {}", answer.text());
+        assert_eq!(said(&answer)["value"]["words"], "Sky");
+    }
+    // Published for the page, it is kept up: nobody asks the app for it again.
+    engine.went_through(&["bin"]);
+    *test.shared.refreshed.blocking_lock() = None;
+    let before = fake.refreshed.load(Ordering::Acquire);
+    assert_eq!(test.runtime.block_on(test.http("GET", &path, &headers, b"")).status, 200);
+    assert_eq!(fake.refreshed.load(Ordering::Acquire), before);
+}
+
 #[test]
 fn a_program_follows_the_state_and_the_events_as_a_stream_and_takes_up_where_it_was() {
     let test = start_test("api-events");
@@ -4518,6 +4619,7 @@ fn a_program_follows_the_state_and_the_events_as_a_stream_and_takes_up_where_it_
         assert_eq!(snapshot["parts"].as_object().unwrap().keys().collect::<Vec<_>>(), ["now"]);
         assert_eq!(id, format!("{}.{}.1", snapshot["epoch"].as_str().unwrap(), snapshot["version"]));
         assert_eq!(test.shared.pages().len(), 1, "it is a page connected");
+        assert!(engine.reads("now") && !engine.reads("bin"), "it reads what it asked for");
         // A change, then the events it asked for, and only those.
         publish(2);
         let (kind, _, change) = events.next().await.expect("a change");

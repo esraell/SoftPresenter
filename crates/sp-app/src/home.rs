@@ -312,9 +312,9 @@ pub struct HomeState {
     /// The New Song sheet while it is open, and a song it asked to be made.
     pub new_song_sheet: Option<NewSong>,
     pub new_song_request: Option<NewSong>,
-    /// The song's title while it is being retyped in the heading, and the title just typed,
-    /// with the song's place, for the app to take.
-    pub renaming_song: Option<String>,
+    /// The song's title while it is being retyped in the heading, with the song's id, and the title
+    /// just typed, with the song's place, for the app to take.
+    pub renaming_song: Option<(sp_model::Uuid, String)>,
     pub pending_title: Option<(usize, String)>,
     /// The group being renamed in the editor's slide list (its place in the song) and the name
     /// as typed; and a name just typed, with the song's and group's places, for the app to take.
@@ -747,6 +747,13 @@ pub struct HomeState {
     pub prop_pictures: crate::placing::PropPictures,
     /// The pictures still being copied as the app quit, by name.
     pub pictures_lost: Vec<String>,
+    /// The imports with some of their songs in and others to come, in the words the next start says of
+    /// them if the app never gets to quit.
+    pub songs_coming: Vec<String>,
+    /// The free songbooks of which only some songs are in the library (`Prefs::songbooks_part_in`).
+    pub songbooks_part_in: Vec<String>,
+    /// The song packs of which only some songs are in the library (`Prefs::packs_part_in`).
+    pub packs_part_in: Vec<crate::service::PackPartIn>,
     /// A view asked for from the menu bar: 0 Show, 1 Edit, 2 Bible, 3 Themes. The toolbar
     /// takes it as if its tab had been clicked.
     pub view_request: Option<usize>,
@@ -817,8 +824,8 @@ pub struct HomeState {
     pub screen_status: Vec<(String, bool)>,
     /// The screen chosen in the Screens window.
     pub screen_selected: usize,
-    /// A service header being renamed, by its place, and its name as typed so far.
-    pub renaming_header: Option<(usize, String)>,
+    /// A header or placeholder being renamed, by its id (`Service::uids`), and its name as typed so far.
+    pub renaming_header: Option<(sp_model::Uuid, String)>,
 
     /// The left column lists a playlist's items, not a library's songs.
     pub playlist_open: bool,
@@ -938,6 +945,9 @@ pub struct HomeState {
     /// The text field with the keyboard as the window was last drawn, if one had it: a command
     /// deletes nothing whose name or words are being typed ([`Self::leaves_open_item`]).
     pub typing_field: Option<egui::Id>,
+    /// When the field a name was being typed in went away by itself, and when a
+    /// key was last kept from the show for it (`name_key_ignored` in `main.rs`).
+    pub name_gone: Option<(std::time::Instant, std::time::Instant)>,
     /// True when the Program preview shows what the stage screens show, not the audience's.
     pub preview_stage: bool,
     /// True when the window's last drawing painted the Program preview (not in the Edit view,
@@ -2812,6 +2822,9 @@ impl Default for HomeState {
             picture_choices: HashMap::new(),
             prop_pictures: crate::placing::PropPictures::default(),
             pictures_lost: Vec::new(),
+            songs_coming: Vec::new(),
+            songbooks_part_in: Vec::new(),
+            packs_part_in: Vec::new(),
             slide_clip: Vec::new(),
             slide_clip_text: String::new(),
             playlist_scroll_to: None,
@@ -3017,6 +3030,7 @@ impl Default for HomeState {
             props_editor_open: false,
             stage_rename: None,
             typing_field: None,
+            name_gone: None,
             stage_rename_started: false,
             preview_stage: false,
             preview_painted: true,
@@ -3902,9 +3916,7 @@ impl HomeState {
     }
 
     /// Keeps a playlist's or a library's name being retyped in the list, as Return does, for a
-    /// quit. A header's and a song's are left: what they name isn't kept with them (a header's
-    /// place is in whichever playlist is in front, a song's is the song chosen), so if that
-    /// changed without the field seeing it the name would go to the wrong one.
+    /// quit. A header's and a song's are left.
     pub fn finish_renames(&mut self) {
         if let Some((at, typed)) = self.renaming_service.take() {
             self.services.rename_at(at, &typed);
@@ -4381,9 +4393,8 @@ impl HomeState {
     /// screen the list last followed (`live_row_seen`), the open item the slides last saw
     /// (`open_seen`), an item the slides are to jump to (`slides_jump_to`), the item at the top
     /// of the slides and one they hold there (`slides_top`, `slides_hold`), a row the list is to
-    /// bring into view (`playlist_scroll_to`), a header or placeholder being renamed
-    /// (`renaming_header`), and the item last on screen and the one a theme version is on for
-    /// (`version_switch`). The open item itself (`services.chosen`) is moved by what put the
+    /// bring into view (`playlist_scroll_to`), and the item last on screen and the one a theme
+    /// version is on for (`version_switch`). The open item itself (`services.chosen`) is moved by what put the
     /// item in ([`crate::service::Services::put_at`]).
     pub fn item_put_in(&mut self, at: usize) {
         self.item_picks.kept_across(Some(at), &self.services);
@@ -4397,12 +4408,50 @@ impl HomeState {
             if let Some((at, _)) = self.item_picks.of.as_mut() {
                 *at = self.services.current;
             }
-            if let Some((at, _)) = self.renaming_service.as_mut() {
-                *at = crate::service::moved_place(*at, from, to);
-            }
+            self.playlists_moved(|at| Some(crate::service::moved_place(at, from, to)));
             if let Some(ExportRequest::Playlist(at)) = self.export_request.as_mut() {
                 *at = crate::service::moved_place(*at, from, to);
             }
+        }
+    }
+
+    /// The playlists changed places: one was deleted, moved, or put back by Undo. `now` says where
+    /// the playlist at a place is now (`None` for the one deleted), and the name being typed
+    /// (`renaming_service`) stays its playlist's.
+    pub(crate) fn playlists_moved(&mut self, now: impl Fn(usize) -> Option<usize>) {
+        self.renaming_service = self.renaming_service.take().and_then(|(at, typed)| Some((now(at)?, typed)));
+    }
+
+    /// Opens the field that retypes the name of the header or placeholder at `at` in the playlist in
+    /// front.
+    pub fn rename_item(&mut self, at: usize) {
+        let front = self.services.front();
+        if let (Some(uid), Some(item)) = (front.uids().get(at), front.items.get(at)) {
+            self.renaming_header = Some((*uid, item.title().to_owned()));
+            self.rename_started = true;
+        }
+    }
+
+    /// Keeps a song's or a header's name being typed, as a click elsewhere does, once a command has
+    /// chosen another song, brought another playlist to the front or listed a library: its field is
+    /// gone, and what was typed must not become the name of the one there now, nor be lost at a quit.
+    fn keep_names_left(&mut self, show: &Show) {
+        // The field of one just begun hasn't been drawn, nor its song chosen yet.
+        if self.rename_started {
+            return;
+        }
+        let chosen = show.presentations().get(show.selected()).map(|song| song.id);
+        if let Some((id, typed)) = self.renaming_song.take_if(|(id, _)| chosen != Some(*id))
+            && let Some(at) = show.presentations().iter().position(|song| song.id == id)
+            && !typed.trim().is_empty()
+            && typed.trim() != show.presentations()[at].title
+        {
+            self.pending_title = Some((at, typed.trim().to_owned()));
+        }
+        let (listed, front) = (self.playlist_open, self.services.front());
+        let gone = |uid| !listed || front.place_of_uid(uid).is_none();
+        if let Some((uid, typed)) = self.renaming_header.take_if(|(uid, _)| gone(*uid)) {
+            self.services.rename_header(uid, &typed);
         }
     }
 
@@ -4432,7 +4481,6 @@ impl HomeState {
         }
         self.slides_top = self.slides_top.and_then(|(top, into)| Some((now(top)?, into)));
         self.slides_hold = self.slides_hold.and_then(|(top, into, passes)| Some((now(top)?, into, passes)));
-        self.renaming_header = self.renaming_header.take().and_then(|(place, name)| Some((now(place)?, name)));
         self.version_switch.items_moved(&now);
     }
 
@@ -4741,7 +4789,9 @@ impl HomeState {
             recent_fonts: self.recent_fonts.clone(),
             own_songs: self.own_songs.clone(),
             backdrop: self.backdrop.clone(),
-            pictures_lost: self.pictures_lost.clone(),
+            pictures_lost: self.pictures_lost.iter().chain(&self.songs_coming).cloned().collect(),
+            songbooks_part_in: self.songbooks_part_in.clone(),
+            packs_part_in: self.packs_part_in.clone(),
             ..crate::service::Prefs::default()
         }
     }
@@ -4811,6 +4861,8 @@ impl HomeState {
         // (a crash, the power) forgets it here.
         self.backdrop = crate::backdrop::at_next_start(prefs.backdrop.clone());
         self.pictures_lost.clone_from(&prefs.pictures_lost);
+        self.songbooks_part_in.clone_from(&prefs.songbooks_part_in);
+        self.packs_part_in.clone_from(&prefs.packs_part_in);
         self.backdrop_missing = false;
     }
 
@@ -5023,6 +5075,7 @@ pub fn home_ui(
         egui::DragAndDrop::clear_payload(ui.ctx());
     }
     crate::quick_help::set_on(ui.ctx(), state.quick_help);
+    state.keep_names_left(show);
     state.ndi_media_tiles.clear();
     state.visible_capture_cards.clear();
     state.ndi_media_discovery = false;
@@ -5030,6 +5083,16 @@ pub fn home_ui(
     state.drawn_live = Some(show.live());
     let focused = ui.memory(|memory| memory.focused());
     state.typing_field = focused.filter(|_| ui.ctx().text_edit_focused());
+    let (pressed, clicking) =
+        ui.input(|input| (input.pointer.any_pressed(), input.pointer.any_down() || input.pointer.any_released()));
+    if crate::studio::name_field_gone(ui.ctx()) {
+        // A click or a window opened over it is the operator's own.
+        let by_itself = !clicking && crate::nothing_takes_the_keys(state, ui.ctx());
+        let now = std::time::Instant::now();
+        state.name_gone = by_itself.then_some((now, now));
+    } else if pressed || state.typing_field.is_some() {
+        state.name_gone = None;
+    }
     // Only a click puts a slide on screen from here.
     if commands.iter().any(|command| matches!(command, Command::GoTo(_) | Command::GoToStep { .. })) {
         state.chosen_here();
@@ -5959,14 +6022,13 @@ fn edit_view(
                             let look = crate::studio::Lettering::plain(FontId::proportional(13.0), ink);
                             let field = crate::studio::rename_field_at(
                                 ui,
+                                "object",
+                                std::mem::take(&mut rename_started),
                                 name,
                                 &look,
                                 row.left_center() + vec2(32.0, 0.0),
                                 row.max.x - 46.0,
                             );
-                            if std::mem::take(&mut rename_started) {
-                                field.request_focus();
-                            }
                             let (enter, escape) = ui.input(|input| {
                                 (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape))
                             });
@@ -7338,10 +7400,15 @@ fn slide_list(
                 {
                     let ink = if look.live { TALLY } else { TEXT };
                     let look = crate::studio::list_name_look(ink);
-                    let field = crate::studio::rename_field_at(ui, typed, &look, places.name, places.name_right);
-                    if std::mem::take(&mut state.rename_started) {
-                        field.request_focus();
-                    }
+                    let field = crate::studio::rename_field_at(
+                        ui,
+                        "group",
+                        std::mem::take(&mut state.rename_started),
+                        typed,
+                        &look,
+                        places.name,
+                        places.name_right,
+                    );
                     let (enter, escape) =
                         ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
                     if escape {
@@ -7555,10 +7622,15 @@ fn prop_list(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut crate::studio
                 }
                 if renaming && let Some((_, typed)) = state.prop_rename.as_mut() {
                     let look = crate::studio::list_name_look(if look.live { crate::studio::TALLY } else { TEXT });
-                    let field = crate::studio::rename_field_at(ui, typed, &look, places.name, places.name_right);
-                    if std::mem::take(&mut rename_started) {
-                        field.request_focus();
-                    }
+                    let field = crate::studio::rename_field_at(
+                        ui,
+                        "prop",
+                        std::mem::take(&mut rename_started),
+                        typed,
+                        &look,
+                        places.name,
+                        places.name_right,
+                    );
                     let (enter, escape) =
                         ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
                     if escape {
@@ -10573,10 +10645,15 @@ fn theme_rows(ui: &mut egui::Ui, state: &mut HomeState) {
             }
             if renaming && let Some(typed) = state.renaming_theme.as_mut() {
                 let look = crate::studio::Lettering::plain(crate::studio::semibold(13.5), crate::studio::TEXT);
-                let field = crate::studio::rename_field_at(ui, typed, &look, start, right);
-                if std::mem::take(&mut state.rename_started) {
-                    field.request_focus();
-                }
+                let field = crate::studio::rename_field_at(
+                    ui,
+                    "theme",
+                    std::mem::take(&mut state.rename_started),
+                    typed,
+                    &look,
+                    start,
+                    right,
+                );
                 let (enter, escape) =
                     ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
                 if escape {
@@ -11012,10 +11089,15 @@ fn template_pictures(
                 }
                 if renaming && let Some((_, typed)) = state.renaming_template.as_mut() {
                     let look = crate::studio::list_name_look(crate::studio::TEXT);
-                    let field = crate::studio::rename_field_at(ui, typed, &look, places.name, places.name_right);
-                    if std::mem::take(&mut rename_started) {
-                        field.request_focus();
-                    }
+                    let field = crate::studio::rename_field_at(
+                        ui,
+                        "template",
+                        std::mem::take(&mut rename_started),
+                        typed,
+                        &look,
+                        places.name,
+                        places.name_right,
+                    );
                     let (enter, escape) =
                         ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
                     if escape {
@@ -14998,7 +15080,7 @@ mod tests {
         let mut state = HomeState {
             picked_slides: vec![SlideRef { presentation: 1, slide: 0 }],
             picking: Picking::Slides,
-            renaming_song: Some("Two".to_owned()),
+            renaming_song: Some((show.presentations()[1].id, "Two".to_owned())),
             rename_started: true,
             ..HomeState::default()
         };
@@ -18362,7 +18444,7 @@ mod tests {
             }
         }
         let mut show = show(3);
-        for name in ["gone.png", "broken.png", "waits.mp4", "answered.mp4"] {
+        for name in ["gone.png", "broken.png", "waits.mp4", "answered.mp4", "copied.mp4"] {
             show.add_media(sp_model::MediaItem::new(name.into(), name.into()));
         }
         let items = show.media().to_vec();
@@ -18372,6 +18454,7 @@ mod tests {
             state.files.no_picture(&item.path, Unavailable::Unreadable);
         }
         state.files.check_gave_up(&items[3].path);
+        state.files.being_copied(&items[4].path);
         for language in crate::i18n::Language::ALL {
             crate::i18n::with_language(language, || {
                 let ctx = egui::Context::default();
@@ -18382,7 +18465,7 @@ mod tests {
                 output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut texts));
                 output.drop_without_applying_deltas();
                 let (missing, unread) = (Unavailable::Missing.word(), Unavailable::Unreadable.word());
-                let expected = [missing, unread, crate::media_check::checking(), unread];
+                let expected = [missing, unread, crate::media_check::checking(), unread, Unavailable::Copying.word()];
                 assert_eq!(state.media_tiles.len(), expected.len());
                 for (tile, words) in state.media_tiles.iter().zip(expected) {
                     let found = texts.iter().find(|(text, rect)| text == words && tile.contains(rect.center()));
@@ -18395,6 +18478,8 @@ mod tests {
         }
         let said = crate::i18n::with_language(crate::i18n::Language::English, || state.media_refusal(&items[2]));
         assert!(said.as_ref().is_some_and(|said| said.contains("still being checked")), "{said:?}");
+        let said = crate::i18n::with_language(crate::i18n::Language::English, || state.media_refusal(&items[4]));
+        assert!(said.as_ref().is_some_and(|said| said.contains("still being copied")), "{said:?}");
     }
 
     #[test]
@@ -19964,7 +20049,8 @@ mod tests {
         assert_eq!(takes(&props_open(&["Logo"], 0)), [true; 4]);
         assert_eq!(takes(&HomeState::default()), [false; 4]);
         assert_eq!(takes(&HomeState { bible_open: true, ..HomeState::default() }), [false; 4]);
-        let naming = HomeState { renaming_song: Some("Half a ti".to_owned()), ..HomeState::default() };
+        let naming =
+            HomeState { renaming_song: Some((sp_model::Uuid::nil(), "Half a ti".to_owned())), ..HomeState::default() };
         assert_eq!(takes(&naming), [false, true, true, true]);
     }
 
@@ -24653,7 +24739,7 @@ mod tests {
         assert!(!clash(&drawn));
         let asked = "Alpha was changed outside SoftPresenter.";
         state.notices.ask(crate::outside::Waiting::Song(0), asked);
-        state.renaming_song = Some("Alpha".to_owned());
+        state.renaming_song = Some((show.presentations()[0].id, "Alpha".to_owned()));
         let busy = found_step(&ctx, &mut show, &mut state, vec![], time + 0.01, &mut commands);
         assert!(!clash(&busy));
         let middle = left + 20.0..1280.0 - crate::studio::RIGHT_WIDTH - 20.0;

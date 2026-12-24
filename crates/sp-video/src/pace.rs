@@ -125,6 +125,22 @@ const SMOOTH: f64 = 30.0;
 #[cfg(target_os = "macos")]
 pub(crate) const SMOOTH_APART: f64 = 1.0 / SMOOTH - 0.002;
 
+/// Pictures so far behind their times, for so long on end, are told of.
+const FAR_BEHIND: Duration = Duration::from_secs(3);
+const FAR_BEHIND_FOR: Duration = Duration::from_secs(10);
+/// A video whose pictures are later than this isn't kept up with, however many are shown.
+const IN_STEP: Duration = Duration::from_millis(500);
+
+/// How a playing video falls behind on this computer (see [`crate::Player::take_behind`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Behind {
+    /// The screens show too few of its pictures a second, for twenty seconds.
+    FewPictures { shown: f64, fps: f64 },
+    /// Its pictures come so many seconds after their times (behind its sound, if it has one), more than
+    /// three for ten seconds.
+    ItsTime(f64),
+}
+
 /// Whether the screens keep up with a playing video (see [`Pace::take_behind`]).
 #[derive(Debug, Default)]
 struct KeepsUp {
@@ -142,6 +158,14 @@ struct KeepsUp {
     question: Option<Question>,
     /// A video was being checked since the last look: this one says nothing of the video playing.
     checking: bool,
+    /// How late the picture taken last came.
+    late: Duration,
+    /// When the last picture was taken, and since when all have been [`FAR_BEHIND`].
+    came_at: Option<Instant>,
+    far_since: Option<Instant>,
+    /// No picture was taken for so long that the lag since says nothing of the decoder (no screen showed
+    /// the video, or the computer slept), until one is in step again.
+    stood: bool,
 }
 
 /// Stretches of a video the screens took pictures of (see [`KeepsUp::runs`]).
@@ -173,6 +197,19 @@ impl KeepsUp {
         }
     }
 
+    /// The screens took a picture at `now` that came so `late`.
+    fn came(&mut self, late: Duration, now: Instant) {
+        let stood = self.came_at.is_some_and(|at| now.saturating_duration_since(at) >= FAR_BEHIND);
+        self.stood = (self.stood || stood) && late >= IN_STEP;
+        self.far_since = self.far_since.or(Some(now)).filter(|_| late > FAR_BEHIND && !self.stood);
+        (self.late, self.came_at) = (late, Some(now));
+    }
+
+    /// The next picture says nothing of how late the ones before it came.
+    fn new_run(&mut self) {
+        (self.late, self.came_at, self.far_since, self.stood) = (Duration::ZERO, None, None, false);
+    }
+
     /// It has played for longer. When a look finds too few pictures shown and the file can be asked
     /// (`askable`), it gives what to ask about, and says nothing until [`KeepsUp::answered`]. One
     /// question is open at a time: a look that would ask another meanwhile says nothing.
@@ -202,7 +239,7 @@ impl KeepsUp {
             self.question = Some(Question { a_second, stands: true });
             return Some(runs);
         }
-        self.look(a_second, behind, seen && !behind);
+        self.look(a_second, behind, seen && !behind && self.late < IN_STEP);
         None
     }
 
@@ -356,14 +393,17 @@ impl Pace {
     fn taken_now(&self, at: f64, due: Instant, now: Instant) {
         let mut counts = self.counts();
         counts.since.get_or_insert(now);
-        // The first picture of a looping video's next pass, its time stepping back to the start
-        // (the last of the pass before can still be taken after the pass was started again).
-        let first_of_pass = counts.went_round && counts.last.is_none_or(|(before, _)| at < before);
+        // The first picture of a looping video's next pass, its time stepping back to the start, or
+        // the same again where only the first of the pass before was taken (a loop of one picture).
+        // The last of the pass before, later than the one taken before it, can still be taken after
+        // the pass was started again.
+        let first_of_pass = counts.went_round && counts.last.is_none_or(|(before, _)| at <= before);
         if first_of_pass {
             counts.went_round = false;
         }
         counts.keeps_up.shown += 1;
         counts.so_far.shown += 1;
+        counts.keeps_up.came(now.saturating_duration_since(due), now);
         // The pictures of one run: as much further on in the video as the time that has passed.
         if let Some((before, taken)) = counts.last
             && at > before
@@ -419,6 +459,7 @@ impl Pace {
         let mut counts = self.counts();
         counts.last = None;
         counts.went_round = false;
+        counts.keeps_up.new_run();
     }
 
     /// A looping video starts its next pass afresh (FFmpeg started again from its start), its
@@ -429,7 +470,9 @@ impl Pace {
     /// two, and pictures of the new pass replaced before one is taken were never taken at a
     /// start.
     pub(crate) fn went_round(&self) {
-        self.counts().went_round = true;
+        let mut counts = self.counts();
+        counts.went_round = true;
+        counts.keeps_up.new_run();
     }
 
     /// The player is (or isn't) playing now: the time it has played since it was last seen
@@ -447,7 +490,9 @@ impl Pace {
     /// Other videos are being checked as this one plays: whether it keeps up isn't judged by the time
     /// they take.
     fn checking(&self) {
-        self.counts().keeps_up.checking = true;
+        let mut counts = self.counts();
+        counts.keeps_up.checking = true;
+        counts.keeps_up.new_run();
     }
 
     fn tick_at(&self, playing: bool, askable: bool, now: Instant) -> Option<Runs> {
@@ -463,6 +508,7 @@ impl Pace {
         if !playing {
             counts.last = None;
             counts.went_round = false;
+            counts.keeps_up.new_run();
         }
         ask
     }
@@ -473,15 +519,22 @@ impl Pace {
         self.counts().keeps_up.answered(too_few);
     }
 
-    /// The pictures a second the screens show of a video that has steadily fallen behind (twenty
-    /// seconds of play), with its own; said once, until it falls behind anew.
-    pub(crate) fn take_behind(&self) -> Option<(f64, f64)> {
+    /// How a video has steadily fallen behind: too few pictures shown, or all of them far behind
+    /// their times; said once, until it falls behind anew.
+    pub(crate) fn take_behind(&self) -> Option<Behind> {
         let mut counts = self.counts();
-        if counts.keeps_up.behind < LOOKS {
+        let (since, last) = (counts.keeps_up.far_since, counts.keeps_up.came_at);
+        let far = since.zip(last).is_some_and(|(since, last)| last.saturating_duration_since(since) >= FAR_BEHIND_FOR);
+        let said = if counts.keeps_up.behind >= LOOKS {
+            Behind::FewPictures { shown: counts.keeps_up.a_second, fps: counts.minute.fps }
+        } else if far {
+            Behind::ItsTime(counts.keeps_up.late.as_secs_f64())
+        } else {
             return None;
-        }
+        };
         counts.keeps_up.behind = 0;
-        Some((counts.keeps_up.a_second, counts.minute.fps))
+        counts.keeps_up.far_since = None;
+        Some(said)
     }
 
     /// Whether the screens have steadily kept up with the video, for as long as it takes to say
@@ -529,6 +582,7 @@ impl Pace {
 
 #[cfg(test)]
 mod tests {
+    use super::Behind::{FewPictures, ItsTime};
     use super::*;
 
     fn pace(fps: f64) -> Pace {
@@ -615,7 +669,7 @@ mod tests {
         let hiccup = [vec![30; 20], vec![5; 10], vec![30; 30]].concat();
         assert_eq!(look(30.0, &hiccup), [], "one hiccup");
         kept_up.set(false);
-        assert_eq!(look(30.0, &[12; 25]), [(12.0, 30.0)]);
+        assert_eq!(look(30.0, &[12; 25]), [FewPictures { shown: 12.0, fps: 30.0 }]);
         assert!(!kept_up.get());
         // A screen recording that hardly moves gives two pictures a second, and all are shown: that
         // says nothing for or against the computer. Were there thirty, it would be behind.
@@ -623,12 +677,101 @@ mod tests {
         assert_eq!(look(30.0, &[2; 45]), [], "a picture that hardly moves");
         assert!(!kept_up.get());
         every.set(Some(30.0));
-        assert_eq!(look(30.0, &[2; 45]).first(), Some(&(2.0, 30.0)));
+        assert_eq!(look(30.0, &[2; 45]).first(), Some(&FewPictures { shown: 2.0, fps: 30.0 }));
         // Most of the few there are is enough; half of them isn't.
         every.set(Some(24.0));
         assert_eq!(look(60.0, &[17; 45]), [], "17 of 24");
         every.set(Some(4.0));
-        assert_eq!(look(30.0, &[2; 45]).first(), Some(&(2.0, 30.0)), "half of what there is");
+        assert_eq!(look(30.0, &[2; 45]).first(), Some(&FewPictures { shown: 2.0, fps: 30.0 }), "half of what there is");
+    }
+
+    /// Plays a video of 60 pictures a second with 30 of them shown each second, `slow` seconds behind for
+    /// each second played, and gives what is said, with when. `on` is done before each second.
+    fn told(slow: f64, seconds: u32, on: impl Fn(&Pace, u32, Instant)) -> (Vec<(u32, Behind)>, bool) {
+        let (pace, start) = (pace(60.0), Instant::now());
+        let (mut said, mut kept_up) = (Vec::new(), false);
+        for second in 0..seconds {
+            let began = start + Duration::from_secs(second.into());
+            pace.tick_now(true, began);
+            on(&pace, second, began);
+            for n in 0..30 {
+                let now = f64::from(second) + f64::from(n) / 30.0;
+                let at = now * (1.0 - slow);
+                pace.taken_now(at, start + Duration::from_secs_f64(at), start + Duration::from_secs_f64(now));
+            }
+            said.extend(pace.take_behind().map(|behind| (second, behind)));
+            kept_up |= pace.take_kept_up();
+        }
+        (said, kept_up)
+    }
+
+    /// A video whose pictures come further and further behind their times is told of, though enough of them
+    /// are shown to look smooth: once they were more than three seconds behind for ten. It isn't said to be
+    /// kept up with, however slowly it falls back. In step it isn't told of.
+    #[test]
+    fn pictures_far_behind_their_times_are_told_of() {
+        let nothing = |_: &Pace, _: u32, _: Instant| ();
+        let (said, kept_up) = told(0.5, 25, nothing);
+        assert!(matches!(said[..], [(15 | 16, ItsTime(by))] if (7.5..8.6).contains(&by)), "{said:?}");
+        assert!(!kept_up);
+        let (said, kept_up) = told(0.07, 60, nothing);
+        assert!(matches!(said[..], [(52 | 53, ItsTime(_))]), "{said:?}");
+        assert!(!kept_up, "its tile keeps its note");
+        assert_eq!(told(0.0, 60, nothing), (vec![], true), "in step");
+        assert_eq!(told(0.5, 15, nothing).0, [], "just begun");
+    }
+
+    /// What a pause, a seek, a loop's join, another file or another video's check leaves behind isn't held
+    /// against the pictures after it, nor is the time in which no screen took any.
+    #[test]
+    fn pictures_far_behind_are_counted_afresh_after_a_pause_a_seek_or_a_join() {
+        type Does = fn(&Pace, Instant);
+        let afresh: [(&str, Does); 5] = [
+            ("paused", |pace, now| {
+                pace.tick_now(false, now);
+                pace.tick_now(true, now);
+            }),
+            ("sought", |pace, _| pace.break_run()),
+            ("gone round", |pace, _| pace.went_round()),
+            ("another file", |pace, _| pace.takes_over(60.0)),
+            ("a check", |pace, _| pace.checking()),
+        ];
+        for (what, does) in afresh {
+            let every_nine = |pace: &Pace, second: u32, now: Instant| {
+                if second.is_multiple_of(9) {
+                    does(pace, now);
+                }
+            };
+            assert_eq!(told(0.5, 60, every_nine).0, [], "{what}");
+        }
+        // No picture taken for a minute (held under another, or the computer slept), and then on the
+        // screens: behind by what passed meanwhile.
+        let (pace, start) = (pace(60.0), Instant::now());
+        for now in [18.0, 19.0, 20.0].into_iter().chain((80..120).map(f64::from)) {
+            let due = start + Duration::from_secs_f64(now / 2.0);
+            pace.taken_now(now / 2.0, due, start + Duration::from_secs_f64(now));
+            assert_eq!(pace.take_behind(), None, "at {now} s");
+        }
+    }
+
+    /// Too few pictures and too far behind is one thing to say, not two.
+    #[test]
+    fn few_pictures_far_behind_are_told_of_once() {
+        let pace = pace(60.0);
+        let start = Instant::now();
+        let mut said = Vec::new();
+        for n in 0..210u32 {
+            let now = f64::from(n) / 10.0;
+            pace.tick_now(true, start + Duration::from_secs_f64(now));
+            pace.taken_now(now / 2.0, start + Duration::from_secs_f64(now / 2.0), start + Duration::from_secs_f64(now));
+        }
+        said.extend(pace.take_behind());
+        said.extend(pace.take_behind());
+        assert_eq!(said, [FewPictures { shown: said_of(&said), fps: 60.0 }]);
+    }
+
+    fn said_of(said: &[Behind]) -> f64 {
+        said.first().map_or(0.0, |said| if let FewPictures { shown, .. } = said { *shown } else { 0.0 })
     }
 
     /// The file is asked about a look that found too few pictures, and nothing is said before it answers:
@@ -657,7 +800,7 @@ mod tests {
         assert_eq!(pace.take_behind(), None, "one look");
         assert!(look(30, 5).is_some());
         pace.answered(Some(true));
-        assert_eq!(pace.take_behind(), Some((5.0, 30.0)));
+        assert_eq!(pace.take_behind(), Some(FewPictures { shown: 5.0, fps: 30.0 }));
         // It kept up again before the answer came, which then says nothing.
         for from in [40, 60] {
             assert!(look(from, 5).is_some());
@@ -845,7 +988,14 @@ mod tests {
         pace.went_round();
         assert_eq!(pace.next_due(), None, "the next pass begins when it begins");
         pace.taken_now(0.0, at(60), at(61));
-        assert_eq!(pace.next_due(), Some(at(100)));
+        assert_eq!(pace.next_due(), Some(at(100)), "a loop of one picture");
+        // The last picture of a pass, taken after the next pass was started, says nothing of when
+        // that one begins.
+        pace.went_round();
+        pace.taken_now(0.04, at(100), at(101));
+        assert_eq!(pace.next_due(), None, "the last of the pass before");
+        pace.taken_now(0.0, at(180), at(181));
+        assert_eq!(pace.next_due(), Some(at(220)), "gone round");
         pace.break_run();
         assert_eq!(pace.next_due(), None, "after a seek or a pause");
     }

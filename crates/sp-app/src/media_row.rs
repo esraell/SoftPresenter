@@ -277,6 +277,7 @@ fn picker(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, rect: Rect, sho
             ui.data_mut(|data| data.insert_temp(rename_id(), Renaming { begun: true, ..renaming }));
         }
         let field = kit::edit_field(ui, rect, id, &current, t("media.name", "Name"));
+        crate::studio::name_typed(&field.response);
         if let Some(name) = field.kept {
             state.media_playlists[at].name = name;
             state.media_playlists_changed = true;
@@ -727,8 +728,8 @@ pub(crate) fn item_menu(
 ) -> bool {
     let video = crate::media::is_video(&item.path);
     let input = item.ndi.as_ref();
-    // One missing, or that can't be read: Locate… first.
-    if state.files.unavailable(&item.path).is_some() {
+    // One missing, or that can't be read: Locate… first. (One still being copied is where it belongs.)
+    if state.files.unavailable(&item.path).is_some_and(|why| why != crate::media::Unavailable::Copying) {
         if kit::menu_row(ui, Some(false), None, t("media.locate", "Locate\u{2026}"))
             .hint(t(
                 "quickhelp.media.locate",
@@ -858,6 +859,12 @@ pub(crate) fn item_menu(
             }
         }
     });
+    // Testing aid: SOFTPRESENTER_CAPTURE_MEDIA_MENU=scaling keeps Scaling's menu open, for a capture
+    // of an item's menu (SOFTPRESENTER_CAPTURE_MEDIA_ITEM_MENU).
+    if crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_MEDIA_MENU").as_deref() == Some("scaling") {
+        use egui::containers::menu::{MenuState, SubMenu};
+        MenuState::from_ui(ui, |menu, _| menu.open_item = Some(SubMenu::id_from_widget_id(scaling.id)));
+    }
     scaling.hint(t("mediarow.scaling.hint", "How it fills the screen"));
     // A picture can be the Backdrop: what the screens show where they would be black. The one
     // in use is ticked, and its row takes it away. Never a video or a video input.
@@ -1127,6 +1134,47 @@ mod tests {
         assert_eq!(state.backdrop_request.take(), Some(Request::Remove));
         click_row(&ctx, &show, &mut state, 3, set, &mut time);
         assert_eq!(state.backdrop_request.take(), Some(Request::Item(show.media()[3].id)));
+    }
+
+    /// The Scaling menu of a new upright video has Scale to Fit ticked, and only that; a click on
+    /// Scale to Fill asks for it, and it is the one ticked from then on.
+    #[test]
+    fn an_upright_videos_scaling_menu_ticks_fit_and_offers_fill() {
+        use sp_model::ImageFit;
+        let mut show = Show::new(Vec::new());
+        let video = sp_model::MediaItem::new("Phone.mp4".into(), "/media/Phone.mp4".into());
+        let id = video.id;
+        show.add_media(video);
+        assert!(show.fit_media_by_shape(id, (1080, 1920)).is_some());
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::studio::apply_style(&ctx);
+        let (mut state, mut time) = (HomeState::default(), 0.0);
+        // The three rows of the open menu, each with whether it is ticked.
+        let rows = |show: &Show, state: &mut HomeState| {
+            let item = show.media()[0].clone();
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                item_menu(ui, show, state, 0, &item);
+            });
+            let update = output.platform_output.accesskit_update.clone().expect("accesskit is on");
+            output.drop_without_applying_deltas();
+            ["Scale to Fill", "Scale to Fit", "Stretch to Fill"].map(|words| {
+                let node = update.nodes.iter().find(|(_, node)| node.label() == Some(words));
+                node.unwrap_or_else(|| panic!("{words} is not in the menu")).1.toggled()
+                    == Some(egui::accesskit::Toggled::True)
+            })
+        };
+        click_row(&ctx, &show, &mut state, 0, "Scaling", &mut time);
+        assert_eq!(rows(&show, &mut state), [false, true, false], "shown whole");
+        click_row(&ctx, &show, &mut state, 0, "Scale to Fill", &mut time);
+        let Some(MediaRequest::Look(index, fit, looping)) = state.media_request.take() else {
+            panic!("Scale to Fill asked for nothing")
+        };
+        assert_eq!((index, fit), (0, ImageFit::Fill));
+        show.set_media_look(index, Some(fit), looping);
+        assert!(show.fit_media_by_shape(id, (1080, 1920)).is_none(), "the choice stays");
+        click_row(&ctx, &show, &mut state, 0, "Scaling", &mut time);
+        assert_eq!(rows(&show, &mut state), [true, false, false], "filling the screen");
     }
 
     #[test]

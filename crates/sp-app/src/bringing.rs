@@ -24,15 +24,20 @@ use std::time::{Duration, Instant};
 use crate::App;
 use crate::control::Reply;
 use crate::i18n::{t, tf};
+use crate::outside::Waiting;
 
 /// How long a command's reply waits for its file: less than the command line waits for it.
 const COMMAND_WAITS: Duration = Duration::from_secs(12);
 
+/// Told of an import whose songs are still being read as the app quits.
+pub(crate) const SONGS_AT_QUIT: &str = "SoftPresenter is quitting, so its songs didn't come in.";
+
 /// How long a file may take before the window says that it is still being copied.
 const LONG: Duration = Duration::from_secs(5);
 
-/// What is to be done on the window's thread once a piece of work is ready.
-type Then = Box<dyn FnOnce(&mut App)>;
+/// What is to be done on the window's thread once a piece of work is ready; or, given why, when it
+/// isn't waited for any more.
+pub(crate) type Then = Box<dyn FnOnce(&mut App, Option<String>)>;
 
 /// A piece of work under way.
 struct Job {
@@ -43,8 +48,8 @@ struct Job {
     since: Instant,
     /// The notice that says it takes long.
     told: Option<String>,
-    /// Songs being read, not a picture being copied.
-    songs: bool,
+    /// What tells it to stop. Only songs being read have it: a picture being copied hasn't.
+    stop: Option<Arc<AtomicBool>>,
 }
 
 /// A command's reply, held until its work is ready, and until when at the latest.
@@ -52,6 +57,8 @@ struct Held {
     until: Instant,
     /// What it is then.
     late: Reply,
+    /// What it is when the app quits first.
+    at_quit: Reply,
     /// Whether it tells the state after the change (`data.state`).
     stated: bool,
     send: Box<dyn FnOnce(Reply)>,
@@ -63,8 +70,6 @@ pub(crate) struct Bringing {
     done_rx: Receiver<u64>,
     wake: Arc<dyn Fn() + Send + Sync>,
     last: u64,
-    /// Set as the app quits: reading many files ends with the one being read.
-    stop: Arc<AtomicBool>,
     waiting: HashMap<u64, Job>,
     replies: HashMap<u64, Held>,
     /// Videos of the media bin that go where they were asked for once their still has been read.
@@ -81,12 +86,15 @@ pub(crate) struct Due {
     pub(crate) page_waits: bool,
     /// The reply when it isn't waited for any longer.
     pub(crate) late: Reply,
+    /// The reply when the app quits first.
+    pub(crate) at_quit: Reply,
 }
 
 impl Due {
     /// A file being copied.
     pub(crate) fn copy(job: u64) -> Due {
-        Due { job, page_waits: false, late: being_copied() }
+        let at_quit = Reply::failed("SoftPresenter is quitting, so the picture didn't go in.");
+        Due { job, page_waits: false, late: being_copied(), at_quit }
     }
 }
 
@@ -99,7 +107,6 @@ impl Bringing {
             done_rx,
             wake: Arc::new(wake),
             last: 0,
-            stop: Arc::default(),
             waiting: HashMap::new(),
             replies: HashMap::new(),
             stills: Vec::new(),
@@ -130,12 +137,15 @@ impl Bringing {
                 wake();
             }
         };
-        let then: Then = Box::new(move |app: &mut App| {
+        let then: Then = Box::new(move |app: &mut App, stopped: Option<String>| {
             let failed = || t("notices.images.went_wrong", "The file could not be read.").to_owned();
-            let result = result_rx.recv().unwrap_or_else(|_| Err(failed()));
+            let result = match stopped {
+                Some(why) => Err(why),
+                None => result_rx.recv().unwrap_or_else(|_| Err(failed())),
+            };
             then(app, id, result);
         });
-        self.waiting.insert(id, Job { then, names, since: Instant::now(), told: None, songs: false });
+        self.waiting.insert(id, Job { then, names, since: Instant::now(), told: None, stop: None });
         if let Err(e) = std::thread::Builder::new().name("bringing a file in".to_owned()).spawn(run) {
             // (The work was let go with its thread: what it was for is told that it failed.)
             crate::applog::event("media", &format!("could not start bringing a file in: {e}"));
@@ -145,18 +155,19 @@ impl Bringing {
         id
     }
 
-    /// The same for songs being read: when it takes long, that is what is said. `work` is given
-    /// what tells it to stop, as the app quits.
+    /// The same for songs being read: when it takes long, that is what is said, with a Stop. `work`
+    /// is given what tells it to stop, by that or as the app quits; `then` is told that too.
     pub(crate) fn start_songs<T: Send + 'static>(
         &mut self,
         names: Vec<String>,
         work: impl FnOnce(&AtomicBool) -> T + Send + 'static,
         then: impl FnOnce(&mut App, u64, Result<T, String>) + 'static,
     ) -> u64 {
-        let stop = Arc::clone(&self.stop);
-        let id = self.start(names, move || Ok(work(&stop)), then);
+        let stop: Arc<AtomicBool> = Arc::default();
+        let told = Arc::clone(&stop);
+        let id = self.start(names, move || Ok(work(&told)), then);
         if let Some(job) = self.waiting.get_mut(&id) {
-            job.songs = true;
+            job.stop = Some(stop);
         }
         id
     }
@@ -166,10 +177,18 @@ impl Bringing {
         self.replies.contains_key(&id)
     }
 
+    /// This work goes on as `next`: a command's reply that waits for it waits for that.
+    pub(crate) fn goes_on_as(&mut self, id: u64, next: u64) {
+        if let Some(held) = self.replies.remove(&id) {
+            self.replies.insert(next, held);
+        }
+    }
+
     /// Holds a command's reply until its work is ready ([`App::answer_brought`]).
     pub(crate) fn hold(&mut self, due: Due, stated: bool, send: impl FnOnce(Reply) + 'static) {
-        let (until, late) = (Instant::now() + COMMAND_WAITS, due.late);
-        self.replies.insert(due.job, Held { until, late, stated, send: Box::new(send) });
+        let Due { job, late, at_quit, .. } = due;
+        let until = Instant::now() + COMMAND_WAITS;
+        self.replies.insert(job, Held { until, late, at_quit, stated, send: Box::new(send) });
     }
 
     /// The replies that have waited as long as they may.
@@ -177,9 +196,9 @@ impl Bringing {
         self.replies.iter().filter(|(_, held)| held.until <= now).map(|(id, _)| *id).collect()
     }
 
-    /// The work that takes long and hasn't been told of, each in words for a notice. (While a
-    /// command's reply waits for it, that will tell.)
-    fn taking_long(&mut self, now: Instant) -> Vec<String> {
+    /// The work that takes long and hasn't been told of, each in words for a notice, and its number
+    /// when it can be stopped. (While a command's reply waits for it, that will tell.)
+    fn taking_long(&mut self, now: Instant) -> Vec<(String, Option<u64>)> {
         let replies = &self.replies;
         let late = self.waiting.iter_mut().filter(|(id, job)| {
             job.told.is_none()
@@ -187,9 +206,9 @@ impl Bringing {
                 && now.duration_since(job.since) >= LONG
                 && !replies.contains_key(id)
         });
-        late.map(|(_, job)| {
+        late.map(|(id, job)| {
             let name = [("name", job.names[0].as_str())];
-            let words = if job.songs {
+            let words = if job.stop.is_some() {
                 tf(
                     "notices.import.takes_long",
                     "{name} is still being read. Its songs come in as soon as it has been.",
@@ -202,7 +221,7 @@ impl Bringing {
                     &name,
                 )
             };
-            job.told.insert(words).clone()
+            (job.told.insert(words).clone(), job.stop.is_some().then_some(*id))
         })
         .collect()
     }
@@ -218,17 +237,23 @@ impl Bringing {
     }
 
     /// The app quits: nothing under way goes in any more, and a copy made for it is deleted
-    /// (`Brought`). Whoever waits is told. Gives what the files are called that don't come.
-    pub(crate) fn let_go(&mut self) -> Vec<String> {
-        self.stop.store(true, Relaxed);
+    /// (`Brought`). Whoever waits for one is told. Gives what the files are called that don't
+    /// come, and what is to be told that its songs don't.
+    fn let_go(&mut self) -> (Vec<String>, Vec<Then>) {
         let mut jobs: Vec<(u64, Job)> = self.waiting.drain().collect();
         jobs.sort_by_key(|(id, _)| *id);
-        let stills = self.stills.drain(..).map(|waits| waits.name);
-        let lost = jobs.into_iter().flat_map(|(_, job)| job.names).chain(stills).collect();
-        for (_, held) in self.replies.drain() {
-            (held.send)(Reply::failed("SoftPresenter is quitting, so the picture didn't go in."));
+        let (mut lost, mut songs) = (Vec::new(), Vec::new());
+        for (id, job) in jobs {
+            lost.extend(job.names);
+            if let Some(stop) = job.stop {
+                stop.store(true, Relaxed);
+                songs.push(job.then);
+            } else if let Some(held) = self.replies.remove(&id) {
+                (held.send)(held.at_quit);
+            }
         }
-        lost
+        lost.extend(self.stills.drain(..).map(|waits| waits.name));
+        (lost, songs)
     }
 
     fn ready(&self) -> Option<u64> {
@@ -250,16 +275,52 @@ impl App {
         let mut took = self.take_stills();
         while let Some(id) = self.bringing.ready() {
             if let Some(job) = self.bringing.waiting.remove(&id) {
-                if let Some(told) = &job.told
-                    && let Some(running) = self.running.as_mut()
-                {
-                    running.home_state.notices.withdraw_warning(told);
-                }
-                (job.then)(self);
+                self.no_longer_long(id, &job);
+                (job.then)(self, None);
                 took = true;
             }
         }
         took
+    }
+
+    /// The notice that a piece of work takes long goes.
+    fn no_longer_long(&mut self, id: u64, job: &Job) {
+        let (Some(told), Some(running)) = (&job.told, self.running.as_mut()) else { return };
+        let notices = &mut running.home_state.notices;
+        if job.stop.is_some() {
+            notices.settle(Waiting::Import(id));
+        } else {
+            notices.withdraw_warning(told);
+        }
+        running.home_window.request_redraw();
+    }
+
+    /// Stop was pressed for songs still being read: none of them come in, and whoever asked is
+    /// told. A thread that waits for a drive that has gone is left to it.
+    pub(crate) fn stop_import(&mut self, id: u64) {
+        let Some(job) = self.bringing.waiting.remove(&id) else { return };
+        self.no_longer_long(id, &job);
+        if let Some(stop) = &job.stop {
+            stop.store(true, Relaxed);
+        }
+        let name = job.names.join(", ");
+        crate::applog::event("songs", "an import was stopped while its files were being read");
+        let said = tf("notices.import.stopped", "Stopped: nothing came in from {name}.", &[("name", &name)]);
+        (job.then)(self, Some(said));
+    }
+
+    /// The app quits: nothing more comes into the library. The songs that did go where they were
+    /// asked for, and whoever waits is told. Gives what the next start is to say didn't come.
+    pub(crate) fn stop_all_coming(&mut self) -> Vec<String> {
+        let mut lost = self.leave_files_not_begun();
+        let (names, songs) = self.bringing.let_go();
+        lost.extend(names);
+        for then in songs {
+            then(self, Some(SONGS_AT_QUIT.to_owned()));
+        }
+        lost.extend(self.stop_coming_in());
+        lost.extend(self.stop_file_imports());
+        lost
     }
 
     /// Tells whoever asked for a piece of work what came of it: the command whose reply waits for
@@ -281,7 +342,8 @@ impl App {
     }
 
     /// Sends the replies that have waited as long as they may, and says in the window what is
-    /// taking long. Gives when to look again.
+    /// taking long. Has the videos put in that have waited for their still as long as they may. Gives
+    /// when to look again.
     pub(crate) fn tick_bringing(&mut self) -> Option<Instant> {
         let now = Instant::now();
         for id in self.bringing.replies_due(now) {
@@ -289,13 +351,22 @@ impl App {
                 self.answer_brought(id, Ok(late));
             }
         }
-        for words in self.bringing.taking_long(now) {
+        for (words, stops) in self.bringing.taking_long(now) {
             if let Some(running) = self.running.as_mut() {
-                running.home_state.notices.warning(words);
+                match stops {
+                    Some(id) => running.home_state.notices.import_takes_long(id, words),
+                    None => running.home_state.notices.warning(words),
+                }
                 running.home_window.request_redraw();
             }
         }
-        self.bringing.look_again()
+        let stills = || self.bringing.stills.iter().filter_map(crate::placing::AwaitsStill::until);
+        if stills().any(|until| until <= now)
+            && let Some(waker) = &self.waker
+        {
+            let _ = waker.send_event(crate::AppEvent::MediaRead);
+        }
+        self.bringing.look_again().into_iter().chain(stills().filter(|until| *until > now)).min()
     }
 
     pub(crate) fn say_trouble(&mut self, problem: String) {
@@ -445,12 +516,22 @@ mod tests {
         let made = Made(copy.clone());
         let job = bringing.start(vec!["Red.png".to_owned()], move || Ok(made), |_, _, _| {});
         bringing.hold(Due::copy(job), false, send(&said));
-        assert_eq!(bringing.done_rx.recv_timeout(Duration::from_secs(10)), Ok(job));
+        // A camera's tile is made, whatever the computer says of the camera: never said to have failed.
+        let look = bringing.start(Vec::new(), || Ok(()), |_, _, _| {});
+        let now = Reply::done("Added Camera.");
+        bringing.hold(Due { job: look, page_waits: true, late: now.clone(), at_quit: now }, false, send(&said));
+        let mut ready = [(); 2].map(|()| bringing.done_rx.recv_timeout(Duration::from_secs(10)).unwrap());
+        ready.sort_unstable();
+        assert_eq!(ready, [job, look]);
         assert!(copy.is_file());
         assert!(bringing.replies_due(Instant::now()).is_empty());
-        assert_eq!(bringing.replies_due(Instant::now() + COMMAND_WAITS), [job]);
-        assert_eq!(bringing.let_go(), ["Red.png"]);
-        assert!(!copy.exists() && !said.borrow()[0].ok);
+        assert_eq!(bringing.replies_due(Instant::now() + COMMAND_WAITS).len(), 2);
+        let (lost, songs) = bringing.let_go();
+        assert_eq!((lost, songs.len()), (vec!["Red.png".to_owned()], 0));
+        assert!(!copy.exists());
+        let said: Vec<(bool, String)> = said.borrow().iter().map(|reply| (reply.ok, reply.text.clone())).collect();
+        let picture = "SoftPresenter is quitting, so the picture didn't go in.";
+        assert_eq!(said, [(false, picture.to_owned()), (true, "Added Camera.".to_owned())]);
         assert!(bringing.look_again().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -469,10 +550,32 @@ mod tests {
         assert_eq!(bringing.look_again(), Some(bringing.waiting[&asked].since + LONG));
         assert!(bringing.taking_long(Instant::now()).is_empty());
         let later = Instant::now() + LONG;
-        assert_eq!(bringing.taking_long(later), ["Red.png is still being copied. It goes in as soon as it is there."]);
+        let said = "Red.png is still being copied. It goes in as soon as it is there.";
+        assert_eq!(bringing.taking_long(later), [(said.to_owned(), None)]);
         assert!(bringing.taking_long(later).is_empty());
         // The command has had its reply: from now on the window tells.
         bringing.replies.clear();
         assert_eq!(bringing.taking_long(later).len(), 1);
+    }
+
+    /// Songs being read can be stopped, and only those; as the app quits, the reading is told to
+    /// stop, and what waits for it is kept to be told.
+    #[test]
+    fn songs_being_read_can_be_stopped() {
+        let mut bringing = Bringing::new(|| {});
+        let (stopped_tx, stopped_rx) = channel();
+        let read = move |stop: &AtomicBool| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !stop.load(Relaxed) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let _ = stopped_tx.send(stop.load(Relaxed));
+        };
+        let id = bringing.start_songs(vec!["Hymns".to_owned()], read, |_, _, _| {});
+        let said = "Hymns is still being read. Its songs come in as soon as it has been.";
+        assert_eq!(bringing.taking_long(Instant::now() + LONG), [(said.to_owned(), Some(id))]);
+        let (lost, songs) = bringing.let_go();
+        assert_eq!((lost, songs.len()), (vec!["Hymns".to_owned()], 1));
+        assert_eq!(stopped_rx.recv_timeout(Duration::from_secs(10)), Ok(true));
     }
 }

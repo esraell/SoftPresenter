@@ -158,8 +158,9 @@ impl Code {
 /// A command went through, and something about it needs attention: `warnings: [{code, text}]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Warning {
-    /// Made in the app, but its song's file changed outside it, so it isn't saved over the file
-    /// (`data.applied` is true: don't send it again).
+    /// Made in the app, but not on the disk: its song's file changed outside the app, so it isn't
+    /// saved over the file, or the settings of the mixer, the switcher, the live values' sources or
+    /// the outputs couldn't be saved (`data.applied` is true: don't send it again).
     NotSaved,
     /// The same `key` came again within ten minutes: the first reply, kept, without doing it
     /// again.

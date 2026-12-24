@@ -169,9 +169,7 @@ pub struct Sorted {
     /// Those to take in now, in the drop's order. One the drag named by another path that
     /// opens is here under that path.
     pub open: Vec<PathBuf>,
-    /// Those of `open` the system refused at first and let in once the drag had been read:
-    /// what each is has to be looked at again (it couldn't be read while it was held over
-    /// the window).
+    /// Those of `open` the system refused at first and let in once the drag had been read.
     pub let_in: Vec<PathBuf>,
     /// Those still refused, with the system's number, to ask for with the Open window.
     pub refused: Vec<(PathBuf, i32)>,

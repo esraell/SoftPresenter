@@ -64,6 +64,8 @@ pub const REPORTS_OFF: &str = "reports:off";
 pub const ADD_DROPPED: &str = "drop:add";
 pub const LIBRARY_ONLY: &str = "drop:library";
 pub const AS_WRITTEN: &str = "import:as-written";
+/// The answer the notice that songs are still being read offers.
+pub const STOP_IMPORT: &str = "import:stop";
 
 /// What kind of entry a notice is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -297,6 +299,25 @@ impl Notices {
         self.list.retain(|notice| !(notice.kind == Kind::Trouble && notice.text == text.trim()));
     }
 
+    /// Whether a trouble with these words is still in the list.
+    pub fn lists_trouble(&self, text: &str) -> bool {
+        let text = crate::applog::plain_paths(text).into_owned();
+        self.list.iter().any(|notice| notice.kind == Kind::Trouble && notice.text == text.trim())
+    }
+
+    /// A trouble that is so in other words now (one of the files it counts is well again): its entry says
+    /// that in its place, seen if it was. One that was cleared from the list isn't said again.
+    pub fn reword(&mut self, text: &str, now: &str) {
+        let text = crate::applog::plain_paths(text).into_owned();
+        let now = crate::applog::plain_paths(now.trim()).into_owned();
+        let this = |notice: &Notice, words: &str| notice.kind == Kind::Trouble && notice.text == words.trim();
+        if self.list.iter().any(|notice| this(notice, &now)) {
+            self.list.retain(|notice| !this(notice, &text));
+        } else if let Some(notice) = self.list.iter_mut().find(|notice| this(notice, &text)) {
+            notice.text = now;
+        }
+    }
+
     /// A warning that is over (an assistant's full control, taken back): its entry, the one
     /// with these words, leaves the list, so nothing there says what is no longer so.
     pub fn withdraw_warning(&mut self, text: &str) {
@@ -442,6 +463,17 @@ impl Notices {
             Action { id: LIBRARY_ONLY.to_owned(), label: t("notices.ask.library_only", "Library Only").to_owned() },
         ];
         self.push(Kind::Question, text.into(), Some(about), actions);
+    }
+
+    /// Says that songs are still being read (`id`, the work's number), with a Stop. A page is told
+    /// without the button.
+    pub(crate) fn import_takes_long(&mut self, id: u64, text: String) {
+        let about = Waiting::Import(id);
+        let stop = Action { id: STOP_IMPORT.to_owned(), label: t("notices.import.stop", "Stop").to_owned() };
+        self.push(Kind::Warning, text.clone(), Some(about), vec![stop]);
+        if let Some(notice) = self.list.iter_mut().find(|notice| notice.about == Some(about)) {
+            notice.away = Some(text);
+        }
     }
 
     /// The one notice that no camera can be used: its words and buttons as they are now, put in

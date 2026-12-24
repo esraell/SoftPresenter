@@ -431,6 +431,7 @@ of this one copies it to Documents, checks the copy, and keeps the old folder as
 | `services.json` | Playlists; a song in them is named by its id |
 | `libraries.json` | Libraries, each a list of song ids |
 | `media.json` | The media bin and media playlists |
+| `media-scaling.json` | The ids of the videos whose scaling was decided or chosen by 1.0.2 or later. 1.0.1 leaves this out of `media.json` as it saves it, and doesn't touch this file, so going back to it and forward again changes no scaling |
 | `timers.json`, `messages.json`, `macros.json` | Timers, messages and macros |
 | `canva-sync.json` | Canva Sync's presentation, divider page, last video and the videos it made (nothing secret: the integration's secret and the sign-in are in the computer's store for secrets (the Keychain, Credential Manager on Windows, the keyring on Linux), under SoftPresenter Canva Sync) |
 | `.canva-sync.lock` | The lock two copies of the app take to refresh or keep the Canva sign-in |
@@ -450,6 +451,7 @@ of this one copies it to Documents, checks the copy, and keeps the old folder as
 | `.softpresenter-library` | Says the folder is SoftPresenter's library |
 | `Not saved/` | SoftPresenter's version of a song or theme whose file changed outside the app, kept on quitting before Reload or Keep mine was chosen |
 | `<name> (could not be read).json` | A settings file the start couldn't read (cut short, zeros, not text, from a newer version), kept as it was beside where it was, with ` 2`, ` 3`… for later ones; the notices said where (`whole_file.rs`) |
+| `<name> (changed elsewhere DATE TIME).json` | A settings file, the playlists, the libraries or the media bin as another computer or program saved it while the app ran, kept before the app's own went over it, the newest five of each, the others for 30 days, 50 at most; the notices said where (`whole_file.rs`) |
 | `Backup before song ids/` | Files as they were before songs were named by id (only where that was done in place) |
 | `Backup before tidying DATE/` | Each song's file as it was before `sp library tidy --apply` changed it (`tidy_cli.rs`); a second tidy the same day makes `… DATE 2/` |
 | `Backup before replacing DATE/` | Each song's file as it was before a song pack's version went over it, and the app's version where the file isn't that (Replace; copied on a thread, `pack_keep.rs`); a second time the same day makes `… DATE 2/` |
@@ -469,7 +471,9 @@ On Windows, the app's own FFmpeg is kept in `%LOCALAPPDATA%\SoftPresenter\ffmpeg
 checked at each start by the programs' SHA-256s, and copied there from beside the program or
 fetched where it isn't the app's own; once checked, the lookup (`sp_video::ffmpeg`) tries it
 first, before the program's own folder. `ffmpeg.part` beside it holds a copy or a fetch under
-way, and is gone once it is over. A test copy with `SOFTPRESENTER_FFMPEG_FETCH_URL` uses
+way, and is gone once it is over. `ffmpeg.next` holds a fetched one waiting to go in,
+because the older one in `ffmpeg` was in use; that one is never deleted while it has both
+programs. A test copy with `SOFTPRESENTER_FFMPEG_FETCH_URL` uses
 `ffmpeg/` in its data folder instead.
 
 On Windows, with 256 song files or more, `songs-at-start.cache` holds a copy of the text of every song file,
@@ -489,7 +493,11 @@ The log is `~/Library/Logs/SoftPresenter/SoftPresenter.log`: what went on screen
 change something (not those that only read, such as `sp status`), problems, and once a minute
 how long drawing took. Beside it, `running` says which version started when, for as long as the
 app runs (`applog/last_run.rs`); quitting removes it, and a start that finds one left behind logs
-once that the last run ended without quitting (it crashed, or was closed from outside). When it
+once that the last run ended without quitting (it crashed, or was closed from outside). Told to stop
+by the system (SIGTERM on a Mac and Linux: `systemctl stop`, a shut-down), the app saves and stops
+first, asking nobody anything (`stop_signal.rs`, `App::leave_as_told`); a second signal ends it at
+once. A start told to stop after 20 s without its window counts as one that never finished. Changes a run could save nowhere as it ended stay in `running`, and the next start says which
+in its notices. When a run
 ended before its window was up, the start says so in a message window too, with Continue and Open
 Folder (the log's), and goes on; after two in a row it tries software graphics (Windows and Linux),
 and the start after that the computer's own again. Once software graphics got a start through

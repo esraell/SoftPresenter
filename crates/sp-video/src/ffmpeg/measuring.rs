@@ -189,7 +189,7 @@ fn pictures(
     path: &Path,
     info: &Info,
     (from, want, within): (f64, u64, Duration),
-    (low, light): (bool, Light),
+    low: bool,
     stop: &AtomicBool,
 ) -> Result<Came, Why> {
     let ffmpeg = tool("ffmpeg").ok_or(Why::NoFfmpeg)?;
@@ -215,8 +215,13 @@ fn pictures(
     for (hardware, on_chip) in ways {
         let planes = planes(hardware);
         let bytes = if planes.is_some() { Planes::bytes(w, h) } else { (w as usize) * (h as usize) * 4 };
-        let command =
-            Pictures { size, planes, on_chip, light }.command(&ffmpeg, path, info, hardware, (from, false, None));
+        let command = Pictures { size, planes, on_chip, light: Light::Whole, after_a_stop: false }.command(
+            &ffmpeg,
+            path,
+            info,
+            hardware,
+            (from, false, None),
+        );
         let command = if low { at_low_priority(&command) } else { command };
         let came = take(command, bytes, want, within, stop).ok_or(Why::Unfinished)?;
         match came.end {
@@ -238,7 +243,7 @@ pub(crate) fn first_picture(path: &Path, stop: &AtomicBool) -> Result<(), Why> {
         return Err(Why::NoFfmpeg);
     }
     let Ok((info, _)) = probe_remembered(path) else { return Err(no_picture(path, None)) };
-    pictures(path, &info, (0.0, 1, FIRST_WITHIN), (true, Light::Whole), stop).map(|_| ())
+    pictures(path, &info, (0.0, 1, FIRST_WITHIN), true, stop).map(|_| ())
 }
 
 /// Tries for the start of the file's sound.
@@ -263,9 +268,7 @@ pub(crate) fn speed(path: &Path, seconds: f64, stop: &AtomicBool, low: bool) -> 
     let from = if length > 2.0 * seconds { length / 3.0 } else { 0.0 };
     let want = (seconds * info.fps).ceil() as u64 + 1;
     let within = Duration::from_secs_f64(seconds * 1.5);
-    // As light as playing goes before the pictures fall behind ([`crate::behind`]): slower than
-    // that, it can't keep up.
-    let came = pictures(path, &info, (from, want, within), (low, Light::NoUnused), stop).ok()?;
+    let came = pictures(path, &info, (from, want, within), low, stop).ok()?;
     speed_of(&came, info.fps)
 }
 
