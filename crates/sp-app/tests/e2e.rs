@@ -11292,6 +11292,29 @@ fn a_song_pack_with_a_broken_picture_comes_in_and_names_it() {
     copy.quit().assert_clean(&run);
 }
 
+/// A picture whose file is cut in half is shown as far as it goes, as the Mac draws it, with a mark and a
+/// notice; once the whole file is there, both go by themselves.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_picture_cut_in_half_is_marked_and_shown_until_it_is_whole() {
+    let Some(run) = Run::new("a_picture_cut_in_half_is_marked_and_shown_until_it_is_whole") else { return };
+    let picture = run.file("Harbour.png");
+    let colours = |x: u32, y: u32| image::Rgb([x as u8, y as u8, (x * y) as u8]);
+    image::RgbImage::from_fn(320, 180, colours).save(&picture).expect("the picture");
+    let whole = std::fs::read(&picture).expect("the picture");
+    std::fs::write(&picture, &whole[..whole.len() / 2]).expect("half of it");
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    let marked = || copy.ok(&["media"]).text.contains("Harbour.png (Looks cut off)");
+    let named = || copy.ok(&["notices"]).text.contains("Harbour.png: this picture looks cut off");
+    wait_until(&run, "the mark and the notice", Duration::from_secs(40), || marked() && named());
+    copy.ok(&["media", "show", "Harbour.png"]);
+    assert_eq!(copy.status()["media"], "Harbour.png", "{}", copy.status());
+    std::fs::write(&picture, &whole).expect("all of it");
+    wait_until(&run, "the mark and the notice gone", Duration::from_secs(60), || !marked() && !named());
+    copy.quit().assert_clean(&run);
+}
+
 /// More than thirty songs imported with a playlist listed wait for the operator's word, as a
 /// drop's do: the notices ask, they are in the library meanwhile, and Add puts them in.
 #[test]

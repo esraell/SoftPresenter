@@ -308,6 +308,8 @@
   "notices.video.many_cant": ["{n} Video kann auf diesem Computer nicht abgespielt werden. Zeige in der Mediathek auf seine Kachel, um zu sehen, warum.", "{n} Videos können auf diesem Computer nicht abgespielt werden. Zeige in der Mediathek auf ihre Kacheln, um zu sehen, warum."],
   "notices.video.checking": "{name} wird noch geprüft und kann deshalb noch nicht gezeigt werden.",
   "notices.video.many_silent": ["{n} Video läuft auf diesem Computer ohne seinen Ton.", "{n} Videos laufen auf diesem Computer ohne ihren Ton."],
+  "notices.picture.cut": "{name}: Dieses Bild wirkt abgeschnitten, als wäre es nicht ganz kopiert worden. Kopiere es noch einmal.",
+  "notices.picture.many_cut": ["{n} Bild wirkt abgeschnitten, als wäre es nicht ganz kopiert worden. Seine Kachel in der Mediathek ist markiert.", "{n} Bilder wirken abgeschnitten, als wären sie nicht ganz kopiert worden. Ihre Kacheln in der Mediathek sind markiert."],
   "notices.media.locate_not_media": "Diese Datei ist weder ein Bild noch ein Video.",
   "notices.media.video_behind_large": "{name}: Dieser Computer kommt mit diesem Video nicht mit, deshalb ruckelt es auf den Bildschirmen. Speichere es in 1080p und füge es wieder hinzu.",
   "notices.media.video_behind_format": "{name}: Dieser Computer kommt mit diesem Video nicht mit, deshalb ruckelt es auf den Bildschirmen. Speichere es als H.264 (.mp4) und füge es wieder hinzu.",

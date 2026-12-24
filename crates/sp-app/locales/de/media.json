@@ -20,6 +20,7 @@
   "media.check.slow_format": "{name}: Es ruckelt vielleicht, weil dieser Computer damit nicht mitkommt. Speichere es als H.264 (.mp4) und füge es wieder hinzu.",
   "media.check.slow_smaller": "{name}: Es ruckelt vielleicht, weil dieser Computer damit nicht mitkommt. Schließe andere Programme oder nimm ein kleineres Video.",
   "media.check.silent": "Hier ohne Ton",
+  "media.check.cut": "Unvollständig",
   "media.locate": "Suchen…",
   "media.fold": "Medienleiste verbergen",
   "media.transition.hint": "Wie ein Bild oder Video ins nächste übergeht",

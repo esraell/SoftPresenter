@@ -768,6 +768,12 @@ pub fn is_media(path: &Path) -> bool {
     PICTURES.contains(&ext.as_str()) || VIDEOS.contains(&ext.as_str())
 }
 
+/// True for a picture whose file can say that it is cut short ([`picture_reading::cut_short`]), by its
+/// name.
+pub fn says_if_cut(path: &Path) -> bool {
+    extension(path) == "png"
+}
+
 /// True for a video, which plays when it goes on screen.
 pub fn is_video(path: &Path) -> bool {
     VIDEOS.contains(&extension(path).as_str())
@@ -974,6 +980,9 @@ pub fn read_picture(path: &Path, max_side: u32, first: bool) -> Result<Picture, 
     // when the system can't read a file. What it will take is reckoned first.
     if cfg!(target_os = "macos") {
         let read = system_need(path, &bounds).and_then(|needs| {
+            if picture_reading::holds_nothing(path) {
+                return Err(Refused::Damaged.said(&name));
+            }
             // (A Mac makes room for it: nothing is refused for what is free now.)
             let _turn = picture_reading::turn(needs, &bounds);
             from_system(sp_video::picture(path, max_side))
