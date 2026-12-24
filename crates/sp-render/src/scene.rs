@@ -3256,6 +3256,31 @@ mod tests {
         assert_eq!(none.screen_area(640, 360), (0.0, 0.0, 640.0, 360.0));
     }
 
+    /// Words laid over a screen (the line a stream's screen is tried with) stand where the same
+    /// words of a slide do, on a screen of any shape.
+    #[test]
+    fn an_overlays_words_stand_where_a_slides_do() {
+        let theme = Theme { background: None, ..Theme::builtin() };
+        let words = slide("The words stand here", None);
+        let places = |scene: &Scene| -> Vec<_> {
+            scene.encoding().resources.glyph_runs.iter().map(|run| run.transform).collect()
+        };
+        let (w, h) = (1920, 384);
+        let fills = Keep::ALL.map(Placing::Fill);
+        for placing in [Placing::Whole].into_iter().chain(fills) {
+            let placement = Placement { placing, screen: None };
+            let layers = Layers { slide: Some(&words), placement, ..Layers::default() };
+            let shown = build_layers(&mut Fonts::bundled_only(), &layers, &theme, w, h).scene;
+            let over = build_overlay_placed(&mut Fonts::bundled_only(), &words, &theme, placement, w, h);
+            assert!(!places(&over).is_empty(), "the words are drawn");
+            assert_eq!(places(&over), places(&shown), "{placing:?}");
+        }
+        let whole = build_overlay(&mut Fonts::bundled_only(), &words, &theme, w, h);
+        let filled = Placement { placing: Placing::Fill(Keep::Middle), screen: None };
+        let filled = build_overlay_placed(&mut Fonts::bundled_only(), &words, &theme, filled, w, h);
+        assert_ne!(places(&whole), places(&filled), "a filled screen's words are larger");
+    }
+
     /// A slide's lower part is another one on a screen it fills, and media that fills it is all
     /// that is seen there, whatever the screen's shape.
     #[test]
