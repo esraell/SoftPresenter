@@ -283,8 +283,9 @@ impl BinPictures {
         self.full_reader.drop_waiting(|job| job.id == id);
     }
 
-    /// Keeps an item's small copy, read already (an item just added). `whole` says it is the
-    /// whole picture.
+    /// Keeps an item's small copy, as if a reader had read it. `whole` says it is the whole
+    /// picture.
+    #[cfg(test)]
     pub fn set_small(&mut self, id: Uuid, picture: Picture, whole: bool) {
         self.new_stamp(id);
         self.drop_full(id);
@@ -303,12 +304,22 @@ impl BinPictures {
     /// its full-size picture if one is kept) is shown until the new small copy comes, so a file
     /// half written, which can't be read, leaves the item as it was.
     pub fn read(&mut self, id: Uuid, path: &Path) {
+        self.read_small(id, path, false);
+    }
+
+    /// The same, before whatever else waits to be read (a picture just added, which someone is
+    /// waiting for).
+    pub fn read_first(&mut self, id: Uuid, path: &Path) {
+        self.read_small(id, path, true);
+    }
+
+    fn read_small(&mut self, id: Uuid, path: &Path, first: bool) {
         let stamp = self.new_stamp(id);
         self.stop_full_reads(id);
         self.small_readers.drop_waiting(|job| job.id == id);
         self.small_coming.insert(id);
         let job = Job { id, path: path.to_owned(), want: Want::Small, stamp };
-        self.small_readers.push(job, false, &self.done_tx, &self.wake);
+        self.small_readers.push(job, first, &self.done_tx, &self.wake);
     }
 
     /// Has a video's length read, for an item whose small copy was read already (one just

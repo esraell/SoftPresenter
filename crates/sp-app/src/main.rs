@@ -3920,6 +3920,10 @@ struct App {
     audio_reply_due: Option<Uuid>,
     held_capture: Vec<control::CaptureReply>,
     capture_reply_due: Option<(Uuid, String)>,
+    /// Replies to `media add` held until its pictures have been read (`answer_adding`).
+    held_adding: Vec<control::adding::Held>,
+    /// Set while a `media add` runs whose pictures are being read, for `run_control` to hold it.
+    adding_reply_due: Option<control::adding::Added>,
     /// AirPlay: the program that receives an iPhone's, iPad's or Mac's screen, while
     /// switched on.
     mirror: mirror::Mirror,
@@ -8104,7 +8108,13 @@ impl App {
         let changed = reply.ok && !control::only_reads(args);
         let audio = self.audio_reply_due.take();
         let capture = self.capture_reply_due.take();
-        if audio.is_some() || capture.is_some() {
+        if let Some(adding) = self.adding_reply_due.take() {
+            let (args, from) = (args.to_vec(), from.map(str::to_owned));
+            self.hold_media_add(adding, move |reply: control::Reply| {
+                log_command(&args, from.as_deref(), reply.ok);
+                send(reply);
+            });
+        } else if audio.is_some() || capture.is_some() {
             let (args, from) = (args.to_vec(), from.map(str::to_owned));
             let send = move |reply: control::Reply| {
                 log_command(&args, from.as_deref(), reply.ok);
@@ -9110,21 +9120,30 @@ impl App {
             self.followed_items.remove(&id);
         }
         let already = already.is_some();
-        let started = Instant::now();
         // A video that can't play here says so at once, in words for this system. The reply
         // carries no file name (the caller has it); the notice below names it.
         let no_ffmpeg = !already && media::needs_missing_ffmpeg(path);
-        // A video's picture is read by the bin's readers, never here: its still comes from FFmpeg
-        // (on Windows a program of its own, which the computer's virus checker may look over
-        // first), which can take seconds, and the window must not stand still meanwhile (a tester
-        // on Windows saw it freeze when a .mov was dropped on the bin). The tile shows its name
-        // until its picture comes; one that can't be read leaves the bin with a notice.
-        if !already && !no_ffmpeg && media::is_video(path) {
-            let name = path.file_name().map_or_else(|| "Video".to_owned(), |n| n.to_string_lossy().into_owned());
+        // Its picture is read by the bin's readers, never here: a large photo takes a second or
+        // more on a small computer, and a video's still comes from FFmpeg (on Windows a program of
+        // its own, which the computer's virus checker may look over first), which can take
+        // seconds; the window must not stand still meanwhile, nor Next wait (a tester on Windows
+        // saw it freeze when a .mov was dropped on the bin). The tile shows its name until its
+        // picture comes; one that can't be read leaves the bin with a notice.
+        if !already && !no_ffmpeg && media::is_media(path) {
+            let video = media::is_video(path);
+            let name = path.file_name().map_or_else(
+                || if video { "Video" } else { "Picture" }.to_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            );
             let item = MediaItem::new(name, path.to_owned());
             let id = item.id;
-            self.bin_pictures.read(id, path);
-            self.bin_pictures.read_length(id, path);
+            if video {
+                self.bin_pictures.read(id, path);
+                self.bin_pictures.read_length(id, path);
+            } else {
+                // Someone is waiting for it: before whatever else is still to be read.
+                self.bin_pictures.read_first(id, path);
+            }
             self.show.add_media(item);
             self.added_by_hand.insert(id);
             applog::event("media", &format!("added {} (its picture is read on a reader)", path.display()));
@@ -9144,68 +9163,105 @@ impl App {
         // On Windows the app fetches FFmpeg (`ffmpeg_fetch`), and the video is added once it
         // is ready.
         let kept = no_ffmpeg && self.ffmpeg_for_added(path);
-        // Only the small copy is kept; the full-size picture is read when it goes on screen.
-        let result = if already {
-            Ok(None)
-        } else if no_ffmpeg {
-            let advice = if kept { media::ffmpeg_advice_kept() } else { media::ffmpeg_advice() };
-            Err(crate::i18n::tf(
-                "notices.media.needs_ffmpeg",
-                "This video needs FFmpeg to play, and FFmpeg isn't on this computer. {advice}",
-                &[("advice", &advice)],
-            ))
-        } else {
-            media::load_small(path).map(Some)
-        };
         let Some(running) = self.running.as_mut() else {
             return Err("The window isn't open.".to_owned());
         };
         running.home_state.drop_hover = false;
-        let outcome = match &result {
-            Ok(loaded) => Ok(loaded.is_some()),
-            Err(problem) => Err(problem.clone()),
+        let outcome = if already {
+            running
+                .home_state
+                .notices
+                .refuse(crate::i18n::t("notices.media.already_in_bin", "That file is already in the media bin."));
+            // Added while a media playlist is shown, it goes into that playlist, so it shows.
+            let state = &mut running.home_state;
+            if let Some(playlist) = playlist.and_then(|id| state.media_playlists.iter_mut().find(|p| p.id == id))
+                && !playlist.has(path)
+            {
+                playlist.toggle(path);
+            }
+            self.save_media_list();
+            Ok(false)
+        } else if no_ffmpeg {
+            let advice = if kept { media::ffmpeg_advice_kept() } else { media::ffmpeg_advice() };
+            let message = crate::i18n::tf(
+                "notices.media.needs_ffmpeg",
+                "This video needs FFmpeg to play, and FFmpeg isn't on this computer. {advice}",
+                &[("advice", &advice)],
+            );
+            applog::event("media", &format!("could not add {}: {message}", path.display()));
+            let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            running.home_state.notices.trouble(format!("{name}: {message}"));
+            Err(message)
+        } else {
+            // Neither a picture nor a video, by its name.
+            let message = media::not_media(path);
+            let kind = applog::file_kind::of(path);
+            let logged = applog::file_kind::noted(&message, kind.as_deref());
+            applog::event("media", &format!("could not add {}: {logged}", path.display()));
+            running.home_state.notices.trouble(message.clone());
+            Err(message)
         };
-        match result {
-            Ok(loaded) => {
-                if let Some((picture, whole)) = loaded {
-                    let name =
-                        path.file_name().map_or_else(|| "Picture".to_owned(), |n| n.to_string_lossy().into_owned());
-                    let item = MediaItem::new(name, path.to_owned());
-                    self.bin_pictures.set_small(item.id, picture, whole);
-                    self.bin_pictures.read_length(item.id, path);
-                    self.show.add_media(item);
-                    applog::event("media", &format!("added {} in {:?}", path.display(), started.elapsed()));
-                } else {
-                    running.home_state.notices.refuse(crate::i18n::t(
-                        "notices.media.already_in_bin",
-                        "That file is already in the media bin.",
-                    ));
-                }
-                // Added while a media playlist is shown, it goes into that playlist, so it shows.
-                let state = &mut running.home_state;
-                if let Some(playlist) = playlist.and_then(|id| state.media_playlists.iter_mut().find(|p| p.id == id))
-                    && !playlist.has(path)
-                {
-                    playlist.toggle(path);
-                }
-                self.save_media_list();
-            }
-            Err(message) => {
-                let kind = if no_ffmpeg { None } else { applog::file_kind::of(path) };
-                let logged = applog::file_kind::noted(&message, kind.as_deref());
-                applog::event("media", &format!("could not add {}: {logged}", path.display()));
-                if no_ffmpeg {
-                    let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                    running.home_state.notices.trouble(format!("{name}: {message}"));
-                } else {
-                    running.home_state.notices.trouble(message);
-                }
-            }
-        }
         if let Some(running) = self.running.as_mut() {
             running.home_window.request_redraw();
         }
         outcome
+    }
+
+    /// The bin's item of a picture just added by hand, while it is still being read: it leaves
+    /// the bin again if it can't be.
+    pub(crate) fn picture_being_added(&self, path: &std::path::Path) -> Option<Uuid> {
+        let id = self.show.media().iter().find(|item| item.path == path)?.id;
+        let waiting = !media::is_video(path) && self.added_by_hand.contains(&id) && self.bin_pictures.reading(id);
+        waiting.then_some(id)
+    }
+
+    /// Files added by hand that couldn't be read leave the playlists they were put in while they
+    /// were being read: they were never let into the bin.
+    fn turn_away_from_playlists(&mut self, turned_away: &[(Uuid, std::path::PathBuf)]) {
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
+        for (id, path) in turned_away {
+            for playlist in &mut state.media_playlists {
+                if playlist.folder.is_none() && playlist.has(path) {
+                    playlist.toggle(path);
+                }
+            }
+            for at in 0..state.services.list.len() {
+                let places: Vec<usize> = (state.services.list[at].items.iter().enumerate())
+                    .filter(|(_, item)| matches!(item, service::Item::Media { id: media, .. } if media == id))
+                    .map(|(place, _)| place)
+                    .collect();
+                if !places.is_empty() {
+                    state.services.remove_items(at, &places);
+                    if at == state.services.current {
+                        state.item_picks = home::ItemPicks::default();
+                        state.items_moved(|place| service::place_after_taking_out(place, &places));
+                    }
+                }
+            }
+        }
+        self.save_media_list();
+    }
+
+    /// Which of these are files added by hand that couldn't be read, with where each is. Their
+    /// reasons are kept for the replies waiting for them (`answer_adding`).
+    fn turned_away(&mut self, arrived: &[bin_pictures::Arrived]) -> Vec<(Uuid, std::path::PathBuf)> {
+        let mut turned_away = Vec::new();
+        for arrived in arrived {
+            let bin_pictures::Arrived::Refused(id, problem, gone) = arrived else { continue };
+            for held in &mut self.held_adding {
+                held.refused(*id, problem);
+            }
+            if self.added_by_hand.contains(id)
+                && self.bin_pictures.small(*id).is_none()
+                && let Some(item) = self.show.media().iter().find(|item| item.id == *id)
+                // (A video that is there stays in the bin, marked, and so in its playlists.)
+                && (*gone || !media::is_video(&item.path))
+            {
+                turned_away.push((*id, item.path.clone()));
+            }
+        }
+        turned_away
     }
 
     /// Takes in the media bin pictures read on their threads since the last look. The item on
@@ -9219,6 +9275,7 @@ impl App {
         }
         let live = self.show.live_media().and_then(|index| self.show.media().get(index)).map(|item| item.id);
         let (mut refresh, mut preview, mut added) = (false, false, false);
+        let turned_away = self.turned_away(&arrived);
         for arrived in arrived {
             // A file new to the bin from a followed folder goes in once it has been read; one
             // that can't be read is noted, and tried again only once it changes.
@@ -9335,6 +9392,9 @@ impl App {
         // each change after that: how many items can't be shown now (said only when it changed).
         if self.bin_started.is_none() {
             self.say_unavailable_media();
+        }
+        if !turned_away.is_empty() {
+            self.turn_away_from_playlists(&turned_away);
         }
         if added {
             self.save_media_list();
@@ -11599,19 +11659,18 @@ impl App {
             if let Some(have) = self.show.media().iter().find(|item| item.path == path) {
                 return Some(have.id);
             }
-            // A video's picture is read by the bin's readers, as for one added by hand: one that
-            // can't be played here comes in all the same, marked, and is told of.
-            let small = if media::is_video(&path) { None } else { Some(media::load_small(&path).ok()?) };
+            // Read by the bin's readers, as for one added by hand. A video that can't be played here
+            // comes in all the same, marked, and is told of.
+            if !media::is_video(&path) && !media::opens_here(&path) {
+                return None;
+            }
             let mut name = entry.name.clone();
             name.retain(|c| !c.is_control());
             let mut item = MediaItem::new(name, path);
             item.fit = entry.fit;
             item.looping = entry.looping;
             let new = item.id;
-            match small {
-                Some((picture, whole)) => self.bin_pictures.set_small(new, picture, whole),
-                None => self.bin_pictures.read(new, &item.path),
-            }
+            self.bin_pictures.read(new, &item.path);
             self.bin_pictures.read_length(new, &item.path);
             self.show.add_media(item);
             seen.added += 1;
@@ -12674,14 +12733,13 @@ impl App {
                     return Some(have.id);
                 }
                 // As for a song pack's: a video that can't be played here comes in, marked.
-                let small = if media::is_video(path) { None } else { Some(media::load_small(path).ok()?) };
+                if !media::is_video(path) && !media::opens_here(path) {
+                    return None;
+                }
                 let mut item = MediaItem::new(staged.name.clone(), path.to_owned());
                 item.looping = staged.looping;
                 let id = item.id;
-                match small {
-                    Some((picture, whole)) => pictures.set_small(id, picture, whole),
-                    None => pictures.read(id, path),
-                }
+                pictures.read(id, path);
                 pictures.read_length(id, path);
                 show.add_media(item);
                 if staged.video {
@@ -17329,6 +17387,7 @@ impl App {
         // left unanswered as the app goes (the loop doesn't come round to `answer_audio` again).
         self.answer_audio(true);
         self.answer_capture(true);
+        self.answer_adding(true);
         // Every file handed to the library's writer is written before the app goes (a big import
         // on a slow disk can take minutes), here in the event loop, so the window still answers.
         // Said once, after a moment. A settings change since the quit began is handed over too.
@@ -18706,6 +18765,7 @@ impl ApplicationHandler<AppEvent> for App {
         // Replies held for a track asked to play: sent once it is heard or can't be played.
         let audio_replies_at = self.answer_audio(false);
         let capture_replies_at = self.answer_capture(false);
+        let adding_replies_at = self.answer_adding(false);
         // Remote Control: what Settings asked, the state for pages (when something has happened,
         // at most twenty times a second, only while one is connected) and the slides they asked
         // to see.
@@ -18755,6 +18815,7 @@ impl ApplicationHandler<AppEvent> for App {
             (waiting_at, "status waits"),
             (audio_replies_at, "audio replies"),
             (capture_replies_at, "camera replies"),
+            (adding_replies_at, "replies about pictures being read"),
             (remote_at, "Remote Control"),
             (mirror_at, "phone screens"),
             (looked_at, "the displays"),
@@ -19610,6 +19671,8 @@ fn main() -> ExitCode {
         audio_reply_due: None,
         held_capture: Vec::new(),
         capture_reply_due: None,
+        held_adding: Vec::new(),
+        adding_reply_due: None,
         mirror: mirror::Mirror::open(quiet_run),
         keep_awake: keep_awake::KeepAwake::for_this_run(quiet_run),
         remote,

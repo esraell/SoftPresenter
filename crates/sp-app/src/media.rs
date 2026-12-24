@@ -929,11 +929,7 @@ pub fn load_picture_at(path: &Path, max_side: u32) -> Result<Picture, String> {
     }
     let system = SYSTEM_PICTURES.contains(&ext.as_str());
     if !system && !OWN_PICTURES.contains(&ext.as_str()) {
-        return Err(tf(
-            "media.not_media",
-            "{name}: not a picture or video SoftPresenter can open (such as PNG, JPEG, HEIC, TIFF, MP4 or MOV).",
-            &[("name", &name)],
-        ));
+        return Err(not_media(path));
     }
     // The Mac's system first; the decoders here are the way on other systems, and the way left
     // when the system can't read a file. Its size is asked first: the system unpacks it all, too.
@@ -961,6 +957,22 @@ fn only_on_a_mac(name: &str) -> String {
         "{name}: this kind of picture opens on a Mac only, for now. Save it as a JPEG or PNG and add that.",
         &[("name", name)],
     )
+}
+
+/// What is said of a file that is neither a picture nor a video, by its name.
+pub fn not_media(path: &Path) -> String {
+    tf(
+        "media.not_media",
+        "{name}: not a picture or video SoftPresenter can open (such as PNG, JPEG, HEIC, TIFF, MP4 or MOV).",
+        &[("name", &shown_name(path))],
+    )
+}
+
+/// Whether a file that comes with a song may go in the bin: a picture whose start says it is
+/// one, and not too large; a video, where videos can be read. Quick: it is unpacked later, by
+/// the bin's readers.
+pub fn opens_here(path: &Path) -> bool {
+    if is_video(path) { !needs_missing_ffmpeg(path) && path.is_file() } else { picture_size(path).is_ok() }
 }
 
 fn shown_name(path: &Path) -> String {

@@ -3114,7 +3114,7 @@ fn a_file_an_import_refuses_is_logged_with_its_size_and_kind_but_not_its_words()
         line("[bible] Made Up.bbl ", " (2 KB, SQLite)"),
         line("[songs] not imported: Made Up.txt ", " (32 bytes, binary)"),
         line("[songs] imported 0 songs from 1 file in ", " ms (1 file not imported)"),
-        line("[media] could not add ", " (21 bytes, UTF-8 text)"),
+        line("[media] Made Up.png: could not be opened ", " (21 bytes, UTF-8 text)"),
     ];
     for (found, what) in found.iter().zip(["the Bible", "the song", "the import", "the picture"]) {
         assert!(found.is_some(), "the log says why {what} was refused{}", run.context());
@@ -13645,6 +13645,69 @@ fn the_question_is_in_the_apps_language() {
         serde_json::json!({"ok": false, "text": question, "data": {"ask": {"question": question, "yes": "Удалить", "token": token}}})
     );
     copy.quit().assert_clean(&run);
+}
+
+/// A PNG's start and one byte of its pixels, saying it is 40000 by 30000: a tiny file that would
+/// unpack to a gigabyte.
+fn huge_png() -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x9c\x40\0\0\x75\x30\x08\0\0\0\0".to_vec();
+    png.extend(b"\xe9\x7d\xbf\xdc\0\0\0\x01IDAT\x78");
+    png
+}
+
+/// A picture added is read away from the window, and `media add` still says whether it could be:
+/// one that couldn't is said with why, and is in neither the bin nor a playlist.
+#[test]
+fn pictures_added_are_read_away_from_the_window_and_refused_with_a_reason() {
+    let Some(run) = Run::new("pictures_added_are_read_away_from_the_window_and_refused_with_a_reason") else { return };
+    let (good, huge, cut) = (run.file("Good.png"), run.file("Huge.png"), run.file("Cut.jpg"));
+    write_png(&good, [30, 90, 200]);
+    std::fs::write(&huge, huge_png()).expect("the huge picture's start");
+    std::fs::write(&cut, b"\xff\xd8\xff\xe0 not much of a photo").expect("a damaged photo");
+    let copy = run.start(&[]);
+    let paths = [&good, &huge, &cut].map(|file| file.to_string_lossy().into_owned());
+    let refused = copy.refused(&["media", "add", &paths[1]], "Huge.png: too large to open (40000 × 30000 pixels)");
+    assert!(!refused.ok);
+    let added = copy.ok(&["media", "add", &paths[0], &paths[1], &paths[2]]);
+    assert_eq!(added.data["added"], serde_json::json!(["Good.png"]), "{}", added.text);
+    let problems = added.data["problems"].as_array().expect("the problems");
+    assert_eq!(problems.len(), 2, "{}", added.text);
+    assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Good.png"]));
+    // Shown at once: its picture is there when the reply comes.
+    copy.ok(&["media", "show", "Good.png"]);
+    let log = std::fs::read_to_string(run.data.join("SoftPresenter.log")).expect("the log");
+    assert!(log.contains("Good.png (its picture is read on a reader)"), "{log}");
+    assert!(log.contains("Cut.jpg: could not be opened"), "{log}");
+    assert!(!log.contains("much of a photo"), "the log holds a file's words: {log}");
+}
+
+/// Pictures keep the order they were added in, however long each takes to read, and one the app
+/// quits in the middle of reading is in the bin when it starts again.
+#[test]
+fn pictures_still_being_read_keep_their_order_and_are_there_after_a_quit() {
+    let Some(run) = Run::new("pictures_still_being_read_keep_their_order_and_are_there_after_a_quit") else { return };
+    let (slow, second, third) = (run.file("Slow.png"), run.file("Second.png"), run.file("Third.png"));
+    image::GrayImage::new(9000, 9000).save(&slow).expect("a picture that takes a while");
+    write_png(&second, [30, 90, 200]);
+    write_png(&third, [200, 40, 40]);
+    let names = serde_json::json!(["Slow.png", "Second.png", "Third.png"]);
+    let copy = run.start(&[]);
+    let paths = [&slow, &second, &third].map(|file| file.to_string_lossy().into_owned());
+    let (reply, quitted) = std::thread::scope(|scope| {
+        let adding = scope.spawn(|| run.sp(&["media", "add", &paths[0], &paths[1], &paths[2]]));
+        wait_until(&run, "the slow picture was added", Duration::from_secs(20), || {
+            run.log().contains("Slow.png (its picture is read on a reader)")
+        });
+        let quitted = copy.quit();
+        (adding.join().expect("media add"), quitted)
+    });
+    quitted.assert_clean(&run);
+    assert!(reply.ok, "the command was answered as the app quit: {}", reply.text);
+    assert_eq!(reply.data["added"], names, "{}", reply.text);
+    let again = run.start(&[]);
+    assert_eq!(again.ok(&["media"]).data, names);
+    again.ok(&["media", "show", "Slow.png"]);
+    again.quit().assert_clean(&run);
 }
 
 #[test]

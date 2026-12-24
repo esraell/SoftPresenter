@@ -29,6 +29,9 @@ use winit::event_loop::ActiveEventLoop;
 
 use crate::private_folder;
 
+// The reply of `media add`, held until its pictures have been read.
+pub(crate) mod adding;
+
 /// Changes when requests or replies change shape, so an older command line is told so. 2: a
 /// request may carry `mcp` (it comes from an AI assistant); an app from before refuses it, rather
 /// than carrying it out unchecked, as it would if it only ignored the field. This app still takes
@@ -519,6 +522,12 @@ fn waits_for_audio(args: &[String]) -> bool {
         && matches!(word(1).as_deref(), Some("play" | "next" | "previous" | "prev" | "back"))
 }
 
+/// `media add`: its reply waits until its pictures have been read.
+fn adds_media(args: &[String]) -> bool {
+    args.first().is_some_and(|word| word.eq_ignore_ascii_case("media"))
+        && args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("add"))
+}
+
 fn shows_media(args: &[String]) -> bool {
     args.first().is_some_and(|word| word.eq_ignore_ascii_case("media"))
         && args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("show"))
@@ -610,7 +619,7 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
                 }
                 // With room, a thread waits for the result. Audio also has an immediate reply
                 // when there is no room to wait.
-                _ if waits_for_audio(&request.args) || shows_media(&request.args) => {
+                _ if waits_for_audio(&request.args) || shows_media(&request.args) || adds_media(&request.args) => {
                     let audio = waits_for_audio(&request.args);
                     let (count, limit) =
                         if audio { (&waiting.audio, MOST_WAITING_FOR_AUDIO) } else { (&waiting.media, MOST_WAITING) };
@@ -2400,6 +2409,7 @@ impl crate::App {
         self.last_job = None;
         self.audio_reply_due = None;
         self.capture_reply_due = None;
+        self.adding_reply_due = None;
         let word = args.first().map(|w| w.to_lowercase()).unwrap_or_default();
         let (args, order_rev) = playlist_order_words(args);
         if let Some(rev) = order_rev {
@@ -4330,15 +4340,15 @@ impl crate::App {
                     }
                 }
                 // Pictures and videos only: songs are imported with song import. Each file not
-                // added says why.
-                let mut added = Vec::new();
-                let mut problems = Vec::new();
+                // added says why. A picture is read while the window goes on, and the reply waits
+                // for it (`hold_media_add`): only then is it known that it could be.
+                let mut done = adding::Added::default();
                 for file in &files {
                     let name = file
                         .file_name()
                         .map_or_else(|| file.display().to_string(), |n| n.to_string_lossy().into_owned());
                     if !crate::media::is_media(file) {
-                        problems.push(if crate::audio::is_audio(file) {
+                        done.problem(if crate::audio::is_audio(file) {
                             format!("{name} is a sound: sounds go in an audio playlist (sp audio add {name}).")
                         } else {
                             format!("{name} isn't a picture or video (songs come in with song import).")
@@ -4346,24 +4356,14 @@ impl crate::App {
                         continue;
                     }
                     match self.add_media_file(file) {
-                        Ok(true) => added.push(name),
-                        Ok(false) => problems.push(format!("{name} is already in the media bin.")),
-                        Err(problem) if problem.starts_with(&format!("{name}: ")) => problems.push(problem),
-                        Err(problem) => problems.push(format!("{name}: {problem}")),
+                        Ok(true) => done.file(name, self.picture_being_added(file)),
+                        Ok(false) => done.problem(format!("{name} is already in the media bin.")),
+                        Err(problem) => done.problem(adding::named(&name, &problem)),
                     }
                 }
-                let data = serde_json::json!({"added": added, "problems": problems});
-                if added.is_empty() {
-                    return Err(problems.join("\n"));
-                }
-                let mut text = match added.as_slice() {
-                    [one] => format!("Added {one} to the media bin."),
-                    many => format!("Added {} to the media bin: {}.", many.len(), many.join(", ")),
-                };
-                for problem in &problems {
-                    text.push_str(&format!("\n{problem}"));
-                }
-                Ok(Reply::with(text, data))
+                let reply = done.reply(&[])?;
+                self.adding_reply_due = Some(done).filter(adding::Added::being_read);
+                Ok(reply)
             }
             Some("samples") => {
                 self.only_at_the_computer(crate::remote::policy::AtComputer::Samples)?;

@@ -426,7 +426,7 @@ playlists use the picture time for NDI items, including any time set for the ind
 
 | Command | Does |
 |---|---|
-| `media add FILE…` | Adds pictures or videos to the media bin, as dropping them on the window does |
+| `media add FILE…` | Adds pictures or videos to the media bin, as dropping them on the window does. The reply comes once the pictures have been read (12 seconds at most), and says why one couldn't be; a video's comes at once |
 | `media samples` | Adds the sample backgrounds the bin hasn't got (six pictures and a looping video that come with the app), copied into the library's Media folder and gathered in a media playlist called Sample Backgrounds, which opens in the bin; run again, it puts back only the missing ones, into the same playlist. `sp undo` takes the whole add away. Not from the remote page |
 | `media show ITEM`, `media next`, `media previous` | A picture or video behind the words; the next or previous one in the bin (it wraps around). `ITEM`, here, in the other media commands and in a macro's `media` and `announce media` steps, is its number in `sp media`, its name, or its id (what the remote page sends, since numbers change when the bin is put in another order) |
 | `media set ITEM scaling=fit\|fill\|stretch loop=on\|off` | How an item fills the screen, and whether a video loops |
