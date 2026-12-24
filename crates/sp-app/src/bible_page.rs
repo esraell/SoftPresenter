@@ -1173,7 +1173,7 @@ pub fn page_view(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
     let picked = state.pick(show).filter(|at| Some(at.presentation) == held).map(|at| at.slide);
     let on_screen = live_range(show, &mut state.bible);
     let chapter = state.bible.page.chapter;
-    let mut clicked: Option<(VerseRef, Option<usize>, bool, egui::Id)> = None;
+    let mut clicked: Option<(VerseRef, Option<usize>)> = None;
     let shift = ui.input(|input| input.modifiers.shift);
     let follow_pick = state.pick_scroll > 0;
     let live_seen = show.live();
@@ -1236,8 +1236,9 @@ pub fn page_view(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
             } else if response.hovered() {
                 painter.rect_filled(rect, 10.0, ROW_HOVER);
             }
-            // (On the orange too: a long verse whose second slide is up can have its first picked.)
-            if is_picked {
+            // (Set to a double-click, on the orange too: a click may pick the verse on screen while
+            // its words are hidden, or the first slide of a long verse whose second is up.)
+            if is_picked && (double_mode || !is_live) {
                 painter.rect_stroke(rect, 10.0, Stroke::new(1.5, TEXT_DIM), StrokeKind::Inside);
             }
             let bright = in_passage || is_live || is_picked || response.hovered();
@@ -1267,12 +1268,7 @@ pub fn page_view(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
                 painter.galley(pos2(text_left, y), page_text(ui, under, true, text_width, note), under_ink);
             }
             if response.clicked() {
-                clicked = Some((
-                    line.verse,
-                    line.slide.as_ref().map(|slides| slides.start),
-                    response.double_clicked(),
-                    response.id,
-                ));
+                clicked = Some((line.verse, line.slide.as_ref().map(|slides| slides.start)));
             }
         }
         // A verse just put on screen is also kept in sight.
@@ -1300,14 +1296,14 @@ pub fn page_view(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
         state.pick_scroll -= 1;
         ui.ctx().request_repaint();
     }
-    let Some((verse, slide, double, id)) = clicked else { return };
+    let Some((verse, slide)) = clicked else { return };
     match (slide, held) {
         // A verse with a slide: its slide on screen, as a click on the slide does. The passage
         // stays as it is. Set to a double-click (Settings › Keys), the first click picks its
         // slide, for Enter or a second click, which puts it on.
         (Some(slide), Some(slot)) => {
             let here = SlideRef { presentation: slot, slide };
-            let does = state.verse_click_does(ui.ctx(), show, here, id, double);
+            let does = state.verse_click_does(show, here);
             state.picked = None;
             match does {
                 crate::key_table::ClickDoes::Show => commands.push(Command::GoTo(here)),
