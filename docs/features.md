@@ -592,11 +592,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   [cli.md](cli.md#tidying-the-library)). Each song keeps its groups, slides, arrangements (and the one
   chosen), slide labels and notes, slides switched off, and its copyright details. A slide's
   text box in the largest type becomes the words, the next the translation, and a line such as
-  "Psalm 133:3" the reference. `.pro` files can also be dropped on the window or given to
+  "Psalm 133:3" the reference. Any other text box with words stays a box of its own, at its place and
+  in its size of type, whatever the theme, and the slide is marked Check, saying why. A group keeps
+  the colour it had. `.pro` files can also be dropped on the window or given to
   `sp song import`. Each slide also brings what the program that made it shows on it: the
   picture or video behind it goes into the media bin and the slide shows it (a video set to loop
   keeps looping), and a box filled with a picture or video, or a web page (https only), keeps
-  its place and size under the words, scaled to SoftPresenter's slide. A document with no words
+  its place and size under the words, scaled to SoftPresenter's slide. A slide's second picture comes
+  in as a box over the whole slide, under the words, and the slide is marked Check. A document with no words
   (a sermon's or a children's programme's slides of pictures and videos) comes in as a
   presentation of its slides, in its order and groups. Each file is looked for where the
   document says it is: at its address, under the program's own folder (the one its libraries
@@ -607,7 +610,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   (a long video, which would hold the window up while it copied), or with no room for it, is
   shown from where it is, and so is every file after an import has copied 1 GB, and the notice
   says so. A document makes at most 2,000 slides. A live camera or a timer can't come across, and the notice says
-  how many slides showed one. A document that is empty says so ("Spare.pro is empty: it has no
+  how many slides showed one. Everything else a document holds that doesn't come across is counted by
+  kind and named in the log (chords, sounds, further videos, timelines, macros, hot keys, slides that go
+  on by themselves, looks, slides and boxes past the most read, and anything the reader doesn't know);
+  no window lists it yet. A document that is empty says so ("Spare.pro is empty: it has no
   slides."; "…its slides have nothing on them"), and the log counts empty files apart. A library
   of 4,372 songs comes across in about a third of a second.
 - **Song bundles from ProPresenter 7** (`.proBundle`, one song or several, with their pictures

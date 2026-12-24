@@ -40,7 +40,8 @@ pub use names::{repair_garbled, zip_entry_name};
 #[doc(hidden)]
 pub use pro_file::example as pro_example;
 pub use pro_file::{
-    LARGEST_PRO_FILE, ProBox, ProDocument, ProFolder, ProLeftOut, ProMedia, ProShows, read_pro_document, read_pro_file,
+    LARGEST_PRO_FILE, ProBox, ProCheck, ProDocument, ProFolder, ProKind, ProLeftOut, ProMedia, ProShows,
+    read_pro_document, read_pro_file,
 };
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]

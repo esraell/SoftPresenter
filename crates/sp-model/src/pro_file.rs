@@ -8,14 +8,17 @@
 //! their slides' words, slide labels, notes and which slides are switched off, its
 //! arrangements, and its copyright details; the picture or video each slide shows behind it
 //! (where the document says its file is); and the pictures, videos and web pages in boxes on its
-//! slides, with each box's place. Everything else in the document is passed over, and what a
-//! slide shows that can't come across (a live camera, a timer) is counted, so the import can say
-//! so.
+//! slides, with each box's place. Everything else the document holds is named and counted
+//! ([`ProLeftOut`]), so an import can say what didn't come across.
 //!
 //! A slide's text boxes are told apart by what they hold, since their names are whatever a
 //! church typed: the box set in the largest type across the song is the main words, the next
 //! the translation, and a line such as "Psalm 133:3" the reference (the one in the main words'
-//! script, when there are two). Empty boxes are left out.
+//! script, when there are two). Any further box with words keeps them in a box of its own, at its
+//! place and in its size of type, and its slide is named to be checked. Empty boxes are left out.
+//!
+//! A slide shows its first picture or video behind it. A further picture is a box over the whole
+//! slide, under the rest, and the slide is named to be checked too; a further video is counted.
 //!
 //! A picture or video is marked as one either on the action that shows it or on its media item
 //! (documents differ). A box filled with a picture keeps its place and size, scaled from the
@@ -26,20 +29,29 @@
 use std::collections::HashMap;
 
 use crate::{
-    Arrangement, Copyright, Group, ImageFit, Object, Presentation, Reason, Role, SLIDE_HEIGHT, SLIDE_WIDTH, Slide,
-    SlideRect, Uuid, group_color, rtf::rtf_largest_font, rtf_to_text,
+    Arrangement, Copyright, Group, ImageFit, Object, ObjectKind, Presentation, Reason, Rgba, Role, SLIDE_HEIGHT,
+    SLIDE_WIDTH, Slide, SlideRect, TextStyle, Uuid, group_color, rtf::rtf_largest_font, rtf_to_text,
 };
+
+mod left_out;
+
+use left_out::Part;
+pub use left_out::{ProKind, ProLeftOut};
 
 /// The largest document read. A song is far smaller; anything bigger is refused unread.
 pub const LARGEST_PRO_FILE: usize = 64 * 1024 * 1024;
 
-/// The most boxes of pictures, videos and web pages read from one slide, and from one document;
-/// any more are passed over. A presentation has a few.
+/// The most text boxes read from one slide, and the most of pictures, videos and web pages; and
+/// the most boxes made from one document, those besides the words among them. Any more are
+/// counted and left out. A presentation has a few.
 const MOST_BOXES_ON_A_SLIDE: usize = 100;
 const MOST_BOXES: usize = 5_000;
-/// The most slides made from one document; any more are passed over. A slide is made each time
-/// a group names one, so a small document could otherwise name its slides hundreds of thousands
-/// of times. A song has tens, a long presentation a few hundred.
+/// The most text, in bytes, in the boxes made from one document besides its slides' words. A
+/// slide is made each time a group names it, and its boxes with it.
+const MOST_TEXT_IN_BOXES: usize = 4 * 1024 * 1024;
+/// The most slides made from one document; any more are counted and left out. A slide is made
+/// each time a group names one, so a small document could otherwise name its slides hundreds of
+/// thousands of times. A song has tens, a long presentation a few hundred.
 pub const MOST_PRO_SLIDES: usize = 2_000;
 
 /// One field of a Protocol Buffers message: its number and its value.
@@ -160,18 +172,37 @@ fn first_text(message: &[u8], field: u64) -> Result<String, Reason> {
     Ok(String::new())
 }
 
+/// A text box on a slide, as read.
+struct TextBox {
+    text: String,
+    /// The largest type in it, in half points.
+    largest: Option<u32>,
+    /// Its place on the document's slide (`None` when the document gives none).
+    bounds: Option<[f64; 4]>,
+    /// It shows something else in place of its own words: a timer's time, a clock.
+    linked: bool,
+}
+
+impl TextBox {
+    fn is_empty(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+}
+
 /// A slide as read: its text boxes' words, label, notes, whether it is switched on, the
 /// picture or video it shows behind it, its boxes of pictures, videos and web pages, and what
 /// it shows that doesn't come across.
 #[derive(Default)]
 struct Cue {
-    /// Each text box's words, and the largest type in it (in half points), in the slide's order.
-    words: Vec<(String, Option<u32>)>,
+    /// Its text boxes, front first, as the document lists them.
+    words: Vec<TextBox>,
     label: Option<String>,
     notes: Option<String>,
     /// `None` when the document doesn't say.
     enabled: Option<bool>,
     media: Option<ProMedia>,
+    /// The pictures it shows besides, in the order the document gives them.
+    more_pictures: Vec<ProMedia>,
     /// Its boxes, front first, as the document lists them, each with its place on the
     /// document's slide (`None` when the document gives none).
     boxes: Vec<(ProShows, Option<[f64; 4]>)>,
@@ -255,32 +286,14 @@ pub struct ProBox {
     pub shows: ProShows,
 }
 
-/// How many slides show something that doesn't come across, by what it is.
+/// Why a slide needs a look before it is used: what on it came in as well as could be guessed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ProLeftOut {
-    /// A live input with no file or address: a camera, most likely.
-    pub cameras: usize,
-    /// A box showing a timer, whose settings the document doesn't hold.
-    pub timers: usize,
-    /// A web page at an address SoftPresenter doesn't open (one not `https`).
-    pub web_pages: usize,
-}
-
-impl ProLeftOut {
-    pub fn is_empty(&self) -> bool {
-        *self == ProLeftOut::default()
-    }
-
-    fn add(&mut self, other: ProLeftOut) {
-        self.cameras += other.cameras;
-        self.timers += other.timers;
-        self.web_pages += other.web_pages;
-    }
-
-    /// Each kind counted once for a slide, however many it shows.
-    fn once(self) -> ProLeftOut {
-        ProLeftOut { cameras: self.cameras.min(1), timers: self.timers.min(1), web_pages: self.web_pages.min(1) }
-    }
+pub struct ProCheck {
+    /// Its text boxes besides the words, the translation and the reference, each a box at its
+    /// place.
+    pub text_boxes: usize,
+    /// Its pictures besides the one behind it, each a box over the whole slide.
+    pub pictures: usize,
 }
 
 /// A song read from a `.pro` document, with the picture or video each of its slides shows
@@ -293,8 +306,11 @@ pub struct ProDocument {
     /// Each slide's boxes, by the slide's id, from the back to the front. They aren't on the
     /// song's slides: whoever brings in their files puts them there.
     pub boxes: Vec<(Uuid, ProBox)>,
-    /// What its slides show that doesn't come across, by how many slides show it.
+    /// What it holds that doesn't come across.
     pub left_out: ProLeftOut,
+    /// The slides that need a look before they are used, by the slide's id, and why. Whoever
+    /// brings the song in marks them, in the person's language.
+    pub to_check: Vec<(Uuid, ProCheck)>,
     /// The name the document carries inside it (or its CCLI title), empty when it has none.
     /// Songs used to be named by it; see [`read_pro_file`] for why the file's name comes first.
     pub own_name: String,
@@ -331,11 +347,14 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
     let mut name = String::new();
     let mut selected = String::new();
     let mut arrangements: Vec<(String, String, Vec<String>)> = Vec::new();
-    let mut groups: Vec<(String, String, Vec<String>)> = Vec::new();
+    let mut groups: Vec<GroupRead> = Vec::new();
     let mut cues: HashMap<String, Cue> = HashMap::new();
     let mut cue_order: Vec<String> = Vec::new();
     let mut copyright = Copyright::default();
     let mut ccli_title = String::new();
+    // What the document holds that isn't read, besides what its slides do.
+    let mut passed = ProLeftOut::default();
+    passed.note(Part::Document, bytes);
     for read in Fields::of(bytes) {
         let (number, value) = read?;
         match number {
@@ -351,31 +370,38 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
                         _ => {}
                     }
                 }
+                passed.note(Part::Arrangement, bytes_of(&value));
                 arrangements.push((id, arrangement_name, ids));
             }
             12 => {
-                let (mut id, mut group_name, mut cue_ids) = (String::new(), String::new(), Vec::new());
+                let mut group = GroupRead::default();
                 for read in Fields::of(bytes_of(&value)) {
                     match read? {
-                        (1, group) => {
-                            for read in Fields::of(bytes_of(&group)) {
+                        (1, itself) => {
+                            for read in Fields::of(bytes_of(&itself)) {
                                 match read? {
-                                    (1, value) => id = first_text(bytes_of(&value), 1)?,
-                                    (2, value) => group_name = text_of(&value),
+                                    (1, value) => group.id = first_text(bytes_of(&value), 1)?,
+                                    (2, value) => group.name = text_of(&value),
+                                    (3, value) => group.color = color_of(bytes_of(&value)),
                                     _ => {}
                                 }
                             }
+                            passed.note(Part::Group, bytes_of(&itself));
                         }
-                        (2, value) => cue_ids.push(first_text(bytes_of(&value), 1)?),
+                        (2, value) => group.cues.push(first_text(bytes_of(&value), 1)?),
                         _ => {}
                     }
                 }
-                groups.push((id, group_name, cue_ids));
+                passed.note(Part::SlidesInGroup, bytes_of(&value));
+                groups.push(group);
             }
             13 => {
                 let (id, cue) = read_cue(bytes_of(&value))?;
                 cue_order.push(id.clone());
-                cues.insert(id, cue);
+                // Two slides of one id: the last is the one its groups show.
+                if cues.insert(id, cue).is_some() {
+                    passed.add(ProKind::Unknown, 1);
+                }
             }
             14 => {
                 for read in Fields::of(bytes_of(&value)) {
@@ -389,6 +415,7 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
                         _ => {}
                     }
                 }
+                passed.note(Part::Copyright, bytes_of(&value));
             }
             _ => {}
         }
@@ -403,52 +430,93 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
     let main_cyrillic = main_script(cues.values(), &ranking);
     // A document with no words anywhere is a presentation of what else its slides show: its
     // slides have no empty text box.
-    let any_words = cues.values().any(|cue| cue.words.iter().any(|(text, _)| !text.trim().is_empty()));
+    let any_words = cues.values().any(|cue| cue.words.iter().any(|words| !words.is_empty()));
     let mut media = Vec::new();
     let mut boxes = Vec::new();
     let mut left_out = ProLeftOut::default();
+    let mut to_check = Vec::new();
+    // The boxes made so far, and the text in those that hold words.
+    let (mut made_boxes, mut made_text) = (0, 0);
     let mut make_slide = |cue: &Cue| {
-        let objects = if any_words { slide_objects(&cue.words, &ranking, main_cyrillic) } else { Vec::new() };
+        let (objects, further) =
+            if any_words { slide_objects(&cue.words, &ranking, main_cyrillic) } else { (Vec::new(), Vec::new()) };
         let mut slide = Slide::new(objects);
+        let mut left = cue.left_out;
+        let mut check = ProCheck::default();
         slide.label = cue.label.clone();
         slide.notes = cue.notes.clone();
         slide.enabled = !says || cue.enabled.unwrap_or(false);
         if let Some(shown) = &cue.media {
             media.push((slide.id, shown.clone()));
         }
+        for picture in &cue.more_pictures {
+            if made_boxes == MOST_BOXES {
+                left.add(ProKind::BoxesCut, 1);
+                continue;
+            }
+            made_boxes += 1;
+            check.pictures += 1;
+            boxes.push((slide.id, ProBox { frame: crate::WHOLE_SLIDE, shows: ProShows::Media(picture.clone()) }));
+        }
         let size = cue.size.unwrap_or([f64::from(SLIDE_WIDTH), f64::from(SLIDE_HEIGHT)]);
         for (shows, bounds) in cue.boxes.iter().rev() {
-            if boxes.len() < MOST_BOXES
-                && let Some(frame) = frame_of(*bounds, size)
-            {
-                boxes.push((slide.id, ProBox { frame, shows: shows.clone() }));
+            let Some(frame) = frame_of(*bounds, size) else {
+                left.add(ProKind::HiddenBoxes, 1);
+                continue;
+            };
+            if made_boxes == MOST_BOXES {
+                left.add(ProKind::BoxesCut, 1);
+                continue;
             }
+            made_boxes += 1;
+            boxes.push((slide.id, ProBox { frame, shows: shows.clone() }));
         }
-        left_out.add(cue.left_out.once());
+        // The document lists its boxes front first: the slide has them from the back.
+        for words in further.into_iter().rev() {
+            let Some(frame) = frame_of(words.bounds, size) else {
+                left.add(ProKind::HiddenBoxes, 1);
+                continue;
+            };
+            if made_boxes == MOST_BOXES || made_text + words.text.len() > MOST_TEXT_IN_BOXES {
+                left.add(ProKind::BoxesCut, 1);
+                continue;
+            }
+            made_boxes += 1;
+            made_text += words.text.len();
+            check.text_boxes += 1;
+            slide.objects.push(words_at(words, frame, size));
+        }
+        if check != ProCheck::default() {
+            to_check.push((slide.id, check));
+        }
+        left_out.add_all(left.once());
         slide
     };
     let mut made = 0;
-    for (id, group_name, cue_ids) in &groups {
+    for GroupRead { id, name, color, cues: cue_ids } in &groups {
         let room = MOST_PRO_SLIDES - made;
+        let there = cue_ids.iter().filter_map(|cue| cues.get(cue)).count();
         let slides: Vec<Slide> =
             cue_ids.iter().filter_map(|cue| cues.get(cue)).take(room).map(&mut make_slide).collect();
         made += slides.len();
+        passed.add(ProKind::SlidesCut, there - slides.len());
+        // Slides it names that the document doesn't have.
+        passed.add(ProKind::Unknown, cue_ids.len() - there);
         placed.extend(cue_ids.iter().cloned());
         if slides.is_empty() {
             continue;
         }
-        let group = Group { id: Uuid::new_v4(), name: group_name.clone(), color: group_color(group_name), slides };
+        // The colour the church gave the group, or the one its name has here.
+        let color = color.unwrap_or_else(|| group_color(name));
+        let group = Group { id: Uuid::new_v4(), name: name.clone(), color, slides };
         group_ids.insert(id.clone(), group.id);
         song_groups.push(group);
     }
     // Slides in no group, if a document has any, come last.
-    let loose: Vec<Slide> = cue_order
-        .iter()
-        .filter(|id| !placed.contains(*id))
-        .filter_map(|id| cues.get(id))
-        .take(MOST_PRO_SLIDES - made)
-        .map(&mut make_slide)
-        .collect();
+    let loose: Vec<&Cue> = cue_order.iter().filter(|id| !placed.contains(*id)).filter_map(|id| cues.get(id)).collect();
+    let room = loose.len().min(MOST_PRO_SLIDES - made);
+    passed.add(ProKind::SlidesCut, loose.len() - room);
+    let loose: Vec<Slide> = loose.into_iter().take(room).map(&mut make_slide).collect();
     if !loose.is_empty() {
         song_groups.push(Group { id: Uuid::new_v4(), name: String::new(), color: group_color(""), slides: loose });
     }
@@ -471,8 +539,12 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
     }
     let has_words = |slide: &Slide| slide.objects.iter().any(|o| o.as_text().is_some_and(|t| !t.trim().is_empty()));
     if media.is_empty() && boxes.is_empty() && !song_groups.iter().flat_map(|g| &g.slides).any(has_words) {
-        return Err(if left_out.is_empty() { Reason::NoWordsOrPictures } else { Reason::OnlyLeftOut });
+        // Said to show only those only when it does; a slide with a sound alone has nothing on it.
+        let shows = [ProKind::Cameras, ProKind::Timers, ProKind::WebPages];
+        let nothing = shows.iter().all(|kind| left_out.count(*kind) == 0);
+        return Err(if nothing { Reason::NoWordsOrPictures } else { Reason::OnlyLeftOut });
     }
+    left_out.add_all(passed);
     let own_name = [name.trim(), ccli_title.trim()].into_iter().find(|t| !t.is_empty()).unwrap_or_default().to_owned();
     let file_title = file_title.trim();
     let title =
@@ -490,7 +562,51 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
         transition: None,
         catalog: None,
     };
-    Ok(ProDocument { song, media, boxes, left_out, own_name })
+    Ok(ProDocument { song, media, boxes, left_out, to_check, own_name })
+}
+
+/// A group of a document, as read.
+#[derive(Default)]
+struct GroupRead {
+    id: String,
+    name: String,
+    /// The colour the document gives it, when it does.
+    color: Option<Rgba>,
+    /// Its slides, by their ids.
+    cues: Vec<String>,
+}
+
+/// A group's colour, from its red, green and blue, each from 0 to 1. `None` when it is wholly
+/// see-through, as one that was never set is, or can't be read.
+fn color_of(message: &[u8]) -> Option<Rgba> {
+    let mut parts = [0.0; 4];
+    for read in Fields::of(message) {
+        let (number, value) = read.ok()?;
+        if (1..=4).contains(&number) {
+            parts[number as usize - 1] = double_of(&value).unwrap_or(0.0).clamp(0.0, 1.0);
+        }
+    }
+    let [red, green, blue] = [parts[0], parts[1], parts[2]].map(|part| (part * 255.0).round() as u8);
+    (parts[3] > 0.0).then(|| Rgba::rgb(red, green, blue))
+}
+
+/// A text box besides a slide's words, at `frame`: its words in its own size of type, scaled as
+/// its place is. It has no role, so no theme moves it or leaves it off the screen; the rest of
+/// its look is our theme's.
+fn words_at(words: &TextBox, frame: SlideRect, size: [f64; 2]) -> Object {
+    let scale = f64::from(SLIDE_HEIGHT) / size[1];
+    let own = words.largest.map(|half_points| (f64::from(half_points) / 2.0 * scale).clamp(1.0, 1000.0) as f32);
+    Object {
+        name: "Text".to_owned(),
+        role: None,
+        frame: Some(frame),
+        kind: ObjectKind::Text {
+            text: words.text.trim().to_owned(),
+            style: TextStyle { size: own, ..TextStyle::default() },
+            spans: Vec::new(),
+        },
+        ..Object::text(Role::primary(), "")
+    }
 }
 
 /// A box's place on SoftPresenter's slide, from its place on the document's slide of `size`:
@@ -521,14 +637,14 @@ fn frame_of(bounds: Option<[f64; 4]>, size: [f64; 2]) -> Option<SlideRect> {
 fn rank_positions<'a>(cues: impl Iterator<Item = &'a Cue>) -> Vec<usize> {
     let mut sizes: Vec<HashMap<u32, usize>> = Vec::new();
     for cue in cues {
-        for (at, (text, size)) in cue.words.iter().enumerate() {
-            if text.trim().is_empty() || is_reference(text) {
+        for (at, words) in cue.words.iter().enumerate() {
+            if words.is_empty() || is_reference(&words.text) {
                 continue;
             }
             if sizes.len() <= at {
                 sizes.resize_with(at + 1, HashMap::new);
             }
-            *sizes[at].entry(size.unwrap_or(0)).or_default() += 1;
+            *sizes[at].entry(words.largest.unwrap_or(0)).or_default() += 1;
         }
     }
     // The size each position holds most often; of two as often, the larger.
@@ -556,13 +672,13 @@ fn main_script<'a>(cues: impl Iterator<Item = &'a Cue>, ranking: &[usize]) -> Op
 }
 
 /// A slide's word boxes (filled, not references), by their place, in the song's ranking.
-fn ranked_words<'a>(boxes: &'a [(String, Option<u32>)], ranking: &[usize]) -> Vec<(usize, &'a str)> {
+fn ranked_words<'a>(boxes: &'a [TextBox], ranking: &[usize]) -> Vec<(usize, &'a str)> {
     let rank = |at: usize| ranking.iter().position(|&place| place == at).unwrap_or(usize::MAX);
     let mut words: Vec<(usize, &str)> = boxes
         .iter()
         .enumerate()
-        .filter(|(_, (text, _))| !text.trim().is_empty() && !is_reference(text))
-        .map(|(at, (text, _))| (at, text.as_str()))
+        .filter(|(_, words)| !words.is_empty() && !is_reference(&words.text))
+        .map(|(at, words)| (at, words.text.as_str()))
         .collect();
     words.sort_by_key(|&(at, _)| (rank(at), at));
     words
@@ -572,13 +688,19 @@ fn ranked_words<'a>(boxes: &'a [(String, Option<u32>)], ranking: &[usize]) -> Ve
 /// filled position as the main words, the next as the translation, and a reference line as the
 /// reference (the one in the main words' script, when there are two). On a slide whose boxes
 /// hold the two languages the other way round from the rest of the song (`main_cyrillic`), the
-/// words in the song's main language are still the main words.
-fn slide_objects(boxes: &[(String, Option<u32>)], ranking: &[usize], main_cyrillic: Option<bool>) -> Vec<Object> {
+/// words in the song's main language are still the main words. With them, the filled boxes that
+/// are none of these, in the document's order; not one that shows something else in place of its
+/// words, which would come in saying what it said on the day it was saved.
+fn slide_objects<'a>(
+    boxes: &'a [TextBox],
+    ranking: &[usize],
+    main_cyrillic: Option<bool>,
+) -> (Vec<Object>, Vec<&'a TextBox>) {
     let references: Vec<(usize, &str)> = boxes
         .iter()
         .enumerate()
-        .filter(|(_, (text, _))| !text.trim().is_empty() && is_reference(text))
-        .map(|(at, (text, _))| (at, text.as_str()))
+        .filter(|(_, words)| !words.is_empty() && is_reference(&words.text))
+        .map(|(at, words)| (at, words.text.as_str()))
         .collect();
     let mut words = ranked_words(boxes, ranking);
     if let Some(main) = main_cyrillic
@@ -591,15 +713,19 @@ fn slide_objects(boxes: &[(String, Option<u32>)], ranking: &[usize], main_cyrill
     // A slide with only a reference on it shows that as its words.
     let (words, references) = if words.is_empty() { (references, Vec::new()) } else { (words, references) };
     let mut objects = vec![Object::text(Role::primary(), words.first().map_or("", |(_, t)| t).to_owned())];
+    let mut used: Vec<usize> = words.iter().take(2).map(|(at, _)| *at).collect();
     if let Some((_, translation)) = words.get(1) {
         objects.push(Object::text(Role::translation(), (*translation).to_owned()));
     }
     let main_cyrillic = words.first().is_some_and(|(_, t)| is_cyrillic(t));
     let reference = references.iter().find(|(_, t)| is_cyrillic(t) == main_cyrillic).or(references.first());
-    if let Some((_, reference)) = reference {
+    if let Some((at, reference)) = reference {
+        used.push(*at);
         objects.push(Object::text(Role::reference(), reference.trim().to_owned()));
     }
-    objects
+    let further =
+        boxes.iter().enumerate().filter(|(at, words)| !words.is_empty() && !words.linked && !used.contains(at));
+    (objects, further.map(|(_, words)| words).collect())
 }
 
 /// True for words in Cyrillic letters.
@@ -639,18 +765,23 @@ fn read_cue(message: &[u8]) -> Result<(String, Cue), Reason> {
             _ => {}
         }
     }
+    cue.left_out.note(Part::Slide, message);
     Ok((id, cue))
 }
 
 /// The parts of a cue's action that make a slide: the slide's words and notes, and its label,
-/// or the picture or video it shows (the first, if it has several). Only a slide's own label
-/// is kept: a picture's or a video's action is labelled with its file name.
+/// or the picture or video it shows. Only a slide's own label is kept: a picture's or a video's
+/// action is labelled with its file name. What else the action does is counted.
 fn read_action(message: &[u8], cue: &mut Cue) -> Result<(), Reason> {
     let mut label = String::new();
     let mut is_slide = false;
+    cue.left_out.note(Part::Action, message);
     for read in Fields::of(message) {
         match read? {
-            (3, value) => label = first_text(bytes_of(&value), 2)?,
+            (3, value) => {
+                label = first_text(bytes_of(&value), 2)?;
+                cue.left_out.note(Part::ActionLabel, bytes_of(&value));
+            }
             // The slide, then the slide shown to the audience.
             (23, slide) => {
                 is_slide = true;
@@ -659,13 +790,9 @@ fn read_action(message: &[u8], cue: &mut Cue) -> Result<(), Reason> {
                         read_presentation_slide(bytes_of(&presentation_slide), cue)?;
                     }
                 }
+                cue.left_out.note(Part::SlideAction, bytes_of(&slide));
             }
-            // A media item that can't be read shows nothing; the words still come.
-            (20, media) => match read_media(bytes_of(&media)).unwrap_or_default() {
-                Item { kind: Some(Kind::Camera), .. } => cue.left_out.cameras += 1,
-                item if cue.media.is_none() => cue.media = item.shown(),
-                _ => {}
-            },
+            (20, media) => show_media(bytes_of(&media), cue),
             _ => {}
         }
     }
@@ -673,6 +800,38 @@ fn read_action(message: &[u8], cue: &mut Cue) -> Result<(), Reason> {
         cue.label = Some(label.trim().to_owned());
     }
     Ok(())
+}
+
+/// What a media action shows behind its slide: the slide's first picture or video; a further
+/// picture, kept besides it; or something counted, as it doesn't come across. One that can't be
+/// read shows nothing: the words still come.
+fn show_media(message: &[u8], cue: &mut Cue) {
+    let Ok(item) = read_media(message) else {
+        cue.left_out.add(ProKind::Unknown, 1);
+        return;
+    };
+    cue.left_out.add_all(item.left_out);
+    if let Some(kind) = item.not_shown(ProKind::WebMedia) {
+        cue.left_out.add(kind, 1);
+        return;
+    }
+    if item.in_front {
+        cue.left_out.add(ProKind::InFront, 1);
+    }
+    let Some(media) = item.shown() else { return };
+    // The same picture or video again shows nothing more.
+    if cue.media.iter().chain(&cue.more_pictures).any(|shown| shown.names == media.names) {
+        return;
+    }
+    if cue.media.is_none() {
+        cue.media = Some(media);
+    } else if media.video {
+        cue.left_out.add(ProKind::MoreVideos, 1);
+    } else if cue.more_pictures.len() < MOST_BOXES_ON_A_SLIDE {
+        cue.more_pictures.push(media);
+    } else {
+        cue.left_out.add(ProKind::BoxesCut, 1);
+    }
 }
 
 /// What a media item is, as it says itself or as the action showing it says.
@@ -699,9 +858,27 @@ struct Item {
     folder: ProFolder,
     fit: ImageFit,
     web: String,
+    /// The action showing it plays it in front of the slide.
+    in_front: bool,
+    /// What it holds that doesn't come across.
+    left_out: ProLeftOut,
 }
 
 impl Item {
+    /// The kind it is counted as when it is no picture or video with a file, `web` for a web
+    /// page; `None` for one that is shown.
+    fn not_shown(&self, web: ProKind) -> Option<ProKind> {
+        match self.kind {
+            Some(Kind::Camera) => Some(ProKind::Cameras),
+            Some(Kind::Sound) => Some(ProKind::Sounds),
+            Some(Kind::Web) => Some(web),
+            Some(Kind::Picture | Kind::Video { .. }) => {
+                self.names.iter().all(|name| name.trim().is_empty()).then_some(ProKind::NoFile)
+            }
+            None => Some(ProKind::Unknown),
+        }
+    }
+
     /// The picture or video it is, when it is one and the document says where its file is.
     fn shown(self) -> Option<ProMedia> {
         let (video, looping) = match self.kind? {
@@ -720,9 +897,13 @@ impl Item {
 }
 
 /// A media action's item: what it is (the action's own word for it, when it has one, else the
-/// item's), where its file is, and whether a video plays again when it ends.
+/// item's), where its file is, and whether a video plays again when it ends. An action marks
+/// itself as a sound or a live input (8, 9) only for an item that doesn't say what it is: some
+/// documents have an empty 8 on their pictures.
 fn read_media(message: &[u8]) -> Result<Item, Reason> {
-    let (mut item, mut kind) = (Item::default(), None);
+    let (mut item, mut kind, mut else_kind, mut in_front) = (Item::default(), None, None, false);
+    let mut left_out = ProLeftOut::default();
+    left_out.note(Part::MediaAction, message);
     for read in Fields::of(message) {
         match read? {
             (5, element) => item = media_item(bytes_of(&element))?,
@@ -734,12 +915,18 @@ fn read_media(message: &[u8]) -> Result<Item, Reason> {
                         looping = number_of(&behaviour) == 1;
                     }
                 }
+                left_out.note(Part::VideoAction, bytes_of(&video));
                 kind = Some(Kind::Video { looping });
             }
+            (8, _) => else_kind = Some(Kind::Sound),
+            (9, _) => else_kind = Some(Kind::Camera),
+            (10, layer) => in_front = number_of(&layer) == 1,
             _ => {}
         }
     }
-    item.kind = kind.or(item.kind);
+    item.kind = kind.or(item.kind).or(else_kind);
+    item.in_front = in_front;
+    item.left_out.add_all(left_out);
     Ok(item)
 }
 
@@ -755,12 +942,17 @@ fn media_item(message: &[u8]) -> Result<Item, Reason> {
             (5, picture) => {
                 item.kind = Some(Kind::Picture);
                 item.fit = fit_in(bytes_of(&picture))?;
+                item.left_out.note(Part::Picture, bytes_of(&picture));
+                item.left_out.note(Part::Drawing, first_bytes(bytes_of(&picture), 1)?);
             }
             (6, video) => {
                 let mut looping = false;
                 for read in Fields::of(bytes_of(&video)) {
                     match read? {
-                        (1, drawing) => item.fit = fit_of(bytes_of(&drawing))?,
+                        (1, drawing) => {
+                            item.fit = fit_of(bytes_of(&drawing))?;
+                            item.left_out.note(Part::Drawing, bytes_of(&drawing));
+                        }
                         // How it plays: again from the start when it ends, or not.
                         (3, transport) => {
                             for read in Fields::of(bytes_of(&transport)) {
@@ -768,10 +960,12 @@ fn media_item(message: &[u8]) -> Result<Item, Reason> {
                                     looping = number_of(&behaviour) == 1;
                                 }
                             }
+                            item.left_out.note(Part::Transport, bytes_of(&transport));
                         }
                         _ => {}
                     }
                 }
+                item.left_out.note(Part::Video, bytes_of(&video));
                 item.kind = Some(Kind::Video { looping });
             }
             (7, _) => item.kind = Some(Kind::Camera),
@@ -786,6 +980,7 @@ fn media_item(message: &[u8]) -> Result<Item, Reason> {
             _ => {}
         }
     }
+    item.left_out.note(Part::Media, message);
     Ok(item)
 }
 
@@ -850,87 +1045,136 @@ fn read_presentation_slide(message: &[u8], cue: &mut Cue) -> Result<(), Reason> 
                         _ => {}
                     }
                 }
+                cue.left_out.note(Part::Base, bytes_of(&base));
             }
             (2, notes) => {
                 let text = rtf_to_text(first_bytes(bytes_of(&notes), 1)?);
                 if !text.trim().is_empty() {
                     cue.notes = Some(text);
                 }
+                cue.left_out.note(Part::Notes, bytes_of(&notes));
             }
             _ => {}
         }
     }
+    cue.left_out.note(Part::ShownSlide, message);
     Ok(())
 }
 
 /// One element on a slide, unless it is hidden: its words, and its largest type, when it is a
-/// text box; the picture, video or web page it is filled with, as a box at its place; and a
-/// live camera filling it, or a timer it shows, which don't come across. Only its words can make
-/// the document be refused as damaged: a fill, a place or a link that can't be read is passed
-/// over (a fill showing nothing, a place being the whole slide).
+/// text box; the picture, video or web page it is filled with, as a box at its place; and what
+/// it shows that doesn't come across, counted. Only its words can make the document be refused
+/// as damaged: a fill, a place or a link that can't be read is counted (a fill showing nothing,
+/// a place being the whole slide).
 fn read_element(message: &[u8], cue: &mut Cue) -> Result<(), Reason> {
-    let (mut graphics, mut timer) = (None, false);
+    let (mut graphics, mut timer, mut linked) = (None, false, false);
     for read in Fields::of(message) {
         match read? {
             (1, value) if graphics.is_none() => graphics = Some(bytes_of(&value)),
-            // What the box shows instead of its own words: a timer's time, among others.
-            (6, link) => timer |= Fields::of(bytes_of(&link)).any(|read| matches!(read, Ok((3, _)))),
+            // What the box shows instead of its own words: a timer's time, a clock, and others.
+            (6, link) => {
+                for (what, _) in Fields::of(bytes_of(&link)).flatten() {
+                    if what == 3 { timer = true } else { linked = true }
+                }
+            }
             _ => {}
         }
     }
     let Some(graphics) = graphics else { return Ok(()) };
-    let (mut hidden, mut rtf, mut bounds, mut fill) = (false, None, None, None);
+    let (mut hidden, mut text, mut rtf, mut bounds, mut fill) = (false, None, None, None, None);
     for read in Fields::of(graphics) {
         match read? {
             (3, rect) => bounds = rect_of(bytes_of(&rect)).ok(),
             (9, value) => fill = Some(bytes_of(&value)),
             (16, value) => hidden = number_of(&value) != 0,
-            (13, text) => rtf = Some(first_bytes(bytes_of(&text), 5)?),
+            (13, value) => {
+                text = Some(bytes_of(&value));
+                rtf = Some(first_bytes(bytes_of(&value), 5)?);
+            }
             _ => {}
         }
     }
+    let words = rtf.map(rtf_to_text);
+    let filled = words.as_ref().is_some_and(|words| !words.trim().is_empty());
+    let fill = match fill.map(read_fill) {
+        Some(Ok(fill)) => fill,
+        Some(Err(_)) => {
+            cue.left_out.add(ProKind::Unknown, 1);
+            Fill::default()
+        }
+        None => Fill::default(),
+    };
     if hidden {
+        if filled || fill.item.is_some() {
+            cue.left_out.add(ProKind::HiddenBoxes, 1);
+        }
         return Ok(());
     }
-    if let Some(rtf) = rtf {
-        cue.words.push((rtf_to_text(rtf), rtf_largest_font(rtf)));
+    cue.left_out.note(Part::Element, message);
+    cue.left_out.note(Part::Graphics, graphics);
+    if let Some(text) = text.filter(|_| filled) {
+        cue.left_out.note(Part::Text, text);
+        if left_out::has_chords(text) {
+            cue.left_out.add(ProKind::Chords, 1);
+        }
+    }
+    if let Some(text) = words {
+        if cue.words.len() < MOST_BOXES_ON_A_SLIDE {
+            let largest = rtf.and_then(rtf_largest_font);
+            cue.words.push(TextBox { text, largest, bounds, linked: timer || linked });
+        } else if filled {
+            cue.left_out.add(ProKind::BoxesCut, 1);
+        }
     }
     if timer {
-        cue.left_out.timers += 1;
+        cue.left_out.add(ProKind::Timers, 1);
     }
-    let Some(item) = fill.and_then(|fill| filled_with(fill).ok().flatten()) else { return Ok(()) };
-    let shows = match item.kind {
-        Some(Kind::Camera) => {
-            cue.left_out.cameras += 1;
-            return Ok(());
-        }
-        Some(Kind::Web) if is_https(&item.web) => ProShows::Web(item.web.trim().to_owned()),
-        Some(Kind::Web) => {
-            cue.left_out.web_pages += 1;
-            return Ok(());
-        }
-        _ => match item.shown() {
+    if linked {
+        cue.left_out.add(ProKind::LinkedBoxes, 1);
+    }
+    if fill.plain {
+        cue.left_out.add(if filled { ProKind::BoxLooks } else { ProKind::Shapes }, 1);
+    }
+    let Some(item) = fill.item else { return Ok(()) };
+    cue.left_out.add_all(item.left_out);
+    let shows = if item.kind == Some(Kind::Web) && is_https(&item.web) {
+        ProShows::Web(item.web.trim().to_owned())
+    } else if let Some(kind) = item.not_shown(ProKind::WebPages) {
+        cue.left_out.add(kind, 1);
+        return Ok(());
+    } else {
+        match item.shown() {
             Some(media) => ProShows::Media(media),
             None => return Ok(()),
-        },
+        }
     };
     if cue.boxes.len() < MOST_BOXES_ON_A_SLIDE {
         cue.boxes.push((shows, bounds));
+    } else {
+        cue.left_out.add(ProKind::BoxesCut, 1);
     }
     Ok(())
 }
 
-/// The media item an element's fill shows, when the fill is switched on and is one.
-fn filled_with(fill: &[u8]) -> Result<Option<Item>, Reason> {
-    let (mut on, mut item) = (false, None);
+/// What an element is filled with, when its fill is switched on.
+#[derive(Default)]
+struct Fill {
+    /// The media item it shows.
+    item: Option<Item>,
+    /// A colour, or an effect on what is behind it.
+    plain: bool,
+}
+
+fn read_fill(fill: &[u8]) -> Result<Fill, Reason> {
+    let (mut on, mut read_as) = (false, Fill::default());
     for read in Fields::of(fill) {
         match read? {
             (4, value) => on = number_of(&value) != 0,
-            (3, media) => item = Some(media_item(bytes_of(&media))?),
-            _ => {}
+            (3, media) => read_as.item = Some(media_item(bytes_of(&media))?),
+            _ => read_as.plain = true,
         }
     }
-    Ok(item.filter(|_| on))
+    Ok(if on { read_as } else { Fill::default() })
 }
 
 /// True for an `https` address with somewhere to go: the only web pages SoftPresenter opens
@@ -1137,6 +1381,14 @@ pub mod example {
         out
     }
 
+    /// A number of four bytes, as documents write a colour's parts.
+    pub fn float(number: u64, value: f32) -> Vec<u8> {
+        let mut out = Vec::new();
+        varint(number << 3 | 5, &mut out);
+        out.extend_from_slice(&value.to_le_bytes());
+        out
+    }
+
     /// The item marks itself as a picture.
     pub const PICTURE: u64 = 5;
     /// As a video.
@@ -1204,6 +1456,18 @@ pub mod example {
     /// An empty text box, as an element.
     pub fn empty_element() -> Vec<u8> {
         field(1, &[field(2, b"Box"), field(13, &field(5, br"{\rtf1 }"))].concat())
+    }
+
+    /// A text box with its words at a place, as an element.
+    pub fn text_element(rtf: &str, [x, y, w, h]: [f64; 4]) -> Vec<u8> {
+        let place =
+            [field(1, &[double(1, x), double(2, y)].concat()), field(2, &[double(1, w), double(2, h)].concat())];
+        field(1, &[field(3, &place.concat()), field(13, &field(5, rtf.as_bytes()))].concat())
+    }
+
+    /// An action holding this message in the field that says what it does.
+    pub fn action(does: u64, what: &[u8]) -> Vec<u8> {
+        [field(1, &uuid("does")), number(6, 1), field(does, what)].concat()
     }
 
     /// A slide of these elements, front first, on a slide of this size, then these actions.
@@ -1303,7 +1567,9 @@ mod tests {
         assert_eq!(slide.text_for(&Role::primary()), Some("Свет"), "the larger type is the main words");
         assert_eq!(slide.text_for(&Role::translation()), Some("Let your light shine"));
         assert_eq!(slide.text_for(&Role::reference()), Some("Пс 132:3"), "the reference in the main words' script");
-        assert_eq!(slide.objects.len(), 3, "the empty box is left out");
+        assert_eq!(slide.objects.len(), 4, "the empty box is left out");
+        assert_eq!(slide.objects[3].as_text(), Some("Psalm 133:3"), "the other reference is a box of its own");
+        assert_eq!(slide.objects[3].role, None);
     }
 
     #[test]
@@ -1524,7 +1790,8 @@ mod tests {
             ],
         );
         let document = read_pro_document(&doc, "x").unwrap();
-        assert_eq!(document.left_out, ProLeftOut { cameras: 1, timers: 1, web_pages: 1 }, "by slides");
+        let left_out: Vec<(ProKind, usize)> = document.left_out.list().collect();
+        assert_eq!(left_out, [(ProKind::Cameras, 1), (ProKind::Timers, 1), (ProKind::WebPages, 1)], "by slides");
         assert_eq!(document.boxes.len(), 1);
         assert_eq!(document.boxes[0].1.shows, ProShows::Web("https://example.org/live".into()));
         // A document whose slides show only what doesn't come across has nothing to bring in.
@@ -1577,6 +1844,102 @@ mod tests {
         let song = read_pro_document(&doc, "x").unwrap().song;
         assert_eq!(song.slide_count(), MOST_PRO_SLIDES);
         assert_eq!(song.groups.len(), 1, "the group past the most has none left");
+        let left_out = read_pro_document(&doc, "x").unwrap().left_out;
+        assert_eq!(left_out.count(ProKind::SlidesCut), 501, "and the slides past it are said");
+    }
+
+    #[test]
+    fn a_group_has_the_colour_the_document_gives_it_or_its_names() {
+        let coloured = |id: &str, colour: &[u8]| {
+            let itself = [field(1, &uuid(id)), field(2, b"Chorus"), field(3, colour)].concat();
+            field(12, &[field(1, &itself), field(2, &uuid("a"))].concat())
+        };
+        let doc = [
+            coloured("g", &[float(1, 1.0), float(2, 0.5), float(4, 1.0)].concat()),
+            coloured("h", &[]),
+            field(12, &group("i", "Chorus", &["a"])),
+            // Out of range, and no number at all.
+            coloured("j", &[float(1, 7.0), float(2, f32::NAN), float(3, -2.0), float(4, 1.0)].concat()),
+            field(13, &cue("a", &[r"{\rtf1 Shine on}"], "", true)),
+        ]
+        .concat();
+        let song = read_pro_file(&doc, "x").unwrap();
+        let colours: Vec<Rgba> = song.groups.iter().map(|group| group.color).collect();
+        let named = group_color("Chorus");
+        assert_eq!(colours, [Rgba::rgb(255, 128, 0), named, named, Rgba::rgb(255, 0, 0)]);
+    }
+
+    #[test]
+    fn a_further_text_box_stays_at_its_place_and_its_slide_is_to_be_checked() {
+        // On a slide of 1280 by 720: a clock, a line in front, one behind it, and the words.
+        let clock =
+            [text_element(r"{\rtf1 \fs30 10:42 now}", [0.0, 0.0, 90.0, 40.0]), field(6, &field(4, &[]))].concat();
+        let boxes = [
+            clock,
+            text_element(r"{\rtf1 \fs40 Sung by the choir}", [240.0, 600.0, 640.0, 60.0]),
+            text_element(r"{\rtf1 \fs50 From the harbour book}", [0.0, 0.0, 640.0, 60.0]),
+            text_element(r"{\rtf1 \fs120 Shine on}", [0.0, 100.0, 1280.0, 200.0]),
+            text_element(r"{\rtf1 \fs100 Brilla}", [0.0, 300.0, 1280.0, 200.0]),
+            text_element(r"{\rtf1 \fs20 Of no size}", [0.0, 0.0, 0.0, 0.0]),
+        ];
+        let doc = presentation_of("Song", &[("a", slide_of("a", &boxes, [1280.0, 720.0], &[]))]);
+        let document = read_pro_document(&doc, "x").unwrap();
+        let slide = &document.song.groups[0].slides[0];
+        let words: Vec<&str> = slide.objects.iter().filter_map(Object::as_text).collect();
+        assert_eq!(words, ["Shine on", "Brilla", "From the harbour book", "Sung by the choir"], "from the back");
+        let choir = &slide.objects[3];
+        assert_eq!(choir.role, None, "no theme moves it or leaves it out");
+        assert_eq!(choir.frame, Some(SlideRect { x: 360.0, y: 900.0, w: 960.0, h: 90.0 }));
+        let ObjectKind::Text { style, .. } = &choir.kind else { panic!("words") };
+        assert_eq!(style.size, Some(30.0), "20 points on a slide of 720 lines");
+        assert_eq!(document.to_check, [(slide.id, ProCheck { text_boxes: 2, pictures: 0 })]);
+        assert_eq!(document.left_out.count(ProKind::LinkedBoxes), 1, "the clock's old time is no words");
+        assert_eq!(document.left_out.count(ProKind::HiddenBoxes), 1, "a box of no size shows nothing");
+    }
+
+    #[test]
+    fn a_slides_second_picture_is_a_box_under_the_rest_and_its_second_video_is_counted() {
+        let shown = |name: &str, kind: u64| typed_media_action(&item(name, kind, &[]));
+        let badge = filled_element(&item("Badge.png", PICTURE, &[]), Some([600.0, 300.0, 700.0, 400.0]));
+        let media = [
+            shown("Sky.png", PICTURE),
+            shown("Sky.png", PICTURE),
+            shown("Sea.png", PICTURE),
+            shown("Waves.mp4", VIDEO),
+        ];
+        let doc = presentation_of("Song", &[("a", slide_of("a", &[badge], [1920.0, 1080.0], &media))]);
+        let document = read_pro_document(&doc, "x").unwrap();
+        assert_eq!(document.media.len(), 1);
+        assert_eq!(document.media[0].1.names[0], "Sky.png", "the first is behind the slide");
+        let boxes: Vec<(&str, SlideRect)> = document
+            .boxes
+            .iter()
+            .map(|(_, shown)| match &shown.shows {
+                ProShows::Media(media) => (media.names[0].as_str(), shown.frame),
+                ProShows::Web(address) => (address.as_str(), shown.frame),
+            })
+            .collect();
+        let badge = SlideRect { x: 600.0, y: 300.0, w: 700.0, h: 400.0 };
+        assert_eq!(boxes, [("Sea.png", crate::WHOLE_SLIDE), ("Badge.png", badge)], "the same one twice is one");
+        assert_eq!(document.to_check[0].1, ProCheck { text_boxes: 0, pictures: 1 });
+        assert_eq!(document.left_out.list().collect::<Vec<_>>(), [(ProKind::MoreVideos, 1)]);
+    }
+
+    #[test]
+    fn boxes_and_words_past_the_most_are_cut_and_said() {
+        let line = text_element(r"{\rtf1 Shine on}", [0.0, 0.0, 100.0, 40.0]);
+        let doc = presentation_of("Song", &[("a", slide_of("a", &vec![line; 103], [1920.0, 1080.0], &[]))]);
+        let document = read_pro_document(&doc, "x").unwrap();
+        assert_eq!(document.song.groups[0].slides[0].objects.len(), MOST_BOXES_ON_A_SLIDE);
+        assert_eq!(document.left_out.count(ProKind::BoxesCut), 3);
+        // One long box, on a slide the document names over and over.
+        let long = format!(r"{{\rtf1 \fs10 {}}}", "shine ".repeat(MOST_TEXT_IN_BOXES / 24));
+        let slide = cue("a", &[r"{\rtf1 \fs30 One}", r"{\rtf1 \fs20 Two}", &long], "", true);
+        let doc = [field(12, &group("g", "", &["a"; 10])), field(13, &slide)].concat();
+        let document = read_pro_document(&doc, "x").unwrap();
+        let further: usize = document.to_check.iter().map(|(_, check)| check.text_boxes).sum();
+        assert_eq!((further, document.left_out.count(ProKind::BoxesCut)), (4, 6));
+        assert_eq!(document.song.slide_count(), 10, "the words of every slide come");
     }
 
     #[test]

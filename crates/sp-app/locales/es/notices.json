@@ -389,6 +389,8 @@
   "notices.pro.cameras": ["{title}: {n} diapositiva muestra una cámara en directo, y eso no se importa.", "{title}: {n} diapositivas muestran una cámara en directo, y eso no se importa."],
   "notices.pro.timers": ["{title}: {n} diapositiva muestra un temporizador, y eso no se importa.", "{title}: {n} diapositivas muestran un temporizador, y eso no se importa."],
   "notices.pro.web_pages": ["{title}: {n} diapositiva muestra una página web que no es https, y eso no se importa.", "{title}: {n} diapositivas muestran una página web que no es https, y eso no se importa."],
+  "notices.pro.check_text": ["{n} cuadro de texto más se importó en su propio lugar", "{n} cuadros de texto más se importaron en sus propios lugares"],
+  "notices.pro.check_pictures": ["{n} imagen más se importó como un cuadro debajo de la letra", "{n} imágenes más se importaron como cuadros debajo de la letra"],
   "notices.import.into_library": " en la biblioteca {name}",
   "notices.import.into_libraries": " en {n} bibliotecas",
   "notices.import.nothing": "Ahí no había canciones que importar.",

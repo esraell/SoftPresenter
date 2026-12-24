@@ -768,7 +768,8 @@ fn import_pro(path: &Path) -> Result<ImportedFile, NotImported> {
     })?;
     // Its words as ever, with what its slides show besides.
     let (song, shown) = crate::pro_media::presentation(document, path);
-    let anything = !shown.behind.is_empty() || !shown.boxes.is_empty() || !shown.left_out.is_empty();
+    // That its words follow our theme is so of nearly every song, and nothing to bring or say.
+    let anything = !shown.behind.is_empty() || !shown.boxes.is_empty() || !shown.left_out.only_looks();
     Ok(ImportedFile { shown: anything.then_some(shown), ..ImportedFile::words(song) })
 }
 

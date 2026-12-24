@@ -26,6 +26,14 @@ seen on 2026-12-06, at the owner's request, in documents a church made (a countd
 a small picture, listed before the picture filling the slide behind them); nothing from those
 documents is in this repository.
 
+Since 23 December 2026 the reader also reads a group's own colour, and looks at every other field of
+the parts of a document it goes into, to count what doesn't come across: chords, timelines, sounds,
+macros, hot keys, looks and the rest, and any field it doesn't know. The numbers were looked up that
+day in the same project's files at commit 291251f21, in both its folders `Proto 7.16` and
+`Proto 19beta`: `presentation`, `cue`, `action`, `presentationSlide`, `slide`, `graphicsData`,
+`groups`, `hotKey`, `color`, `effects` and `url`. Which field is what is in one table
+(`crates/sp-model/src/pro_file/left_out.rs`), written for SoftPresenter.
+
 ## Bundles
 
 A `.proBundle` is an ordinary zip file holding a `.pro` document and the pictures and videos it

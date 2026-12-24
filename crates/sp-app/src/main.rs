@@ -13548,36 +13548,31 @@ impl App {
         }
         let left_out = shown.left_out;
         if !left_out.is_empty() {
-            applog::event(
-                "songs",
-                &format!(
-                    "{title}: left out what doesn't come across: {} slides with a live camera, {} with a timer, {} with a web page not https",
-                    left_out.cameras, left_out.timers, left_out.web_pages
-                ),
-            );
+            let list: Vec<String> = left_out.list().map(|(kind, count)| format!("{} {count}", kind.name())).collect();
+            applog::event("songs", &format!("{title}: left out what doesn't come across: {}", list.join(", ")));
         }
-        if left_out.cameras > 0 {
+        if left_out.count(sp_model::ProKind::Cameras) > 0 {
             done.notes.push(crate::i18n::tn(
                 "notices.pro.cameras",
-                left_out.cameras as u64,
+                left_out.count(sp_model::ProKind::Cameras) as u64,
                 "{title}: {n} slide shows a live camera, which doesn't come across.",
                 "{title}: {n} slides show a live camera, which doesn't come across.",
                 &[("title", &title)],
             ));
         }
-        if left_out.timers > 0 {
+        if left_out.count(sp_model::ProKind::Timers) > 0 {
             done.notes.push(crate::i18n::tn(
                 "notices.pro.timers",
-                left_out.timers as u64,
+                left_out.count(sp_model::ProKind::Timers) as u64,
                 "{title}: {n} slide shows a timer, which doesn't come across.",
                 "{title}: {n} slides show a timer, which doesn't come across.",
                 &[("title", &title)],
             ));
         }
-        if left_out.web_pages > 0 {
+        if left_out.count(sp_model::ProKind::WebPages) > 0 {
             done.notes.push(crate::i18n::tn(
                 "notices.pro.web_pages",
-                left_out.web_pages as u64,
+                left_out.count(sp_model::ProKind::WebPages) as u64,
                 "{title}: {n} slide shows a web page that isn't https, which doesn't come across.",
                 "{title}: {n} slides show a web page that isn't https, which doesn't come across.",
                 &[("title", &title)],

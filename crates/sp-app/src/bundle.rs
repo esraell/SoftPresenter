@@ -155,6 +155,7 @@ pub fn open_with(path: &Path, staging: &Path, limits: &Limits) -> Result<Opened,
                 })
                 .and_then(|mut document| {
                     let boxes = behind_from_boxes(&mut document);
+                    crate::pro_media::mark_to_check(&mut document.song, &document.to_check);
                     // A song of pictures in boxes alone would come in as empty slides.
                     if document.media.is_empty() && !has_words(&document.song) {
                         return Err(SongProblem::Document(sp_model::Reason::OnlyPictures));
@@ -267,6 +268,10 @@ fn behind_from_boxes(document: &mut ProDocument) -> usize {
             }
             _ => left += 1,
         }
+    }
+    // A slide's further pictures are among those boxes: they didn't come in, to be looked at.
+    for (_, check) in &mut document.to_check {
+        check.pictures = 0;
     }
     left
 }
@@ -1365,6 +1370,26 @@ mod tests {
         assert!(said.contains("Harvest Day: 1 picture, video or web page in a box"), "{said}");
         assert!(said.contains("Badge Only.pro"), "the song of a small picture alone is named: {said}");
         assert!(said.contains("Badge.png (no song in the bundle shows it)"), "{said}");
+    }
+
+    #[test]
+    fn a_bundles_slide_with_a_further_text_box_is_to_be_checked_and_its_second_picture_is_named() {
+        use sp_model::pro_example::{PICTURE, cue_showing, field, group, item, text_box, typed_media_action};
+        let dir = TempDir::new("further");
+        let words = [text_box(r"{\rtf1 \fs80 Brilla}"), text_box(r"{\rtf1 \fs40 Sung by the choir}")].concat();
+        // A second slide action adds its boxes to the slide's.
+        let more = field(23, &field(2, &field(1, &words)));
+        let shown = |name: &str| typed_media_action(&item(name, PICTURE, &[]));
+        let slide = cue_showing("a", r"{\rtf1 \fs90 Shine on}", &[more, shown("Sky.png"), shown("Sea.png")]);
+        let song = [field(3, b"Harbour"), field(12, &group("g", "", &["a"])), field(13, &slide)].concat();
+        let bundle = dir.0.join("Harbour.proBundle");
+        zip_of(&bundle, &[("Sky.png", &picture()), ("Sea.png", &picture()), ("Harbour.pro", &song)]);
+        let opened = open(&bundle, &dir.0.join("staging")).unwrap();
+        let slide = &opened.songs[0].song.groups[0].slides[0];
+        assert_eq!(slide.objects.last().and_then(|o| o.as_text()), Some("Sung by the choir"));
+        assert_eq!(slide.check.as_deref(), Some("1 more text box came in at its own place"));
+        let said = opened.left_out.join("; ");
+        assert!(said.contains("Harbour: 1 picture, video or web page in a box"), "{said}");
     }
 
     #[test]

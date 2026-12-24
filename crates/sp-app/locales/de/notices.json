@@ -389,6 +389,8 @@
   "notices.pro.cameras": ["{title}: {n} Folie zeigt eine Live-Kamera, und das wird nicht übernommen.", "{title}: {n} Folien zeigen eine Live-Kamera, und das wird nicht übernommen."],
   "notices.pro.timers": ["{title}: {n} Folie zeigt einen Timer, und das wird nicht übernommen.", "{title}: {n} Folien zeigen einen Timer, und das wird nicht übernommen."],
   "notices.pro.web_pages": ["{title}: {n} Folie zeigt eine Webseite ohne https, und das wird nicht übernommen.", "{title}: {n} Folien zeigen eine Webseite ohne https, und das wird nicht übernommen."],
+  "notices.pro.check_text": ["{n} weiteres Textfeld wurde an seinem eigenen Platz übernommen", "{n} weitere Textfelder wurden an ihren eigenen Plätzen übernommen"],
+  "notices.pro.check_pictures": ["{n} weiteres Bild wurde als Feld unter dem Text übernommen", "{n} weitere Bilder wurden als Felder unter dem Text übernommen"],
   "notices.import.into_library": " in die Bibliothek {name}",
   "notices.import.into_libraries": " in {n} Bibliotheken",
   "notices.import.nothing": "Dort gab es keine Lieder zum Importieren.",
