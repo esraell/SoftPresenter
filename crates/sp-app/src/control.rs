@@ -2916,8 +2916,10 @@ Presentations (songs among them), libraries and playlists
                                (Documents, Downloads, Desktop, SoftProjector's folder, and
                                each FOLDER), as Settings › Song files does: lists each,
                                numbered, with its songs new and already here. Nothing comes in
-  songs find --import N…|NAME  bring in the new songs of those numbered (or the one named),
-                               each into a library of its name; songs already here stay out
+  songs find --import N…|NAME [--playlists]
+                               bring in the new songs of those numbered (or the one named),
+                               each into a library of its name; songs already here stay out;
+                               --playlists brings all their playlists too, as new playlists
   songs find --report [N] [--names]
                                what the last import brought, what to look at in it and what
                                stayed behind, and why (N: 2 for the one before, 5 at most);

@@ -2290,9 +2290,10 @@ mod tests {
         // prop's or a template's objects and the switcher's sound (`prop link`, `theme link`,
         // `atem audio`), and 5 for the assistants' own controls (`agents`, `agents
         // hold|live-lock|stop|undo`), and 3 for a room let go, taken again and its box's main
-        // computer (`room release|take|main`), less the one that gives the general names (`presentation
+        // computer (`room release|take|main`), and 2 for an import of songs found (`songs find
+        // --report|--undo`), less the one that gives the general names (`presentation
         // …`), which names words, not a shape of its own.
-        assert_eq!(commands, 353, "the help's command lines");
+        assert_eq!(commands, 355, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }
