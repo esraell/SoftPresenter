@@ -969,7 +969,7 @@ const OFFERED_AHEAD: Duration = Duration::from_millis(15);
 
 /// How long an output opened to take over has to begin taking sound before the one in use leaves,
 /// and before a video that starts meanwhile goes by the clock, unheard.
-const STARTS_WITHIN: Duration = Duration::from_secs(1);
+pub(crate) const STARTS_WITHIN: Duration = Duration::from_secs(1);
 
 /// How long an output that was left stays open, to play what it had already taken.
 #[cfg(any(not(target_os = "linux"), test))]
