@@ -463,6 +463,13 @@ impl Source {
     }
 }
 
+/// What was left out of a source, by library and by song ([`Card::ticks`]).
+#[derive(Debug)]
+pub struct Ticks {
+    out: HashSet<Arc<str>>,
+    without: HashSet<u64>,
+}
+
 /// What an import takes of one source.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pick {
@@ -2344,6 +2351,20 @@ impl Card {
         for (library, out) in changed {
             self.leave_library(at, &library, out);
         }
+    }
+
+    /// What is left out of a source, and the songs unticked, for [`Card::put_back`].
+    pub fn ticks(&self, at: usize) -> Ticks {
+        let out = self.sources.get(at).map(|source| source.libraries.out.clone()).unwrap_or_default();
+        Ticks { out, without: self.without.clone() }
+    }
+
+    /// The ticks as they were: a library taken back in has all its songs ticked, those unticked by
+    /// themselves before too.
+    pub fn put_back(&mut self, at: usize, ticks: Ticks) {
+        self.leave_only(at, &ticks.out);
+        self.without = ticks.without;
+        self.without_changed += 1;
     }
 
     /// Takes back in every library of a source that is left out.

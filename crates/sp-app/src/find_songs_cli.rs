@@ -970,7 +970,7 @@ impl crate::App {
                     self.last_job = None;
                     // The window's ticks are as they were.
                     if let (Some(running), Some((at, _, before))) = (self.running.as_mut(), took) {
-                        running.home_state.find_songs.leave_only(at, &before);
+                        running.home_state.find_songs.put_back(at, before);
                     }
                     Err(problem)
                 }
@@ -1082,12 +1082,12 @@ impl crate::App {
     }
 
     /// Of the one source picked, only the libraries named come (all with none named). Gives the
-    /// source, those libraries' names, and the ones left out before, for an import that can't start.
+    /// source, those libraries' names, and the ticks before, for an import that can't start.
     fn take_only_libraries(
         &mut self,
         chosen: &[Pick],
         named: &[Vec<String>],
-    ) -> Result<Option<(usize, Vec<String>, HashSet<Arc<str>>)>, String> {
+    ) -> Result<Option<(usize, Vec<String>, find_songs::Ticks)>, String> {
         if named.is_empty() {
             return Ok(None);
         }
@@ -1100,12 +1100,12 @@ impl crate::App {
 }
 
 /// Leaves out every library of a source but those `named`, the words after one `--library` or more.
-/// Gives the names of those that come, and the ones left out before.
+/// Gives the names of those that come, and the ticks before.
 fn take_only(
     card: &mut find_songs::Card,
     at: usize,
     named: &[Vec<String>],
-) -> Result<(Vec<String>, HashSet<Arc<str>>), String> {
+) -> Result<(Vec<String>, find_songs::Ticks), String> {
     let source = &card.sources[at];
     let names: Vec<Arc<str>> = source.library_counts().into_iter().map(|(name, _)| name).collect();
     if names.is_empty() {
@@ -1115,7 +1115,7 @@ fn take_only(
     for words in named {
         come.extend(libraries_called(&names, words)?);
     }
-    let before = source.libraries.out.clone();
+    let before = card.ticks(at);
     let (come, out): (Vec<_>, Vec<_>) = names.into_iter().enumerate().partition(|(n, _)| come.contains(n));
     card.leave_only(at, &out.into_iter().map(|(_, name)| name).collect());
     Ok((come.into_iter().map(|(_, name)| name.to_string()).collect(), before))
@@ -1187,6 +1187,20 @@ mod tests {
         });
         assert!(take_only(&mut card, 0, &named(&["main"])).unwrap_err().starts_with("Several libraries"));
         assert_eq!(take_only(&mut card, 0, &named(&["MAIN"])).unwrap().0, ["MAIN"]);
+    }
+
+    #[test]
+    fn a_refused_import_leaves_the_ticks_as_they_were() {
+        let mut card = two_libraries();
+        card.tick_songs(&[2, 3], false);
+        card.leave_library(0, "Main", true);
+        let ticks = |card: &crate::find_songs::Card| (card.sources[0].libraries.out.clone(), card.without.clone());
+        let before = ticks(&card);
+        assert_eq!((before.0.len(), before.1.len()), (1, 2));
+        let (_, was) = take_only(&mut card, 0, &[vec!["Main".to_owned()]]).unwrap();
+        assert_ne!(ticks(&card), before, "Main comes, with every song it has");
+        card.put_back(0, was);
+        assert_eq!(ticks(&card), before);
     }
 
     #[test]
