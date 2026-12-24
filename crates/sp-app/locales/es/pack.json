@@ -19,6 +19,7 @@
   "pack.look.title": ["{n} tiene el título de otra canción de aquí: {names}.", "{n} tienen títulos de otras canciones de aquí: {names}."],
   "pack.look.unreadable": "Se queda como está aquí, porque no se puede leer su archivo: {names}.",
   "pack.look.themes": ["El tema {names} es distinto aquí. Las canciones que entran usan el de casa; el tuyo se queda como está.", "Los temas {names} son distintos aquí. Las canciones que entran usan los de casa; los tuyos se quedan como están."],
+  "pack.look.themes_left": ["El tema {names} es distinto en casa. Sus canciones son iguales aquí, así que aquí se queda como está.", "Los temas {names} son distintos en casa. Sus canciones son iguales aquí, así que aquí se quedan como están."],
   "pack.look.lists": ["La lista multimedia {names} es distinta aquí. La de casa entra junto a ella.", "Las listas multimedia {names} son distintas aquí. Las de casa entran junto a ellas."],
   "pack.look.videos": ["El vídeo {names} empieza, termina o se repite de otra forma en casa. El tuyo se queda como está.", "Los vídeos {names} empiezan, terminan o se repiten de otra forma en casa. Los tuyos se quedan como están."],
   "pack.look.missing": "No está en este ordenador: {names}.",

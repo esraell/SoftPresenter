@@ -245,7 +245,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   "Amazing Grace (from home)"), Use the One from Home and Use the One at Church. Songs are compared
   by all that is in them, pictures too, and one typed on both computers is found by its title.
   Closing the window brings in nothing. A theme or media playlist that is different here comes in
-  beside the one here. The screens and the open playlist stay as they are; Go to It in the notice
+  beside the one here; a theme whose songs are all the same here is left as it is here, and named. The screens and the open playlist stay as they are; Go to It in the notice
   opens the pack's playlist. `sp` doesn't ask: `--check` only says, and `--keep-different`,
   `--replace`, `--keep-both` or `--skip` choose (skipped by default, and those that are different
   are named). Before any is replaced, each one's file

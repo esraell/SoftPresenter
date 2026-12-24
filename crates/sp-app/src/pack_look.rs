@@ -208,6 +208,8 @@ pub(crate) struct Look {
     /// The slides of each song that is different here, beside the ones here, by the pack's song.
     pub(crate) beside: HashMap<Uuid, Vec<SlideBeside>>,
     pub(crate) themes: Vec<Beside>,
+    /// The themes here that differ from home's and stay as they are: every song in them is the same.
+    pub(crate) themes_left: Vec<String>,
     pub(crate) lists: Vec<Beside>,
     /// The videos here that play otherwise at home: they stay as they are.
     pub(crate) videos: Vec<String>,
@@ -391,6 +393,15 @@ impl Look {
                 "The theme {names} is different here. Songs that come in use the one from home; yours stays as it is.",
                 "The themes {names} are different here. Songs that come in use the ones from home; yours stay as they are.",
                 &[("names", &names(&self.themes))],
+            ));
+        }
+        if !self.themes_left.is_empty() {
+            said.push(tn(
+                "pack.look.themes_left",
+                self.themes_left.len() as u64,
+                "The theme {names} is different at home. Its songs are the same here, so it is left as it is here.",
+                "The themes {names} are different at home. Their songs are the same here, so they are left as they are here.",
+                &[("names", &listed(&self.themes_left))],
             ));
         }
         if !self.lists.is_empty() {
@@ -863,6 +874,7 @@ impl Here {
             songs.push(SongLook { id: song.id, title: shown(&title), found });
         }
         let themes = self.themes_beside(&mut comparing, &songs);
+        let themes_left = self.themes_left(&mut comparing, &songs, &themes);
         let lists = self.lists_beside(&mut comparing);
         let videos = self.videos_otherwise(&mut comparing);
         let mut look = Look {
@@ -871,6 +883,7 @@ impl Here {
             songs,
             beside: beside_here,
             themes,
+            themes_left,
             lists,
             videos,
             damaged: opened.ignored.iter().map(|name| clean(name)).collect(),
@@ -882,18 +895,10 @@ impl Here {
 
     /// The themes of the songs that come in (`songs`: how each stands) that are different here.
     fn themes_beside(&self, comparing: &mut Comparing<'_>, songs: &[SongLook]) -> Vec<Beside> {
-        let opened = comparing.opened;
-        let mut used: Vec<&Theme> = Vec::new();
-        let coming = opened.songs.iter().zip(songs);
-        let coming = coming.filter(|(_, look)| matches!(look.found, Found::New | Found::Differs(_)));
-        for theme in coming.filter_map(|(song, _)| opened.themes.get(&song.theme?)) {
-            if !used.iter().any(|have| have.id == theme.id) {
-                used.push(theme);
-            }
-        }
+        let used = themes_used(comparing.opened, songs, |found| matches!(found, Found::New | Found::Differs(_)));
         let mut names: Vec<String> = self.themes.iter().map(|theme| theme.name.clone()).collect();
         let mut beside = Vec::new();
-        for theme in used.into_iter().filter(|theme| theme.id != crate::theme_store::BLANK_THEME_ID) {
+        for theme in used {
             let Some(have) = self.themes.iter().find(|have| have.id == theme.id) else { continue };
             if comparing.same_theme(theme, have) {
                 continue;
@@ -907,6 +912,18 @@ impl Here {
             beside.push(Beside { id: theme.id, name: shown(&theme.name), here, kept_as });
         }
         beside
+    }
+
+    /// The themes here that differ from home's, of songs that are the same but for that. The songs
+    /// don't come in, so neither do their themes; those that do (`beside`) are told by themselves.
+    fn themes_left(&self, comparing: &mut Comparing<'_>, songs: &[SongLook], beside: &[Beside]) -> Vec<String> {
+        let mut names = Vec::new();
+        for theme in themes_used(comparing.opened, songs, |found| matches!(found, Found::Same(_))) {
+            let have = self.themes.iter().find(|have| have.id == theme.id);
+            let have = have.filter(|_| !beside.iter().any(|one| one.id == theme.id));
+            names.extend(have.filter(|have| !comparing.same_theme(theme, have)).map(|have| shown(&have.name)));
+        }
+        names
     }
 
     /// The pack's media playlists that are different here.
@@ -983,6 +1000,21 @@ impl Here {
 fn once(all: impl Iterator<Item = String>) -> Vec<String> {
     let mut seen = HashSet::new();
     all.filter(|one| seen.insert(one.clone())).collect()
+}
+
+/// The themes the pack's songs set for themselves, each once, of the songs that stand to the ones
+/// here as `of` says.
+fn themes_used<'a>(opened: &'a Opened, songs: &[SongLook], of: impl Fn(&Found) -> bool) -> Vec<&'a Theme> {
+    let mut used: Vec<&Theme> = Vec::new();
+    for (song, _) in opened.songs.iter().zip(songs).filter(|(_, look)| of(&look.found)) {
+        if let Some(theme) = song.theme.and_then(|id| opened.themes.get(&id))
+            && theme.id != crate::theme_store::BLANK_THEME_ID
+            && !used.iter().any(|have| have.id == theme.id)
+        {
+            used.push(theme);
+        }
+    }
+    used
 }
 
 /// Takes away the folder a pack was opened in, on a thread of its own: there may be videos in it.
@@ -1331,8 +1363,14 @@ mod tests {
         let (into, name) = how.theme(theme.id);
         assert!(into != theme.id && name == Some("Evening (from home)"));
         assert!(in_english(|| told.rest_told()).iter().any(|said| said.starts_with("The theme Evening is different")));
-        // Nothing that comes in uses it: it isn't told, and stays away.
-        assert!(look(vec![home.clone()], &other).themes.is_empty());
+        assert!(told.themes_left.is_empty(), "told once");
+        // The song is the same here: neither it nor its theme comes in, and that is told.
+        let told = look(vec![home.clone()], &other);
+        assert!(told.themes.is_empty() && matches!(told.songs[0].found, Found::Same(_)));
+        assert_eq!(told.themes_left, ["Evening"]);
+        let words = "The theme Evening is different at home. Its songs are the same here, so it is left as it is here.";
+        assert!(in_english(|| told.rest_told()).iter().any(|said| said == words));
+        assert!(look(vec![home.clone()], &theme).themes_left.is_empty());
     }
 
     #[test]
