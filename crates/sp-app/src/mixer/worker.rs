@@ -179,6 +179,9 @@ pub enum Heard {
         by: By,
     },
     Scene(u16),
+    /// A scene was sent. After either, no value said before is known to be the desk's, until it
+    /// is said again.
+    SceneSent,
     /// The desk answered a step's read-back with another value.
     NotTaken(Param),
     /// The desk didn't answer a step's read-back in time.
@@ -227,7 +230,7 @@ impl Told {
 /// Lets go of what newer news in `waiting` (oldest first) makes old, keeping the rest in order:
 /// of a value the desk said, only the newest, and the newest change made on the desk if that is
 /// older (so the window still knows the engineer touched it, for the guard that lets the desk
-/// win); of a scene, only the newest; nothing of either said before a snapshot, which holds
+/// win); of a scene, and of one sent, only the newest; nothing of either said before a snapshot, which holds
 /// every value and the scene; of how the connection stands, only the newest; of a step not
 /// taken or not answered, once for each value; steps dropped are counted together, said last.
 /// What is left is at most two of each value the desk knows, and a few.
@@ -236,7 +239,7 @@ fn make_room(waiting: &mut VecDeque<Heard>) {
     let mut desk_changes = HashSet::new();
     let mut not_taken = HashSet::new();
     let mut no_answer = HashSet::new();
-    let (mut status, mut scene, mut snapshot) = (false, false, false);
+    let (mut status, mut scene, mut scene_sent, mut snapshot) = (false, false, false, false);
     let mut dropped = 0;
     let mut kept = VecDeque::with_capacity(waiting.len());
     // From the newest back: whatever is kept is newer than what it makes old.
@@ -248,6 +251,7 @@ fn make_room(waiting: &mut VecDeque<Heard>) {
                 !snapshot && (newest || newest_on_desk)
             }
             Heard::Scene(_) => !snapshot && !std::mem::replace(&mut scene, true),
+            Heard::SceneSent => !snapshot && !std::mem::replace(&mut scene_sent, true),
             Heard::Snapshot(_) => !std::mem::replace(&mut snapshot, true),
             Heard::Status { .. } => !std::mem::replace(&mut status, true),
             Heard::NotTaken(param) => not_taken.insert(*param),
@@ -850,6 +854,8 @@ impl Session<'_> {
                         last_sent = now;
                         if job.scene {
                             again = self.everything_after_a_scene(now);
+                            not_before_a_scene(&mut asked, &mut pending);
+                            self.say(Heard::SceneSent);
                         }
                         let Some((param, wanted)) = job.check else { continue };
                         // A get already sent for this value may be answered from before the step.
@@ -883,6 +889,7 @@ impl Session<'_> {
                                 Reading::Value { param, raw, value } => (param, raw, value),
                                 Reading::Scene(number) => {
                                     again = self.everything_after_a_scene(now);
+                                    not_before_a_scene(&mut asked, &mut pending);
                                     self.say(Heard::Scene(number));
                                     continue;
                                 }
@@ -944,6 +951,15 @@ impl Session<'_> {
             }
         }
     }
+}
+
+/// A scene was recalled: answers to the gets sent before it are passed over, and the steps sent
+/// before it aren't read back, as the scene may have changed what they set.
+fn not_before_a_scene(asked: &mut HashMap<Param, VecDeque<Ask>>, pending: &mut HashMap<Param, Pending>) {
+    for ask in asked.values_mut().flatten() {
+        ask.stale = true;
+    }
+    pending.clear();
 }
 
 /// Whether a value the desk said is the one sent: a mute exactly, a level or pan within half a

@@ -815,14 +815,26 @@ fn after_a_scene_the_mutes_are_read_again() {
     fake.desk().scenes.insert(2, vec![((0x00, 0x00), (0x00, 0x00)), ((0x00, 0x01), (0x00, 0x01))]);
     let (mut mixer, mut seen) = connected(&fake);
     mixer.settings.allow.scenes = true;
+    mixer.settings.allow.levels = true;
     assert_eq!((mixer.muted(ch(1)), mixer.muted(ch(2))), (Some(true), Some(false)));
+    mixer.act(Action::Mute { strip: ch(3), on: true }, Origin::Person).expect("a mute just before it");
     mixer.act(Action::Scene(3), Origin::Person).expect("the scene");
+    // Until they are read, a toggle could only turn round what was before the scene.
+    assert_eq!(mixer.act(Action::ToggleMute(ch(1)), Origin::Person), Err(Refused::AfterScene));
+    assert_eq!(
+        mixer.act(Action::Level { fader: Fader::of(ch(1)), to: super::LevelTo::Up }, Origin::Person),
+        Err(Refused::AfterScene)
+    );
     assert!(
         until(&mut mixer, &mut seen, |mixer| (mixer.muted(ch(1)), mixer.muted(ch(2))) == (Some(false), Some(true))),
         "as the scene has them: {:?}",
         (mixer.muted(ch(1)), mixer.muted(ch(2)))
     );
-    assert_eq!(fake.changes(), vec![fake::Heard::Scene { program: 2 }], "only asked, nothing sent back");
+    assert_eq!(
+        fake.changes(),
+        vec![set(0x00, 0x02, true), fake::Heard::Scene { program: 2 }],
+        "only asked, nothing sent back"
+    );
     assert_eq!(
         mixer.act(Action::ToggleMute(ch(1)), Origin::Person),
         Ok(Action::Mute { strip: ch(1), on: true }),

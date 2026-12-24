@@ -87,6 +87,9 @@ pub enum Refused {
     Masters,
     /// A toggle or step whose value hasn't been read.
     NotRead,
+    /// A toggle or step whose value hasn't been read since a scene was recalled, which may have
+    /// changed it.
+    AfterScene,
     /// A mute group's or DCA's toggle.
     NoToggle,
     /// Changed on the desk a moment ago: the engineer wins, for this many seconds more.
@@ -129,6 +132,7 @@ impl Refused {
                 "Not sent: a rule or macro changes outputs, mute groups and DCAs only with sp mixer allow masters on.".to_owned()
             }
             Refused::NotRead => "Not sent: SoftPresenter hasn't read that value from the mixer, so it can't change it by a step.".to_owned(),
+            Refused::AfterScene => "Not sent: a scene was just recalled, and SoftPresenter is reading the mixer's mutes and levels again. Try again in a few seconds, or say mute or unmute.".to_owned(),
             Refused::NoToggle => "Not sent: a mute group or DCA can't be toggled; mute or unmute it.".to_owned(),
             Refused::DeskWins { seconds } => {
                 format!("Not sent: it was changed on the mixer a moment ago, and the desk wins for {seconds} s more.")
@@ -143,7 +147,7 @@ impl Refused {
     /// In the window's language, for its notices.
     pub fn said(&self) -> String {
         match self {
-            Refused::NotConnected(Status::Reading) => {
+            Refused::NotConnected(Status::Reading) | Refused::AfterScene => {
                 t("integrations.mixer.refused.reading", "Not sent: the mixer's mutes and levels are still being read.")
                     .to_owned()
             }
