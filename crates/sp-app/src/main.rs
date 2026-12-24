@@ -11188,7 +11188,8 @@ impl App {
             if let Arrived::Small(id) | Arrived::Refused(id, ..) = &arrived
                 && let Some(path) = self.show.media().iter().find(|item| item.id == *id).map(|item| item.path.clone())
             {
-                self.check_read_anew(&path, matches!(arrived, Arrived::Refused(..)));
+                let known = matches!(arrived, Arrived::Refused(..)) || self.bin_pictures.had_small(*id);
+                self.check_read_anew(&path, known);
             }
             match arrived {
                 Arrived::Full(id) => {
