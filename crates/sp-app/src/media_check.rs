@@ -562,7 +562,8 @@ struct Flags {
 struct Job {
     path: PathBuf,
     library: bool,
-    /// Someone waits for the answer ([`Ask::Now`]), at this look or the next.
+    /// Someone waits for the answer ([`Ask::Now`]): at this look or the next, or for as long as the file
+    /// may still be being copied.
     asked: bool,
     /// A look at it came to nothing for the computer's sake, not the file's. It gets one more.
     unsure: bool,
@@ -671,17 +672,18 @@ impl Worker {
             Ask::New(paths) => {
                 for path in paths {
                     // One that waited for later, or with the library's own, is looked at now.
-                    let copied = self.no_later(&path);
+                    // Whoever asked for it still waits.
+                    let (copied, asked) = self.no_later(&path);
                     self.library.retain(|job| job.path != path);
                     if !self.new.iter().any(|job| job.path == path) {
-                        self.new.push_back(Job { copied, ..job(false)(path) });
+                        self.new.push_back(Job { copied, asked, ..job(false)(path) });
                     }
                 }
             }
             Ask::Library(paths) => self.library.extend(paths.into_iter().map(job(true))),
             Ask::Free => {}
             Ask::Now(path) => {
-                let copied = self.no_later(&path);
+                let (copied, _) = self.no_later(&path);
                 let waiting = self.new.iter().find(|job| job.path == path).and_then(|job| job.copied);
                 self.library.retain(|job| job.path != path);
                 self.new.retain(|job| job.path != path);
@@ -738,11 +740,12 @@ impl Worker {
         }
     }
 
-    /// Takes a file out of those that wait for later. That it was being copied is kept, to be said anew:
-    /// its tile may have been read, and refused, since.
-    fn no_later(&mut self, path: &Path) -> Option<Copied> {
-        let at = self.later.iter().position(|(_, job)| job.path == path)?;
-        self.later.swap_remove(at).1.copied.map(|copied| Copied { said: false, ..copied })
+    /// Takes a file out of those that wait for later. That it was being copied is kept, to be said anew
+    /// (its tile may have been read, and refused, since), and so is whether someone waits for the answer.
+    fn no_later(&mut self, path: &Path) -> (Option<Copied>, bool) {
+        let Some(at) = self.later.iter().position(|(_, job)| job.path == path) else { return (None, false) };
+        let job = self.later.swap_remove(at).1;
+        (job.copied.map(|copied| Copied { said: false, ..copied }), job.asked)
     }
 
     /// Puts the files whose time to be looked at again has come in line.
@@ -864,6 +867,9 @@ impl Worker {
             kept.used = true;
             kept.not_whole &= job.tries < WHOLE_BY;
             let kept = kept.clone();
+            if kept.cant.is_none() {
+                self.no_picture.remove(&job.path);
+            }
             self.found_of(&kept, job.library);
             self.watch(&kept, job);
             return;
@@ -1088,9 +1094,7 @@ impl Worker {
         }
         let still = if crate::media::is_video(&job.path) { SETTLE } else { PICTURE_STILL };
         let wait = next_look_at_a_copy(now - copied.began).max(still);
-        let asked = job.asked && before.is_none();
-        self.later
-            .push((now + wait, Job { library: false, tries: 0, unsure: false, asked, copied: Some(copied), ..job }));
+        self.later.push((now + wait, Job { library: false, tries: 0, unsure: false, copied: Some(copied), ..job }));
     }
 
     /// Goes on looking whether a file that seemed damaged has changed (a copy over a network can
@@ -1320,7 +1324,7 @@ impl Checks {
         self.ask(Ask::Now(path.to_owned()));
     }
 
-    /// A video put on a slide waits for its check: it is looked at whatever plays.
+    /// A video put on a slide waits for its check, or one that is up needs it: it is looked at whatever plays.
     pub fn placed(&self, path: &Path) {
         self.ask(Ask::Placed(path.to_owned()));
     }
@@ -1593,6 +1597,18 @@ impl crate::App {
         let waiting = self.show.media().iter().filter(waits).map(|item| item.path.clone()).collect();
         self.media_check.ask_without_picture(waiting);
         self.media_check.at_start.as_ref().map(|(at, _)| (*at).max(now + LOOK_EVERY))
+    }
+
+    /// A bin item's file was read anew, so it may be another than the one that was checked: it is looked at
+    /// again. One that is on the screens now is looked at though a video plays: in a service one does all the
+    /// time, and what is wrong with the new file would be said when nobody can mend it any more. (One added
+    /// just now and shown at once isn't looked at while it plays: `refused` is whether it couldn't be read.)
+    pub(crate) fn check_read_anew(&mut self, path: &Path, refused: bool) {
+        self.media_check.again(path);
+        let checked = self.running.as_ref().is_some_and(|running| running.home_state.files.checked_before(path));
+        if crate::media::is_video(path) && (refused || checked) && self.files_up().iter().any(|up| up == path) {
+            self.media_check.placed(path);
+        }
     }
 
     /// Lets go of a video's failure to play, to have it tried anew where it is up. It is checked anew
@@ -2739,6 +2755,46 @@ mod tests {
         assert_eq!(told(&run.all(QUIET)).len(), 2);
         assert_eq!(looks(), ["a.mp4", "c.mp4", "a.mp4", "b.mp4"]);
         run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A good video's file is replaced by a damaged one while another plays. Whoever asked for it has the
+    /// answer once the file is still for long enough, also when its tile is read anew between the looks, as
+    /// in a followed folder; and one that is up has it though nobody asked.
+    #[test]
+    fn a_replaced_video_someone_waits_for_has_its_answer_though_another_plays() {
+        let dir = folder("replaced");
+        let check = |path: &Path, _: &AtomicBool| {
+            let whole = std::fs::read(path).is_ok_and(|bytes| bytes.ends_with(b"end"));
+            if whole { plays() } else { cant(Why::Unreadable) }
+        };
+        for what in ["asked", "asked, and read anew", "read anew, and up"] {
+            let video = dir.join(format!("{what}.mp4"));
+            std::fs::write(&video, "to the end").expect("a video");
+            let run = Run::new(tools(check, 9.0), None);
+            run.new_file(&video);
+            run.until(is_whole);
+            run.flags.busy.store(true, Ordering::SeqCst);
+            run.flags.plays.store(true, Ordering::SeqCst);
+            std::fs::write(&video, "not a video").expect("a damaged one");
+            let ask = |ask| run.asks.send(ask).expect("asked");
+            match what {
+                "asked" => ask(Ask::Now(video.clone())),
+                "asked, and read anew" => {
+                    ask(Ask::Now(video.clone()));
+                    // Its first look is over, and the next still to come.
+                    run.until(|found| *found == Found::Copying(video.clone()));
+                    ask(Ask::New(vec![video.clone()]));
+                }
+                _ => {
+                    ask(Ask::New(vec![video.clone()]));
+                    ask(Ask::Placed(video.clone()));
+                }
+            }
+            let found = run.until(|found| matches!(found, Found::Video { marks, .. } if marks.cant.is_some()));
+            assert_eq!(last_marks(&found).cant, Some(Cant::Unreadable), "{what}: {found:?}");
+            run.end();
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

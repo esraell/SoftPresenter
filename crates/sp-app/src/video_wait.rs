@@ -135,6 +135,13 @@ impl FirstPicture {
     }
 }
 
+/// Whether the screens are told at once what a look at the video playing changed: its scaling was chosen
+/// by its shape (`fitted`), or their wait for its first picture is over (`settled`). Not when its media
+/// playlist `goes_on` from it, never having started: they go to the next item, not to its still first.
+pub fn tells_screens(fitted: bool, settled: bool, goes_on: bool) -> bool {
+    !goes_on && (fitted || settled)
+}
+
 /// A picture asked for on the Media layer that is still being read (or that this computer hadn't the
 /// memory for just then, and tries again). What is live there stays live, and in the operator's hands,
 /// until it is there: it goes up then, however late, unless something else was asked for or the layer
@@ -423,6 +430,17 @@ mod tests {
         assert_eq!(after[0].1, Change::Came);
         assert!(!wait.keeps() && !wait.overdue());
         assert_eq!(wait.due(began + 5 * SECOND), None, "nothing more to look for");
+    }
+
+    /// A video whose size comes at the very look that gives up on it is passed over by its media
+    /// playlist: the screens aren't told of it, which would show its still for a moment.
+    #[test]
+    fn a_video_passed_over_as_its_size_comes_is_not_shown_first() {
+        for (fitted, settled) in [(true, true), (true, false), (false, true)] {
+            assert!(!tells_screens(fitted, settled, true), "{fitted} {settled}: the playlist goes on");
+            assert!(tells_screens(fitted, settled, false), "{fitted} {settled}: it stays up");
+        }
+        assert!(!tells_screens(false, false, false), "nothing changed");
     }
 
     /// VoxLive's captions put on screen, their live page just opened: the screens keep what they

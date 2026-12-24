@@ -23,7 +23,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::behind::{Behind, Light, Verdict};
+use crate::behind::{Behind, Light, Verdict, light_at_start};
 use crate::room::Room;
 use crate::{Begin, Chroma, Colours, Frame, Lending, Matrix, Planes};
 
@@ -3042,16 +3042,13 @@ impl Pictures {
             Some((PlaneLayout::Yuv420pFramed, _)) => "yuv4mpegpipe",
             _ => "rawvideo",
         };
-        // (The filter gives pictures no faster than that many times as fast as they play.)
-        let slowed = slow_decoding(path).filter(|_| self.light == Light::Whole);
-        let slowed = slowed.map_or(String::new(), |speed| format!(",realtime=speed={speed}"));
         // Pictures are counted from the run's first. A run that begins inside a damaged stretch gets
         // its first from after it, and a film with pictures alone would go on that much ahead of its
         // time (with a sound, FFmpeg fills it): after a stop they are counted from where the run
         // starts, and the first is held from there.
         let start = if self.after_a_stop { ":start_time=0" } else { "" };
         command
-            .args(["-an", "-sn", "-vf", &format!("fps={:.4}{start},{scale},setsar=1{slowed}", info.fps)])
+            .args(["-an", "-sn", "-vf", &format!("fps={:.4}{start},{scale},setsar=1", info.fps)])
             .args(["-pix_fmt", format, "-f", written, "pipe:1"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -3560,6 +3557,9 @@ struct Direct {
     /// The next run goes on in the middle of the video without the chip's decoder, which gave no
     /// more pictures there.
     went_on: bool,
+    /// Another player gave pictures of the video before this one took over in the middle: where no
+    /// more come, it has ended (see [`Player::open`]).
+    played: bool,
     /// What asked for the start of FFmpeg still to be made, in the order asked, for the log
     /// (see [`started_again_words`]).
     why: Vec<String>,
@@ -3612,7 +3612,10 @@ impl Direct {
             paused: true,
             volume: 1.0,
             hardware,
-            light: remembered_light(&LIGHT, LightKind::of(hardware, &info, planes.is_some())),
+            light: light_at_start(
+                crate::room::planes_lent(),
+                remembered_light(&LIGHT, LightKind::of(hardware, &info, planes.is_some())),
+            ),
             scale_on_chip: None,
             scale_stamp: None,
             #[cfg(target_os = "linux")]
@@ -3620,6 +3623,7 @@ impl Direct {
             note: None,
             fell_back: None,
             went_on: false,
+            played: false,
             why: Vec::new(),
             going_round: false,
             joins_start: false,
@@ -3706,9 +3710,11 @@ impl Direct {
         let given_up = Arc::new(AtomicBool::new(false));
         // The run's first picture is out: its sound may start (see `sound_may_start`).
         let picture_out = Arc::new(AtomicBool::new(false));
-        // Goes on without the chip's decoder in the middle of the video: one that ends there (a
-        // file cut short) has only ended.
+        // Goes on without the chip's decoder in the middle of the video.
         let went_on = std::mem::take(&mut self.went_on);
+        // Such a one that ends there (a file cut short) has only ended, as has one another player
+        // gave pictures of.
+        let has_played = went_on || self.played;
         let device_words: Arc<Mutex<DeviceWords>> = Arc::default();
         let planes = self.planes.map(|colours| (PlaneLayout::for_run(&self.info, self.hardware), colours));
         let on_chip = scale_on_chip(cfg!(windows), &self.info, self.hardware, planes, || {
@@ -3822,7 +3828,7 @@ impl Direct {
         let on_hardware = self.hardware.is_some();
         let fruitless = Fruitless::of_a_run(decoded_here.is_some());
         let (fruitless_errors, given_up_v) = (fruitless.clone(), given_up.clone());
-        let gave = picture_out.clone();
+        let (gave, played) = (picture_out.clone(), self.played);
         let (failed_errors, problem_errors, first_picture) =
             (hardware_failed.clone(), problem.clone(), self.first.clone());
         let drained = std::thread::spawn(move || {
@@ -3851,7 +3857,7 @@ impl Direct {
                         Instant::now(),
                         Fruitless::most(
                             on_hardware,
-                            first_picture.get().is_some() && (!goes_round || gave.load(Ordering::Relaxed)),
+                            (played || first_picture.get().is_some()) && (!goes_round || gave.load(Ordering::Relaxed)),
                         ),
                     )
                 {
@@ -4011,7 +4017,8 @@ impl Direct {
                 // Pictures being started again, while the ones before go on being shown: the
                 // screens stood for 1.5 s on a 2014 Mac mini while the FFmpeg before was ended first.
                 let mut starting: Option<Starting> = None;
-                let mut behind = Behind::new(fps, light);
+                // (Only a Room box's pictures are kept with the sound: `stays_with_sound`.)
+                let mut behind = Behind::on(crate::room::planes_lent(), fps, light);
                 // (For `Behind::early`: FFmpeg was started just before this thread.)
                 let thread_began = Instant::now();
                 // The room of a picture skipped, for the next.
@@ -4227,7 +4234,7 @@ impl Direct {
                                 hardware_failed.store(true, Ordering::Relaxed);
                                 return;
                             }
-                            if went_on && !looping {
+                            if has_played && !looping {
                                 ended_v.store(true, Ordering::Relaxed);
                                 return;
                             }
@@ -4306,9 +4313,9 @@ impl Direct {
                     if shown == 0 && drm_first.as_ref().is_some_and(|first| first.set(true).is_err()) {
                         return;
                     }
-                    // On a Room box (a display lends its memory) a decoder plainly too slow is given
-                    // up on early, and a start is asked as far ahead as this one took.
-                    if shown == 0 && crate::room::planes_lent() {
+                    // Where the rule is in force, a decoder plainly too slow is given up on early, and
+                    // a start is asked as far ahead as this one took.
+                    if shown == 0 {
                         behind.early(thread_began.elapsed().as_secs_f64());
                     }
                     if !sound_drives {
@@ -4355,8 +4362,8 @@ impl Direct {
                         trace_picture(due, &clock_v, wait, heard_after);
                     }
                     pace.decoded();
-                    // A picture that comes after its time has wholly passed is not shown, and pictures
-                    // that stay behind are started again where the clock is, decoded lighter if the
+                    // On a Room box a picture that comes after its time has wholly passed is not shown, and
+                    // pictures that stay behind are started again where the clock is, decoded lighter if the
                     // decoder can't keep up (see `crate::behind`): the sound is the clock, and the
                     // pictures stay with it. The run's first picture is out before the clock starts.
                     let now = clock_v.elapsed().map(|now| now - wait);
@@ -4988,30 +4995,8 @@ struct Opening {
     slot: Arc<Mutex<Slot>>,
     first: Arc<OnceLock<Instant>>,
     pace: Arc<crate::pace::Pace>,
-}
-
-/// Testing aid: SOFTPRESENTER_VIDEO_DECODES_AT=<times> has FFmpeg give a video's pictures only
-/// that many times as fast as they play (0.9: a tenth too slow) while every one is decoded, as on
-/// a computer whose decoder can't keep up with it; decoded lighter, they come as fast as they do:
-/// to see its pictures stay with its sound. `<times>@<words>` slows only a file whose name holds
-/// the words.
-fn slow_decoding(path: &Path) -> Option<f64> {
-    // The tests name the file so (their process has no switches of its own).
-    let said = if cfg!(test) {
-        Some("0.7@decodes-too-slowly".to_owned())
-    } else {
-        crate::testing_aid("SOFTPRESENTER_VIDEO_DECODES_AT")
-    };
-    slow_decoding_for(&said?, path)
-}
-
-/// How fast [`slow_decoding`]'s words (`<times>` or `<times>@<words>`) let this file's pictures
-/// come; `None` for as fast as they do.
-fn slow_decoding_for(said: &str, path: &Path) -> Option<f64> {
-    let (times, only) = said.split_once('@').map_or((said, None), |(times, words)| (times, Some(words)));
-    let named = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let times = times.trim().parse::<f64>().ok().filter(|times| (0.05..=100.0).contains(times));
-    times.filter(|_| only.is_none_or(|words| named.contains(words)))
+    /// See [`Player::open`].
+    played: bool,
 }
 
 /// Testing aid: SOFTPRESENTER_VIDEO_OPEN_SLOW=<ms> makes every video FFmpeg plays that many
@@ -5052,7 +5037,7 @@ const REST_AFTER_REFUSED: Duration = Duration::from_millis(300);
 /// programs ended and their threads joined) waits here, never on the thread that asked.
 fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Arc<Mutex<Told>>) {
     let asked_at = Instant::now();
-    let Opening { path, planes, hardware, begin, wait, slot, first, pace } = opening;
+    let Opening { path, planes, hardware, begin, wait, slot, first, pace, played } = opening;
     std::thread::sleep(wait);
     let waited = asked_at.elapsed();
     let (info, how_known) = match probe_remembered(&path) {
@@ -5068,6 +5053,7 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Arc<Mutex<
     let probed = asked_at.elapsed();
     let (hardware, refused) = decoder_for(hardware, &info, false);
     let mut direct = Direct::new(&path, info, planes, hardware, begin, (slot, first, pace));
+    direct.played = played;
     direct.note = refused.map(|refused| match refused {
         Refused::Kind(kind) => format!(
             "{} is decoded on the processor: the graphics chip ({}) couldn't decode an earlier video of its kind \
@@ -5287,13 +5273,21 @@ impl Player {
     /// Opens a video, paused at its start, without waiting for FFmpeg: its pictures as planes
     /// where `planes` asks for them and the video allows (see [`colours_of`]). The error (FFmpeg
     /// isn't on this computer) is a sentence for the operator; a file FFmpeg can't play says so
-    /// later, through [`Player::problem`].
-    pub fn open(path: &Path, planes: bool, pace: Arc<crate::pace::Pace>, begin: Begin) -> Result<Player, String> {
-        Player::open_with(path, planes, pace, begin, HARDWARE, slow_open(path))
+    /// later, through [`Player::problem`]. `played`: it goes on with a video another player gave
+    /// pictures of, so one with no more to give from there has ended.
+    pub fn open(
+        path: &Path,
+        planes: bool,
+        pace: Arc<crate::pace::Pace>,
+        begin: Begin,
+        played: bool,
+    ) -> Result<Player, String> {
+        Player::start(path, planes, pace, begin, HARDWARE, slow_open(path), played)
     }
 
     /// [`Player::open`], asking FFmpeg to decode with `hardware`, after waiting `wait` first on
     /// the player's thread.
+    #[cfg(test)]
     pub(crate) fn open_with(
         path: &Path,
         planes: bool,
@@ -5301,6 +5295,18 @@ impl Player {
         begin: Begin,
         hardware: Option<&'static str>,
         wait: Duration,
+    ) -> Result<Player, String> {
+        Player::start(path, planes, pace, begin, hardware, wait, false)
+    }
+
+    fn start(
+        path: &Path,
+        planes: bool,
+        pace: Arc<crate::pace::Pace>,
+        begin: Begin,
+        hardware: Option<&'static str>,
+        wait: Duration,
+        played: bool,
     ) -> Result<Player, String> {
         if tool("ffmpeg").is_none() || tool("ffprobe").is_none() {
             return Err(missing(path));
@@ -5317,6 +5323,7 @@ impl Player {
             slot: slot.clone(),
             first: first.clone(),
             pace: pace.clone(),
+            played,
         };
         let (asks, asked) = std::sync::mpsc::channel();
         let (going, gone) = std::sync::mpsc::channel::<()>();
@@ -5494,7 +5501,7 @@ impl Player {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn large_h264() -> Info {
@@ -5998,6 +6005,14 @@ mod tests {
                 .expect("FFmpeg runs");
             let picture = &out.stdout[..(size.0 * size.1 * 4) as usize];
             assert_eq!(ends(picture, size, size.1 > size.0), colours, "{path:?}: playing");
+            // A Mac's own decoder leaves the pixels as they are stored, and gives pictures before they are
+            // turned: it is asked for square ones, in the shape they have then.
+            #[cfg(target_os = "macos")]
+            assert_eq!(
+                crate::mac::Loaded::read_now(&path).smaller,
+                (from == &wide).then_some((320, 180)),
+                "{path:?}: what the system's decoder is asked for"
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -7174,7 +7189,7 @@ mod tests {
 
     /// Part of the name of a file FFmpeg reads only as fast as it plays, as from a slow disk (see
     /// [`input`]): a damaged stretch then takes as long to read as it is.
-    pub(super) const ON_A_SLOW_DISK: &str = "on a slow disk";
+    pub(crate) const ON_A_SLOW_DISK: &str = "on a slow disk";
 
     /// How a film with a damaged stretch played.
     struct Played {
@@ -8057,6 +8072,7 @@ mod tests {
             slot: slot.clone(),
             first: came.clone(),
             pace: pace.clone(),
+            played: false,
         };
         let mut player = Player {
             looping: true,
@@ -8642,61 +8658,6 @@ mod tests {
     }
 
     /// The testing aid holds back every video, or with `@words` only one whose name holds them.
-    /// A decoder that gives 0.7 s of pictures a second: they fall behind, are decoded lighter,
-    /// and are with the clock again within seconds, all of them. Shown as they came, they were
-    /// 2.4 s behind after eight seconds, and still falling back.
-    #[test]
-    fn a_video_decoded_too_slowly_is_with_its_clock_again_within_seconds() {
-        let Some((dir, grey)) = grey_video("decodes-too-slowly", 13) else { return };
-        let path = dir.join("decodes-too-slowly.mkv");
-        std::fs::rename(grey, &path).unwrap();
-        // What another test of this program found of videos of this kind would have it decoded lighter
-        // from its start; and what this one finds is no other's.
-        let forget = || LIGHT.lock().unwrap_or_else(PoisonError::into_inner).known.clear();
-        forget();
-        let mut player =
-            Player::open_with(&path, false, Arc::default(), Begin::default(), None, Duration::ZERO).expect("it opens");
-        player.play();
-        let frames = player.frames();
-        // Where the video was when each new picture was there, and how far behind that it was.
-        let (mut seen, began) = (Vec::new(), Instant::now());
-        while began.elapsed() < Duration::from_secs(30) && player.position() < 12.0 && player.problem().is_none() {
-            std::thread::sleep(player.tick().min(Duration::from_millis(2)));
-            let at = frames.slot.lock().unwrap().frame.take().map(|picture| picture.at);
-            if let Some(at) = at {
-                let now = player.position();
-                seen.push((now, now - at));
-            }
-        }
-        let problem = player.problem();
-        drop(player);
-        forget();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(problem.is_none(), "{problem:?}");
-        let fell = seen.iter().map(|(_, behind)| *behind).fold(0.0, f64::max);
-        assert!(fell > 0.1, "the decoder was too slow for it at first: {fell:.3} s behind at most");
-        let late: Vec<_> = seen.iter().filter(|(now, _)| *now >= 8.0).collect();
-        assert!(late.len() > 80, "{} of the last four seconds' 120 pictures were shown", late.len());
-        // (A busy computer alone shows one late now and then; without the lighter decoding all were.)
-        let most = late.iter().map(|(_, behind)| *behind).fold(0.0, f64::max);
-        let with_it = late.iter().filter(|(_, behind)| *behind < 0.25).count();
-        assert!(
-            with_it * 10 >= late.len() * 9,
-            "from eight seconds in, {with_it} of {} were with the clock, the worst {most:.3} s behind",
-            late.len()
-        );
-    }
-
-    #[test]
-    fn the_slow_decoding_aid_can_slow_one_file() {
-        let (slow, other) = (Path::new("/videos/Slow one.mkv"), Path::new("/videos/Other.mkv"));
-        assert_eq!(slow_decoding_for("0.9", other), Some(0.9));
-        assert_eq!(slow_decoding_for("0.9@Slow", slow), Some(0.9));
-        assert_eq!(slow_decoding_for("0.9@Slow", other), None);
-        assert_eq!(slow_decoding_for("0", other), None);
-        assert_eq!(slow_decoding_for("fast", other), None);
-    }
-
     #[test]
     fn the_slow_open_aid_can_hold_back_one_file() {
         let (slow, other) = (Path::new("/videos/Slow one.mkv"), Path::new("/videos/Grey.mkv"));
@@ -8744,8 +8705,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("words.mkv");
         std::fs::write(&path, "not a video at all").unwrap();
-        let mut player =
-            Player::open(&path, false, Arc::default(), Begin::default()).expect("nothing is known against it yet");
+        let mut player = Player::open(&path, false, Arc::default(), Begin::default(), false)
+            .expect("nothing is known against it yet");
         let asked = Instant::now();
         while player.problem().is_none() && asked.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(player.tick());
@@ -8995,7 +8956,8 @@ mod tests {
             .status()
             .expect("FFmpeg runs");
         assert!(made.success(), "the video is made");
-        let mut player = Player::open(&path, false, Arc::default(), Begin::default()).expect("FFmpeg opens the video");
+        let mut player =
+            Player::open(&path, false, Arc::default(), Begin::default(), false).expect("FFmpeg opens the video");
         player.set_volume(0.0);
         player.play();
         let asked = Instant::now();
