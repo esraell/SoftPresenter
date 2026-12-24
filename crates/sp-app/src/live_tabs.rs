@@ -7132,7 +7132,7 @@ mod tests {
         let mut quick = Message { quick: true, ..Message::new("Quick message".to_owned()) };
         quick.text = "In {Timer: Walk-in}".to_owned();
         let mut state = HomeState { live_tab: 1, messages: vec![quick, saved], ..HomeState::default() };
-        let mut said = |state: &mut HomeState| {
+        let said = |state: &mut HomeState| {
             let mut drawn = Vec::new();
             for _ in 0..3 {
                 drawn = frame(&ctx, &show, state, vec![], next(&ctx));

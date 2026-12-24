@@ -5754,7 +5754,7 @@ fn home_view(
         };
         let mut sheet =
             NewSong { names: [free(NewStart::Words), free(NewStart::Blank)], focus: true, ..NewSong::default() };
-        sheet.title.clone_from(sheet.name_for(NewStart::Words));
+        sheet.title = sheet.name_for(NewStart::Words).to_owned();
         sheet.choose_start(start);
         state.new_song_sheet = Some(sheet);
     }
