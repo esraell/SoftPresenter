@@ -626,7 +626,7 @@ its number but not its name, say, or a transition with no direction.
 | `room attach` | `room attach 192.168.1.50:4316 --code 123456 --check 3FA2-0B1C-9D4E-77AA` | Attach a SoftPresenter Room box once; it follows this computer's screens whenever both are on. | Computer | A setting |
 | `room release` | `room release Hall` | Let go of a room: it keeps its picture, and its phone may run it, until this computer takes control again. | Computer | A setting |
 | `room take` | `room take Hall` | Take control of a room let go: it follows this computer's screens again. | Computer | A setting |
-| `room detach` | `room detach Hall` | Let a room go; the box forgets this computer if it is connected. | Computer | A setting |
+| `room detach` | `room detach Hall` | Let a room go; the box forgets this computer if it is connected. | Computer | A setting; nothing takes it back |
 | `room main` | `room main` | At a Room box: the main computer paired with it, and whether it follows it. | Computer, Admin | Nothing |
 | `room main disconnect` | `room main disconnect` | At a Room box: stop following the main computer and show the box's own screens; it stays paired. | Computer, Admin | A setting |
 | `room main connect` | `room main connect` | At a Room box: let it follow its main computer again. | Computer, Admin | A setting |

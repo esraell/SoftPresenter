@@ -173,7 +173,9 @@ way. Once every other check has let it by (the level, the never-list, Hold, the 
   what would be asked; nobody is asked.
 
 A command the window has no question for (removing a live value's source or a data output,
-recalling a sound desk scene, clearing a Stream Deck's keys) stays refused.
+recalling a sound desk scene, clearing a Stream Deck's keys, detaching a room, which takes somebody
+at the box to attach again) stays refused. A room let go with `room release` is taken back with
+`room take`, with nobody at the box, so both are open.
 
 **Undo one session's changes** (`sp agents undo SESSION`, at the computer; `sp agents status`
 lists the sessions): takes back what that session changed, newest first, until a change someone

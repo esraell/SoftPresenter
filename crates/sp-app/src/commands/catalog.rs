@@ -4261,8 +4261,11 @@ pub const CATALOG: &[Spec] = &[
         .says("Take control of a room let go: it follows this computer's screens again.")
         .ex(&["room take Hall"])
         .seen(Seen::Always),
+    // Attaching again takes the code and key check the box shows, so somebody at the box: no
+    // assistant's (`mcp::policy`). `room release` and `room take` need nobody there.
     row("room.detach", Remote, &["room", "detach"], Configure, Admin)
         .runs(&REMOTE_ROWS)
+        .undo(Irreversible)
         .params(&[Param::Name { key: "room", of: Kind::Room }])
         .since(UNRELEASED)
         .says("Let a room go; the box forgets this computer if it is connected.")
