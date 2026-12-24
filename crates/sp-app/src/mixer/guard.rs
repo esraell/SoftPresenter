@@ -17,15 +17,17 @@
 //! - **Levels have a ceiling** (0 dB unless set), for everyone. A person's step up or down is sent
 //!   as the level it makes, never as the desk's own step: the desk doesn't say those back, so
 //!   where the fader is would no longer be known, nor whether the next step passes the ceiling.
-//!   For a few seconds after a scene or a soft key neither is sent: the level it would count from
-//!   may be the one from before.
+//! - **A toggle or a step counts only from a value that is sure** ([`super::belief`]): not for a
+//!   few seconds after a scene or a soft key, when the one known may be from before it, nor from
+//!   one sent that the desk never answered for.
 //! - **A rate limit** ([`Limiter`]) keeps a run of steps from flooding the desk.
 
 use std::time::{Duration, Instant};
 
+use super::belief::Sure;
 use super::store::Allow;
 use super::worker::Status;
-use super::{Action, Fader, LevelTo, PanTo, Param, State, Strip};
+use super::{Action, Fader, LevelTo, PanTo, Param, Strip};
 use crate::i18n::{t, tf};
 
 /// Who asked for a step.
@@ -87,7 +89,7 @@ pub enum Refused {
     MainLr,
     /// An output, mute group or DCA from something that runs by itself, with masters off.
     Masters,
-    /// A toggle or step whose value hasn't been read.
+    /// A toggle or step whose value hasn't been read, or was sent and never answered for.
     NotRead,
     /// A toggle or step whose value may have been changed by a scene, or a soft key, and hasn't
     /// been read since (a level twice: the first time may be from before it).
@@ -212,7 +214,8 @@ pub struct Rules<'a> {
     pub desk_wins: Duration,
     /// Mixer automations are on.
     pub armed: bool,
-    pub state: &'a State,
+    /// What the desk surely has.
+    pub state: Sure<'a>,
 }
 
 /// Checks a step: the step to send (a person's toggle becomes the explicit on or off), or why
@@ -266,14 +269,14 @@ pub fn check(
             if matches!(strip, Strip::MuteGroup(_) | Strip::Dca(_)) {
                 return Err(Refused::NoToggle);
             }
-            let on = rules.state.muted(strip).ok_or(Refused::NotRead)?;
+            let on = rules.state.muted(strip)?;
             Ok(Action::Mute { strip, on: !on })
         }
         Action::Level { to: LevelTo::Db(db), .. } if db.is_nan() || db > rules.ceiling_db => {
             Err(Refused::Ceiling { db: rules.ceiling_db })
         }
         Action::Level { fader, to: LevelTo::Up } => {
-            let now = rules.state.level(fader).ok_or(Refused::NotRead)?;
+            let now = rules.state.level(fader)?.ok_or(Refused::NotRead)?;
             // From all the way down, to the lowest level there is.
             let db = tenths(now.max(LOWEST_DB - 1.0) + 1.0);
             match db > rules.ceiling_db {
@@ -281,7 +284,7 @@ pub fn check(
                 false => Ok(Action::Level { fader, to: LevelTo::Db(db) }),
             }
         }
-        Action::Level { fader, to: LevelTo::Down } => match rules.state.level(fader) {
+        Action::Level { fader, to: LevelTo::Down } => match rules.state.level(fader)? {
             // Lower than it is, so the ceiling is not asked about.
             Some(now) if now - 1.0 >= LOWEST_DB => Ok(Action::Level { fader, to: LevelTo::Db(tenths(now - 1.0)) }),
             Some(_) => Ok(Action::Level { fader, to: LevelTo::Off }),
@@ -362,13 +365,18 @@ impl Default for Limiter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mixer::{Bus, Key};
+    use crate::mixer::belief::Beliefs;
+    use crate::mixer::{Bus, Key, State};
 
     fn all() -> Allow {
         Allow { mutes: true, levels: true, pan: true, soft_keys: true, scenes: true, masters: false }
     }
 
-    fn rules(allow: Allow, armed: bool, state: &State) -> Rules<'_> {
+    /// The desk as just read (kept for the rest of the test's run: the rules borrow it).
+    fn rules(allow: Allow, armed: bool, state: &State) -> Rules<'static> {
+        let mut desk = Beliefs::default();
+        desk.read(state);
+        let state = Box::leak(Box::new(desk)).sure();
         Rules { allow, ceiling_db: 0.0, desk_wins: Duration::from_secs(10), armed, state }
     }
 

@@ -598,24 +598,24 @@ fn status(mixer: &Connection, outside: bool) -> Reply {
     let mut strips = Vec::new();
     if mixer.holds() {
         let mut lines = Vec::new();
-        for (strip, muted) in &mixer.state.mutes {
+        for (strip, muted) in mixer.state.mutes() {
             // A stereo-linked pair is one line, under its first.
-            if mixer.controlling(*strip) != *strip {
+            if mixer.controlling(strip) != strip {
                 continue;
             }
-            let fader = Fader::of(*strip);
+            let fader = Fader::of(strip);
             let level = mixer.state.level(fader);
-            let raw = mixer.state.level_raws.get(&fader).copied();
+            let raw = mixer.state.level_raw(fader);
             let level_words = match (level, raw) {
                 (Some(db), Some(raw)) => format!("{} (the desk's value {raw})", value_words(super::Value::Level(db))),
                 (Some(db), None) => value_words(super::Value::Level(db)),
                 (None, _) => String::new(),
             };
-            lines.push(format!("  {:<7}{:<9}{level_words}", mixer.label(*strip), if *muted { "muted" } else { "on" }));
+            lines.push(format!("  {:<7}{:<9}{level_words}", mixer.label(strip), if muted { "muted" } else { "on" }));
             strips.push(serde_json::json!({
                 "strip": strip.key(),
-                "linked": mixer.linked_with(*strip).map(Strip::key),
-                "name": mixer.name(*strip),
+                "linked": mixer.linked_with(strip).map(Strip::key),
+                "name": mixer.name(strip),
                 "muted": muted,
                 "level_db": level.filter(|db| db.is_finite()),
                 "level_raw": raw,

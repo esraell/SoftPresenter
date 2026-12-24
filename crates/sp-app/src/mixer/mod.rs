@@ -26,6 +26,7 @@
 //! The tests talk to a pretend desk on this computer ([`fake`]), never a real one: a studio's
 //! desk runs its sound, and holds only one connection.
 
+mod belief;
 mod cli;
 mod connection;
 pub mod cq;
@@ -358,8 +359,9 @@ pub enum Reading {
     Scene(u16),
 }
 
-/// What is known of the desk: each value as last read, and nothing for one never read (a CQ's
-/// mute groups and DCAs are never read: it answers "off" for them whatever they are).
+/// What a desk has said on one connection: each value as last read, and nothing for one never
+/// read (a CQ's mute groups and DCAs are never read: it answers "off" for them whatever they are).
+/// What the window takes from it, and is sure of, is in [`belief::Beliefs`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
     pub mutes: BTreeMap<Strip, bool>,
@@ -373,10 +375,12 @@ pub struct State {
 }
 
 impl State {
+    #[cfg(test)]
     pub fn muted(&self, strip: Strip) -> Option<bool> {
         self.mutes.get(&strip).copied()
     }
 
+    #[cfg(test)]
     pub fn level(&self, fader: Fader) -> Option<f32> {
         self.levels.get(&fader).copied()
     }

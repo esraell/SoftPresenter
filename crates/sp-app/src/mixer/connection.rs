@@ -2,7 +2,7 @@
 //! desk has said, and the guards every step goes through. Its calls never wait: steps are handed
 //! to the worker ([`super::worker`]) and what the worker found is read with [`Connection::tick`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value as Json, json};
 
+use super::belief::Beliefs;
 use super::guard::{self, Limiter, Origin, Refused, Rules};
 use super::store::{self, Settings};
 use super::worker::{self, By, BytesWaiting, Heard, Input, Job, Status, Target, Timing, Told, Wires};
-use super::{Action, Bus, Fader, LevelTo, Mixer, Param, State, Strip, Value, follow};
+use super::{Action, Bus, Fader, LevelTo, Mixer, PanTo, Param, Strip, Value, follow};
 use crate::gear::here::{self, Here};
 use crate::whole_file::What;
 
@@ -66,8 +67,9 @@ pub struct Connection {
     pub unread: Option<crate::whole_file::Unread>,
     pub settings: Settings,
     pub status: Status,
-    /// What the desk has said: replaced whole each time a connection is read, then kept up to date.
-    pub state: State,
+    /// What the desk is taken to have, and how surely: read whole each time a connection opens,
+    /// then kept up to date.
+    pub state: Beliefs,
     /// Mixer automations are on: rules, macros and slides may send steps. Off until someone turns
     /// them on, and as they were left when the app starts again ([`Settings::automations`]);
     /// turning it off stops every automatic step at once.
@@ -81,16 +83,6 @@ pub struct Connection {
     words: HashMap<Param, (u64, Value)>,
     /// The connection steps are sent on (counted by the worker).
     epoch: u64,
-    /// When each value was last changed on the desk itself.
-    desk_changed: HashMap<Param, Instant>,
-    /// The levels sent and when, for a step that comes before the worker says one was written.
-    levels_sent: HashMap<Fader, (f32, Instant)>,
-    /// The mutes and levels a scene (or a soft key, which may recall one) may have changed since
-    /// they were said: as they were until then in what is shown, and never what a toggle or a step
-    /// counts from. A mute is out of it as soon as it is said again, a level only once it is
-    /// settled ([`Heard::Settled`]): the desk may answer the first time with the level from before
-    /// the scene, and a step counted from that would jump there.
-    before_scene: HashSet<Param>,
     limiter: Limiter,
     /// Makes the steps' bytes; the worker has its own, which reads.
     encoder: Box<dyn Mixer>,
@@ -124,15 +116,12 @@ impl Connection {
             unread,
             settings,
             status: Status::Off,
-            state: State::default(),
+            state: Beliefs::default(),
             armed,
             said: Vec::new(),
             sent_mute: None,
             words: HashMap::new(),
             epoch: 0,
-            desk_changed: HashMap::new(),
-            levels_sent: HashMap::new(),
-            before_scene: HashSet::new(),
             limiter: Limiter::new(),
             encoder,
             timing,
@@ -258,62 +247,42 @@ impl Connection {
                     }
                     self.status = *status;
                     self.epoch = *epoch;
+                    if !status.holds() {
+                        self.state.lost();
+                    }
                 }
                 Heard::Snapshot(state) => {
-                    self.state = state.clone();
-                    self.desk_changed.clear();
-                    self.levels_sent.clear();
-                    self.before_scene.clear();
+                    self.state.read(state);
                 }
+                Heard::Done(step) => self.state.done(*step),
                 Heard::Value { param, raw, value, by } => {
-                    let reading = super::Reading::Value { param: *param, raw: *raw, value: *value };
-                    if !matches!(param, Param::Mute(Strip::MuteGroup(_) | Strip::Dca(_))) {
-                        self.state.apply(&reading);
-                    }
-                    if !matches!(param, Param::Level(_)) {
-                        self.before_scene.remove(param);
-                    }
-                    if *by == By::Desk {
-                        self.desk_changed.insert(*param, now);
-                        if let Param::Level(fader) = param {
-                            self.levels_sent.remove(fader);
-                        }
-                    }
+                    self.state.heard(*param, *raw, *value, *by, now);
                     // (`By::Us` is said as a step goes out, before the desk has said anything.)
                     if *by != By::Us {
                         let (count, last) = self.words.entry(*param).or_insert((0, *value));
                         (*count, *last) = (*count + 1, *value);
                     }
                 }
-                Heard::Scene(number) => {
-                    self.state.scene = Some(*number);
-                    self.scene_recalled();
-                }
-                Heard::SceneSent => self.scene_recalled(),
-                Heard::Settled(param) => {
-                    self.before_scene.remove(param);
-                }
+                Heard::Scene(_) | Heard::SceneSent => self.state.scene(0),
+                Heard::Settled(param) => self.state.settled(*param),
                 Heard::NotTaken(param) => self.said.push(Said::NotTaken(*param)),
-                Heard::NoAnswer(param) => self.said.push(Said::NoAnswer(*param)),
-                Heard::Dropped(count) => self.said.push(Said::Dropped(*count)),
+                Heard::NoAnswer(param) => {
+                    self.state.unanswered(*param);
+                    self.said.push(Said::NoAnswer(*param));
+                }
+                Heard::Dropped(count) => {
+                    self.state.dropped();
+                    self.said.push(Said::Dropped(*count));
+                }
             }
         }
         heard
     }
 
-    /// A scene brings its own mutes and levels, and a soft key may: none known now is counted on
-    /// until it is said again.
-    fn scene_recalled(&mut self) {
-        self.levels_sent.clear();
-        let mutes = self.state.mutes.keys().map(|strip| Param::Mute(*strip));
-        let levels = self.state.levels.keys().map(|fader| Param::Level(*fader));
-        self.before_scene = mutes.chain(levels).collect();
-    }
-
     /// Whether a step up or down may count from this level (for the tests).
     #[cfg(test)]
     pub(super) fn settled(&self, fader: Fader) -> bool {
-        self.state.level(fader).is_some() && !self.before_scene.contains(&Param::Level(fader))
+        matches!(self.state.sure().level(fader), Ok(Some(_)))
     }
 
     /// How many times the desk itself has said a value, and what it said last.
@@ -344,37 +313,18 @@ impl Connection {
         if !self.limiter.take_all(now, jobs.len()) {
             return Err(Refused::TooMany);
         }
-        self.send(checked, jobs, now)
+        self.send(checked, jobs)
     }
 
     /// Each step through the guards, as asked and as it would be sent, or why it isn't. A step for
     /// the second of a stereo-linked pair goes to the first, and goes once.
     fn checked(&self, actions: &[Action], origin: Origin, now: Instant) -> Vec<(Action, Result<Action, Refused>)> {
-        // As the desk was last heard, with the levels sent since; without what a scene may have
-        // changed.
-        let mut state = std::borrow::Cow::Borrowed(&self.state);
-        for (fader, (db, at)) in &self.levels_sent {
-            if now.saturating_duration_since(*at) < self.timing.deadline {
-                state.to_mut().levels.insert(*fader, *db);
-            }
-        }
-        for param in &self.before_scene {
-            match param {
-                Param::Mute(strip) => {
-                    state.to_mut().mutes.remove(strip);
-                }
-                Param::Level(fader) => {
-                    state.to_mut().levels.remove(fader);
-                }
-                Param::Pan(_) => {}
-            }
-        }
         let rules = Rules {
             allow: self.settings.allow,
             ceiling_db: self.settings.ceiling_db,
             desk_wins: Duration::from_secs(self.settings.desk_wins_seconds),
             armed: self.armed,
-            state: &state,
+            state: self.state.sure(),
         };
         let mut linked: Vec<Action> = Vec::with_capacity(actions.len());
         for action in actions.iter().map(|action| self.to_pair(*action)) {
@@ -382,16 +332,8 @@ impl Connection {
                 linked.push(action);
             }
         }
-        let ago = |param: Param| self.desk_changed.get(&param).map(|at| now.saturating_duration_since(*at));
-        let check = |action: Action| {
-            let unsettled = action.param().is_some_and(|param| self.before_scene.contains(&param));
-            match guard::check(action, origin, &rules, ago) {
-                Err(Refused::NotRead) if unsettled => Err(Refused::AfterScene),
-                Ok(Action::Level { to: LevelTo::Down, .. }) if unsettled => Err(Refused::AfterScene),
-                checked => checked,
-            }
-        };
-        linked.into_iter().map(|action| (action, check(action))).collect()
+        let ago = |param: Param| self.state.changed(param).map(|at| now.saturating_duration_since(at));
+        linked.into_iter().map(|action| (action, guard::check(action, origin, &rules, ago))).collect()
     }
 
     /// The bytes of steps the guards let through, for the connection held now.
@@ -404,31 +346,27 @@ impl Connection {
             let bytes = self.encoder.encode(action).ok_or(Refused::NotOnDesk)?;
             let check = self.encoder.expected(action);
             let scene = matches!(action, Action::Scene(_) | Action::SoftKey { .. });
-            jobs.push(Job { epoch: self.epoch, by: now + self.timing.deadline, bytes, check, scene });
+            jobs.push(Job { epoch: self.epoch, by: now + self.timing.deadline, bytes, check, scene, step: 0 });
         }
         Ok(jobs)
     }
 
     /// Hands the worker steps that are checked and have their room.
-    fn send(&mut self, checked: Vec<Action>, jobs: Vec<Job>, now: Instant) -> Result<Vec<Action>, Refused> {
+    fn send(&mut self, checked: Vec<Action>, jobs: Vec<Job>) -> Result<Vec<Action>, Refused> {
         let Some(worker) = &self.worker else { return Err(Refused::NotConnected(self.status)) };
-        for job in jobs {
+        // (One job for each step, in their order.)
+        for (action, mut job) in checked.iter().zip(jobs) {
+            job.step = self.state.next_step();
+            let (step, check) = (job.step, job.check);
             if worker.jobs.send(Input::Job(job)).is_err() {
                 return Err(Refused::NotConnected(Status::Lost));
             }
-        }
-        for action in &checked {
-            match *action {
-                Action::Scene(number) => {
-                    self.state.scene = Some(number);
-                    self.scene_recalled();
-                }
-                Action::SoftKey { .. } => self.scene_recalled(),
-                Action::Level { fader, to: LevelTo::Db(db) } => {
-                    self.levels_sent.insert(fader, (db, now));
-                }
-                Action::Level { fader, to: LevelTo::Off } => {
-                    self.levels_sent.insert(fader, (f32::NEG_INFINITY, now));
+            match (*action, check) {
+                (Action::Scene(_) | Action::SoftKey { .. }, _) => self.state.scene(step),
+                (action, Some((param, raw))) => {
+                    if let Some(value) = sets(action) {
+                        self.state.sent(param, raw, value, step);
+                    }
                 }
                 _ => {}
             }
@@ -474,9 +412,8 @@ impl Connection {
         let holds = self.holds();
         let mut inputs: Vec<Strip> = self
             .state
-            .mutes
-            .keys()
-            .copied()
+            .mutes()
+            .map(|(strip, _)| strip)
             .filter(|strip| matches!(strip, Strip::Input(_)))
             .flat_map(|strip| [Some(strip), self.linked_with(strip)])
             .flatten()
@@ -517,7 +454,7 @@ impl Connection {
         let ready: Vec<Action> = steps.iter().filter_map(|(_, step)| step.as_ref().ok().copied()).collect();
         let sent = match self.jobs(&ready, now) {
             Ok(jobs) if !self.limiter.take_row(now, jobs.len()) => return None,
-            Ok(jobs) => self.send(ready, jobs, now),
+            Ok(jobs) => self.send(ready, jobs),
             Err(refused) => Err(refused),
         };
         if let Err(refused) = sent {
@@ -661,6 +598,17 @@ impl Connection {
     #[cfg(test)]
     pub fn running(&self) -> bool {
         self.worker.as_ref().is_some_and(|worker| worker.thread.as_ref().is_some_and(|thread| !thread.is_finished()))
+    }
+}
+
+/// The value an explicit step sets.
+fn sets(action: Action) -> Option<Value> {
+    match action {
+        Action::Mute { on, .. } => Some(Value::Mute(on)),
+        Action::Level { to: LevelTo::Db(db), .. } => Some(Value::Level(db)),
+        Action::Level { to: LevelTo::Off, .. } => Some(Value::Level(f32::NEG_INFINITY)),
+        Action::Pan { to: PanTo::At(at), .. } => Some(Value::Pan(at)),
+        _ => None,
     }
 }
 
