@@ -180,6 +180,7 @@ routes! {
         Menu::NewSong => Songs, Command("song.new");
         Menu::ImportLibraryFolder => Import, Command("song.import");
         Menu::FreeSongbooks => Songs, Command("songbooks");
+        SlideRequest::InsertSlides { .. } => Slides, Command("slide.add");
         // part: needs words, and copies the last slide's layout (D3).
         Menu::NewSlide => Slides, Command("slide.add");
         Menu::CloseWindow => Settings,
@@ -338,6 +339,7 @@ routes! {
         SlideRequest::PasteAfter(_) => Slides, Missing("`slide paste SONG after N`: slides copied from any song (D8)");
         // part: `slide add` refuses a slide with no words; then `slide media` (F2).
         SlideRequest::InsertMedia { .. } => Slides, Command("slide.add");
+        SlideRequest::InsertSlides { .. } => Slides, Command("slide.add");
         // part: needs words, and copies the last slide's layout, not this one's (D3).
         SlideRequest::AddAfter(_) => Slides, Command("slide.add");
         // part: one slide starts the group; the window takes every slide picked (E1).

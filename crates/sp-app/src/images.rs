@@ -385,7 +385,7 @@ mod tests {
         std::fs::create_dir_all(sent.parent().unwrap()).unwrap();
         image::RgbImage::from_pixel(16, 9, image::Rgb([10, 20, 30])).save(&sent).unwrap();
         image::RgbImage::from_pixel(16, 9, image::Rgb([30, 20, 10])).save(&kept).unwrap();
-        let placed = |path: &Path| import_into(path, Some("Sky"), || Some(dir.join("Images"))).unwrap().file;
+        let placed = |path: &Path| bring_into(path, Some("Sky"), || Some(dir.join("Images"))).unwrap().keep().file;
         let file = placed(&sent);
         assert!(!file.contains('/') && dir.join("Images").join(&file).is_file(), "{file}");
         assert_eq!(placed(&sent), file, "the same picture again is the copy there");

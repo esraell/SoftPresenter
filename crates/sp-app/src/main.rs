@@ -21627,7 +21627,7 @@ fn main() -> ExitCode {
     }
     // A file brought into the library wakes it too. What copies cut short left there goes first.
     let bringing = {
-        let proxy = std::sync::Mutex::new(event_loop.create_proxy());
+        let proxy = std::sync::Mutex::new(waker.clone());
         let mut bringing = bringing::Bringing::new(move || {
             if let Ok(proxy) = proxy.lock() {
                 let _ = proxy.send_event(AppEvent::MediaRead);

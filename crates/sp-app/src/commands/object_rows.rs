@@ -1165,7 +1165,7 @@ mod tests {
                 }
                 (Place::Template { theme, template }, After::Template(now)) => {
                     let was = std::mem::replace(&mut self.themes[theme].templates[template], (*now).clone());
-                    self.state.removed.push(template_step(self.themes[theme].id, was, *now));
+                    self.state.removed.push(template_step(self.themes[theme].id, None, was, *now));
                     Ok(self.show.live().is_some().then_some(TEMPLATE_ON_SCREEN))
                 }
                 (Place::Stage { at }, After::Stage(now)) => {
