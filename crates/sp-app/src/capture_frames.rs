@@ -2,6 +2,7 @@
 //! receiver owns the copy of the NV12 planes, or keeps Core Video's buffer alive. The screens borrow it just as they borrow video planes.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
@@ -11,8 +12,13 @@ use sp_video::{Chroma, Colours, Planes};
 
 static FRAMES: LazyLock<Mutex<HashMap<Arc<str>, Arc<Frame>>>> = LazyLock::new(Mutex::default);
 
+/// Counts the AirPlay devices let in, one at a time ([`next_device`]).
+static DEVICE: AtomicU64 = AtomicU64::new(0);
+
 pub(crate) struct Frame {
     pub arrived: Instant,
+    /// Which AirPlay device's it is ([`shows`]); 0 for a camera's.
+    pub device: u64,
     pub fallback: Option<&'static str>,
     pub pixels: FramePixels,
 }
@@ -92,10 +98,10 @@ impl Frame {
             // Media Foundation repacks this before delivering a frame.
             Pixels::Packed { .. } => return None,
         };
-        Some(Self { arrived: video.arrived, fallback: video.fallback, pixels })
+        Some(Self { arrived: video.arrived, device: 0, fallback: video.fallback, pixels })
     }
 
-    /// A copy of a picture that comes as a video's two planes side by side (NV12).
+    /// A copy of an AirPlay device's picture, which comes as a video's two planes (NV12).
     pub(crate) fn of_planes(planes: &Planes<'_>) -> Option<Self> {
         let Chroma::Interleaved(chroma) = planes.chroma else { return None };
         let (width, height) = (planes.width, planes.height);
@@ -104,7 +110,7 @@ impl Frame {
         bytes.extend_from_slice(planes.luma.get(..bright)?);
         bytes.extend_from_slice(chroma.get(..Planes::bytes(width, height) - bright)?);
         let pixels = FramePixels::Nv12(Nv12 { width, height, bytes, colours: planes.colours });
-        Some(Self { arrived: Instant::now(), fallback: None, pixels })
+        Some(Self { arrived: Instant::now(), device: DEVICE.load(Ordering::Acquire), fallback: None, pixels })
     }
 
     /// The operator's tiles and editor use small CPU pictures. Sample at the thumbnail's
@@ -163,6 +169,19 @@ pub(crate) fn newest(source: &str) -> Option<Arc<Frame>> {
 pub(crate) fn forget(source: &str) {
     let removed = FRAMES.lock().ok().and_then(|mut frames| frames.remove(source));
     drop(removed);
+}
+
+/// Another AirPlay device is let in: nothing of the one before is shown from now on, neither what
+/// is kept here nor what the screens made of it, whichever of them draws next ([`shows`]).
+pub(crate) fn next_device() {
+    DEVICE.fetch_add(1, Ordering::AcqRel);
+    forget(sp_model::AIRPLAY_SOURCE);
+}
+
+/// Whether what was made of a [`Frame`] of this source and device may still be drawn: a camera's
+/// always, an AirPlay device's until another is let in.
+pub(crate) fn shows(source: &str, device: u64) -> bool {
+    !crate::ndi_in::is_airplay(source) || device == DEVICE.load(Ordering::Acquire)
 }
 
 /// The AirPlay input is one source for the whole program: its tests take turns.

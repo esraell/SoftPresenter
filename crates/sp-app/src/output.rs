@@ -3257,6 +3257,8 @@ fn render_turn(turn: sp_video::Turn) -> sp_render::Turn {
 #[derive(Default)]
 struct CaptureDrawn {
     arrived: Option<Instant>,
+    /// Which AirPlay device's it is (`capture_frames::shows`).
+    device: u64,
     moving: Option<MovingPicture>,
     picture: Option<Picture>,
     road: Option<CaptureRoad>,
@@ -7552,6 +7554,9 @@ impl Output {
         let capture = self
             .capture_pictures
             .iter()
+            // (Asked at every drawing: not every one looks for new pictures first, and the
+            // screen of an AirPlay device that has gone is not to show as another is let in.)
+            .filter(|(source, drawn)| capture_frames::shows(source, drawn.device))
             .filter_map(|(source, drawn)| Some((source.clone(), drawn.picture.clone()?)))
             .collect();
         sp_render::with_capture_pictures(capture, || {
@@ -10132,13 +10137,15 @@ impl Output {
 
     fn take_capture_pictures(&mut self) {
         let frame = &self.frame;
-        self.capture_pictures
-            .retain(|source, _| frame.ndi_media.as_ref() == Some(source) || frame.ndi.contains(source));
+        self.capture_pictures.retain(|source, drawn| {
+            (frame.ndi_media.as_ref() == Some(source) || frame.ndi.contains(source))
+                && capture_frames::shows(source, drawn.device)
+        });
         let lent = |source: &&String| crate::ndi_in::is_device(source) || crate::ndi_in::is_airplay(source);
         for source in frame.ndi.iter().chain(frame.ndi_media.iter()).filter(lent) {
             let Some(frame) = capture_frames::newest(source) else {
                 // The last picture of an AirPlay device that has gone fades out, and is let go
-                // then, or as another is let in: the next one's box never shows it.
+                // then. (As another is let in it is let go above.)
                 if crate::ndi_in::is_airplay(source) && sp_render::ndi_visibility([source]) == [0.0] {
                     self.capture_pictures.remove(source);
                 }
@@ -10147,6 +10154,10 @@ impl Output {
             let drawn = self.capture_pictures.entry(source.clone()).or_default();
             if drawn.arrived == Some(frame.arrived) {
                 continue;
+            }
+            if drawn.device != frame.device {
+                // Another device was let in just now: nothing of the last one's is kept.
+                *drawn = CaptureDrawn { device: frame.device, ..CaptureDrawn::default() };
             }
             drawn.arrived = Some(frame.arrived);
             let (picture, road) = match &frame.pixels {
@@ -12412,7 +12423,8 @@ mod tests {
         slide.objects[0].kind = sp_model::ObjectKind::Mirror { scaling: sp_model::ImageFit::Stretch, sound: false };
         frame.slide = Some(Arc::new(slide));
         output.frame = frame.clone();
-        sp_render::forget_mirror();
+        let mut mirror = crate::mirror::Mirror::for_test();
+        mirror.let_in(1, "A phone".to_owned());
         sp_render::set_mirror_receiving(true, false);
         let come = |grey: u8| {
             let (luma, chroma) = (vec![grey; 16 * 8], [128; 16 * 4]);
@@ -12432,16 +12444,48 @@ mod tests {
         }
         assert_eq!(textures, [textures[0]; 3], "one texture for all of them");
         // Its device goes: the last picture is there until it has faded.
-        capture_frames::forget(source);
+        assert!(mirror.left(1));
         output.take_video_picture();
         let scene = output.show_for(Uuid::nil(), &frame, 64, 36);
         assert!(shows_grey(&mut output, &device, &scene, 140), "it fades from what it showed");
-        // Another is let in, and has sent nothing yet.
-        sp_render::forget_mirror();
-        sp_render::set_mirror_receiving(true, false);
+        // The slide is left and come back to: its box is empty.
+        sp_render::set_mirror_receiving(false, true);
+        sp_render::set_mirror_receiving(true, true);
         output.take_video_picture();
         let scene = output.show_for(Uuid::nil(), &frame, 64, 36);
-        assert!(!shows_grey(&mut output, &device, &scene, 140), "the screen of the device before");
+        assert!(!shows_grey(&mut output, &device, &scene, 140), "the screen of a device that has gone");
+        // The next one goes too, and is still seen.
+        mirror.let_in(2, "The next".to_owned());
+        sp_render::set_mirror_receiving(true, false);
+        come(140);
+        output.take_video_picture();
+        assert!(mirror.left(2));
+        let scene = output.show_for(Uuid::nil(), &frame, 64, 36);
+        assert!(shows_grey(&mut output, &device, &scene, 140), "the next one's");
+        // Another is let in meanwhile. It has sent nothing yet, and then only its first picture's
+        // arrival is known; drawn before and after the screens look for pictures.
+        mirror.let_in(3, "Another".to_owned());
+        for looked in [false, true] {
+            for (receiving, first) in [(false, false), (true, false), (true, true)] {
+                if receiving {
+                    sp_render::set_mirror_receiving(true, false);
+                }
+                if first {
+                    sp_render::note_input_picture(source, None);
+                }
+                if looked {
+                    output.take_video_picture();
+                }
+                let scene = output.show_for(Uuid::nil(), &frame, 64, 36);
+                let before = shows_grey(&mut output, &device, &scene, 140);
+                assert!(!before, "the screen of the device before: {looked} {receiving} {first}");
+            }
+        }
+        come(90);
+        output.take_video_picture();
+        let scene = output.show_for(Uuid::nil(), &frame, 64, 36);
+        assert!(shows_grey(&mut output, &device, &scene, 90), "its own");
+        assert!(mirror.left(3));
         sp_render::forget_mirror();
     }
 
