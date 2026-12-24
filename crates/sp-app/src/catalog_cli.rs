@@ -16,6 +16,7 @@ use sp_model::Presentation;
 use crate::catalog::{self, Catalog, Hit, Outcome, Progress, Verdict};
 use crate::control::Reply;
 use crate::i18n::{t, tf, tn};
+use crate::put_song::{Change, Kind, Who};
 
 /// How long after the app starts before it first looks at what is due: the start is left alone.
 const FIRST_LOOK_AFTER: Duration = Duration::from_secs(90);
@@ -312,8 +313,9 @@ impl crate::App {
     /// `catalog_songs::put_in_place`), and chooses it. It is not in the library.
     fn look_at_catalog_song(&mut self, place: usize, song: Arc<Presentation>) {
         let Some(running) = self.running.as_mut() else { return };
-        let Some((slot, was)) =
-            crate::catalog_songs::put_in_place(&mut self.show, &mut running.home_state, place, song)
+        let Some((slot, was)) = self
+            .show
+            .beside_songs(|show| crate::catalog_songs::put_in_place(show, &mut running.home_state, place, song))
         else {
             return;
         };
@@ -421,22 +423,8 @@ impl crate::App {
     /// place: saved, and not a step to undo (nobody changed it; the steps kept for it are let
     /// go, as they would put back what the update just replaced).
     pub(crate) fn replace_song_quietly(&mut self, at: usize, song: Presentation) {
-        let ids: Vec<sp_model::Uuid> = song.slides().map(|(_, slide)| slide.id).collect();
-        self.history.forget(at);
-        let was = self.show.presentations().get(at).cloned();
-        self.show.replace_presentation(at, Arc::new(song));
-        if !self.unsaved.contains(&at) {
-            self.unsaved.push(at);
-        }
-        self.unsaved_since.get_or_insert_with(Instant::now);
-        if let Some(running) = self.running.as_mut() {
-            for id in ids {
-                running.thumbs.forget(id);
-            }
-            if let Some(was) = &was {
-                running.home_state.picks_follow_song(was, &self.show, at);
-            }
-            running.home_window.request_redraw();
+        if let Err(why) = self.put_song(&Change::new(at, song, Kind::Update), Who::Here) {
+            crate::applog::problem("songs", &why);
         }
     }
 

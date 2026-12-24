@@ -22,6 +22,7 @@ use crate::free_songbooks::{self, Ask, Offered};
 use crate::home::HomeState;
 use crate::i18n::{t, tf, tn};
 use crate::outside::{self, Stamp};
+use crate::put_song::{Change, Kind};
 use crate::writer::Guard;
 
 /// How often songs waiting for the screens to clear are looked at again.
@@ -477,7 +478,7 @@ impl crate::App {
         self.keep_as_own(&kept, looked, &outside);
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
-        let opens = state.take_songs_away(&mut self.show, &taken, |_, state| {
+        let taking = |_: &sp_engine::Show, state: &mut HomeState| {
             let keys: HashSet<String> = taken.iter().filter_map(|at| state.song_keys.get(*at).cloned()).collect();
             state.removed_songs.extend(taken.iter().copied());
             for library in &mut state.libraries {
@@ -495,7 +496,8 @@ impl crate::App {
                 }
                 state.libraries_changed = true;
             }
-        });
+        };
+        let opens = self.show.beside_songs(|show| state.take_songs_away(show, &taken, taking));
         running.home_window.request_redraw();
         if let Some(opens) = opens {
             self.apply(vec![opens]);
@@ -631,9 +633,8 @@ impl crate::App {
                 .filter(|looked| Arc::ptr_eq(&looked.was, song))
                 .and_then(|looked| looked.own)
                 .unwrap_or_else(|| own_song(song));
-            self.history.forget(at);
             // Only its mark changes, so nothing on the screens or in the pictures of its slides does.
-            self.show.replace_presentation(at, own);
+            self.put_own_song(&Change::new(at, own, Kind::Unseen));
             if outside.contains(&at) {
                 self.note_own_song(at);
                 continue;
@@ -678,7 +679,7 @@ impl crate::App {
             let Some(place) = noted.iter().position(|id| *id == song.id) else { continue };
             if free_songbooks::songbook_of(song).is_some() {
                 let own = own_song(song);
-                self.show.replace_presentation(at, own);
+                self.put_own_song(&Change::new(at, own, Kind::Unseen));
                 self.unsaved.push(at);
                 self.unsaved_since.get_or_insert_with(Instant::now);
             } else {
@@ -697,7 +698,7 @@ impl crate::App {
         let at = removed.swap_remove(place);
         let Some(song) = self.show.presentations().get(at) else { return };
         let own = own_song(song);
-        self.show.replace_presentation(at, own);
+        self.put_own_song(&Change::new(at, own, Kind::Unseen));
         self.note_own_song(at);
         match self.reload_song(at, false) {
             Ok((title, _)) => crate::applog::event(

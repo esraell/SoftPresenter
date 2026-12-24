@@ -8,16 +8,100 @@
 //! has the song saved, and has its pictures and the screens drawn again. What differs between the
 //! kinds is written once, in [`Kind::rules`].
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use sp_engine::{Show, SlideRef};
-use sp_model::{Presentation, Slide, Uuid};
+use sp_engine::{Changes, Command, Show, SlideRef};
+use sp_model::{ImageFit, MediaItem, Presentation, Slide, Uuid, VideoSettings};
 
 use crate::App;
 use crate::ShowHistory;
 use crate::home::{EditStep, HomeState};
 use crate::images::Imported;
+
+/// The show as the app holds it. It can be read as any [`Show`], and what is on, the media bin and
+/// new songs go in by the ways below; a song in it is changed only by [`App::put_song`], as
+/// nothing here gives the songs out to be changed.
+pub(crate) struct SongShow {
+    show: Show,
+    /// The places of what the app makes itself (`App::app_made`), which are no songs.
+    #[cfg_attr(not(debug_assertions), expect(dead_code, reason = "looked at by the check in `beside_songs`"))]
+    made: Vec<usize>,
+}
+
+impl std::ops::Deref for SongShow {
+    type Target = Show;
+
+    fn deref(&self) -> &Show {
+        &self.show
+    }
+}
+
+// There is no `DerefMut`, on purpose: with it any code could put a song in past the door.
+impl SongShow {
+    pub(crate) fn new(show: Show, made: Vec<usize>) -> SongShow {
+        SongShow { show, made }
+    }
+
+    pub(crate) fn apply(&mut self, command: Command) -> Changes {
+        self.show.apply(command)
+    }
+
+    pub(crate) fn add_presentation(&mut self, song: Arc<Presentation>) -> usize {
+        self.show.add_presentation(song)
+    }
+
+    pub(crate) fn add_media(&mut self, item: MediaItem) -> usize {
+        self.show.add_media(item)
+    }
+
+    pub(crate) fn set_media_look(&mut self, index: usize, fit: ImageFit, looping: bool) -> Changes {
+        self.show.set_media_look(index, fit, looping)
+    }
+
+    pub(crate) fn set_media_ndi_source(&mut self, index: usize, source: String, name: String) -> Changes {
+        self.show.set_media_ndi_source(index, source, name)
+    }
+
+    pub(crate) fn set_media_name(&mut self, id: Uuid, name: String) -> bool {
+        self.show.set_media_name(id, name)
+    }
+
+    pub(crate) fn set_media_ndi_muted(&mut self, id: Uuid, muted: bool) -> bool {
+        self.show.set_media_ndi_muted(id, muted)
+    }
+
+    pub(crate) fn set_media_video(&mut self, id: Uuid, video: VideoSettings) -> bool {
+        self.show.set_media_video(id, video)
+    }
+
+    pub(crate) fn set_media_file(&mut self, index: usize, name: String, path: PathBuf) {
+        self.show.set_media_file(index, name, path);
+    }
+
+    pub(crate) fn reorder_media(&mut self, order: &[usize]) -> bool {
+        self.show.reorder_media(order)
+    }
+
+    pub(crate) fn remove_media(&mut self, index: usize) -> Changes {
+        self.show.remove_media(index)
+    }
+
+    /// For work on the whole show that changes no song: a Bible passage, VoxLive's screens or a
+    /// catalog's song put in its place, songs added, and songs let go. One that changes a song after
+    /// all stops a test or a development run here.
+    pub(crate) fn beside_songs<R>(&mut self, work: impl FnOnce(&mut Show) -> R) -> R {
+        #[cfg(debug_assertions)]
+        let before = self.show.presentations().to_vec();
+        let done = work(&mut self.show);
+        #[cfg(debug_assertions)]
+        for (at, (was, now)) in before.iter().zip(self.show.presentations()).enumerate() {
+            assert!(Arc::ptr_eq(was, now) || self.made.contains(&at), "{} was changed past App::put_song", was.title);
+        }
+        done
+    }
+}
 
 /// A song changed: its place among the presentations, how it now is, and what kind of change it is.
 #[derive(Clone, Debug)]
@@ -55,6 +139,31 @@ pub(crate) enum Kind {
     Words,
     /// Its slides: added, deleted, moved, or something set on them.
     Slides,
+    /// Which slides make a group, which by itself changes nothing on the screens.
+    Group,
+    /// What is kept beside its slides: its title, its details, its transition. `runs_on`: one of
+    /// several in a row (a drag), a single step with the one before.
+    Detail { runs_on: bool },
+    /// The order it is sung in: an arrangement, looping. `runs_on` as for `Detail` (a name typed).
+    Order { runs_on: bool },
+    /// The theme it is drawn with.
+    Theme,
+    /// Its words as typed in Edit Words.
+    EditWords,
+    /// A step of the history taken back or done again: the history has it already.
+    Step,
+    /// Its file, read again. It is saved as it is.
+    File,
+    /// Another version of it brought in, by a song pack or Import as Written.
+    Imported,
+    /// An outside source's version (the catalog's, TimelyChurch's), which nobody here made. It
+    /// waits while the song is open in the Edit view or in Edit Words.
+    Update,
+    /// Tidied with the rest of the library. The caller saves it, keeping the file as it was.
+    Tidied,
+    /// Nothing anyone sees: a songbook's mark taken off, or the words of a copy just made. The
+    /// caller saves it.
+    Unseen,
 }
 
 /// What the screens do.
@@ -62,8 +171,16 @@ pub(crate) enum Kind {
 enum Screens {
     /// They are told, whatever is on them (what comes next may have changed too).
     Told,
+    /// They are told when a slide of the song is on them.
+    WhenOn,
     /// A slide of the song on them changes there with Live Edit on, else when it is next shown.
     LiveEdit,
+    /// As `LiveEdit` while the editor is open, else as `Told`.
+    LiveEditing,
+    /// A slide of the song on them stays as it is until it is next shown.
+    NextShown,
+    /// They have nothing new to show.
+    Quiet,
 }
 
 /// How a change is kept for Undo.
@@ -71,8 +188,14 @@ enum Screens {
 enum Undo {
     /// As a step of its own.
     Step,
+    /// With the step before, when that was this song's and the same person's; else as its own.
+    RunsOn,
     /// By the editor's draft, while it is open; else as a step of its own.
     Draft,
+    /// It is a step taken: the history has it.
+    Taken,
+    /// Not at all, and the song's steps go: they would put back what this replaced.
+    Forget,
 }
 
 /// When the song's file is written.
@@ -81,6 +204,8 @@ enum Save {
     Now,
     /// Once the changes pause.
     Soon,
+    /// By the caller, if at all.
+    Caller,
 }
 
 struct Rules {
@@ -95,6 +220,18 @@ impl Kind {
             Kind::Slide => (Undo::Draft, Screens::LiveEdit, Save::Soon),
             Kind::Objects | Kind::Words => (Undo::Step, Screens::LiveEdit, Save::Now),
             Kind::Slides => (Undo::Step, Screens::Told, Save::Now),
+            Kind::Group => (Undo::Step, Screens::LiveEditing, Save::Now),
+            Kind::Detail { runs_on: false } => (Undo::Step, Screens::Quiet, Save::Soon),
+            Kind::Detail { runs_on: true } => (Undo::RunsOn, Screens::Quiet, Save::Soon),
+            Kind::Order { runs_on: false } => (Undo::Step, Screens::WhenOn, Save::Now),
+            Kind::Order { runs_on: true } => (Undo::RunsOn, Screens::WhenOn, Save::Soon),
+            Kind::Theme | Kind::EditWords => (Undo::Step, Screens::NextShown, Save::Now),
+            Kind::Step => (Undo::Taken, Screens::WhenOn, Save::Now),
+            Kind::File => (Undo::Forget, Screens::WhenOn, Save::Caller),
+            Kind::Imported => (Undo::Forget, Screens::WhenOn, Save::Now),
+            Kind::Update => (Undo::Forget, Screens::Quiet, Save::Soon),
+            Kind::Tidied => (Undo::Forget, Screens::Told, Save::Caller),
+            Kind::Unseen => (Undo::Forget, Screens::Quiet, Save::Caller),
         };
         Rules { undo, screens, save }
     }
@@ -112,6 +249,10 @@ struct Desk<'a> {
 /// What is left to do once a song is in its place.
 #[derive(Debug, Default, PartialEq)]
 struct Landed {
+    /// The song is another than it was. Not so, nothing was done.
+    changed: bool,
+    /// It is drawn with another theme.
+    theme: bool,
     /// The screens are to be told.
     tell_screens: bool,
     /// A slide on the screens shows the change now.
@@ -121,47 +262,149 @@ struct Landed {
 }
 
 /// Puts a changed song in its place. Refused, with nothing changed, in words for a reply, when the
-/// change comes from elsewhere and would take away what is being edited at the computer.
+/// change comes from elsewhere and would take away what is being edited at the computer. A song just
+/// as it was changes nothing.
 fn put_in(desk: &mut Desk, change: &Change, who: Who) -> Result<Landed, String> {
     let Some(was) = desk.show.presentations().get(change.at).cloned() else {
         return Err("That song is gone.".to_owned());
     };
     let Change { at, song, kind } = change;
     let at = *at;
-    if let (Who::Command, Some(state)) = (who, desk.state.as_deref()) {
-        match kind {
-            Kind::Words => state.keeps_open_words(at, &was, song)?,
-            _ => state.leaves_open_slide(at, &was, Some(song))?,
-        }
+    if *was == **song {
+        return Ok(Landed::default());
+    }
+    if let Some(state) = desk.state.as_deref() {
+        waits(state, at, &was, song, *kind, who)?;
     }
     let rules = kind.rules();
     let editing = desk.state.as_ref().is_some_and(|state| state.editing.is_some());
-    if rules.undo == Undo::Draft && editing {
+    // What it runs on from is the last thing done: with the editor open, by the editor's order.
+    let last = desk.state.as_ref().is_none_or(|state| !editing || state.edit_steps.last() == Some(&EditStep::Song));
+    let runs_on = last && desk.history.peek_own() == Some(at);
+    match rules.undo {
         // The draft keeps its own steps. Those of the Service view from before the editor opened
         // go, so they can't undo its changes; its own moves and pastes stay.
-        desk.history.forget_before(at, desk.edit_mark);
-    } else {
-        desk.history.remember(at, was.clone());
-        if let Some(state) = desk.state.as_mut().filter(|_| editing) {
-            state.edit_steps.push(EditStep::Song);
-            state.edit_redo.clear();
+        Undo::Draft if editing => desk.history.forget_before(at, desk.edit_mark),
+        Undo::RunsOn if runs_on => {}
+        Undo::Step | Undo::Draft | Undo::RunsOn => {
+            desk.history.remember(at, was.clone());
+            if let Some(state) = desk.state.as_mut().filter(|_| editing) {
+                state.edit_steps.push(EditStep::Song);
+                state.edit_redo.clear();
+            }
         }
+        Undo::Taken => {}
+        Undo::Forget => desk.history.forget(at),
     }
     let live_edit = desk.state.as_ref().is_some_and(|state| state.live_edit);
-    let (changes, tell_screens) = match rules.screens {
-        Screens::LiveEdit => {
-            let changes = desk.show.edit_presentation(at, song.clone(), live_edit);
-            (changes, changes.slides)
-        }
-        Screens::Told => (desk.show.put_presentation(at, song.clone()), true),
+    let song = song.clone();
+    let changes = match rules.screens {
+        Screens::LiveEdit => desk.show.edit_presentation(at, song, live_edit),
+        Screens::LiveEditing if editing => desk.show.edit_presentation(at, song, live_edit),
+        Screens::NextShown => desk.show.edit_presentation(at, song, false),
+        // By the slides' ids alone: a slide its file no longer has comes off the screens.
+        _ if *kind == Kind::File => desk.show.replace_presentation_following(at, song),
+        _ => desk.show.put_presentation(at, song),
+    };
+    let tell_screens = match rules.screens {
+        Screens::Told => true,
+        Screens::Quiet => false,
+        Screens::LiveEditing => changes.slides || !editing,
+        Screens::WhenOn | Screens::LiveEdit | Screens::NextShown => changes.slides,
     };
     if let Some(state) = desk.state.as_mut().filter(|_| rules.undo != Undo::Draft) {
-        if *kind == Kind::Words {
-            state.picks_keep_words(at, &was, song);
+        follow(state, desk.show, at, &was, *kind, who);
+        // A song's step the history no longer has (taken from outside the editor, or let go) isn't
+        // one the editor's Undo has to take.
+        if who == Who::Command || rules.undo == Undo::Forget {
+            let kept = desk.history.songs_since(desk.edit_mark);
+            while state.edit_steps.iter().filter(|step| **step == EditStep::Song).count() > kept
+                && let Some(last) = state.edit_steps.iter().rposition(|step| *step == EditStep::Song)
+            {
+                state.edit_steps.remove(last);
+            }
         }
-        state.slides_follow_song(&was, desk.show, at);
     }
-    Ok(Landed { tell_screens, shown: changes.slides, pictures: changed_pictures(&was, song) })
+    let theme = was.theme != change.song.theme;
+    let pictures = changed_pictures(&was, &change.song);
+    Ok(Landed { changed: true, theme, tell_screens, shown: changes.slides, pictures })
+}
+
+/// Whether a change has to wait for the person at the computer, whose own are never refused: it
+/// would take away the slide open in the editor, what is typed or picked there, or a group whose
+/// name is being typed.
+fn waits(
+    state: &HomeState,
+    at: usize,
+    was: &Presentation,
+    now: &Presentation,
+    kind: Kind,
+    who: Who,
+) -> Result<(), String> {
+    if kind == Kind::Update && state.update_waits(at) {
+        return Err(format!("{} is being edited at the computer, so nothing was changed.", was.title));
+    }
+    if who == Who::Here {
+        return Ok(());
+    }
+    match kind {
+        Kind::Words | Kind::File | Kind::Tidied => state.keeps_open_words(at, was, now)?,
+        _ => state.leaves_open_slide(at, was, Some(now))?,
+    }
+    match group_named(state, at, was) {
+        Some(group) if !now.groups.iter().any(|now| now.id == group.id) => {
+            let refused = format!(
+                "The group {} of {} is being renamed at the computer, so nothing was changed.",
+                group.name, was.title
+            );
+            let code = crate::commands::codes::Code::EditingAtComputer;
+            crate::control::note_refusal(&refused, code, serde_json::json!({}));
+            Err(refused)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The group of the song at `at` whose name is being typed in the Edit view.
+fn group_named<'a>(state: &HomeState, at: usize, song: &'a Presentation) -> Option<&'a sp_model::Group> {
+    let open = state.editing.as_ref().is_some_and(|open| open.at.presentation == at);
+    state.renaming_group.as_ref().filter(|_| open).and_then(|(group, _)| song.groups.get(*group))
+}
+
+/// What the window has of a song just put in (`was`: as it was) stays on the same slides, found by
+/// their ids: the slides picked out, the one open in the editor with all that is typed there, and
+/// the group being renamed. The open slide gone, by the operator's own doing or from the song's
+/// file, the one after it opens, or the last.
+fn follow(state: &mut HomeState, show: &Show, at: usize, was: &Presentation, kind: Kind, who: Who) {
+    let Some(now) = show.presentations().get(at) else { return };
+    let named = group_named(state, at, was).map(|group| group.id);
+    if let (Some(named), Some((group, _))) = (named, state.renaming_group.as_mut()) {
+        match now.groups.iter().position(|now| now.id == named) {
+            Some(place) => *group = place,
+            None => state.renaming_group = None,
+        }
+    }
+    match kind {
+        Kind::File | Kind::Imported | Kind::Update | Kind::Tidied | Kind::Unseen => {
+            return state.song_read_again(was, show, at);
+        }
+        Kind::Step => state.picks_follow_step(was, show, at, who == Who::Command),
+        Kind::Words | Kind::EditWords => {
+            state.picks_keep_words(at, was, now);
+            state.picks_follow_song(was, show, at);
+        }
+        _ => state.picks_follow_song(was, show, at),
+    }
+    if who == Who::Command {
+        return state.slides_follow_song(now, show, at);
+    }
+    let open = state.editing.as_ref().filter(|open| state.theme_edit.is_none() && open.at.presentation == at);
+    if let Some((place, id)) = open.map(|open| (open.at, open.slide.id)) {
+        let stays: std::collections::HashSet<Uuid> = now.slides().map(|(_, slide)| slide.id).collect();
+        let gone = was.slides().enumerate().filter(|(_, (_, slide))| !stays.contains(&slide.id));
+        let gone: Vec<usize> = gone.map(|(place, _)| place).collect();
+        state.editor_follows_step(show, place, id, crate::home::place_after_deleting(place.slide, &gone));
+    }
 }
 
 /// The slides of a song whose pictures are drawn again: those changed or new, or all of them when
@@ -278,18 +521,25 @@ impl App {
     /// what is being edited at the computer.
     pub(crate) fn put_song(&mut self, change: &Change, who: Who) -> Result<bool, String> {
         let state = self.running.as_mut().map(|running| &mut running.home_state);
-        let mut desk = Desk { show: &mut self.show, history: &mut self.history, state, edit_mark: self.edit_mark };
+        let mut desk = Desk { show: &mut self.show.show, history: &mut self.history, state, edit_mark: self.edit_mark };
         let landed = put_in(&mut desk, change, who)?;
-        let at = change.at;
-        if !self.unsaved.contains(&at) {
+        if !landed.changed {
+            return Ok(false);
+        }
+        let (at, save) = (change.at, change.kind.rules().save);
+        if save != Save::Caller && !self.unsaved.contains(&at) {
             self.unsaved.push(at);
         }
-        match change.kind.rules().save {
+        match save {
             Save::Now => self.save_unsaved(),
             Save::Soon => self.unsaved_since = Some(Instant::now()),
+            Save::Caller => {}
         }
         if let Some(running) = self.running.as_mut() {
             running.thumbs.song_changed(landed.pictures);
+            if landed.theme {
+                running.canvas_for = None;
+            }
             running.home_window.request_redraw();
         }
         if landed.tell_screens {
@@ -324,7 +574,7 @@ impl App {
         // A change of the editor's not in its song yet goes in first.
         self.take_pending_edit();
         let state = self.running.as_mut().map(|running| &mut running.home_state);
-        let mut desk = Desk { show: &mut self.show, history: &mut self.history, state, edit_mark: self.edit_mark };
+        let mut desk = Desk { show: &mut self.show.show, history: &mut self.history, state, edit_mark: self.edit_mark };
         match media_change(&mut desk, to, into, media) {
             Ok((made, change)) => {
                 if let Some(change) = change {

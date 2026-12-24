@@ -212,3 +212,185 @@ fn a_command_is_told_to_wait_and_the_operator_never_is() {
     bench.put(&Change::new(HARBOUR, song, Kind::Slides), Who::Command).expect("put");
     assert_eq!((bench.held(), bench.draft().at.slide, bench.draft().slide.objects.len()), (held, 0, 2));
 }
+
+const KINDS: [Kind; 16] = [
+    Kind::Objects,
+    Kind::Words,
+    Kind::Slides,
+    Kind::Group,
+    Kind::Detail { runs_on: false },
+    Kind::Detail { runs_on: true },
+    Kind::Order { runs_on: false },
+    Kind::Order { runs_on: true },
+    Kind::Theme,
+    Kind::EditWords,
+    Kind::Step,
+    Kind::File,
+    Kind::Imported,
+    Kind::Tidied,
+    Kind::Unseen,
+    Kind::Update,
+];
+
+#[test]
+fn whatever_changes_a_song_the_typing_and_the_picks_stay_on_their_slides() {
+    for (kind, who) in KINDS.into_iter().flat_map(|kind| [(kind, Who::Here), (kind, Who::Command)]) {
+        let mut bench = Bench::typing(HARBOUR, 1);
+        let at = |slide| SlideRef { presentation: HARBOUR, slide };
+        bench.state.picked_slides = vec![at(1), at(3)];
+        bench.state.renaming_group = Some((1, "Refr".to_owned()));
+        bench.show.apply(Command::GoTo(at(4)));
+        let held = bench.held();
+        let live = bench.id(HARBOUR, 4).slide;
+        // The first slide goes, and with it every place moves up one.
+        let was = bench.song(HARBOUR);
+        let fewer = was.without_slide(0).expect("deleted");
+        let put = bench.put(&Change::new(HARBOUR, fewer, kind), who);
+        if kind == Kind::Update {
+            assert!(put.is_err(), "an outside update waits for the editor");
+            assert_eq!((bench.song(HARBOUR), bench.held()), (was, held));
+            continue;
+        }
+        put.unwrap_or_else(|why| panic!("{kind:?} {who:?}: {why}"));
+        assert_eq!((bench.held(), bench.draft().at), (held, at(0)), "{kind:?} {who:?}");
+        let picked = &bench.state.picked_slides;
+        assert!(picked.contains(&at(0)) && picked.contains(&at(2)), "{kind:?} {who:?}: {picked:?}");
+        // The last slide was on screen, and still is, though there are fewer places now.
+        assert_eq!(bench.show.live(), Some(at(3)), "{kind:?} {who:?}");
+        assert_eq!(bench.show.live_slide().expect("on screen").1.id, live, "{kind:?} {who:?}");
+        assert_eq!(bench.state.renaming_group, Some((1, "Refr".to_owned())), "{kind:?} {who:?}");
+    }
+}
+
+#[test]
+fn a_group_named_at_the_computer_is_followed_and_not_taken_by_a_command() {
+    let mut bench = Bench::new();
+    bench.open(HARBOUR, 0);
+    bench.state.renaming_group = Some((1, "Refr".to_owned()));
+    let was = bench.song(HARBOUR);
+    let mut without = (*was).clone();
+    without.groups.pop();
+    assert!(bench.put(&Change::new(HARBOUR, without.clone(), Kind::Slides), Who::Command).is_err());
+    assert_eq!(bench.song(HARBOUR), was);
+    let mut turned = (*was).clone();
+    turned.groups.reverse();
+    bench.put(&Change::new(HARBOUR, turned, Kind::Slides), Who::Command).expect("put");
+    assert_eq!(bench.state.renaming_group, Some((0, "Refr".to_owned())));
+    bench.put(&Change::new(HARBOUR, without, Kind::Slides), Who::Here).expect("put");
+    assert_eq!(bench.state.renaming_group, None, "its own group went");
+}
+
+#[test]
+fn the_slide_after_the_one_deleted_at_the_computer_opens() {
+    let mut bench = Bench::typing(HARBOUR, 2);
+    let next = bench.id(HARBOUR, 3).slide;
+    let shorter = bench.song(HARBOUR).without_slide(2).and_then(|song| song.without_slide(0)).expect("deleted");
+    bench.put(&Change::new(HARBOUR, shorter, Kind::Slides), Who::Here).expect("the operator's own");
+    assert_eq!((bench.draft().slide.id, bench.draft().at.slide, bench.draft().typing), (next, 1, None));
+}
+
+#[test]
+fn a_drag_is_one_step_and_takes_its_place_in_the_editors_order() {
+    let mut bench = Bench::new();
+    let was = bench.song(HARBOUR);
+    let titled = |bench: &mut Bench, title: &str, runs_on| {
+        let song = Presentation { title: title.to_owned(), ..(*bench.song(HARBOUR)).clone() };
+        bench.put(&Change::new(HARBOUR, song, Kind::Detail { runs_on }), Who::Here).expect("put");
+    };
+    for title in ["Harbour a", "Harbour ab", "Harbour abc"] {
+        titled(&mut bench, title, true);
+    }
+    assert_eq!(bench.history.step(false, bench.song(HARBOUR)), Some((HARBOUR, was)), "one step for all three");
+    // With the editor open, one that comes after typing is a step of its own.
+    bench.open(HARBOUR, 0);
+    titled(&mut bench, "River", true);
+    assert_eq!(bench.state.edit_steps, [EditStep::Song]);
+    titled(&mut bench, "River b", true);
+    assert_eq!(bench.state.edit_steps, [EditStep::Song]);
+    bench.state.edit_steps.push(EditStep::Slide);
+    titled(&mut bench, "River bend", true);
+    assert_eq!(bench.state.edit_steps, [EditStep::Song, EditStep::Slide, EditStep::Song]);
+}
+
+#[test]
+fn a_step_taken_from_outside_the_editor_leaves_its_order_and_waits_like_any_change() {
+    let mut bench = Bench::typing(HARBOUR, 1);
+    let was = bench.song(HARBOUR);
+    let looping = Presentation { loops: true, ..(*was).clone() };
+    bench.put(&Change::new(HARBOUR, looping.clone(), Kind::Slides), Who::Command).expect("put");
+    assert_eq!(bench.state.edit_steps, [EditStep::Song]);
+    let (at, back) = bench.history.step(false, bench.song(HARBOUR)).expect("a step");
+    bench.put(&Change::new(at, back, Kind::Step), Who::Command).expect("put");
+    assert_eq!((bench.song(HARBOUR), bench.state.edit_steps.len()), (was.clone(), 0));
+    // One that would take the slide typed in waits.
+    let gone = was.without_slide(1).expect("deleted");
+    assert!(bench.put(&Change::new(HARBOUR, gone, Kind::Step), Who::Command).is_err());
+}
+
+#[test]
+fn a_songs_steps_go_when_its_file_is_read_and_a_song_as_it_was_changes_nothing() {
+    let mut bench = Bench::new();
+    let was = bench.song(HARBOUR);
+    let looping = Presentation { loops: true, ..(*was).clone() };
+    bench.put(&Change::new(HARBOUR, looping.clone(), Kind::Order { runs_on: false }), Who::Here).expect("put");
+    let same = bench.put(&Change::new(HARBOUR, looping, Kind::File), Who::Here);
+    assert_eq!((same, bench.history.peek(false)), (Ok(Landed::default()), Some(HARBOUR)));
+    bench.put(&Change::new(HARBOUR, was, Kind::File), Who::Here).expect("put");
+    assert_eq!(bench.history.peek(false), None, "Undo would put back what the file replaced");
+}
+
+#[test]
+fn edit_words_brings_the_editor_along_and_the_screens_wait() {
+    let mut bench = Bench::typing(HARBOUR, 1);
+    bench.state.live_edit = true;
+    bench.show.apply(Command::GoTo(SlideRef { presentation: HARBOUR, slide: 1 }));
+    let was = bench.song(HARBOUR);
+    let words = sp_model::to_song_text(&was).replace("Two", "Two again");
+    let landed = bench.put(&Change::new(HARBOUR, was.reflowed(&words), Kind::EditWords), Who::Here).expect("put");
+    assert!(!landed.shown && !landed.tell_screens);
+    let now = bench.song(HARBOUR).slide(1).expect("the slide").1.clone();
+    assert_ne!(now, *was.slide(1).expect("the slide").1);
+    assert_eq!(bench.draft().slide, now, "the next letter keeps the new words");
+    assert_eq!(bench.show.live_slide().expect("on screen").1, was.slide(1).expect("the slide").1);
+}
+
+#[test]
+fn a_group_changed_in_the_editor_with_live_edit_off_leaves_the_screens_alone() {
+    // In the editor with Live Edit off the screens keep what they show, so the words changed there
+    // and not yet shown stay back. With it on, and from the Service view, they are drawn again.
+    for (editing, live_edit, told) in [(true, false, false), (true, true, true), (false, false, true)] {
+        let mut bench = Bench::new();
+        bench.state.live_edit = live_edit;
+        bench.show.apply(Command::GoTo(SlideRef { presentation: HARBOUR, slide: 0 }));
+        if editing {
+            bench.open(HARBOUR, 0);
+        }
+        let named = bench.song(HARBOUR).with_group_over(&[1], "Bridge").expect("a group");
+        let landed = bench.put(&Change::new(HARBOUR, named, Kind::Group), Who::Here).expect("put");
+        assert_eq!(landed.tell_screens, told, "editing {editing}, Live Edit {live_edit}");
+    }
+}
+
+#[test]
+fn only_the_door_can_change_a_song_of_the_apps_show() {
+    // `SongShow` can be read as a `Show` and not changed as one: `app.show.replace_presentation(…)`
+    // doesn't compile.
+    struct Asked<T>(std::marker::PhantomData<T>);
+    trait Shut {
+        const OPEN: bool = false;
+    }
+    impl<T> Shut for Asked<T> {}
+    #[allow(dead_code)]
+    impl<T: std::ops::DerefMut> Asked<T> {
+        const OPEN: bool = true;
+    }
+    const { assert!(Asked::<Box<Show>>::OPEN && !Asked::<SongShow>::OPEN) };
+    // Nor in the work beside the songs, but for what the app makes itself.
+    let mut show = SongShow::new(Bench::new().show, vec![LANTERN]);
+    let other = Arc::new(parse_song_text("Other", "Else"));
+    show.beside_songs(|show| show.replace_presentation(LANTERN, other.clone()));
+    let past = std::panic::AssertUnwindSafe(|| {
+        show.beside_songs(|show| show.replace_presentation(HARBOUR, other));
+    });
+    assert!(std::panic::catch_unwind(past).is_err());
+}

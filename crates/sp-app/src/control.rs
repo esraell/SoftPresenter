@@ -4920,7 +4920,9 @@ impl crate::App {
                 let Some(crate::service::Item::Passage(saved)) = state.services.front().items.get(item).cloned() else {
                     return Err(format!("Could not open {title}."));
                 };
-                Some(crate::item_slide_for_a_command(&mut self.show, state, &saved, &title, number)?.presentation)
+                let at =
+                    self.show.beside_songs(|show| crate::item_slide_for_a_command(show, state, &saved, &title, number));
+                Some(at?.presentation)
             }
             (Some(crate::running::Stop::Media(Some(_)) | crate::running::Stop::MediaPlaylist(true)), Some(n))
                 if n != 1 =>
@@ -6223,8 +6225,11 @@ impl crate::App {
         // are made from the translations chosen there.
         let (_, saved, title) = state.bible.passage_typed(&reference)?;
         // Its first verse goes on screen, among its chapter's slides when they were made.
-        let first =
-            if show_it { Some(crate::place_for_a_command(&mut self.show, state, &reference, remote)?) } else { None };
+        let first = if show_it {
+            Some(self.show.beside_songs(|show| crate::place_for_a_command(show, state, &reference, remote))?)
+        } else {
+            None
+        };
         let added = match list {
             Some(list) => {
                 let name = state.services.list[list].name.clone();
@@ -6256,7 +6261,7 @@ impl crate::App {
         if let Some(typed) = state.reference_in_the_way() {
             return Err(crate::home::not_opened(remote, Some(typed)));
         }
-        crate::page_passage_for_a_command(&mut self.show, state, reference)?;
+        self.show.beside_songs(|show| crate::page_passage_for_a_command(show, state, reference))?;
         // Testing aid: SOFTPRESENTER_REFERENCE_TYPED=<text> leaves this in the page's field, as if
         // the operator had begun to type the next reference there.
         if let Some(typed) = crate::testing_aids::var("SOFTPRESENTER_REFERENCE_TYPED") {
