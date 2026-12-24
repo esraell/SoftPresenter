@@ -5201,9 +5201,20 @@ fn far_apart(one: &[u8], other: &[u8]) -> (usize, u8) {
 /// the edges of letters: a curve is cut into straight pieces a little differently at another
 /// place on the target.
 fn same_picture(one: &[u8], other: &[u8]) -> bool {
-    let (far, most) = far_apart(one, other);
-    one.len() == other.len() && most <= 8 && far * 2_000 <= one.len() / 4
+    same_picture_within(8, one, other)
 }
+
+fn same_picture_within(allowed: u8, one: &[u8], other: &[u8]) -> bool {
+    let (far, most) = far_apart(one, other);
+    one.len() == other.len() && most <= allowed && far * 2_000 <= one.len() / 4
+}
+
+// An NVIDIA card through Vulkan (RTX 2080 Ti) drew 12 pixels of the 256 x 1152 wall's middle
+// up to 15 levels from the same place of the larger slide: six under each other on the edge of
+// one letter's stem and six on another's outline, a sixteenth of a pixel covered or not, with
+// every other edge the same. A picture out of place by a pixel is far more than this at every
+// edge, which the test checks as well.
+const WALL_LETTER_EDGE_DIFFERENCE: u8 = 16;
 
 fn assert_same(what: &str, one: &[u8], other: &[u8]) {
     let (far, most) = far_apart(one, other);
@@ -5267,7 +5278,7 @@ fn a_filled_wall_shows_the_part_of_the_slide_that_is_kept() {
             keep_picture(&format!("{name}-expected"), &expected, size);
             let (far, most) = far_apart(&filled, &expected);
             eprintln!("{name}: {far} pixels of {} more than 2 apart, by {most} at most", filled.len() / 4);
-            if !same_picture(&filled, &expected) {
+            if !same_picture_within(WALL_LETTER_EDGE_DIFFERENCE, &filled, &expected) {
                 let places = places_apart(&filled, &expected, size.0);
                 wrong.push(format!("{name}: {far} pixels more than 2 apart, by up to {most}: {places}"));
             }
@@ -5275,7 +5286,8 @@ fn a_filled_wall_shows_the_part_of_the_slide_that_is_kept() {
             let beside = (middle.0 * times).abs_diff(u32::from(middle.0 > 0));
             let below = (middle.1 * times).abs_diff(u32::from(middle.1 > 0));
             let moved = cut_out(&whole, covering.0, (beside, below), size);
-            assert!(!same_picture(&filled, &moved), "{name}: a pixel out of place is not seen");
+            let seen = !same_picture_within(WALL_LETTER_EDGE_DIFFERENCE, &filled, &moved);
+            assert!(seen, "{name}: a pixel out of place is not seen");
         }
         let plain = paint_layers(&layers, &theme, size.0, size.1);
         keep_picture(&format!("wall-{}x{}-whole", size.0, size.1), &plain, size);
