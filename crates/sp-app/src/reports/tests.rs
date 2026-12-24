@@ -1306,7 +1306,10 @@ fn a_choice_is_answered_while_another_thread_holds_the_state() {
     let reporter = reporter(None, &root, true, true);
     let (shared, over) = (reporter.shared.clone(), Arc::new(AtomicBool::new(false)));
     // Several, each ready to take it the moment it is free: with one that waits its turn, the choice's
-    // own thread nearly always gets it back first.
+    // own thread nearly always gets it back first. Two milliseconds of that, then two in which all of
+    // them leave it alone: a thread that waits for a lock takes a moment to wake, and on a computer with
+    // nothing else to do these would have it back before that every time, for minutes on end.
+    let start = Instant::now();
     let busy: Vec<_> = (0..3)
         .map(|_| {
             let (shared, over) = (shared.clone(), over.clone());
@@ -1318,7 +1321,9 @@ fn a_choice_is_answered_while_another_thread_holds_the_state() {
             };
             std::thread::spawn(move || {
                 while !over.load(Ordering::Relaxed) {
-                    if let Ok(held) = shared.state.try_lock() {
+                    if start.elapsed().as_millis() % 4 < 2 {
+                        std::hint::spin_loop();
+                    } else if let Ok(held) = shared.state.try_lock() {
                         spin(Duration::from_micros(50));
                         drop(held);
                         spin(Duration::from_micros(5));
