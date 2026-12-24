@@ -398,7 +398,7 @@ pub(crate) fn plan_words(seen: &Seen, args: &[String]) -> Option<Result<Planned,
         }
         (
             "media-playlist",
-            "new" | "add" | "remove" | "off" | "on" | "seconds" | "item-seconds" | "follow" | "delete",
+            "new" | "add" | "remove" | "off" | "on" | "seconds" | "item-seconds" | "announce" | "follow" | "delete",
         ) => media_playlist_plan(seen, &second, &args[2..]),
         ("media-playlist", "stop") => Ok(planned(
             Change::StopMediaPlaylist,
@@ -817,7 +817,7 @@ fn picked(seen: &Seen, items: &[String]) -> Result<Vec<(PathBuf, String)>, Strin
         .collect()
 }
 
-/// `media-playlist new|add|remove|off|on|seconds|item-seconds|follow|delete …`.
+/// `media-playlist new|add|remove|off|on|seconds|item-seconds|announce|follow|delete …`.
 fn media_playlist_plan(seen: &Seen, word: &str, words: &[String]) -> Result<Planned, String> {
     let split = crate::service_cli::split_at_word;
     match word {
@@ -867,6 +867,12 @@ fn media_playlist_plan(seen: &Seen, word: &str, words: &[String]) -> Result<Plan
                 _ => Err("media-playlist item-seconds ITEM… in PLAYLIST N|usual".to_owned()),
             },
             [] => Err("media-playlist item-seconds ITEM… in PLAYLIST N|usual".to_owned()),
+        },
+        "announce" => match words {
+            [name @ .., to] if !name.is_empty() && matches!(to.to_lowercase().as_str(), "on" | "off") => {
+                announce_plan(seen, &name.join(" "), to.eq_ignore_ascii_case("on"))
+            }
+            _ => Err("media-playlist announce PLAYLIST on|off".to_owned()),
         },
         "follow" => match words {
             [name @ .., folder] if !name.is_empty() => follow_plan(seen, &name.join(" "), folder),
@@ -1082,6 +1088,37 @@ fn seconds_plan(seen: &Seen, list: &str, items: &[String], typed: &str) -> Resul
     };
     let data = json!({ "does": "item_seconds", "seconds": seconds, "items": all });
     Ok(playlist_planned(state, at, playlist, said.join(" "), (plan_words, data)))
+}
+
+/// `media-playlist announce NAME on|off`: whether a click on it, or on a picture or video in it,
+/// plays it on the Announcements layer.
+fn announce_plan(seen: &Seen, name: &str, on: bool) -> Result<Planned, String> {
+    let at = media_playlist_named(seen, name)?;
+    let state = seen.ready()?;
+    let mut playlist = state.media_playlists[at].clone();
+    let list = playlist.name.clone();
+    playlist.announce = on;
+    let (said, plan_words) = if on {
+        (
+            format!("Clicks in {list} play on the Announcements layer."),
+            tf(
+                "control.plan.media.playlist_announce",
+                "Have clicks in the media playlist {list} play on the Announcements layer.",
+                &[("list", &list)],
+            ),
+        )
+    } else {
+        (
+            format!("{list} no longer sends its clicks to the Announcements layer."),
+            tf(
+                "control.plan.media.playlist_announce_off",
+                "Have the media playlist {list} no longer send its clicks to the Announcements layer.",
+                &[("list", &list)],
+            ),
+        )
+    };
+    let data = json!({ "does": "announce", "on": on });
+    Ok(playlist_planned(state, at, playlist, said, (plan_words, data)))
 }
 
 /// `media-playlist follow NAME FOLDER|off`.
@@ -1611,8 +1648,12 @@ impl crate::App {
             }
             Change::MediaPlaylist { at, playlist, said, follows } => {
                 let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+                let let_go = (state.media_playlists[at].announce && !playlist.announce).then_some(playlist.id);
                 state.media_playlists[at] = *playlist;
                 state.media_playlists_changed = true;
+                if let Some(id) = let_go {
+                    crate::announcements::clicks_let_go(state, id);
+                }
                 if follows {
                     self.check_folders(true);
                 }
@@ -2072,6 +2113,11 @@ mod tests {
                 "In Loop, shown for 5 seconds: Olive.png.",
             ),
             (
+                &["media-playlist", "announce", "Loop", "on"],
+                "Have clicks in the media playlist Loop play on the Announcements layer.",
+                "Clicks in Loop play on the Announcements layer.",
+            ),
+            (
                 &["media-playlist", "follow", "Loop", "off"],
                 "Have the media playlist Loop follow no folder.",
                 "Loop no longer follows a folder.",
@@ -2419,6 +2465,12 @@ mod tests {
                 &["media-playlist", "item-seconds", "Olive.png", "in", "Loop", "usual"],
                 None,
                 "In the media playlist Loop, give back their usual time: Olive.png.",
+            ),
+            (
+                "media-playlist.announce",
+                &["media-playlist", "announce", "Loop", "off"],
+                None,
+                "Have the media playlist Loop no longer send its clicks to the Announcements layer.",
             ),
             (
                 "media-playlist.follow",

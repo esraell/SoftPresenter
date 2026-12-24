@@ -2136,6 +2136,12 @@ pub const CATALOG: &[Spec] = &[
         .params(&[ITEMS, IN_MEDIA_PLAYLIST, Param::Words { key: "seconds", most: 1 }])
         .says("A picture's or video's own time in a media playlist.")
         .ex(&["media-playlist item-seconds 2 in Loop 5"]).seen(Seen::WhenUp(Kind::MediaPlaylist)),
+    row("media-playlist.announce", Media, &["media-playlist", "announce"], Edit, NotButtons).runs(&MEDIA_ROWS)
+        .room()
+        .params(&[MEDIA_PLAYLIST, ON_OFF])
+        .since(UNRELEASED)
+        .says("Clicks in a media playlist play on the Announcements layer, or behind the words.")
+        .ex(&["media-playlist announce Loop on"]).seen(Seen::WhenUp(Kind::MediaPlaylist)),
     row("media-playlist.follow", Media, &["media-playlist", "follow"], Configure, Computer).runs(&MEDIA_ROWS)
         .params(&[MEDIA_PLAYLIST, Param::File { key: "folder", exists: true }])
         .says("A media playlist follows a folder: what is put in it plays.")

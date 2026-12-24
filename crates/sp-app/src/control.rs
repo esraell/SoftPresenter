@@ -2879,6 +2879,8 @@ Layers and controls
                                an item switched off is passed over when the playlist plays
   media-playlist seconds NAME N|usual           how long it shows each picture (usual: 8)
   media-playlist item-seconds ITEM… in NAME N|usual   a picture's or video's own time in it
+  media-playlist announce NAME on|off
+                               whether clicks in it play on the Announcements layer
   media-playlist follow NAME FOLDER|off | media-playlist delete NAME --yes
   voxlive                      whether VoxLive is connected, and how many screens it has
   voxlive screens              the church's VoxLive screens

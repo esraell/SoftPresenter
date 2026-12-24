@@ -254,6 +254,7 @@ its number but not its name, say, or, for a phone away from a Room box, a transi
 | `media-playlist on` | `media-playlist on 2 in Loop` | Switch items of a media playlist on again. | Computer, Control, Room | Something kept |
 | `media-playlist seconds` | `media-playlist seconds Loop 10` | How long a media playlist shows each picture. | Computer, Control, Room | Something kept |
 | `media-playlist item-seconds` | `media-playlist item-seconds 2 in Loop 5` | A picture's or video's own time in a media playlist. | Computer, Control, Room | Something kept |
+| `media-playlist announce` | `media-playlist announce Loop on` | Clicks in a media playlist play on the Announcements layer, or behind the words. | Computer, Control, Room | Something kept |
 | `media-playlist follow` | `media-playlist follow Loop announcements` | A media playlist follows a folder: what is put in it plays. | Computer | A setting |
 | `media-playlist follow` | `media-playlist follow Loop off` | A media playlist stops following its folder. | Computer, Control | A setting |
 | `media-playlist delete` | `media-playlist delete Loop --yes` | Delete a media playlist. | Computer, Control | Deletes, or takes out of a list; nothing takes it back |

@@ -431,6 +431,21 @@ fn playlist_jobs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, at: usiz
         ),
         empty.then_some(crate::studio::nothing_to_play()),
     );
+    // Where its clicks go from now on: kept with the playlist, and said over its tiles.
+    let announce = state.media_playlists[at].announce;
+    if kit::menu_row(ui, Some(announce), None, t("mediarow.clicks_announce", "Clicks Play on Announcements Layer"))
+        .hint(t(
+            "mediarow.clicks_announce.hint",
+            "A click on this playlist, or on a picture or video in it here, plays it over the slides, not behind the words. It stays so until you switch it off",
+        ))
+        .clicked()
+    {
+        state.media_playlists[at].announce = !announce;
+        state.media_playlists_changed = true;
+        if announce {
+            crate::announcements::clicks_let_go(state, id);
+        }
+    }
     let front = state.services.front().name.clone();
     if kit::menu_row(ui, Some(false), None, &add_to_playlist_words(&front))
         .hint(t(

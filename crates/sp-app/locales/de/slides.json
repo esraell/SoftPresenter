@@ -7,6 +7,8 @@
   "slides.media.show.short": "Zeigen",
   "slides.media.show_hint": "Auf den Bildschirmen zeigen",
   "slides.playlist.gone": "Gelöscht",
+  "slides.playlist.announces": "Auf Ankündigungen · über den Folien",
+  "slides.playlist.announces.hint": "Die Medienliste in Schleife auf der Ankündigungsebene über den Folien abspielen",
   "slides.playlist.empty": "Noch leer",
   "slides.playlist.playing": "Läuft in Schleife",
   "slides.playlist.click": ["{n} Eintrag · zum Abspielen klicken", "{n} Einträge · zum Abspielen klicken"],

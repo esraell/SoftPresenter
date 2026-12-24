@@ -114,7 +114,7 @@ const WORK: [&str; 15] = [
     "libraries.json",
     "live-values.json",
     "macros.json",
-    "media.json",
+    MEDIA,
     "messages.json",
     PREFERENCES,
     "props.json",
@@ -128,6 +128,7 @@ const WORK: [&str; 15] = [
 /// stays off ([`with_checks_off`]).
 const PREFERENCES: &str = "preferences.json";
 const SCREENS: &str = "screens.json";
+const MEDIA: &str = "media.json";
 /// TimelyChurch's note of what came from it: only its lists go back ([`with_lists_of`]).
 const TIMELYCHURCH: &str = "TimelyChurch/settings.json";
 
@@ -1122,6 +1123,8 @@ enum Holder {
     Object,
     /// The same, of one kind only: another kind can have a field of that name from before.
     ObjectOf(&'static str),
+    /// A media playlist.
+    MediaPlaylist,
 }
 
 /// Every field added since 1.0.2, with the version that added it. **A version that adds a field to
@@ -1133,7 +1136,7 @@ enum Holder {
 /// `mirror.json`): an older version drops it only as AirPlay's settings are changed there, and off
 /// is then somebody's choice, which stays; that file never goes back. And a video's `fit_by_shape`,
 /// which 1.0.2 added and 1.0.1 drops: `media-scaling.json` keeps what it says (`media.rs`).
-static ADDED: [Added; 12] = [
+static ADDED: [Added; 13] = [
     Added { version: "1.1.0-0", of: Holder::Object, field: "value_links" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "mask" },
     Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "corner" },
@@ -1146,6 +1149,7 @@ static ADDED: [Added; 12] = [
     Added { version: "1.1.0-0", of: Holder::Preferences, field: "songbooks_part_in" },
     Added { version: "1.1.0-0", of: Holder::Preferences, field: "packs_part_in" },
     Added { version: "1.1.0-0", of: Holder::Preferences, field: "pack_folder" },
+    Added { version: "1.1.0-0", of: Holder::MediaPlaylist, field: "announce" },
 ];
 
 impl Added {
@@ -1160,6 +1164,7 @@ impl Added {
         match self.of {
             Holder::Preferences => file == PREFERENCES && list.is_empty(),
             Holder::Screen => file == SCREENS && list == "screens" && same("output"),
+            Holder::MediaPlaylist => file == MEDIA && list == "playlists",
             Holder::Object => list == "objects" && same("kind"),
             Holder::ObjectOf(kind) => {
                 list == "objects" && same("kind") && was.get("kind").and_then(Value::as_str) == Some(kind)

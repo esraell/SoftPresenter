@@ -8181,6 +8181,10 @@ pub fn media_bin_height(rows: u8) -> f32 {
     f32::from(rows.clamp(*MEDIA_ROWS.start(), *MEDIA_ROWS.end())) * MEDIA_ROW + 44.0
 }
 
+/// The room the line over the tiles takes that says where a media playlist's clicks go: out of
+/// what shows of the row after the last whole one, so the section is as tall with it.
+const MEDIA_SAYS: f32 = 18.0;
+
 /// The room over the media section's row of keys, under its tiles, and at its sides (the
 /// tiles keep 3 more inside that for their rings, so they and the keys start 20 from the edge,
 /// and 14 is under the tiles' own room).
@@ -8340,6 +8344,26 @@ fn seconds_chip(seconds: u32) -> String {
 /// or a playlist): on the Announcements layer when it belongs to the announcements (see
 /// `announcements::for_media`), otherwise behind the words.
 pub fn show_media_item(show: &Show, state: &mut HomeState, index: usize, commands: &mut Vec<Command>) {
+    let announced = show.media().get(index).and_then(|item| crate::announcements::for_media(state, item));
+    show_media_or_announce(show, state, index, announced, commands);
+}
+
+/// The same for one clicked in the media strip, which goes by the media playlist shown there too
+/// (see `announcements::in_the_strip`).
+fn show_from_strip(show: &Show, state: &mut HomeState, index: usize, commands: &mut Vec<Command>) {
+    let announced = show.media().get(index).and_then(|item| crate::announcements::in_the_strip(state, item));
+    show_media_or_announce(show, state, index, announced, commands);
+}
+
+/// Shows an item of the media bin behind the words, or plays it on the Announcements layer as
+/// `announced` says.
+fn show_media_or_announce(
+    show: &Show,
+    state: &mut HomeState,
+    index: usize,
+    announced: Option<(crate::announcements::Announce, Option<sp_model::Uuid>)>,
+    commands: &mut Vec<Command>,
+) {
     let Some(item) = show.media().get(index) else { return };
     // A video input with no input chosen has nothing to show: the click opens the window that
     // chooses one.
@@ -8349,7 +8373,6 @@ pub fn show_media_item(show: &Show, state: &mut HomeState, index: usize, command
     }
     // One that can't be shown goes nowhere (the media layer or the announcements): a cue says why,
     // and the screens stay as they are.
-    let announced = crate::announcements::for_media(state, item);
     let refused = if announced.is_some() { state.announcement_refusal(item) } else { state.media_refusal(item) };
     if let Some(why) = refused {
         // AirPlay switched off with its tile left: a click switches it on again.
@@ -8444,6 +8467,16 @@ pub fn media_strip(
             empty_media_place(ui, show, state, add_hint);
         }
         if !empty {
+            // A media playlist whose clicks go over the words says so, always, above its tiles.
+            let announces = state
+                .media_playlist_shown
+                .is_some_and(|id| state.media_playlists.iter().any(|playlist| playlist.id == id && playlist.announce));
+            if announces {
+                let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), MEDIA_SAYS), Sense::hover());
+                let words = t("mediarow.clicks_announce.line", "Clicks here play on the Announcements layer");
+                let words = spaced_within(ui, words, fixed_semibold(12.0), TEXT, 0.0, line.width() - 6.0);
+                ui.painter().galley(line.min + vec2(3.0, 0.0), words, TEXT);
+            }
             let image_size = MEDIA_PICTURE;
             // The strip the items sit in: a drag that starts between them draws a box, and
             // picks out every item it touches, as in the Finder; a click there picks nothing.
@@ -8524,7 +8557,7 @@ pub fn media_strip(
                             // Its number, after Shift-modifier-M: the number shows it.
                             let numbers = &state.numbers;
                             if crate::keys::Numbers::picked(numbers, crate::keys::NumbersOf::Media, placed.len() - 1) {
-                                show_media_item(show, state, index, commands);
+                                show_from_strip(show, state, index, commands);
                             }
                             // A drag starting on an item moves it to another place in the strip
                             // (in a media playlist that follows a folder, whose order is the
@@ -8560,7 +8593,7 @@ pub fn media_strip(
                                     mods,
                                 );
                                 if !mods.command && !mods.shift {
-                                    show_media_item(show, state, index, commands);
+                                    show_from_strip(show, state, index, commands);
                                 }
                             }
                             // A tile just added: the strip scrolls to it, once.
@@ -8751,6 +8784,11 @@ pub fn media_strip(
                                 t("inputs.tile.none_chosen", "No input chosen. Click to choose one.")
                             } else if item.ndi.is_some() {
                                 t("inputs.tile.hint", "Show this video input on the media layer, behind the words.")
+                            } else if announces {
+                                t(
+                                    "mediarow.clicks_announce.tile",
+                                    "Play this playlist on the Announcements layer, over the slides, from this one",
+                                )
                             } else {
                                 t("quickhelp.media.tile", "Show this picture or video on the media layer, behind the words.")
                             };
@@ -8769,7 +8807,7 @@ pub fn media_strip(
                             let menu = |ui: &mut egui::Ui| crate::media_row::item_menu(ui, show, state, index, item);
                             asked |= kit::context_menu(&response, menu).unwrap_or(false);
                             if asked {
-                                show_media_item(show, state, index, commands);
+                                show_from_strip(show, state, index, commands);
                             }
                         }
                     }
@@ -12466,6 +12504,43 @@ pub mod tests {
             show_media_item(&show, &mut state, at, &mut Vec::new());
             assert_eq!(state.announcement_click.take(), plays.then_some((what, Some(id))), "{at}");
         }
+    }
+
+    /// A media playlist whose clicks play on the Announcements layer says so over its tiles, at the
+    /// middle column's width in the smallest window too, and nowhere else; a click on a tile asks
+    /// for it there and puts nothing behind the words. Its menu's line switches that on and off.
+    #[test]
+    fn a_media_playlist_says_that_its_clicks_are_announced() {
+        use crate::announcements::Announce;
+        use crate::media_row::RowKey as K;
+        const SAID: &str = "Clicks here play on the Announcements layer";
+        const LINE: &str = "Clicks Play on Announcements Layer";
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            for wide in [456.0, 1280.0] {
+                let (show, mut state) = strip_with_a_playlist(&["b.png", "a.png"]);
+                let (id, picture) = (state.media_playlists[0].id, show.media()[1].id);
+                let mut strip = Strip::new(show, wide);
+                let lines = strip.menu(&mut state, K::Picker);
+                strip.choose(&mut state, &lines, LINE);
+                assert!(state.media_playlists[0].announce && std::mem::take(&mut state.media_playlists_changed));
+                let words = strip.frame(&mut state, vec![]).0;
+                assert!(said(&words).contains(&SAID), "at {wide}: {:?}", said(&words));
+                let tile = words.iter().find(|(text, _)| text == "B").expect("the first tile's name").1;
+                let line = words.iter().find(|(text, _)| text == SAID).expect("the line").1;
+                assert!(line.max.y <= tile.min.y - MEDIA_PICTURE.y, "at {wide}: over the tiles");
+                strip.click(&mut state, tile.center() - vec2(0.0, 40.0), PointerButton::Primary);
+                let asked = state.announcement_click.take();
+                assert_eq!(asked, Some((Announce::MediaPlaylist(id), Some(picture))), "at {wide}");
+                // All Media has no such line, and a click there goes behind the words.
+                state.media_playlist_shown = None;
+                assert!(!said(&strip.frame(&mut state, vec![]).0).contains(&SAID));
+                state.media_playlist_shown = Some(id);
+                let lines = strip.menu(&mut state, K::Picker);
+                strip.choose(&mut state, &lines, LINE);
+                assert!(!state.media_playlists[0].announce && state.media_playlists_changed);
+                assert!(!said(&strip.frame(&mut state, vec![]).0).contains(&SAID));
+            }
+        });
     }
 
     /// At the End offers the four choices of the playing video's controls, in their order.

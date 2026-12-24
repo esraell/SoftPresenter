@@ -305,6 +305,8 @@
   "control.plan.media.playlist_on": "Знову увімкнути в медіасписку {list}: {items}.",
   "control.plan.media.playlist_remove": "Прибрати з медіасписку {list}: {items}.",
   "control.plan.media.playlist_seconds": "Показувати кожне зображення медіасписку {list} {seconds} с.",
+  "control.plan.media.playlist_announce": "Відтворювати медіасписок {list} після натискання на шарі «Оголошення».",
+  "control.plan.media.playlist_announce_off": "Більше не відтворювати медіасписок {list} після натискання на шарі «Оголошення».",
   "control.plan.media.playlist_stop": "Зупинити медіасписок.",
   "control.plan.media.seek": "Перейти в {track} до {at}.",
   "control.plan.media.show": "Показати {item} за текстом.",

@@ -305,6 +305,8 @@
   "control.plan.media.playlist_on": "In der Medienliste {list} wieder einschalten: {items}.",
   "control.plan.media.playlist_remove": "Aus der Medienliste {list} nehmen: {items}.",
   "control.plan.media.playlist_seconds": "Die Medienliste {list} jedes Bild {seconds} Sekunden zeigen lassen.",
+  "control.plan.media.playlist_announce": "Klicks in der Medienliste {list} auf der Ebene „Ankündigungen“ abspielen lassen.",
+  "control.plan.media.playlist_announce_off": "Klicks in der Medienliste {list} nicht mehr auf der Ebene „Ankündigungen“ abspielen lassen.",
   "control.plan.media.playlist_stop": "Die Medienliste stoppen.",
   "control.plan.media.seek": "{track} auf {at} setzen.",
   "control.plan.media.show": "{item} hinter dem Text zeigen.",

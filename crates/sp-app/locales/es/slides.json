@@ -5,6 +5,8 @@
   "slides.media.show": "Haz clic para mostrarlo",
   "slides.media.show_hint": "Mostrarlo en las pantallas",
   "slides.playlist.gone": "Ya no existe",
+  "slides.playlist.announces": "Va a los anuncios · sobre las diapositivas",
+  "slides.playlist.announces.hint": "Reproducirla en la capa de anuncios, sobre las diapositivas, en bucle",
   "slides.playlist.empty": "Aún no tiene nada",
   "slides.playlist.playing": "Reproduciéndose en bucle",
   "slides.playlist.click": [

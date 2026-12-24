@@ -368,10 +368,35 @@ pub fn for_media(state: &crate::home::HomeState, item: &sp_model::MediaItem) -> 
     of_media(item, state.announced_last, &state.macros, &state.media_playlists, &canva_folder())
 }
 
+/// The same for one clicked in the media strip. With a media playlist shown there whose clicks
+/// play on the Announcements layer ([`crate::media::Playlist::announce`]), it is that playlist,
+/// from the item clicked. The mark counts there only, where the strip says it in words: the same
+/// picture clicked in All Media, or by itself in a playlist, goes where it always went.
+pub fn in_the_strip(state: &crate::home::HomeState, item: &sp_model::MediaItem) -> Option<(Announce, Option<Uuid>)> {
+    let shown = state.media_playlist_shown.and_then(|id| state.media_playlists.iter().find(|list| list.id == id));
+    shown
+        .filter(|list| list.announce && item.ndi.is_none() && list.has(&item.path))
+        .map(|list| (Announce::MediaPlaylist(list.id), Some(item.id)))
+        .or_else(|| for_media(state, item))
+}
+
 /// The same for a media playlist clicked in a playlist, or started by the keys: it plays round on
-/// the Announcements layer when it belongs to the announcements; `None` for the media layer.
+/// the Announcements layer when its clicks are set to, or it belongs to the announcements;
+/// `None` for the media layer.
 pub fn for_media_playlist(state: &crate::home::HomeState, id: Uuid) -> Option<(Announce, Option<Uuid>)> {
+    if state.media_playlists.iter().any(|list| list.id == id && list.announce) {
+        return Some((Announce::MediaPlaylist(id), None));
+    }
     of_playlist(id, state.announced_last, &state.macros, &state.media_playlists, &canva_folder())
+}
+
+/// A media playlist's clicks no longer go to the Announcements layer. That it played there this
+/// run would keep sending them there (see [`chosen`]), so it is forgotten, unless it plays there
+/// now: a click then goes on in what the audience sees.
+pub fn clicks_let_go(state: &mut crate::home::HomeState, id: Uuid) {
+    if state.announced_last == Some(Announce::MediaPlaylist(id)) && !plays_playlist(state, id) {
+        state.announced_last = None;
+    }
 }
 
 /// What a click on a media playlist plays on the Announcements layer, when it belongs to the
@@ -1807,6 +1832,46 @@ mod tests {
         let whole = refitted(&filling, Fit).expect("another scaling");
         assert!(matches!(&whole.objects[0].kind, sp_model::ObjectKind::Image { fit: Fit, .. }));
         assert_eq!(refitted(&whole, Fill), Some(filling), "nothing else of it changed");
+    }
+
+    /// A media playlist whose clicks are set to the Announcements layer: a click on it, or in the
+    /// strip on a picture of it while it is shown there, plays it there from that picture, the
+    /// first time too. The same picture in All Media, or by itself in a playlist, goes behind the
+    /// words as before, and so does a video input. Switched off, it all goes behind the words
+    /// again, though it has played there.
+    #[test]
+    fn the_clicks_of_a_media_playlist_go_where_it_says() {
+        let picture = sp_model::MediaItem::new("Welcome.png".to_owned(), "/pictures/Welcome.png".into());
+        let settings = sp_model::NdiMedia { source: Some("PC (Camera)".to_owned()), muted: false };
+        let mut camera = sp_model::MediaItem::ndi(Uuid::new_v4(), "Camera".to_owned(), settings);
+        camera.path = "/pictures/Camera".into();
+        let mut list = crate::media::Playlist::new("Before church".to_owned());
+        list.files = vec![picture.path.clone(), camera.path.clone()];
+        let what = Announce::MediaPlaylist(list.id);
+        let id = list.id;
+        let mut state = crate::home::HomeState {
+            media_playlist_shown: Some(id),
+            media_playlists: vec![list],
+            ..crate::home::HomeState::default()
+        };
+        assert_eq!((in_the_strip(&state, &picture), for_media_playlist(&state, id)), (None, None), "as before");
+        state.media_playlists[0].announce = true;
+        assert_eq!(in_the_strip(&state, &picture), Some((what, Some(picture.id))));
+        assert_eq!(for_media_playlist(&state, id), Some((what, None)));
+        assert_eq!(in_the_strip(&state, &camera), None, "a video input can't play there");
+        assert_eq!(for_media(&state, &picture), None, "by itself in a playlist");
+        state.media_playlist_shown = None;
+        assert_eq!(in_the_strip(&state, &picture), None, "in All Media");
+        // Off again, after it has played there; and while it still does.
+        state.media_playlist_shown = Some(id);
+        state.media_playlists[0].announce = false;
+        state.announced_last = Some(what);
+        state.announcement_live = Some((what, "Before church".to_owned()));
+        clicks_let_go(&mut state, id);
+        assert_eq!(in_the_strip(&state, &picture), Some((what, Some(picture.id))), "it plays there now");
+        state.announcement_live = None;
+        clicks_let_go(&mut state, id);
+        assert_eq!((in_the_strip(&state, &picture), for_media_playlist(&state, id)), (None, None));
     }
 
     #[test]

@@ -1367,6 +1367,8 @@ pub fn slide_scroll(
                 Deck::MediaPlaylist { item, id, shown, count, gone, .. } => {
                     let tile = sheet.tile(place, 0);
                     let live = state.media_playing == Some(*id) || crate::announcements::plays_playlist(state, *id);
+                    // Its clicks go to the Announcements layer: said on it, before anybody clicks.
+                    let announces = state.media_playlists.iter().any(|list| list.id == *id && list.announce);
                     let words = if *gone {
                         t("slides.playlist.gone", "Gone").to_owned()
                     } else if *count == 0 {
@@ -1374,6 +1376,8 @@ pub fn slide_scroll(
                     } else if live {
                         let (key, english) = tk("slides.playlist.playing", "Playing round and round");
                         crate::studio::within(ui, key, english, fixed_semibold(12.0), 0.5, tile.width() - 6.0, true)
+                    } else if announces {
+                        t("slides.playlist.announces", "Plays on Announcements \u{b7} over the slides").to_owned()
                     } else {
                         tn(
                             "slides.playlist.click",
@@ -1389,10 +1393,17 @@ pub fn slide_scroll(
                     if !*gone
                         && *count > 0
                         && response
-                            .hint(t(
-                                "slides.playlist.hint",
-                                "Play its pictures (each for its time) and videos in turn, round and round",
-                            ))
+                            .hint(if announces {
+                                t(
+                                    "slides.playlist.announces.hint",
+                                    "Play it on the Announcements layer, over the slides, round and round",
+                                )
+                            } else {
+                                t(
+                                    "slides.playlist.hint",
+                                    "Play its pictures (each for its time) and videos in turn, round and round",
+                                )
+                            })
                             .clicked()
                     {
                         state.services.chosen = Some(*item);

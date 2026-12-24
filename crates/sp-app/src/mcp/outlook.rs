@@ -242,6 +242,7 @@ pub(super) fn leans_on(id: &str) -> Option<&'static [Part]> {
         | "media-playlist.off"
         | "media-playlist.seconds"
         | "media-playlist.item-seconds"
+        | "media-playlist.announce"
         | "voxlive.look-set"
         | "voxlive.disconnect"
         | "canva.presentation"

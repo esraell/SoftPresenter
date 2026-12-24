@@ -5,6 +5,8 @@
   "slides.media.show": "Нажмите, чтобы показать",
   "slides.media.show_hint": "Показать на экранах",
   "slides.playlist.gone": "Удалён",
+  "slides.playlist.announces": "На слой объявлений · поверх слайдов",
+  "slides.playlist.announces.hint": "Показывать его по кругу на слое объявлений, поверх слайдов",
   "slides.playlist.empty": "Пока пусто",
   "slides.playlist.playing": "Воспроизводится по кругу",
   "slides.playlist.click": [

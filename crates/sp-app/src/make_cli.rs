@@ -716,8 +716,12 @@ impl crate::App {
             }));
         }
         let seconds = playlist.seconds.unwrap_or(crate::media::PICTURE_SECONDS);
-        let text = format!("{}: each picture {seconds} s\n{}", playlist.name, crate::control::numbered(&lines));
-        Ok(Reply::with(text, serde_json::json!({"playlist": playlist.name, "seconds": seconds, "items": items})))
+        let clicks = if playlist.announce { "; clicks play on the Announcements layer" } else { "" };
+        let text = format!("{}: each picture {seconds} s{clicks}\n{}", playlist.name, crate::control::numbered(&lines));
+        let data = serde_json::json!({
+            "playlist": playlist.name, "seconds": seconds, "announce": playlist.announce, "items": items,
+        });
+        Ok(Reply::with(text, data))
     }
 }
 

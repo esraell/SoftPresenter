@@ -137,6 +137,11 @@ pub struct Playlist {
     /// notice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub own: Vec<Own>,
+    /// A click on it, or on a picture or video in it, plays it on the Announcements layer, not
+    /// behind the words (`announcements::for_media_playlist`, `announcements::in_the_strip`).
+    /// Missing from a playlist left as it was; a build from before it takes no notice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub announce: bool,
 }
 
 /// What a media playlist keeps of one of its files (see [`Playlist::own`]).
@@ -167,6 +172,7 @@ impl Playlist {
             sample: false,
             seconds: None,
             own: Vec::new(),
+            announce: false,
         }
     }
 
@@ -1937,12 +1943,15 @@ mod tests {
         // Left as it was, a playlist is written exactly as before: none of the new words.
         let plain = serde_json::to_string(&List { playlists: vec![playlist.clone()], ..List::default() }).unwrap();
         assert!(!plain.contains("seconds") && !plain.contains("own") && !plain.contains("off"), "{plain}");
+        assert!(!plain.contains("announce"), "{plain}");
         playlist.seconds = Some(5);
+        playlist.announce = true;
         playlist.set_off(Path::new("/m/b.png"), true);
         playlist.set_own_seconds(Path::new("/m/c.png"), Some(3));
         let list = List { playlists: vec![playlist.clone()], ..List::default() };
         let text = serde_json::to_string(&list).unwrap();
         assert!(text.contains(r#""seconds":5"#) && text.contains(r#""off":true"#), "{text}");
+        assert!(text.contains(r#""announce":true"#), "{text}");
         // This build reads back all of it.
         assert_eq!(List::from_json(&text), Ok(list));
         // An older build reads the file, with every item in the playlist, and takes no notice
@@ -1955,6 +1964,7 @@ mod tests {
         let old = r#"{"entries":[],"playlists":[{"id":"6f9619ff-8b86-d011-b42d-00c04fc964ff","name":"Loop","files":["/m/a.png"]}]}"#;
         let read = List::from_json(old).unwrap();
         assert!(read.playlists[0].own.is_empty() && read.playlists[0].seconds.is_none());
+        assert!(!read.playlists[0].announce, "its clicks go behind the words, as before");
         assert_eq!(read.playlists[0].picture_seconds(Path::new("/m/a.png")), PICTURE_SECONDS);
     }
 

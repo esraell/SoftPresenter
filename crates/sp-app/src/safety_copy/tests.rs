@@ -1089,6 +1089,7 @@ fn every_field_added_since_1_0_2_is_on_the_list() {
                 Holder::Screen => "Screen".to_owned(),
                 Holder::Object => "Object".to_owned(),
                 Holder::ObjectOf(kind) => kind_named(kind),
+                Holder::MediaPlaylist => "Playlist".to_owned(),
             };
             format!("{name} {}", added.field)
         })
@@ -1137,6 +1138,9 @@ fn all_filled() -> Vec<(&'static str, Value)> {
         "packs_part_in": [{"pack": id(7), "new": [id(8)]}], "pack_folder": "/sticks/church",
     }))
     .unwrap();
+    let mut playlist = crate::media::Playlist::new("Before church".to_owned());
+    (playlist.files, playlist.seconds, playlist.announce) = (vec!["/m/a.png".into()], Some(5), true);
+    let media = crate::media::List { playlists: vec![playlist], ..Default::default() };
     let read = |text: String| serde_json::from_str(&text).unwrap();
     vec![
         (SONG, read(sp_model::to_library_json(&song))),
@@ -1145,6 +1149,7 @@ fn all_filled() -> Vec<(&'static str, Value)> {
         ("stage-layouts.json", read(serde_json::to_string(&layouts).unwrap())),
         (SCREENS, read(crate::screens::to_json(&[screen]))),
         (PREFERENCES, read(serde_json::to_string(&prefs).unwrap())),
+        (MEDIA, read(serde_json::to_string(&media).unwrap())),
     ]
 }
 
@@ -1156,6 +1161,10 @@ fn saved_by_1_0_2(file: &str, list: &str, value: &mut Value, lost: &mut BTreeSet
             let keep = match (file, list) {
                 (PREFERENCES, "") => Some(known("Prefs")),
                 (SCREENS, "screens") => Some(known("Screen")),
+                // (A track list of the audio's has the same name: this is the media bin's.)
+                (MEDIA, "playlists") => shape()
+                    .find(|(from, of, _)| from.ends_with("media.rs") && *of == "Playlist")
+                    .map(|(.., fields)| fields),
                 (_, "objects") => {
                     let kind = known(&kind_named(fields["kind"].as_str().unwrap()));
                     Some(known("Object").into_iter().chain(kind).collect())
@@ -1189,9 +1198,9 @@ fn value(library: &Path, name: &str) -> Value {
 /// A slide of the song, and an object of it by its place.
 const SLIDE: &str = "/groups/0/slides/0";
 
-/// 1.0.2 saves songs, themes, props, stage layouts, screens and settings without what it doesn't
-/// know: exactly the fields of [`ADDED`]. The newer version, put in again, finds every one of them
-/// back, with what was changed meanwhile.
+/// 1.0.2 saves songs, themes, props, stage layouts, screens, settings and media playlists without
+/// what it doesn't know: exactly the fields of [`ADDED`]. The newer version, put in again, finds
+/// every one of them back, with what was changed meanwhile.
 #[test]
 fn what_1_0_2_drops_comes_back_with_the_newer_version() {
     let library = library("dropped");
@@ -1224,6 +1233,7 @@ fn what_1_0_2_drops_comes_back_with_the_newer_version() {
                 Holder::Preferences => "",
                 Holder::Screen => "screens",
                 Holder::Object | Holder::ObjectOf(_) => "objects",
+                Holder::MediaPlaylist => "playlists",
             };
             (list.to_owned(), added.field.to_owned())
         })

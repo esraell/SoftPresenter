@@ -1208,6 +1208,7 @@ mod tests {
         "media-playlist.on",
         "media-playlist.seconds",
         "media-playlist.item-seconds",
+        "media-playlist.announce",
         "media-playlist.delete",
         "voxlive.look-set",
         "voxlive.disconnect",

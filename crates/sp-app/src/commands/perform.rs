@@ -424,6 +424,7 @@ mod tests {
         "media-playlist.on",
         "media-playlist.seconds",
         "media-playlist.item-seconds",
+        "media-playlist.announce",
         "media-playlist.follow",
         "media-playlist.follow-off",
         "media-playlist.delete",
