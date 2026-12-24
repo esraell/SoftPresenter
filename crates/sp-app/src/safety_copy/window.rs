@@ -96,10 +96,17 @@ pub fn rows(ui: &mut egui::Ui, state: &mut HomeState) {
         "safety.about",
         "Your songs, playlists, themes and settings are copied before every update, and the last three copies are kept. Pictures, videos and Bibles aren\u{2019}t copied.",
     );
+    let note = match info.room {
+        0 => note.to_owned(),
+        room => {
+            let size = (room / 1_000_000).max(1).to_string();
+            format!("{note} {}", tf("safety.room", "The copies take {size} MB.", &[("size", &size)]))
+        }
+    };
     let words = t("safety.key", "See the Copies\u{2026}");
     let size = parts::key_size(ui, words);
-    parts::row(ui, t("safety.title", "Safety copies"), note, size, |ui, place| {
-        if parts::key(ui, place, ui.scope_id().with("safety copies"), words, false).hint(note).clicked() {
+    parts::row(ui, t("safety.title", "Safety copies"), &note, size, |ui, place| {
+        if parts::key(ui, place, ui.scope_id().with("safety copies"), words, false).hint(&note).clicked() {
             state.safety.open_list();
         }
     });
@@ -248,8 +255,8 @@ fn list(ui: &mut egui::Ui, info: &app::Info, form: &crate::clock::TimeForm) -> O
         paragraph(
             ui,
             t(
-                "safety.kept_for_good",
-                "Copies made before something was put back stay until you delete them, in the library\u{2019}s Safety copies folder.",
+                "safety.kept_since",
+                "Of the copies made before something was put back, or before going back, the last five are kept.",
             ),
             TEXT_FAINT,
         );

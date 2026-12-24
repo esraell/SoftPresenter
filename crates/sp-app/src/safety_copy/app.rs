@@ -23,6 +23,10 @@ use crate::updates::{Copying, Trouble, VERSION, install};
 const COPY_WITHIN: Duration = Duration::from_secs(120);
 /// The longest what was changed may take to be saved before it.
 const SAVE_WITHIN: Duration = Duration::from_secs(60);
+/// The longest a quit is held up for the copy of a version that goes in with it.
+const QUIT_WAITS: Duration = Duration::from_secs(30);
+/// How long after that a disk that doesn't answer at all is given up.
+const NO_ANSWER: Duration = Duration::from_secs(3);
 
 // ---------------------------------------------------------------------------------------------
 // What the window shows
@@ -46,6 +50,8 @@ pub struct Info {
     pub before: Option<(String, Way)>,
     /// The bytes the programs kept to go back with take ([`previous::kept_bytes`]).
     pub kept: u64,
+    /// The bytes the copies take ([`super::room_taken`]).
+    pub room: u64,
 }
 
 /// What is under way, or how it ended, for the window over About.
@@ -159,7 +165,7 @@ fn read() -> Info {
             let kept = folder.is_some_and(|folder| previous::is_kept(&folder, &before));
             way_back(&before, fetch::on(), fetch::itself().err(), kept).map(|way| (before, way))
         });
-    Info { copies: super::list_checked(&library), before, kept: kept_bytes }
+    Info { copies: super::list_checked(&library), before, kept: kept_bytes, room: super::room_taken(&library) }
 }
 
 /// How `version` is gone back to in a copy that can replace itself (`on`), or can't for the
@@ -251,7 +257,11 @@ pub(super) fn made_up(word: &str) -> Option<Shown> {
         "downloading" => (Way::Itself { kept: false }, 105_000_000),
         _ => (Way::Itself { kept: true }, 210_000_000),
     };
-    let info = if word == "none" { Info::default() } else { Info { copies, before: Some((before, way)), kept } };
+    let info = if word == "none" {
+        Info::default()
+    } else {
+        Info { copies, before: Some((before, way)), kept, room: 11_900_000 }
+    };
     let up = if word == "live" { OnScreen::NOTHING.with(crate::on_screen::Up::Song) } else { OnScreen::NOTHING };
     Some(Shown { info: Arc::new(info), doing, up, said: word == "said" })
 }
@@ -303,9 +313,32 @@ enum Work {
 enum AtQuit {
     #[default]
     NotBegun,
-    Making(Instant, Receiver<Result<Copy, Failed>>),
+    /// Since then; how to stop it; what comes of it.
+    Making(Instant, Arc<AtomicBool>, Receiver<Result<Copy, Failed>>),
     Made,
     Not,
+}
+
+/// What a quit does about the copy it waits for.
+#[derive(Debug, PartialEq, Eq)]
+enum QuitStep {
+    Wait,
+    /// The version may go in.
+    GoesIn,
+    /// The app quits, and the version waits for another quit: why.
+    Without(Problem),
+}
+
+/// After `waited`, with what the copy's thread has answered.
+fn quit_step(answer: Option<Result<Copy, Failed>>, waited: Duration) -> QuitStep {
+    match answer {
+        Some(Ok(_)) => QuitStep::GoesIn,
+        Some(Err(failed)) => QuitStep::Without(failed.why),
+        // The thread stops by itself in time; a disk that never answers must not keep the app from
+        // ending.
+        None if waited > QUIT_WAITS + NO_ANSWER => QuitStep::Without(Problem::TooLong),
+        None => QuitStep::Wait,
+    }
 }
 
 /// The copies' work in hand (`App::safety`).
@@ -313,6 +346,9 @@ enum AtQuit {
 pub struct Safety {
     work: Option<Work>,
     at_quit: AtQuit,
+    /// The app quits to start again, for something else than an update, and a version the person said
+    /// yes to is to go in on the way.
+    pub open_again: bool,
     /// What is done once the app has ended ([`super::leave`]).
     pub leaving: Option<Leaving>,
     /// What the start did has been said.
@@ -328,10 +364,10 @@ impl Safety {
     }
 }
 
-/// Makes a copy on a thread of its own, stopped by `stop` or after [`COPY_WITHIN`].
-fn copy_on_a_thread(why: Why, to: String, stop: Arc<AtomicBool>) -> Receiver<Result<Copy, Failed>> {
+/// Makes a copy on a thread of its own, stopped by `stop` or after `allowed`.
+fn copy_on_a_thread(why: Why, to: String, stop: Arc<AtomicBool>, allowed: Duration) -> Receiver<Result<Copy, Failed>> {
     let (tell, made) = channel();
-    let until = Instant::now() + COPY_WITHIN;
+    let until = Instant::now() + allowed;
     let failed = tell.clone();
     let spawned = std::thread::Builder::new().name("safety copy".to_owned()).spawn(move || {
         let in_time = super::within(until);
@@ -522,7 +558,7 @@ impl crate::App {
                         set_doing(Doing::Copying);
                     }
                     let stop = Arc::new(AtomicBool::new(false));
-                    let made = copy_on_a_thread(why, to, stop.clone());
+                    let made = copy_on_a_thread(why, to, stop.clone(), COPY_WITHIN);
                     self.safety.work = Some(Work::Copying { next, stop, made });
                 } else if since.elapsed() > SAVE_WITHIN {
                     let failed =
@@ -583,7 +619,7 @@ impl crate::App {
         match (next, copied) {
             (Next::Install, Ok(_)) => {
                 *lock(&ROW) = Copying::No;
-                let words = match fetch::start_install(install::Then::StartAgain) {
+                let words = match fetch::start_install(install::Then::StartAgain, true) {
                     Ok(true) => return self.quit(el),
                     Ok(false) => return,
                     Err(why) => {
@@ -612,14 +648,16 @@ impl crate::App {
     }
 
     /// As the app quits, everything saved: whether it may go on. With a version the person said yes
-    /// to, the copy is made first, on a thread, the window still answering; when it can't be, the
-    /// version doesn't go in, and the next start says so.
+    /// to (in this run or an earlier one, at Quit or on the way of another restart), the copy is made
+    /// first, on a thread, the window still
+    /// answering; when it can't be, or not in [`QUIT_WAITS`], the app quits all the same, the
+    /// version doesn't go in, its yes stays for the next quit, and the next start says so.
     pub(crate) fn safety_copy_before_quit(&mut self) -> bool {
         // A copy being made as the quit began: the one for the update is this one; any other is
         // stopped.
         match self.safety.work.take() {
-            Some(Work::Copying { next: Next::Install, made, .. }) => {
-                self.safety.at_quit = AtQuit::Making(Instant::now(), made);
+            Some(Work::Copying { next: Next::Install, made, stop }) => {
+                self.safety.at_quit = AtQuit::Making(Instant::now(), stop, made);
             }
             Some(Work::Copying { stop, .. } | Work::Fetching { stop, .. }) => stop.store(true, Relaxed),
             Some(Work::Saving { .. }) | None => {}
@@ -636,20 +674,20 @@ impl crate::App {
                     &format!("copying the songs and settings before {version} goes in"),
                 );
                 let stop = Arc::new(AtomicBool::new(false));
-                let made = copy_on_a_thread(Why::Update, version, stop);
-                self.safety.at_quit = AtQuit::Making(Instant::now(), made);
+                let made = copy_on_a_thread(Why::Update, version, stop.clone(), QUIT_WAITS);
+                self.safety.at_quit = AtQuit::Making(Instant::now(), stop, made);
                 return false;
             }
-            AtQuit::Making(since, made) => match answered(made) {
-                Some(Ok(_)) => {
+            AtQuit::Making(since, stop, made) => match quit_step(answered(made), since.elapsed()) {
+                QuitStep::GoesIn => {
                     self.safety.at_quit = AtQuit::Made;
                     return true;
                 }
-                Some(Err(failed)) => failed.why,
-                // The thread stops by itself in time; a disk that never answers must not keep
-                // the app from ending.
-                None if since.elapsed() > COPY_WITHIN + Duration::from_secs(10) => Problem::TooLong,
-                None => {
+                QuitStep::Without(why) => {
+                    stop.store(true, Relaxed);
+                    why
+                }
+                QuitStep::Wait => {
                     // Said once, after a moment, as the saving before a quit is.
                     if since.elapsed() >= Duration::from_secs(1) && !std::mem::replace(&mut self.safety.quit_said, true)
                     {
@@ -913,8 +951,9 @@ static AT_START: Mutex<Vec<Said>> = Mutex::new(Vec::new());
 
 /// At the start, before anything reads the library: [`super::at_start`], for a build with a
 /// version of its own (one built from the source has none, and copies nothing), and which version
-/// was before this one is noted. What was done, for the log.
-pub fn at_start() -> Vec<String> {
+/// was before this one is noted. A copy that takes more than a moment has a sign on the screen
+/// ([`super::sign`]), unless this run is `quiet`. What was done, for the log.
+pub fn at_start(quiet: bool) -> Vec<String> {
     let Some(this) = crate::updates::DEV_VERSION.or(crate::updates::RELEASE_VERSION) else { return Vec::new() };
     let Some(library) = crate::bible_store::data_dir() else { return Vec::new() };
     let last = std::fs::read_to_string(library.join(crate::went_back::LAST_USED_BY)).ok();
@@ -922,8 +961,42 @@ pub fn at_start() -> Vec<String> {
     if let Some(folder) = fetch::folder() {
         previous::note_versions(&folder, this, last);
     }
-    let gate = super::within(Instant::now() + super::START_WAITS);
+    let in_time = super::within(Instant::now() + super::START_WAITS);
+    let sign = std::cell::RefCell::new(None);
+    let gate = |step: Step| {
+        if step == Step::Folder {
+            *sign.borrow_mut() = super::sign::soon(quiet);
+        }
+        in_time(step)
+    };
     let (said, log) = super::at_start(&library, this, last, crate::when::unix_now(), &gate);
+    drop(sign);
     lock(&AT_START).extend(said);
     log
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Update When I Quit, and the disk is full, or never answers: the app quits, soon, and the
+    /// version doesn't go in. (That the yes stays: `updates::fetch`'s tests.)
+    #[test]
+    fn a_quit_goes_on_without_the_version_when_no_copy_can_be_made() {
+        let full = Failed { why: Problem::Full, detail: String::new() };
+        assert_eq!(quit_step(Some(Err(full)), Duration::ZERO), QuitStep::Without(Problem::Full));
+        assert_eq!(quit_step(None, Duration::from_secs(20)), QuitStep::Wait);
+        assert_eq!(quit_step(None, Duration::from_secs(34)), QuitStep::Without(Problem::TooLong));
+        let copy = made_up("some").unwrap().info.copies[0].clone();
+        assert_eq!(quit_step(Some(Ok(copy)), Duration::from_secs(34)), QuitStep::GoesIn);
+        // The copy's thread ended without a word.
+        let (tell, made) = channel::<Result<Copy, Failed>>();
+        assert!(answered(&made).is_none());
+        drop(tell);
+        assert_eq!(quit_step(answered(&made), Duration::ZERO), QuitStep::Without(Problem::Other));
+
+        let may = |at_quit| Safety { at_quit, ..Safety::default() }.may_install_at_quit();
+        assert!(!may(AtQuit::Not));
+        assert!(may(AtQuit::Made));
+    }
 }

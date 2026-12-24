@@ -130,6 +130,87 @@ fn the_last_three_before_updates_are_kept() {
     assert_eq!(list(&library).len(), 4);
 }
 
+/// A copy of the work done since, made on day `day`, with something of its own in it.
+fn since_copy(library: &Path, why: Why, day: i64) -> Copy {
+    put(library, "services.json", &format!("[\"day {day}\"]"));
+    make(library, &Ask { why, from: "1.2.0", to: "1.1.0", now: NOW + day * DAY }, &free).unwrap()
+}
+
+/// One byte in the middle of a copy's zip is another.
+fn damage(library: &Path, copy: &Copy) {
+    let zip = library.join(FOLDER).join(&copy.name).join(ZIP);
+    let mut bytes = std::fs::read(&zip).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    std::fs::write(&zip, bytes).unwrap();
+}
+
+#[test]
+fn the_last_five_made_before_putting_back_are_kept() {
+    let library = library("five");
+    let first = make(&library, &update("1.1.0", "1.2.0", NOW), &free).unwrap();
+    for day in 1..=8 {
+        put(&library, "services.json", &format!("[{day}]"));
+        put_back(&library, &first.name, "1.2.0", NOW + day * DAY, &free).unwrap();
+    }
+    let days: Vec<i64> = list(&library).iter().map(|copy| (copy.record.made - NOW) / DAY).collect();
+    assert_eq!(days, [8, 7, 6, 5, 4, 0], "and the one made before the update");
+    assert_eq!(in_folder(&library).len(), 6, "nothing of the others is left");
+    let bytes: u64 = list(&library).iter().map(|copy| copy.record.bytes).sum();
+    assert!(room_taken(&library) > bytes, "the zips and what is said of them");
+}
+
+/// What a putting back under way goes by, and what a newer version is still to find its settings
+/// in, stay however old they are, until they are done with.
+#[test]
+fn a_copy_still_needed_is_never_one_too_many() {
+    let library = library("needed");
+    let copies: Vec<Copy> = (1..=9).map(|day| since_copy(&library, Why::PutBack, day)).collect();
+    let under = Under { copy: copies[0].name.clone(), before: copies[1].name.clone(), undo: false };
+    let note = library.join(FOLDER).join(PUTTING_BACK);
+    std::fs::write(&note, "not a note").unwrap();
+    prune_since(&library);
+    assert_eq!(list(&library).len(), 9, "nobody knows what it needs");
+    std::fs::write(&note, serde_json::to_vec(&under).unwrap()).unwrap();
+    note_going_back(&library, &copies[2]).unwrap();
+    prune_since(&library);
+    let kept = |ones: &[usize]| {
+        let mut names: Vec<String> = ones.iter().map(|at| copies[*at].name.clone()).collect();
+        let mut have: Vec<String> = list(&library).into_iter().map(|copy| copy.name).collect();
+        names.sort();
+        have.sort();
+        assert_eq!(have, names);
+    };
+    kept(&[0, 1, 2, 4, 5, 6, 7, 8]);
+    std::fs::remove_file(&note).unwrap();
+    note_went_back(&library, &[]).unwrap();
+    at_start(&library, "1.2.0", Some("1.2.0"), NOW + 10 * DAY, &free);
+    kept(&[4, 5, 6, 7, 8]);
+}
+
+/// Damaged copies, and ones of a library that lost its songs, never push the last good one out.
+#[test]
+fn the_last_good_copy_is_never_one_too_many() {
+    let without = library("last with songs");
+    let good = since_copy(&without, Why::PutBack, 1);
+    std::fs::remove_dir_all(without.join("Songs")).unwrap();
+    for day in 2..=8 {
+        since_copy(&without, Why::GoingBack, day);
+    }
+    prune_since(&without);
+    assert!(list(&without).contains(&good), "the only one with songs");
+    assert_eq!(list(&without).len(), 6);
+
+    let library = library("last whole");
+    let good = since_copy(&library, Why::PutBack, 1);
+    for day in 2..=8 {
+        let copy = since_copy(&library, Why::PutBack, day);
+        damage(&library, &copy);
+    }
+    prune_since(&library);
+    assert!(list(&library).contains(&good), "the newer ones are damaged");
+}
+
 #[test]
 fn an_update_tried_again_takes_one_place_only() {
     let library = library("again");

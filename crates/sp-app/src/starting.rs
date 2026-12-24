@@ -62,13 +62,40 @@ pub fn up(quiet: bool) {
     let _ = quiet;
     #[cfg(windows)]
     if !quiet {
-        // The app's own language isn't set by this: that comes later, and what is said before it
-        // (in the log, say) stays in English.
-        let (choice, computer) = crate::one_copy::asked_language();
-        let face = move |dpi| crate::i18n::with_language(crate::i18n::language_of(choice, &computer), || face(dpi));
-        let sign = sp_winapi::Sign::new(face).map(|sign| (sign, std::time::Instant::now()));
-        *UP.lock().unwrap_or_else(PoisonError::into_inner) = sign;
+        put_up(starting_words, std::time::Instant::now());
     }
+}
+
+/// Puts it up with these words, in place of the one that is up; this start began `since`.
+#[cfg(windows)]
+fn put_up(words: fn() -> String, since: std::time::Instant) {
+    // The app's own language isn't set by this: that comes later, and what is said before it
+    // (in the log, say) stays in English.
+    let (choice, computer) = crate::one_copy::asked_language();
+    let face =
+        move |dpi| crate::i18n::with_language(crate::i18n::language_of(choice, &computer), || face(dpi, words()));
+    let sign = sp_winapi::Sign::new(face).map(|sign| (sign, since));
+    // The one before goes only now.
+    let before = std::mem::replace(&mut *UP.lock().unwrap_or_else(PoisonError::into_inner), sign);
+    drop(before);
+}
+
+/// It says that the songs and settings are copied first (`safety_copy::sign`), or once more that
+/// SoftPresenter is starting.
+#[cfg(windows)]
+pub fn says_copying(copying: bool) {
+    let since = UP.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|(_, since)| *since);
+    put_up(if copying { copying_words } else { starting_words }, since.unwrap_or_else(std::time::Instant::now));
+}
+
+#[cfg(any(windows, test))]
+fn starting_words() -> String {
+    crate::i18n::t("dialogs.starting", "SoftPresenter is starting…").to_owned()
+}
+
+/// What a start that copies the songs and settings first says, on every system.
+pub fn copying_words() -> String {
+    crate::i18n::t("safety.doing.copying", "Copying your songs and settings first\u{2026}").to_owned()
 }
 
 /// Whether it was put up and not yet taken down.
@@ -119,14 +146,14 @@ fn picture_for(dpi: u32) -> (u32, &'static [u8]) {
     PICTURES.into_iter().rev().min_by_key(|(scale, _)| scale.abs_diff(percent)).unwrap_or(PICTURES[0])
 }
 
-/// What the window shows on a display of `dpi` dots per inch, in the language set.
+/// What the window shows on a display of `dpi` dots per inch, with these words.
 #[cfg(any(windows, test))]
-fn face(dpi: u32) -> SignFace {
+fn face(dpi: u32, words: String) -> SignFace {
     let (percent, picture) = picture_for(dpi);
     let scaled = |length: u32| length * percent / 100;
     let (width, height) = (scaled(SIZE.0), scaled(SIZE.1));
     SignFace {
-        words: crate::i18n::t("dialogs.starting", "SoftPresenter is starting…").to_owned(),
+        words,
         width,
         height,
         // The pictures are the program's own and a test reads each, so the bare ground is never
@@ -162,7 +189,7 @@ mod tests {
     #[test]
     fn there_is_a_picture_of_the_windows_size_for_every_scale() {
         for (percent, _) in PICTURES {
-            let face = face(percent * 96 / 100);
+            let face = face(percent * 96 / 100, starting_words());
             assert_eq!((face.width, face.height), (480 * percent / 100, 272 * percent / 100), "at {percent} %");
             assert!(pixels(picture_for(percent * 96 / 100).1, (face.width, face.height)).is_some(), "at {percent} %");
             assert_eq!(face.pixels.len(), (face.width * face.height * 4) as usize);
@@ -194,12 +221,13 @@ mod tests {
 
     #[test]
     fn the_words_and_their_place_go_with_the_scale_and_the_language() {
-        let small = face(96);
+        let small = face(96, starting_words());
         assert_eq!((small.words.as_str(), small.letters), ("SoftPresenter is starting…", 15));
         assert_eq!(small.words_at, [0, 160, 480, 184]);
-        let large = crate::i18n::with_language(crate::i18n::Language::Russian, || face(192));
+        let large = crate::i18n::with_language(crate::i18n::Language::Russian, || face(192, starting_words()));
         assert_eq!((large.words.as_str(), large.letters), ("SoftPresenter запускается…", 30));
         assert_eq!(large.words_at, [0, 320, 960, 368]);
+        assert_eq!(face(96, copying_words()).words, "Copying your songs and settings first…");
     }
 
     /// As the app itself settles it: the Language setting, else the computer's first language, else

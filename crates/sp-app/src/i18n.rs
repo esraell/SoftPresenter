@@ -239,7 +239,6 @@ pub fn current() -> Language {
 
 /// The language a choice comes to with the computer's preferred languages (its own first), as
 /// [`current`] says it once both are set.
-#[cfg(any(windows, test))]
 pub fn language_of(choice: Choice, computer: &[String]) -> Language {
     match choice {
         Choice::Is(language) => language,

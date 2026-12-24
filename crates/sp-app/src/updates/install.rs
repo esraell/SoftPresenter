@@ -672,12 +672,14 @@ pub fn signed_as(signer: &sp_winapi::Signer, want: &Signed) -> Result<(), String
 pub enum Refusal {
     Unsigned(String),
     OtherVersion(String),
+    /// It couldn't be unpacked (no room on the disk, say): nothing is known against it.
+    NotUnpacked(String),
 }
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Refusal::Unsigned(why) | Refusal::OtherVersion(why) => f.write_str(why),
+            Refusal::Unsigned(why) | Refusal::OtherVersion(why) | Refusal::NotUnpacked(why) => f.write_str(why),
         }
     }
 }
@@ -820,7 +822,7 @@ pub fn apply_with(
     let folder = plan.exe.parent().ok_or("the program has no folder")?.to_path_buf();
     let work = folder.join(format!(".update-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
-    let swapped = unpack(zip, &work).and_then(|()| {
+    let swapped = unpack(zip, &work).map_err(|why| why.to_string()).and_then(|()| {
         let source = new_folder(&work)?;
         if plan.signed_by.is_some() {
             note("unpacked; checking every program and library");
@@ -886,32 +888,37 @@ pub fn open_checked(zip: &Path, sha256: &str) -> Result<std::fs::File, String> {
 /// outside it or that Windows wouldn't keep as it is ([`kept_as_named`]), and stopping at
 /// `MOST_UNPACKED`.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn unpack(zip: std::fs::File, work: &Path) -> Result<(), String> {
-    let mut archive = zip::ZipArchive::new(zip).map_err(|_| "the download could not be unpacked".to_owned())?;
+pub fn unpack(zip: std::fs::File, work: &Path) -> Result<(), Refusal> {
+    let no_room = |e: std::io::Error| Refusal::NotUnpacked(format!("could not unpack: {e}"));
+    let mut archive =
+        zip::ZipArchive::new(zip).map_err(|_| Refusal::NotUnpacked("the download could not be unpacked".to_owned()))?;
     let mut total = 0u64;
     for at in 0..archive.len() {
-        let mut entry = archive.by_index(at).map_err(|_| "the download could not be unpacked".to_owned())?;
+        let mut entry =
+            archive.by_index(at).map_err(|_| Refusal::NotUnpacked("the download could not be unpacked".to_owned()))?;
         let Some(name) = entry.enclosed_name() else {
-            return Err("the download names a file outside itself".to_owned());
+            return Err(Refusal::Unsigned("the download names a file outside itself".to_owned()));
         };
         if !name.components().all(|part| kept_as_named(&part.as_os_str().to_string_lossy())) {
-            return Err(format!("the download names a file Windows wouldn\u{2019}t keep as named: {}", name.display()));
+            return Err(Refusal::Unsigned(format!(
+                "the download names a file Windows wouldn\u{2019}t keep as named: {}",
+                name.display()
+            )));
         }
         let target = work.join(name);
         if entry.is_dir() {
-            std::fs::create_dir_all(&target).map_err(|e| format!("could not unpack: {e}"))?;
+            std::fs::create_dir_all(&target).map_err(no_room)?;
             continue;
         }
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("could not unpack: {e}"))?;
+            std::fs::create_dir_all(parent).map_err(no_room)?;
         }
-        let mut out = std::fs::File::create(&target).map_err(|e| format!("could not unpack: {e}"))?;
+        let mut out = std::fs::File::create(&target).map_err(no_room)?;
         let left = MOST_UNPACKED.saturating_sub(total);
-        let copied =
-            std::io::copy(&mut (&mut entry).take(left + 1), &mut out).map_err(|e| format!("could not unpack: {e}"))?;
+        let copied = std::io::copy(&mut (&mut entry).take(left + 1), &mut out).map_err(no_room)?;
         total += copied;
         if total > MOST_UNPACKED {
-            return Err("the download is too large once unpacked".to_owned());
+            return Err(Refusal::Unsigned("the download is too large once unpacked".to_owned()));
         }
     }
     Ok(())

@@ -210,8 +210,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   and Bibles aren't copied, only what refers to them; the library's daily tidy keeps the pictures
   and videos a copy refers to. The last three made before updates are kept, an older one deleted
   only once the new one is whole, and never the one made before a version that has used the
-  library since because the same update is made again. No other size limit is set: a copy needs
-  the free space its files take and 50 MB more.
+  library since because the same update is made again. Of the copies made before one is put back
+  or a version gone back to, the last five are kept; never deleted is one that a putting back or a
+  going back under way still needs, nor the newest whole copy that has songs. Settings › About says
+  how much room they take. A copy needs the free space its files take and 50 MB more.
   - **Putting a copy back never allows anything again.** Only the songs, themes, playlists,
     libraries, lists (media, audio, messages, timers, macros, props, live values), stage layouts,
     screens, the Bible page and the small choices go back. What phones, paired programs, AI
@@ -226,16 +228,19 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     Never while anything is on the screens; what goes on them meanwhile stops it, and nothing
     restarts.
   - **When it can't be made** (a full disk, no rights to write, more than two minutes; half a minute
-    at a first start, which waits for it) the
+    at a quit or a first start, which wait for it) the
     Updates row says why and that nothing was changed, with Try Again and, under it, Update
-    Anyway. An update that was to go in at quit waits, and the next start says so. At a first
-    start it is only said: the new version is in already.
+    Anyway. An update that was to go in at quit waits: the app quits all the same, the yes
+    to it stays, also one from an earlier run, and the next start says so. At a first
+    start it is only said: the new version is in already. A first start that copies for more than a
+    moment says so on the screen: on Windows in its starting window, on a Mac and Linux in a message
+    of the system's own (on Linux where zenity is installed).
   - A copy stopped half-way is never offered: it gets its name only once it is whole and read
     back, and it is checked again before anything is put back from it.
   - **Settings › About › Safety copies, See the Copies…** lists them, each with Put Back…, which
     says what goes back and what stays before it does anything. SoftPresenter closes, copies
     everything as it is now, puts the copy back and opens again; that copy of the work done since
-    is in the list, and is never deleted by the app. A damaged copy isn't listed. Everything is
+    is in the list. A damaged copy isn't listed. Everything is
     written and flushed before the first file is replaced, so a full disk changes nothing; a file
     changed meanwhile by another computer is left as it is. If anything fails, or the power goes,
     the library is put back as it was, or the work is finished at the next start. TimelyChurch's

@@ -1295,7 +1295,6 @@ mod tests {
             media_playlists: Vec::new(),
             ignored: Vec::new(),
             staging: staging.clone(),
-            name: String::new(),
         };
         let mut brought = Brought::default();
         let picture = bring_file("a.png", &opened, &library, &mut brought).unwrap();

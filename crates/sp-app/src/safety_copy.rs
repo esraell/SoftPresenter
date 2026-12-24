@@ -15,8 +15,9 @@
 //! **When.** Before Update and Restart and Update When I Quit put a newer version in (`app.rs`),
 //! and at the first start of a newer version that came some other way (the system's updates, an
 //! installer, a disk image: [`at_start`]). The last [`KEEP`] made before updates are kept; an older
-//! one goes only once a new one is whole ([`prune`]). Copies of the work done since
-//! ([`Why::PutBack`], [`Why::GoingBack`]) are never deleted by the app.
+//! one goes only once a new one is whole ([`prune`]). Of the copies of the work done since
+//! ([`Why::PutBack`], [`Why::GoingBack`]) the last [`KEEP_SINCE`] are kept, and any that putting
+//! back or going back still needs ([`prune_since`]).
 //!
 //! **Putting one back** ([`put_back`]) first copies the library as it is, then writes each file of
 //! the copy that differs, and takes away the songs, themes and settings that came since (they are
@@ -60,6 +61,7 @@ use crate::updates::Version;
 
 pub mod app;
 pub mod leave;
+mod sign;
 pub mod window;
 
 #[cfg(test)]
@@ -81,6 +83,8 @@ const WENT_BACK: &str = ".went-back.json";
 const PUT_BACK: &str = ".put-back.json";
 /// How many copies made before updates are kept.
 pub const KEEP: usize = 3;
+/// And how many of those made before one was put back or an older version gone back to.
+pub const KEEP_SINCE: usize = 5;
 /// The form of `copy.json` this build writes and reads.
 const FORMAT: u32 = 1;
 /// The room left free on the disk beside a copy.
@@ -531,22 +535,67 @@ fn prune(library: &Path, new: &Copy) {
         before_updates.into_iter().partition(|copy| copy != new && same_try(copy));
     let others = rest.into_iter().filter(|copy| copy != new).skip(KEEP - 1);
     for copy in tries.into_iter().chain(others).filter(|copy| !needed(copy)) {
-        let folder = folder.join(&copy.name);
-        // The record first: what is left of one deleted half-way is never offered.
-        let gone = std::fs::remove_file(folder.join(RECORD))
-            .and_then(|()| std::fs::remove_file(folder.join(ZIP)))
-            .and_then(|()| match std::fs::remove_file(folder.join(WENT_IN)) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-                _ => std::fs::remove_dir(&folder),
-            });
-        crate::applog::event(
-            "safety copy",
-            &match gone {
-                Ok(()) => format!("\u{201c}{}\u{201d} deleted: the last {KEEP} are kept", copy.name),
-                Err(e) => format!("\u{201c}{}\u{201d} could not be deleted: {e}", copy.name),
-            },
-        );
+        delete(library, &copy, KEEP);
     }
+}
+
+/// Deletes one copy, of a kind of which the last `kept` are kept.
+fn delete(library: &Path, copy: &Copy, kept: usize) {
+    let folder = library.join(FOLDER).join(&copy.name);
+    // The record first: what is left of one deleted half-way is never offered.
+    let gone = std::fs::remove_file(folder.join(RECORD))
+        .and_then(|()| std::fs::remove_file(folder.join(ZIP)))
+        .and_then(|()| match std::fs::remove_file(folder.join(WENT_IN)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => std::fs::remove_dir(&folder),
+        });
+    crate::applog::event(
+        "safety copy",
+        &match gone {
+            Ok(()) => format!("\u{201c}{}\u{201d} deleted: the last {kept} are kept", copy.name),
+            Err(e) => format!("\u{201c}{}\u{201d} could not be deleted: {e}", copy.name),
+        },
+    );
+}
+
+/// Deletes the copies of the work done since beyond the last [`KEEP_SINCE`] that are as they were
+/// made. Never one that a putting back under way goes by, one that a newer version is still to
+/// find its settings in, or the newest whole copy of any kind that has songs. A damaged one
+/// counts for none, and stays. Called when nothing is being put back: at a start, and after one
+/// was put back.
+fn prune_since(library: &Path) {
+    let since = |copy: &&Copy| copy.record.why != Why::Update;
+    if list(library).iter().filter(since).count() <= KEEP_SINCE {
+        return;
+    }
+    let under = under_way(library).and_then(Result::ok);
+    // A note that can't be read: nobody knows what it needs.
+    if under.is_none() && library.join(FOLDER).join(PUTTING_BACK).exists() {
+        return;
+    }
+    let went = went_back(library);
+    let whole = list_checked(library);
+    let last_good = whole.iter().find(|copy| copy.record.songs > 0);
+    let needed = |copy: &Copy| {
+        Some(copy) == last_good
+            || under.as_ref().is_some_and(|under| [&under.copy, &under.before].contains(&&copy.name))
+            || went.iter().any(|went| went.copy == copy.name)
+    };
+    for copy in whole.iter().filter(since).skip(KEEP_SINCE).filter(|copy| !needed(copy)) {
+        delete(library, copy, KEEP_SINCE);
+    }
+}
+
+/// How many bytes the copies take, damaged ones too.
+pub fn room_taken(library: &Path) -> u64 {
+    let inside = |folder: PathBuf| std::fs::read_dir(folder).into_iter().flatten().flatten();
+    inside(library.join(FOLDER))
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .flat_map(|copy| inside(copy.path()))
+        .filter_map(|file| file.metadata().ok())
+        .filter(std::fs::Metadata::is_file)
+        .map(|meta| meta.len())
+        .sum()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -732,6 +781,7 @@ pub fn put_back(library: &Path, name: &str, version: &str, now: i64, gate: &Gate
     let failed = match write_back(library, &then, &today, gate) {
         Ok(changed) => {
             let _ = std::fs::remove_file(&note);
+            prune_since(library);
             return Ok(Back { before, changed });
         }
         Err(failed) => failed,
@@ -1185,6 +1235,7 @@ pub fn at_start(library: &Path, this: &str, last: Option<&str>, now: i64, gate: 
             said.push(Said::NotBroughtBack(failed.why));
         }
     }
+    prune_since(library);
     (said, log)
 }
 

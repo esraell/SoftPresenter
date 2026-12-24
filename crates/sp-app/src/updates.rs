@@ -1260,6 +1260,19 @@ impl Checks {
                     false,
                 ),
             ),
+            // Said yes to before it was ever said to be ready here: in an earlier run, which ended
+            // without putting it in.
+            Fetch::Agreed { version } => (
+                format!("ready {version}"),
+                (
+                    tf(
+                        "settings.updates.ready_agreed_notice",
+                        "Update ready: SoftPresenter {version}. It goes in when you quit, as you chose. To change that, see Settings \u{203a} About.",
+                        &[("version", version)],
+                    ),
+                    false,
+                ),
+            ),
             Fetch::Ready { version } => (
                 format!("ready {version}"),
                 (tf("settings.updates.ready_notice", "Version {version} is ready.", &[("version", version)]), false),
@@ -1833,17 +1846,6 @@ fn restart_now(
     None
 }
 
-/// For a restart asked for something else than an update (the camera's permission): a version the
-/// operator said yes to goes in on the way, and its helper starts SoftPresenter again. False when
-/// there is none, or it couldn't be started: nothing starts the app again then.
-pub(crate) fn restart_with_agreed() -> bool {
-    fetch::agreed().is_some()
-        && fetch::start_install(install::Then::StartAgain).unwrap_or_else(|why| {
-            crate::applog::problem("update", &format!("the update could not be started: {why}"));
-            false
-        })
-}
-
 /// Keeps what is on the screens for every reader (`seen`); when it changed, `redraw` draws the
 /// windows that say it again.
 fn keep_on_screen(seen: &Seen, up: crate::on_screen::OnScreen, redraw: impl FnOnce()) {
@@ -2066,7 +2068,7 @@ impl crate::App {
                 Err(t("settings.updates.clear_first", "Clear the screens first, then press Update and Restart again.")
                     .to_owned())
             } else {
-                fetch::start_install(install::Then::StartAgain).map_err(|why| {
+                fetch::start_install(install::Then::StartAgain, true).map_err(|why| {
                     crate::applog::problem("update", &format!("the update could not be started: {why}"));
                     t("settings.updates.not_started", "The update couldn\u{2019}t be started. Nothing was changed.")
                         .to_owned()
@@ -2106,8 +2108,19 @@ impl crate::App {
     }
 
     /// The app's own Quit is ending it: a version the operator said yes to is put in once it
-    /// has gone (never when the system ends the app, at a log-off or a shut-down).
-    pub(crate) fn install_update_at_quit(&self) {
+    /// has gone (never when the system ends the app, at a log-off or a shut-down: the next run
+    /// has the yes, see `fetch`). In a restart asked for something else (the camera's permission,
+    /// `Safety::open_again`) its helper starts SoftPresenter again; when no version goes in, this
+    /// copy does.
+    pub(crate) fn install_update_at_quit(&mut self) {
+        let goes_in = self.update_goes_in_at_quit();
+        if self.safety.open_again && !goes_in {
+            self.moved_to =
+                crate::move_app::running_app().map(|app| crate::move_app::Moved { app, eject: None, trash: None });
+        }
+    }
+
+    fn update_goes_in_at_quit(&self) -> bool {
         // Not after a quit made with something on the screens (a restart in the middle of a
         // service, say): the version waits for a quit with the screens clear.
         if on_screen() {
@@ -2117,15 +2130,30 @@ impl crate::App {
                     &format!("{version} didn't go in: something was on the screens as the app quit"),
                 );
             }
-            return;
+            return false;
         }
-        // Not without the copy of the songs and settings, unless the person said so.
-        if !self.safety.may_install_at_quit() {
-            return;
+        // Not without the copy of the songs and settings.
+        let copied = self.safety.may_install_at_quit();
+        let then = if self.safety.open_again { install::Then::StartAgain } else { install::Then::Nothing };
+        match fetch::start_install(then, copied) {
+            Ok(true) => return true,
+            // Said yes to in an earlier run, and not fetched and checked in this one; or not copied
+            // for.
+            Ok(false) => {
+                if let Some(version) = fetch::yes_waiting().filter(|_| DEV_VERSION.is_none()) {
+                    let why = if copied {
+                        "isn't ready as the app quits"
+                    } else {
+                        "doesn't go in at this quit, with no copy made for it"
+                    };
+                    crate::applog::event("update", &format!("{version} {why}: its yes is kept"));
+                }
+            }
+            Err(why) => {
+                crate::applog::problem("update", &format!("the update could not be started at quit: {why}"));
+            }
         }
-        if let Err(why) = fetch::start_install(install::Then::Nothing) {
-            crate::applog::problem("update", &format!("the update could not be started at quit: {why}"));
-        }
+        false
     }
 
     /// The main window and Settings drawn again, for the key and the line that follow a check.
@@ -3234,6 +3262,26 @@ mod tests {
             checks.status(),
             Status { checking: false, last: Some((Found::Newest, 1)), fetch: None, auto: false }
         );
+    }
+
+    #[test]
+    fn a_yes_kept_from_an_earlier_run_has_a_notice_of_its_own_and_one_given_now_has_none() {
+        let ready = Fetch::Ready { version: "1.0.2".to_owned() };
+        let agreed = Fetch::Agreed { version: "1.0.2".to_owned() };
+        // Kept: the version is agreed to without ever having been said to be ready.
+        let checks = Checks::new();
+        checks.report(Some(agreed.clone()));
+        let said = "Update ready: SoftPresenter 1.0.2. It goes in when you quit, as you chose. To change that, see Settings \u{203a} About.";
+        assert_eq!(checks.take_notice(), Some((said.to_owned(), false)));
+        // Taken back in the row: nothing more is said of that version.
+        checks.report(Some(ready.clone()));
+        assert_eq!(checks.take_notice(), None);
+        // Given now: the notice that it is ready was the one.
+        let checks = Checks::new();
+        checks.report(Some(ready));
+        assert_eq!(checks.take_notice(), ready_notice("1.0.2"));
+        checks.report(Some(agreed));
+        assert_eq!(checks.take_notice(), None);
     }
 
     #[test]
