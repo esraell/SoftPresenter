@@ -17522,6 +17522,7 @@ impl App {
         let canvas = running.canvas;
         let home_state = &mut running.home_state;
         home_state.preview_painted = false;
+        home_state.theme_waits = !self.themes_on_screen.is_empty();
         let notices_before = home_state.notices.shown();
         repaints::laying_out();
         let laying_out = Instant::now();

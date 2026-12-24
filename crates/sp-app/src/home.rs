@@ -990,6 +990,8 @@ pub struct HomeState {
     /// True when the window's last drawing painted the Program preview (not in the Edit view,
     /// say): a new picture of it is only worth drawing the window for then.
     pub preview_painted: bool,
+    /// Whether a theme's changes wait for the next slide put on screen (`App::themes_on_screen`).
+    pub theme_waits: bool,
     /// The one screen the Program preview looks at (the small arrow in its head), drawn as that
     /// screen draws it; `None` for what the room (or the stage) sees.
     pub preview_screen: Option<sp_model::Uuid>,
@@ -3415,6 +3417,7 @@ impl Default for HomeState {
             stage_rename_started: false,
             preview_stage: false,
             preview_painted: true,
+            theme_waits: false,
             preview_screen: None,
             message_to_stage: false,
             message_draft: None,
@@ -4437,7 +4440,7 @@ impl HomeState {
 
     /// The slide picked to go on screen next by Enter, while it still can be: in the view open
     /// now (in the Bible view, in the passage shown; in the Service view, in the song chosen), there
-    /// and switched on, and not on screen with its words. A slide of its passage or song gone on
+    /// and switched on, and not on screen (but see `live_waits`). A slide of its passage or song gone on
     /// screen since it was picked (by Enter, a click or a key) has taken its place.
     pub fn pick(&self, show: &Show) -> Option<SlideRef> {
         let picked = self.picked.as_ref()?;
@@ -4457,9 +4460,9 @@ impl HomeState {
             .live()
             .filter(|live| live.presentation == at.presentation)
             .is_some_and(|live| Some(live) != picked.live_then);
-        // The slide on screen is no pick, but for a verse clicked while its words are hidden: the
-        // second click (or Enter) brings them back.
-        let up = show.live() == Some(at) && !(picked.by_click && show.words_hidden());
+        // The slide on screen is no pick, but for a verse clicked while its words are hidden or a
+        // change to it waits: the second click (or Enter) brings them on.
+        let up = show.live() == Some(at) && !(picked.by_click && self.live_waits(show));
         (in_view && there.is_some_and(|(_, slide)| slide.enabled) && !moved_on && !up).then_some(at)
     }
 
@@ -5317,25 +5320,59 @@ impl HomeState {
 
     /// What a plain click on the verse at `here` does in the Bible view, on the page or its slide's
     /// tile, by Settings › Keys' Show a slide with (`key_table::two_clicks_do`). The verse on screen
-    /// takes no click, also made anew in the page's other place ([`verse_on_screen`]).
+    /// takes no click, also made anew in the page's other place ([`Self::passage_on_screen`]).
     pub fn verse_click_does(&self, show: &Show, here: SlideRef) -> crate::key_table::ClickDoes {
-        let up = show
-            .presentations()
-            .get(here.presentation)
-            .and_then(|passage| passage.slide(here.slide))
-            .is_some_and(|made| verse_on_screen(show, made));
+        let up = if show.live() == Some(here) {
+            !self.live_waits(show)
+        } else {
+            show.presentations().get(here.presentation).is_some_and(|made| self.passage_on_screen(show, here, made))
+        };
         crate::key_table::two_clicks_do(self.slide_click(), self.clicked_pick(show) == Some(here), up)
+    }
+
+    /// Whether the slide on screen has something to show if it is put up again: its words, hidden
+    /// now, or changes to it, to its song or passage, or to a theme, held until then.
+    fn live_waits(&self, show: &Show) -> bool {
+        let held = show.live().zip(show.live_presentation()).is_some_and(|(at, (shown, _))| {
+            show.presentations().get(at.presentation).is_none_or(|now| !Arc::ptr_eq(now, shown))
+        });
+        show.words_hidden() || self.theme_waits || held
+    }
+
+    /// Whether putting `at`, a slide of the passage `made` for one of the page's two places, on
+    /// screen would change nothing on the screens nor for Next, but play the transition and the
+    /// builds again: the same slide of the same passage is up from the other place, nothing waits
+    /// to be shown with it, no announcement plays over it (a slide going up takes it off), no
+    /// version would end with it, no command put it up, and the playlist has both as the same items
+    /// or neither. In any doubt, no.
+    fn passage_on_screen(&self, show: &Show, at: SlideRef, made: &sp_model::Presentation) -> bool {
+        let (Some(live), Some((shown, slide))) = (show.live(), show.live_presentation()) else { return false };
+        let pages = self.bible.slots.is_some_and(|slots| slots.contains(&live.presentation));
+        let by_command = self.up_by_command == Some(live.presentation) || self.command_leads(live.presentation);
+        let version_ends = self.version_switch.on.is_some_and(|on| !on.keep);
+        if !pages || by_command || version_ends || self.announcement_live.is_some() || self.live_waits(show) {
+            return false;
+        }
+        let same_items = self.services.front().items.iter().all(|item| match item {
+            crate::service::Item::Passage(saved) => {
+                self.bible.holds_kept(live.presentation, &shown.title, &saved.lookup)
+                    == self.bible.holds_kept(at.presentation, &made.title, &saved.lookup)
+            }
+            _ => true,
+        });
+        same_items && slide == at.slide && without_ids(shown) == without_ids(made)
     }
 
     /// Picks the verse a click in the Bible view has just looked up, as [`Self::pick_made_verse`]
     /// does, for a second click on it to put on screen. Set to a double-click, one on screen
-    /// already isn't picked: put up again it would come with its transition and builds anew, for
-    /// nothing. Returns whether it was picked.
+    /// already isn't picked where putting it up again would only play its transition and builds
+    /// anew ([`Self::passage_on_screen`]). Returns whether it was picked.
     pub fn pick_clicked_verse(&mut self, show: &Show, slide: usize) -> bool {
-        let made = self.bible.pending.as_ref().and_then(|(_, passage)| passage.slide(slide));
-        if self.slide_click() == crate::key_table::SlideClick::Double
-            && made.is_some_and(|made| verse_on_screen(show, made))
-        {
+        let up =
+            self.bible.pending.as_ref().is_some_and(|(slot, made)| {
+                self.passage_on_screen(show, SlideRef { presentation: *slot, slide }, made)
+            });
+        if up && self.slide_click() == crate::key_table::SlideClick::Double {
             self.picked = None;
             // The page still goes to the verse looked up.
             self.pick_scroll = 12;
@@ -5388,22 +5425,19 @@ impl HomeState {
     }
 }
 
-/// Whether what is on screen, its words not hidden, is this very verse: a slide named as `made`'s
-/// group is and like it in everything but the ids, which each lookup gives anew.
-fn verse_on_screen(show: &Show, made: (&sp_model::Group, &Slide)) -> bool {
-    let live = show.live().filter(|_| !show.words_hidden());
-    let Some((group, slide)) =
-        live.and_then(|at| show.presentations().get(at.presentation).and_then(|passage| passage.slide(at.slide)))
-    else {
-        return false;
-    };
-    let plain = |slide: &Slide| {
-        let mut slide = slide.clone();
-        slide.id = sp_model::Uuid::nil();
-        slide.objects.iter_mut().for_each(|object| object.id = sp_model::Uuid::nil());
-        slide
-    };
-    group.name == made.0.name && plain(slide) == plain(made.1)
+/// A passage with every id the same: two of the same verses, made alike, are then equal, though
+/// each lookup gives new ids.
+fn without_ids(passage: &sp_model::Presentation) -> sp_model::Presentation {
+    let mut passage = passage.clone();
+    passage.id = sp_model::Uuid::nil();
+    for group in &mut passage.groups {
+        group.id = sp_model::Uuid::nil();
+        for slide in &mut group.slides {
+            slide.id = sp_model::Uuid::nil();
+            slide.objects.iter_mut().for_each(|object| object.id = sp_model::Uuid::nil());
+        }
+    }
+    passage
 }
 
 pub fn color32(c: Rgba) -> Color32 {
@@ -15336,6 +15370,69 @@ mod tests {
             show.apply(Command::Next);
             assert_eq!(live_slide_name(&show).as_deref(), Some("От Иоанна 3:6"), "{books:?}");
         }
+    }
+
+    #[test]
+    fn set_to_a_double_click_the_verse_on_screen_goes_up_again_where_that_changes_anything() {
+        use crate::key_table::SlideClick;
+        /// Two slow clicks on verse 5 in the lists; whether they put it up from the other place.
+        fn goes_up(ctx: &egui::Context, show: &mut Show, state: &mut HomeState, time: f64) -> bool {
+            let before = show.live();
+            click_list_row(ctx, show, state, ("verse", 5u16), time);
+            assert_eq!(show.live(), before, "one click never shows");
+            click_list_row(ctx, show, state, ("verse", 5u16), time + 2.0);
+            assert_eq!(live_slide_name(show).as_deref(), Some("От Иоанна 3:5"));
+            show.live() != before
+        }
+        let (ctx, mut show, mut state) = bible_view_at(BookPicker::Lists, "JOH", 3);
+        state.media_hidden = true;
+        state.choose_slide_click(SlideClick::Double);
+        assert!(goes_up(&ctx, &mut show, &mut state, 1.0), "the song was up");
+        assert!(!goes_up(&ctx, &mut show, &mut state, 5.0), "nothing would change");
+        // Announcements play over it: a slide going up takes them off (`App::apply`).
+        state.announcement_live = Some((crate::announcements::Announce::Song(0), "Alpha".to_owned()));
+        assert!(goes_up(&ctx, &mut show, &mut state, 9.0), "announcements over it");
+        // From its row on the page too, made in the other place meanwhile.
+        click_list_row(&ctx, &mut show, &mut state, ("verse", 5u16), 13.0);
+        assert!(
+            click_id(&ctx, &mut show, &mut state, page_verse(5), 15.0).iter().any(|c| matches!(c, Command::GoTo(_)))
+        );
+        state.announcement_live = None;
+        assert!(!goes_up(&ctx, &mut show, &mut state, 17.0));
+        // A theme's changes wait for the next slide.
+        state.theme_waits = true;
+        assert!(goes_up(&ctx, &mut show, &mut state, 21.0), "a theme held");
+        state.theme_waits = false;
+        // So does a change to the passage itself.
+        let live = show.live().unwrap();
+        let mut edited = (*show.presentations()[live.presentation]).clone();
+        edited.groups[live.slide].slides[0].notes = Some("Slowly".to_owned());
+        show.edit_presentation(live.presentation, Arc::new(edited), false);
+        assert!(goes_up(&ctx, &mut show, &mut state, 25.0), "an edit held");
+        assert!(!goes_up(&ctx, &mut show, &mut state, 29.0));
+    }
+
+    #[test]
+    fn set_to_a_double_click_the_last_verse_of_a_playlists_passage_goes_up_so_next_goes_on_into_the_chapter() {
+        let (ctx, mut show, mut state) = bible_view_at(BookPicker::Lists, "JOH", 3);
+        state.media_hidden = true;
+        state.choose_slide_click(crate::key_table::SlideClick::Double);
+        // 3:14-16 run from the playlist, as its own slides, its last verse on screen.
+        let settings = state.bible.settings();
+        let saved = crate::service::SavedPassage { lookup: "От Иоанна 3:14-16".to_owned(), ..settings };
+        state.bible.open_saved(&saved, Some(0), SlidesOf::Passage);
+        let slot = state.bible.pending.as_ref().expect("made").0;
+        as_the_app_does(&mut show, &mut state, vec![]);
+        show.apply(Command::GoTo(SlideRef { presentation: slot, slide: 2 }));
+        assert_eq!(live_slide_name(&show).as_deref(), Some("От Иоанна 3:16"));
+        assert_eq!(show.upcoming(), None, "the passage ends there");
+        frame_then_app(&ctx, &mut show, &mut state, vec![], 0.5);
+        for time in [1.0, 3.0] {
+            click_list_row(&ctx, &mut show, &mut state, ("verse", 16u16), time);
+        }
+        assert_eq!(live_slide_name(&show).as_deref(), Some("От Иоанна 3:16"));
+        show.apply(Command::Next);
+        assert_eq!(live_slide_name(&show).as_deref(), Some("От Иоанна 3:17"));
     }
 
     #[test]
