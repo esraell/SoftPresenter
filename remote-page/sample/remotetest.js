@@ -25,8 +25,9 @@
     ok('the live preview is the app’s picture', await until(() => !!q('#monLayers img.rm-preview') && q('#monLayers img.rm-preview').src.startsWith('blob:')) && q('#monLayers').children.length === 1);
     ok('opening the page sent the app nothing but questions', REMOTE.sent.every(a => ['slides', 'songs', 'groups'].includes(String(a[0])) || (a[0] === 'playlist' && a.length <= 2 && a[1] !== 'open')) && !REMOTE.sent.some(a => ['go', 'next', 'previous', 'clear', 'media'].includes(String(a[0]))));
     const t = DOC.timers[0]; ok('a running timer is worked out from when it started, on the app’s clock', t && t.run && t.left > 280 && t.left <= 300);
-    { const r0 = refusals; click('mode:bible'); const one = refusals > r0 && /Bible/.test((q('#hint') || {}).textContent || ''); click('mode:edit'); const two = refusals > r0 + 1; click('mode:settings');
-      ok('Bible, Edit and Settings can be tapped, and the tap says why they wait (a greyed key looked broken on a phone)', one && two && refusals > r0 + 2 && state.mode === 'show' && !q('[data-a="mode:bible"]').disabled && !q('#gear').disabled && q('[data-a="mode:edit"]').classList.contains('rm-not')); }
+    { const r0 = refusals; click('mode:edit'); const one = refusals > r0; click('mode:settings');
+      ok('Edit and Settings can be tapped, and the tap says why they wait (a greyed key looked broken on a phone)', one && refusals > r0 + 1 && state.mode === 'show' && !q('#gear').disabled && q('[data-a="mode:edit"]').classList.contains('rm-not'));
+      ok('Bible doesn’t wait: its key is as Service’s', !q('[data-a="mode:bible"]').disabled && !q('[data-a="mode:bible"]').classList.contains('rm-not')); }
     ok('pictures and videos show the app’s poster, in the playlist and in the bin', !!q('[data-a="media:'+DOC.media[0].id+'"] .thumb .sl-img') && !!q('.bin .clip .pic .sl-img') && q('.bin .clip .pic .sl-img').getAttribute('src') === DOC.media[0].poster);
     ok('the groups’ colours are the app’s', DOC.groups.length === 2 && groupColour('Chorus') === '#cc4eb4' && !DOC.groups.some(g => g.name === 'Bridge'));
     ok('the screens are the app’s, not the sample’s', DOC.screens.length === 1 && DOC.screens[0].name === 'Screen 1');
@@ -125,14 +126,17 @@
   });
   await run('Every way in, and the server’s limits', async () => {
     const back = async () => { await wait(40); return state.mode === 'show' && !!q('#slides .grid'); };
-    let r0 = refusals; document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '∫', code: 'KeyB', altKey: true, bubbles: true, cancelable: true }));
-    ok('⌥B stays on Show and says why', await back() && refusals > r0 && /Bible/.test(q('#hint').textContent));
+    // Bible opens: the phone's page on a phone, the wide one else. It sends nothing, and Service is one key away
+    const phone = document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches, bible = async () => { await wait(40); const there = phone ? document.body.dataset.ph === 'bible' && state.mode === 'show' : state.mode === 'bible' && !!q('#slides #bRef'); phone ? click('phTab:remote') : A.mode(['show']); await wait(); return there; };
+    let r0 = refusals, i0 = REMOTE.sent.length; document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '∫', code: 'KeyB', altKey: true, bubbles: true, cancelable: true }));
+    ok('⌥B opens the Bible page', await bible() && refusals === r0);
+    click('mode:bible'); ok('and so does its key', await bible() && refusals === r0 && !sentSince(i0).some(x => /^bible/.test(x)));
     r0 = refusals; document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '´', code: 'KeyE', altKey: true, bubbles: true, cancelable: true }));
     ok('⌥E too', await back() && refusals > r0);
     r0 = refusals; document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', metaKey: true, bubbles: true, cancelable: true }));
     ok('⌘, too', await back() && refusals > r0);
     r0 = refusals; document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', code: 'KeyB', metaKey: true, bubbles: true, cancelable: true }));
-    ok('⌘B too', await back() && refusals > r0);
+    ok('⌘B opens the Bible page too', await bible() && refusals === r0);
     r0 = refusals; click(`[data-a="editSlide:${HK()},0"]`); ok('the pencil on a slide too', await back() && refusals > r0);
     const keep = q('[data-a="clear:all"]'); tick(); tick(); ok('the clock ticks in place: the buttons under the pointer stay the same buttons', keep.isConnected && keep === q('[data-a="clear:all"]'));
     ok('slides are read two at a time at most', (REMOTE.maxLoading || 0) <= 2);
@@ -491,6 +495,137 @@
     await type('245'); ok('a number is a song’s, not a passage', !row());
     await type('harbour'); ok('nor are plain words', !row() && !!q('#found [data-a^="findSong:"]'));
     find.value = ''; renderFind(); find.blur(); await wait();
+  }));
+  // The Bible at a computer's width: the same look-ups, mark and Show, on a page of its own (bible-remote.js). The app is played
+  // here: John 3 has 20 verses, any other chapter two; `answer` and `shown` can stand in for one reply, as in phoneBible.
+  const deskBible = async f => {
+    if (document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches) return;      // the wide page only
+    state.phBR = null; Object.assign(brNow, { chapter: null, hist: null, histWhy: '', histFor: null, drawn: null });      // first: without the page's part it stops here, with nothing replaced
+    const orig = window.remoteSend, live = REMOTE.parts.live, run = (book, sep, from, to) => B_FOUND(`${book} 3${sep}${from}${to > from ? '-' + to : ''}`, Array.from({ length: to - from + 1 }, (_, n) => B_VERSE(from + n)));
+    const text = ref => { let m; return (m = /^(.+) 3([:,])(\d+)(?:-(\d+))?$/.exec(ref)) ? run(m[1], m[2], +m[3], +(m[4] || m[3])) : (m = /^(John|Johannes) 3$/.exec(ref)) ? run(m[1], m[1] === 'John' ? ':' : ',', 1, 20) : B_FOUND(`${ref}:1-2`, [B_VERSE(1, `${ref}:1`), B_VERSE(2, `${ref}:2`)]); };
+    const p = { text, history: [], hits: [] };
+    window.remoteSend = (args, quiet, at) => { if (args[0] !== 'bible') return orig(args, quiet, at); REMOTE.sent.push(args);
+      if (args[1] === 'text') return Promise.resolve((p.answer || (a => text(a[2])))(args));
+      if (args[1] === 'history') return Promise.resolve({ ok: true, text: '', data: p.history });
+      if (args[1] === 'search') return Promise.resolve(p.hits.length ? { ok: true, text: '', data: p.hits } : { ok: false, text: 'No verse holds those words.' });
+      return Promise.resolve((p.shown || (() => ({ ok: true, text: 'Added John 3:16-17 to Sunday Morning.' })))(args)).then(r => { if (!r.ok && !quiet) refuse(r.text); return r; }); };
+    p.type = async t => { const el = q('#bRef'); el.value = t; el.dispatchEvent(new Event('input', { bubbles: true })); await wait(); };
+    p.enter = async () => { q('#bRef').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await wait(80); };
+    p.look = async t => { await p.type(t); await p.enter(); };
+    p.show = () => q('#slides [data-a="phBShow"]'); p.on = () => all('#brBody .inrange').map(e => e.dataset.a.slice(8)).join();
+    p.verse = async (v, shiftKey = false, where = '#brBody') => { q(`${where} [data-a="brVerse:${v - 1}"]`).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey })); await wait(80); };
+    p.live = async (on, more) => { remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...live, live_item: null, next_item: null, next: null, ...more, live: on } } }); await wait(60); };
+    p.up = (v, more) => p.live({ ...live.live, id: null, item: null, number: null, kind: 'passage', song: 'John 3:1-20', slide: v, slides: 20, words: B_VERSE(v).words }, more);
+    const was = [DOC.settings.bibleBooks, B().side, B().view, B().lists]; [DOC.settings.bibleBooks, B().side, B().view, B().lists] = ['keypad', 'books', 'page', true];
+    state.openItem = HK(); remoteOpen('opened');
+    try { click('mode:bible'); await wait(); await f(p); }
+    finally { window.remoteSend = orig; [DOC.settings.bibleBooks, B().side, B().view, B().lists] = was; state.phBR = null; remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live } }); A.mode(['show']); await wait(); }
+  };
+  const shown = i => sentSince(i).filter(x => /--show/.test(x));
+  await run('The wide page’s Bible: a reference is looked up, and only Show puts it on screen', () => deskBible(async p => {
+    const i = REMOTE.sent.length; await p.type('John 3:16-17');
+    ok('typing sends nothing, and there is nothing to show yet', sentSince(i).length === 0 && p.show().disabled && q('[data-a="brAdd"]').disabled);
+    await p.enter();
+    ok('Enter looks it up, then the chapter it stands in, each once and with bible text', sentSince(i).join('|') === 'bible text John 3:16-17|bible text John 3');
+    ok('the whole chapter is there to read, with the passage picked out', all('#brBody .verse').length === 20 && p.on() === '15,16' && /Also 16/.test(q('#brBody').textContent) && /For 16/.test(q('#brBody').textContent));
+    ok('a verse’s own reference isn’t repeated under its number', !/John 3:16John|Johannes 3:16/.test(all('#brBody .verse')[15].textContent));
+    ok('its translations are named, to read', /LUT1912 \+ KJV/.test(q('#brBody .bi-title').textContent) && !q('#slides [data-a^="menu:bnBible"], #slides [data-c^="bibleRow"]'));
+    const verse = all('#brBody .verse')[15]; for (const type of ['click', 'click', 'dblclick']) verse.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail: 2 })); await wait(80);
+    key('Enter'); await wait(); ok('a click, a double-click and Enter on the page show nothing', shown(i).length === 0);
+    await p.look('John 3:16-17'); ok('Show names what it shows', !p.show().disabled && /John 3:16-17/.test(p.show().textContent));
+    const j = REMOTE.sent.length; click(p.show()); await wait();
+    ok('and sends it with the mark it came with, once', sentSince(j).join('|') === 'bible John 3:16-17 --show --expect mark:John 3:16-17');
+    ok('the page never touched the computer’s own Bible page', sentSince(i).filter(x => /^bible/.test(x)).every(x => /^bible (text|search|history) |^bible history$|--show --expect /.test(x)));
+    await p.type('John 3:18'); ok('another reference typed takes Show away', p.show().disabled && !!q('[data-a="phBAgain"]'));
+    { const k = REMOTE.sent.length; A.phBShow([]); runKeyAction('showSelected'); ok('and no key can show the old one', sentSince(k).length === 0); }
+    click('phBAgain'); await wait(); ok('Open Again brings it back', !p.show().disabled && q('#bRef').value === 'John 3:16-17');
+    const k = REMOTE.sent.length; runKeyAction('showSelected'); await wait(); ok('the key Show Selected does what Show does', sentSince(k).join('|') === 'bible John 3:16-17 --show --expect mark:John 3:16-17');
+    ok('nothing half-drawn', seams(document.body).length === 0);
+  }));
+  await run('The wide page’s Bible: verses are picked by click, and a passage with Shift', () => deskBible(async p => {
+    await p.look('John 3:16'); let i = REMOTE.sent.length; await p.verse(18);
+    ok('a click picks that verse, for its own mark, without reading the chapter again', sentSince(i).join('|') === 'bible text John 3:18' && p.on() === '17' && /John 3:18/.test(p.show().textContent));
+    i = REMOTE.sent.length; await p.verse(20, true); ok('Shift takes the verses from there to it', sentSince(i).join('|') === 'bible text John 3:18-20' && p.on() === '17,18,19');
+    await p.verse(16, false, '#left'); ok('the verse keys on the left do the same', p.on() === '15' && all('#left .br-verses .bk').length === 20 && q('#left .br-verses .bk.on').textContent === '16');
+    i = REMOTE.sent.length; await p.verse(14, true, '#left'); ok('backwards too', sentSince(i).join('|') === 'bible text John 3:14-16' && shown(i).length === 0);
+    await p.look('Johannes 3,16'); i = REMOTE.sent.length; await p.verse(17); ok('in the language and form it was typed in', sentSince(i).join('|') === 'bible text Johannes 3,17');
+  }));
+  await run('The wide page’s Bible: what the app refuses, or reads otherwise now', () => deskBible(async p => {
+    await p.look('John 3:16'); p.shown = () => ({ ok: false, text: 'The Bible page at the computer has changed.', code: 'changed' }); p.answer = () => ({ ...p.text('John 3:17') });
+    let i = REMOTE.sent.length; click(p.show()); await wait(80);
+    ok('Show refused because the words name another passage now: it is looked up again, not shown', sentSince(i)[0] === 'bible John 3:16 --show --expect mark:John 3:16' && sentSince(i)[1] === 'bible text John 3:16' && shown(i).length === 1);
+    ok('the page says why, and holds Show a moment', /has changed/.test(q('#brSays').textContent) && p.show().disabled && /John 3:17/.test(q('#brBody .bi-title').textContent));
+    ok('then Show is there for it', await until(() => !p.show().disabled));
+    p.answer = null; await p.look('John 3:16'); p.shown = () => ({ ok: false, text: 'This role may not do that.' }); const r0 = refusals; i = REMOTE.sent.length; click(p.show()); await wait(60);
+    ok('refused for another reason, it is said, and no verse is marked as on screen', refusals === r0 + 1 && sentSince(i).length === 1 && !all('#brBody .live').length);
+    p.answer = () => ({ ok: false, text: 'There is no book like that.' }); await p.look('Jhn 99');
+    ok('a look-up that fails says why, and leaves the passage open', /There is no book like that/.test(q('#brSays').textContent) && all('#brBody .verse').length === 20 && p.show().disabled);
+  }));
+  await run('The wide page’s Bible: the chapter being read never holds anything up', () => deskBible(async p => {
+    let give; p.answer = a => a[2] === 'John 3' ? new Promise(r => { give = r; }) : p.text(a[2]); await p.look('John 3:16');
+    ok('before the chapter comes, the passage is there with its Show', !p.show().disabled && all('#brBody .verse').length === 1);
+    const i = REMOTE.sent.length; await p.look('John 3:18'); ok('another passage waits its turn', sentSince(i).length === 0);
+    p.answer = null; give(p.text('John 3')); await wait(80);
+    ok('and comes next, with the chapter round it', sentSince(i)[0] === 'bible text John 3:18' && all('#brBody .verse').length === 20 && p.on() === '17');
+  }));
+  await run('The wide page’s Bible: words are searched for', () => deskBible(async p => {
+    p.hits = [{ verse: 'John 3:16', chapter: 'John 3', words: 'For God so loved the world', bible: 'KJV' }, { verse: '1 John 4:9', chapter: '1 John 4', words: 'the love of God', bible: 'KJV' }];
+    let i = REMOTE.sent.length; await p.look('love of God');
+    ok('words that are no reference are sent as bible search', sentSince(i).join('|') === 'bible search love of God');
+    ok('the verses found are listed, and nothing can be shown from them', all('#brBody .bi-hit').length === 2 && /2 verses/.test(q('#brBody .bi-title').textContent) && p.show().disabled);
+    i = REMOTE.sent.length; click('phBHit:0'); await wait(80); ok('one clicked is looked up', sentSince(i)[0] === 'bible text John 3:16' && !p.show().disabled && !q('#brBody .bi-hit') && shown(i).length === 0);
+    p.hits = []; await p.look('xyzzy'); ok('none found is said, in the app’s words', /No verse holds those words/.test(q('#brSays').textContent) && all('#brBody .verse').length === 20);
+    i = REMOTE.sent.length; await p.look('Romans'); ok('a book’s name alone is that book, not words', sentSince(i)[0] === 'bible text Romans 1');
+  }));
+  await run('The wide page’s Bible: books and chapters', () => deskBible(async p => {
+    ok('all 66 books are there before anything is looked up', all('#left .bookgrid .bk').length === 66 && !q('#left .chgrid'));
+    let i = REMOTE.sent.length; click(all('#left .bookgrid .bk')[44]); await wait(80); ok('a book opens its first chapter', sentSince(i)[0] === 'bible text Romans 1' && all('#left .chgrid')[0].children.length === 16 && q('#left .bookgrid .on').title === 'Romans');
+    i = REMOTE.sent.length; click('#left [data-a="brChapter:8"]'); await wait(80); ok('a chapter key opens that chapter', sentSince(i)[0] === 'bible text Romans 8' && q('#left [data-a="brChapter:8"]').classList.contains('on'));
+    click('brBooks:lists'); await wait(); ok('the same as lists, with the book and chapter picked', all('#left .bkl-books .bkl-row').length === 66 && q('#left .bkl-books .on').textContent === 'Romans' && all('#left .bkl-nums')[0].querySelectorAll('.bkl-row').length === 16);
+    await p.look('Johannes 3,16'); i = REMOTE.sent.length; ok('the books are named in the language of the passage', q('#left .bkl-books .on').textContent === 'Johannes');
+    click(all('#left .bkl-books .bkl-row')[44]); await wait(80); ok('and asked for in it', sentSince(i)[0] === 'bible text Römer 1' && shown(i).length === 0);
+    click('bibleLists'); await wait(); ok('Hide puts the column away, and Books brings it back', document.body.classList.contains('no-left') && !!q('#brKeys [data-a="bibleLists"]')); click('#brKeys [data-a="bibleLists"]'); await wait(); ok('back', !document.body.classList.contains('no-left'));
+  }));
+  await run('The wide page’s Bible: the history', () => deskBible(async p => {
+    let i = REMOTE.sent.length; click('brSide:history'); await wait(60); ok('opened, it is read; empty, it says what comes there', sentSince(i).join('|') === 'bible history' && /newest first/.test(q('#left').textContent));
+    p.history = [{ passage: 'John 3:16', at: '2020-01-05T10:42:05' }, { passage: 'Psalm 23:1-6', at: '2020-01-05T10:40:00' }]; i = REMOTE.sent.length; await p.up(16);
+    ok('a passage going on screen has it read again', sentSince(i).join('|') === 'bible history' && all('#left [data-a^="brHist:"]').length === 2 && /John 3:16/.test(all('#left [data-a^="brHist:"]')[0].textContent));
+    i = REMOTE.sent.length; click('brHist:0'); await wait(80); ok('one clicked is looked up, not shown', sentSince(i)[0] === 'bible text John 3:16' && shown(i).length === 0 && !p.show().disabled);
+    ok('no key is offered for what the app has no command for', !q('#left [data-a="bibleHistClear"]'));
+  }));
+  await run('The wide page’s Bible: a passage goes into a playlist', () => deskBible(async p => {
+    await p.look('John 3:16-17'); let i = REMOTE.sent.length, notes = NOTES.length; click('brAdd'); await wait(80);
+    ok('Add to Playlist asks what the words name, then adds to the playlist in front', sentSince(i).join('|') === 'bible text John 3:16-17|bible John 3:16-17 --add');
+    ok('and says what the app says it did', NOTES.length === notes + 1 && NOTES[0].text === 'Added John 3:16-17 to Sunday Morning.');
+    const other = DOC.playlists.find(x => !x.front); if (other) { i = REMOTE.sent.length; M.brAdd().find(x => x.t.includes(other.name)).f(); await wait(80); ok('or to another, by its number', sentSince(i)[1] === `bible John 3:16-17 --add to ${other.num}`); }
+    p.shown = () => ({ ok: false, text: 'This role may not change playlists.' }); const r0 = refusals; notes = NOTES.length; click('brAdd'); await wait(80); ok('a role that may not is told so, and nothing claims it was added', refusals === r0 + 1 && NOTES.length === notes);
+    p.answer = () => p.text('John 3:18'); i = REMOTE.sent.length; click('brAdd'); await wait(80);
+    ok('words that name another passage by now add nothing: that one is shown to read', !sentSince(i).some(x => /--add/.test(x)) && /John 3:18/.test(q('#brBody .bi-title').textContent) && /reads differently/.test(q('#brSays').textContent));
+  }));
+  await run('The wide page’s Bible: what is on screen, and what Next does', () => deskBible(async p => {
+    await p.look('John 3:16'); ok('a song on screen marks no verse', !all('#brBody .live').length);
+    await p.up(16, { next: { kind: 'slide', title: 'John 3:1-20', group: 'John 3:17', words: 'For 17' } });
+    ok('the verse on screen is marked, from what the app says', all('#brBody .live').length === 1 && q('#brBody .live').dataset.a === 'brVerse:15' && /Next goes on through the chapter:/.test(q('#brSays').textContent));
+    const field = q('#bRef'), show = p.show(); await p.up(17, { next: { kind: 'slide', title: 'John 3:1-20', group: 'John 3:18', words: 'For 18' } });
+    ok('it moves with the app, and the field and Show stay the same under a finger', q('#brBody .live').dataset.a === 'brVerse:16' && q('#bRef') === field && p.show() === show);
+    click('bibleView:slides'); await wait(80); ok('as slides too, the same verses and marks', all('#brBody .slide').length === 20 && q('#brBody .slide.live').dataset.a === 'brVerse:16' && p.on() === '15');
+    const i = REMOTE.sent.length; await p.verse(18); ok('a slide clicked is picked, not shown', sentSince(i).join('|') === 'bible text John 3:18');
+    await stepped(); REMOTE.lastStep = 0; const k = REMOTE.sent.length; key('ArrowDown'); await wait(); ok('with a verse on screen, ↓ is Next', /^next/.test(sentSince(k)[0] || '')); await stepped();
+    await p.live(null); const j = REMOTE.sent.length; key('ArrowDown'); key('Home'); key('End'); await wait(); ok('with nothing on screen, the arrows, Home and End put nothing up', sentSince(j).length === 0);
+    key('r'); await wait(); ok('a letter starts a reference', document.activeElement === q('#bRef') && q('#bRef').value === 'r'); q('#bRef').blur();
+  }));
+  await run('The wide page’s Bible in the page’s language', () => deskBible(async p => {
+    await p.look('John 3:16'); const words = { de: ['Bücher', 'Verlauf', 'Seite', 'Kapitel'], es: ['Libros', 'Historial', 'Página', 'capítulo'], ru: ['Книги', 'История', 'Страница', 'глава'], uk: ['Книги', 'Історія', 'Сторінка', 'розділ'] };
+    for (const l of ['de', 'es', 'ru', 'uk']) { await UI.set(l); await wait(60); const says = q('#slides .bn-top').textContent + q('#left').textContent;
+      ok(`its words are in it (${l})`, words[l].every(w => says.includes(w)) && !/Look Up|Add to Playlist|Books|History|Lists|for a passage/.test(says)); ok(`and the app’s references as they are (${l})`, /John 3:16/.test(q('#brBody .bi-title').textContent) && /John 3:16/.test(p.show().textContent));
+      const top = box('#slides .br-head'); ok(`no key is cut off or over another (${l})`, all('#brKeys > .btn, #brKeys > .seg, #slides .bi-look').every((e, n, list) => { const b = box(e); return b.right <= top.right + 1 && list.every(o => o === e || box(o).right <= b.left + 1 || box(o).left >= b.right - 1 || box(o).bottom <= b.top + 1 || box(o).top >= b.bottom - 1); })); }
+    await UI.set('en'); await wait(60);
+  }));
+  await run('The wide page’s search box finds a reference', () => deskBible(async p => {
+    A.mode(['show']); await wait(); const find = q('#find'), i = REMOTE.sent.length; find.focus(); find.value = 'Romans 8:28'; find.dispatchEvent(new Event('input', { bubbles: true })); await wait(60);
+    ok('it has a row of its own, first', q('#found [data-a]') === q('#found [data-a="phBFind"]') && sentSince(i).length === 0);
+    find.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await wait(80);
+    ok('Enter opens the Bible page and looks it up, and shows nothing', state.mode === 'bible' && sentSince(i)[0] === 'bible text Romans 8:28' && shown(i).length === 0 && find.value === '');
   }));
   await run('The app’s values are checked where they come in', async () => {
     const v = REMOTE.version;
