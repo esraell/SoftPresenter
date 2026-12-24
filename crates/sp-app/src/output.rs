@@ -13742,10 +13742,13 @@ mod tests {
     #[test]
     fn a_fades_last_picture_kept_in_a_texture_needs_no_painter() {
         let test = "a_fades_last_picture_kept_in_a_texture_needs_no_painter";
-        let Some(mut output) = with_a_screen_and_the_preview(test, 0.05) else { return };
+        let Some(mut output) = with_a_screen_and_the_preview(test, 60.0) else { return };
         output.draw(true);
         assert!(output.targets[0].fade.as_ref().is_some_and(|fade| fade.cache.is_some()));
-        std::thread::sleep(Duration::from_millis(60));
+        // Its time is over now, however long the drawing took.
+        let (started, look) = output.fading.expect("a fade");
+        output.fading = Some((started, sp_model::Transition { seconds: 0.001, ..look }));
+        std::thread::sleep(Duration::from_millis(5));
         let slow = || Err::<(), _>(sp_render::PaintError::NotNow("too slow".to_owned()));
         output.round.begin();
         output.painter.set_aside(true);
