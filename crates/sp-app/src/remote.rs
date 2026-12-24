@@ -2854,7 +2854,8 @@ mod tests {
         assert!(view.take_in(now.clone()), "switched on");
         assert!(!view.take_in(now.clone()), "nothing new");
         view.port = "43".to_owned();
-        let changes: [(&str, fn(&mut Now)); 6] = [
+        type Change = (&'static str, fn(&mut Now));
+        let changes: [Change; 6] = [
             ("the address", |now| now.address = Some("https://192.0.2.7:4316".to_owned())),
             ("the address as figures", |now| now.address_ip = Some("https://192.0.2.8:4316".to_owned())),
             ("the fingerprint", |now| now.fingerprint = Some("AB:CD".to_owned())),
