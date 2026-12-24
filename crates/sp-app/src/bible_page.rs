@@ -157,25 +157,37 @@ pub fn left_column(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
         {
             state.bible.lists_open = false;
         }
-        let picked = match state.bible.side {
-            BibleSide::Books => books(ui, &mut state.bible, live),
+        // Set to a double-click (Settings › Keys), the verse a click picked goes on screen with
+        // the next click on it, however long after.
+        let two_clicks = state.slide_click() == crate::key_table::SlideClick::Double;
+        let clicked = state.clicked_pick(show).filter(|_| two_clicks).map(|at| at.slide);
+        let side = state.bible.side;
+        let picked = match side {
+            BibleSide::Books => books(ui, &mut state.bible, live, clicked),
             BibleSide::History => history(ui, &mut state.bible, live).map(|slide| (slide, false)),
         };
         // A verse double-clicked is picked and goes on screen as Enter puts a verse picked on: the
         // app presses Enter for it once the passage is in the show.
         if let Some((slide, show_it)) = picked
             && state.pick_made_verse(show, slide)
-            && show_it
         {
-            state.enter_after = true;
+            // (A book's, a chapter's or a kept passage's first verse wasn't itself clicked.)
+            state.set_pick_clicked(side == BibleSide::Books && state.bible.list_from.is_some());
+            state.enter_after |= show_it;
         }
     });
     round_corners(ui, column_panel(shown.response.rect, Column::Left));
 }
 
 /// The Books side: the heading, then the book, chapter and verse lists. Returns the slide to
-/// pick when something was looked up, and whether to put it on screen (see [`choose`]).
-fn books(ui: &mut egui::Ui, page: &mut BiblePage, live: Option<usize>) -> Option<(usize, bool)> {
+/// pick when something was looked up, and whether to put it on screen (see [`choose`]). `clicked`
+/// is the slide of the verse picked by a click, when a second click on it puts it on screen.
+fn books(
+    ui: &mut egui::Ui,
+    page: &mut BiblePage,
+    live: Option<usize>,
+    clicked: Option<usize>,
+) -> Option<(usize, bool)> {
     let width = ui.available_width();
     let (head, _) = ui.allocate_exact_size(vec2(width, 35.0), Sense::hover());
     cap(ui, pos2(head.min.x + 8.0, head.min.y + 16.4), Align2::LEFT_CENTER, t("biblepage.book", "Book"), TEXT_DIM);
@@ -219,7 +231,21 @@ fn books(ui: &mut egui::Ui, page: &mut BiblePage, live: Option<usize>) -> Option
         BookPicker::Keypad => keypad(ui, page, &numbers),
         BookPicker::Lists => lists(ui, page, &numbers),
     };
-    choice.and_then(|choice| choose(page, choice, live))
+    let choice = match choice? {
+        // The second click on the verse picked, too slow for the toolkit's double-click: it is
+        // the passage shown, alone, and its slide the one picked.
+        Choice::Verse { verse, shift: false, double: false }
+            if clicked == Some(page.passage_slides().start)
+                && numbers.shown.is_some_and(|shown| {
+                    let here = VerseRef { book: page.list_book, chapter: page.list_chapter, verse };
+                    shown.start == here && shown.end == here
+                }) =>
+        {
+            Choice::Verse { verse, shift: false, double: true }
+        }
+        choice => choice,
+    };
+    choose(page, choice, live)
 }
 
 /// What the keypad and the lists number by: the first translation (which books it has), the
@@ -1100,24 +1126,24 @@ fn page_text(ui: &egui::Ui, text: &str, under: bool, width: f32, note: Option<&s
 }
 
 /// The words at the foot of the page when every verse of the chapter has a slide; set to a
-/// double-click (`double`, Settings › Keys), what a double-click does.
+/// double-click (`double`, Settings › Keys), that a verse takes two clicks.
 fn page_note(double: bool) -> &'static str {
     if double {
         return t(
             "biblepage.note.page.double",
-            "Double-click a verse to put it on screen; then one click shows another. Space and the arrows go on through the chapter.",
+            "Click a verse to pick it; click it again to put it on screen. Space and the arrows go on through the chapter.",
         );
     }
     t("biblepage.note.page", "Click a verse to put it on screen. Space and the arrows go on through the chapter.")
 }
 
 /// The words at the foot of the page when not every verse of the chapter has a slide; set to a
-/// double-click (`double`), what a double-click does.
+/// double-click (`double`), that the passage takes two clicks.
 fn passage_note(double: bool) -> &'static str {
     if double {
         return t(
             "biblepage.note.passage.double",
-            "Double-click the passage to put it on screen; a verse outside it is looked up instead.",
+            "Click the passage to pick it; click it again to put it on screen. A verse outside it is looked up instead.",
         );
     }
     t("biblepage.note.passage", "Click the passage to put it on screen; a verse outside it is looked up instead.")
@@ -1127,7 +1153,8 @@ fn passage_note(double: bool) -> &'static str {
 /// Bible under it, the passage's verses brighter. The verse on screen is tinted orange, the one
 /// picked for Enter has a well and a ring. A click on a verse with a slide (any verse of the
 /// chapter, with a slide a verse; the passage, made into one slide) puts that slide on screen,
-/// as a click on the slide does; a click on a verse with none looks it up, with Shift the
+/// as a click on the slide does (set to a double-click, the first click picks it and the second
+/// puts it on); a click on a verse with none looks it up, with Shift the
 /// passage from the verse clicked before, and picks it. Only the verses in view are drawn.
 pub fn page_view(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &mut Vec<Command>) {
     let live = show.live().map(|at| at.presentation);
@@ -1206,9 +1233,12 @@ pub fn page_view(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
                 painter.rect_filled(rect, 10.0, TALLY.gamma_multiply(0.2));
             } else if is_picked {
                 painter.rect_filled(rect, 10.0, CARD);
-                painter.rect_stroke(rect, 10.0, Stroke::new(1.5, TEXT_DIM), StrokeKind::Inside);
             } else if response.hovered() {
                 painter.rect_filled(rect, 10.0, ROW_HOVER);
+            }
+            // (On the orange too: a long verse whose second slide is up can have its first picked.)
+            if is_picked {
+                painter.rect_stroke(rect, 10.0, Stroke::new(1.5, TEXT_DIM), StrokeKind::Inside);
             }
             let bright = in_passage || is_live || is_picked || response.hovered();
             let (number_ink, words_ink, under_ink) = match (is_live, bright) {
@@ -1271,23 +1301,19 @@ pub fn page_view(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
         ui.ctx().request_repaint();
     }
     let Some((verse, slide, double, id)) = clicked else { return };
-    // A double-click counts only when its first click was on this same verse (see
-    // `key_table::slide_click_does`).
-    let within = ui.ctx().options(|options| options.input_options.max_double_click_delay);
-    let same = state.second_click_on(id, ui.input(|input| input.time), within);
     match (slide, held) {
         // A verse with a slide: its slide on screen, as a click on the slide does. The passage
-        // stays as it is. Set to a double-click (Settings › Keys), a click on a verse of a
-        // passage not on screen picks its slide for Enter, and a double-click puts it on.
+        // stays as it is. Set to a double-click (Settings › Keys), the first click picks its
+        // slide, for Enter or a second click, which puts it on.
         (Some(slide), Some(slot)) => {
-            state.picked = None;
             let here = SlideRef { presentation: slot, slide };
-            let live_item = show.live().is_some_and(|at| at.presentation == slot);
-            let here_live = show.live() == Some(here);
-            match crate::key_table::slide_click_does(state.slide_click(), live_item, double, same, here_live) {
+            let does = state.verse_click_does(ui.ctx(), show, here, id, double);
+            state.picked = None;
+            match does {
                 crate::key_table::ClickDoes::Show => commands.push(Command::GoTo(here)),
                 crate::key_table::ClickDoes::Pick => {
                     state.set_pick(show, here, true);
+                    state.set_pick_clicked(true);
                     // It is in view: the page stays where it is.
                     state.pick_scroll = 0;
                 }
@@ -1304,8 +1330,10 @@ pub fn page_view(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
                 (state.bible.list_book, state.bible.list_chapter) = (book, number);
             }
             let choice = Choice::Verse { verse: verse.verse, shift, double: false };
-            if let Some((slide, _)) = choose(&mut state.bible, choice, live) {
-                state.pick_made_verse(show, slide);
+            if let Some((slide, _)) = choose(&mut state.bible, choice, live)
+                && state.pick_made_verse(show, slide)
+            {
+                state.set_pick_clicked(true);
             }
         }
     }

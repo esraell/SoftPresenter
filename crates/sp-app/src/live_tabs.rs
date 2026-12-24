@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use egui::{Align2, Color32, FontId, Rect, Sense, pos2, vec2};
 
+use crate::file_window::{self, Place};
 use crate::home::HomeState;
 use crate::i18n::{t, tf, tk, tn, ts};
 use crate::icons::Icon;
@@ -2504,11 +2505,12 @@ enum TrackAsk {
     Remove,
 }
 
-/// A track's menu, behind its ⋯ and a right-click on its row.
-fn track_menu(ui: &mut egui::Ui) -> Option<TrackAsk> {
+/// A track's menu, behind its ⋯ and a right-click on its row. Showing its file is put in `show_file`.
+fn track_menu(ui: &mut egui::Ui, id: sp_model::Uuid, show_file: &mut Option<Place>) -> Option<TrackAsk> {
     let rename = kit::menu_row(ui, None, None, t("tools.menu.rename", "Rename"))
         .hint(t("dash.audio.track.rename.hint", "Rename this track in the playlist"))
         .clicked();
+    file_window::row(ui, file_window::Look::Plate { ticks: false }, Some(Place::Track(id)), false, show_file);
     kit::menu_line(ui);
     let remove = kit::menu_row(ui, None, None, t("tools.audio.remove", "Remove"))
         .hint(t("dash.audio.track.remove.hint", "Remove this track from the playlist"))
@@ -3051,7 +3053,7 @@ fn audio_tracks(ui: &mut egui::Ui, state: &mut HomeState, ready_id: egui::Id) ->
                 let more =
                     quiet_icon(ui, more, egui::Id::unique(("audio track more", id)), Icon::More, 16.0, 0.6, None)
                         .hint(t("tools.more", "More"));
-                (cut, kit::menu(&more, track_menu).flatten())
+                (cut, kit::menu(&more, |ui| track_menu(ui, id, &mut state.show_file_request)).flatten())
             },
             |_, _| {},
         );
@@ -3070,7 +3072,8 @@ fn audio_tracks(ui: &mut egui::Ui, state: &mut HomeState, ready_id: egui::Id) ->
         if response.clicked() || numbered {
             play = Some(id);
         }
-        if let Some(ask) = menu.or_else(|| kit::context_menu(&response, track_menu).flatten()) {
+        let over = kit::context_menu(&response, |ui| track_menu(ui, id, &mut state.show_file_request));
+        if let Some(ask) = menu.or(over.flatten()) {
             asked = Some((id, ask));
         }
     }
@@ -4016,9 +4019,9 @@ mod tests {
         let show = show();
         let mut state = HomeState { live_tab: 5, ..HomeState::default() };
         let id = tracks(&mut state, &["Prelude"])[0];
-        for (menu, action) in [
-            (egui::Id::unique(("audio track more", id)), "Remove"),
-            (egui::Id::unique("audio playlist more"), "Delete…"),
+        for (menu, rows) in [
+            (egui::Id::unique(("audio track more", id)), &["Rename", file_window::label(), "Remove"][..]),
+            (egui::Id::unique("audio playlist more"), &["Rename", "Delete…"][..]),
         ] {
             let ctx = egui::Context::default();
             let before = frame(&ctx, &show, &mut state, vec![], 0.0);
@@ -4028,7 +4031,7 @@ mod tests {
             for (label, _) in &before {
                 assert_eq!(labels.next(), Some(label.as_str()));
             }
-            assert_eq!(labels.collect::<Vec<_>>(), ["Rename", action]);
+            assert_eq!(labels.collect::<Vec<_>>(), rows);
         }
     }
 
@@ -5440,6 +5443,37 @@ mod tests {
                 assert!(seen.contains(&0) && seen.contains(&2) && seen.contains(&layouts), "{language:?}: {seen:?}");
             });
         }
+    }
+
+    #[test]
+    fn a_tracks_menu_shows_its_file() {
+        let show = show();
+        let mut state = HomeState { live_tab: 5, ..HomeState::default() };
+        let track = crate::audio::Track::of("/music/Walk In.wav".into());
+        let id = track.id;
+        state.audio.shown_mut().tracks = vec![track];
+        let ctx = egui::Context::default();
+        click(&ctx, &show, &mut state, egui::Id::unique(("audio track more", id)), vec2(0.0, 0.0));
+        let mut time = ctx.input(|input| input.time);
+        let mut step = |state: &mut HomeState, events| {
+            time += 0.1;
+            frame(&ctx, &show, state, events, time)
+        };
+        let menu = step(&mut state, vec![]);
+        let place = |words: &str| menu.iter().find(|(said, _)| said == words).unwrap_or_else(|| panic!("{menu:?}")).1;
+        let row = place(file_window::label());
+        assert!(place("Rename").center().y < row.center().y && row.center().y < place("Remove").center().y);
+        let press = |pressed| Event::PointerButton {
+            pos: row.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for events in [vec![Event::PointerMoved(row.center())], vec![press(true)], vec![press(false)]] {
+            step(&mut state, events);
+        }
+        assert_eq!(state.show_file_request, Some(Place::Track(id)));
+        assert_eq!(state.audio_request, None, "nothing plays for it");
     }
 
     #[test]

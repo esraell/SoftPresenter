@@ -147,7 +147,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   audience screen. Set to A Double-Click (Settings › Keys' Show a slide with), a click on a slide
   of the song, passage or presentation on screen still puts it on, but a click on a slide of
   anything else only picks it for Enter, and a double-click (both clicks on that slide) puts it
-  on; a double-click on the slide on screen does nothing more. A click on a verse of a playlist's Bible
+  on; a double-click on the slide on screen does nothing more. (In the Bible view every verse takes
+  two clicks: see [Page](#bible) below.) A click on a verse of a playlist's Bible
   passage not on screen looks it up and picks that verse (Enter puts that verse on), and a
   double-click puts it on. A click on a group an arrangement sings again picks it at that place
   in the order sung, where Enter puts it (and the outline is drawn); the arrangement's pills still
@@ -1057,7 +1058,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   with a ⋯ too. An item has **one menu**, the same from
   its row's ⋯, a right-click on the row, and the ⋯ (or a right-click) on its title bar over the
   slides: Add Slide and Presentation ▸ (its own menu) for a song or other presentation; Play on Announcements Layer
-  for a picture, a video or a media playlist; Fill from the Library for a placeholder, Open on the
+  for a picture, a video or a media playlist, then Show in Finder (Show in Folder) for a picture or a video; Fill from the Library for a placeholder, Open on the
   Bible Page for a passage, Rename for a header or a placeholder; the Version section once a
   theme has a version; Move Up, Move Down and Remove from Playlist; and for a song, Delete Song
   from Library… last. Items
@@ -1891,7 +1892,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   restart the list is in its usual order; it shows Command-D on the menu of the one Command-D
   copies, the song open in a library or the playlist's item open), Theme (a
   theme of its own, or
-  the songs theme), Transition (its own, or Usual: the one under the slides, named), Edit Words, and Delete… (a song made in the app goes to the Trash). In a library,
+  the songs theme), Transition (its own, or Usual: the one under the slides, named), Edit Words, and Delete… (a song made in the app goes to the Trash). After Export…, **Show in Finder** (on Windows and Linux Show in Folder)
+  opens the folder of the song's file with the file picked out; changes not written yet are written first. A
+  song that came from a text file and was never changed shows that file. The same row is in the right-click
+  menu of a song in the find box's list, and in the menus of a picture, a video (greyed while its file is
+  missing) and an audio track. For a file that has gone from its folder the folder is shown; with no folder either, a notice says so. It is
+  only in the window at the computer: no command, phone, paired program or assistant can ask for it. In a library,
   Export… and Delete… take the songs picked out with it when it is one of them, and so do Add to
   the playlist in front and Add to Playlist ▸, as dragging them does. Add to Playlist ▸ marks a
   playlist that has the song already ("Sunday · in it already"). From a playlist (an item's
@@ -2016,7 +2022,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the notice says so once however often it comes round. Next and the `sp audio next` command go
   round to the first track after the last whatever Loop says. The track rows are numbered, with
   a green play mark in place of the number for the track playing. The loaded track shows its
-  length when known. A click plays a track, a drag moves it, and its ⋯ has Rename and Remove
+  length when known. A click plays a track, a drag moves it, and its ⋯ has Rename, Show in Finder (Show in Folder) and Remove
   (`sp audio track move|rename|remove`; `sp audio playlist use|rename` for the Playlist row).
   Add tracks… is below the rows. Removing the track that is playing (or deleting its playlist)
   lets it play to its end, its name still shown; then, with Play through on, the playlist goes
@@ -2212,7 +2218,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   - **Show a slide with**, under Key layout and drawn the same way, is One Click or A
     Double-Click, with a line saying what the choice does ("A click on any slide puts it on
     screen." or "As in SoftProjector. Within the item already on screen, one click still
-    shows."). Until a half is clicked it follows the key layout: A Double-Click with Like
+    shows; on the Bible page it always takes two."). Until a half is clicked it follows the key layout: A Double-Click with Like
     SoftProjector, One Click with Standard. A half clicked, the one already lit too, is a choice
     that stays whatever the layout is set to later; it is kept with the preferences
     (`slide_click`, `one` or `double`, written only once chosen). Keys, the phone remote and
@@ -2454,9 +2460,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the passage's verses bright, the rest of the chapter dimmer, the verse on screen tinted orange
   and the verse picked for Enter in a well with a ring. A click on a verse that has a slide (any
   verse of the chapter, with a slide a verse; the passage, made into one slide) puts that slide
-  on screen, as a click on the slide does, and the passage stays as it is (set to A Double-Click
-  in Settings › Keys, while the passage isn't on screen a click picks the verse's slide for
-  Enter, a double-click puts it on, and the note at the page's foot says so); a click on a verse
+  on screen, as a click on the slide does, and the passage stays as it is. Set to A Double-Click
+  in Settings › Keys, a verse always takes two clicks, also while the passage is on screen: the
+  first picks it (the well and ring, beside the orange of the verse on screen), the second on the
+  same verse puts it on, however long after, while it is still the one picked. A click on another
+  verse only moves the ring, the click that brings the window to the front only picks, and two
+  clicks on the verse on screen do nothing more; the note at the page's foot says so. Slides, the
+  keypad and the lists take two clicks in the same way. A click on a verse
   with none looks that verse up (Shift: the passage from the verse clicked before) and picks it,
   without putting anything on screen. Only the verses in view are drawn, so the longest psalm
   costs no more than a short chapter. **Slides** shows the slides as the Bible theme draws them,

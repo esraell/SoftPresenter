@@ -928,6 +928,9 @@ pub(crate) fn item_menu(
         });
         end.hint(t("mediarow.at_the_end.hint", "What this video does when it reaches its end, wherever it plays"));
     }
+    let (file, look) = (crate::file_window::Place::of_media(item), crate::file_window::Look::Plate { ticks: true });
+    let missing = state.files.unavailable(&item.path) == Some(crate::media::Unavailable::Missing);
+    crate::file_window::row(ui, look, file, missing, &mut state.show_file_request);
     kit::menu_line(ui);
     // One place at a time, as a drag moves it: greyed at either end (and in a media playlist
     // that follows a folder, whose order is the folder's).
@@ -1148,11 +1151,15 @@ mod tests {
         let drawn = menu_frame(&ctx, &show, &mut state, 0, Vec::new(), &mut time);
         let y = |words: &str| drawn.iter().find(|(said, _)| said == words).unwrap_or_else(|| panic!("{words}")).1.y;
         assert!(y("Scaling") < y(set) && y(set) < y("Move Earlier"), "{drawn:?}");
+        // The row that shows its file is the last about the picture; a video input has no file.
+        let file = crate::file_window::label();
+        assert!(y(set) < y(file) && y(file) < y("Move Earlier"), "{drawn:?}");
         assert!(!drawn.iter().any(|(said, _)| said == stop), "{drawn:?}");
         // A video and a video input: neither entry.
         for index in [1, 2] {
             let drawn = menu_frame(&ctx, &show, &mut state, index, Vec::new(), &mut time);
             assert!(drawn.iter().any(|(said, _)| said == "Scaling"), "{drawn:?}");
+            assert_eq!(drawn.iter().any(|(said, _)| said == file), index == 1, "{index}: {drawn:?}");
             assert!(!drawn.iter().any(|(said, _)| said == set || said == stop), "{index}: {drawn:?}");
         }
         // Chosen, it asks for this picture.
@@ -1181,6 +1188,12 @@ mod tests {
         assert_eq!(state.backdrop_request.take(), Some(Request::Remove));
         click_row(&ctx, &show, &mut state, 3, set, &mut time);
         assert_eq!(state.backdrop_request.take(), Some(Request::Item(show.media()[3].id)));
+        // Its file is shown, and not while it is missing.
+        click_row(&ctx, &show, &mut state, 0, file, &mut time);
+        assert_eq!(state.show_file_request.take(), Some(crate::file_window::Place::Media(candle)));
+        state.files.no_picture(&show.media()[0].path, crate::media::Unavailable::Missing);
+        click_row(&ctx, &show, &mut state, 0, file, &mut time);
+        assert_eq!(state.show_file_request, None);
     }
 
     /// The Scaling menu of a new upright video has Scale to Fit ticked, and only that; a click on

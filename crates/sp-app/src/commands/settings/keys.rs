@@ -380,7 +380,7 @@ mod tests {
             (
                 "keys click double",
                 "Show a slide with a double-click, whatever the key layout.",
-                "Show a slide with: a double-click (one click within the item on screen), whatever the key layout.",
+                "Show a slide with: a double-click (one click within the item on screen, but not on the Bible page), whatever the key layout.",
             ),
         ] {
             let before = seen(&state);

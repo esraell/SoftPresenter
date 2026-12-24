@@ -1663,7 +1663,16 @@ fn draw_slides(
                 // What a plain click does, by Settings › Keys' Show a slide with: puts the slide on
                 // screen, picks it for Enter, or nothing more (`slide_click_does`).
                 let plain = response.clicked() && !(mods.command || mods.shift);
-                let does = plain.then(|| click_does(state, &response, live.is_some(), live == Some(index)));
+                // In the Bible view each verse takes two clicks when set to a double-click, on
+                // screen or not (`HomeState::verse_click_does`).
+                let verses = state.bible_view_now();
+                let does = plain.then(|| {
+                    if verses {
+                        state.verse_click_does(ui.ctx(), show, here, response.id, response.double_clicked())
+                    } else {
+                        click_does(state, &response, live.is_some(), live == Some(index))
+                    }
+                });
                 // A click on a slide takes over from one picked by the keys.
                 if response.clicked() {
                     state.picked = None;
@@ -1691,7 +1700,10 @@ fn draw_slides(
                             }
                             None => deck.show_slide(show, state, index, commands),
                         },
-                        Some(ClickDoes::Pick) => deck.pick_slide(show, state, here, entry.step, commands),
+                        Some(ClickDoes::Pick) => {
+                            deck.pick_slide(show, state, here, entry.step, commands);
+                            state.set_pick_clicked(verses);
+                        }
                         Some(ClickDoes::Nothing) | None => {}
                     }
                 }

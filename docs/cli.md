@@ -1911,7 +1911,7 @@ made in the window is, and Settings › Keys shows it at once.
 | `keys remove KEY` | A key added, out of the list (its ×). A row every layout lists can't be taken out: `keys set KEY nothing` makes it do nothing |
 | `keys reset` | Reset to Defaults: every row back to what the key layout gives it, and the keys added out |
 | `keys layout standard\|alternative` | The Key layout switch: `standard` (Esc and F1 clear everything, F2 to F6 one layer each) or `alternative`, the window's second layout (Esc and the full stop clear the slide; F5 shows, F2 adds to the playlist, F1 clears all). Every row does what the layout gives it; the keys added stay, each doing what it was set to. The layout already chosen changes nothing |
-| `keys click one\|double` | Show a slide with: one click on any slide, or a double-click (one click within the item already on screen). Chosen, it stays, whatever the layout is set to later; until then it follows the layout (a double-click with `alternative`) |
+| `keys click one\|double` | Show a slide with: one click on any slide, or a double-click (one click within the item already on screen; on the Bible page always two). Chosen, it stays, whatever the layout is set to later; until then it follows the layout (a double-click with `alternative`) |
 
     $ sp keys set esc clear_slide
     Esc does Clear Slide now (the layout's: Clear All).

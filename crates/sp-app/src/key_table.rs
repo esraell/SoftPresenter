@@ -938,8 +938,10 @@ impl KeyStyle {
 /// - `Double`: a click on a slide of the item on screen (any slide of the song or passage up)
 ///   puts it on screen, so the song is gone through with one click; a click on a slide of any
 ///   other item only picks it, for Enter, and a double-click (both clicks on that slide) puts it
-///   on screen. Keys, the phone remote and `sp` are the same either way. The verses of the remote
-///   page's Bible at a computer's width follow it (`slide_click` in the state's `app` part).
+///   on screen ([`slide_click_does`]). On the Bible page every verse takes two clicks, on screen
+///   or not ([`two_clicks_do`]). Keys, the phone remote and `sp` are the same either way. The
+///   verses of the remote page's Bible at a computer's width follow it by the same rule (`slide_click`
+///   in the state's `app` part).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlideClick {
     One,
@@ -980,6 +982,19 @@ pub fn slide_click_does(click: SlideClick, live_item: bool, double: bool, same: 
         SlideClick::Double if live_item && double && !same => ClickDoes::Pick,
         SlideClick::Double if live_item => ClickDoes::Show,
         SlideClick::Double if double && same => ClickDoes::Show,
+        SlideClick::Double => ClickDoes::Pick,
+    }
+}
+
+/// The same where the item on screen is no exception (the Bible page: the owner, 24 Dec): with
+/// `Double` the first click picks and the second, on the slide that click picked, puts it on
+/// screen, however long after. `picked` is whether an earlier click there picked this slide and
+/// it still is the one picked; `here_live` whether it is on screen, where a click adds nothing.
+pub fn two_clicks_do(click: SlideClick, picked: bool, here_live: bool) -> ClickDoes {
+    match click {
+        SlideClick::One => ClickDoes::Show,
+        SlideClick::Double if here_live => ClickDoes::Nothing,
+        SlideClick::Double if picked => ClickDoes::Show,
         SlideClick::Double => ClickDoes::Pick,
     }
 }
@@ -1320,6 +1335,22 @@ mod tests {
         let caps: Vec<String> = with_language(Language::English, || rows(false).iter().map(|key| key.cap()).collect());
         assert_eq!(caps, ["Esc", "Space", "\u{2192}", "\u{2190}", "Page Down", "Page Up", "Home", "End", "."]);
         assert_eq!((ShowKey::F7.cap(), ShowKey::F12.cap()), ("F7".to_owned(), "F12".to_owned()));
+    }
+
+    #[test]
+    fn on_the_bible_page_a_double_click_setting_always_takes_two_clicks() {
+        use ClickDoes::{Nothing, Pick, Show};
+        for (click, picked, here_live, does) in [
+            (SlideClick::One, false, false, Show),
+            (SlideClick::One, true, false, Show),
+            (SlideClick::One, false, true, Show),
+            (SlideClick::Double, false, false, Pick),
+            (SlideClick::Double, true, false, Show),
+            (SlideClick::Double, false, true, Nothing),
+            (SlideClick::Double, true, true, Nothing),
+        ] {
+            assert_eq!(two_clicks_do(click, picked, here_live), does, "{click:?} {picked} {here_live}");
+        }
     }
 
     #[test]

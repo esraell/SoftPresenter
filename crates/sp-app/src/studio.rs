@@ -16,6 +16,7 @@ use egui::{
 use sp_engine::{Command, Layer, Show, SlideRef};
 
 use crate::editor::EditDraft;
+use crate::file_window::{self, Look, Place};
 use crate::home::{HomeState, ThumbOf, matches_filter};
 use crate::i18n::{t, tf, tk, tn, ts};
 use crate::icons::{self, Icon};
@@ -5320,6 +5321,8 @@ pub fn song_menu(
         state.export_request = Some(crate::home::ExportRequest::Songs(songs_menu_acts_on(state, index, in_playlist)));
         ui.close();
     }
+    let file = Place::of_song(&state.song_keys, &state.song_files_given, index);
+    file_window::row(ui, Look::Buttons, file, false, &mut state.show_file_request);
     // Next on the last slide goes back to the first.
     let loops = show.presentations().get(index).is_some_and(|song| song.loops);
     if ui
@@ -5591,6 +5594,12 @@ pub fn item_menu(
         };
         let hint = t("left.item.announce.hint", "It goes round by itself over the slides until it is cleared");
         announce_button(ui, state, what, hint, empty.then_some(nothing_to_play()));
+        if let crate::announcements::Announce::Media(id) = what
+            && let Some(item) = show.media().iter().find(|item| item.id == id)
+        {
+            let missing = state.files.unavailable(&item.path) == Some(crate::media::Unavailable::Missing);
+            file_window::row(ui, Look::Buttons, Place::of_media(item), missing, &mut state.show_file_request);
+        }
         ui.separator();
     }
     version_section(ui, state, index);
@@ -10534,6 +10543,9 @@ pub mod tests {
         output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut drawn_words));
         output.drop_without_applying_deltas();
         assert!(drawn_words.iter().all(|words| !words.starts_with("Delete")), "{drawn_words:?}");
+        // Its file is shown from the row after Export…; a song with no file has no such row.
+        let export = drawn_words.iter().position(|words| words == "Export\u{2026}").expect("Export…");
+        assert_eq!(drawn_words[export + 1], file_window::label());
         // With no other playlist to add it to, a new one is offered straight away, not a
         // submenu with only New Playlist… in it.
         assert!(drawn_words.iter().any(|words| words == "Add to New Playlist\u{2026}"), "{drawn_words:?}");
@@ -10598,6 +10610,16 @@ pub mod tests {
         let media = drawn_words(&mut state, &show, 1);
         assert_eq!(media[0], "Play on Announcements Layer");
         assert!(!media.iter().any(|words| words == "Add Slide" || words == "Presentation"));
+        // Its file can be shown while the bin has it, and nothing can for what has none.
+        let shows_file = |said: &[String]| said.iter().any(|words| words == file_window::label());
+        assert!(!shows_file(&media), "not in the bin: {media:?}");
+        let mut with_picture = Show::new(show.presentations().to_vec());
+        with_picture.add_media(sp_model::MediaItem {
+            id: picture,
+            ..sp_model::MediaItem::new("Welcome.png".into(), "/m/Welcome.png".into())
+        });
+        let media = drawn_words(&mut state, &with_picture, 1);
+        assert_eq!(media[1], file_window::label(), "after the Announcements layer's row");
         let header = drawn_words(&mut state, &show, 2);
         assert_eq!(header, ["Rename", "Move Up", "Move Down", "Remove from Playlist"]);
         // With several picked, the clicked one among them, the menu acts on them all.
@@ -12386,6 +12408,7 @@ pub mod tests {
                     "THIS PICTURE",
                     "Scaling",
                     "Use as Backdrop",
+                    file_window::label(),
                     "Move Earlier",
                     "Move Later",
                     "Delete\u{2026}",
