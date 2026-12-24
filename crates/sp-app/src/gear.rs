@@ -6,8 +6,10 @@
 //!   `sp atem connect`), and each has its own off switch that keeps the address
 //!   (`sp mixer disconnect --yes`, `sp atem off`). With both off nothing here runs: no thread, no
 //!   timer, and [`Gear::tick`] asks for no wake.
-//! - **They come back with the app.** What was connected connects again as the app starts, and
-//!   mixer automations are on again if they were left on.
+//! - **They come back with the app, at the computer they were switched on at.** What was
+//!   connected connects again as the app starts, and mixer automations are on again if they were
+//!   left on. The names, rows and addresses are the library's, which may be synced to another
+//!   computer: there both stay off until somebody connects there ([`here`]).
 //! - **The switcher is only read** unless one of its own switches is turned on at the computer.
 //! - **The follow rule** ("camera 1 on program unmutes mic 1 and mutes the others") runs here,
 //!   from the mix effect's program source and never from tally: a switcher counts a keyer's fill
@@ -25,12 +27,15 @@
 //! - **One built-in rule, kept apart.** There is no general triggers table yet; when there is,
 //!   [`Gear::follow_program`] is what moves into it.
 
+pub mod here;
+
 use std::time::{Duration, Instant};
 
 use serde_json::{Value as Json, json};
 
 use crate::atem::{self, Atem};
 use crate::control::Reply;
+use crate::i18n::t;
 use crate::mixer::{self, Connection, Said};
 
 /// How often the two connections are asked what they heard, while either is open. Their threads
@@ -87,7 +92,25 @@ impl Gear {
         [self.mixer.unread.take(), self.atem.unread.take()].into_iter().flatten().collect()
     }
 
-    /// As the app starts: each connects if it was left connected.
+    /// What the notices say, once, of gear set up with this library that nobody has connected at
+    /// this computer.
+    pub fn take_elsewhere(&mut self) -> Vec<&'static str> {
+        let mixer = self.mixer.take_elsewhere().then(|| {
+            t(
+                "notices.mixer.not_here",
+                "This library has a mixer set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › Mixer.",
+            )
+        });
+        let atem = self.atem.take_elsewhere().then(|| {
+            t(
+                "notices.atem.not_here",
+                "This library has an ATEM set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › ATEM.",
+            )
+        });
+        mixer.into_iter().chain(atem).collect()
+    }
+
+    /// As the app starts: each connects if it was left connected at this computer.
     pub fn start(&mut self) {
         self.mixer.start();
         if let Err(problem) = self.atem.start() {
@@ -646,13 +669,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sp-gear-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let files = || (dir.join(mixer::store::FILE), dir.join(atem::FILE));
-        let open = || {
+        let open_at = |computer: &str| {
             let (mixer, atem) = files();
+            let computer = Some(computer.to_owned());
             Gear::with(
-                Connection::with(Some(mixer), timing(Duration::from_millis(300))),
-                Atem::new(Some(atem), Arc::new(|_: &str| {})),
+                Connection::at(Some(mixer), timing(Duration::from_millis(300)), computer.clone()),
+                Atem::at(Some(atem), Arc::new(|_: &str| {}), computer),
             )
         };
+        let open = || open_at("church");
         let desk = idle_desk();
         let atem = switcher::Fake::start(switcher::studio(1));
         {
@@ -666,10 +691,31 @@ mod tests {
             gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
             assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(1)));
         }
-        // The app starts again: both connect, the rule is on, and the next cut acts. The camera
-        // that was on program as it started changes nothing.
+        // The library synced to a computer in the office: the names and rows are there, and
+        // nothing touches the gear, there or at its next start, whatever is set there.
+        for (start, said) in [("the first", 2), ("the next", 0)] {
+            let mut gear = open_at("office");
+            assert_eq!(gear.take_elsewhere().len(), said, "{start}: told once");
+            gear.start();
+            assert_eq!(gear.tick().again, None, "{start}: nothing runs");
+            assert!(!gear.mixer.armed, "{start}: no rule acts");
+            assert_eq!(gear.mixer.settings.follow.len(), 3, "{start}: the camera rows are shared");
+            gear.mixer_command_here(&words("mixer name 1 Pastor")).expect("a name typed there");
+        }
+        // Connected there by somebody: connected, and its rules still wait to be switched on.
+        {
+            let mut gear = open_at("office");
+            gear.mixer_command_here(&words("mixer connect")).expect("the address is shared");
+            assert!(until(&mut gear, |gear| gear.mixer.holds()));
+            assert!(!gear.mixer.armed);
+            gear.mixer_command_here(&words("mixer disconnect --yes")).expect("off there");
+        }
+        // The church's computer starts again, whatever was switched at the office: both connect,
+        // the rule is on, and the next cut acts. The camera that was on program as it started
+        // changes nothing.
         {
             let mut gear = open();
+            assert!(gear.take_elsewhere().is_empty(), "switched on here");
             gear.start();
             assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(1)));
             a_while(&mut gear);

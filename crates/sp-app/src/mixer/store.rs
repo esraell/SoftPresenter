@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::Strip;
 use super::follow::Row;
 use super::guard::Switch;
+use crate::gear::here::{self, Here};
 use crate::whole_file::{self, Unread, What};
 
 /// The file's name in the data folder.
@@ -70,7 +71,9 @@ pub struct Settings {
     /// Its address on the studio's network, as typed (an IP address, or a `.local` name).
     pub address: String,
     pub port: u16,
-    /// Connects as the app starts, until someone disconnects.
+    /// Connects as the app starts, until someone disconnects. Of this computer alone, as
+    /// `automations` is: neither is in this file (`gear::here`).
+    #[serde(skip)]
     pub connect: bool,
     pub allow: Allow,
     /// The highest level sent, in dB.
@@ -86,7 +89,12 @@ pub struct Settings {
     pub follow: Vec<Row>,
     /// Mixer automations (the follow rule, and steps of macros and slides) were left on: they are
     /// on again as the app starts. Off until someone turns them on.
+    #[serde(skip)]
     pub automations: bool,
+    /// The mixer is set up, but nobody has connected or disconnected it at this computer: said
+    /// once in the notices.
+    #[serde(skip)]
+    pub elsewhere: bool,
 }
 
 impl Default for Settings {
@@ -103,6 +111,7 @@ impl Default for Settings {
             links: Vec::new(),
             follow: Vec::new(),
             automations: false,
+            elsewhere: false,
         }
     }
 }
@@ -133,20 +142,29 @@ pub fn file() -> Option<PathBuf> {
 }
 
 /// What was kept. Nothing kept, or a file that can't be read, is the default: not connecting, and
-/// nothing allowed. A file that can't be read is kept beside itself, and is the second given, for
+/// nothing allowed. Whether it connects and its rules act is what was switched on at `computer`
+/// (`gear::here`). A file that can't be read is kept beside itself, and is the second given, for
 /// the operator to be told (`whole_file`).
-pub fn load(path: Option<&Path>) -> (Settings, Option<Unread>) {
+pub fn load(path: Option<&Path>, computer: Option<&str>) -> (Settings, Option<Unread>) {
     let Some(path) = path else { return (Settings::default(), None) };
     let (settings, unread) = whole_file::read_or_default(path, What::Mixer, |text| {
         serde_json::from_str::<Settings>(text).map_err(|error| error.to_string())
     });
-    (settings.fit(), unread)
+    let mut settings = settings.fit();
+    let here = here::load(path, computer);
+    settings.elsewhere = here.is_none() && !settings.address.is_empty();
+    let here = here.unwrap_or_default();
+    (settings.connect, settings.automations) = (here.connect, here.automations);
+    (settings, unread)
 }
 
-/// Keeps the settings. The error is a sentence.
-pub fn save(path: Option<&Path>, settings: &Settings) -> Result<(), String> {
+/// Keeps the settings, and what is switched on at `computer`. The error is a sentence.
+pub fn save(path: Option<&Path>, settings: &Settings, computer: Option<&str>) -> Result<(), String> {
     let Some(path) = path else { return Ok(()) };
-    whole_file::save_now(path, What::Mixer, serde_json::to_string_pretty(settings).unwrap_or_default().as_bytes())
+    let json = serde_json::to_string_pretty(settings).unwrap_or_default();
+    let saved = whole_file::save_now(path, What::Mixer, json.as_bytes());
+    let here = Here { connect: settings.connect, automations: settings.automations };
+    saved.and(here::keep(path, What::Mixer, computer, here))
 }
 
 /// Whether an address is on the studio's own network: a private, loopback or link-local one.
@@ -232,17 +250,17 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join(FILE);
         std::fs::write(&path, "{ not json").expect("write");
-        let (settings, unread) = load(Some(&path));
+        let (settings, unread) = load(Some(&path), None);
         assert_eq!(settings, Settings::default());
         assert!(unread.is_some_and(|unread| unread.kept.is_ok()), "kept beside itself, and told");
         std::fs::write(&path, r#"{"ceiling_db": 40.0, "port": 0}"#).expect("write");
-        let fitted = load(Some(&path)).0;
+        let fitted = load(Some(&path), None).0;
         assert_eq!((fitted.ceiling_db, fitted.port), (0.0, 51325), "a ceiling above +10 dB isn't kept");
         let mut settings = Settings { address: "192.168.1.20".to_owned(), ..Settings::default() };
         settings.allow.mutes = true;
         settings.names.insert(Strip::Input(1), "Pastor".to_owned());
-        save(Some(&path), &settings).expect("save");
-        assert_eq!(load(Some(&path)), (settings, None));
+        save(Some(&path), &settings, Some("here")).expect("save");
+        assert_eq!(load(Some(&path), Some("here")), (settings, None));
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(text.contains("\"ch1\": \"Pastor\""), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -259,8 +277,8 @@ mod tests {
             FILE,
             What::Mixer,
             &good,
-            |path| load(Some(path)).1,
-            |path| save(Some(path), &Settings::default()).expect("saved"),
+            |path| load(Some(path), None).1,
+            |path| save(Some(path), &Settings::default(), None).expect("saved"),
         );
     }
 

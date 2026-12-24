@@ -851,8 +851,8 @@ pub mod tests {
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
             // The system's administrator is let in everywhere: nothing to check then.
             let shut = std::fs::read(&files[0].1).is_err();
-            let mixer = shut.then(|| crate::mixer::store::load(Some(&files[0].1)));
-            let atem = shut.then(|| crate::atem::load(Some(&files[1].1)));
+            let mixer = shut.then(|| crate::mixer::store::load(Some(&files[0].1), None));
+            let atem = shut.then(|| crate::atem::load(Some(&files[1].1), None));
             // The app is let in.
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
             for (_, path) in &files {
@@ -862,8 +862,8 @@ pub mod tests {
             assert!(mixer.address.is_empty() && atem.address.is_empty());
             assert_eq!((no_mixer_told, no_atem_told), (None, None), "said only in the log so far");
             let refused = [
-                crate::mixer::store::save(Some(&files[0].1), &mixer).expect_err("refused"),
-                crate::atem::save(Some(&files[1].1), &atem).expect_err("refused"),
+                crate::mixer::store::save(Some(&files[0].1), &mixer, None).expect_err("refused"),
+                crate::atem::save(Some(&files[1].1), &atem, None).expect_err("refused"),
             ];
             let unsaid = take_unsaid();
             for ((what, path), said) in files.iter().zip(&refused) {

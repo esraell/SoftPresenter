@@ -16527,12 +16527,14 @@ impl Drop for PretendDesk {
 /// it: nothing set up says so; once the app holds the desk's connection and has read it, the
 /// snapshot's `mixer` part lists the channels; one command mutes five channels together; the
 /// change comes to the device as the desk answers; and the rest of `mixer`, and `atem`, is
-/// refused to it. The connection comes back when the app starts again.
+/// refused to it. The connection comes back when the app starts again, and not at another
+/// computer with the same library.
 #[test]
 fn a_paired_device_mutes_the_sound_desk_through_the_app() {
     let Some(run) = Run::new("a_paired_device_mutes_the_sound_desk_through_the_app") else { return };
     let desk = PretendDesk::serve();
-    let copy = run.start(&[]);
+    let church = [("SOFTPRESENTER_COMPUTER_TEST", "church")];
+    let copy = run.start(&church);
     let none = copy.ok(&["mixer"]);
     assert!(none.text.starts_with("No mixer is set up."), "{}", none.text);
     assert_eq!(none.data["connected"], false, "{:?}", none.data);
@@ -16617,8 +16619,15 @@ fn a_paired_device_mutes_the_sound_desk_through_the_app() {
     drop(buttons);
     copy.quit().assert_clean(&run);
 
+    // The same library at another computer: the desk is left alone until somebody connects there.
+    let copy = run.start(&[("SOFTPRESENTER_COMPUTER_TEST", "office")]);
+    std::thread::sleep(Duration::from_secs(1));
+    let there = copy.ok(&["mixer"]);
+    assert_eq!(there.data["connected"], false, "{}", there.text);
+    copy.quit().assert_clean(&run);
+
     // Started again: the connection is back by itself, with what the desk has now.
-    let copy = run.start(&[]);
+    let copy = run.start(&church);
     wait_until(&run, "the desk is held again", Duration::from_secs(15), || {
         copy.ok(&["mixer"]).data["connected"] == true
     });

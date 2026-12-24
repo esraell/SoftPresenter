@@ -2228,7 +2228,7 @@ for a test on a real desk.
 | Command | Does |
 |---|---|
 | `mixer`, `mixer status` | Who holds the desk's connection, and each strip's mute and level as last read (each level with the desk's own value for it). JSON: `connected`, `holder`, `status`, `automations`, `channels` (`n`, `name`, `muted`, `level_db`), and `strips` (with `linked`, a stereo-linked pair's second), `allow`, `follow` |
-| `mixer connect [ADDRESS[:PORT]]` | Holds the desk's connection, now and at each start. An address on this network only; without one, the address kept |
+| `mixer connect [ADDRESS[:PORT]]` | Holds the desk's connection, now and at each start on this computer. An address on this network only; without one, the address kept |
 | `mixer disconnect --yes` | Lets the connection go for another program, and stays off. The address is kept |
 | `mixer mute STRIP…`, `mixer unmute STRIP…` | Mutes or unmutes one strip or several, together or not at all. A STRIP is an input's number (`1`) or `ch1`, `st1`, `usb`, `bt`, `fx1`, `main`, `out1`, `mg1`, `dca1`, or a name given with `mixer name`. The reply waits for the desk to say it has it, a little over a second at most: `Muted ch1.` (`data.confirmed` true), else `Sent the mute for ch1; the mixer hasn't confirmed it.` |
 | `mixer toggle STRIP` | The other way round, for a mute that has been read; sent as an explicit mute or unmute, and answered as they are |
@@ -2237,14 +2237,14 @@ for a test on a real desk.
 | `mixer softkey N [tap\|press\|release]`, `mixer scene N --yes` | A soft key; a scene recalled (it replaces the desk's gains and mutes, and can't be undone) |
 | `mixer allow mutes\|levels\|pan\|softkeys\|scenes\|masters on\|off` | What may be sent to the desk at all. Each is off until turned on |
 | `mixer ceiling [DB]` | The highest level ever sent to the desk, whoever asks: read, or set from -89 to 10. 0 dB unless set |
-| `mixer automation on\|off` | Whether rules may mute and unmute by themselves. Kept for the next start. Off stops them at once |
+| `mixer automation on\|off` | Whether rules may mute and unmute by themselves. Kept for the next start on this computer. Off stops them at once |
 | `mixer follow` | The follow rule's rows, and whether anything would be sent |
 | `mixer follow INPUT unmute CHANNEL… [mute CHANNEL…]` | When the switcher's INPUT goes on program, unmute these channels and mute those. Replaces that input's row |
 | `mixer follow INPUT off`, `mixer follow clear` | Takes one camera's row away, or all of them |
 | `mixer name STRIP [NAME]` | A strip's name, as buttons and pages show it (the desk's own names can't be read) |
 | `mixer link`, `mixer link STRIP [off]` | The stereo-linked pairs, set to match the desk (it can't be asked): `mixer link 7` for ch7+8, `mixer link out1` for out1+2. The desk answers and takes steps only for a pair's first, so a step for ch8 is sent to ch7, and status shows the pair as `ch7+8` |
 | `atem`, `atem status` | The switcher: its model and video standard, what is on program and preview, its keyers, streaming and recording, and its sound mixer |
-| `atem connect ADDRESS` | Connects to it, now and at each start. It is only read unless a kind of action is allowed |
+| `atem connect ADDRESS` | Connects to it, now and at each start on this computer. It is only read unless a kind of action is allowed |
 | `atem off`, `atem on` | Connects to nothing, with the address kept; connects again |
 | `atem disconnect` | Disconnects and forgets the address |
 | `atem check` | Whether its video standard and its keyer suit SoftPresenter's fill and key, and whether the sound sent with the fill goes into the program (only On does: the fill is keyed, never on program, so AFV never opens) |
@@ -2267,6 +2267,11 @@ refused with the reason when the switcher isn't connected or hasn't the input, k
 named. `cut`, `auto`, `program`, `preview` and `usk` may end with `me N` for a mix effect other
 than the first; a keyer's `N` is the first unless given. The reply says what was sent
 (`Sent to the ATEM: …`), without waiting for the switcher.
+
+The names, the camera rows, the addresses and what is allowed are kept with the library. Whether
+the mixer and the ATEM are connected, and whether the rules act, is kept for each computer: on
+another computer with the same library (a synced folder) both stay off until somebody connects
+there, and the notices say so once.
 
 The follow rule, for two cameras and three mics:
 

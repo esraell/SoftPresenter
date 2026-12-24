@@ -18805,6 +18805,10 @@ impl App {
                 // A settings file that couldn't be read was kept aside and the start went on with
                 // the usual settings: said once, in the language just set.
                 whole_file::tell(&mut running.home_state.notices, self.unread.drain(..));
+                // The studio's gear of a library synced from another computer is off here.
+                for said in self.gear.take_elsewhere() {
+                    running.home_state.notices.info(said);
+                }
                 // Song files that couldn't be read: listed, marked, and said once.
                 running.home_state.unreadable_songs = std::mem::take(&mut self.unreadable_songs);
                 if let Some(told) = load::unreadable_told(&running.home_state.unreadable_songs) {

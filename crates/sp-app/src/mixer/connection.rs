@@ -16,6 +16,8 @@ use super::guard::{self, Limiter, Origin, Refused, Rules};
 use super::store::{self, Settings};
 use super::worker::{self, By, BytesWaiting, Heard, Input, Job, Status, Target, Timing, Told, Wires};
 use super::{Action, Bus, Fader, Mixer, Param, State, Strip, Value, follow};
+use crate::gear::here::{self, Here};
+use crate::whole_file::What;
 
 /// Something to say in the window's notices.
 #[derive(Clone, Debug, PartialEq)]
@@ -56,6 +58,8 @@ impl Drop for Worker {
 /// The mixer, kept on the window's thread.
 pub struct Connection {
     file: Option<PathBuf>,
+    /// This computer, by which what is switched on here is kept (`gear::here`).
+    computer: Option<String>,
     /// The settings file, if it was there and couldn't be read: for the notices, once.
     pub unread: Option<crate::whole_file::Unread>,
     pub settings: Settings,
@@ -95,11 +99,18 @@ impl Connection {
     }
 
     pub fn with(file: Option<PathBuf>, timing: Timing) -> Connection {
-        let (settings, unread) = store::load(file.as_deref());
+        let computer = file.as_ref().and_then(|_| crate::mcp::this_computer());
+        Connection::at(file, timing, computer)
+    }
+
+    /// [`Connection::with`], at the computer named.
+    pub(crate) fn at(file: Option<PathBuf>, timing: Timing, computer: Option<String>) -> Connection {
+        let (settings, unread) = store::load(file.as_deref(), computer.as_deref());
         let encoder = super::mixer_for(&settings.model).unwrap_or_else(|| Box::new(super::cq::Cq::new()));
         let armed = settings.automations;
         Connection {
             file,
+            computer,
             unread,
             settings,
             status: Status::Off,
@@ -123,7 +134,20 @@ impl Connection {
         Connection::new(store::file())
     }
 
-    /// As the app starts: connects when it was left connected.
+    /// Whether the mixer is set up but was never connected or disconnected at this computer: said
+    /// the first time only, as from then on it is kept as off here.
+    pub fn take_elsewhere(&mut self) -> bool {
+        let elsewhere = std::mem::take(&mut self.settings.elsewhere);
+        if elsewhere && let Some(file) = &self.file {
+            let kept = here::keep(file, What::Mixer, self.computer.as_deref(), Here::default());
+            if let Err(problem) = kept {
+                crate::applog::problem("mixer", &problem);
+            }
+        }
+        elsewhere
+    }
+
+    /// As the app starts: connects when it was left connected at this computer.
     pub fn start(&mut self) {
         if self.settings.connect && !self.settings.address.is_empty() {
             let _ = self.open();
@@ -198,7 +222,7 @@ impl Connection {
     /// Keeps the settings. A problem saving is said in the log; that the file is not to be saved
     /// over (`whole_file::refuses`) in the notices too.
     pub fn save(&mut self) {
-        if let Err(problem) = store::save(self.file.as_deref(), &self.settings) {
+        if let Err(problem) = store::save(self.file.as_deref(), &self.settings, self.computer.as_deref()) {
             crate::applog::problem("mixer", &problem);
         }
     }

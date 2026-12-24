@@ -79,11 +79,11 @@ impl Kept {
     }
 }
 
-/// This computer, as a kept choice of Full control is tied to it: a hash of the operating
-/// system's own id for it (the Mac's hardware UUID, Windows's MachineGuid, Linux's machine-id),
+/// This computer, as a kept choice of Full control is tied to it, and what is switched on of the
+/// studio's gear (`gear::here`): a hash of the operating system's own id for it (the Mac's hardware UUID, Windows's MachineGuid, Linux's machine-id),
 /// never the id itself; `None` when none can be read. In a test copy,
 /// `SOFTPRESENTER_COMPUTER_TEST` stands in for the id (a second computer, in a test).
-fn this_computer() -> Option<String> {
+pub(crate) fn this_computer() -> Option<String> {
     use sha2::Digest;
     static READ: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     let id = crate::testing_aids::var("SOFTPRESENTER_COMPUTER_TEST").or_else(|| READ.get_or_init(system_id).clone())?;
