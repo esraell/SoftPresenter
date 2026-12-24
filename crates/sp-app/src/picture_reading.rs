@@ -1045,6 +1045,103 @@ fn ends_early<R: BufRead + Seek>(source: &mut R) -> std::io::Result<bool> {
     }
 }
 
+/// How much of a file's end is looked through for the mark that ends its picture, which may have other
+/// things after it.
+const FILE_END: u64 = 16 * 1024;
+
+/// How many zeros at a file's end say that it may not be filled yet: some copiers give a file its full
+/// length first. A good picture can end so too (a BMP that is black at its top).
+const EMPTY_END: u64 = 16;
+
+/// Whether a picture's file surely goes as far as the picture does. One that doesn't may still be a good
+/// one (a JPEG with no end mark), or of a kind that doesn't say (a TIFF); or its copying has stood still.
+/// Only the file's heads and its last few kilobytes are read; not for the app's main thread all the same.
+pub fn surely_whole(path: &Path) -> std::io::Result<bool> {
+    match reaches_its_end(&mut std::io::BufReader::new(Answering::open(path)?)) {
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+        said => said,
+    }
+}
+
+/// [`surely_whole`] of a file open at its start. A file that ends too soon may be said by that error.
+fn reaches_its_end<R: BufRead + Seek>(source: &mut R) -> std::io::Result<bool> {
+    let length = source.seek(SeekFrom::End(0))?;
+    source.seek(SeekFrom::Start(0))?;
+    let mut start = [0; 12];
+    source.read_exact(&mut start)?;
+    let four = |at: usize| [start[at], start[at + 1], start[at + 2], start[at + 3]];
+    let little = |at: usize| u64::from(u32::from_le_bytes(four(at)));
+    // Asked of the kinds that say their length, which a file not filled yet has already.
+    source.seek(SeekFrom::Start(length.saturating_sub(EMPTY_END)))?;
+    let mut end = Vec::new();
+    source.read_to_end(&mut end)?;
+    let filled = end.iter().any(|byte| *byte != 0);
+    match &start {
+        [0x89, b'P', b'N', b'G', ..] => Ok(filled && !ends_early(source)?),
+        [0xFF, 0xD8, 0xFF, ..] => jpeg_ends(source, length),
+        [b'G', b'I', b'F', b'8', ..] => {
+            source.seek(SeekFrom::Start(length.saturating_sub(FILE_END)))?;
+            let mut end = Vec::new();
+            source.read_to_end(&mut end)?;
+            // (The last part of a picture ends with a zero, and the file with this. Zeros may follow.)
+            let last = end.iter().rposition(|byte| *byte != 0);
+            Ok(last.is_some_and(|last| end[..=last].ends_with(&[0, b';'])))
+        }
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P'] => Ok(filled && little(4) + 8 <= length),
+        [b'B', b'M', ..] => Ok(filled && (1..=length).contains(&little(2))),
+        // HEIC, AVIF and JPEG 2000: parts one after the other, each with its length.
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] | [_, _, _, _, b'j', b'P', b' ', b' ', ..] => {
+            let mut at = 0u64;
+            for _ in 0..1000 {
+                if at >= length {
+                    return Ok(filled && at == length);
+                }
+                source.seek(SeekFrom::Start(at))?;
+                let (mut head, mut long) = ([0; 8], [0; 8]);
+                source.read_exact(&mut head)?;
+                let size = match u64::from(u32::from_be_bytes([head[0], head[1], head[2], head[3]])) {
+                    1 => {
+                        source.read_exact(&mut long)?;
+                        u64::from_be_bytes(long)
+                    }
+                    size => size,
+                };
+                // (None: it goes to the end of the file, wherever that is.)
+                if size < 8 {
+                    return Ok(false);
+                }
+                at = at.saturating_add(size);
+            }
+            Ok(false)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Whether a JPEG's end mark is there, after its picture has begun: the small picture some have in their
+/// head has an end mark of its own.
+fn jpeg_ends<R: BufRead + Seek>(source: &mut R, length: u64) -> std::io::Result<bool> {
+    let (mut at, mut parts) = (2, 0);
+    loop {
+        source.seek(SeekFrom::Start(at))?;
+        let mut head = [0; 4];
+        source.read_exact(&mut head)?;
+        parts += 1;
+        match head {
+            [0xFF, 0xDA, ..] => break,
+            _ if parts > 1000 => return Ok(false),
+            // (Any number of these may come before a mark.)
+            [0xFF, 0xFF, ..] => at += 1,
+            [0xFF, _, high, low] => at += 2 + u64::from(u16::from_be_bytes([high, low])),
+            _ => return Ok(false),
+        }
+    }
+    source.seek(SeekFrom::Start(at.max(length.saturating_sub(FILE_END))))?;
+    let mut end = Vec::new();
+    source.read_to_end(&mut end)?;
+    Ok(end.windows(2).any(|two| two == [0xFF, 0xD9]))
+}
+
 /// Whether a file is cut so short ([`cut_short`]) that not one row of its picture is there. A Mac's own
 /// reader gives an empty picture for one, and says that nothing is wrong.
 pub fn holds_nothing(path: &Path) -> bool {

@@ -628,6 +628,8 @@ struct Worker {
     /// library's own, and that reading.
     doubted: BTreeMap<PathBuf, (Instant, bool, f64)>,
     sure_after: Duration,
+    /// The pictures whose files don't say that they are whole, as they were when they were looked at.
+    maybe_part: HashMap<PathBuf, Stamp>,
     /// What was found and isn't yet told, of the new and of the library's own.
     untold: [Vec<(PathBuf, What)>; 2],
     /// The library's own videos rest for as long as each took.
@@ -1019,7 +1021,17 @@ impl Worker {
     /// Waits until a picture's file has stopped changing, says how it is then, and looks whether it is
     /// cut short, which one still being copied is as well. One that can't be read for now (its drive or
     /// share went, or another program has it to itself) is looked at again, and what was said of it stays.
+    ///
+    /// Of one that doesn't say it is whole, nothing is marked, as it may be: but its copying may only
+    /// stand still, so its size and time are looked at again, ever less often ([`next_look`]).
     fn look_at_picture(&mut self, job: Job, stamp: Stamp) {
+        if self.maybe_part.get(&job.path) == Some(&stamp) {
+            // (It was read anew: whoever read it hears how the file is.)
+            if job.tries == 0 {
+                self.say(Found::Quiet(job.path.clone(), stamp));
+            }
+            return self.look_again(job);
+        }
         let still = job.copied.is_some_and(|copied| copied.stamp == stamp && copied.still_for(PICTURE_STILL));
         if !still && fresh(&job.path) {
             return self.still_copied(job, stamp, None, false);
@@ -1028,8 +1040,29 @@ impl Worker {
             true => crate::picture_reading::cut_short(&job.path),
             false => Ok(false),
         };
-        let Ok(cut) = cut else { return self.look_again(job) };
+        let looked = match cut {
+            Ok(true) => Ok((true, true)),
+            Ok(false) => crate::picture_reading::surely_whole(&job.path).map(|whole| (false, whole)),
+            Err(error) => Err(error),
+        };
+        let Ok((cut, says)) = looked else { return self.look_again(job) };
         self.say(Found::Quiet(job.path.clone(), stamp));
+        if says {
+            self.maybe_part.remove(&job.path);
+        } else {
+            self.maybe_part.insert(job.path.clone(), stamp);
+            // (Not one of the library's own any more, which wait for a playing video: it costs nothing.)
+            let (path, copied) = (job.path.clone(), None);
+            self.look_again(Job {
+                path,
+                library: false,
+                asked: false,
+                answered: true,
+                unsure: false,
+                tries: 0,
+                copied,
+            });
+        }
         let before = self.kept.remove(&job.path);
         if !cut {
             self.changed |= before.is_some();
@@ -1307,6 +1340,7 @@ impl Checks {
                 later: Vec::new(),
                 doubted: BTreeMap::new(),
                 sure_after: SURE_AFTER,
+                maybe_part: HashMap::new(),
                 untold: Default::default(),
                 rest: None,
             }
@@ -1907,6 +1941,7 @@ mod tests {
                 later: Vec::new(),
                 doubted: BTreeMap::new(),
                 sure_after: Duration::from_millis(300),
+                maybe_part: HashMap::new(),
                 untold: Default::default(),
                 rest: None,
             };
@@ -2613,7 +2648,7 @@ mod tests {
         let found = run.until(|found| matches!(found, Found::Video { .. }));
         let quiet = Found::Quiet(picture.clone(), Stamp::of(&picture).unwrap());
         assert_eq!(found, [quiet, found_good(&picture)]);
-        // Any other kind says when it is quiet, and nothing else.
+        // Any other kind says when it is quiet, and nothing else, whatever is in it.
         let photo = old_file(&dir, "photo.jpg");
         run.new_file(&photo);
         let quiet = Found::Quiet(photo.clone(), Stamp::of(&photo).unwrap());
@@ -2627,7 +2662,8 @@ mod tests {
     #[test]
     fn a_new_picture_is_read_as_soon_as_its_file_is_quiet() {
         let dir = folder("quiet-picture");
-        let photo = old_file(&dir, "photo.jpg");
+        let photo = dir.join("photo.jpg");
+        std::fs::write(&photo, a_jpeg()).unwrap();
         let (mut worker, _flags, _asks, found) = Run::worker(tools(|_, _| plays(), 9.0), None);
         worker.take(Ask::New(vec![photo.clone()]));
         let before = Instant::now();
@@ -2639,6 +2675,99 @@ mod tests {
         let quiet = Found::Quiet(photo.clone(), Stamp::of(&photo).unwrap());
         assert_eq!(found.try_iter().collect::<Vec<_>>(), [quiet]);
         assert!(worker.later.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn a_jpeg() -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        let colours = |x: u32, y: u32| image::Rgb([x as u8, y as u8, (x * y) as u8]);
+        image::RgbImage::from_fn(200, 100, colours).write_to(&mut bytes, image::ImageFormat::Jpeg).unwrap();
+        bytes.into_inner()
+    }
+
+    /// The looks at a picture's file until it is quiet, and no further, each made at once.
+    fn quiet_at_last(worker: &mut Worker, found: &Receiver<Found>) -> Vec<Found> {
+        for _ in 0..4 {
+            let job = worker.new.pop_front().or_else(|| worker.later.pop().map(|(_, job)| job));
+            let mut job = job.expect("it is looked at again");
+            if let Some(copied) = &mut job.copied {
+                copied.since -= PICTURE_STILL;
+            }
+            worker.look(job);
+            let said: Vec<Found> = found.try_iter().collect();
+            if !said.is_empty() {
+                return said;
+            }
+        }
+        panic!("it never is");
+    }
+
+    /// Half a JPEG whose copying stood still, and then went on: it is said to be quiet each time, so it is
+    /// read again, and is looked at no more once it is whole.
+    #[test]
+    fn a_jpeg_whose_copying_stood_still_is_read_again_when_it_went_on() {
+        let dir = folder("half-jpeg");
+        let photo = dir.join("photo.jpg");
+        let whole = a_jpeg();
+        std::fs::write(&photo, &whole[..whole.len() / 2]).unwrap();
+        let (mut worker, _flags, _asks, found) = Run::worker(tools(|_, _| plays(), 9.0), None);
+        worker.take(Ask::New(vec![photo.clone()]));
+        let quiet = |photo: &Path| [Found::Quiet(photo.to_owned(), Stamp::of(photo).unwrap())];
+        assert_eq!(quiet_at_last(&mut worker, &found), quiet(&photo), "and nothing else is said of it");
+        // Nothing has changed: nothing is said.
+        let (_, job) = worker.later.pop().expect("it is looked at again");
+        worker.look(job);
+        assert_eq!(found.try_iter().count(), 0);
+        std::fs::write(&photo, &whole).unwrap();
+        assert_eq!(quiet_at_last(&mut worker, &found), quiet(&photo));
+        assert!(worker.later.is_empty() && worker.maybe_part.is_empty(), "whole: it is let be");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The same of a PNG given its full length first, which has no sign of being cut short.
+    #[test]
+    fn a_png_not_filled_yet_is_read_again_when_it_is() {
+        let dir = folder("unfilled-png");
+        let photo = dir.join("photo.png");
+        image::RgbImage::from_fn(200, 100, |x, y| image::Rgb([x as u8, y as u8, (x * y) as u8])).save(&photo).unwrap();
+        let whole = std::fs::read(&photo).unwrap();
+        let mut unfilled = whole.clone();
+        unfilled[whole.len() / 2..].fill(0);
+        std::fs::write(&photo, &unfilled).unwrap();
+        // (Its length stays the same: only its time says that it changed.)
+        let before = SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(&photo).unwrap().set_modified(before).unwrap();
+        let (mut worker, _flags, _asks, found) = Run::worker(tools(|_, _| plays(), 9.0), None);
+        worker.take(Ask::New(vec![photo.clone()]));
+        assert_eq!(quiet_at_last(&mut worker, &found).len(), 1);
+        assert_eq!(worker.later.len(), 1, "it is looked at again");
+        std::fs::write(&photo, &whole).unwrap();
+        let quiet = Found::Quiet(photo.clone(), Stamp::of(&photo).unwrap());
+        assert_eq!(quiet_at_last(&mut worker, &found), [quiet]);
+        assert!(worker.later.is_empty() && worker.maybe_part.is_empty(), "whole: it is let be");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One that stays broken is said to be quiet once, so it isn't read again, and is let be in the end,
+    /// though its own time is ahead of now, as that of a file from a computer with a wrong clock.
+    #[test]
+    fn a_broken_jpeg_is_not_read_again_and_is_let_be() {
+        let dir = folder("broken-jpeg");
+        let photo = dir.join("photo.jpg");
+        let whole = a_jpeg();
+        std::fs::write(&photo, &whole[..whole.len() / 2]).unwrap();
+        let ahead = SystemTime::now() + Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(&photo).unwrap().set_modified(ahead).unwrap();
+        let (mut worker, _flags, _asks, found) = Run::worker(tools(|_, _| plays(), 9.0), None);
+        worker.take(Ask::New(vec![photo.clone()]));
+        assert_eq!(quiet_at_last(&mut worker, &found).len(), 1);
+        let mut looks = 0;
+        while let Some((_, job)) = worker.later.pop() {
+            worker.look(job);
+            looks += 1;
+            assert!(looks <= TRIES, "it never ends");
+        }
+        assert_eq!((looks, found.try_iter().count()), (TRIES, 0));
         let _ = std::fs::remove_dir_all(dir);
     }
 
