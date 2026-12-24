@@ -296,9 +296,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     lists go back only for the church connected now.
   - **Settings › About › Go back to the last version, Go Back…** says which version, what stays
     and what doesn't, then puts the version before in (no older than 1.0.1). The songs and
-    settings stay as they are; settings the earlier version doesn't know come back when it is
-    updated again, from the copy made before going back. A switch puts them back as they were
-    before the update too. The program is the one kept from the last update (the running version
+    settings stay as they are; what the earlier version doesn't know comes back when it is
+    updated again, from the copy made before going back: only the fields a newer version added
+    (`ADDED` in `safety_copy.rs`), so what was cleared meanwhile stays cleared, and a screen sent
+    to another display meanwhile gets neither its part nor its format back. A switch puts them
+    back as they were before the update too. The program is the one kept from the last update (the running version
     and the one before it are kept, where the disk has 1 GB free), or else its release's,
     downloaded; either way with every check an update goes through. The version gone back from is
     offered again, saying so, and goes in only when asked. The Linux package shows the command

@@ -1,0 +1,89 @@
+# What 1.0.2 saves of the user's work (9479a035f): each type, or each kind of one, with its fields.
+# It drops every other field of these as it saves. Never changed: a field a later version adds is
+# named in `ADDED` (safety_copy.rs), and tests.rs fails until it is.
+sp-app/src/audio.rs Library: playlists current shuffle through looping crossfade
+sp-app/src/audio.rs Playlist: id name tracks
+sp-app/src/audio.rs Track: id name path
+sp-app/src/backdrop.rs Backdrop: id file name item fit keep
+sp-app/src/key_table.rs KeyTable: style changed added
+sp-app/src/libraries.rs File: format version libraries
+sp-app/src/libraries.rs Library: id name songs
+sp-app/src/macros.rs Macro: id name color actions on_startup
+sp-app/src/media.rs Entry: id path fit fit_by_shape looping video followed sample
+sp-app/src/media.rs List: entries ndi playlists
+sp-app/src/media.rs NdiEntry: id position settings fit name
+sp-app/src/media.rs Own: file off seconds video_seconds
+sp-app/src/media.rs Playlist: id name files folder sample seconds own
+sp-app/src/messages.rs Message: id name text dismiss_after look quick
+sp-app/src/props.rs Prop: id name slide auto_clear
+sp-app/src/screens.rs DeckLinkOut: device id mode keyer
+sp-app/src/screens.rs File: format version screens
+sp-app/src/screens.rs Look: slides media props messages announcements voxlive color mask see_through key_of
+sp-app/src/screens.rs Screen: id name output kind stage_layout look theme sound rate on
+sp-app/src/service.rs File: format version services
+sp-app/src/service.rs HistoryEntry: passage at numbering
+sp-app/src/service.rs Item.Song: key title show_with
+sp-app/src/service.rs Item.Header: name
+sp-app/src/service.rs Item.Media: id name
+sp-app/src/service.rs Item.MediaPlaylist: id name
+sp-app/src/service.rs Item.Placeholder: name
+sp-app/src/service.rs Prefs: dissolve dissolve_time transition media_transition columns slide_size slide_view ndi_name ndi_on service_height stage_off copyright_show ccli_licence start_audience_off continuous updates_daily end_mark start_with setup_done church_languages bible_lists_hidden bible_rows_open bible_view bible_books bible_language playlist_in_front song_order keys_on_buttons quick_help media_rows video_level keys slide_click screens_details edit_backdrop language interface_size recent_fonts own_songs backdrop
+sp-app/src/service.rs SavedPassage: lookup numbering rows show_verse_numbers break_on_new_verse display_translation reference_style show_with
+sp-app/src/service.rs SavedRow: bible verse reference
+sp-app/src/service.rs Service: name items uids origin
+sp-app/src/service.rs ServiceOrigin: source key made keeps_repeats date newer removed
+sp-app/src/service.rs Services: list current
+sp-app/src/service.rs ShowWith: version keep
+sp-app/src/timers.rs Kind.Countdown: seconds
+sp-app/src/timers.rs Kind.CountdownTo: hour minute second
+sp-app/src/timers.rs Kind.Elapsed: start end
+sp-app/src/timers.rs Timer: id name kind allow_overrun
+sp-model/src/action.rs ShowAction.Clear: what
+sp-model/src/action.rs ShowAction.Message: id show
+sp-model/src/action.rs ShowAction.Prop: id show
+sp-model/src/action.rs ShowAction.Timer: id act
+sp-model/src/action.rs ShowAction.Audience: on
+sp-model/src/action.rs ShowAction.Song: key
+sp-model/src/action.rs ShowAction.Media: id
+sp-model/src/action.rs ShowAction.Announce: what
+sp-model/src/action.rs ShowAction.Version: id keep
+sp-model/src/build.rs Build: effect direction seconds delay on_click by_paragraph
+sp-model/src/format.rs File: format version lyrics_references_checked presentation
+sp-model/src/link.rs ClockFormat: hours seconds
+sp-model/src/link.rs TextLink.Clock: format
+sp-model/src/link.rs TextLink.Timer: id format
+sp-model/src/link.rs TextLink.NextSlide: songs bible
+sp-model/src/link.rs TextLink.Notes: lines
+sp-model/src/spans.rs SpanStyle: font_family size weight italic underline strike fill
+sp-model/src/spans.rs TextSpan: start end style
+sp-model/src/theme.rs BoxStyle: role name rect font_family weight italic size min_size fill background background_gradient align outline_width outline_color shadow shadow_look valign caps underline strike scaling line_transform line_height letter_spacing margins line_fill list scroll paragraph_spacing baseline gradient
+sp-model/src/theme.rs EndLook: mark size colour place under
+sp-model/src/theme.rs Gradient: kind to angle
+sp-model/src/theme.rs LineFill: on color full_width
+sp-model/src/theme.rs Shadow: color opacity angle offset blur
+sp-model/src/theme.rs SlideRect: x y w h
+sp-model/src/theme.rs TextStyle: font_family size weight italic fill align outline_width outline_color shadow shadow_look valign caps underline strike scaling line_transform line_height letter_spacing margins line_fill list scroll paragraph_spacing baseline gradient
+sp-model/src/theme.rs Theme: id name templates background background_picture background_picture_name versions end_look
+sp-model/src/theme.rs ThemeFileOut: format version theme
+sp-model/src/theme.rs ThemeTemplate: id name boxes objects in_front songs bible free_form
+sp-model/src/theme.rs ThemeVersion: id name templates
+sp-model/src/transition.rs Transition: kind direction seconds
+sp-model/src/types.rs Arrangement: id name groups auto
+sp-model/src/types.rs CatalogOrigin: source key language second text_hash made_hash added newer gone
+sp-model/src/types.rs Copyright: artist author publisher year ccli_song
+sp-model/src/types.rs Group: id name color slides
+sp-model/src/types.rs NdiMedia: source muted
+sp-model/src/types.rs Object: id name role frame rotation opacity hidden locked fill gradient stroke shadow flip_h flip_v build_in build_out link shows kind
+sp-model/src/types.rs ObjectKind.Text: text style spans
+sp-model/src/types.rs ObjectKind.Shape: shape corner
+sp-model/src/types.rs ObjectKind.Image: file file_name fit
+sp-model/src/types.rs ObjectKind.Web: url
+sp-model/src/types.rs ObjectKind.Ndi: source scaling quality sound
+sp-model/src/types.rs ObjectKind.Mirror: scaling
+sp-model/src/types.rs ObjectKind.Screen: screen corner label
+sp-model/src/types.rs Presentation: id title groups copyright theme arrangements arrangement loops transition catalog
+sp-model/src/types.rs Rgba: r g b a
+sp-model/src/types.rs Slide: id objects label notes enabled template transition actions macros hot_key advance check
+sp-model/src/types.rs StageShows: timer timer_format hours_24 seconds lines songs bible
+sp-model/src/types.rs StrokeLook: width color
+sp-model/src/types.rs VideoSettings: end_action starts_at ends_at
