@@ -63,6 +63,10 @@ const MACHINE: &str = "the drawing graphics' own";
 /// Where an FFmpeg program is: in the app, then where Homebrew and others put it. An app opened
 /// from the Finder isn't given the shell's search path, so the places are named in full.
 pub fn tool(name: &str) -> Option<PathBuf> {
+    // Testing aid: SOFTPRESENTER_HIDE_FFMPEG=1 behaves as on a computer without FFmpeg.
+    if crate::testing_aid("SOFTPRESENTER_HIDE_FFMPEG").is_some() {
+        return None;
+    }
     places(name).into_iter().find(|place| place.is_file())
 }
 
@@ -148,7 +152,7 @@ fn shown_name(path: &Path) -> String {
 
 fn missing(path: &Path) -> String {
     format!(
-        "{}: this video needs FFmpeg to play, and FFmpeg isn't on this computer. MP4 and MOV videos play without it.",
+        "{}: this video needs FFmpeg to play, and FFmpeg isn't on this computer. Most MP4 and MOV videos play without it.",
         shown_name(path)
     )
 }
@@ -2436,6 +2440,7 @@ impl Direct {
         let looping = self.looping;
         let (clock_v, stop_v, ended_v) = (clock.clone(), stop.clone(), ended.clone());
         let on_hardware = self.hardware.is_some();
+        let name = shown_name(&self.path);
         let first = self.first.clone();
         // The run's first picture is out: its sound may start (see `sound_may_start`).
         let (picture_out, began) = (Arc::new(AtomicBool::new(false)), Instant::now());
@@ -2471,7 +2476,7 @@ impl Direct {
                         }
                         let first = if said.is_empty() { "it could not decode the video".to_owned() } else { said };
                         if let Ok(mut problem) = problem.lock() {
-                            *problem = Some(format!("FFmpeg could not play the video: {first}"));
+                            *problem = Some(format!("{name}: FFmpeg could not play the video: {first}"));
                         }
                     }
                     if let Some(limit) = limit.filter(|_| shown > 0) {
@@ -3211,7 +3216,12 @@ impl Player {
 
     /// True once its first picture has come, or it is known that none will (it has a problem).
     pub fn ready(&self) -> bool {
-        self.first.get().is_some() || self.problem().is_some()
+        self.gave_picture() || self.problem().is_some()
+    }
+
+    /// Whether its first picture has come.
+    pub fn gave_picture(&self) -> bool {
+        self.first.get().is_some()
     }
 
     pub fn frames(&self) -> Frames {

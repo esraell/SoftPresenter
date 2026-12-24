@@ -3945,6 +3945,214 @@ fn as_said_here(words: &str) -> String {
     }
 }
 
+/// Makes a file with the FFmpeg the app finds, from these arguments; `false`, said, when this
+/// computer has none, or one that can't make it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // Only the Mac's tests may use it.
+fn made_with_ffmpeg(what: &str, file: &Path, args: &[&str]) -> bool {
+    let Some(ffmpeg) = sp_video::ffmpeg_program() else {
+        say_skipped(what, "FFmpeg isn't on this computer");
+        return false;
+    };
+    let made = Command::new(ffmpeg).args(["-v", "error", "-y"]).args(args).arg(file).stdin(Stdio::null()).status();
+    let made = made.is_ok_and(|status| status.success());
+    if !made {
+        say_skipped(what, &format!("this computer's FFmpeg can't make {}", file.display()));
+    }
+    made
+}
+
+/// Waits until the bin has read its videos' stills.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // Only the Mac's tests may use it.
+fn bin_read(run: &Run) {
+    let began = Instant::now();
+    while !run.log().contains("read the bin's") {
+        assert!(began.elapsed() < Duration::from_secs(30), "the bin never read its videos' stills{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// On a Mac without FFmpeg, a video the system's player turns out not to play (its file spoiled
+/// after the bin read it) is opened once, not again each time the screens are brought up to date,
+/// and a media playlist goes on from it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_video_the_system_cannot_play_is_tried_once_where_there_is_no_ffmpeg() {
+    let name = "a_video_the_system_cannot_play_is_tried_once_where_there_is_no_ffmpeg";
+    let Some(run) = Run::new(name) else { return };
+    let video = run.file("Spoiled.mp4");
+    let gray = ["-f", "lavfi", "-i", "color=c=gray:s=640x360:r=30:d=2", "-pix_fmt", "yuv420p", "-c:v", "libx264"];
+    if !made_with_ffmpeg(name, &video, &gray) {
+        return;
+    }
+    let picture = run.file("Blue.png");
+    write_png(&picture, [30, 90, 200]);
+    // Testing aid: SOFTPRESENTER_HIDE_FFMPEG behaves as on a computer without FFmpeg.
+    let copy = run.start(&[("SOFTPRESENTER_HIDE_FFMPEG", "1")]);
+    copy.ok(&["media", "add", &video.to_string_lossy(), &picture.to_string_lossy()]);
+    bin_read(&run);
+    std::fs::write(&video, "not a video at all").expect("junk");
+    copy.ok(&["song", "new", "Alpha", "--words", "Alpha one\n\nAlpha two"]);
+    let opened = || run.log().matches("[video] opening ").count();
+    let told = || copy.ok(&["notices"]).data.to_string().contains("Spoiled.mp4");
+    let _ = copy.sp(&["media", "show", "spoiled"]);
+    wait_until(&run, "the operator told of the video", Duration::from_secs(10), told);
+    // The screens brought up to date four times over: slides, and a message.
+    for change in [&["go", "Alpha", "1"][..], &["next"], &["message", "show", "--text", "Parking"], &["clear", "slide"]]
+    {
+        copy.ok(change);
+        std::thread::sleep(Duration::from_millis(700));
+    }
+    assert_eq!(opened(), 1, "a video that can't be played was opened again{}", run.context());
+    copy.ok(&["clear", "media"]);
+
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "spoiled", "blue", "to", "Loop"]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    copy.wait_for("the playlist to go on from it", Duration::from_secs(20), |status| status["media"] == "Blue.png");
+    copy.quit().assert_clean(&run);
+}
+
+/// A video in a MOV that the system has no decoder for (it says it is ready, reports no failure, its
+/// clock runs, and no picture comes): lossless video, which no Mac's own player decodes.
+#[cfg(target_os = "macos")]
+fn undecodable_mov(run: &Run, what: &str) -> Option<PathBuf> {
+    let video = run.file("Undecodable.mov");
+    let bars = ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=4", "-pix_fmt", "yuv420p", "-c:v", "ffv1"];
+    made_with_ffmpeg(what, &video, &bars).then_some(video)
+}
+
+/// On a Mac, a video in an MP4 or MOV that the system says it can't play on this computer is played
+/// with FFmpeg from its start, looping and lined up in a media playlist too, and stayed black before.
+/// One it can play stays with the system's player.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_video_the_system_has_no_decoder_for_is_played_with_ffmpeg() {
+    let name = "a_video_the_system_has_no_decoder_for_is_played_with_ffmpeg";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = undecodable_mov(&run, name) else { return };
+    let good = run.file("Good.mp4");
+    let gray = ["-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=4", "-pix_fmt", "yuv420p", "-c:v", "libx264"];
+    if !made_with_ffmpeg(name, &good, &gray) {
+        return;
+    }
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video.to_string_lossy(), &good.to_string_lossy()]);
+    bin_read(&run);
+    copy.ok(&["media", "show", "undecodable"]);
+    wait_for_log(&run, 0, "FFmpeg plays Undecodable.mov instead", Duration::from_secs(5));
+    std::thread::sleep(Duration::from_secs(3));
+    copy.ok(&["clear", "media"]);
+    wait_until(&run, "its pictures counted", Duration::from_secs(5), || {
+        pictures_shown(&run.log(), "Undecodable.mov").is_some()
+    });
+    let shown = pictures_shown(&run.log(), "Undecodable.mov");
+    assert!(shown > Some(30), "the screens showed {shown:?} of its pictures{}", run.context());
+
+    copy.ok(&["media", "show", "good"]);
+    wait_for_log(&run, 0, "opened Good.mp4 with the system's player", Duration::from_secs(5));
+    std::thread::sleep(Duration::from_secs(1));
+    copy.ok(&["clear", "media"]);
+    assert!(!run.log().contains("FFmpeg plays Good.mp4"), "one the system plays went to FFmpeg{}", run.context());
+    let notices = copy.ok(&["notices"]).data.to_string();
+    assert!(!notices.contains("decodable") && !notices.contains("Good"), "a notice: {notices}{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A video the system says it can play, and gives no picture of, goes to FFmpeg once it has played for
+/// as long as a first picture is waited for; shown again, FFmpeg plays it at once.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_video_that_plays_on_with_no_picture_goes_to_ffmpeg_and_is_remembered() {
+    let name = "a_video_that_plays_on_with_no_picture_goes_to_ffmpeg_and_is_remembered";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = undecodable_mov(&run, name) else { return };
+    // Testing aids: SOFTPRESENTER_SYSTEM_SAYS_PLAYS takes the system to say it can play it, and
+    // SOFTPRESENTER_VIDEO_WAIT waits 2 s for a first picture, not 10.
+    let copy = run.start(&[("SOFTPRESENTER_SYSTEM_SAYS_PLAYS", "1"), ("SOFTPRESENTER_VIDEO_WAIT", "2000")]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    bin_read(&run);
+    let opened = || run.log().matches("opened Undecodable.mov with the system's player").count();
+    let fallen = || run.log().matches("Undecodable.mov with FFmpeg instead").count();
+    copy.ok(&["media", "show", "undecodable"]);
+    wait_until(&run, "FFmpeg to take over", Duration::from_secs(10), || fallen() == 1);
+    assert!(run.log().contains("it gave no picture in 2 seconds"), "why isn't said{}", run.context());
+    std::thread::sleep(Duration::from_secs(3));
+    copy.ok(&["clear", "media"]);
+    copy.ok(&["media", "show", "undecodable"]);
+    std::thread::sleep(Duration::from_secs(4));
+    copy.ok(&["clear", "media"]);
+    assert_eq!((opened(), fallen()), (1, 1), "it went back to the system's player{}", run.context());
+    let shown = pictures_shown(&run.log(), "Undecodable.mov");
+    assert!(shown > Some(60), "shown again, the screens showed {shown:?} of its pictures{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// One FFmpeg can't play either is refused once, naming it, and not tried in turns by the two: whether
+/// the system says at once that it can't play it, or gives no picture though it said it could.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_video_neither_player_gives_a_picture_of_is_refused_once() {
+    let name = "a_video_neither_player_gives_a_picture_of_is_refused_once";
+    for says_plays in [None, Some(("SOFTPRESENTER_SYSTEM_SAYS_PLAYS", "1"))] {
+        let Some(run) = Run::new(name) else { return };
+        let Some(video) = undecodable_mov(&run, name) else { return };
+        let mut aids = vec![("SOFTPRESENTER_VIDEO_WAIT", "2000")];
+        aids.extend(says_plays);
+        let copy = run.start(&aids);
+        copy.ok(&["media", "add", &video.to_string_lossy()]);
+        bin_read(&run);
+        // Once the bin has read it, its pictures are said to be coded in a way nobody knows.
+        let mut bytes = std::fs::read(&video).expect("the video");
+        let coded: Vec<usize> =
+            bytes.windows(4).enumerate().filter(|(_, four)| four == b"FFV1").map(|(at, _)| at).collect();
+        assert!(!coded.is_empty(), "the file doesn't name its codec");
+        for at in coded {
+            bytes[at..at + 4].copy_from_slice(b"XXXX");
+        }
+        std::fs::write(&video, bytes).expect("written");
+        let _ = copy.sp(&["media", "show", "undecodable"]);
+        wait_until(&run, "the operator told of it", Duration::from_secs(10), || {
+            copy.ok(&["notices"]).data.to_string().contains("Undecodable.mov")
+        });
+        std::thread::sleep(Duration::from_secs(4));
+        let opened = run.log().matches("[video] opening ").count();
+        assert_eq!(opened, 1, "{says_plays:?}: opened again{}", run.context());
+        let turns = run.log().matches("with FFmpeg instead").count();
+        assert!(turns <= 1, "{says_plays:?}: tried in turns{}", run.context());
+        copy.quit().assert_clean(&run);
+    }
+}
+
+/// A file whose first picture comes late (its pictures begin a second and a half into its sound), and
+/// one with sound and no pictures, stay with the system's player.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_late_first_picture_or_none_in_the_file_leaves_the_systems_player_be() {
+    let name = "a_late_first_picture_or_none_in_the_file_leaves_the_systems_player_be";
+    let Some(run) = Run::new(name) else { return };
+    let (late, sound) = (run.file("Late.mp4"), run.file("Sound.mp4"));
+    let tone = ["-f", "lavfi", "-i", "sine=d=6"];
+    let bars = ["-itsoffset", "1.5", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=4"];
+    let coded = ["-pix_fmt", "yuv420p", "-c:v", "libx264", "-c:a", "aac"];
+    if !made_with_ffmpeg(name, &late, &[&tone[..], &bars, &coded].concat())
+        || !made_with_ffmpeg(name, &sound, &[&tone[..], &["-c:a", "aac"]].concat())
+    {
+        return;
+    }
+    // Testing aid: SOFTPRESENTER_VIDEO_WAIT waits 3 s for a first picture, not 10.
+    let copy = run.start(&[("SOFTPRESENTER_VIDEO_WAIT", "3000")]);
+    copy.ok(&["media", "add", &late.to_string_lossy(), &sound.to_string_lossy()]);
+    for shown in ["late", "sound"] {
+        let _ = copy.sp(&["media", "show", shown]);
+        std::thread::sleep(Duration::from_secs(5));
+        copy.ok(&["clear", "media"]);
+    }
+    let log = run.log();
+    assert_eq!(log.matches("with the system's player").count(), 2, "both opened by it{}", run.context());
+    assert!(!log.contains("with FFmpeg instead") && !log.contains("FFmpeg plays"), "FFmpeg{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// How many of a video's pictures the screens showed, as the log's last line of its pace says.
 fn pictures_shown(log: &str, file: &str) -> Option<u64> {
     let line = log.lines().rev().find(|line| line.contains(&format!("{file} at ")) && line.contains(" shown, "))?;

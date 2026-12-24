@@ -7161,8 +7161,16 @@ impl App {
                         self.refresh_output();
                     }
                     Err(problem) => {
-                        running.home_state.notices.trouble(problem);
+                        // Refused, as one FFmpeg can't play is: not opened again while it stays up,
+                        // and a playing media playlist goes on from it (`tick_media_cycle`), which
+                        // comes back to it every round: said once.
+                        self.video_refused = Some(id);
                         running.home_state.video_live = None;
+                        if in_playlist {
+                            running.home_state.notices.lasting_trouble(problem);
+                        } else {
+                            running.home_state.notices.trouble(problem);
+                        }
                     }
                 }
                 return Some(Instant::now() + Duration::from_millis(100));

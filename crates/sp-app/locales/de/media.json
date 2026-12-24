@@ -72,7 +72,7 @@
   "media.nothing_to_play": "Diese Medienliste enthält nichts zum Abspielen",
   "media.no_place": "Auf diesem Computer wurde kein Ort zum Speichern der Einstellungen gefunden.",
   "media.not_saved": "Die Liste der Medien konnte nicht gespeichert werden: {error}",
-  "media.ffmpeg.mac": "MP4- und MOV-Videos laufen auch ohne.",
+  "media.ffmpeg.mac": "Die meisten MP4- und MOV-Videos laufen auch ohne.",
   "media.ffmpeg.windows": "Lege ffmpeg.exe in denselben Ordner wie das Programm.",
   "media.ffmpeg.linux": "Installiere FFmpeg (zum Beispiel: sudo apt install ffmpeg).",
   "media.ffmpeg.fetching": "SoftPresenter lädt es gerade herunter ({size}).",

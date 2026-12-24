@@ -874,7 +874,7 @@ pub fn ffmpeg_advice() -> String {
             &[("size", &crate::ffmpeg_fetch::planned_size())],
         )
     } else if cfg!(target_os = "macos") {
-        t("media.ffmpeg.mac", "MP4 and MOV videos play without it.").to_owned()
+        t("media.ffmpeg.mac", "Most MP4 and MOV videos play without it.").to_owned()
     } else if cfg!(windows) {
         t("media.ffmpeg.windows", "Put ffmpeg.exe in the same folder as the program.").to_owned()
     } else {

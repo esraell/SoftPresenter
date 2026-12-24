@@ -45,7 +45,7 @@
   "media.ffmpeg.fetch.cut_short": "файл завантажився не повністю",
   "media.ffmpeg.fetch.unpacked": "не вдалося розпакувати файл ({error})",
   "media.ffmpeg.fetch.no_thread": "не вдалося почати ({error})",
-  "media.ffmpeg.mac": "Відео MP4 і MOV відтворюються й без нього.",
+  "media.ffmpeg.mac": "Більшість відео MP4 і MOV відтворюються й без нього.",
   "media.ffmpeg.windows": "Покладіть ffmpeg.exe у ту саму папку, де й програма.",
   "media.fold": "Сховати смугу медіа",
   "media.follow": "Стежити за папкою…",

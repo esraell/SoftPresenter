@@ -72,7 +72,7 @@
   "media.nothing_to_play": "В этом медиасписке нечего воспроизводить",
   "media.no_place": "Не удалось найти, где хранить настройки на этом компьютере.",
   "media.not_saved": "Не удалось сохранить список медиа: {error}",
-  "media.ffmpeg.mac": "Видео MP4 и MOV воспроизводятся без него.",
+  "media.ffmpeg.mac": "Большинство видео MP4 и MOV воспроизводятся без него.",
   "media.ffmpeg.windows": "Положите ffmpeg.exe в ту же папку, где программа.",
   "media.ffmpeg.linux": "Установите FFmpeg (например: sudo apt install ffmpeg).",
   "media.ffmpeg.fetching": "SoftPresenter сейчас его скачивает ({size}).",

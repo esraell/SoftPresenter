@@ -125,6 +125,34 @@ fn nominal_fps(asset: &AVAsset) -> f64 {
     }
 }
 
+/// Whether the system can play the file's pictures: its own answer for the first video track (an
+/// AV1 video on a Mac without a decoder for it, VP9 in an MP4, DNxHD in a MOV…), never a list of
+/// formats, as it differs from one Mac to the next. `None` with no video track.
+///
+/// It has to be asked: of such a file the player says that it is ready and reports no failure, its
+/// clock runs, and no picture ever comes (or, H.264 in 10 bits on an Intel Mac, broken ones do).
+fn pictures_play(asset: &AVAsset) -> Option<bool> {
+    // SAFETY: reads a static the framework defines.
+    let video = unsafe { AVMediaTypeVideo }?;
+    // The same synchronous reading of the header as `smaller_size`.
+    #[allow(deprecated)]
+    // SAFETY: plain getters on live objects.
+    unsafe {
+        asset.tracksWithMediaType(video).firstObject().map(|track| track.isPlayable())
+    }
+}
+
+/// The system's own answer to whether it can play a video's pictures (see [`pictures_play`]). It
+/// reads the file, and may wait on the system: never on the main thread.
+pub fn plays(path: &Path) -> Option<bool> {
+    let url = NSURL::fileURLWithPath(&NSString::from_str(file_text(path).ok()?));
+    objc2::rc::autoreleasepool(|_| {
+        // SAFETY: a valid file URL and no options; an asset may be made and read on any thread.
+        let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
+        pictures_play(&asset)
+    })
+}
+
 /// Whether the file has a sound track: the same synchronous reading of the header as
 /// `smaller_size`.
 fn has_sound(asset: &AVAsset) -> bool {
@@ -188,6 +216,8 @@ pub struct Loaded {
     length: Option<f64>,
     /// Whether it has a sound track (see [`output`]).
     has_sound: bool,
+    /// Whether the system can play its pictures (see [`pictures_play`]).
+    pictures: Option<bool>,
     /// Its file's name, for the log.
     name: String,
     /// How long reading it took.
@@ -206,10 +236,19 @@ impl Loaded {
         let zero_copy = !track_may_carry_alpha(&asset);
         let fps = nominal_fps(&asset);
         let has_sound = has_sound(&asset);
+        // Testing aid: SOFTPRESENTER_SYSTEM_SAYS_PLAYS=1 takes the system's player to say of every
+        // video that it can play it.
+        let says_so = crate::testing_aid("SOFTPRESENTER_SYSTEM_SAYS_PLAYS").is_some();
+        let pictures = pictures_play(&asset).map(|plays| plays || says_so);
         // SAFETY: a plain getter on a live asset, whose header has been read just above.
         let length = seconds(unsafe { asset.duration() }).filter(|seconds| *seconds > 0.0);
         let name = shown_name(Path::new(text));
-        Loaded { asset, smaller, zero_copy, fps, length, has_sound, name, took: began.elapsed() }
+        Loaded { asset, smaller, zero_copy, fps, length, has_sound, pictures, name, took: began.elapsed() }
+    }
+
+    /// Whether the system says it can't play its pictures: FFmpeg plays the file then.
+    pub fn cant_play(&self) -> bool {
+        self.pictures == Some(false)
     }
 
     /// Whether the file has sound: then its player is made only once the sound's output is seen
@@ -325,6 +364,13 @@ pub struct Player {
     zero_copy: Arc<AtomicBool>,
     /// A picture taken for the GPU that couldn't be made a texture, kept for the next copy.
     parked: Arc<Mutex<Option<Parked>>>,
+    /// Set as the first picture is taken from the output, by whichever thread takes it.
+    given: Arc<AtomicBool>,
+    /// While none has been: how long it has played so. `None` with no pictures in the file, and once
+    /// one has come.
+    no_picture: Option<crate::gate::NoPicture>,
+    /// It played for the limit with no picture (see [`Player::gave_none`]).
+    gave_none: Option<Duration>,
     /// Its pictures a second, and how they reach the screens (see [`crate::pace`]).
     fps: f64,
     pace: Arc<crate::pace::Pace>,
@@ -467,7 +513,7 @@ impl Player {
     /// The error is a sentence for the operator.
     pub fn finish(loaded: Loaded, pace: Arc<crate::pace::Pace>) -> Result<Player, String> {
         let mtm = MainThreadMarker::new().ok_or("Videos can only be opened on the main thread.")?;
-        let Loaded { asset, smaller, zero_copy, fps, length, has_sound, name, .. } = loaded;
+        let Loaded { asset, smaller, zero_copy, fps, length, has_sound, pictures, name, .. } = loaded;
         // SAFETY: a live asset, its tracks loaded; the item is made on the main thread, as it
         // must be. Made from this asset (not the file's address, which would make another), so
         // what is read of its tracks below and by the sound's tap is there already.
@@ -519,6 +565,9 @@ impl Player {
             halved: Arc::default(),
             zero_copy,
             parked: Arc::default(),
+            given: Arc::default(),
+            no_picture: pictures.map(|_| crate::gate::NoPicture::default()),
+            gave_none: None,
             fps,
             pace,
             looping: false,
@@ -542,8 +591,20 @@ impl Player {
             parked: self.parked.clone(),
             pace: self.pace.clone(),
             again: Arc::default(),
+            given: self.given.clone(),
             range: self.range.clone(),
         }
+    }
+
+    /// Whether the system has decoded a picture of it: one was taken, or one waits to be (with no
+    /// screen on, none is taken). Asking takes none.
+    pub fn gave_picture(&self) -> bool {
+        if self.given.load(Ordering::Relaxed) {
+            return true;
+        }
+        let host = i64::try_from(CVGetCurrentHostTime()).unwrap_or(i64::MAX);
+        // SAFETY: a video output may be asked from any thread; these are plain values.
+        unsafe { self.output.hasNewPixelBufferForItemTime(self.output.itemTimeForMachAbsoluteTime(host)) }
     }
 
     /// Its pictures a second, as the file says (0 when it doesn't).
@@ -681,8 +742,43 @@ impl Player {
         self.gate.ended()
     }
 
-    /// Why the video can't play, once the system has tried and failed.
+    /// Whether it played for as long as a first picture is waited for without giving one, though the
+    /// system said it could play it and reported no failure.
+    pub fn gave_none(&self) -> bool {
+        self.gave_none.is_some()
+    }
+
+    /// Looks whether a first picture has come, while none has.
+    fn look_for_a_picture(&mut self) {
+        if self.no_picture.is_none() || self.gave_none.is_some() {
+            return;
+        }
+        if self.gave_picture() {
+            self.given.store(true, Ordering::Relaxed);
+            self.no_picture = None;
+            return;
+        }
+        let (plays, position) = (self.gate.playing(), self.position());
+        // One shorter than the wait is over before it: nearly all of it is enough.
+        let (start, end) = self.range.lock().unwrap_or_else(std::sync::PoisonError::into_inner).bounds(self.duration());
+        let most = end.map_or(f64::MAX, |end| (end - start) * 0.9).clamp(1.0, 3600.0);
+        let limit = crate::open_limit().min(Duration::from_secs_f64(most));
+        if self.no_picture.as_mut().is_some_and(|none| none.look(plays, position, Instant::now(), limit)) {
+            self.gave_none = Some(limit);
+            // Its sound isn't heard beside that of the player that takes its place.
+            self.pause();
+        }
+    }
+
+    /// Why the video can't play, once the system has tried and failed, or has played on without
+    /// giving a picture.
     pub fn problem(&self) -> Option<String> {
+        if let Some(limit) = self.gave_none {
+            return Some(format!(
+                "The video could not be played: it gave no picture in {} seconds.",
+                limit.as_secs_f64().round().max(1.0)
+            ));
+        }
         // SAFETY: plain getters on a live object.
         unsafe {
             (self.item.status() == AVPlayerItemStatus::Failed).then(|| {
@@ -700,6 +796,7 @@ impl Player {
         if let Some(wait) = self.wait_for_output() {
             return wait;
         }
+        self.look_for_a_picture();
         let Some(duration) = self.duration() else {
             return Duration::from_millis(100);
         };
@@ -755,6 +852,8 @@ pub struct Frames {
     pace: Arc<crate::pace::Pace>,
     /// The picture for now is to be given once more though it isn't new (see `lend_again`).
     again: Arc<AtomicBool>,
+    /// Shared with the player, for [`Player::gave_picture`].
+    given: Arc<AtomicBool>,
     range: Arc<Mutex<crate::PlaybackRange>>,
 }
 
@@ -863,6 +962,7 @@ impl Frames {
         // SAFETY: as above; the pointer is to a CMTime of this frame's, which the call fills with
         // the time in the video the picture is to be shown at, and is not kept.
         let buffer = unsafe { self.output.copyPixelBufferForItemTime_itemTimeForDisplay(time, &raw mut shown_at) }?;
+        self.given.store(true, Ordering::Relaxed);
         // As late as the time asked for is past the picture's own.
         let when = seconds(shown_at).zip(seconds(time)).map(|(at, asked)| {
             let late = Duration::from_secs_f64((asked - at).max(0.0));
