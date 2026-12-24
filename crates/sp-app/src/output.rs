@@ -722,7 +722,10 @@ const UNDRAWN_PAUSE: Duration = Duration::from_millis(16);
 
 /// How long a window that was refused a picture to draw into waits before it is asked again, and
 /// how many times it is: a slide that was cleared would stay on the room's screen until the
-/// next is shown, and so would the window's X.
+/// next is shown, and so would the window's X. After those it is asked now and then
+/// ([`GIVEN_UP_AGAIN_AFTER`]), as its display or the graphics driver may be back. A minimised
+/// window, or one on a display switched off, can't be told apart where the system doesn't say it
+/// is covered: should it be refused each time, it is asked that seldom.
 const OWED_AGAIN_AFTER: Duration = Duration::from_millis(100);
 const OWED_TRIES: u8 = 5;
 
@@ -750,13 +753,12 @@ impl Owed {
             // The tries stay counted: what the window answers once its picture comes, or
             // doesn't, is heard as any other answer.
             Err(NotShown::Late) => self.owe(now),
-            Err(NotShown::TimedOut | NotShown::SetUp) if self.tries < OWED_TRIES => {
+            Err(NotShown::TimedOut | NotShown::SetUp) => {
                 self.owe(now);
-                self.tries += 1;
-                self.again_at = Some(now + OWED_AGAIN_AFTER);
+                let quick = self.tries < OWED_TRIES;
+                self.tries += u8::from(quick);
+                self.again_at = Some(now + if quick { OWED_AGAIN_AFTER } else { GIVEN_UP_AGAIN_AFTER });
             }
-            // (With its tries used up it is asked again with the next picture.)
-            Err(NotShown::TimedOut | NotShown::SetUp) => (self.since, self.again_at) = (None, None),
         }
     }
 
@@ -3778,10 +3780,6 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
         let polled = Instant::now();
         let _ = output.device.poll(wgpu::PollType::Poll);
         output.held.since(Part::Poll, For::Nothing, polled);
-        // A window refused a picture to draw into a moment ago is asked again.
-        if output.owed_again_in().is_some_and(|due| due.is_zero()) {
-            output.show_windows_again();
-        }
         // What the operator has asked for meanwhile comes first: it is drawn below, in place
         // of a picture that was due to be drawn again.
         let waiting = match rx.try_recv() {
@@ -3790,8 +3788,12 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             Err(TryRecvError::Disconnected) => return,
         };
         // A picture the GPU was too slow with a moment ago is drawn again when its time comes,
-        // whatever else the thread is waiting for.
+        // whatever else the thread is waiting for; so is a window asked again that was refused a
+        // picture to draw into.
         if waiting.is_none() {
+            if output.owed_again_in().is_some_and(|due| due.is_zero()) {
+                output.show_windows_again();
+            }
             output.draw_again_if_due();
         }
         // While a fade is under way, look for messages without waiting, so it keeps moving (a
@@ -8079,9 +8081,9 @@ mod tests {
     use super::*;
 
     /// Refused at once, with no wait that ran out before it, a window is owed its picture all the
-    /// same: it is asked again a moment later, a few times, and not in a loop after that.
+    /// same: it is asked again a moment later, a few times, and then now and then until it shows it.
     #[test]
-    fn a_window_refused_its_picture_is_owed_it_and_asked_again_a_few_times() {
+    fn a_window_refused_its_picture_is_owed_it_and_asked_again() {
         for why in [NotShown::TimedOut, NotShown::SetUp] {
             let now = Instant::now();
             let mut owed = Owed::default();
@@ -8090,8 +8092,10 @@ mod tests {
                 assert_eq!((owed.since, owed.again_at), (Some(now), Some(now + OWED_AGAIN_AFTER)), "{why:?}");
                 assert!(!owed.may_try(now) && owed.may_try(now + OWED_AGAIN_AFTER));
             }
-            owed.hear(Err(why), now);
-            assert_eq!((owed.since, owed.again_at), (None, None), "{why:?}");
+            for _ in 0..300 {
+                owed.hear(Err(why), now);
+                assert_eq!((owed.since, owed.again_at), (Some(now), Some(now + GIVEN_UP_AGAIN_AFTER)), "{why:?}");
+            }
             // The next picture painted gets its own tries; shown, nothing is owed.
             owed.anew();
             owed.hear(Err(why), now);
@@ -8102,7 +8106,7 @@ mod tests {
     }
 
     /// Late alone, a window waits for its thread, with no time set. Late before each time the
-    /// system gives up, it still counts its tries, so it isn't asked for ever.
+    /// system gives up, it still counts its tries, so it isn't asked in a loop.
     #[test]
     fn a_late_window_waits_for_its_thread_and_keeps_its_tries() {
         let now = Instant::now();
@@ -8116,7 +8120,7 @@ mod tests {
             assert_eq!(owed, Owed { since: Some(now), tries, again_at: None });
         }
         owed.hear(Err(NotShown::TimedOut), now);
-        assert_eq!((owed.since, owed.again_at), (None, None));
+        assert_eq!((owed.since, owed.again_at), (Some(now), Some(now + GIVEN_UP_AGAIN_AFTER)));
     }
 
     /// The system says when a covered window is uncovered, and it is drawn, or owed its picture, then.

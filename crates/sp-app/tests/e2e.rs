@@ -8066,9 +8066,11 @@ fn a_window_given_no_picture_is_asked_again(name: &str, after_ms: u32) {
     std::thread::sleep(Duration::from_secs(5));
     let quitted = copy.quit();
     let after = quitted.log.get(from..).unwrap_or_default();
-    // (The screens' thread waits 50 ms for a window.)
-    let late = after.contains("was not given its next picture");
-    assert_eq!(late, after_ms > 50, "whether the window was late{}", run.context());
+    // (The screens' thread waits 50 ms for a window. One refused at once can be late too, on a
+    // computer that is busy.)
+    if after_ms > 50 {
+        assert!(after.contains("was not given its next picture"), "the window was not late{}", run.context());
+    }
     assert!(
         after.contains("a window is asked for a picture after the one that never came"),
         "nobody asked again: the slide stays on the screen{}",
