@@ -251,7 +251,7 @@ function fixState() {
   state.propsOn = state.propsOn.filter(id => byId(DOC.props, id));
   if (state.ann && !state.ann.remote && !(state.ann.song ? songById(state.ann.song) : annMedia())) state.ann = null;
   const t = state.edit.target;
-  if (t && t.type === 'slide' && !songById(t.songId)) state.edit.target = { type: 'slide', songId: DOC.songs[0].id, k: 0 };
+  if (t && t.type === 'slide' && !songById(t.songId)) state.edit.target = DOC.songs[0] ? { type: 'slide', songId: DOC.songs[0].id, k: 0 } : null;
   if (t && t.type === 'prop' && !byId(DOC.props, t.id)) state.edit.target = { type: 'prop', id: (DOC.props[0] || {}).id };
   if (t && t.type === 'layout' && !byId(DOC.stageLayouts, t.id)) state.edit.target = { type: 'layout', id: DOC.stageLayouts[0].id };
   if (!byId(DOC.themes, state.themeSel.theme)) state.themeSel = { theme: DOC.mainTheme, tpl: null };

@@ -219,7 +219,7 @@ const remoteChangeSaid = (args, seen) => remoteChange(args, seen).then(r => { if
 function emptyDoc() {      // never through clear(): only reads go to the app until someone presses something
   Object.assign(state, { live: null, on: null, mediaOn: null, mediaPl: null, propsOn: [], message: null, ann: null, vox: null, cue: null, heldDeck: null, heldBible: null }); undoStack = []; redoStack = [];
   Object.assign(DOC, { songs: [], libraries: [], playlists: [{ id: 'rpl:', name: 'Connecting…', items: [] }], media: [], mediaPlaylists: [], timers: [], messages: [], props: [], macros: [], audio: [], versions: [], groups: [], screens: [] });      // nothing of the sample shows on the real page
-  state.src = { type: 'pl', id: 'rpl:' }; state.openItem = null; REMOTE.lined = false; REMOTE.last = undefined; REMOTE.frontName = undefined; state.mode = 'show'; state.mediaView = null; state.picked = { deck: null, set: [] }; state.songPick = []; state.mediaPick = []; state.itemPick = [];
+  state.src = { type: 'pl', id: 'rpl:' }; state.openItem = null; REMOTE.lined = false; REMOTE.last = undefined; REMOTE.frontName = undefined; state.mode = 'show'; state.edit.target = null; state.mediaView = null; state.picked = { deck: null, set: [] }; state.songPick = []; state.mediaPick = []; state.itemPick = [];
   NOTES.length = 0;
 }
 const TEST_PATTERNS = { ColorBars: 'bars', Grid: 'grid', White: 'white' };
