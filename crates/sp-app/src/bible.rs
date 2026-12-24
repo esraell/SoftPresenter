@@ -1467,10 +1467,10 @@ impl ThemeChoice<'_> {
 
 /// What the Options panel previews: the first slide of the passage showing (or of a sample of
 /// two verses when none is), its last slide when it has more than one, and how many it has.
-/// A picture not drawn yet is `None`.
+/// A picture not drawn yet is `None`; with each, whether its words don't fit their box.
 pub struct SlidesPreview {
-    pub first: Option<egui::TextureId>,
-    pub last: Option<egui::TextureId>,
+    pub first: Option<(egui::TextureId, bool)>,
+    pub last: Option<(egui::TextureId, bool)>,
     pub count: usize,
     /// The passage's name, and whether it is the sample.
     pub name: String,
@@ -1677,12 +1677,15 @@ fn slides_preview(ui: &mut egui::Ui, preview: &SlidesPreview) {
         egui::Label::new(egui::RichText::new(caption).size(11.0).strong().color(Color32::from_gray(140))).truncate(),
     );
     ui.add_space(4.0);
-    let picture = |ui: &mut egui::Ui, texture: Option<egui::TextureId>, width: f32| {
+    let picture = |ui: &mut egui::Ui, texture: Option<(egui::TextureId, bool)>, width: f32| {
         let (rect, _) = ui.allocate_exact_size(vec2(width, (width * 9.0 / 16.0).round()), Sense::hover());
         ui.painter().rect_filled(rect, 4.0, Color32::BLACK);
         match texture {
-            Some(texture) => {
+            Some((texture, overflow)) => {
                 egui::Image::from_texture((texture, rect.size())).corner_radius(4).paint_at(ui, rect);
+                if overflow {
+                    crate::home::mark_does_not_fit(ui, rect);
+                }
             }
             // Drawn in a moment.
             None => ui.ctx().request_repaint(),
