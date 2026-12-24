@@ -465,6 +465,7 @@
   "notices.import.to_library": "Додано до бібліотеки {name}.",
   "notices.import.making_slides": "Створюються слайди з {names}…",
   "notices.import.takes_long": "{name}: ще читається. Пісні зʼявляться, щойно файл буде прочитано.",
+  "notices.import.part_in_lists": "{name} (додано пісень: {n} з {all}, списків: {lists} з {all_lists})",
   "notices.import.part_in": "{name} (у бібліотеці пісень: {n} з {all})",
   "notices.import.some_in": "{name} (частина пісень може вже бути в бібліотеці)",
   "notices.import.stop": "Зупинити",

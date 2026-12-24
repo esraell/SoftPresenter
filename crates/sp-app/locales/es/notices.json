@@ -465,6 +465,7 @@
   "notices.import.to_library": "Puesto en la biblioteca {name}.",
   "notices.import.making_slides": "Haciendo diapositivas de {names}…",
   "notices.import.takes_long": "{name} todavía se está leyendo. Sus canciones entrarán en cuanto termine.",
+  "notices.import.part_in_lists": "{name} (han entrado {n} de {all} canciones y {lists} de {all_lists} listas)",
   "notices.import.part_in": "{name} ({n} de {all} canciones están en la biblioteca)",
   "notices.import.some_in": "{name} (puede que algunas de sus canciones estén en la biblioteca)",
   "notices.import.stop": "Parar",

@@ -465,6 +465,7 @@
   "notices.import.to_library": "In die Bibliothek {name} aufgenommen.",
   "notices.import.making_slides": "Folien werden aus {names} erstellt…",
   "notices.import.takes_long": "{name} wird noch gelesen. Die Lieder erscheinen, sobald es fertig ist.",
+  "notices.import.part_in_lists": "{name} ({n} von {all} Liedern und {lists} von {all_lists} Abläufen sind da)",
   "notices.import.part_in": "{name} ({n} von {all} Liedern sind in der Bibliothek)",
   "notices.import.some_in": "{name} (einige der Lieder sind vielleicht schon in der Bibliothek)",
   "notices.import.stop": "Stopp",

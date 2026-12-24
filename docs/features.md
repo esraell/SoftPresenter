@@ -714,11 +714,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the others, never in place of one of the same name ("Sunday (2)"); the playlist in front stays in
   front. An item that can't come (a song that isn't there, a picture, a passage) keeps its place as
   a placeholder with its name, and the report counts and names it, as it does a song found by the
-  name of its file only, and one with an order of its own there. ProPresenter's folder (up to version 21, or a copy of
+  name of its file only, and one with an order of its own there (with the order's name). ProPresenter's folder (up to version 21, or a copy of
   it) is found as one such library, told by its folders Libraries and Playlists: the songs of each
   folder in Libraries still go into a library of that name, with their pictures and videos, and its
-  playlists are read from the one file `Playlists/Library`. When that file isn't there, can't be
-  read or is only in the cloud, the row says so and the songs come all the same. Then
+  playlists are read from the one file `Playlists/Library`. The playlists of all the libraries a search finds may hold 64 MB
+  together (less on a computer with little memory). When that file isn't there, can't be
+  read, is only in the cloud or goes past that, the row says so and the songs come all the same. Then
   each ticked source then comes in through the import's own path, as a library of its name with
   only its new songs (a song already here stays where it is), read on a thread of its own and
   taken in a few milliseconds at a time, with a bar, so neither the window nor the screens wait

@@ -544,6 +544,23 @@ pub(crate) fn part_in(name: &str, came: usize, all: usize) -> String {
     crate::i18n::tf("notices.import.part_in", "{name} ({n} of {all} songs are in the library)", &words)
 }
 
+/// The same of an import that brings playlists too, made once its songs are in: how many of each came.
+pub(crate) fn part_in_with_lists(name: &str, songs: (usize, usize), lists: (usize, usize)) -> String {
+    let [came, all, lists, all_lists] = [songs.0, songs.1, lists.0, lists.1].map(|n| crate::i18n::count(n as u64));
+    let words = [
+        ("name", name),
+        ("n", came.as_str()),
+        ("all", all.as_str()),
+        ("lists", lists.as_str()),
+        ("all_lists", all_lists.as_str()),
+    ];
+    crate::i18n::tf(
+        "notices.import.part_in_lists",
+        "{name} ({n} of {all} songs and {lists} of {all_lists} playlists are in)",
+        &words,
+    )
+}
+
 /// Testing aid: SOFTPRESENTER_SLOW_SONGS=<ms> takes in one song a pass, that long apart.
 fn slow_songs() -> Option<Duration> {
     let slow = crate::testing_aids::var("SOFTPRESENTER_SLOW_SONGS")?;

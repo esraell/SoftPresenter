@@ -150,6 +150,19 @@ impl Importing {
     fn songs_in(&self) -> bool {
         self.read_all && self.queue.is_empty()
     }
+
+    /// How many of its playlists have been made, and how many it was to make.
+    fn lists_made(&self) -> (usize, usize) {
+        (self.all_lists.saturating_sub(self.lists.len()), self.all_lists)
+    }
+}
+
+/// What an `sp` waiting for an import is told when a quit ends it: how many songs came in, whether
+/// they were all, and how many of its playlists were made.
+fn quit_words(came: usize, all_songs: bool, (made, lists): (usize, usize)) -> String {
+    let rest = if all_songs { "" } else { ", and the rest didn't" };
+    let lists = if lists > 0 { format!("; {made} of {lists} playlists were made") } else { String::new() };
+    format!("SoftPresenter is quitting: {came} songs came in{rest}{lists}.")
 }
 
 /// The sources as `sp` lists them, in English: a line for each, numbered, as the window shows
@@ -725,13 +738,17 @@ impl crate::App {
             running.home_state.services.changed = true;
         }
         let rest = importing.stopped.then(|| {
-            let all = importing.expected.max(importing.taken);
-            crate::coming_in::part_in(&importing.names.join(", "), importing.taken, all)
+            let songs = (importing.taken, importing.expected.max(importing.taken));
+            let name = importing.names.join(", ");
+            match importing.lists_made() {
+                (_, 0) => crate::coming_in::part_in(&name, songs.0, songs.1),
+                lists => crate::coming_in::part_in_with_lists(&name, songs, lists),
+            }
         });
         if quits && importing.stopped {
             let came = importing.done.titles.len();
             let job = self.finding.import_job.take();
-            let said = format!("SoftPresenter is quitting: {came} songs came in, and the rest didn't.");
+            let said = quit_words(came, importing.songs_in(), importing.lists_made());
             self.finish_job(job, Err(said));
         }
         self.finish_import(importing);
@@ -1068,5 +1085,25 @@ impl crate::App {
         let before = source.libraries.out.clone();
         card.leave_only(*at, &out);
         Ok(Some((*at, before)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quit_words;
+
+    #[test]
+    fn a_quit_says_what_of_an_import_is_missing() {
+        assert_eq!(quit_words(7, false, (0, 0)), "SoftPresenter is quitting: 7 songs came in, and the rest didn't.");
+        assert_eq!(
+            quit_words(500, true, (1, 3)),
+            "SoftPresenter is quitting: 500 songs came in; 1 of 3 playlists were made."
+        );
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            assert_eq!(
+                crate::coming_in::part_in_with_lists("Church", (500, 500), (1, 3)),
+                "Church (500 of 500 songs and 1 of 3 playlists are in)"
+            );
+        });
     }
 }
