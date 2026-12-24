@@ -416,6 +416,16 @@ impl Writer {
         state.busy.is_some().then_some(state.taken)
     }
 
+    /// The file being written now, or else the first that waits to be.
+    fn at(&self) -> Option<PathBuf> {
+        let state = self.shared.lock();
+        let waiting = state.queue.iter().find_map(|task| match task {
+            Task::Save { save, .. } => Some(&save.path),
+            Task::Job { .. } => None,
+        });
+        state.busy.iter().flatten().map(|(path, _)| path).next().or(waiting).cloned()
+    }
+
     /// The files handed over to be saved and not written yet, the one being written, then those waiting:
     /// each once, those with a change of the user's own, and those only an import brought; of both the last
     /// handed over first.
@@ -540,8 +550,11 @@ impl Slow {
         let of_import = some_left(self, &imported);
         stand_for(&mut self.import, of_import, import);
         stand_for(&mut self.others, of_own || !self.unsaid.is_empty(), others);
-        // (The last is the one that has waited longest.)
-        if first && let Some((_, name)) = self.named.last() {
+        if first
+            && !self.named.is_empty()
+            && let Some(at) = writer.at()
+        {
+            let name = name(&at);
             let more = writer.left().saturating_sub(1);
             crate::applog::problem("saving", &format!("quitting still waits for {name} and {more} more"));
         }
@@ -1241,7 +1254,7 @@ mod tests {
         let since = Instant::now().checked_sub(LEAVE_WITHIN).expect("the computer has run for longer");
         let mut slow = Slow::default();
         slow.look(&writer, since, name);
-        let first = named();
+        let (first, at) = (named(), writer.at());
         let one_line = slow.others.is_some() && slow.import.is_none();
         // Changed once all places are taken.
         write("bulk-later");
@@ -1252,6 +1265,7 @@ mod tests {
         assert!(["bulk-later", "bulk-edit"].iter().all(|name| then.iter().any(|named| named == name)), "{then:?}");
         assert_eq!((first.len(), first[0].as_str(), then.len()), (Slow::MOST, "bulk-edit", Slow::MOST));
         assert!(one_line, "one line for the rest");
+        assert_eq!(at, Some(file("bulk-first")), "the log's line names what the disk stands still at");
         writer.drain();
         slow.look(&writer, since, name);
         assert!(named().is_empty() && slow.others.is_none() && slow.files().next().is_none());
