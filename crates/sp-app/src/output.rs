@@ -2846,6 +2846,15 @@ impl Target {
         self.configured && self.passed_over.is_none() && !self.debt.owes() && self.shown.is_some()
     }
 
+    /// True when a drawing that has no cause of its own to draw the screen leaves it right by
+    /// leaving it out: it is up to date, or what it owes has its own next try still to come
+    /// ([`Debt`]). Drawn with every such drawing instead, a display that refused for good was
+    /// tried with each picture of a video on another screen, and at each second of a stage
+    /// screen's clock, not now and then.
+    fn may_be_left_out(&self, now: Instant) -> bool {
+        self.up_to_date() || self.debt.again_at().is_some_and(|at| at > now)
+    }
+
     /// Whether `texture` holds the picture the screen shows: always for a window; for a screen
     /// on planes only while its newest picture was painted on the GPU (one painted on the
     /// processor goes to the display with no texture). Whatever makes another picture from the
@@ -7354,7 +7363,7 @@ impl Output {
             }
             // (A drawing of just some screens paints only those, as `draw_now`.)
             if !which.takes_screen(id, self.drawing_motion().shows_video(id), self.is_stage(id))
-                && (matches!(which, Which::Only { .. }) || self.targets[index].up_to_date())
+                && (matches!(which, Which::Only { .. }) || self.targets[index].may_be_left_out(Instant::now()))
             {
                 continue;
             }
@@ -7851,7 +7860,7 @@ impl Output {
                 continue;
             }
             if !which.takes_screen(id, self.drawing_motion().shows_video(id), self.is_stage(id))
-                && (matches!(which, Which::Only { .. }) || self.targets[index].up_to_date())
+                && (matches!(which, Which::Only { .. }) || self.targets[index].may_be_left_out(Instant::now()))
             {
                 continue;
             }
@@ -12012,6 +12021,33 @@ mod tests {
         }
         assert_eq!(pay(&mut output, Duration::from_secs(5)), 1, "both in one drawing");
         assert!(output.targets.iter().all(Target::up_to_date));
+    }
+
+    /// A display that refuses for good while a video plays on another screen: the drawings made
+    /// for the video's pictures leave it to its own tries, and join one that is due.
+    #[test]
+    fn a_screen_given_up_on_is_not_tried_with_every_picture_of_anothers_video() {
+        let test = "a_screen_given_up_on_is_not_tried_with_every_picture_of_anothers_video";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        const MANY: usize = 1000;
+        output.targets = vec![screen_that_refuses(&device, "Refuses", vec![Why::Refused; MANY])];
+        output.draw(true);
+        assert_eq!(refusals_left(&output, 0), MANY - 1);
+        let now = Instant::now();
+        for _ in 0..debt::DRAW_AGAIN_TRIES {
+            output.targets[0].debt.hear(Err(Why::Refused), Pace::Whole, now);
+        }
+        let again = output.targets[0].debt.again_at();
+        assert_eq!(again, Some(now + GIVEN_UP_AGAIN_AFTER));
+        for _ in 0..3 {
+            output.draw_with(false, Which::Moving);
+        }
+        assert_eq!(refusals_left(&output, 0), MANY - 1, "left to its own tries");
+        assert_eq!(output.targets[0].debt.again_at(), again);
+        // One that is due is drawn with the others, as before.
+        output.targets[0].debt.owe(Why::Refused, Instant::now());
+        output.draw_with(false, Which::Moving);
+        assert_eq!(refusals_left(&output, 0), MANY - 2);
     }
 
     /// A key's window that wasn't given its picture owes it itself, though its fill shows its own.
