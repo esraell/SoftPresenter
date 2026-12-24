@@ -1243,13 +1243,23 @@ impl Held {
     /// isn't among those asked for now.
     fn goes_on(&self, slide: usize, now: &Held, asked: &std::ops::Range<usize>) -> Option<usize> {
         let (from, to) = (&*self.lead.as_ref()?.0, &*now.lead.as_ref()?.0);
-        let there = |verse| sp_bible::convert(verse, from, to);
+        // A verse the other hasn't (the Synodal's Proverbs 13:14): the one before it, all shown.
+        let there = |mut verse: sp_bible::VerseRef| {
+            if sp_bible::stands_alone(verse, from, to) {
+                verse.verse -= 1;
+            }
+            sp_bible::convert(verse, from, to)
+        };
         // The numbering tables join a psalm's title to its first verse one way only.
         let alike = |was: Option<&(sp_bible::VerseRef, usize)>, is: Option<&(sp_bible::VerseRef, usize)>| {
             was.zip(is)
                 .is_some_and(|((was, _), (is, _))| there(*was) == *is || sp_bible::convert(*is, to, from) == *was)
         };
-        if !alike(self.verses.first(), now.verses.first()) || !alike(self.verses.last(), now.verses.last()) {
+        let was = |(verse, _): &&(sp_bible::VerseRef, usize)| !sp_bible::stands_alone(*verse, from, to);
+        let is = |(verse, _): &&(sp_bible::VerseRef, usize)| !sp_bible::stands_alone(*verse, to, from);
+        if !alike(self.verses.iter().find(was), now.verses.iter().find(is))
+            || !alike(self.verses.iter().rfind(was), now.verses.iter().rfind(is))
+        {
             return None;
         }
         let (verse, _) = self.verses.iter().rev().find(|(_, first)| *first <= slide)?;
@@ -1258,6 +1268,7 @@ impl Held {
             return None;
         }
         let (verse, part, parts) = *self.reaches().get(slide)?;
+        let (part, parts) = if sp_bible::stands_alone(verse, from, to) { (1, 1) } else { (part, parts) };
         let verse = there(verse);
         now.reaches().iter().rposition(|(last, now_part, now_parts)| {
             *last < verse || (*last == verse && now_part * parts <= part * now_parts)
@@ -14521,14 +14532,15 @@ mod tests {
         let info = sp_bible::Info { id: "ends13".to_owned(), ..kjv.info.clone() };
         let ends_at_13 = std::sync::Arc::new(sp_bible::Bible::from_verse_lines(info, &lines.join("\n"), str::to_owned));
         // The whole chapter, a slide a verse.
-        let held = |bible: &std::sync::Arc<sp_bible::Bible>| {
-            let range = sp_bible::parse_reference("2 Corinthians 13").unwrap();
+        let held = |bible: &std::sync::Arc<sp_bible::Bible>, passage: &str| {
+            let range = sp_bible::parse_reference(passage).unwrap();
             let verses: Vec<_> =
                 bible.verses(range).into_iter().enumerate().map(|(slide, (verse, _))| (verse, slide)).collect();
             let count = verses.len();
             Held { verses, count, lead: Some(crate::bible::LeadBible(bible.clone())), ..Held::default() }
         };
-        let (long, short, russian) = (held(&kjv), held(&ends_at_13), held(&syn));
+        let last = "2 Corinthians 13";
+        let (long, short, russian) = (held(&kjv, last), held(&ends_at_13, last), held(&syn, last));
         assert_eq!((long.count, short.count, russian.count), (14, 13, 13));
         // The last verse, the grace, by its slide in each.
         for (was, slide, now, then) in [
@@ -14539,6 +14551,18 @@ mod tests {
         ] {
             assert_eq!(was.goes_on(slide, now, &(0..now.count)), Some(then), "{:?} to {:?}", was.lead, now.lead);
         }
+        // The Synodal's Proverbs 13:14, which the King James hasn't: at the end, and among the rest.
+        for (passage, there, slide, then) in [
+            ("Proverbs 13:10-14", "Proverbs 13:10-13", 1, 1),
+            ("Proverbs 13:10-14", "Proverbs 13:10-13", 4, 3),
+            ("Proverbs 13:13-16", "Proverbs 13:13-15", 1, 0),
+            ("Proverbs 13:13-16", "Proverbs 13:13-15", 2, 1),
+        ] {
+            let (was, now) = (held(&syn, passage), held(&kjv, there));
+            assert_eq!(was.goes_on(slide, &now, &(0..now.count)), Some(then), "{passage}, slide {slide}");
+        }
+        let (was, now) = (held(&kjv, "Proverbs 13:10-13"), held(&syn, "Proverbs 13:10-13"));
+        assert_eq!(was.goes_on(3, &now, &(0..now.count)), Some(3));
     }
 
     #[test]
