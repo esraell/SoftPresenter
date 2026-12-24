@@ -89,6 +89,7 @@ behind it, `ph-app`; `data-ph` on the body says which part shows.
 | Remote: what is on screen, and the large Next pad | `phRemoteDraw()` in `main.js` (`.phr-now`, `.phr-next`). What the pad says comes next is `nextPeek()` in `core.js`, which knows nothing while the app runs the show, so there the pad says only "Next" |
 | Service: the items, then a song's slides | `renderShowLeft()` and `renderShowCentre()` in `show.js`; the slides as a list or as pictures is `phView()` in `main.js` |
 | Screen: Clear All first, what can be cleared, and the parts that open | `phLiveDraw()` and `PH_ROWS` in `main.js` (Clear All is drawn once there, then only switched); each part's own page is in `TAB` in `live.js` |
+| The Bible, opened from Service | `phBibleRemoteDraw()` in `main.js`. A look-up is `bible text`, one at a time; only Show sends `bible … --show`. What it says of Next is `phBNext()`, from `next` in the app's live part |
 | What is left out because the app can't take it from a page yet | `phApp()` and `phAtComputer()` in `main.js`; `.ph-app` in `styles.css` |
 | The styles | `styles.css`, in the `@media (--phone)` blocks. Nearly all come after the comment "the phone has four places", and their rules start with `body.ph2`. What only a phone held sideways gets is in the `@media (--phone-side)` blocks at the end. The height of the bar at the foot is `--ph-bar`: count from it for anything that sits on the bar or keeps clear of it |
 

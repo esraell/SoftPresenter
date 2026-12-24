@@ -3950,7 +3950,17 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 .ph-b-why { color: var(--ink); }
   body.ph2 .ph-b-recent { display: grid; gap: 6px; } body.ph2 .ph-b-recent .cap { margin: 6px 2px 0; }
   body.ph2 .ph-b-up span { overflow-wrap: anywhere; text-align: right; }
-  body.ph2 .ph-b-show { position: sticky; bottom: 0; display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 60px; padding: 8px 16px; border: 0; border-radius: 16px; background: var(--ink); color: var(--bg, #000); box-shadow: 0 -10px 20px rgba(0,0,0,.6); }
+  /* the remote page's Bible: a verse's number, or a whole range on one slide; a slide's own references smaller, under its words */
+  body.ph2 .ph-bible.ph-b-rm { padding-bottom: 0; } body.ph2 .ph-b-rm > :empty { display: none; }
+  body.ph2 .ph-b-rm > div:not(.ph-b-find) { display: grid; gap: 8px; }
+  body.ph2 .ph-b-v-read { grid-template-columns: minmax(30px, max-content) minmax(0, 1fr); } body.ph2 .ph-b-v-read i { max-width: 32vw; overflow-wrap: anywhere; }
+  body.ph2 .ph-b-v-read .ph-b-line.ref { font-size: 13px; color: var(--faint); }
+  /* what Next brings, and Show under it: always in reach at the foot, with nothing read through them */
+  body.ph2 .ph-b-rm > #phBFoot { position: sticky; bottom: 0; padding: 8px 0 4px; background: var(--chassis); box-shadow: 0 -10px 16px var(--chassis); }
+  body.ph2 .ph-b-rm > #phBFoot:empty { display: none; }
+  body.ph2 .ph-b-next { margin: 0; padding: 0 2px; min-width: 0; font: 500 14px/1.35 var(--font); color: var(--dim); }
+  body.ph2 .ph-b-next b { color: var(--ink); font-weight: 700; } body.ph2 .ph-b-next em { display: block; font-style: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  body.ph2 .ph-b-show { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 60px; padding: 8px 16px; border: 0; border-radius: 16px; background: var(--ink); color: var(--bg, #000); }
   body.ph2 .ph-b-show b { font: 800 20px/1 var(--font); } body.ph2 .ph-b-show span { min-width: 0; font: 600 15px/1.2 var(--font); overflow-wrap: anywhere; }
 }
 @media (max-width: 720px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (min-width: 501px) and (max-device-width: 500px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (max-device-height: 500px) {
@@ -4088,7 +4098,7 @@ body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h 
 @media (max-width: 720px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (min-width: 501px) and (max-device-width: 500px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (max-device-height: 500px) {
   body.ph2 #rmAway { top: auto; bottom: calc(var(--ph-bar) + 12px); left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right)); width: auto; flex-wrap: nowrap; align-items: flex-start; padding: 12px 14px; font-size: 15px; line-height: 1.3; box-shadow: 0 -10px 30px rgba(0,0,0,.6); }
   body.ph2 #rmAway button { min-height: 44px; margin-left: auto; }
-  body.ph2.rm-away .top .out, body.ph2.rm-away #phRemote, body.ph2.rm-away #phLive, body.ph2.rm-away #phSvc, body.ph2.rm-away .ph-view, body.ph2.rm-away .top .findwrap, body.ph2.rm-away .top .pv-mini { filter: grayscale(1) !important; opacity: .45 !important; }
+  body.ph2.rm-away .top .out, body.ph2.rm-away #phRemote, body.ph2.rm-away #phBible, body.ph2.rm-away #phLive, body.ph2.rm-away #phSvc, body.ph2.rm-away .ph-view, body.ph2.rm-away .top .findwrap, body.ph2.rm-away .top .pv-mini { filter: grayscale(1) !important; opacity: .45 !important; }
 }
 @media (max-width: 720px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (min-width: 501px) and (max-device-width: 500px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (max-device-height: 500px) { body.ph2 #rmAway > * { white-space: normal; overflow: visible; text-overflow: clip; min-width: 0; } body.ph2 #rmAway i { margin-top: 6px; } body.ph2 #rmAway span { flex: 1; } }
 @media (max-width: 720px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (min-width: 501px) and (max-device-width: 500px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (max-device-height: 500px) { /* a filter on a parent would take the Screen page's small preview out of the top row (it is fixed there), so on the phone the preview's own parts go grey */
@@ -4193,6 +4203,11 @@ html { touch-action: manipulation; }
   body.ph2 #phRemote > .phr-now, body.ph2 #phRemote > .phr-next { grid-row: 2; height: auto; min-height: 0; overflow: hidden; }
   body.ph2 #phRemote > .phr-now .phr-words { font-size: clamp(15px, 4.2vh, 20px); overflow: hidden; }
   body.ph2 #phRemote > .phr-next .phr-go { font-size: clamp(22px, 8vh, 34px); }
+  /* the Bible: the field beside the passage's name, and what Next brings beside Show, so the verses keep the height */
+  body.ph2[data-ph="bible"] .ph-bible.ph-b-rm { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-content: start; align-items: start; }
+  body.ph2 .ph-b-rm > #phBMid, body.ph2 .ph-b-rm > #phBFoot, body.ph2 .ph-b-rm:has(> #phBHead:empty) > .ph-b-find { grid-column: 1 / -1; }
+  body.ph2 .ph-b-rm > #phBFoot { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); align-items: center; padding: 6px 0 2px; }
+  body.ph2 .ph-b-show { min-height: 48px; }
 }
 /* Very little height sideways (the browser's own bar takes some): everything a little closer, so the words on screen show two lines
    and more; the keys stay at least 44 px. */
