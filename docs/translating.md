@@ -361,7 +361,7 @@ Glossary, shared with the Russian tables so the two read alike:
 | Page · Slides · Options (the Bible bar) | Сторінка · Слайди · Параметри (short: Стор., Ще) |
 | Identify · test pattern | Розпізнати · тестове зображення |
 | key · fill (a DeckLink keyer) | ключ · заповнення |
-| Screen Mirroring · Control Centre (Apple's own) | Відеодублювання · Центр керування |
+| Screen Mirroring · Control Center (Apple's own) | Відеодублювання · Центр керування |
 | a text box · any other box (inspector) | поле · рамка |
 | Build (the inspector's tab) | Поява |
 | Slide Notes · stage message | Нотатки слайда · повідомлення для сцени |
@@ -513,7 +513,7 @@ Glossary (the main window's tables, and every table after them, use these words)
 | copyright line | Copyright-Zeile |
 | CCLI Song # | CCLI-Liednummer |
 | Version (a theme version, a program version) | Variante (theme) · Version (program) |
-| Screen Mirroring · Control Centre (Apple's own) | Bildschirmsynchronisierung · Kontrollzentrum |
+| Screen Mirroring · Control Center (Apple's own) | Bildschirmsynchronisierung · Kontrollzentrum |
 | Keychain · Credential Manager | Schlüsselbund · Anmeldeinformationsverwaltung |
 | Task Manager | Task-Manager |
 | On screen (the state under the preview) · nothing on screen | Live · Leer |

@@ -1,7 +1,8 @@
 {
-  "_note": "Russian; see topbar.json. Settings › AirPlay (called Phone Screens until 26 November: an iPhone, iPad or Mac shows its screen in a box on a slide, through its own Screen Mirroring, which Apple's Russian calls «Повтор экрана», and Control Centre «Пункт управления»), the notices it gives and the inspector's line for an AirPlay box. AirPlay keeps its name in every language: it is the feature's name (masculine: «AirPlay выключен»). mirror.unofficial is the owner's wording: keep all three points (not made by Apple, not supported by Apple, an Apple update may stop it). A device's name ({name}) never carries gender: present tense, or «{name}:» before an impersonal sentence.",
+  "_note": "Russian; see topbar.json. Settings › AirPlay (called Phone Screens until 26 November: an iPhone, iPad or Mac shows its screen in a box on a slide, through its own Screen Mirroring, which Apple's Russian calls «Повтор экрана», and Control Center «Пункт управления»), the notices it gives and the inspector's line for an AirPlay box. AirPlay keeps its name in every language: it is the feature's name (masculine: «AirPlay выключен»). mirror.unofficial is the owner's wording: keep all three points (not made by Apple, not supported by Apple, an Apple update may stop it). A device's name ({name}) never carries gender: present tense, or «{name}:» before an impersonal sentence.",
   "mirror.a_device": "Устройство",
-  "mirror.problem.no_program": "Часть SoftPresenter, которая принимает AirPlay (softpresenter-mirror), не лежит рядом с приложением.",
+  "mirror.problem.no_program": "В SoftPresenter не хватает части, которая принимает AirPlay. Установите SoftPresenter заново, чтобы вернуть её.",
+  "mirror.problem.not_on_windows": "SoftPresenter пока не может принимать AirPlay в Windows.",
   "mirror.problem.no_ffmpeg": "Для AirPlay нужен FFmpeg, а на этом компьютере его нет.",
   "mirror.problem.start": "Не удалось запустить AirPlay: {why}.",
   "mirror.problem.stopped": "AirPlay сам остановился и запускается снова. Устройству, которое показывало свой экран, нужно подключиться ещё раз.",

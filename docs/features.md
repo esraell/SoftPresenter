@@ -813,9 +813,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   names it with why; nothing on the screens changes, and Redo puts the others back. While songs
   come in (another import, a song pack) it waits: they pass over the songs that are here already. Its pictures and videos stay in the media
   bin. Its notice has See Songs (the list of what came in, with the words) and Undo, as a song pack's
-  has, whose report is kept with these. Files dropped on the window and File › Import leave no
+  has, whose report is kept with these. Files dropped on the window or chosen with the Import files button (File › Import… on a Mac) leave no
   report: they come in at once and go where they were put. Their notice has See Songs too when two
-  songs or more came, and that of File › Import has Undo until something else is changed. It takes back
+  songs or more came, and that of the Import files button has Undo until something else is changed. It takes back
   what the import brought, by the same rules: its new songs, and its items in the playlist or its songs
   in the library they went into; what is on the screens stays there, a song that stays keeps its place in
   that playlist or library, and the notice says which songs stay and why. (Edit › Undo only takes them off that playlist or library; after an
@@ -2839,13 +2839,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   NDI's), opened as for sending. The
   remote page shows the box as drawn and can't add one (there is no remote command for it).
   Songs with an NDI box are saved as version 4 of the song file; older SoftPresenters say to
-  update. Not yet: sound, and `sp` has no command to add one (`sp slide SONG N` lists it).
+  update. Not yet: sound. `sp object add TARGET ndi` adds one.
 - **AirPlay** on slides (AirPlay in the Add toolbar, in slides, props and
   stage layouts): a box, over the whole slide and under the words when added, and see-through
   until a device shows its screen, as a web page box is, that shows the screen of an iPhone, iPad or Mac whose owner chose this computer in Screen Mirroring
-  (Control Centre on the device). **Unofficial:** it works with Screen Mirroring (AirPlay) from
+  (Control Center on the device). **Unofficial:** it works with Screen Mirroring (AirPlay) from
   an iPhone, iPad or Mac, but isn't made or supported by Apple, and an Apple update may stop it
-  working; Settings says so beside the switch. It is off until switched on in **Settings ›
+  working; Settings says so beside the switch, and on Windows that SoftPresenter can't receive AirPlay there yet. It is off until switched on in **Settings ›
   AirPlay**, where the name devices see ("SoftPresenter — " and the computer's name
   unless changed), **Ask me each time** (on unless changed), who is connected (with Stop) and
   the ports are. A device can never put itself on a screen: its picture shows only in a box the
@@ -2875,7 +2875,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   quiet test run never announces itself and listens on this computer only. From the command
   line: `sp mirror` ([cli.md](cli.md#airplay)). A song with such a box is written as
   version 5 of the song format, which earlier builds decline to open rather than lose the box.
-  Interface words are in English, Spanish, Russian and Ukrainian. On a Mac for now.
+  Interface words are in the app's five languages. On a Mac and in the Linux package; the
+  Windows package doesn't hold the separate program yet.
 - **Builds** (the inspector's Animation tab): an object can come on with a Dissolve, Fly In from
   any side, or Zoom, with the slide (after its transition and a delay) or on a click of Next,
   and leave with a Dissolve, Fly Out or Zoom on a click. Next sets a slide's click builds going
@@ -4645,7 +4646,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   display, or one whose theme layout has such a box, counts as VoxLive's captions too.
 
 ## Remote Control
-- **Settings › Phone remote** is four cards in the look of the rest of Settings, every hint a
+- **Settings › Phone remote** is five cards in the look of the rest of Settings, every hint a
   line on the page: **Remote Control** (Turn on Remote Control, greyed with "Set a password
   first" until there is one; while on, Open with the address in the fixed-width face and Copy,
   the address by figures under it, on a line of its own where the window is too narrow; and,
@@ -4653,7 +4654,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Make a New Certificate); **Password** (Set or Not set yet: once set, one row with Change
   Password…, which opens the two fields with Cancel and Change Password; with none, the two
   fields and Set Password; a saved password too short to be safe, in amber, and wrong passwords
-  or pairing codes tried in the last hour, amber from three); **Connected now**; and **Devices remembered**.
+  or pairing codes tried in the last hour, amber from three); **Connected now**; **Devices remembered**;
+  and **Overlays** (further down).
 - **Run the show from another device** on the church's network: a computer, tablet or phone
   opens the address Settings › Phone remote shows (`https://` the computer's address and the
   port, 4316 unless changed; 1024 up) and signs in with a password of at least ten characters.
@@ -4741,7 +4743,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   how much has gone, and lands in the media bin as a file dropped on the window does. It works on
   any computer with Remote Control on, a room's box among them, from a page signed in with the
   password or the room's phone (not a program paired for buttons). One file at a time from a
-  device, of any size as long as 2 GB stay free on the disk; a file whose first bytes aren't the
+  device, of any size as long as 2 GB stay free on the disk (a picture of 200 megapixels at most); a file whose first bytes aren't the
   kind its name says is refused, and the refusal says why in the app's language before the file
   is sent. Files go into the library's Media folder, in `Uploads`, under a name not taken; that
   folder holds only files sent from pages, and deleting one's item from the media bin (from the

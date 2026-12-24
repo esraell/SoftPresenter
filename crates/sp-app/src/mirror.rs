@@ -284,6 +284,19 @@ pub fn helper_program() -> Option<PathBuf> {
     [dir.join(&file), dir.join("../Resources").join(&file)].into_iter().find(|place| place.is_file())
 }
 
+/// What is said where the helper isn't there. The Windows package has none yet, so nothing done
+/// there would bring it; a Mac's or Linux's package has it, so there it has gone missing.
+pub fn no_program_words() -> &'static str {
+    if cfg!(windows) {
+        t("mirror.problem.not_on_windows", "SoftPresenter can\u{2019}t receive AirPlay on Windows yet.")
+    } else {
+        t(
+            "mirror.problem.no_program",
+            "SoftPresenter is missing the part that receives AirPlay. Install SoftPresenter again to get it back.",
+        )
+    }
+}
+
 /// The command line the helper is started with. Nothing a device says, and nothing the operator
 /// typed, is ever part of it: the name goes in on its standard input.
 fn helper_arguments(ffmpeg: &Path, quiet: bool, port: Option<u16>) -> Vec<std::ffi::OsString> {
@@ -1475,13 +1488,7 @@ impl Mirror {
     fn spawn(&mut self, wake: &Waker) -> Result<(), String> {
         let program = helper_program();
         self.found = program.is_some();
-        let program = program.ok_or_else(|| {
-            t(
-                "mirror.problem.no_program",
-                "The part of SoftPresenter that receives AirPlay (softpresenter-mirror) isn\u{2019}t beside the app.",
-            )
-            .to_owned()
-        })?;
+        let program = program.ok_or_else(|| no_program_words().to_owned())?;
         let ffmpeg = sp_video::ffmpeg_program().ok_or_else(|| {
             t("mirror.problem.no_ffmpeg", "AirPlay needs FFmpeg, and FFmpeg isn\u{2019}t on this computer.").to_owned()
         })?;
@@ -1740,7 +1747,7 @@ pub fn line(view: &View) -> String {
         ),
         (true, None) => tf(
             "mirror.box.waiting",
-            "Nobody is showing a screen yet. On the iPhone or iPad, open Control Centre, tap Screen Mirroring and choose {name}.",
+            "Nobody is showing a screen yet. On the iPhone or iPad, open Control Center, tap Screen Mirroring and choose {name}.",
             &[("name", &view.name_now)],
         ),
     }
@@ -1773,13 +1780,7 @@ pub fn pane(ui: &mut egui::Ui, view: &mut View) {
     );
     if !view.found {
         ui.add_space(6.0);
-        ui.label(
-            RichText::new(t(
-                "mirror.problem.no_program",
-                "The part of SoftPresenter that receives AirPlay (softpresenter-mirror) isn\u{2019}t beside the app.",
-            ))
-            .color(CARE),
-        );
+        ui.label(RichText::new(no_program_words()).color(CARE));
     } else if let Some(problem) = &view.problem {
         ui.add_space(6.0);
         ui.label(RichText::new(problem).color(CARE));
@@ -1788,7 +1789,7 @@ pub fn pane(ui: &mut egui::Ui, view: &mut View) {
     ui.label(
         RichText::new(tf(
             "mirror.how",
-            "On the iPhone or iPad, open Control Centre, tap Screen Mirroring and choose {name}. The screen then shows when you click AirPlay among the media, or in an AirPlay box on the slide that is on screen, and nowhere else.",
+            "On the iPhone or iPad, open Control Center, tap Screen Mirroring and choose {name}. The screen then shows when you click AirPlay among the media, or in an AirPlay box on the slide that is on screen, and nowhere else.",
             &[("name", &view.name_now)],
         ))
         .color(TEXT_DIM),
@@ -3375,8 +3376,9 @@ mod tests {
             ("mirror.problem.no_ffmpeg", "AirPlay needs FFmpeg, and FFmpeg isn\u{2019}t on this computer."),
             (
                 "mirror.problem.no_program",
-                "The part of SoftPresenter that receives AirPlay (softpresenter-mirror) isn\u{2019}t beside the app.",
+                "SoftPresenter is missing the part that receives AirPlay. Install SoftPresenter again to get it back.",
             ),
+            ("mirror.problem.not_on_windows", "SoftPresenter can\u{2019}t receive AirPlay on Windows yet."),
             (
                 "mirror.problem.stopped",
                 "AirPlay stopped by itself and is starting again. A device that was showing its screen has to connect again.",

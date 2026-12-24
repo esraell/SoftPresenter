@@ -1,7 +1,8 @@
 {
   "_note": "Español de España; see topbar.json. Settings › AirPlay (called Phone Screens until 26 November: an iPhone, iPad or Mac shows its screen in a box on a slide, through its own Screen Mirroring, which Apple's Spanish calls “Duplicar pantalla”), the notices it gives and the inspector's line for an AirPlay box. AirPlay keeps its name in every language: it is the feature's name. mirror.unofficial is the owner's wording: keep all three points (not made by Apple, not supported by Apple, an Apple update may stop it).",
   "mirror.a_device": "Un dispositivo",
-  "mirror.problem.no_program": "La parte de SoftPresenter que recibe AirPlay (softpresenter-mirror) no está junto a la aplicación.",
+  "mirror.problem.no_program": "A SoftPresenter le falta la parte que recibe AirPlay. Instala SoftPresenter otra vez para recuperarla.",
+  "mirror.problem.not_on_windows": "SoftPresenter todavía no puede recibir AirPlay en Windows.",
   "mirror.problem.no_ffmpeg": "AirPlay necesita FFmpeg, y FFmpeg no está en este ordenador.",
   "mirror.problem.start": "No se pudo iniciar AirPlay: {why}.",
   "mirror.problem.stopped": "AirPlay se detuvo solo y se está iniciando de nuevo. El dispositivo que mostraba su pantalla tiene que volver a conectarse.",

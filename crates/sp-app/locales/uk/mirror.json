@@ -1,7 +1,8 @@
 {
   "_note": "Ukrainian; see topbar.json and docs/translating.md. Settings › AirPlay (called Phone Screens, Екрани телефонів, until 26 November: an iPhone, iPad or Mac shows its screen in a box on a slide, through its own Screen Mirroring, which Apple's Ukrainian calls «Відеодублювання», opened from «Центр керування»), the notices it gives and the inspector's line for an AirPlay box (once «Екран телефону або iPad»). AirPlay keeps its name in every language: it is the feature's name; Don’t Allow is Apple's «Не дозволяти». mirror.unofficial is the owner's wording: keep all three points (not made by Apple, not supported by Apple, an Apple update may stop it).",
   "mirror.a_device": "Пристрій",
-  "mirror.problem.no_program": "Частини SoftPresenter, яка приймає AirPlay (softpresenter-mirror), немає поруч із програмою.",
+  "mirror.problem.no_program": "У SoftPresenter бракує частини, яка приймає AirPlay. Встановіть SoftPresenter ще раз, щоб повернути її.",
+  "mirror.problem.not_on_windows": "SoftPresenter поки не може приймати AirPlay у Windows.",
   "mirror.problem.no_ffmpeg": "Для AirPlay потрібен FFmpeg, а на цьому компʼютері його немає.",
   "mirror.problem.start": "Не вдалося запустити AirPlay: {why}.",
   "mirror.problem.stopped": "AirPlay зупинився сам і запускається знову. Пристрій, що показував свій екран, має підключитися ще раз.",
