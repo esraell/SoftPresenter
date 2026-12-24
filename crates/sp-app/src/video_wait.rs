@@ -172,16 +172,55 @@ impl AskedPicture {
     }
 }
 
-/// What the operator is told, naming the picture, when it is still being read after `limit`.
-pub fn not_read(name: &str, limit: Duration) -> String {
+/// What the operator is told, naming the picture (or the `video` just added, whose tile has none yet),
+/// when it is still being read after `limit`.
+pub fn not_read(name: &str, limit: Duration, video: bool) -> String {
+    use crate::i18n::tn;
     let seconds = limit.as_secs_f64().round().max(1.0) as u64;
-    let why = crate::i18n::tn(
-        "notices.media.picture_not_read",
-        seconds,
-        "this picture is still being read after {n} second. It will show as soon as it has been read.",
-        "this picture is still being read after {n} seconds. It will show as soon as it has been read.",
-        &[],
-    );
+    let why = match video {
+        true => tn(
+            "notices.media.video_not_read",
+            seconds,
+            "this video is still being read after {n} second. It will show as soon as it has been read.",
+            "this video is still being read after {n} seconds. It will show as soon as it has been read.",
+            &[],
+        ),
+        false => tn(
+            "notices.media.picture_not_read",
+            seconds,
+            "this picture is still being read after {n} second. It will show as soon as it has been read.",
+            "this picture is still being read after {n} seconds. It will show as soon as it has been read.",
+            &[],
+        ),
+    };
+    format!("{name}: {why}")
+}
+
+/// The same when the media playlist that asked for it goes on without it.
+pub fn not_read_skipped(name: &str, limit: Duration, video: bool, playlist: &str) -> String {
+    use crate::i18n::tn;
+    let seconds = limit.as_secs_f64().round().max(1.0) as u64;
+    let list = &[("playlist", playlist)];
+    let why = match video {
+        true => tn(
+            "notices.media.video_not_read_skipped",
+            seconds,
+            "this video is still being read after {n} second, so the media playlist \u{201c}{playlist}\u{201d} \
+             goes on to its next item.",
+            "this video is still being read after {n} seconds, so the media playlist \u{201c}{playlist}\u{201d} \
+             goes on to its next item.",
+            list,
+        ),
+        false => tn(
+            "notices.media.picture_not_read_skipped",
+            seconds,
+            "this picture is still being read after {n} second, so the media playlist \u{201c}{playlist}\u{201d} \
+             goes on to its next item.",
+            "this picture is still being read after {n} seconds, so the media playlist \u{201c}{playlist}\u{201d} \
+             goes on to its next item.",
+            list,
+        ),
+    };
     format!("{name}: {why}")
 }
 
@@ -203,20 +242,20 @@ pub fn behind(name: &str, easier: sp_video::Easier) -> String {
     match easier {
         sp_video::Easier::At1080p => tf(
             "notices.media.video_behind_large",
-            "{name}: this computer can\u{2019}t keep up with this video, so it stutters on the screens. Save it \
-             at 1080p and add it again.",
+            "{name}: this computer can\u{2019}t keep up with this video, so it stutters or runs late on the \
+             screens. Save it at 1080p and add it again.",
             name,
         ),
         sp_video::Easier::AsH264 => tf(
             "notices.media.video_behind_format",
-            "{name}: this computer can\u{2019}t keep up with this video, so it stutters on the screens. Save it \
-             as H.264 (.mp4) and add it again.",
+            "{name}: this computer can\u{2019}t keep up with this video, so it stutters or runs late on the \
+             screens. Save it as H.264 (.mp4) and add it again.",
             name,
         ),
         sp_video::Easier::Smaller => tf(
             "notices.media.video_behind_smaller",
-            "{name}: this computer can\u{2019}t keep up with this video, so it stutters on the screens. Close \
-             other programs, or use a smaller video.",
+            "{name}: this computer can\u{2019}t keep up with this video, so it stutters or runs late on the \
+             screens. Close other programs, or use a smaller video.",
             name,
         ),
     }

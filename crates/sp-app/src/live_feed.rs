@@ -305,7 +305,6 @@ impl LiveFeed {
     /// Stops the sources (at quit) and answers every test still running: nothing more comes.
     pub fn stop(&mut self) {
         self.sources.stop();
-        self.sources.wait_saved();
         for held in std::mem::take(&mut self.held) {
             (held.send)(Reply::failed(crate::i18n::t(
                 "sources.test_quit",

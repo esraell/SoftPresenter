@@ -139,28 +139,33 @@ pub fn open_with(path: &Path, staging: &Path, limits: &Limits) -> Result<Opened,
     let mut zip = archive(path).map_err(|why| why.refused(path, &name))?;
     let Entries { songs, labels, mut left_out } = entries(&mut zip, path, &name, limits)?;
     // Each song read and its bytes let go before the next, within its cap and the cap on all of
-    // them. One that can't be read is left out and named, unless it is the bundle's only song.
+    // them: its bytes and the text its slides hold. One that can't be read is left out and named,
+    // unless it is the bundle's only song.
     let only = songs.len() == 1;
     let (mut documents, mut unread, mut read) = (Vec::new(), Vec::new(), 0u64);
     for (at, entry) in &songs {
         let cap = limits.song.min(limits.all_songs.saturating_sub(read));
-        let document =
-            read_song(&mut zip, *at, cap)
-                .map_err(|why| {
+        let document = read_song(&mut zip, *at, cap)
+            .map_err(
+                |why| {
                     if cap < limits.song && why == SongProblem::TooLarge { SongProblem::TooManyWords } else { why }
-                })
-                .and_then(|bytes| {
-                    read += bytes.len() as u64;
-                    sp_model::read_pro_document(&bytes, &title_of(entry)).map_err(SongProblem::Document)
-                })
-                .and_then(|mut document| {
-                    let boxes = behind_from_boxes(&mut document);
-                    // A song of pictures in boxes alone would come in as empty slides.
-                    if document.media.is_empty() && !has_words(&document.song) {
-                        return Err(SongProblem::Document(sp_model::Reason::OnlyPictures));
-                    }
-                    Ok((document, boxes))
-                });
+                },
+            )
+            .and_then(|bytes| {
+                read += bytes.len() as u64;
+                let document = sp_model::read_pro_document(&bytes, &title_of(entry)).map_err(SongProblem::Document)?;
+                // A small document can make many slides of the same words, each with its own copy.
+                read += document.text as u64;
+                Ok(document)
+            })
+            .and_then(|mut document| {
+                let boxes = behind_from_boxes(&mut document);
+                // A song of pictures in boxes alone would come in as empty slides.
+                if document.media.is_empty() && !has_words(&document.song) {
+                    return Err(SongProblem::Document(sp_model::Reason::OnlyPictures));
+                }
+                Ok((document, boxes))
+            });
         match document {
             Ok(document) => documents.push(document),
             Err(why) if only => return Err(song_problem(&name, &why).into()),
@@ -1135,6 +1140,27 @@ mod tests {
         assert_eq!(shows(&songs[2]), vec![None]);
     }
 
+    /// Small documents that each name one slide over and over would fill the memory together,
+    /// each with less than one document may hold.
+    #[test]
+    fn a_bundles_songs_are_held_to_the_text_their_slides_have_not_to_their_files_alone() {
+        use sp_model::pro_example::{cue, field, group};
+        let dir = TempDir::new("repeated");
+        let words = format!(r"{{\rtf1 {}}}", "a".repeat(1000));
+        let song =
+            [field(12, &group("g", "", &["a"; 200])), field(13, &cue("a", &[words.as_str()], "", true))].concat();
+        let limit = 300_000;
+        assert!(song.len() * 4 < limit, "the files alone are within it");
+        let bundle = dir.0.join("Many.proBundle");
+        let entries: Vec<(&str, &[u8])> =
+            ["One.pro", "Two.pro", "Three.pro", "Four.pro"].iter().map(|name| (*name, song.as_slice())).collect();
+        zip_of(&bundle, &entries);
+        let together = Limits { all_songs: limit as u64, ..Limits::NORMAL };
+        let opened = open_with(&bundle, &dir.0.join("s"), &together).unwrap();
+        assert_eq!(opened.songs.len(), 2);
+        assert_eq!(opened.left_out.len(), 2, "{:?}", opened.left_out);
+    }
+
     #[test]
     fn a_bundles_songs_are_capped_in_number_and_size_and_said_when_left_out() {
         use sp_model::pro_example::titled_song_showing;
@@ -1152,7 +1178,8 @@ mod tests {
         assert_eq!(opened.songs.len(), 2);
         assert_eq!(opened.left_out, ["2 more songs (a bundle brings in at most 2 songs)"]);
         // Past the cap on all the songs together, the rest are left out and named.
-        let room = (songs[0].len() + songs[1].len()) as u64;
+        let takes = |song: &[u8]| song.len() + sp_model::read_pro_document(song, "x").unwrap().text;
+        let room = (takes(&songs[0]) + takes(&songs[1])) as u64;
         let together = Limits { all_songs: room, ..Limits::NORMAL };
         let opened = open_with(&bundle, &dir.0.join("s2"), &together).unwrap();
         let titles: Vec<&str> = opened.songs.iter().map(|song| song.song.title.as_str()).collect();

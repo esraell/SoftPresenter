@@ -22,7 +22,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +46,31 @@ pub trait Gear: Clone + Default + PartialEq + Serialize + serde::de::Deserialize
     fn set_up(&self) -> bool;
     /// As another computer is offered them: with nothing allowed.
     fn offered(self) -> Self;
+}
+
+/// Whether a desk's or a switcher's settings are on the disk as they are now: why not, since a save
+/// of them failed.
+#[derive(Default)]
+pub struct Unsaved(Option<String>);
+
+impl Unsaved {
+    /// Takes in how a save of the settings at `path` went. One that failed is in the log each time,
+    /// and in the notices the first time in a row (a file never to be saved over this run is said
+    /// by `whole_file::save_refused`).
+    pub fn note(&mut self, area: &str, path: Option<&Path>, saved: Result<(), String>) {
+        if let Err(problem) = &saved {
+            crate::applog::problem(area, problem);
+            if self.0.is_none() && !path.is_some_and(whole_file::refuses) {
+                whole_file::say(problem.clone());
+            }
+        }
+        self.0 = saved.err();
+    }
+
+    /// Why they aren't saved, while they aren't.
+    pub fn why(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
 }
 
 type JsonObject = serde_json::Map<String, serde_json::Value>;
@@ -194,10 +218,11 @@ where
     whole_file::save_now(&file(settings, name), what, &bytes)
 }
 
-/// Wakes the app's thread, for what a [`Saver`] has to tell the operator.
+/// Wakes the app's thread, for a [`Saver`].
 static WAKE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 
-/// How the savers wake the app's thread once there is something to take ([`Saver::take_said`]).
+/// How the savers wake the app's thread at each try, for the reply that waits for it
+/// ([`Saver::saving`]) and for the notices (`whole_file::take_unsaid`).
 pub fn wake_with(wake: impl Fn() + Send + Sync + 'static) {
     let _ = WAKE.set(Box::new(wake));
 }
@@ -205,8 +230,9 @@ pub fn wake_with(wake: impl Fn() + Send + Sync + 'static) {
 /// Writes a settings file the library's writer doesn't save, and this computer's own beside it, on a
 /// thread of its own: the latest asked for, after what is being written. What can't be written is
 /// tried again as the library's writer's is (`writer::retry_after`), until it is or the app quits.
-/// The operator is told once that it can't, and once that it is saved ([`Saver::take_said`]). What
-/// still can't be as the app quits is kept in the library's "Not saved" folder.
+/// The operator is told once that it can't, and once that it is saved (`whole_file::say`), and the
+/// command that asked is told how the first try went ([`Saver::saving`]). What still can't be as the
+/// app quits is kept in the library's "Not saved" folder.
 pub struct Saver {
     to: To,
     shared: Arc<Shared>,
@@ -226,7 +252,7 @@ struct To {
 #[derive(Default)]
 struct Shared {
     pending: Mutex<Pending>,
-    /// Told when something is asked for, and when there is nothing left to write.
+    /// Told when something is asked for, at each try, and when there is nothing left to write.
     changed: Condvar,
 }
 
@@ -248,13 +274,54 @@ struct Pending {
     files: Files,
     /// The thread is there.
     writing: bool,
-    /// Something was asked for since the thread last looked: a failed save doesn't wait out its time.
-    asked: bool,
     /// The app quits: what can't be written now is kept aside.
     leaving: bool,
+    /// How many saves were asked for, how many of those the thread has taken up, and how many it
+    /// has tried once, written or not. One that failed is tried again without counting.
+    asked: u64,
+    taken: u64,
+    done: u64,
     /// How many tries in a row have failed.
     tries: u32,
-    said: Vec<Result<String, String>>,
+    /// Why what was last tried isn't on the disk; none when it is.
+    problem: Option<String>,
+    /// Why nothing is saved over a file this run (`whole_file::save_refused`).
+    refused: Option<String>,
+    /// What the operator was told of the saves failing now.
+    said: Option<String>,
+}
+
+impl Pending {
+    /// Whether everything asked for is on the disk, once it was tried; the error is a sentence.
+    fn went(&self) -> Result<(), String> {
+        self.refused.clone().or_else(|| self.problem.clone()).map_or(Ok(()), Err)
+    }
+}
+
+/// A save asked for ([`Saver::saving`]), for the reply of the command that asked, which says
+/// whether it is on the disk.
+pub struct Saving {
+    number: u64,
+    shared: Arc<Shared>,
+}
+
+impl Saving {
+    /// How it went: `None` until it was tried once, else an error (a sentence) if what was changed
+    /// isn't on the disk.
+    pub fn done(&self) -> Option<Result<(), String>> {
+        let pending = self.shared.lock();
+        (pending.done >= self.number).then(|| pending.went())
+    }
+}
+
+/// How a try to write went.
+#[derive(Default)]
+struct Tried {
+    /// What couldn't be written, to try again, and why.
+    left: Files,
+    error: Option<std::io::Error>,
+    /// Why this computer's own file is never to be saved over this run.
+    refused: Option<String>,
 }
 
 impl To {
@@ -263,32 +330,48 @@ impl To {
         self.settings.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
-    /// Writes the two; what couldn't be is given back, with why.
-    fn save(&self, files: Files) -> Result<(), (Files, std::io::Error)> {
-        let mut left = Files::default();
-        let mut why = None;
+    /// Whether the library's file is only what a computer without settings of its own is offered: a
+    /// desk's. Every computer saves over it, and has all that is its own in its own file.
+    fn only_offered(&self) -> bool {
+        self.what == What::Mixer && self.computer.is_some()
+    }
+
+    /// Writes the two.
+    fn save(&self, files: Files) -> Tried {
+        let mut tried = Tried::default();
         if let (Some(bytes), Some(computer)) = (files.here, &self.computer) {
             let path = file(&self.settings, computer);
             let as_it_is = std::fs::read(&path).is_ok_and(|kept| kept == bytes);
-            if !as_it_is
-                && !whole_file::save_refused(&path, self.what)
-                && let Err(error) = whole_file::replace_in_folder(&path, &bytes)
-            {
-                (left.here, why) = (Some(bytes), Some(error));
+            if !as_it_is {
+                tried.refused = whole_file::save_refused(&path, self.what);
+                if tried.refused.is_none()
+                    && let Err(error) = whole_file::replace_in_folder(&path, &bytes)
+                {
+                    (tried.left.here, tried.error) = (Some(bytes), Some(error));
+                }
             }
         }
-        if let Some(bytes) = files.settings
-            && let Err(error) = (self.write)(&self.settings, &bytes)
-        {
-            (left.settings, why) = (Some(bytes), Some(error));
+        if let Some(bytes) = files.settings {
+            // Another computer with the library may have changed them since, also between two tries.
+            if !self.only_offered() {
+                whole_file::keep_changed_elsewhere(&self.settings, self.what, &bytes);
+            }
+            match (self.write)(&self.settings, &bytes) {
+                Ok(()) => {
+                    whole_file::note_written(&self.settings, crate::outside::stamp(&self.settings), &bytes);
+                }
+                Err(error) => (tried.left.settings, tried.error) = (Some(bytes), Some(error)),
+            }
         }
-        why.map_or(Ok(()), |why| Err((left, why)))
+        tried
     }
 
     /// Keeps what couldn't be written in the library's "Not saved" folder, for its user only: a
-    /// webhook's address or a source's header may be secret.
-    fn keep_aside(&self, files: Files) {
+    /// webhook's address or a source's header may be secret. Whether all of it is; what can be kept
+    /// nowhere is said at the next start (`last_run::not_saved`), as a song is.
+    fn keep_aside(&self, files: Files) -> bool {
         let own = self.computer.as_ref().map(|computer| file(&self.settings, computer));
+        let mut all = true;
         for (path, bytes) in [(Some(self.settings.clone()), files.settings), (own, files.here)] {
             let (Some(path), Some(bytes)) = (path, bytes) else { continue };
             let name = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
@@ -298,72 +381,100 @@ impl To {
                     "{name}: could not be saved; SoftPresenter's version is kept in Not saved/{}",
                     kept.file_name().unwrap_or_default().to_string_lossy()
                 ),
-                Err(error) => format!("{name}: changes not saved ({error})"),
+                Err(error) => {
+                    all = false;
+                    crate::applog::last_run::not_saved(&self.name());
+                    format!("{name}: changes not saved ({error})")
+                }
             };
             crate::applog::problem("saving", &said);
         }
+        all
     }
 
     /// The thread: writes what is asked for until there is nothing left.
     fn work(&self, shared: &Shared) {
-        loop {
-            let (files, leaving) = {
-                let mut pending = shared.lock();
-                if pending.tries > 0 {
-                    let wait: Duration = crate::writer::retry_after(pending.tries);
-                    let still = |pending: &mut Pending| !pending.asked && !pending.leaving;
-                    pending = shared
-                        .changed
-                        .wait_timeout_while(pending, wait, still)
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .0;
-                }
-                pending.asked = false;
-                let files = std::mem::take(&mut pending.files);
-                if matches!(files, Files { settings: None, here: None }) {
-                    (pending.writing, pending.leaving) = (false, false);
-                    shared.changed.notify_all();
-                    return;
-                }
-                (files, pending.leaving)
-            };
-            let saved = self.save(files);
-            let mut pending = shared.lock();
-            let news = match saved {
-                Ok(()) => {
-                    let tries = std::mem::take(&mut pending.tries);
-                    (tries > 0).then(|| {
-                        let file = self.settings.file_name().unwrap_or_default().to_string_lossy();
-                        crate::applog::event("saving", &format!("wrote {file} after {tries} failed saves"));
-                        Ok(whole_file::saved_now(&crate::i18n::quoted(&file)))
-                    })
-                }
-                Err((left, error)) => {
-                    let problem = self.what.not_saved(&error);
-                    crate::applog::problem("saving", &format!("could not write {}: {error}", self.name()));
-                    let first = pending.tries == 0;
-                    if leaving {
-                        pending.tries = 0;
-                        self.keep_aside(left);
-                        first.then_some(Err(problem))
-                    } else {
-                        pending.tries += 1;
-                        // Never over what was asked for meanwhile.
-                        let newer = &mut pending.files;
-                        newer.settings = newer.settings.take().or(left.settings);
-                        newer.here = newer.here.take().or(left.here);
-                        first.then(|| Err(whole_file::trying_again(&problem)))
-                    }
-                }
-            };
-            if let Some(news) = news {
-                pending.said.push(news);
-                drop(pending);
-                if let Some(wake) = WAKE.get() {
-                    wake();
+        while let Some((files, leaving)) = next(shared) {
+            let mut tried = self.save(files);
+            // (Not under the lock, which the window's thread takes: the disk may not answer.)
+            let aside = (leaving && tried.error.is_some()).then(|| self.keep_aside(std::mem::take(&mut tried.left)));
+            self.take_in(&mut shared.lock(), tried, aside);
+            shared.changed.notify_all();
+            wake();
+        }
+        wake();
+    }
+
+    /// Notes how a try went, and says it. `aside`: it failed as the app quits, and whether it is all
+    /// kept in "Not saved".
+    fn take_in(&self, pending: &mut Pending, tried: Tried, aside: Option<bool>) {
+        pending.done = pending.taken;
+        if tried.refused.is_some() {
+            pending.refused = tried.refused;
+        }
+        let Some(error) = tried.error else {
+            pending.problem = None;
+            let tries = std::mem::take(&mut pending.tries);
+            if tries > 0 {
+                let file = self.settings.file_name().unwrap_or_default().to_string_lossy();
+                crate::applog::event("saving", &format!("wrote {file} after {tries} failed saves"));
+                // Not when nobody has heard yet that it couldn't be.
+                if !pending.said.take().is_some_and(|said| whole_file::unsay(&said)) {
+                    whole_file::say_saved(whole_file::saved_now(&crate::i18n::quoted(&file)));
                 }
             }
+            return;
+        };
+        let problem = self.what.not_saved(&error);
+        crate::applog::problem("saving", &format!("could not write {}: {error}", self.name()));
+        pending.problem = Some(problem.clone());
+        if let Some(all) = aside {
+            pending.tries = 0;
+            match (all, pending.said.take()) {
+                (true, None) => whole_file::say(problem),
+                // The next start says it: not in other words too.
+                (false, Some(said)) => _ = whole_file::unsay(&said),
+                (true, Some(_)) | (false, None) => {}
+            }
+            return;
         }
+        pending.tries += 1;
+        // Never over what was asked for meanwhile.
+        let newer = &mut pending.files;
+        newer.settings = newer.settings.take().or(tried.left.settings);
+        newer.here = newer.here.take().or(tried.left.here);
+        if pending.said.is_none() {
+            let said = whole_file::trying_again(&problem);
+            pending.said = Some(said.clone());
+            whole_file::say(said);
+        }
+    }
+}
+
+/// What to write next, and whether the app quits, once a failed save's wait is over; `None`, and the
+/// thread is over, when there is nothing. A change asked for meanwhile doesn't wait, nor a quit.
+fn next(shared: &Shared) -> Option<(Files, bool)> {
+    let mut pending = shared.lock();
+    if pending.tries > 0 {
+        let wait = crate::writer::retry_after(pending.tries);
+        let still = |pending: &mut Pending| pending.asked == pending.taken && !pending.leaving;
+        pending = shared.changed.wait_timeout_while(pending, wait, still).unwrap_or_else(PoisonError::into_inner).0;
+    }
+    pending.taken = pending.asked;
+    let files = std::mem::take(&mut pending.files);
+    if matches!(files, Files { settings: None, here: None }) {
+        // (Asked for only what is refused, it is done.)
+        pending.done = pending.taken;
+        (pending.writing, pending.leaving) = (false, false);
+        shared.changed.notify_all();
+        return None;
+    }
+    Some((files, pending.leaving))
+}
+
+fn wake() {
+    if let Some(wake) = WAKE.get() {
+        wake();
     }
 }
 
@@ -395,11 +506,17 @@ impl Saver {
     }
 
     fn ask(&self, settings: Option<Vec<u8>>, here: Option<Vec<u8>>) {
-        let settings = settings.filter(|_| !whole_file::save_refused(&self.to.settings, self.to.what));
+        let refused = settings.as_ref().and_then(|_| whole_file::save_refused(&self.to.settings, self.to.what));
         let mut pending = self.shared.lock();
-        pending.files.settings = settings.or(pending.files.settings.take());
-        pending.files.here = here.or(pending.files.here.take());
-        pending.asked = true;
+        if refused.is_some() {
+            pending.refused = refused;
+        } else if settings.is_some() {
+            pending.files.settings = settings;
+        }
+        if here.is_some() {
+            pending.files.here = here;
+        }
+        pending.asked += 1;
         if pending.writing {
             self.shared.changed.notify_all();
             return;
@@ -412,15 +529,14 @@ impl Saver {
         if let Err(error) = started {
             crate::applog::problem("saving", &format!("could not start saving {}: {error}", self.to.name()));
             // Written here, and what can't be is kept aside: nobody is there to try again.
-            self.shared.lock().leaving = true;
+            self.leave();
             self.to.work(&self.shared);
         }
     }
 
-    /// What to tell the operator since this was last asked: that it can't be saved, or that it is
-    /// now.
-    pub fn take_said(&self) -> Vec<Result<String, String>> {
-        std::mem::take(&mut self.shared.lock().said)
+    /// The last save asked for, to look at once it was tried.
+    pub fn saving(&self) -> Saving {
+        Saving { number: self.shared.lock().asked, shared: self.shared.clone() }
     }
 
     /// Whether something asked for isn't on the disk yet.
@@ -428,14 +544,30 @@ impl Saver {
         self.shared.lock().writing
     }
 
-    /// Waits until what was asked for is on the disk, as the app quits: what can't be written is
-    /// tried once more, then kept in the library's "Not saved" folder.
-    pub fn wait(&self) {
+    /// Waits until the last save asked for was tried once. The error is a sentence.
+    pub fn wait_tried(&self) -> Result<(), String> {
+        let mut pending = self.shared.lock();
+        let number = pending.asked;
+        while pending.done < number {
+            pending = self.shared.changed.wait(pending).unwrap_or_else(PoisonError::into_inner);
+        }
+        pending.went()
+    }
+
+    /// The app quits: what can't be written is tried once more now, then kept in the library's "Not
+    /// saved" folder. Nothing is waited for here ([`Saver::unsaved`]).
+    pub fn leave(&self) {
         let mut pending = self.shared.lock();
         if pending.writing {
             pending.leaving = true;
             self.shared.changed.notify_all();
         }
+    }
+
+    /// [`Saver::leave`], and waits until that is done.
+    pub fn wait(&self) {
+        self.leave();
+        let mut pending = self.shared.lock();
         while pending.writing {
             pending = self.shared.changed.wait(pending).unwrap_or_else(PoisonError::into_inner);
         }
@@ -451,6 +583,133 @@ impl Drop for Saver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Waits until it is `ready`.
+    fn until(what: &str, ready: impl Fn() -> bool) {
+        let began = std::time::Instant::now();
+        while !ready() {
+            assert!(began.elapsed() < std::time::Duration::from_secs(20), "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// How the last save went, once it was tried.
+    fn tried(saver: &Saver) -> Result<(), String> {
+        let saving = saver.saving();
+        until("the first try answers", || saving.done().is_some());
+        saving.done().expect("tried")
+    }
+
+    /// A disk that is full while there is a file named `full` on it.
+    fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        if path.with_file_name("full").exists() {
+            return Err(std::io::ErrorKind::StorageFull.into());
+        }
+        std::fs::write(path, bytes)
+    }
+
+    /// What is kept for the notices that has these words, taken.
+    fn said(words: &str) -> Vec<String> {
+        whole_file::tests::take_unsaid_of(|said| said.contains(words))
+    }
+
+    /// The files of the "Not saved" folder of `dir`.
+    fn aside(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir.join("Not saved")).into_iter().flatten().flatten().map(|entry| entry.path()).collect()
+    }
+
+    /// A save that fails is told to the command that asked as its first try ends, not when a later one
+    /// works; it is said once in the notices however many tries fail, and tried again, as it is by
+    /// then, until it is written; that is said too.
+    #[test]
+    fn a_save_that_fails_is_told_to_its_command_said_once_and_tried_again() {
+        let dir = whole_file::tests::TestDir::new("saver");
+        let path = dir.0.join("saver-again.json");
+        // (AirPlay's words: no other test here has a save of them fail.)
+        let saver = Saver::new(path.clone(), What::Settings, Some("here".to_owned()), write);
+        assert_eq!(saver.saving().done(), Some(Ok(())), "nothing asked for yet");
+        let full = "Could not save the settings: the disk is full";
+        let running = Running { on: vec!["osc-1".to_owned()] };
+        std::fs::write(dir.0.join("full"), "").unwrap();
+        saver.save(Some(b"one".to_vec()), &running);
+        assert_eq!(tried(&saver), Err(full.to_owned()));
+        assert!(saver.unsaved(), "still tried again");
+        assert_eq!(load::<Running>(&path, Some("here")), Some(running.clone()), "the other file is written");
+        saver.save(None, &Running::default());
+        assert_eq!(tried(&saver), Err(full.to_owned()), "the settings aren't there yet");
+        saver.save(Some(b"two".to_vec()), &running);
+        assert_eq!(tried(&saver), Err(full.to_owned()));
+        let told = said(full);
+        assert_eq!(told.len(), 1, "the first time in a row: {told:?}");
+        assert!(told[0].contains("SoftPresenter tries again in a moment"), "{told:?}");
+        std::fs::remove_file(dir.0.join("full")).unwrap();
+        until("written at a later try", || !saver.unsaved());
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        assert_eq!(saver.saving().done(), Some(Ok(())));
+        assert_eq!(said("saver-again.json"), ["\u{201c}saver-again.json\u{201d} is saved now."]);
+        assert!(said(full).is_empty());
+    }
+
+    /// What another computer with the library saved while a save here was failing is kept beside the
+    /// file before the next try goes over it.
+    #[test]
+    fn a_later_try_keeps_what_another_computer_saved_meanwhile() {
+        let dir = whole_file::tests::TestDir::new("saver-elsewhere");
+        let path = dir.0.join("outputs.json");
+        std::fs::write(&path, "before").unwrap();
+        let read = whole_file::read(&path, What::Outputs, |text| Ok(text.to_owned()));
+        assert_eq!(read.unwrap().as_deref(), Some("before"));
+        let saver = Saver::new(path.clone(), What::Outputs, None, write);
+        std::fs::write(dir.0.join("full"), "").unwrap();
+        saver.save(Some(b"ours".to_vec()), &Running::default());
+        assert!(tried(&saver).is_err());
+        std::fs::write(&path, "the other computer's").unwrap();
+        std::fs::remove_file(dir.0.join("full")).unwrap();
+        until("written at a later try", || !saver.unsaved());
+        assert_eq!(std::fs::read(&path).unwrap(), b"ours");
+        let kept: Vec<_> = std::fs::read_dir(&dir.0)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().contains(whole_file::CHANGED_ELSEWHERE))
+            .map(|entry| std::fs::read(entry.path()).unwrap())
+            .collect();
+        assert_eq!(kept, [b"the other computer's".to_vec()]);
+    }
+
+    /// What still can't be saved as the app quits is kept in "Not saved". One nobody was told of yet is
+    /// left for the next start, once: as what couldn't be saved, or, when it can't be kept either, as a
+    /// song that couldn't, and not in both ways.
+    #[test]
+    fn what_cant_be_saved_at_quit_is_kept_aside_and_told_once() {
+        let dir = whole_file::tests::TestDir::new("saver-quit");
+        let saver = |name: &str| {
+            let saver = Saver::new(dir.0.join(format!("{name}.json")), What::StageLayouts, None, write);
+            saver.save(Some(b"ours".to_vec()), &Running::default());
+            saver
+        };
+        let problem = "Could not save the stage layouts: the disk is full";
+        let lost = |name: &str| crate::applog::last_run::lost().iter().any(|lost| lost == name);
+        std::fs::write(dir.0.join("full"), "").unwrap();
+        let kept = saver("saver-kept");
+        assert!(tried(&kept).is_err());
+        kept.wait();
+        assert!(!kept.unsaved());
+        assert_eq!(kept.saving().done(), Some(Err(problem.to_owned())));
+        let files = aside(&dir.0);
+        let [file] = files.as_slice() else { panic!("{files:?}") };
+        assert!(file.file_name().unwrap().to_string_lossy().starts_with("saver-kept "), "{file:?}");
+        assert_eq!(std::fs::read(file).unwrap(), b"ours");
+        assert_eq!(said(problem).len(), 1);
+        assert!(!lost("saver-kept"));
+        // A file where the folder goes: nothing can be kept there.
+        std::fs::remove_dir_all(dir.0.join("Not saved")).unwrap();
+        std::fs::write(dir.0.join("Not saved"), "").unwrap();
+        let gone = saver("saver-gone");
+        assert!(tried(&gone).is_err());
+        gone.wait();
+        assert!(lost("saver-gone"), "the next start says it");
+        assert!(said(problem).is_empty(), "and only so");
+    }
 
     /// What belongs to a room's desk is its computer's: taken from the library once, as something is
     /// first saved there, and its own from then on, whatever the library has by then. Until then the
@@ -528,60 +787,6 @@ mod tests {
         let (settings, unread) = mixer(Some(&path), Some("chapel"));
         assert_eq!(settings, offered(3, false));
         assert!(unread.is_some() && !chapel.exists());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Outputs that can't be saved (a full disk; here a folder stands where the file is) are said
-    /// once, however many tries fail, and tried again until they are written, as they are by then;
-    /// that is said too. What still can't be as the app quits is kept in "Not saved".
-    #[test]
-    fn a_save_that_fails_is_said_once_tried_again_and_kept_aside_at_quit() {
-        let dir = std::env::temp_dir().join(format!("sp-here-failed-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("outputs.json");
-        std::fs::create_dir_all(&path).expect("a folder where the file is");
-        let saver = Saver::new(path.clone(), What::Outputs, Some("here".to_owned()), whole_file::replace_in_folder);
-        let until = |what: &str, ready: &dyn Fn() -> bool| {
-            let began = std::time::Instant::now();
-            while !ready() {
-                assert!(began.elapsed() < Duration::from_secs(20), "{what}");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        };
-        let tries = || saver.shared.lock().tries;
-        let running = Running { on: vec!["osc-1".to_owned()] };
-
-        saver.save(Some(b"one".to_vec()), &running);
-        until("the failure", &|| tries() == 1);
-        let said = saver.take_said();
-        let [Err(problem)] = said.as_slice() else { panic!("{said:?}") };
-        assert!(problem.starts_with("Could not save the outputs: "), "{problem}");
-        assert!(problem.contains("SoftPresenter tries again in a moment"), "{problem}");
-        assert!(saver.unsaved());
-        assert_eq!(load::<Running>(&path, Some("here")), Some(running.clone()), "the other file is written");
-
-        saver.save(Some(b"two".to_vec()), &running);
-        until("a change is tried at once", &|| tries() == 2);
-        assert!(saver.take_said().is_empty(), "said once");
-
-        std::fs::remove_dir(&path).expect("out of the way");
-        until("written at a later try", &|| !saver.unsaved());
-        assert_eq!(std::fs::read(&path).expect("the file"), b"two");
-        let said = saver.take_said();
-        let [Ok(saved)] = said.as_slice() else { panic!("{said:?}") };
-        assert_eq!(saved, "\u{201c}outputs.json\u{201d} is saved now.");
-
-        std::fs::remove_file(&path).expect("removed");
-        std::fs::create_dir(&path).expect("a folder in its place again");
-        saver.save(Some(b"three".to_vec()), &running);
-        until("the second failure", &|| tries() > 0);
-        saver.wait();
-        assert!(!saver.unsaved());
-        let kept: Vec<PathBuf> =
-            std::fs::read_dir(dir.join("Not saved")).expect("kept").flatten().map(|entry| entry.path()).collect();
-        let [kept] = kept.as_slice() else { panic!("{kept:?}") };
-        assert!(kept.file_name().is_some_and(|name| name.to_string_lossy().starts_with("outputs ")), "{kept:?}");
-        assert_eq!(std::fs::read(kept).expect("read"), b"three");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

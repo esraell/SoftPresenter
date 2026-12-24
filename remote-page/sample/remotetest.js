@@ -138,8 +138,10 @@
     ok('a song from All Songs shows its slides, read by its id', await until(() => byId(DOC.songs, hb.id) && byId(DOC.songs, hb.id).loaded) && sentSince(i).includes(`slides ${hb.appId}`));
     await wait(120); i = REMOTE.sent.length; click(`[data-a="go:lib-${hb.id},1"]`);
     ok('and a click on one goes up by the song’s id', sentSince(i).includes(`go ${hb.appId} 2`));
-    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { library: { songs: 3, rev: '4-1', libraries: [{ name: 'Hymns, old', songs: 3, missing: 1 }] } } });
-    const lib = DOC.libraries.find(l => l.name === 'Hymns, old'); i = REMOTE.sent.length; click(`src:lib,${lib.id}`); await until(() => !!REMOTE.libs['Hymns, old']);
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { library: { songs: 3, rev: '4-1', libraries: [{ name: 'Hymns, old', songs: 3, missing: 1 }, { name: 'Not told' }] } } });
+    const lib = DOC.libraries.find(l => l.name === 'Hymns, old'), libCount = name => { const row = all('.sh-src.lib').find(e => e.querySelector('.t').textContent === name); return row && ((row.querySelector('.meta') || {}).textContent || ''); };
+    ok('a library not opened yet has the number of songs it lists, and none at all while that isn’t known', await until(() => libCount('Hymns, old') === '2') && libCount('Not told') === '');
+    i = REMOTE.sent.length; click(`src:lib,${lib.id}`); await until(() => !!REMOTE.libs['Hymns, old']);
     ok('a library of its own opens with its songs, each by its id, leaving out one that can’t be found', sentSince(i).includes('library Hymns, old') && librarySongs().map(s => s.title).join('|') === 'Harbour Lights|Morning Hills');
     click(`src:pl,${frontPl().id}`);
     remoteTake({ type: 'change', version: v + 3, parts: { screens: { ...REMOTE.parts.screens, screens: [...REMOTE.parts.screens.screens, { name: 'Stage TV', kind: 'stage', shown: true, tone: 'good', doing: 'In a window' }] } } });
@@ -557,12 +559,14 @@
     ok('there are three of them, each as wide as the column', rows.length === 3 && !!box && rows.every(r => r.getBoundingClientRect().width > box.getBoundingClientRect().width - 2));
     ok('each says Clear on its key, as the Messages row does', rows.length === 3 && rows.every(r => { const k = r.querySelector('.ph-act'); return !!k && k.textContent.trim() === 'Clear'; }));
     const off = rows.filter(r => !r.classList.contains('on')), lit = rows.find(r => r.classList.contains('on'));
-    ok('one with nothing on screen is dimmed, and can still be tapped', off.length > 0 && off.every(r => !r.disabled && +getComputedStyle(r.querySelector('.ph-act')).opacity < 1));
+    ok('one with nothing on screen is dimmed, and can still be tapped', off.length > 0 && off.every(r => { const k = r.querySelector('.ph-act'); return !k.disabled && !!k.dataset.a && +getComputedStyle(k).opacity < 1; }));
     const light = c => { const [r, g, b] = (c.match(/[\d.]+/g) || []).map(Number); return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255; };      // rough, enough to tell bright from grey
     ok('and its name is still easy to read', off.every(r => { const nm = r.querySelector('.nm'), st = getComputedStyle(nm); return +getComputedStyle(r).opacity === 1 && +st.opacity === 1 && light(st.color) > 0.6; }));
-    ok('every row is at least 44 px high', rows.every(r => r.getBoundingClientRect().height >= 44));
-    if (lit) { const k = lit.dataset.a.split(':')[1], j = REMOTE.sent.length; click(lit); await wait(60);
-      ok('a lit row’s tap sends the same clear as before', REMOTE.sent.slice(j).some(a => a[0] === 'clear' && a[1] === k)); }
+    ok('every row is at least 44 px high', rows.every(r => r.getBoundingClientRect().height >= 44 && r.querySelector('.ph-act').getBoundingClientRect().height >= 44));
+    if (lit) { const key = lit.querySelector('.ph-act'), k = (key.dataset.a || '').split(':')[1], i = REMOTE.sent.length; click(lit.querySelector('.nm')); click(lit); await wait(60);
+      ok('a tap on a lit row’s name, or beside its key, clears nothing', REMOTE.sent.length === i);
+      const j = REMOTE.sent.length; click(key); await wait(60);
+      ok('its Clear key sends the same clear as before', REMOTE.sent.slice(j).some(a => a[0] === 'clear' && a[1] === k)); }
     else ok('the sample has something on screen', false);
     click('phTab:remote'); await wait(30);
   });

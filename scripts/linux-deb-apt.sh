@@ -17,7 +17,9 @@
 #                                          and removing the package removes it
 #   DEBIAN/postinst                        writes /etc/apt/sources.list.d/softpresenter.sources
 #                                          (deb822: the address, Signed-By that key, ARCH only)
-#                                          when there is none
+#                                          when there is none; and has udev read the package's
+#                                          rule for a Stream Deck, so that it takes effect with
+#                                          no restart, on a deck plugged in already too
 #   DEBIAN/postrm                          removes that file when the package is removed
 #
 # The source is written by postinst rather than carried as a file of the package. A file in /etc
@@ -91,7 +93,8 @@ install -m 0644 "$key" "$root/usr/share/keyrings/softpresenter.gpg"
 
 cat >"$root/DEBIAN/postinst" <<POSTINST
 #!/bin/sh
-# Adds SoftPresenter's apt repository, so that new versions come with the system's updates
+# Adds SoftPresenter's apt repository, so that new versions come with the system's updates, and
+# puts the package's rule for a Stream Deck in effect
 # (written by scripts/linux-deb-apt.sh).
 set -e
 sources=/etc/apt/sources.list.d/softpresenter.sources
@@ -113,6 +116,13 @@ Signed-By: /usr/share/keyrings/softpresenter.gpg
 SOURCES
     chmod 0644 "\$new"
     mv -f "\$new" "\$sources"
+fi
+# udev reads the rules again and goes through the devices that are there. Not where udev isn't
+# running (a container), and never a reason for the install to fail.
+if [ "\$1" = configure ] && [ -e /usr/lib/udev/rules.d/70-softpresenter-streamdeck.rules ] &&
+    [ -d /run/udev ] && command -v udevadm >/dev/null; then
+    udevadm control --reload-rules || true
+    udevadm trigger --subsystem-match=hidraw || true
 fi
 exit 0
 POSTINST

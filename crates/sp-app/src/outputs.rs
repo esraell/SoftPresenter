@@ -372,11 +372,10 @@ impl Outputs {
         self.hub.clone()
     }
 
-    /// Stops every output (at quit), once its settings are saved.
+    /// Stops every output (at quit). Its settings may still be on their way to the disk ([`Saver`]).
     pub fn stop(&mut self) {
         self.stopped = true;
         self.sync();
-        self.saver.wait();
         for held in std::mem::take(&mut self.held) {
             (held.send)(Reply::failed(crate::i18n::t(
                 "outputs.test_quit",
@@ -455,6 +454,11 @@ impl Outputs {
     /// Makes the change planned (`commands::carry_out`).
     pub fn carry_out(&mut self, planned: Planned) -> Reply {
         commands::carry_out(self, planned).unwrap_or_else(commands::Refused::reply)
+    }
+
+    /// The last save asked for, for the reply of the command that asked.
+    pub fn saving(&self) -> here::Saving {
+        self.saver.saving()
     }
 
     /// The notices the outputs' threads gave since the last look.

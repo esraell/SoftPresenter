@@ -23,6 +23,10 @@
 //! start waits for that answer, as the graphics are chosen by it, but only for [`TELL_WITHIN`]:
 //! a disk that doesn't answer never holds it up for longer.
 //!
+//! A run that ended as it should, but with changes it could save nowhere (a full disk, and nobody
+//! to say it to), leaves the file too: `quit`, and a `lost` line for each ([`not_saved`]). The next
+//! start says those were not saved, and that run isn't one that ended without quitting.
+//!
 //! What draws goes by the same file: a start that tries software graphics writes `software` in it,
 //! so the start after one of those that never finished tries the computer's own again, and so on
 //! in turn (`unfinished_start::tries_software`). A second file, `software-graphics` ([`WORKED`]),
@@ -49,6 +53,12 @@ static HELD: Mutex<Option<(File, PathBuf)>> = Mutex::new(None);
 /// The thread that looks at how the last run ended and notes this one.
 static LOOKING: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 
+/// What this run couldn't save as it ended ([`not_saved`]).
+static LOST: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// The most that is read of the file, and the most of it that `lost` lines may take.
+const READ_AT_MOST: usize = 4096;
+const LOST_AT_MOST: usize = 3000;
+
 /// This run's window is up ([`opened`]), for a file not held yet by then.
 static OPENED: AtomicBool = AtomicBool::new(false);
 /// What draws this run, for [`WORKED`] once its window is up ([`drawn_with`]).
@@ -64,6 +74,8 @@ pub struct Running {
     pub unfinished: u32,
     /// This start tries software graphics (`unfinished_start::tries_software`).
     pub software: bool,
+    /// What the last run couldn't save as it ended ([`not_saved`]).
+    pub lost: Vec<String>,
 }
 
 /// What draws a run whose graphics nobody chose for it.
@@ -88,7 +100,7 @@ impl Drop for Running {
 /// `may_try_software`: software graphics may be tried here). Waits a moment for how the last start
 /// ended.
 pub fn begin(quiet: bool, may_try_software: bool) -> Running {
-    let ordinary = Told { unfinished: 0, software: false };
+    let ordinary = Told { unfinished: 0, software: false, lost: Vec::new() };
     let Some(folder) = super::folder() else { return ordinary.running() };
     let (tell, told) = mpsc::channel();
     let looking = std::thread::Builder::new().name("last run".to_owned()).spawn(move || {
@@ -172,7 +184,23 @@ pub fn crashed() {
     }
 }
 
-/// The app quits: this run's file goes. The thread that wrote it is waited for, but it was done
+/// A change (to the song, theme or list of this name) that could be saved nowhere as the app ends,
+/// not even in "Not saved": the next start says so.
+pub fn not_saved(name: &str) {
+    let mut lost = LOST.lock().unwrap_or_else(PoisonError::into_inner);
+    let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect();
+    if !lost.contains(&name) && lost.iter().map(|name| name.len() + 6).sum::<usize>() + name.len() < LOST_AT_MOST {
+        lost.push(name);
+    }
+}
+
+/// What [`not_saved`] was told so far.
+#[cfg(test)]
+pub fn lost() -> Vec<String> {
+    LOST.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// The app quits: this run's file goes, or says what couldn't be saved. The thread that wrote it is waited for, but it was done
 /// long before.
 pub fn ended() {
     let looking = LOOKING.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -180,8 +208,9 @@ pub fn ended() {
         let _ = looking.join();
     }
     let held = HELD.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let lost = std::mem::take(&mut *LOST.lock().unwrap_or_else(PoisonError::into_inner));
     if let Some((file, path)) = held {
-        end(file, &path);
+        end(file, &path, &lost);
     }
     // The anonymous reports keep a note of their own, only while they are on.
     crate::reports::ended();
@@ -208,15 +237,16 @@ struct This<'a> {
 }
 
 /// What the start is told of those before it.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Told {
     unfinished: u32,
     software: bool,
+    lost: Vec<String>,
 }
 
 impl Told {
     fn running(self) -> Running {
-        Running { unfinished: self.unfinished, software: self.software }
+        Running { unfinished: self.unfinished, software: self.software, lost: self.lost }
     }
 }
 
@@ -236,13 +266,14 @@ fn begin_in(
         return Begun::InUse;
     }
     let mut left = Vec::new();
-    let _ = (&file).take(4096).read_to_end(&mut left);
+    let _ = (&file).take(READ_AT_MOST as u64).read_to_end(&mut left);
     let left = Left::read(&String::from_utf8_lossy(&left));
     let unfinished = left.as_ref().map_or(0, |left| left.unfinished_starts(this.sign_in.as_deref(), computer_started));
     let last_software = left.as_ref().is_some_and(|left| left.software);
     let worked = folder.join(WORKED).exists();
     let software = this.may_try_software && crate::unfinished_start::tries_software(unfinished, last_software, worked);
-    let heard = tell(Told { unfinished, software });
+    let lost = left.as_ref().map(|left| left.lost.clone()).unwrap_or_default();
+    let heard = tell(Told { unfinished, software, lost });
     let said = left.map(|left| left.how_it_ended(&this.now));
     let mut words = format!("SoftPresenter {}\nstarted {}\n", this.version, crate::when::rfc3339(&this.now));
     if let Some(sign_in) = &this.sign_in {
@@ -331,8 +362,26 @@ fn add(file: &mut File, line: &str) {
 }
 
 /// Removes this run's file. Emptied first, so a copy that opens it at that moment finds nothing
-/// left behind.
-fn end(file: File, path: &Path) {
+/// left behind. With changes `lost` it stays, and says them: added to what is there, as a full disk
+/// has no room for a new file; or in its place, where there is no room for that either. If neither
+/// can be written it stays as it is, and the next start says at least that this run ended badly.
+fn end(mut file: File, path: &Path, lost: &[String]) {
+    if !lost.is_empty() {
+        let lines: Vec<String> = lost.iter().map(|name| format!("lost {name}")).collect();
+        let words = format!("quit\n{}\n", lines.join("\n"));
+        let mut write = |at| -> std::io::Result<()> {
+            file.seek(at)?;
+            file.write_all(words.as_bytes())?;
+            file.sync_data()
+        };
+        if let Err(error) = write(SeekFrom::End(0)) {
+            super::event("quit", &format!("no room to add what wasn't saved to the run's note ({error})"));
+            if file.set_len(0).and_then(|()| file.seek(SeekFrom::Start(0))).is_ok() {
+                let _ = file.write_all(words.as_bytes()).and_then(|()| file.sync_data());
+            }
+        }
+        return;
+    }
     let _ = file.set_len(0);
     let removed = std::fs::remove_file(path).is_ok();
     drop(file);
@@ -356,6 +405,9 @@ struct Left {
     software: bool,
     /// It couldn't start, and said so in a message.
     message: bool,
+    /// It ended as it should, with these changes saved nowhere.
+    quit: bool,
+    lost: Vec<String>,
     sign_in: Option<String>,
     /// How many starts in a row before it didn't finish.
     unfinished: u32,
@@ -376,6 +428,8 @@ impl Left {
                 read.started = crate::when::read_rfc3339(at.trim()).map(|at| at.with_time_zone(TimeZone::system()));
             } else if let Some(said) = line.strip_prefix("sign-in ") {
                 read.sign_in = Some(said.trim().to_owned());
+            } else if let Some(name) = line.strip_prefix("lost ") {
+                read.lost.push(name.to_owned());
             } else if let Some(said) = line.strip_prefix("unfinished ") {
                 read.unfinished = said.trim().parse().unwrap_or(0);
             } else {
@@ -386,6 +440,7 @@ impl Left {
                     "quiet" => read.quiet = true,
                     "software" => read.software = true,
                     "message" => read.message = true,
+                    "quit" => read.quit = true,
                     _ => {}
                 }
             }
@@ -399,7 +454,7 @@ impl Left {
     /// was closed at its message, and one of another sign-in, or from
     /// before the computer last started, went with a shut-down, a restart or a sign-out.
     fn unfinished_starts(&self, sign_in: Option<&str>, computer_started: impl FnOnce() -> Option<i64>) -> u32 {
-        if !self.starting || self.opened {
+        if !self.starting || self.opened || self.quit {
             return 0;
         }
         if !self.crashed {
@@ -439,6 +494,9 @@ impl Left {
             (None, Some(said)) => format!(" ({said})"),
             (None, None) => String::new(),
         };
+        if self.quit {
+            return format!("the last run{about} quit with changes it could not save: {}", self.lost.join(", "));
+        }
         let how = if self.crashed {
             "it crashed".to_owned()
         } else {
@@ -503,7 +561,7 @@ mod tests {
         let (file, said) = start(&folder, "2026-11-26T10:15:00+01:00");
         assert_eq!(said, None, "the first run: nothing before it");
         assert!(std::fs::read_to_string(&marker).unwrap().starts_with("SoftPresenter 0.9.0-dev.7\nstarted 2026-11-"));
-        end(file, &marker);
+        end(file, &marker, &[]);
         assert!(!marker.exists(), "quitting leaves no file");
         let (file, said) = start(&folder, "2026-11-26T11:00:00+01:00");
         assert_eq!(said, None, "the run before quit");
@@ -511,10 +569,41 @@ mod tests {
         drop(file);
         let (file, said) = start(&folder, "2026-11-26T11:30:00+01:00");
         assert_eq!(said.as_deref(), Some(said_of("2026-11-26T11:00:00+01:00", OUTSIDE).as_str()));
-        end(file, &marker);
+        end(file, &marker, &[]);
         let (file, said) = start(&folder, "2026-11-26T12:00:00+01:00");
         assert_eq!(said, None, "said once: the run that said it quit");
-        end(file, &marker);
+        end(file, &marker, &[]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A run that quit with changes saved nowhere: the next start says which, once, and it is no crash
+    /// and no unfinished start.
+    #[test]
+    fn changes_a_quit_could_save_nowhere_are_told_to_the_next_start_once() {
+        let folder = folder("lost");
+        let marker = folder.join(NAME);
+        let run = this("1.1.0", at("2026-12-23T10:00:00+01:00"));
+        let (_, file) = told_all(&folder, &run, None);
+        end(file, &marker, &["Hill Road".to_owned(), "Молитва".to_owned()]);
+        let mut told = None;
+        let Begun::Held(file, said) = begin_in(
+            &folder,
+            &run,
+            || None,
+            |now| {
+                told = Some(now);
+                true
+            },
+        ) else {
+            panic!("the file is there")
+        };
+        let told = told.expect("told");
+        assert_eq!((told.unfinished, told.lost), (0, vec!["Hill Road".to_owned(), "Молитва".to_owned()]));
+        let said = said.expect("said");
+        assert!(said.ends_with(") quit with changes it could not save: Hill Road, Молитва"), "{said}");
+        end(file, &marker, &[]);
+        let (told, _file) = told_all(&folder, &run, None);
+        assert!(told.lost.is_empty() && !marker.metadata().unwrap().len().eq(&0), "said once");
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -631,7 +720,7 @@ mod tests {
             assert_eq!(told.software, software, "after {} unfinished", told.unfinished);
             add(&mut file, "opened");
             finished_with(&folder, if software { DrawnWith::Software } else { DrawnWith::Usual });
-            end(file, &marker);
+            end(file, &marker, &[]);
         };
         dead(false);
         dead(false);
@@ -683,7 +772,7 @@ mod tests {
         let (unfinished, file) = told(&folder, &run, None);
         assert_eq!(unfinished, 0, "that one's window was up: whatever ended it wasn't the start");
         // One that ends by itself (a quit, a failed start's message) leaves nothing.
-        end(file, &marker);
+        end(file, &marker, &[]);
         assert_eq!(told(&folder, &run, None).0, 0);
         let _ = std::fs::remove_dir_all(&folder);
     }
@@ -749,9 +838,9 @@ mod tests {
         assert_eq!(said, None);
         let held = std::fs::read_to_string(folder.join(NAME)).unwrap_or_default();
         assert!(!held.contains("dev.99"), "unchanged by the second copy: {held}");
-        end(first, &folder.join(NAME));
+        end(first, &folder.join(NAME), &[]);
         assert!(!folder.join(NAME).exists());
-        end(elsewhere, &other.join(NAME));
+        end(elsewhere, &other.join(NAME), &[]);
         assert!(!other.join(NAME).exists());
         let _ = std::fs::remove_dir_all(&folder);
         let _ = std::fs::remove_dir_all(&other);

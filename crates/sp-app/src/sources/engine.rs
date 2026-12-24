@@ -177,7 +177,13 @@ impl Sources {
         }
     }
 
+    /// The last save asked for, for the reply of the command that asked.
+    pub fn saving(&self) -> here::Saving {
+        self.saver.saving()
+    }
+
     /// Waits until what was changed is on the disk.
+    #[cfg(test)]
     pub fn wait_saved(&self) {
         self.saver.wait();
     }

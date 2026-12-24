@@ -113,8 +113,18 @@ fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
             };
             keys::apply_on(&mut running.home_state, planned)
         }
-        Planned::Mixer(planned) => studio::apply_desk(&mut app.gear.mixer, planned),
+        Planned::Mixer(planned) => {
+            let reply = studio::apply_desk(&mut app.gear.mixer, planned)?;
+            app.saves_due.extend(app.gear.mixer.saver().map(crate::gear::here::Saver::saving));
+            Ok(reply)
+        }
         Planned::Atem(planned) => studio::apply_switcher(&mut app.gear.atem, planned),
-        Planned::Service(planned) => services::apply_on(app, planned, command),
+        Planned::Service(planned) => {
+            let reply = services::apply_on(app, planned, command)?;
+            if command == "mirror" {
+                app.saves_due.extend(app.mirror.saver().map(crate::gear::here::Saver::saving));
+            }
+            Ok(reply)
+        }
     }
 }

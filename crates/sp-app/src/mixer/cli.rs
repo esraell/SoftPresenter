@@ -247,7 +247,8 @@ pub(crate) fn change_of(mixer: &Connection, args: &[String]) -> Result<Change, S
     }
 }
 
-/// Makes the change, and says what it did.
+/// Makes the change, and says what it did. Whether it is saved the reply says once it was tried
+/// (`App::hold_saving_reply`, for the [`Connection::saver`]'s `saving`).
 pub(crate) fn carry_out(mixer: &mut Connection, change: Change) -> Result<Reply, String> {
     match change {
         Change::Connect(typed) => {
@@ -285,7 +286,7 @@ pub(crate) fn carry_out(mixer: &mut Connection, change: Change) -> Result<Reply,
             crate::applog::event("mixer", if on { "automations on" } else { "automations off" });
             Ok(Reply::done(match on {
                 true => {
-                    "Mixer automations are on, and stay on when SoftPresenter starts again: rules and macros may mute and unmute. The follow rule acts from the next change of camera."
+                    "Mixer automations are on: rules and macros may mute and unmute. The follow rule acts from the next change of camera."
                 }
                 false => "Mixer automations are off: rules and macros send nothing to the mixer.",
             }))
