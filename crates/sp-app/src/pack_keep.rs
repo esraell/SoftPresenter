@@ -287,6 +287,29 @@ impl App {
         }
     }
 
+    /// The thread making a pack's copies went wrong: the pack doesn't come in, or no more of it does,
+    /// and that is said.
+    pub(crate) fn pack_songs_not_copied(&mut self, mut waiting: Waiting) {
+        self.packs_copying.retain(|copying| copying.job != waiting.job);
+        if self.quitting.is_some() {
+            waiting.give_up();
+            return;
+        }
+        let (name, came) = (waiting.opened.name.clone(), waiting.going.here());
+        let mut said = crate::file_import::went_wrong(&pack::shown(&name));
+        if waiting.going.came() > 0 {
+            self.pack_pass_over(&mut waiting.going);
+            said = crate::i18n::tf(
+                "notices.pack.went_wrong",
+                "Something went wrong, so the rest of the pack was not imported: {pack}.",
+                &[("pack", &crate::coming_in::part_in(&name, came, waiting.opened.songs.len()))],
+            );
+        }
+        let job = waiting.job;
+        waiting.give_up();
+        self.pack_finished(job, Err(said), None);
+    }
+
     pub(crate) fn go_on_with_pack(&mut self, mut waiting: Waiting) -> Step {
         if waiting.brought.is_none() {
             return self.put_pack_files(waiting);
@@ -344,7 +367,10 @@ impl App {
             running.home_state.notices.info(said.clone());
             running.home_window.request_redraw();
         }
-        self.on_a_thread(waiting, |waiting, stop| waiting.kept.copy(wanted, stop));
+        self.on_a_thread(waiting, |waiting, stop| {
+            crate::file_import::pretend_import_panic(&waiting.opened.name);
+            waiting.kept.copy(wanted, stop);
+        });
         Step::Copying(said)
     }
 
@@ -387,12 +413,15 @@ impl App {
         let stop = Arc::new(AtomicBool::new(false));
         let (stopped, tx, waker) = (stop.clone(), self.pack_tx.clone(), self.waker.clone());
         let thread = std::thread::spawn(move || {
-            work(&mut waiting, &stopped);
+            // A fault in it is the pack's failure, and is said: Undo Import and the packs after it wait
+            // for this one.
+            let worked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&mut waiting, &stopped)));
             if stopped.load(Relaxed) {
                 waiting.give_up();
                 return;
             }
-            let _ = tx.send(PackJob::Kept(Box::new(waiting)));
+            let waiting = Box::new(waiting);
+            let _ = tx.send(if worked.is_ok() { PackJob::Kept(waiting) } else { PackJob::NotKept(waiting) });
             if let Some(waker) = waker {
                 let _ = waker.send_event(AppEvent::PackDone);
             }

@@ -171,6 +171,7 @@
   "notices.pack.not_kept": "No sustituidas, porque no se pudo guardar antes una copia ({error}): {names}.",
   "notices.pack.still_changing": "todavía se están cambiando",
   "notices.pack.not_opened": "No se pudo abrir {name}: {error}",
+  "notices.pack.went_wrong": "Algo salió mal, así que el resto del paquete no se importó: {pack}.",
   "notices.pack.too_many_files": "{name} tiene demasiados archivos para ser una colección de canciones.",
   "notices.pack.twice": "{name} (repetido)",
   "notices.pack.unknown_kind": "{name} (aquí no se conoce este tipo de archivo)",

@@ -171,6 +171,7 @@
   "notices.pack.not_kept": "Не заменены, так как не удалось сначала сохранить копию ({error}): {names}.",
   "notices.pack.still_changing": "их ещё меняют",
   "notices.pack.not_opened": "Не удалось открыть {name}: {error}",
+  "notices.pack.went_wrong": "Что-то пошло не так, поэтому остальное из набора не импортировано: {pack}.",
   "notices.pack.too_many_files": "{name}: в нём слишком много файлов для набора песен.",
   "notices.pack.twice": "{name} (дважды)",
   "notices.pack.unknown_kind": "{name} (такой тип файла здесь неизвестен)",

@@ -1893,6 +1893,8 @@ enum PackJob {
     },
     /// The songs a pack is to go over are copied (`pack_keep`): it can come in.
     Kept(Box<pack_keep::Waiting>),
+    /// Copying them went wrong (a panic).
+    NotKept(Box<pack_keep::Waiting>),
 }
 
 /// Where songs being imported go, besides the Songs folder: by default, the library shown (or,
@@ -13921,6 +13923,10 @@ impl App {
                     if let Some((job, result)) = self.pack_songs_copied(*waiting) {
                         self.pack_finished(job, result, None);
                     }
+                    continue;
+                }
+                PackJob::NotKept(waiting) => {
+                    self.pack_songs_not_copied(*waiting);
                     continue;
                 }
             };

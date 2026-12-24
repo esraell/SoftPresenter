@@ -171,6 +171,7 @@
   "notices.pack.not_kept": "Nicht ersetzt, weil vorher keine Kopie angelegt werden konnte ({error}): {names}.",
   "notices.pack.still_changing": "werden noch geändert",
   "notices.pack.not_opened": "{name} konnte nicht geöffnet werden: {error}",
+  "notices.pack.went_wrong": "Etwas ist schiefgegangen, deshalb wurde der Rest des Pakets nicht importiert: {pack}.",
   "notices.pack.too_many_files": "{name} enthält zu viele Dateien für ein Liedpaket.",
   "notices.pack.twice": "{name} (doppelt)",
   "notices.pack.unknown_kind": "{name} (diese Art von Datei ist hier nicht bekannt)",

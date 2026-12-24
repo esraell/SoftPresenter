@@ -26940,6 +26940,35 @@ fn a_pack_whose_comparing_panics_is_said_and_the_next_still_comes_in() {
     assert_eq!(quitted.log.matches(aid).count(), 1, "{}", quitted.log);
 }
 
+/// A pack whose songs to replace can't be copied, as that goes wrong, is said and changes nothing; the
+/// next one still comes in, and Undo Import isn't held up by it.
+#[test]
+fn a_pack_whose_copying_panics_is_said_and_holds_nothing_up() {
+    let Some(run) = Run::new("a_pack_whose_copying_panics_is_said_and_holds_nothing_up") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_PANIC", "Lamps.sppack")]);
+    copy.ok(&["songs", "find", "--in", &songs_in(&run, "Star", 2)]);
+    copy.ok(&["songs", "find", "--import", "1"]);
+    copy.ok(&["song", "import", &songs_in(&run, "Lamp", 2)]);
+    let packs = ["Lamps", "Others"].map(|name| run.file(&format!("{name}.sppack")).to_string_lossy().into_owned());
+    for pack in &packs {
+        copy.ok(&["song", "export", "Lamp 0000", "Lamp 0001", "--to", pack]);
+    }
+    copy.ok(&["song", "words", "Lamp 0000", "[Verse 1]\nA lamp at church"]);
+    wait_for(&run, "the words saved", &|| song_file_with(&run.data, "A lamp at church").is_some());
+    let words = |title: &str| copy.ok(&["song", "text", title]).text;
+    let wrong = "Something went wrong while reading Lamps.sppack";
+    copy.refused(&["song", "import", &packs[0], "--replace"], wrong);
+    assert!(words("Lamp 0000").contains("at church"), "nothing of it came{}", run.context());
+    copy.ok(&["song", "import", &packs[1], "--replace"]);
+    assert!(words("Lamp 0000").contains("in the morning"), "the next came in{}", run.context());
+    copy.ok(&["songs", "find", "--undo"]);
+    copy.refused(&["song", "text", "Star 0000"], "");
+    let quitted = copy.quit();
+    assert!(quitted.status.success(), "the copy exited with {}{}", quitted.status, run.context());
+    // The one panic is the testing aid's.
+    assert_eq!(quitted.log.matches("[crash]").count(), 1, "{}", quitted.log);
+}
+
 /// A quit while a pack is being opened, and while it waits for its answer: the next start names it.
 #[test]
 fn a_pack_not_begun_as_the_app_quits_is_named_at_the_next_start() {

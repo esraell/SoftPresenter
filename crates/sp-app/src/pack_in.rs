@@ -274,7 +274,7 @@ impl App {
 
     /// After a pass: the songs are drawn with the pack's themes, and the media bin's file has what
     /// their slides show.
-    fn pack_pass_over(&mut self, going: &mut Progress) {
+    pub(crate) fn pack_pass_over(&mut self, going: &mut Progress) {
         if going.new_themes > std::mem::replace(&mut going.themes_told, going.new_themes) {
             self.themes_changed();
         }
