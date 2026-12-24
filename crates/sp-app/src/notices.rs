@@ -211,6 +211,25 @@ impl Look {
     }
 }
 
+/// What the window shows of the notices, as far as it tells whether to draw it again: something
+/// came, went or was seen, or a refusal waits to be drawn ([`Notices::shown`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shown {
+    newest: u64,
+    entries: usize,
+    seen: usize,
+    refusal_waits: bool,
+}
+
+impl Shown {
+    /// What a drawing leaves shown: what there was before it (`self`), for what came in while
+    /// the window was being laid out may have come after the bar. A refusal's cue that waited
+    /// before it waits on only if the drawing had no place for it (`after`).
+    pub fn drawn(self, after: Shown) -> Shown {
+        Shown { refusal_waits: self.refusal_waits && after.refusal_waits, ..self }
+    }
+}
+
 /// The list of notices, newest first, and the cue of the last refusal.
 #[derive(Debug, Default)]
 pub struct Notices {
@@ -513,6 +532,18 @@ impl Notices {
     pub fn take_newest(&mut self) -> Option<String> {
         let at = self.list.iter().position(|notice| notice.kind != Kind::Question)?;
         Some(self.list.remove(at).text)
+    }
+
+    /// What the window shows of them now. The loop compares it at each pass with what was last
+    /// drawn (`main.rs`), so a notice raised or taken back anywhere shows at once, whoever raised
+    /// it and whether or not they asked for a drawing.
+    pub fn shown(&self) -> Shown {
+        Shown {
+            newest: self.next,
+            entries: self.list.len(),
+            seen: self.list.iter().filter(|notice| notice.seen).count(),
+            refusal_waits: self.cue.as_ref().is_some_and(|cue| cue.since.is_none()),
+        }
     }
 
     /// A mark to ask [`Notices::said_since`] about later.
@@ -1278,6 +1309,38 @@ fn paint_mark(painter: &egui::Painter, at: egui::Pos2, kind: Kind) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the loop draws the window for: a notice raised, taken back or seen, and a refusal, by
+    /// whoever; not the same said again, and never the same thing twice.
+    #[test]
+    fn whatever_changes_the_notices_is_something_to_draw() {
+        let mut notices = Notices::default();
+        let mut last = notices.shown();
+        let mut changed = |notices: &Notices| std::mem::replace(&mut last, notices.shown()) != notices.shown();
+        assert!(!changed(&notices));
+        notices.trouble("The disk is full.");
+        assert!(changed(&notices) && !changed(&notices));
+        notices.trouble("The disk is full.");
+        assert!(!changed(&notices), "said again, unseen: nothing new to show");
+        notices.mark_seen();
+        assert!(changed(&notices));
+        notices.withdraw("The disk is full.");
+        assert!(changed(&notices));
+        notices.refuse("Look a passage up first.");
+        assert!(changed(&notices) && !changed(&notices));
+
+        // A drawing shows what there was before it, and the refusal's cue once it is drawn.
+        let before = notices.shown();
+        if let Some(cue) = notices.cue.as_mut() {
+            cue.since = Some(1.0);
+        }
+        assert_eq!(before.drawn(notices.shown()), notices.shown());
+        // One raised while the window was being laid out is still to be drawn.
+        let before = notices.shown();
+        notices.refuse("Look a passage up first.");
+        notices.info("Saved.");
+        assert_ne!(before.drawn(notices.shown()), notices.shown());
+    }
 
     #[test]
     fn a_warning_that_is_over_leaves_the_list_and_nothing_else_does() {

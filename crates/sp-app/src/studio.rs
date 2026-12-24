@@ -1728,14 +1728,6 @@ fn toolbar_at(
         // Stop assistants, left of Audience, only while AI assistants have full control (Settings
         // › AI assistants): one press ends it for every assistant at once, as Revoke does there.
         // Pressed by the pointer alone.
-        for words in state.mcp.take_withdrawn() {
-            state.notices.withdraw_warning(&words);
-        }
-        // An assistant's question answered, ended or out of time leaves the list (the clock
-        // draws the bar each second).
-        for number in state.mcp.take_ended_asks(std::time::Instant::now()) {
-            state.notices.settle(crate::outside::Waiting::Agent(number));
-        }
         let left = if state.mcp.shows_full() {
             let (response, left) = stop_assistants_key(ui, bar, left - 10.0);
             let pressed = response.hint(t(
@@ -1754,6 +1746,7 @@ fn toolbar_at(
         // The NOTICES key, between the clock and Audience: always there and always as wide,
         // whatever it shows, so nothing moves when a notice comes or goes.
         let in_front = ui.input(|input| input.focused);
+        state.clock.drawn_in(ui.ctx());
         let form = state.clock.form(in_front).clone();
         let wide = crate::notices::key_width(ui);
         let notices = Rect::from_min_size(pos2(left - 10.0 - wide, middle - BAR_PIECE / 2.0), vec2(wide, BAR_PIECE));
@@ -1825,7 +1818,8 @@ fn toolbar_at(
             let right = clock.min.x - 10.0;
             let timer_now = Instant::now();
             let seconds_into_day = crate::when::seconds_into_day(now);
-            let into_day = Duration::new(u64::from(seconds_into_day), into_second as u32);
+            let into_day = crate::when::into_day(now);
+            crate::timers::draw_again(ui.ctx(), &state.timers, timer_now, into_day);
             let (shown, kept) = top_bar_timer(&state.timers, state.top_timer, || {
                 if !several {
                     return Some(first.id);

@@ -509,12 +509,12 @@ impl crate::App {
 
     /// Each time the window's loop comes round: takes in a look, does what a key asked, keeps
     /// the notice, and restarts SoftPresenter if a person said so and the screens are clear.
-    pub(crate) fn tick_camera(&mut self, el: &dyn crate::host::Host) {
+    pub(crate) fn tick_camera(&mut self, el: &dyn crate::host::Host) -> Option<Instant> {
         let up = self.on_screen();
         let quiet = self.quiet() || crate::testing_aids::test_copy();
         let now = Instant::now();
         let looked = LOOKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-        let Some(running) = self.running.as_mut() else { return };
+        let running = self.running.as_mut()?;
         let state = &mut running.home_state;
         let said = (state.camera.says(), state.notices.asks_about(Waiting::Camera));
         if let Some((access, front)) = looked {
@@ -545,6 +545,7 @@ impl crate::App {
         let open = state.choosing_input.is_some();
         let opened = open && !std::mem::replace(&mut state.camera.window_was_open, open);
         state.camera.window_was_open = open;
+        let asks_until = state.camera.asking.map(|at| at + ASK_FOR);
         if said != (state.camera.says(), state.notices.asks_about(Waiting::Camera)) {
             running.home_window.request_redraw();
             self.remote.stir();
@@ -555,6 +556,7 @@ impl crate::App {
         if restart {
             self.restart_app(el);
         }
+        asks_until
     }
 
     /// Quits as Quit does and starts this copy again once it has gone, with a newer version the

@@ -11,10 +11,22 @@ use crate::i18n::{t, tf, tn};
 use crate::quick_help::Hint;
 use crate::studio::{CARE, Flat, TEXT_FAINT};
 
-/// How long ago a time in seconds since 1970 was, in words.
-fn ago(seconds: u64) -> String {
+/// How long the words for `gone` seconds ago stay right: until the next minute, hour or day.
+fn ago_lasts(gone: u64) -> std::time::Duration {
+    let step = match gone {
+        0..=3599 => 60,
+        3600..=86_399 => 3600,
+        _ => 86_400,
+    };
+    std::time::Duration::from_secs(step - gone % step)
+}
+
+/// How long ago a time in seconds since 1970 was, in words; the page is drawn again when they
+/// change.
+fn ago(ui: &egui::Ui, seconds: u64) -> String {
     let now = super::auth::now_seconds();
     let gone = now.saturating_sub(seconds);
+    ui.ctx().request_repaint_after(ago_lasts(gone));
     match gone {
         0..=59 => t("remote.ago.now", "just now").to_owned(),
         60..=3599 => tf("remote.ago.minutes", "{n} min ago", &[("n", &crate::i18n::count(gone / 60))]),
@@ -345,8 +357,11 @@ fn connected_card(ui: &mut egui::Ui, view: &mut View) {
         let disconnect = t("remote.page.disconnect", "Disconnect");
         for page in view.pages.clone() {
             let since = page.since.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let note =
-                tf("remote.page.since", "{ip} · since {ago}", &[("ip", &page.ip.to_string()), ("ago", &ago(since))]);
+            let note = tf(
+                "remote.page.since",
+                "{ip} · since {ago}",
+                &[("ip", &page.ip.to_string()), ("ago", &ago(ui, since))],
+            );
             parts::row(ui, &page.name, &note, parts::key_size(ui, disconnect), |ui, place| {
                 if parts::key(ui, place, ui.scope_id().with(("remote disconnect", page.id)), disconnect, false)
                     .hint(t(
@@ -378,7 +393,7 @@ fn devices_card(ui: &mut egui::Ui, view: &mut View) {
             let note = tf(
                 "remote.device.seen",
                 "First seen {day} · last seen {ago} · {ip}",
-                &[("day", &day(device.first_seen)), ("ago", &ago(device.last_seen)), ("ip", &device.ip)],
+                &[("day", &day(device.first_seen)), ("ago", &ago(ui, device.last_seen)), ("ip", &device.ip)],
             );
             parts::row(ui, &device.name, &note, parts::key_size(ui, forget), |ui, place| {
                 if parts::key(ui, place, ui.scope_id().with(("remote forget", &device.id)), forget, false)
@@ -691,5 +706,14 @@ mod tests {
                 );
             });
         }
+    }
+
+    /// The page is drawn again when the words for how long ago something was change, not before.
+    #[test]
+    fn how_long_ago_is_right_until_the_next_minute_hour_or_day() {
+        let lasts = |gone| ago_lasts(gone).as_secs();
+        assert_eq!([lasts(0), lasts(59), lasts(60), lasts(90)], [60, 1, 60, 30]);
+        assert_eq!([lasts(3599), lasts(3600), lasts(5400)], [1, 3600, 1800]);
+        assert_eq!([lasts(86_399), lasts(86_400), lasts(90_000)], [1, 86_400, 82_800]);
     }
 }

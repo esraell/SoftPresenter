@@ -12,7 +12,7 @@
 //! during a service those go on to the next slide ([`crate::studio::clicked_by_pointer`]).
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use egui::{Align2, Color32, FontId, Rect, Sense, pos2, vec2};
 
@@ -329,16 +329,6 @@ fn more_key(ui: &egui::Ui, rect: Rect, id: egui::Id) -> egui::Response {
     quiet_icon(ui, rect, id, Icon::More, 16.0, 0.6, None).hint(t("tools.more", "More"))
 }
 
-/// How long until the clock's next whole second, when a running timer's readout is drawn again.
-/// Every timer, and the clock in the top bar, are drawn at the same moment, so the window is
-/// drawn once a second however many run; a timer started part way through a second shows its
-/// new second up to a second late.
-fn until_next_second() -> Duration {
-    let into_second =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.subsec_nanos());
-    Duration::from_nanos(1_000_000_000 - u64::from(into_second))
-}
-
 /// Something asked of a timer from its card.
 enum TimerAsk {
     Toggle,
@@ -478,8 +468,11 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         }
         None => {}
     }
+    // A running timer's readout is drawn again when it changes: at the same moments as the top
+    // bar's and the loop's own (`timers::next_change`), so they share one drawing.
     if state.timers.iter().any(Timer::running) {
-        ui.ctx().request_repaint_after(until_next_second() + Duration::from_millis(5));
+        let into_day = crate::when::into_day(crate::when::now().time());
+        crate::timers::draw_again(ui.ctx(), &state.timers, Instant::now(), into_day);
     }
 }
 
@@ -3455,6 +3448,7 @@ fn voxlive_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState)
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use egui::{Event, Modifiers, RawInput, pos2, vec2};
     use sp_model::{ShowAction, parse_song_text};
