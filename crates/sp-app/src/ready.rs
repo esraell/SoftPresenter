@@ -31,6 +31,7 @@ use sp_model::{Presentation, Theme, Uuid};
 
 use crate::control::Reply;
 use crate::i18n::{Language, english_of, t, tf, tn, with_language};
+use crate::picture_reading::Wanted;
 pub use sound::Sound;
 pub use words::{Fault, Level, Unchecked};
 
@@ -358,6 +359,8 @@ pub enum FileState {
     Good,
     Missing,
     Broken,
+    /// A picture whose file ends too early: it is shown, as far as it goes.
+    Cut,
     InCloud,
 }
 
@@ -473,7 +476,8 @@ impl PartialEq for Basis {
 
 /// What the thread asks of the computer: the real thing, or a test's.
 pub struct Tools {
-    pub file: Box<dyn Fn(&Path, FileKind) -> FileState + Send>,
+    /// How a file is; reading a picture ends once it is no longer wanted.
+    pub file: Box<dyn Fn(&Path, FileKind, &Wanted) -> FileState + Send>,
     pub sound: Box<dyn Fn() -> Sound + Send>,
     /// Free room where the library is.
     pub free: Box<dyn Fn() -> Option<u64> + Send>,
@@ -516,7 +520,7 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Progress> {
 /// The thread's own look, step by step, telling `shared` as it goes.
 struct Look {
     shared: Shared,
-    stop: Arc<AtomicBool>,
+    wanted: Wanted,
     live: bool,
     worked_since: Instant,
 }
@@ -532,7 +536,7 @@ impl Look {
         if worked >= Duration::from_millis(2) {
             self.worked_since = Instant::now();
         }
-        !self.stop.load(Ordering::Relaxed)
+        self.wanted.still()
     }
 
     fn found(&self, fault: Fault, goto: Option<Goto>) {
@@ -554,10 +558,27 @@ impl Look {
 /// The areas the thread does, in their order: the files last, as a drive may never answer.
 const ON_THE_THREAD: [Area; 4] = [Area::Saving, Area::Sound, Area::Words, Area::Files];
 
+/// The drives the files are on, held by the check that looks at them, however that ends.
+struct Drives<'a>(&'a AtomicBool);
+
+impl<'a> Drives<'a> {
+    /// `None` while an earlier check still holds them.
+    fn hold(drive: &'a AtomicBool) -> Option<Drives<'a>> {
+        (!drive.swap(true, Ordering::AcqRel)).then_some(Drives(drive))
+    }
+}
+
+impl Drop for Drives<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// Looks at everything that isn't the app's own state. `drive` is held by the check that looks at
 /// the files, and stays held by one a drive keeps waiting.
-fn look(facts: Facts, tools: &Tools, shared: &Shared, stop: &Arc<AtomicBool>, drive: &AtomicBool) {
-    let mut look = Look { shared: shared.clone(), stop: stop.clone(), live: facts.live, worked_since: Instant::now() };
+fn look(facts: Facts, tools: &Tools, shared: &Shared, wanted: &Wanted, drive: &AtomicBool) {
+    let (shared, wanted) = (shared.clone(), wanted.clone());
+    let mut look = Look { shared, wanted, live: facts.live, worked_since: Instant::now() };
     look_at_saving(&look, tools);
     if !look.on() {
         return;
@@ -573,12 +594,11 @@ fn look(facts: Facts, tools: &Tools, shared: &Shared, stop: &Arc<AtomicBool>, dr
     }
     if files.is_empty() {
         look_at_files(&mut look, tools, files);
-    } else if drive.swap(true, Ordering::AcqRel) {
+    } else if let Some(_held) = Drives::hold(drive) {
+        look_at_files(&mut look, tools, files);
+    } else {
         look.unchecked(Unchecked::FilesWaiting);
         look.did(Area::Files, None);
-    } else {
-        look_at_files(&mut look, tools, files);
-        drive.store(false, Ordering::Release);
     }
 }
 
@@ -800,11 +820,19 @@ fn look_at_files(look: &mut Look, tools: &Tools, files: &[FileUse]) {
         }
         lock(&look.shared).file = Some(file.name.clone());
         let name = file.name.clone();
-        let fault = match ((tools.file)(&file.path, file.kind), &file.known) {
+        let state = (tools.file)(&file.path, file.kind, &look.wanted);
+        // Its reading may have ended because nobody waits for it any more: that says nothing of it.
+        if !look.wanted.still() {
+            return;
+        }
+        let fault = match (state, &file.known) {
             (FileState::Missing, _) => Some(Fault::FileMissing { name }),
             (FileState::InCloud, _) => Some(Fault::FileInCloud { name }),
             (FileState::Broken, _) if file.kind == FileKind::Sound => Some(Fault::SoundCantPlay { name }),
-            (FileState::Broken, _) | (FileState::Good, Known::Unreadable) => Some(Fault::FileBroken { name }),
+            (FileState::Broken, _) | (FileState::Good | FileState::Cut, Known::Unreadable) => {
+                Some(Fault::FileBroken { name })
+            }
+            (FileState::Cut, _) => Some(Fault::PictureCut { name }),
             (FileState::Good, Known::Video(Plays::No(said))) => Some(Fault::VideoCantPlay { name, said: said.clone() }),
             (FileState::Good, Known::Video(Plays::Poorly(said))) => Some(Fault::VideoPoor { name, said: said.clone() }),
             (FileState::Good, Known::Video(Plays::Unknown)) => {
@@ -831,8 +859,9 @@ fn look_at_files(look: &mut Look, tools: &Tools, files: &[FileUse]) {
 }
 
 /// Whether a file is there and can be used: its record, its first and last bytes, of a picture
-/// its head (one whose end says nothing is read whole), and of a sound its first piece, decoded. A file only in the cloud is never opened, which would fetch it.
-fn look_at_file(path: &Path, kind: FileKind) -> FileState {
+/// its head (one whose end says nothing is read whole), and of a sound its first piece, decoded.
+/// A file only in the cloud is never opened, which would fetch it.
+fn look_at_file(path: &Path, kind: FileKind, wanted: &Wanted) -> FileState {
     use std::io::{Read, Seek, SeekFrom};
     let meta = match std::fs::metadata(path) {
         Ok(meta) => meta,
@@ -872,9 +901,14 @@ fn look_at_file(path: &Path, kind: FileKind) -> FileState {
         // HEIC, TIFF and the like: read whole too.
         _ => false,
     };
-    let opens =
-        crate::media::picture_size(path).is_ok() && (whole || crate::media::read_picture(path, 64, false).is_ok());
-    if opens { FileState::Good } else { FileState::Broken }
+    let opens = crate::media::picture_size(path).is_ok()
+        && (whole || crate::media::read_picture(path, 64, false, wanted).is_ok())
+        && !crate::picture_reading::holds_nothing(path);
+    match crate::picture_reading::cut_short(path) {
+        _ if !opens => FileState::Broken,
+        Ok(true) => FileState::Cut,
+        _ => FileState::Good,
+    }
 }
 
 /// Who asked for a check.
@@ -886,7 +920,7 @@ enum Asker {
 
 struct Running {
     shared: Shared,
-    stop: Arc<AtomicBool>,
+    wanted: Wanted,
     began: Instant,
     limit: Duration,
     asker: Asker,
@@ -935,23 +969,23 @@ pub struct Checks {
 impl Checks {
     fn begin(&mut self, mut facts: Facts, tools: Tools, asker: Asker, wake: impl FnOnce() + Send + 'static) {
         facts.report.at = Some(crate::when::now());
-        let stop = Arc::new(AtomicBool::new(false));
+        let wanted = Wanted::default();
         let shared: Shared = Arc::new(Mutex::new(Progress {
             report: facts.report.clone(),
             left: ON_THE_THREAD.to_vec(),
             ..Progress::default()
         }));
         let limit = if facts.live { LIMIT_WHILE_LIVE } else { LIMIT };
-        let (own, stopped, drive) = (shared.clone(), stop.clone(), self.drive.clone());
+        let (own, still, drive) = (shared.clone(), wanted.clone(), self.drive.clone());
         let started = std::thread::Builder::new().name("ready check".to_owned()).spawn(move || {
-            look(facts, &tools, &own, &stopped, &drive);
+            look(facts, &tools, &own, &still, &drive);
             lock(&own).done = true;
             wake();
         });
         if started.is_err() {
             lock(&shared).done = true;
         }
-        self.running = Some(Running { shared, stop, began: Instant::now(), limit, asker });
+        self.running = Some(Running { shared, wanted, began: Instant::now(), limit, asker });
     }
 
     /// The report of the check running, once it is done or its time is up, with who asked; and
@@ -964,7 +998,7 @@ impl Checks {
         }
         let Some(running) = self.running.take() else { return Err(None) };
         // A thread still at work ends at its next step; what it finds then is nobody's.
-        running.stop.store(true, Ordering::Relaxed);
+        running.wanted.let_go();
         let mut report = {
             let progress = lock(&running.shared);
             let mut report = progress.report.clone();
@@ -992,14 +1026,14 @@ impl Checks {
         (self.basis, self.watch) = (None, None);
         self.waiting.retain(|(_, asker)| !matches!(asker, Asker::Window));
         if let Some(running) = self.running.take_if(|running| matches!(running.asker, Asker::Window)) {
-            running.stop.store(true, Ordering::Relaxed);
+            running.wanted.let_go();
         }
     }
 
     /// Every command that waits, as the app quits. Nothing runs any more.
     fn end(&mut self) -> Vec<Asker> {
         let running = self.running.take().map(|running| {
-            running.stop.store(true, Ordering::Relaxed);
+            running.wanted.let_go();
             running.asker
         });
         running.into_iter().chain(std::mem::take(&mut self.waiting).into_iter().map(|(_, asker)| asker)).collect()

@@ -84,6 +84,14 @@ impl System for Pretend {
             && let Some(folder) = &self.folder
         {
             let _ = std::fs::write(folder.join("access"), "asking");
+            // As the system does, it tells once the question has been answered.
+            let folder = folder.clone();
+            std::thread::spawn(move || {
+                while answer(Some(&folder)) == Access::Asking {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                crate::answered();
+            });
         }
     }
 

@@ -574,10 +574,10 @@ impl crate::App {
                 let capture = self.capture_reply_due.take();
                 let muted = self.mixer_reply_due.take().filter(|_| answer.ok && reply.waits_for_audio());
                 let picture = self.picture_reply_due.take().filter(|_| answer.ok);
+                let picture = picture.map(|id| (id, self.did_besides(&args, id)));
                 if audio.is_some() || capture.is_some() || muted.is_some() || picture.is_some() {
                     // Its reply waits for the track, camera, sound desk or picture while the window goes on.
                     let logged = kind != policy::Kind::Reads;
-                    let more = crate::control::adding::does_more(&args);
                     let (call, args) = (call.clone(), request.args.clone());
                     // Carried out now, for the timing a tester may ask for (`cli_timing`).
                     let mut reply = reply;
@@ -593,8 +593,8 @@ impl crate::App {
                         }
                         let _ = reply.send(answer);
                     };
-                    if let Some(picture) = picture {
-                        self.hold_picture_reply(picture, answer, more, false, send);
+                    if let Some((picture, besides)) = picture {
+                        self.hold_picture_reply(picture, answer, besides, false, send);
                     } else if let Some(track) = audio {
                         self.send_audio_reply(track, answer, wait, send);
                     } else if let Some(capture) = capture {

@@ -5,7 +5,7 @@ use super::*;
 /// A computer where all is well.
 fn well() -> Tools {
     Tools {
-        file: Box::new(|_, _| FileState::Good),
+        file: Box::new(|_, _, _| FileState::Good),
         sound: Box::new(|| Sound::On { output: Some("Speakers".to_owned()) }),
         free: Box::new(|| Some(200 << 30)),
         save: Box::new(|| Ok(())),
@@ -220,7 +220,7 @@ fn each_fault_of_a_file_is_found_and_a_video_nobody_looked_at_is_said_unchecked(
     use FileKind::{Picture, Video};
     let said = |state: FileState, kind, known: Known| {
         let facts = Facts { files: vec![file("a", kind, known)], ..seen() };
-        let report = checked(facts, Tools { file: Box::new(move |_, _| state), ..well() });
+        let report = checked(facts, Tools { file: Box::new(move |_, _, _| state), ..well() });
         (codes(&report), report.unchecked.iter().map(Unchecked::code).collect::<Vec<_>>())
     };
     let why = || "Convert it.".to_owned();
@@ -231,6 +231,7 @@ fn each_fault_of_a_file_is_found_and_a_video_nobody_looked_at_is_said_unchecked(
     assert_eq!(said(FileState::Missing, Picture, Known::Nothing), (vec!["file_missing"], vec![]));
     assert_eq!(said(FileState::Broken, Picture, Known::Nothing), (vec!["file_unreadable"], vec![]));
     assert_eq!(said(FileState::Good, Picture, Known::Unreadable), (vec!["file_unreadable"], vec![]));
+    assert_eq!(said(FileState::Cut, Picture, Known::Nothing), (vec!["picture_cut"], vec![]));
     assert_eq!(said(FileState::InCloud, Video, Known::Video(Plays::Unknown)), (vec!["file_in_cloud"], vec![]));
     assert_eq!(said(FileState::Good, Video, Known::Video(Plays::No(why()))), (vec!["video_cant_play"], vec![]));
     assert_eq!(said(FileState::Good, Video, Known::Video(Plays::Poorly(why()))), (vec!["video_poor"], vec![]));
@@ -257,13 +258,18 @@ fn words_that_dont_fit_are_found_with_their_slide_and_a_song_twice_is_measured_o
     assert_eq!(codes(&report), [""; 0]);
 }
 
+fn state_of(path: &Path, kind: FileKind) -> FileState {
+    look_at_file(path, kind, &Wanted::default())
+}
+
 /// The real look at files: good, cut short, empty, not a picture, and gone.
 #[test]
 fn real_files_are_opened_and_a_bad_one_is_known() {
     let folder = std::env::temp_dir().join(format!("sp-ready-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&folder).unwrap();
     let good = folder.join("good.png");
-    image::RgbImage::from_pixel(400, 300, image::Rgb([9, 99, 200])).save(&good).unwrap();
+    let dots = |x: u32, y: u32| image::Rgb([(x * 7 + y * 13) as u8, (x * y) as u8, (x ^ y) as u8]);
+    image::RgbImage::from_fn(400, 300, dots).save(&good).unwrap();
     let bytes = std::fs::read(&good).unwrap();
     let put = |name: &str, bytes: &[u8]| {
         std::fs::write(folder.join(name), bytes).unwrap();
@@ -273,25 +279,27 @@ fn real_files_are_opened_and_a_bad_one_is_known() {
     let empty = put("empty.mp4", b"");
     let words = put("words.jpg", b"This is no picture at all, only words.");
     let video = put("video.mp4", b"some bytes of a video");
-    assert_eq!(look_at_file(&good, FileKind::Picture), FileState::Good);
-    assert_eq!(look_at_file(&cut, FileKind::Picture), FileState::Broken);
-    assert_eq!(look_at_file(&words, FileKind::Picture), FileState::Broken);
-    assert_eq!(look_at_file(&empty, FileKind::Video), FileState::Broken);
-    assert_eq!(look_at_file(&video, FileKind::Video), FileState::Good);
+    assert_eq!(state_of(&good, FileKind::Picture), FileState::Good);
+    // Half of it is shown, as wherever pictures are; with not a row of it, nothing is.
+    assert_eq!(state_of(&cut, FileKind::Picture), FileState::Cut);
+    assert_eq!(state_of(&put("head.png", &bytes[..40]), FileKind::Picture), FileState::Broken);
+    assert_eq!(state_of(&words, FileKind::Picture), FileState::Broken);
+    assert_eq!(state_of(&empty, FileKind::Video), FileState::Broken);
+    assert_eq!(state_of(&video, FileKind::Video), FileState::Good);
     // A picture whose kind the app's own decoders leave to others, and a sound file with no sound.
     let heic = put("notes.heic", b"ftypheic and nothing after it");
     let tiff = put("scan.tiff", b"II*\0 and nothing after it");
     let sound = put("song.mp3", b"This is no music at all, only words.");
     for bad in [&heic, &tiff] {
-        assert_eq!(look_at_file(bad, FileKind::Picture), FileState::Broken, "{bad:?}");
+        assert_eq!(state_of(bad, FileKind::Picture), FileState::Broken, "{bad:?}");
     }
-    assert_eq!(look_at_file(&sound, FileKind::Sound), FileState::Broken);
+    assert_eq!(state_of(&sound, FileKind::Sound), FileState::Broken);
     let mut wav =
         b"RIFF\x24\x10\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\0\x10\0\0".to_vec();
     wav.resize(wav.len() + 4096, 7);
-    assert_eq!(look_at_file(&put("tone.wav", &wav), FileKind::Sound), FileState::Good);
-    assert_eq!(look_at_file(&folder.join("gone.png"), FileKind::Picture), FileState::Missing);
-    assert_eq!(look_at_file(&folder, FileKind::Picture), FileState::Broken, "a folder in its place");
+    assert_eq!(state_of(&put("tone.wav", &wav), FileKind::Sound), FileState::Good);
+    assert_eq!(state_of(&folder.join("gone.png"), FileKind::Picture), FileState::Missing);
+    assert_eq!(state_of(&folder, FileKind::Picture), FileState::Broken, "a folder in its place");
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
@@ -304,7 +312,7 @@ fn a_drive_that_does_not_answer_leaves_the_files_unchecked_never_the_check_waiti
     let held = Mutex::new(held);
     let (at_it, reached) = std::sync::mpsc::channel();
     let tools = Tools {
-        file: Box::new(move |_, _| {
+        file: Box::new(move |_, _, _| {
             at_it.send(()).unwrap();
             let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(60));
             FileState::Good
@@ -337,7 +345,7 @@ fn stop_ends_the_windows_check_at_its_next_step_and_leaves_a_commands() {
     let (at_it, reached) = std::sync::mpsc::channel();
     let counted = looked.clone();
     let tools = Tools {
-        file: Box::new(move |_, _| {
+        file: Box::new(move |_, _, _| {
             counted.fetch_add(1, Ordering::SeqCst);
             at_it.send(()).unwrap();
             gate.lock().unwrap().recv_timeout(Duration::from_secs(60)).unwrap();
@@ -354,6 +362,7 @@ fn stop_ends_the_windows_check_at_its_next_step_and_leaves_a_commands() {
     assert!(checks.running.is_none() && !checks.for_window());
     go.send(()).unwrap();
     wakes.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert!(!checks.drive.load(Ordering::Acquire), "the files are free for the next check");
     assert_eq!(looked.load(Ordering::SeqCst), 1, "the files after it weren't looked at");
 
     checks.begin(seen(), well(), Asker::Command(Box::new(|_| {}), false), || {});

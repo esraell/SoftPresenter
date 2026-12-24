@@ -24,6 +24,7 @@ fn quick() -> Timing {
     Timing {
         connect: Duration::from_secs(1),
         answer: Duration::from_millis(300),
+        late: Duration::from_secs(5),
         pace: Duration::ZERO,
         first_wait: Duration::from_millis(30),
         longest_wait: Duration::from_millis(120),
@@ -65,13 +66,14 @@ fn soon(what: impl Fn() -> bool) -> bool {
     false
 }
 
-/// Connected to a pretend desk that answers, with mutes allowed.
+/// Connected to a pretend desk that answers, with mutes allowed, and read until every value is
+/// sure.
 fn connected(fake: &Fake) -> (Connection, Vec<Heard>) {
     let mut mixer = mixer();
     mixer.settings.allow.mutes = true;
     mixer.connect(Some(&fake.typed())).expect("connect");
     let mut seen = Vec::new();
-    assert!(until(&mut mixer, &mut seen, Connection::holds), "connected: {:?}", mixer.status);
+    assert!(until(&mut mixer, &mut seen, Connection::read_through), "connected: {:?}", mixer.status);
     (mixer, seen)
 }
 
@@ -91,7 +93,8 @@ fn connecting_reads_every_mute_and_level_and_sends_nothing_else() {
     fake.set(0x00, 0x44, 0x00, 0x01); // Main LR muted
     let (mixer, seen) = connected(&fake);
     let heard = fake.desk().heard.clone();
-    assert_eq!(heard.len(), 64, "one get for each of 30 mutes and 34 levels");
+    assert_eq!(heard.len(), 3 * 64, "one get for each of 30 mutes and 34 levels, and each again twice");
+    assert_eq!((&heard[..64], &heard[..64]), (&heard[64..128], &heard[128..]), "each once in a reading");
     assert!(heard.iter().all(|heard| matches!(heard, fake::Heard::Get { .. })), "only gets: {heard:?}");
     assert_eq!(heard[0], fake::Heard::Get { msb: 0x00, lsb: 0x00 }, "ch1's mute first");
     assert!(!heard.contains(&fake::Heard::Get { msb: 0x04, lsb: 0x00 }), "a mute group's state can't be read");
@@ -132,6 +135,8 @@ fn nothing_is_sent_while_the_desk_is_being_read() {
 fn mutes_and_unmutes_reach_the_desk_and_are_read_back() {
     let fake = Fake::start(Mode::Answer);
     let (mut mixer, mut seen) = connected(&fake);
+    let gets = || fake.desk().heard.iter().filter(|heard| matches!(heard, fake::Heard::Get { .. })).count();
+    let read = gets();
     assert_eq!(
         mixer.act(Action::Mute { strip: ch(1), on: true }, Origin::Person),
         Ok(Action::Mute { strip: ch(1), on: true })
@@ -151,8 +156,7 @@ fn mutes_and_unmutes_reach_the_desk_and_are_read_back() {
         "the desk took both: {:?}",
         mixer.said
     );
-    let gets = fake.desk().heard.iter().filter(|heard| matches!(heard, fake::Heard::Get { .. })).count();
-    assert_eq!(gets, 64 + 2, "the read, and one read-back for each step");
+    assert_eq!(gets(), read + 2, "one read-back for each step");
     assert!(!fake.desk().heard.iter().any(|heard| matches!(heard, fake::Heard::Garbage(_))));
 }
 
@@ -201,6 +205,7 @@ fn a_desk_that_says_a_step_back_is_known_as_us() {
     let fake = Fake::start(Mode::Answer);
     fake.desk().echo = true;
     let (mut mixer, mut seen) = connected(&fake);
+    seen.clear();
     mixer.arm(true);
     assert!(mixer.act(Action::Mute { strip: ch(2), on: true }, Origin::Person).is_ok());
     assert!(until(&mut mixer, &mut seen, |mixer| mixer.state.muted(ch(2)) == Some(true)));
@@ -500,7 +505,7 @@ fn a_desk_that_floods_the_connection_never_piles_up_and_its_newest_values_win() 
     mixer.set_bytes_most(most);
     mixer.connect(Some(&fake.typed())).expect("connect");
     let mut seen = Vec::new();
-    assert!(until(&mut mixer, &mut seen, Connection::holds));
+    assert!(until(&mut mixer, &mut seen, Connection::read_through));
     // Three times the most, twelve bytes each: ch1–ch8 muted and unmuted in turn, the window not
     // reading meanwhile. Then the last change of each: odd channels muted, even ones not.
     for round in 0..3 * HEARD_MOST {
@@ -574,7 +579,7 @@ fn left_alone_the_worker_sleeps() {
     );
     mixer.connect(Some(&fake.typed())).expect("connect");
     let mut seen = Vec::new();
-    assert!(until(&mut mixer, &mut seen, Connection::holds));
+    assert!(until(&mut mixer, &mut seen, Connection::read_through));
     let before = mixer.wakes();
     std::thread::sleep(Duration::from_secs(1));
     let woke = mixer.wakes() - before;
@@ -697,12 +702,13 @@ fn a_connection_never_answered_is_not_connected() {
 fn nothing_is_sent_again_after_a_reconnect() {
     let fake = Fake::start(Mode::Answer);
     let (mut mixer, _) = connected(&fake);
+    let read = fake.desk().heard.len();
     // The line drops, and the worker connects again and reads the desk again, while the window
     // hasn't looked yet: it still thinks the first connection is up.
     fake.desk().kick = true;
     assert!(soon(|| {
         let desk = fake.desk();
-        desk.connections == 2 && desk.heard.len() == 128
+        desk.connections == 2 && desk.heard.len() >= read + 64
     }));
     std::thread::sleep(Duration::from_millis(20));
     // A step asked for on the first connection...
@@ -887,35 +893,191 @@ fn no_step_counts_from_a_level_read_before_the_desk_has_taken_a_scene() {
     }
 }
 
-/// The connection ends just after a scene: what is read on the next one may still be from before
-/// it, so it is read again, and no step or toggle counts from it until then.
+/// The pretend desk's two bytes for a level.
+fn level_bytes(db: f32) -> (u8, u8) {
+    let raw = super::cq::level_value(db);
+    ((raw >> 7) as u8, (raw & 0x7F) as u8)
+}
+
+/// A channel's level to an output isn't asked for on connecting. Once it is known, it is asked for
+/// again after a scene like the rest, so that steps on it go again a few seconds later.
 #[test]
-fn a_connection_lost_just_after_a_scene_is_read_again_before_a_step_counts() {
-    const APART: &[Duration] = &[Duration::from_millis(1500), Duration::from_secs(3)];
-    let (high, low) = (super::cq::level_value(-3.0), super::cq::level_value(-20.0));
+fn after_a_scene_a_level_to_an_output_is_read_again_too() {
     let fake = Fake::start(Mode::Answer);
-    fake.set(0x40, 0x00, (high >> 7) as u8, (high & 0x7F) as u8);
+    let send = (0x40, 0x44); // ch1 to out1
     fake.desk().slow_scenes = true;
-    fake.desk().scenes.insert(2, vec![((0x40, 0x00), ((low >> 7) as u8, (low & 0x7F) as u8))]);
-    let mut mixer = Connection::with(None, Timing { scene: APART, ..quick() });
-    mixer.settings.allow = super::Allow { mutes: true, levels: true, scenes: true, ..Default::default() };
+    fake.desk().scenes.insert(2, vec![(send, level_bytes(-20.0))]);
+    let (mut mixer, mut seen) = connected(&fake);
+    (mixer.settings.allow.scenes, mixer.settings.allow.levels) = (true, true);
+    let fader = Fader::Send { from: ch(1), to: super::Bus::Out(1) };
+    let down = Action::Level { fader, to: super::LevelTo::Down };
+    let (coarse, fine) = level_bytes(-3.0);
+    fake.change(send.0, send.1, coarse, fine);
+    assert!(until(&mut mixer, &mut seen, |mixer| mixer.settled(fader)), "moved at the desk: known");
+    mixer.act(Action::Scene(3), Origin::Person).expect("the scene");
+    assert_eq!(mixer.act(down, Origin::Person), Err(Refused::AfterScene));
+    assert!(until(&mut mixer, &mut seen, |mixer| mixer.settled(fader)), "read again");
+    assert_eq!(mixer.level(fader), Some(-20.0));
+    assert_eq!(
+        mixer.act(down, Origin::Person),
+        Ok(Action::Level { fader, to: super::LevelTo::Db(-21.0) }),
+        "from what the scene left"
+    );
+}
+
+/// A level the desk says for the first time just after a scene is in doubt like the others: one it
+/// didn't answer for as the connection opened, and one to an output moved at the desk meanwhile,
+/// which is asked for again though it isn't on connecting.
+#[test]
+fn a_level_first_heard_just_after_a_scene_waits_for_the_second_reading() {
+    // Room for the reading on connecting before the first, and between the two for a slow computer.
+    const APART: &[Duration] = &[Duration::from_secs(1), Duration::from_secs(3)];
+    let fake = Fake::start(Mode::Answer);
+    let (main, send) = ((0x40, 0x00), (0x40, 0x44)); // ch1 to the main mix, and to out1
+    let (coarse, fine) = level_bytes(-3.0);
+    fake.set(main.0, main.1, coarse, fine);
+    {
+        let mut desk = fake.desk();
+        desk.slow_scenes = true;
+        desk.scenes.insert(2, vec![(main, level_bytes(-20.0))]);
+        desk.never_answers = vec![main];
+    }
+    let mut mixer = Connection::with(None, Timing { answer: Duration::from_millis(100), scene: APART, ..quick() });
+    (mixer.settings.allow.scenes, mixer.settings.allow.levels) = (true, true);
     let mut seen = Vec::new();
     mixer.connect(Some(&fake.typed())).expect("connect");
     assert!(until(&mut mixer, &mut seen, Connection::holds), "{:?}", mixer.status);
-    mixer.act(Action::Scene(3), Origin::Person).expect("sent");
-    assert!(soon(|| !fake.changes().is_empty()));
-    fake.desk().kick = true;
-    assert!(until(&mut mixer, &mut seen, |mixer| !mixer.holds()));
-    assert!(until(&mut mixer, &mut seen, Connection::holds));
-    let fader = Fader::of(ch(1));
-    let step = |to| Action::Level { fader, to };
-    assert_eq!(mixer.level(fader), Some(-3.0), "read as it was before the scene");
-    for action in [step(super::LevelTo::Up), step(super::LevelTo::Down), Action::ToggleMute(ch(1))] {
-        assert_eq!(mixer.act(action, Origin::Person), Err(Refused::AfterScene), "{action:?}");
+    let to_main = Fader::of(ch(1));
+    let to_out = Fader::Send { from: ch(1), to: super::Bus::Out(1) };
+    assert_eq!((mixer.level(to_main), mixer.level(to_out)), (None, None), "not heard on connecting");
+    mixer.act(Action::Scene(3), Origin::Person).expect("the scene");
+    fake.desk().never_answers.clear();
+    fake.change(send.0, send.1, coarse, fine);
+    let down = |fader| Action::Level { fader, to: super::LevelTo::Down };
+    for fader in [to_out, to_main] {
+        assert!(until(&mut mixer, &mut seen, |mixer| mixer.level(fader) == Some(-3.0)), "{fader:?}: heard");
+        assert_eq!(mixer.act(down(fader), Origin::Person), Err(Refused::AfterScene), "{fader:?}");
     }
-    assert!(until(&mut mixer, &mut seen, |mixer| mixer.settled(fader)));
-    assert_eq!(mixer.act(step(super::LevelTo::Down), Origin::Person), Ok(step(super::LevelTo::Db(-21.0))));
-    assert!(mixer.act(Action::ToggleMute(ch(1)), Origin::Person).is_ok());
+    for (fader, db) in [(to_main, -21.0), (to_out, -4.0)] {
+        assert!(until(&mut mixer, &mut seen, |mixer| mixer.settled(fader)), "{fader:?}: read again");
+        let sent = Action::Level { fader, to: super::LevelTo::Db(db) };
+        assert_eq!(mixer.act(down(fader), Origin::Person), Ok(sent), "{fader:?}");
+    }
+}
+
+/// The desk held up just after a scene: its answer to the first reading, from before the scene,
+/// comes only once the level could be settled, after the get was given up on, whether or not the
+/// second reading was asked for by then. It settles nothing: no step counts from it.
+#[test]
+fn an_answer_from_before_a_scene_that_comes_very_late_settles_nothing() {
+    const APART: &[Duration] = &[Duration::from_millis(200), Duration::from_millis(1500)];
+    for held_up in [Duration::from_millis(2000), Duration::from_millis(1400)] {
+        let fake = Fake::start(Mode::Answer);
+        let main = (0x40, 0x00);
+        let (coarse, fine) = level_bytes(-3.0);
+        fake.set(main.0, main.1, coarse, fine);
+        fake.desk().slow_scenes = true;
+        fake.desk().scenes.insert(2, vec![(main, level_bytes(-20.0))]);
+        // Given up on after 400 ms.
+        let mut mixer = Connection::with(None, Timing { answer: Duration::from_millis(100), scene: APART, ..quick() });
+        (mixer.settings.allow.scenes, mixer.settings.allow.levels) = (true, true);
+        let mut seen = Vec::new();
+        mixer.connect(Some(&fake.typed())).expect("connect");
+        assert!(until(&mut mixer, &mut seen, Connection::read_through), "{:?}", mixer.status);
+        let fader = Fader::of(ch(1));
+        let down = Action::Level { fader, to: super::LevelTo::Down };
+        fake.desk().late = vec![(main, held_up)];
+        let read = mixer.desk_word(Param::Level(fader)).0;
+        mixer.act(Action::Scene(3), Origin::Person).expect("the scene");
+        assert!(until(&mut mixer, &mut seen, |mixer| mixer.desk_word(Param::Level(fader)).0 > read), "{held_up:?}");
+        assert_eq!(mixer.level(fader), Some(-3.0), "{held_up:?}: from before the scene");
+        assert_eq!(mixer.act(down, Origin::Person), Err(Refused::AfterScene), "{held_up:?}");
+        assert!(until(&mut mixer, &mut seen, |mixer| mixer.settled(fader)), "{held_up:?}");
+        assert_eq!(mixer.level(fader), Some(-20.0), "{held_up:?}");
+        let sent = Action::Level { fader, to: super::LevelTo::Db(-21.0) };
+        assert_eq!(mixer.act(down, Origin::Person), Ok(sent), "{held_up:?}");
+    }
+}
+
+/// A slow desk isn't taken for the engineer: its answer to a reading after a scene comes after the
+/// get was given up on, with the mute it had, and the rules still move that mic. A mute changed at
+/// the desk is still the engineer's, and left alone.
+#[test]
+fn a_slow_desks_answer_is_not_the_engineers_hand() {
+    const APART: &[Duration] = &[Duration::from_millis(200), Duration::from_millis(400)];
+    let fake = Fake::start(Mode::Answer);
+    let mic = (0x00, 0x00); // ch1's mute
+    fake.set(mic.0, mic.1, 0x00, 0x01);
+    // Given up on after 400 ms.
+    let mut mixer = Connection::with(None, Timing { answer: Duration::from_millis(100), scene: APART, ..quick() });
+    (mixer.settings.allow.scenes, mixer.settings.allow.mutes) = (true, true);
+    let mut seen = Vec::new();
+    mixer.connect(Some(&fake.typed())).expect("connect");
+    assert!(until(&mut mixer, &mut seen, Connection::read_through), "{:?}", mixer.status);
+    mixer.arm(true);
+    fake.desk().late = vec![(mic, Duration::from_millis(1200))];
+    let read = mixer.desk_word(Param::Mute(ch(1))).0;
+    mixer.act(Action::Scene(3), Origin::Person).expect("the scene");
+    // Both readings' answers.
+    assert!(until(&mut mixer, &mut seen, |mixer| mixer.desk_word(Param::Mute(ch(1))).0 >= read + 2));
+    let by_rule = |mixer: &mut Connection, n: u8, on: bool| {
+        mixer.act(Action::Mute { strip: ch(n), on }, Origin::Automation { because: None }).map(|_| ())
+    };
+    assert_eq!(by_rule(&mut mixer, 1, false), Ok(()), "nobody touched it");
+    fake.change(0x00, 0x01, 0x00, 0x01);
+    assert!(until(&mut mixer, &mut seen, |mixer| mixer.muted(ch(2)) == Some(true)));
+    assert!(matches!(by_rule(&mut mixer, 2, false), Err(Refused::DeskWins { .. })), "the engineer's");
+}
+
+/// A connection opened just after a scene, whichever way: the line dropped, the desk was let go and
+/// taken again by hand, or the app was started again (which knows of no scene, as when one was
+/// recalled at the desk while nobody was connected). What is read may still be from before it, so
+/// it is read again, and no step or toggle counts from it until then.
+#[test]
+fn a_connection_opened_just_after_a_scene_is_read_again_before_a_step_counts() {
+    const APART: &[Duration] = &[Duration::from_secs(1), Duration::from_secs(2)];
+    let (high, low) = (super::cq::level_value(-3.0), super::cq::level_value(-20.0));
+    let open = |fake: &Fake| {
+        let mut mixer = Connection::with(None, Timing { scene: APART, ..quick() });
+        mixer.settings.allow = super::Allow { mutes: true, levels: true, scenes: true, ..Default::default() };
+        mixer.connect(Some(&fake.typed())).expect("connect");
+        mixer
+    };
+    for way in ["the line dropped", "by hand", "started again"] {
+        let fake = Fake::start(Mode::Answer);
+        fake.set(0x40, 0x00, (high >> 7) as u8, (high & 0x7F) as u8);
+        fake.desk().slow_scenes = true;
+        fake.desk().scenes.insert(2, vec![((0x40, 0x00), ((low >> 7) as u8, (low & 0x7F) as u8))]);
+        let mut mixer = open(&fake);
+        let mut seen = Vec::new();
+        assert!(until(&mut mixer, &mut seen, Connection::holds), "{way}: {:?}", mixer.status);
+        mixer.act(Action::Scene(3), Origin::Person).expect("sent");
+        assert!(soon(|| !fake.changes().is_empty()));
+        match way {
+            "the line dropped" => {
+                fake.desk().kick = true;
+                assert!(until(&mut mixer, &mut seen, |mixer| !mixer.holds()));
+            }
+            "by hand" => {
+                mixer.disconnect();
+                mixer.connect(None).expect("the address kept");
+            }
+            _ => {
+                drop(mixer);
+                mixer = open(&fake);
+            }
+        }
+        assert!(until(&mut mixer, &mut seen, Connection::holds), "{way}: {:?}", mixer.status);
+        let fader = Fader::of(ch(1));
+        let step = |to| Action::Level { fader, to };
+        assert_eq!(mixer.level(fader), Some(-3.0), "{way}: read as it was before the scene");
+        for action in [step(super::LevelTo::Up), step(super::LevelTo::Down), Action::ToggleMute(ch(1))] {
+            assert_eq!(mixer.act(action, Origin::Person), Err(Refused::AfterScene), "{way}: {action:?}");
+        }
+        assert!(until(&mut mixer, &mut seen, |mixer| mixer.settled(fader)), "{way}");
+        assert_eq!(mixer.act(step(super::LevelTo::Down), Origin::Person), Ok(step(super::LevelTo::Db(-21.0))), "{way}");
+        assert!(mixer.act(Action::ToggleMute(ch(1)), Origin::Person).is_ok(), "{way}");
+    }
 }
 
 /// A step that waited too long is dropped, and the desk is asked what it has: a step up counts
@@ -997,6 +1159,44 @@ fn the_commands() {
     command(&mut mixer, &words("mixer disconnect --yes")).expect("disconnect");
     assert_eq!(mixer.status, Status::Off);
     assert!(!mixer.holds());
+}
+
+/// A name that means another strip in a command is refused, with the reason: the number or the
+/// strip's own word would win, and of two alike only one could be reached.
+#[test]
+fn a_name_never_means_another_strip() {
+    let mut mixer = mixer();
+    command(&mut mixer, &words("mixer name 1 Pastor")).expect("name");
+    for taken in
+        ["3", "03", "120", "ch3", "CH3", "in2", "main", "LR", "usb", "bluetooth", "out1", "mg2", "dca1", "fxin1"]
+    {
+        let said = command(&mut mixer, &words(&format!("mixer name 1 {taken}"))).expect_err(taken);
+        assert!(said.starts_with(&format!("{taken} can't be a name")), "{said}");
+    }
+    for word in ["mute", "Unmute", "open", "close"] {
+        let said = command(&mut mixer, &words(&format!("mixer name 1 {word}"))).expect_err(word);
+        assert!(said.contains("the camera rows' own"), "{said}");
+    }
+    let said = command(&mut mixer, &words("mixer name 2 pastor")).expect_err("another's name");
+    assert!(said.starts_with("ch1 is called Pastor already"), "{said}");
+    assert_eq!(
+        mixer.settings.names,
+        std::collections::BTreeMap::from([(ch(1), "Pastor".to_owned())]),
+        "a name refused changes nothing"
+    );
+    // Its own again, in other letters, and names that only look alike.
+    for (strip, name) in [("1", "PASTOR"), ("2", "Pastor 2"), ("3", "Main vocal"), ("4", "Channel4"), ("main", "House")]
+    {
+        command(&mut mixer, &words(&format!("mixer name {strip} {name}"))).expect(name);
+    }
+    // Taken off, the name is free.
+    command(&mut mixer, &words("mixer name 1")).expect("off");
+    command(&mut mixer, &words("mixer name 5 Pastor")).expect("free");
+    // A file kept before names were checked may have two alike.
+    mixer.settings.names.insert(ch(6), "pastor".to_owned());
+    let said = command(&mut mixer, &words("mixer follow 1 unmute Pastor")).expect_err("which?");
+    assert!(said.starts_with("ch5 and ch6 are both called pastor"), "{said}");
+    assert!(mixer.settings.follow.is_empty());
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -1199,8 +1399,8 @@ fn probe() {
     look(&address, Duration::from_secs(10));
 }
 
-/// The probe, run against the pretend desk with the desk's own timing: it sends nothing but the
-/// 64 gets, is connected, and lets the desk go.
+/// The probe, run against the pretend desk with the desk's own timing: it sends nothing but
+/// gets, is connected, and lets the desk go.
 #[test]
 fn the_probe_sends_nothing_but_gets() {
     let fake = Fake::start(Mode::Answer);
@@ -1208,7 +1408,7 @@ fn the_probe_sends_nothing_but_gets() {
     let statuses = look(&fake.typed(), Duration::from_millis(200));
     assert!(statuses.contains(&Status::Connected), "{statuses:?}");
     let heard = fake.desk().heard.clone();
-    assert_eq!(heard.len(), 64, "{heard:?}");
+    assert!(heard.len() >= 64, "{heard:?}");
     assert!(heard.iter().all(|heard| matches!(heard, fake::Heard::Get { .. })), "only gets: {heard:?}");
     let other = std::net::TcpStream::connect(fake.address).expect("another program connects");
     assert!(soon(|| fake.desk().connections == 2), "it let the desk go");
@@ -1288,7 +1488,8 @@ fn idle_wakes_measured_on_linux() {
     mixer.connect(Some(&fake.typed())).expect("connect");
     let mut seen = Vec::new();
     assert!(until(&mut mixer, &mut seen, Connection::holds));
-    std::thread::sleep(Duration::from_millis(500));
+    // Past the second reading, six seconds after the connection opened.
+    std::thread::sleep(Duration::from_secs(8));
     let before = switches();
     std::thread::sleep(Duration::from_secs(10));
     let after = switches();

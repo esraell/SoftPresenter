@@ -67,6 +67,7 @@
   "ready.many.passage_not_made": ["{n} pasaje no se puede mostrar: {name}.", "{n} pasajes no se pueden mostrar, el primero {name}."],
   "ready.many.file_missing": ["{n} archivo no está donde estaba: {name}. Conecta su disco o elige el archivo de nuevo.", "{n} archivos no están donde estaban, el primero {name}. Conecta su disco o elige los archivos de nuevo."],
   "ready.many.file_broken": ["{n} archivo no se puede abrir: {name}. Añade una copia buena.", "{n} archivos no se pueden abrir, el primero {name}. Añade copias buenas."],
+  "ready.many.picture_cut": ["{n} imagen parece cortada: {name}. Añádela de nuevo desde una copia buena.", "{n} imágenes parecen cortadas, la primera {name}. Añádelas de nuevo desde copias buenas."],
   "ready.many.file_in_cloud": ["{n} archivo solo está en la nube: {name}. Ábrelo una vez ahora.", "{n} archivos solo están en la nube, el primero {name}. Abre cada uno una vez ahora."],
   "ready.many.video_cant_play": ["Este ordenador no puede reproducir {n} vídeo: {name}.", "Este ordenador no puede reproducir {n} vídeos, el primero {name}."],
   "ready.many.video_poor": ["{n} vídeo quizá no se vea bien: {name}.", "{n} vídeos quizá no se vean bien, el primero {name}."],

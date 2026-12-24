@@ -1,7 +1,9 @@
 //! Pictures that slide objects show, by the file they name. The app says how a file becomes a
 //! picture; each is read once and kept, so every screen shares it. What is kept is held to a
-//! size: past it, the pictures drawn longest ago are let go, and read again if they are drawn
-//! again.
+//! size that follows the computer's memory ([`keep_pictures_for`]): past it, the pictures drawn
+//! longest ago are let go, and read again if they are drawn again. A picture in use never makes
+//! room: one a screen, a fade or the preview shows, one lined up as next, a video's newest
+//! ([`Kept::in_use`] says how that is known).
 //!
 //! The thread drawing the screens never reads a file: a picture it doesn't have yet is read by
 //! a loader thread of its own while the screens show its small copy (or nothing), and the
@@ -32,8 +34,32 @@ pub type SmallLoader = fn(&str, u32) -> Option<Picture>;
 /// How long after a file couldn't be read just then ([`read_it_later`]) it is read again.
 const READ_AGAIN: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(10) };
 
-/// How many bytes of pixels are kept at most: room for about sixty full-screen 1080p pictures.
+/// How many bytes of pixels are kept at most, on a computer with 4 GB of memory or more and
+/// where its memory isn't known: room for about sixty full-screen 1080p pictures.
 const KEEP_BYTES: usize = 512 * 1024 * 1024;
+
+/// How many are kept at most on the smallest computer: fifteen such pictures, three for a 4K
+/// screen.
+const KEEP_LEAST: usize = 128 * 1024 * 1024;
+
+/// The part of a computer's memory the pictures kept may take: an eighth. A Raspberry Pi with
+/// 4 GB keeps 474 MB, nearly the 512 of before, so a round of 40 full-screen 1080p pictures
+/// isn't read from its files on every lap (one longer than what is kept would be: the picture
+/// used longest ago is always the next one needed). The 512 were half of a computer with 1 GB.
+const KEEP_PART: u64 = 8;
+
+/// The part of what is kept at most that the small copies may take without making room for
+/// others: a quarter (sixty of them are 53 MB).
+const SMALL_PART: usize = 4;
+
+/// How a small copy's name ends.
+const SMALL_END: &str = "\u{0}small";
+
+/// How many bytes of pixels are kept at most on a computer with this much memory.
+fn keep_bytes_for(memory: Option<u64>) -> usize {
+    let Some(memory) = memory else { return KEEP_BYTES };
+    usize::try_from(memory / KEEP_PART).unwrap_or(KEEP_BYTES).clamp(KEEP_LEAST, KEEP_BYTES)
+}
 
 /// A picture drawn no larger than this (its longer side, in pixels) is drawn from a copy this
 /// size.
@@ -45,7 +71,12 @@ const MOST_VALUE_PICTURES: usize = 256;
 
 /// The name a file's small copy is kept under.
 fn small_name(file: &str) -> String {
-    format!("{file}\u{0}small")
+    format!("{file}{SMALL_END}")
+}
+
+/// Whether a name is a small copy's.
+fn is_small(name: &str) -> bool {
+    name.ends_with(SMALL_END)
 }
 
 /// The pending key for a full-size read queued by the window. Both queues cache full-size
@@ -181,6 +212,16 @@ pub fn set_small_picture_loader(loader: SmallLoader) {
     let _ = SMALL_LOADER.set(loader);
 }
 
+/// Says how much memory this computer has, where that is known: what is kept follows it (an
+/// eighth, no less than 128 MB and no more than 512). Called once, when the app starts; without
+/// it 512 MB are kept.
+pub fn keep_pictures_for(memory: Option<u64>) {
+    let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
+    if let Ok(mut kept) = timed_lock(kept) {
+        kept.limit = keep_bytes_for(memory);
+    }
+}
+
 /// Wakes the operator's window when a file read by the picture loader has finished.
 pub fn set_window_picture_waker(wake: impl Fn(&str) + Send + Sync + 'static) {
     let _ = WINDOW_LOADED.set(Box::new(wake));
@@ -224,20 +265,27 @@ pub fn draw_kept_only(loaded: impl Fn() + Send + Sync + 'static) {
 
 /// Has the pictures a slide shows read ahead, on the loader thread, so they are kept by the
 /// time it goes on screen: the screens' thread asks for the next slide's.
+///
+/// They are lined up from here on: kept, however long the slide before stays on and whatever
+/// else is read meanwhile, until the same thread has asked for two other slides' (the one
+/// before stays, for the app's own thread asks for the announcement going on and then for the
+/// one after it).
 pub fn read_ahead(slide: &sp_model::Slide) {
+    let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
+    let Ok(mut kept) = timed_lock(kept) else { return };
+    let mut files = Vec::new();
     for object in &slide.objects {
+        // (A value's picture is no file to read, and is handed over again by each drawing.)
         if let sp_model::ObjectKind::Image { file, .. } = &object.kind
             && !is_value_key(file)
         {
-            let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
-            if let Ok(mut kept) = timed_lock(kept)
-                && !kept.pictures.contains_key(file.as_str())
-                && !kept.live.contains(file.as_str())
-            {
+            if !kept.pictures.contains_key(file.as_str()) && !kept.live.contains(file.as_str()) {
                 queue_read(&mut kept, file, ReadKind::Screen);
             }
+            files.push(file.clone());
         }
     }
+    kept.line_up(kept_only(), files);
 }
 
 /// True while a file's picture is being read by the loader thread (so it is drawn as nothing
@@ -540,6 +588,9 @@ struct Kept {
     values: HashMap<String, u64>,
     /// The clock when [`keep_value_pictures`] last ran.
     values_kept_at: u64,
+    /// The files of the two slides last read ahead ([`read_ahead`]), newest first: by the
+    /// screens' thread, and by any other.
+    lined_up: [[Vec<String>; 2]; 2],
     /// Files the loader thread is reading.
     reading: HashMap<String, u64>,
     read_stamp: u64,
@@ -559,6 +610,7 @@ impl Kept {
             live: HashSet::new(),
             values: HashMap::new(),
             values_kept_at: 0,
+            lined_up: Default::default(),
             reading: HashMap::new(),
             read_stamp: 0,
         }
@@ -575,21 +627,83 @@ impl Kept {
     }
 
     /// Keeps a picture, letting go of the ones used longest ago while there are too many bytes.
-    /// The one just kept always stays, however big it is.
+    /// The one just kept always stays, however big it is, and so do those in use
+    /// ([`Kept::in_use`]): with nothing else left to let go, more than the limit is kept.
+    ///
+    /// Small copies make no room while together they take no more than a quarter of the limit
+    /// (so up to that much more than the limit is kept): a slide gone back to then shows its
+    /// small copy until its picture is read again. By age alone a slide's small copy went
+    /// first (it is put in just before its picture, and drawing the picture doesn't renew it),
+    /// and the picture's place was empty meanwhile. Past a quarter they go by age as the rest.
     fn insert(&mut self, file: &str, picture: Option<Picture>) {
         self.remove(file);
         self.clock += 1;
         self.bytes += bytes_of(picture.as_ref());
         self.pictures.insert(file.to_owned(), (picture, self.clock));
         while self.bytes > self.limit {
+            let small_bytes: usize = self
+                .pictures
+                .iter()
+                .filter(|(name, _)| is_small(name))
+                .map(|(_, (picture, _))| bytes_of(picture.as_ref()))
+                .sum();
+            let small_stay = small_bytes <= self.limit / SMALL_PART;
             let oldest = self
                 .pictures
                 .iter()
-                .filter(|(name, (picture, _))| name.as_str() != file && picture.is_some())
+                .filter(|(name, (picture, _))| {
+                    name.as_str() != file
+                        && !(small_stay && is_small(name))
+                        && picture.as_ref().is_some_and(|picture| !self.in_use(name, picture))
+                })
                 .min_by_key(|(_, (_, used))| *used)
                 .map(|(name, _)| name.clone());
             let Some(oldest) = oldest else { break };
             self.remove(&oldest);
+        }
+    }
+
+    /// Whether something other than this store has a use for a picture kept under a name, so
+    /// that it isn't let go for room:
+    ///
+    /// - one that moves (a video's newest, a web page's, a camera's): nothing reads it from a
+    ///   file again (a live value's picture is put in place the same way, but each drawing
+    ///   that shows it hands it over again, so it makes room as any other);
+    /// - one lined up as next ([`read_ahead`]): only this store holds it until its slide goes on;
+    /// - one that something else holds too. A thread that draws keeps what it built for each
+    ///   screen, for the two sides of a fade and for the preview, and what it built holds its
+    ///   pictures; so does the renderer's texture of pictures, for as long as a picture is in
+    ///   it. Letting go of such a picture would free nothing, and reading it again would make a
+    ///   second one beside it.
+    ///
+    /// (A slide the screens' thread keeps as a texture over a playing video is held too: it
+    /// keeps what the texture was painted from beside it, `Steady` in `sp-app`'s `output.rs`.)
+    fn in_use(&self, name: &str, picture: &Picture) -> bool {
+        let moves = self.live.contains(name) && !is_value_key(name);
+        if moves || self.lined_up.iter().flatten().flatten().any(|file| file == name) {
+            return true;
+        }
+        let holders = picture.image.data.strong_count();
+        if holders <= 1 {
+            return false;
+        }
+        // A picture no larger than a small copy is its own small copy: kept twice here.
+        let other = match name.strip_suffix(SMALL_END) {
+            Some(file) => self.pictures.get(file),
+            None => self.pictures.get(&small_name(name)),
+        };
+        let twice = other.and_then(|(other, _)| other.as_ref()).is_some_and(|other| other.same(picture));
+        holders > 1 + usize::from(twice)
+    }
+
+    /// Notes the files of a slide read ahead, by the screens' thread or another. The same ones
+    /// asked for again (the screens' thread told of its slide twice) are noted already: noted
+    /// twice, they would push out the ones before.
+    fn line_up(&mut self, screens: bool, files: Vec<String>) {
+        let lane = &mut self.lined_up[usize::from(screens)];
+        if lane[0] != files {
+            lane.swap(0, 1);
+            lane[0] = files;
         }
     }
 
@@ -970,6 +1084,25 @@ mod tests {
         assert!(kept.live.contains(&bob) && kept.get(&bob).is_some_and(|picture| picture.is_some()));
     }
 
+    /// A live value's picture that nothing holds makes room as a file's does, though it is put in
+    /// place as a video's is: a drawing that shows it again hands it over again.
+    #[test]
+    fn live_values_pictures_make_room_when_nothing_holds_them() {
+        // Room for two 10×10 pictures (400 bytes each).
+        let mut kept = Kept::new(800);
+        let (a, b, c) = (value_key("a"), value_key("b"), value_key("c"));
+        for name in [&a, &b] {
+            kept.show_value(name, &square(10).unwrap());
+        }
+        let on_a_screen = kept.get(&b).flatten().expect("kept");
+        kept.show_value(&c, &square(10).unwrap());
+        assert!(!kept.pictures.contains_key(&a), "held by nothing: it made room");
+        assert!(kept.pictures.contains_key(&b) && kept.pictures.contains_key(&c));
+        kept.show_value(&a, &square(10).unwrap());
+        assert!(kept.pictures.contains_key(&a) && kept.pictures.contains_key(&b), "the one on a screen stays");
+        drop(on_a_screen);
+    }
+
     /// However many pictures values have shown, only so many of their names are remembered:
     /// the ones handed over longest ago go first.
     #[test]
@@ -1022,6 +1155,105 @@ mod tests {
         assert!(kept.get("huge").is_some() && kept.get("a").is_none() && kept.get("c").is_none());
         kept.remove("huge");
         assert_eq!(kept.bytes, 0);
+    }
+
+    const GB: u64 = 1024 * 1024 * 1024;
+    const MB: usize = 1024 * 1024;
+
+    /// What is kept at most is an eighth of the computer's memory, between 128 and 512 MB:
+    /// the 512 MB of every computer before were half of one with 1 GB.
+    #[test]
+    fn what_is_kept_at_most_follows_the_computers_memory() {
+        assert_eq!(keep_bytes_for(Some(GB)), 128 * MB);
+        assert_eq!(keep_bytes_for(Some(2 * GB)), 256 * MB);
+        assert_eq!(keep_bytes_for(Some(4 * GB)), 512 * MB);
+        assert_eq!(keep_bytes_for(Some(8 * GB)), 512 * MB);
+        assert_eq!(keep_bytes_for(Some(64 * GB)), 512 * MB);
+        // What a Raspberry Pi with 4 GB says it has: a round of 40 pictures of 1920 x 1080 with
+        // their small copies stays, and isn't read again on every lap.
+        let pi = keep_bytes_for(Some(3_884_000 * 1024));
+        assert_eq!(pi / MB, 474);
+        assert!(40 * (1920 * 1080 * 4 + 640 * 360 * 4) < pi);
+        // Never less than a few full-screen pictures, and as before where it doesn't say.
+        assert_eq!(keep_bytes_for(Some(GB / 2)), 128 * MB);
+        assert_eq!(keep_bytes_for(Some(0)), 128 * MB);
+        assert_eq!(keep_bytes_for(None), KEEP_BYTES);
+        assert_eq!(keep_bytes_for(Some(u64::MAX)), KEEP_BYTES);
+    }
+
+    /// A picture a screen shows (what was built for the screen holds it), one lined up as next
+    /// and one that moves are never let go to make room: with only such pictures, more than
+    /// the limit is kept. The audience's picture was the one used longest ago, and so the first
+    /// to go, while a slide stayed on and other pictures were read.
+    #[test]
+    fn pictures_in_use_stay_also_when_they_alone_are_over_the_limit() {
+        // Room for two 10×10 pictures (400 bytes each).
+        let mut kept = Kept::new(800);
+        kept.insert("on a screen", square(10));
+        let built_for_the_screen = kept.get("on a screen").flatten().expect("kept");
+        kept.insert("next", square(10));
+        kept.line_up(true, vec!["next".to_owned()]);
+        kept.live.insert("video".to_owned());
+        kept.insert("video", square(10));
+        assert_eq!(kept.bytes, 1200, "all three are in use");
+        kept.insert("another", square(20));
+        assert_eq!(kept.bytes, 2800, "the one just kept stays, as before");
+        kept.insert("one more", square(10));
+        assert!(kept.get("another").is_none(), "the only one not in use made room");
+        for name in ["on a screen", "next", "video", "one more"] {
+            assert!(kept.get(name).is_some_and(|picture| picture.is_some()), "{name} was let go");
+        }
+        assert_eq!(kept.bytes, 1600);
+        // The slide after next is lined up, and told of twice: the one before stays lined up.
+        kept.line_up(true, vec!["after next".to_owned()]);
+        kept.line_up(true, vec!["after next".to_owned()]);
+        assert!(kept.lined_up.iter().flatten().flatten().any(|file| file == "next"));
+        // The screen shows something else, another slide yet is lined up, the video has
+        // stopped: they make room as any other.
+        drop(built_for_the_screen);
+        kept.line_up(true, Vec::new());
+        kept.live.remove("video");
+        kept.insert("last", square(10));
+        assert_eq!(kept.bytes, 800);
+        assert!(kept.get("last").is_some() && kept.get("one more").is_some());
+        assert!(kept.get("on a screen").is_none() && kept.get("next").is_none() && kept.get("video").is_none());
+    }
+
+    /// When room is needed, a slide's picture goes before its small copy, so going back to it
+    /// shows the small copy until the picture is read again. By age the small copy went first,
+    /// being put in just before its picture: the picture's place was empty meanwhile.
+    #[test]
+    fn full_pictures_make_room_before_small_copies() {
+        // Room for four pictures of 10×10 (400 bytes) with their small copies (16 bytes).
+        let mut kept = Kept::new(1700);
+        let files = ["1", "2", "3", "4", "5"];
+        for file in files {
+            // As the reader keeps them: the small copy, then the picture.
+            kept.insert(&small_name(file), square(2));
+            kept.insert(file, square(10));
+        }
+        assert!(!kept.pictures.contains_key("1"), "the picture used longest ago made room");
+        assert_eq!(kept.bytes, 4 * 400 + 5 * 16);
+        for file in files {
+            assert!(kept.get(&small_name(file)).is_some_and(|small| small.is_some()), "{file}'s small copy went");
+        }
+        assert!(files[1..].iter().all(|file| kept.pictures.contains_key(*file)));
+
+        // Small copies that take more than a quarter of the room go by age, as any other.
+        let mut kept = Kept::new(60);
+        for file in ["a", "b", "c"] {
+            kept.insert(&small_name(file), square(2));
+        }
+        kept.insert("x", square(3));
+        assert_eq!(kept.bytes, 16 + 36);
+        assert!(kept.pictures.contains_key(&small_name("c")) && kept.pictures.contains_key("x"));
+        // With no full picture that could go, the few small copies stay all the same: letting
+        // them go would not bring it under the limit, and nothing would stand in.
+        let mut kept = Kept::new(440);
+        kept.insert(&small_name("a"), square(2));
+        kept.insert(&small_name("b"), square(2));
+        kept.insert("x", square(11));
+        assert_eq!(kept.bytes, 484 + 32, "the one just kept stays, and both small copies");
     }
 }
 

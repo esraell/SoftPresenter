@@ -31,6 +31,14 @@ pub(super) const DRAW_AGAIN_TRIES: u8 = 5;
 /// that stays stuck the thread waits four tenths of every second.
 pub(super) const GIVEN_UP_AGAIN_AFTER: Duration = Duration::from_secs(5);
 
+/// How soon the thread looks again whether the GPU has room for the preview's owed picture. The
+/// look only asks how far the GPU has got.
+pub(super) const BEHIND_AGAIN_AFTER: Duration = Duration::from_millis(20);
+
+/// The same for a picture that was only a playing video's next one: by then the video's own next
+/// pictures have normally taken its place, and only its last is ever owed so long.
+pub(super) const BEHIND_A_VIDEO_AGAIN_AFTER: Duration = Duration::from_millis(100);
+
 /// Why a screen doesn't show what it should.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Why {
@@ -57,6 +65,9 @@ pub(super) enum Why {
     Uncovered,
     /// A picture or a font it shows has been read since it was drawn.
     Changed,
+    /// The operator's preview: the GPU has not finished the preview's pictures before this one,
+    /// and nobody waits for a preview. Nothing was tried, so it counts no try.
+    Behind,
 }
 
 impl Why {
@@ -129,6 +140,7 @@ impl Debt {
             (Ok(()), Pace::Step) if self.changed() => {}
             (Ok(()), Pace::Step) => *self = Debt::default(),
             (Err(Why::Late), _) => self.wait_for_its_window(pace),
+            (Err(Why::Behind), _) => self.leave_behind(BEHIND_AGAIN_AFTER, now),
             // Tried again by the next step; should there be none, once the fade has ended.
             (Err(why), Pace::Step) => self.owe(why, now),
             (Err(why), Pace::Whole) => self.not_shown(why, now),
@@ -148,12 +160,26 @@ impl Debt {
         self.again_at = None;
     }
 
+    /// The GPU has no room for its picture yet ([`Why::Behind`]): looked at again `after` that long,
+    /// or sooner if that was due for one left out before it.
+    pub(super) fn leave_behind(&mut self, after: Duration, now: Instant) {
+        let due = self.again_at.filter(|at| self.behind() && *at > now);
+        self.why = Some(Why::Behind);
+        self.again_at = Some(due.map_or(now + after, |due| due.min(now + after)));
+    }
+
     /// Its picture could not be shown. A few quick tries, then the operator is told, and it is
     /// tried now and then.
     fn not_shown(&mut self, why: Why, now: Instant) {
         self.why = Some(why);
         if !why.may_pass() {
             (self.again_at, self.told) = (None, Some(why.undrawn()));
+            return;
+        }
+        // Drawn before its next try was due (it shows a video itself, say, and is drawn with each
+        // of its pictures): that counts no try, and the time stays. Its quick tries would be gone
+        // in five pictures of the video. (A new picture's first failure counts: `new_picture`.)
+        if self.tries > 0 && self.again_at.is_some_and(|at| at > now) {
             return;
         }
         let given_up = self.tries >= DRAW_AGAIN_TRIES;
@@ -194,6 +220,11 @@ impl Debt {
         self.why == Some(Why::Changed)
     }
 
+    /// Whether the GPU was still at work on the pictures before the one it owes.
+    pub(super) fn behind(self) -> bool {
+        self.why == Some(Why::Behind)
+    }
+
     /// When it is to be drawn again.
     pub(super) fn again_at(self) -> Option<Instant> {
         self.again_at
@@ -231,6 +262,12 @@ mod tests {
         debt.hear(drawn, Pace::Whole, now);
     }
 
+    /// A try made when it was due, as the thread makes it: the time is taken, then it is drawn.
+    fn tried(debt: &mut Debt, why: Why, now: Instant) {
+        debt.take_due(now + GIVEN_UP_AGAIN_AFTER);
+        whole(debt, Err(why), now);
+    }
+
     #[test]
     fn a_picture_not_shown_is_tried_a_few_times_then_told_and_tried_now_and_then() {
         for why in [Why::Slow, Why::Busy, Why::Refused, Why::NoPicture] {
@@ -238,11 +275,11 @@ mod tests {
             let mut debt = Debt::default();
             assert!(!debt.owes() && debt.again_at().is_none());
             for _ in 0..DRAW_AGAIN_TRIES {
-                whole(&mut debt, Err(why), now);
+                tried(&mut debt, why, now);
                 assert_eq!((debt.again_at(), debt.told()), (Some(now + DRAW_AGAIN_AFTER), None), "{why:?}");
             }
             for _ in 0..3 {
-                whole(&mut debt, Err(why), now);
+                tried(&mut debt, why, now);
                 assert_eq!(debt.again_at(), Some(now + GIVEN_UP_AGAIN_AFTER), "{why:?}");
                 assert_eq!(debt.told(), Some(Undrawn::NotInTime), "{why:?}");
             }
@@ -254,6 +291,35 @@ mod tests {
             whole(&mut debt, Ok(()), now);
             assert_eq!(debt, Debt::default());
         }
+    }
+
+    #[test]
+    fn a_picture_the_gpu_has_no_room_for_counts_no_try() {
+        let now = Instant::now();
+        let mut debt = Debt::default();
+        for _ in 0..DRAW_AGAIN_TRIES * 4 {
+            whole(&mut debt, Err(Why::Behind), now);
+            assert_eq!((debt.again_at(), debt.told()), (Some(now + BEHIND_AGAIN_AFTER), None));
+        }
+        assert!(debt.behind() && debt.unpainted());
+        whole(&mut debt, Err(Why::Slow), now);
+        assert_eq!((debt.again_at(), debt.told()), (Some(now + DRAW_AGAIN_AFTER), None), "its first try");
+        whole(&mut debt, Ok(()), now);
+        assert_eq!(debt, Debt::default());
+    }
+
+    #[test]
+    fn a_videos_picture_left_out_is_owed_later_and_puts_off_no_slide() {
+        let (now, ms) = (Instant::now(), Duration::from_millis);
+        let mut debt = Debt::default();
+        debt.leave_behind(BEHIND_A_VIDEO_AGAIN_AFTER, now);
+        debt.leave_behind(BEHIND_A_VIDEO_AGAIN_AFTER, now + ms(40));
+        assert_eq!(debt.again_at(), Some(now + BEHIND_A_VIDEO_AGAIN_AFTER), "not put off for ever");
+        debt.leave_behind(BEHIND_AGAIN_AFTER, now + ms(50));
+        let slide = Some(now + ms(50) + BEHIND_AGAIN_AFTER);
+        assert_eq!(debt.again_at(), slide, "a slide is owed at once");
+        debt.leave_behind(BEHIND_A_VIDEO_AGAIN_AFTER, now + ms(60));
+        assert_eq!(debt.again_at(), slide);
     }
 
     #[test]
@@ -288,7 +354,7 @@ mod tests {
         let now = Instant::now();
         let (mut never, mut once) = (Debt::default(), Debt::default());
         for _ in 0..DRAW_AGAIN_TRIES * 2 {
-            whole(&mut never, Err(Why::Refused), now);
+            tried(&mut never, Why::Refused, now);
         }
         whole(&mut once, Err(Why::Busy), now);
         assert_eq!((once.told(), once.again_at()), (None, Some(now + DRAW_AGAIN_AFTER)));
@@ -367,6 +433,29 @@ mod tests {
         debt.owe(Why::Changed, now);
         debt.hear(Err(Why::Late), Pace::Step, now);
         assert!(debt.changed() && debt.again_at() == Some(now));
+    }
+
+    /// A screen drawn again and again before its next try is due, as one that shows a video is
+    /// with each of its pictures: none of those counts, and its try keeps its time.
+    #[test]
+    fn a_failure_before_the_next_try_is_due_counts_no_try() {
+        let now = Instant::now();
+        let mut debt = Debt::default();
+        whole(&mut debt, Err(Why::Refused), now);
+        for picture in 1..100 {
+            whole(&mut debt, Err(Why::Refused), now + DRAW_AGAIN_AFTER * picture / 100);
+            assert_eq!((debt.again_at(), debt.told()), (Some(now + DRAW_AGAIN_AFTER), None));
+        }
+        // Its own tries count, each at its time, and all of them before the operator is told.
+        for _ in 1..DRAW_AGAIN_TRIES {
+            tried(&mut debt, Why::Refused, now);
+            assert_eq!((debt.again_at(), debt.told()), (Some(now + DRAW_AGAIN_AFTER), None));
+        }
+        tried(&mut debt, Why::Refused, now);
+        assert_eq!((debt.again_at(), debt.told()), (Some(now + GIVEN_UP_AGAIN_AFTER), Some(Undrawn::NotInTime)));
+        // Given up on, it isn't tried with every picture either.
+        whole(&mut debt, Err(Why::Refused), now + DRAW_AGAIN_AFTER);
+        assert_eq!(debt.again_at(), Some(now + GIVEN_UP_AGAIN_AFTER));
     }
 
     /// A time taken by a drawing that then draws nothing for the screen is not due again: the

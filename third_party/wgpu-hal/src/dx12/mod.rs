@@ -615,6 +615,9 @@ struct SwapChain {
     present_mode: wgt::PresentMode,
     format: wgt::TextureFormat,
     size: wgt::Extent3d,
+    /// SoftPresenter: when the picture asked for is ready, for a testing aid
+    /// (`patience::next_picture_late`).
+    late: Option<std::time::Instant>,
 }
 
 enum SurfaceTarget {
@@ -1702,6 +1705,7 @@ impl crate::Surface for Surface {
             present_mode: config.present_mode,
             format: config.format,
             size: config.extent,
+            late: None,
         });
 
         Ok(())
@@ -1735,7 +1739,21 @@ impl crate::Surface for Surface {
             wgt::Dx12UseFrameLatencyWaitableObject::None
             | wgt::Dx12UseFrameLatencyWaitableObject::DontWait => {}
             wgt::Dx12UseFrameLatencyWaitableObject::Wait => {
-                unsafe { sc.wait(timeout) }?;
+                // SoftPresenter: as long as this thread can wait (`patience`). The wait takes one
+                // from the waitable's count only when it ends well, and nothing else has been
+                // touched yet, so one given up can be asked for again.
+                let (mut timeout, go_on) = crate::patience::wait_for(timeout);
+                // SoftPresenter: a testing aid (`patience::next_picture_late`).
+                sc.late = sc.late.or_else(crate::patience::late_picture);
+                match crate::patience::wait_for_late(sc.late, timeout) {
+                    Some(left) => timeout = left,
+                    None if !go_on => return Err(crate::SurfaceError::Timeout),
+                    None => timeout = Some(core::time::Duration::ZERO),
+                }
+                sc.late = None;
+                if !unsafe { sc.wait(timeout) }? && !go_on {
+                    return Err(crate::SurfaceError::Timeout);
+                }
             }
         }
 

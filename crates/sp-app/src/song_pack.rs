@@ -23,6 +23,12 @@
 //! read, and only when something differs. A file joins it only if its look is the same before its
 //! text was read and as the copy is written, and it hadn't changed just before that. Saving a song
 //! never touches the copy. It can be deleted at any time.
+//!
+//! [`SongFiles`] is the one place a start gets the song files from: it lists the folder once, and
+//! opens each file once, or again only if it couldn't be read. The step that settles the songs' ids
+//! (`song_ids::settle`) reads those its index doesn't know through it, and the songs are then made
+//! from the same texts. A file changed or added after the listing is found by the look at the
+//! library's folders (`outside::look`), as at any other time.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -34,6 +40,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::load::{self, Loaded, NotRead, Unreadable};
+use crate::outside::Stamp;
+use crate::song_ids::FileStamp;
 
 /// A smaller library has no copy: opening this many files costs little anywhere.
 const FEWEST: usize = 256;
@@ -59,8 +67,8 @@ struct Look {
 }
 
 impl Look {
-    fn stamp(&self) -> Option<crate::outside::Stamp> {
-        Some(crate::outside::Stamp::new(SystemTime::UNIX_EPOCH.checked_add(self.modified)?, self.size))
+    fn stamp(&self) -> Option<Stamp> {
+        Some(Stamp::new(SystemTime::UNIX_EPOCH.checked_add(self.modified)?, self.size))
     }
 
     /// The look of the file at `path`, asked of the file itself, its words not opened. `None` for
@@ -124,6 +132,17 @@ impl Look {
 /// A song file in the Songs folder.
 struct Listed {
     path: PathBuf,
+    /// How it was as it was listed: what `look` says, where there is one.
+    stamp: Option<FileStamp>,
+    look: Option<Look>,
+    /// What was read of it before the songs are ([`SongFiles::read_each`]).
+    taken: Option<Taken>,
+}
+
+/// A file's text, with the stamp and the look the file had just before it was read.
+struct Taken {
+    text: String,
+    stamp: Option<Stamp>,
     look: Option<Look>,
 }
 
@@ -131,23 +150,56 @@ impl Listed {
     fn name(&self) -> Option<&str> {
         self.path.file_name()?.to_str()
     }
+
+    /// Whether the text read with this `look` may join the copy. Not of a file changed since it was
+    /// asked: its text may be from before or after.
+    fn may_join(&self, look: Option<Look>, text: &str) -> bool {
+        look.is_some() && look == self.look && look.is_some_and(|look| look.size == text.len() as u64)
+    }
 }
 
-/// The song files in `songs`, in the order the system lists them, each asked for its look. An
-/// error for a folder there can be no copy of (see the top).
-fn listing(songs: &Path) -> io::Result<Vec<Listed>> {
+/// The song files in `songs`, in the order of their names, none asked for its look; and why the
+/// folder couldn't be listed in full, if it couldn't. (A folder that isn't there has none.)
+fn song_files(songs: &Path) -> (Vec<Listed>, Option<io::Error>) {
+    let entries = match std::fs::read_dir(songs) {
+        Ok(entries) => entries,
+        Err(error) => return (Vec::new(), Some(error).filter(|error| error.kind() != io::ErrorKind::NotFound)),
+    };
+    let (mut files, mut failed) = (Vec::new(), None);
+    for entry in entries {
+        match entry {
+            Ok(entry) => {
+                let path = entry.path();
+                if load::is_song_file(&path) {
+                    let stamp = entry.metadata().ok().and_then(|meta| FileStamp::new(&meta));
+                    files.push(Listed { path, stamp, look: None, taken: None });
+                }
+            }
+            Err(error) => failed = Some(error),
+        }
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    (files, failed)
+}
+
+/// Asks each of the `files` of the folder `songs` for its look. An error for a folder there can be
+/// no copy of (see the top).
+fn ask_looks(songs: &Path, files: &mut [Listed]) -> io::Result<()> {
     #[cfg(windows)]
     if !sp_winapi::tells_of_changes(songs)? {
         return Err(io::Error::from(io::ErrorKind::Unsupported));
     }
-    let paths = song_files(songs)?;
-    let looks = load::by_readers(&paths, |path| Look::of_path(path));
-    Ok(paths.into_iter().zip(looks).map(|(path, look)| Listed { path, look }).collect())
-}
-
-fn song_files(songs: &Path) -> io::Result<Vec<PathBuf>> {
-    let files = std::fs::read_dir(songs)?.flatten().map(|entry| entry.path());
-    Ok(files.filter(|path| load::is_song_file(path)).collect())
+    #[cfg(not(windows))]
+    let _ = songs;
+    let looks = load::by_readers(files, |file| Look::of_path(&file.path));
+    for (file, look) in files.iter_mut().zip(looks) {
+        file.look = look;
+        // The look is of a moment later than the listing: the two must not be of different files.
+        if let Some(look) = look {
+            file.stamp = FileStamp::of(look.size, look.modified);
+        }
+    }
+    Ok(())
 }
 
 /// Takes away the copy at `place`, and one half-written when the app ended.
@@ -303,60 +355,178 @@ fn is_worth_a_copy(files: &[Listed], largest: u64) -> bool {
     files.len() >= FEWEST && size <= largest
 }
 
-/// Reads the library's own song files (`load::load_library`), the texts of those that are as they
-/// were from the copy at `place`.
-pub fn load(songs: &Path, place: Option<&Path>) -> Start {
-    let began = Instant::now();
-    let files = place.and_then(|place| Some((place, listing(songs).ok()?)));
-    let Some((place, files)) = files.filter(|(_, files)| is_worth_a_copy(files, LARGEST)) else {
-        // A library that has none now leaves no copy of its songs behind.
-        if let Some(place) = place {
-            let _ = remove(place);
+/// The library's song files at one start, listed once, each opened once whoever asks for its text
+/// (one that couldn't be read is tried again).
+pub struct SongFiles {
+    files: Vec<Listed>,
+    /// Whether the folder could be listed in full.
+    whole: bool,
+    copy: Option<Copy>,
+    /// How many were opened before the songs are read.
+    opened: usize,
+}
+
+/// What the start does with the packed copy, for a library that has one.
+struct Copy {
+    songs: PathBuf,
+    place: PathBuf,
+    folder: String,
+    pack: Result<Pack, &'static str>,
+    listed: Duration,
+    read: Duration,
+}
+
+impl SongFiles {
+    /// Those in the folder `songs`; the texts of those that are as they were come from the copy at
+    /// `place`.
+    pub fn at(songs: &Path, place: Option<&Path>) -> SongFiles {
+        let began = Instant::now();
+        let (mut files, failed) = song_files(songs);
+        // A network folder that stops answering, say. What it gave is read; the others come in as
+        // songs added outside, once the look at the folder can list it.
+        if let Some(error) = &failed {
+            let said =
+                format!("the Songs folder could not be fully listed ({error}); {} song files found", files.len());
+            crate::applog::problem("start", &said);
         }
-        let paths = song_files(songs).unwrap_or_default();
-        let (songs, unreadable) = load::load_library(&paths);
+        let whole = failed.is_none();
+        let place_used = place.filter(|_| ask_looks(songs, &mut files).is_ok() && is_worth_a_copy(&files, LARGEST));
+        let Some(place) = place_used else {
+            // A library that has none now leaves no copy of its songs behind.
+            if let Some(place) = place.filter(|_| whole) {
+                let _ = remove(place);
+            }
+            return SongFiles { files, whole, copy: None, opened: 0 };
+        };
+        let listed = began.elapsed();
+        let folder = folder_key(songs);
+        let pack = Pack::read(place, &folder);
+        let read = began.elapsed() - listed;
+        let copy = Copy { songs: songs.to_path_buf(), place: place.to_path_buf(), folder, pack, listed, read };
+        SongFiles { files, whole, copy: Some(copy), opened: 0 }
+    }
+
+    fn pack(&self) -> Option<&Pack> {
+        self.copy.as_ref()?.pack.as_ref().ok()
+    }
+
+    /// Each file in the order of their names, and how it was as it was listed.
+    pub fn listed(&self) -> impl Iterator<Item = (&Path, Option<FileStamp>)> {
+        self.files.iter().map(|file| (file.path.as_path(), file.stamp))
+    }
+
+    /// Whether the folder could be listed in full.
+    pub fn whole(&self) -> bool {
+        self.whole
+    }
+
+    /// `see` of the text of each of the files `at` these places in [`Self::listed`], in that order,
+    /// with how the file was when it held that text, or of why it can't be read, by as many threads as read a library of that size. A text that
+    /// took opening its file is kept for [`Self::songs`].
+    pub fn read_each<T: Send>(
+        &mut self,
+        at: &[usize],
+        see: impl Fn(&Path, Result<(&str, Option<Stamp>), &NotRead>) -> T + Sync,
+    ) -> Vec<T> {
+        let pack = self.pack();
+        let read = load::by_readers(at, |&at| {
+            let file = &self.files[at];
+            let had = match &file.taken {
+                Some(taken) => Some((taken.text.as_str(), taken.stamp)),
+                None => file.look.and_then(|look| Some((pack?.text(file.name()?, look)?.0, look.stamp()))),
+            };
+            if let Some(text) = had {
+                return (see(&file.path, Ok(text)), None);
+            }
+            match load::read_text(&file.path, Look::of_open) {
+                Ok(((text, stamp), look)) => {
+                    (see(&file.path, Ok((&text, stamp))), Some((at, Taken { text, stamp, look })))
+                }
+                Err(why) => (see(&file.path, Err(&why)), None),
+            }
+        });
+        let mut seen = Vec::with_capacity(read.len());
+        for (saw, taken) in read {
+            seen.push(saw);
+            if let Some((at, taken)) = taken {
+                self.files[at].taken = Some(taken);
+                self.opened += 1;
+            }
+        }
+        seen
+    }
+
+    /// The file `at` this place in [`Self::listed`] was written since it was read.
+    pub fn written(&mut self, at: usize) {
+        let asked = self.copy.is_some();
+        let file = &mut self.files[at];
+        file.taken = None;
+        file.look = Look::of_path(&file.path).filter(|_| asked);
+    }
+
+    /// The songs they hold (`load::read_files`).
+    pub fn songs(self) -> Start {
+        let began = Instant::now();
+        let (read, mut unreadable) =
+            load::read_files(&self.files, |file| &file.path, |file| read_one(file, self.pack()));
+        // One deleted or renamed since the listing isn't there to be read; under its new name it
+        // comes in as a song added outside. (With the folder itself away, every song stays listed.)
+        let gone = |file: &Path| {
+            std::fs::symlink_metadata(file).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+                && file.parent().is_some_and(Path::is_dir)
+        };
+        let told = unreadable.len();
+        unreadable.retain(|file| !gone(&file.path));
+        if unreadable.len() < told {
+            let count = told - unreadable.len();
+            crate::applog::event("start", &format!("songs: {count} files listed had gone when they were to be read"));
+        }
         let took = began.elapsed().as_millis();
-        crate::applog::event("start", &format!("songs: all {} files opened, in {took} ms", paths.len()));
-        return Start { songs, unreadable, next: None };
-    };
-    let listed = began.elapsed();
-    let folder = folder_key(songs);
-    let (pack, unused) = match Pack::read(place, &folder) {
-        Ok(pack) => (Some(pack), None),
-        Err(why) => (None, Some(why)),
-    };
-    let pack_read = began.elapsed();
-    let (read, unreadable) = load::read_files(&files, |file| &file.path, |file| read_one(file, pack.as_ref()));
-    let packed = read.iter().filter(|read| read.packed).count();
-    crate::applog::event(
-        "start",
-        &format!(
-            "songs: {packed} of {} files taken from the packed copy{}, the others opened; listed in {} ms, copy read in {} ms, songs read in {} ms",
-            files.len(),
-            unused.map(|why| format!(" (not used: {why})")).unwrap_or_default(),
-            listed.as_millis(),
-            (pack_read - listed).as_millis(),
-            (began.elapsed() - pack_read).as_millis(),
-        ),
-    );
-    let mut start = Start { unreadable, ..Start::default() };
-    let mut texts = HashMap::new();
-    for Read { song, text, .. } in read {
-        if let Some(text) = text
-            && let Some(name) = song.path.file_name().and_then(|name| name.to_str())
-        {
-            texts.insert(name.to_owned(), text);
+        let SongFiles { files, whole, copy, opened } = self;
+        let early = if opened > 0 { format!(" ({opened} of them as the ids were settled)") } else { String::new() };
+        let Some(Copy { songs, place, folder, pack, listed, read: copy_read }) = copy else {
+            crate::applog::event("start", &format!("songs: all {} files opened{early}, in {took} ms", files.len()));
+            return Start { songs: read.into_iter().map(|read| read.song).collect(), unreadable, next: None };
+        };
+        let packed = read.iter().filter(|read| read.packed).count();
+        let (pack, unused) = match pack {
+            Ok(pack) => (Some(pack), String::new()),
+            Err(why) => (None, format!(" (not used: {why})")),
+        };
+        crate::applog::event(
+            "start",
+            &format!(
+                "songs: {packed} of {} files taken from the packed copy{unused}, the others opened{early}; listed in {} ms, copy read in {} ms, songs read in {took} ms",
+                files.len(),
+                listed.as_millis(),
+                copy_read.as_millis(),
+            ),
+        );
+        let mut start = Start { unreadable, ..Start::default() };
+        let mut texts = HashMap::new();
+        for Read { song, text, .. } in read {
+            if let Some(text) = text
+                && let Some(name) = song.path.file_name().and_then(|name| name.to_str())
+            {
+                texts.insert(name.to_owned(), text);
+            }
+            start.songs.push(song);
         }
-        start.songs.push(song);
+        let as_it_was = packed == files.len() && pack.as_ref().is_some_and(|pack| pack.songs.len() == packed);
+        // A folder listed in part says nothing of the others, which the copy may have.
+        if !as_it_was && whole {
+            start.next = Some(Next { songs, place, folder, files, texts, pack });
+        }
+        start
     }
-    let as_it_was = packed == files.len() && pack.as_ref().is_some_and(|pack| pack.songs.len() == packed);
-    if !as_it_was {
-        start.next = Some(Next { songs: songs.to_path_buf(), place: place.to_path_buf(), folder, files, texts, pack });
-    }
-    start
 }
 
 fn read_one(file: &Listed, pack: Option<&Pack>) -> Result<Read, NotRead> {
+    // (Its text joins the copy from where it is.)
+    if let Some(taken) = &file.taken {
+        let song = load::song_of(&file.path, &taken.text, taken.stamp, true)?;
+        return Ok(Read { song, text: None, packed: false });
+    }
     if let (Some(pack), Some(name), Some(look)) = (pack, file.name(), file.look)
         && let Some((text, _)) = pack.text(name, look)
         && let Ok(song) =
@@ -366,8 +536,7 @@ fn read_one(file: &Listed, pack: Option<&Pack>) -> Result<Read, NotRead> {
     }
     let ((text, stamp), look) = load::read_text(&file.path, Look::of_open)?;
     let song = load::song_of(&file.path, &text, stamp, true)?;
-    // Not a file changed since it was asked: its text may be from before or after.
-    let may_join = look.is_some() && look == file.look && look.is_some_and(|look| look.size == text.len() as u64);
+    let may_join = file.may_join(look, &text);
     Ok(Read { song, text: may_join.then_some(text), packed: false })
 }
 
@@ -377,7 +546,7 @@ pub struct Next {
     place: PathBuf,
     folder: String,
     files: Vec<Listed>,
-    /// The texts read from the files, by name.
+    /// The texts of the files opened as the songs were read, by name.
     texts: HashMap<String, String>,
     /// The copy this start used.
     pack: Option<Pack>,
@@ -404,8 +573,11 @@ impl Next {
 
     /// Writes the copy, if it would differ from the one there: how many songs are in it.
     fn write(mut self, now: SystemTime) -> io::Result<Option<usize>> {
+        let (mut still, failed) = song_files(&self.songs);
+        failed.map_or(Ok(()), Err)?;
+        ask_looks(&self.songs, &mut still)?;
         let still: HashSet<(PathBuf, Look)> =
-            listing(&self.songs)?.into_iter().filter_map(|file| Some((file.path, file.look?))).collect();
+            still.into_iter().filter_map(|file| Some((file.path, file.look?))).collect();
         let settled = now.checked_sub(SETTLED).and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok());
         self.files.sort_by(|a, b| a.path.cmp(&b.path));
         let (mut songs, mut texts) = (Vec::new(), Vec::new());
@@ -415,7 +587,8 @@ impl Next {
             if !still.contains(&(file.path.clone(), look)) || settled.is_none_or(|settled| look.changed > settled) {
                 continue;
             }
-            let (text, sum) = match self.texts.get(name) {
+            let taken = file.taken.as_ref().filter(|taken| file.may_join(taken.look, &taken.text));
+            let (text, sum) = match taken.map(|taken| &taken.text).or_else(|| self.texts.get(name)) {
                 Some(text) => (text.as_str(), sum(text.as_bytes())),
                 None => match self.pack.as_ref().and_then(|pack| pack.text(name, look)) {
                     Some((text, song)) => (text, song.sum.clone()),

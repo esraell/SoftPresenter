@@ -6,9 +6,10 @@
 //! one is ever counted from: the guards are handed [`Sure`], which gives nothing else, so that a
 //! toggle or a step up or down can't be worked out from a memory by forgetting to ask.
 //!
-//! **When a value is sure after a scene** (or a soft key, which may recall one). A mute as soon as
-//! it is read again: a toggle made from the one before the scene sends what the window shows, at
-//! worst what the desk has already. A level only when it was asked for after the desk's settling
+//! **When a value is sure after a scene** (or a soft key, which may recall one; or a connection
+//! opened, as one may have been recalled just before it). A mute as soon as it is read again: a
+//! toggle made from the one before the scene sends what the window shows, at worst what the desk
+//! has already. A level only when it was asked for after the desk's settling
 //! time, the last of `Timing::scene` (6 s): on 18 Dec the studio's desk answered a get sent at once
 //! with the value from before, and one sent six seconds later with the new one. Two readings that
 //! agree would not do: both may be from before the scene, and "down" from the old level throws the
@@ -17,6 +18,10 @@
 //! **Steps are numbered**, and the worker says how far it has come ([`Beliefs::done`]). What it
 //! found before it came to a step says nothing about a value that step changes, however late the
 //! window reads it.
+//!
+//! **What was changed at the desk by hand** is known across a lost connection, so that a rule leaves
+//! it alone as long as it would have: when it was changed is kept, and a value found to be neither
+//! what the desk last said nor what was last sent to it was changed there meanwhile.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -53,6 +58,8 @@ struct Belief {
     source: Source,
     /// The desk has said it on this connection: it is shown.
     said: bool,
+    /// The last the desk itself said it was.
+    from_desk: Option<Value>,
     /// When it was last changed on the desk itself.
     changed: Option<Instant>,
     /// The last step that may have changed it.
@@ -60,8 +67,22 @@ struct Belief {
 }
 
 impl Belief {
-    const NONE: Belief =
-        Belief { value: None, raw: 0, source: Source::Doubtful(Doubt::Unsaid), said: false, changed: None, step: 0 };
+    const NONE: Belief = Belief {
+        value: None,
+        raw: 0,
+        source: Source::Doubtful(Doubt::Unsaid),
+        said: false,
+        from_desk: None,
+        changed: None,
+        step: 0,
+    };
+
+    /// Whether a value read as a connection opens was changed on the desk by hand, which rules
+    /// leave alone for a while: when it is neither what the desk last said nor what was last sent
+    /// to it. One it never said before was only never read.
+    fn by_hand(&self, value: Value) -> bool {
+        self.from_desk.is_some_and(|said| said != value) && self.value != Some(value)
+    }
 
     fn doubt(&mut self, doubt: Doubt) {
         if self.source != Source::Doubtful(Doubt::Scene) {
@@ -80,20 +101,31 @@ pub struct Beliefs {
 }
 
 impl Beliefs {
-    /// A connection was read: what the desk said on it, and nothing from before.
-    pub(super) fn read(&mut self, state: &State) {
+    /// A connection was read: what the desk said on it, and nothing from before but when each was
+    /// last changed there by hand (now, for one changed while the connection was away).
+    pub(super) fn read(&mut self, state: &State, now: Instant) {
         let mutes = state.mutes.iter().map(|(strip, on)| (Param::Mute(*strip), Value::Mute(*on), u16::from(*on)));
         let levels = state.levels.iter().map(|(fader, db)| {
             (Param::Level(*fader), Value::Level(*db), state.level_raws.get(fader).copied().unwrap_or_default())
         });
         let pans = state.pans.iter().map(|(fader, at)| (Param::Pan(*fader), Value::Pan(*at), 0));
-        self.held = mutes
-            .chain(levels)
-            .chain(pans)
-            .map(|(param, value, raw)| {
-                (param, Belief { value: Some(value), raw, source: Source::Desk, said: true, ..Belief::NONE })
-            })
-            .collect();
+        let mut before = std::mem::take(&mut self.held);
+        for (param, value, raw) in mutes.chain(levels).chain(pans) {
+            let was = before.remove(&param).unwrap_or(Belief::NONE);
+            let belief = Belief {
+                value: Some(value),
+                raw,
+                source: Source::Desk,
+                said: true,
+                from_desk: Some(value),
+                changed: if was.by_hand(value) { Some(now) } else { was.changed },
+                step: 0,
+            };
+            self.held.insert(param, belief);
+        }
+        // Not answered for this time: not known, but a hand on it a moment ago still counts.
+        let changed = before.into_iter().filter(|(_, was)| was.changed.is_some());
+        self.held.extend(changed.map(|(param, was)| (param, Belief { changed: was.changed, ..Belief::NONE })));
     }
 
     /// The number of the next step handed to the worker.
@@ -120,25 +152,40 @@ impl Beliefs {
         }
     }
 
-    /// The worker heard a value.
-    pub(super) fn heard(&mut self, param: Param, raw: u16, value: Value, by: By, now: Instant) {
+    /// The worker heard a value. Whether it says anything of the last step on it: not when it was
+    /// heard before that step was sent.
+    pub(super) fn heard(&mut self, param: Param, raw: u16, value: Value, by: By, now: Instant) -> bool {
         let belief = self.held.entry(param).or_insert(Belief::NONE);
-        if by == By::Desk {
+        let since = self.done >= belief.step;
+        let by_hand = match by {
+            By::Desk => true,
+            // It counts as one when it is new, of a value the desk never said too, as nothing tells
+            // a hand from a late answer or a scene, and the engineer is to win.
+            By::LateOrDesk => belief.from_desk != Some(value) && belief.value != Some(value),
+            By::Us | By::Answer => false,
+        };
+        if by_hand {
             belief.changed = Some(now);
-        } else if self.done < belief.step {
-            // From before a step that changes it.
-            return;
+        } else if !since {
+            return false;
         }
         if !kept(param) {
-            return;
+            return since;
         }
+        // A level first heard on a connection may be from before a scene too: every connection counts
+        // as one, and the worker says when the level is settled, whenever that is.
+        let level = matches!(param, Param::Level(_));
+        let scene = belief.source == Source::Doubtful(Doubt::Scene) || (level && !belief.said);
         (belief.value, belief.raw, belief.said) = (Some(value), raw, true);
-        let scene = belief.source == Source::Doubtful(Doubt::Scene);
+        if by != By::Us {
+            belief.from_desk = Some(value);
+        }
         belief.source = match by {
-            _ if scene && (matches!(param, Param::Level(_)) || self.done < belief.step) => belief.source,
+            _ if scene && (level || !since) => Source::Doubtful(Doubt::Scene),
             By::Us => Source::Sent,
-            By::Answer | By::Desk => Source::Desk,
+            By::Answer | By::Desk | By::LateOrDesk => Source::Desk,
         };
+        since
     }
 
     /// What was heard last of a level was asked for once a scene had settled.
@@ -187,6 +234,12 @@ impl Beliefs {
     /// When a value was last changed on the desk itself.
     pub(super) fn changed(&self, param: Param) -> Option<Instant> {
         self.held.get(&param)?.changed
+    }
+
+    /// Whether every value shown is sure (for the tests).
+    #[cfg(test)]
+    pub(super) fn all_sure(&self) -> bool {
+        self.held.values().filter(|belief| belief.said).all(|belief| !matches!(belief.source, Source::Doubtful(_)))
     }
 
     /// The values a step may count from.
@@ -283,7 +336,7 @@ mod tests {
     fn read() -> Beliefs {
         let mut desk = Beliefs::default();
         let state = State { mutes: [(CH1, true)].into(), levels: [(fader(), -5.0)].into(), ..State::default() };
-        desk.read(&state);
+        desk.read(&state, Instant::now());
         desk
     }
 
@@ -309,6 +362,23 @@ mod tests {
 
     const NEITHER: (Result<bool, Refused>, Result<Option<f32>, Refused>) =
         (Err(Refused::AfterScene), Err(Refused::AfterScene));
+
+    /// What was heard before a step was sent is no word on it, so a mute isn't said to be refused
+    /// by an answer that was on its way.
+    #[test]
+    fn what_was_heard_before_a_step_says_nothing_of_it() {
+        let mut desk = read();
+        let step = desk.next_step();
+        desk.sent(Param::Mute(CH1), 0, Value::Mute(false), step);
+        let heard = |desk: &mut Beliefs, on, by| {
+            desk.heard(Param::Mute(CH1), u16::from(on), Value::Mute(on), by, Instant::now())
+        };
+        assert!(!heard(&mut desk, true, By::Answer));
+        assert_eq!(desk.muted(CH1), Some(false), "the step's own, not the answer from before it");
+        assert!(!heard(&mut desk, true, By::Desk));
+        desk.done(step);
+        assert!(heard(&mut desk, false, By::Answer));
+    }
 
     #[test]
     fn after_a_scene_a_mute_is_sure_once_read_and_a_level_once_settled() {
@@ -336,6 +406,68 @@ mod tests {
         desk.heard(other, 0, Value::Level(0.0), By::Answer, Instant::now());
         desk.settled(other);
         assert_eq!(both(&desk), NEITHER, "another's answer says nothing of it");
+    }
+
+    /// It didn't answer as the connection opened, and does after a scene: that answer may be from
+    /// before the scene like any other's.
+    #[test]
+    fn a_level_first_heard_after_a_scene_is_in_doubt_until_it_is_settled() {
+        let mut desk = read();
+        scene(&mut desk);
+        let late = Fader::of(Strip::Input(2));
+        desk.heard(Param::Level(late), 0, Value::Level(-3.0), By::Answer, Instant::now());
+        assert_eq!((desk.level(late), desk.sure().level(late)), (Some(-3.0), Err(Refused::AfterScene)));
+        desk.settled(Param::Level(late));
+        assert_eq!(desk.sure().level(late), Ok(Some(-3.0)));
+    }
+
+    /// A slow desk is no engineer: what may be a late answer counts as a hand on the desk only when
+    /// it says something new of a value that was sure. What can only be a hand always counts.
+    #[test]
+    fn what_may_be_a_late_answer_is_a_hand_only_if_it_says_something_new() {
+        let changed = |desk: &Beliefs| desk.changed(Param::Mute(CH1)).is_some();
+        let mut desk = read();
+        mute(&mut desk, true, By::LateOrDesk);
+        assert!(!changed(&desk), "as it was");
+        mute(&mut desk, false, By::LateOrDesk);
+        assert!(changed(&desk) && desk.sure().muted(CH1) == Ok(false), "unmuted at the desk");
+
+        let mut desk = read();
+        scene(&mut desk);
+        mute(&mut desk, false, By::LateOrDesk);
+        assert!(changed(&desk), "the scene's or a hand's: nothing tells, and the engineer is to win");
+
+        let mut desk = read();
+        let step = desk.next_step();
+        desk.sent(Param::Mute(CH1), 0, Value::Mute(false), step);
+        mute(&mut desk, true, By::LateOrDesk);
+        assert!(!changed(&desk) && desk.sure().muted(CH1) == Ok(false), "from before the step");
+        desk.done(step);
+        mute(&mut desk, true, By::LateOrDesk);
+        assert!(!changed(&desk), "the same, come after it");
+
+        let mut desk = read();
+        mute(&mut desk, true, By::Desk);
+        assert!(changed(&desk), "said unasked");
+    }
+
+    /// A mute the desk never answered for: what it says of it unasked may be the engineer's, unless
+    /// it is what was just sent.
+    #[test]
+    fn a_hand_on_a_value_the_desk_never_said_counts() {
+        let changed = |desk: &Beliefs| desk.changed(Param::Mute(CH1)).is_some();
+        let mut desk = Beliefs::default();
+        mute(&mut desk, true, By::LateOrDesk);
+        assert!(changed(&desk), "never heard of before");
+
+        let mut desk = Beliefs::default();
+        let step = desk.next_step();
+        desk.sent(Param::Mute(CH1), 0, Value::Mute(false), step);
+        desk.done(step);
+        mute(&mut desk, false, By::LateOrDesk);
+        assert!(!changed(&desk), "what was sent");
+        mute(&mut desk, true, By::LateOrDesk);
+        assert!(changed(&desk), "shut at the desk since");
     }
 
     #[test]
@@ -417,8 +549,42 @@ mod tests {
         let mut desk = read();
         desk.lost();
         assert_eq!(both(&desk), (Err(Refused::NotRead), Err(Refused::NotRead)));
-        desk.read(&State { levels: [(fader(), -8.0)].into(), ..State::default() });
+        desk.read(&State { levels: [(fader(), -8.0)].into(), ..State::default() }, Instant::now());
         assert_eq!(both(&desk), (Err(Refused::NotRead), Ok(Some(-8.0))));
         assert_eq!(desk.muted(CH1), None, "nothing is kept from the last connection");
+    }
+
+    /// The hand on the desk is remembered across a lost connection: when it was, and, for a value
+    /// changed while the connection was away, now. A step of our own that did or didn't land before
+    /// the connection went is no hand.
+    #[test]
+    fn a_hand_on_the_desk_is_known_across_a_lost_connection() {
+        let muted = |on| State { mutes: [(CH1, on)].into(), ..State::default() };
+        let changed = |desk: &Beliefs| desk.changed(Param::Mute(CH1));
+        let (then, later) = (Instant::now(), Instant::now() + std::time::Duration::from_secs(3));
+        let mut desk = read();
+        desk.heard(Param::Mute(CH1), 0, Value::Mute(false), By::Desk, then);
+        desk.lost();
+        desk.read(&muted(false), later);
+        assert_eq!(changed(&desk), Some(then), "changed before, and the same since");
+        desk.lost();
+        desk.read(&State::default(), later);
+        assert_eq!((changed(&desk), desk.muted(CH1)), (Some(then), None), "not answered for");
+
+        for (found, by_hand) in [(true, None), (false, Some(later))] {
+            let mut desk = read();
+            desk.lost();
+            desk.read(&muted(found), later);
+            assert_eq!(changed(&desk), by_hand, "muted before, {found} after");
+        }
+        for landed in [true, false] {
+            let mut desk = read();
+            let step = desk.next_step();
+            desk.sent(Param::Mute(CH1), 0, Value::Mute(false), step);
+            desk.done(step);
+            desk.lost();
+            desk.read(&muted(!landed), later);
+            assert_eq!(changed(&desk), None, "our own step, landed {landed}");
+        }
     }
 }

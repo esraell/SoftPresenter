@@ -280,7 +280,9 @@ pub(crate) fn read(desk: &impl Desk, args: &[String]) -> Result<Planned, Refusal
         // At once, as in the window: `sp undo` puts it back (an old --yes is let by).
         ("delete", _) => {
             let (_, name) = wants_yes(words);
-            of(found_to_change(&name.join(" "))?, Change::Delete)
+            let made = found_to_change(&name.join(" "))?;
+            state.leaves_open_item(made.id, &made.name).map_err(refuse)?;
+            of(made, Change::Delete)
         }
         _ => return Err(refuse("macro run NAME".to_owned())),
     })
@@ -405,6 +407,7 @@ fn change(state: &mut HomeState, planned: Planned) -> Outcome {
     };
     let at = state.macros.iter().position(|made| *made == *was).ok_or_else(|| Refusal::moved("macro", &was.name))?;
     if matches!(change, Change::Delete) {
+        state.leaves_open_item(was.id, &was.name).map_err(|text| Refusal::of(text, "macro"))?;
         let gone = state.delete_macro(at).ok_or_else(|| Refusal::of("That macro is gone.".to_owned(), "macro"))?;
         return Ok(Reply::done(format!("Deleted the macro {}.", gone.name)));
     }
@@ -544,6 +547,21 @@ mod tests {
             assert_eq!(reply.code.as_deref(), Some("changed"), "{words:?}: {}", reply.text);
             assert!(bench.state.macros == now, "{words:?}: nothing done");
         }
+    }
+
+    /// A macro whose name is being typed isn't deleted by a command; another is.
+    #[test]
+    fn a_macro_being_named_is_not_deleted_by_a_command() {
+        let mut bench = a_bench();
+        let planned = |bench: &Bench, name: &str| read(bench, &resolved(&["macro", "delete", name]).words);
+        let early = planned(&bench, "Start").unwrap_or_else(|refused| panic!("{}", refused.0.text));
+        bench.state.typing_field = Some(egui::Id::unique(("macro name", bench.state.macros[0].id)));
+        for refused in [planned(&bench, "Start").err(), change(&mut bench.state, early).err()] {
+            assert_eq!(refused.expect("refused").0.code.as_deref(), Some("editing_at_computer"));
+        }
+        let other = planned(&bench, "Other").unwrap_or_else(|refused| panic!("{}", refused.0.text));
+        assert!(change(&mut bench.state, other).is_ok());
+        assert_eq!(bench.state.macros.len(), 1);
     }
 
     /// The steps of a macro that runs when the app opens are the computer's to set: an

@@ -379,15 +379,42 @@ fn other_audio_playlists_are_said_not_to_be_looked_at() {
 #[test]
 fn a_video_is_what_the_look_at_it_found() {
     let path = PathBuf::from("/nowhere/b.mp4");
-    let mut state = HomeState::default();
-    assert_eq!(plays(&state, &path, "b"), Plays::Unknown);
-    state.videos_checked.insert(path.clone());
-    assert_eq!(plays(&state, &path, "b"), Plays::Yes);
+    let mut files = FileFacts::default();
+    assert_eq!(plays(&files, &path, "b"), Plays::Unknown);
     let marks = |cant, slow| crate::media_check::Marks { cant, slow, ..Default::default() };
-    state.video_checks.insert(path.clone(), marks(None, true));
-    assert!(matches!(plays(&state, &path, "b"), Plays::Poorly(_)));
-    state.video_checks.insert(path.clone(), marks(Some(crate::media_check::Cant::Unreadable), false));
-    assert!(matches!(plays(&state, &path, "b"), Plays::No(_)));
+    files.checked(&path, marks(None, false));
+    assert_eq!(plays(&files, &path, "b"), Plays::Yes);
+    files.checked(&path, marks(None, true));
+    assert!(matches!(plays(&files, &path, "b"), Plays::Poorly(_)));
+    files.checked(&path, marks(Some(crate::media_check::Cant::Unreadable), false));
+    assert!(matches!(plays(&files, &path, "b"), Plays::No(_)));
+    files.check_gave_up(&path);
+    assert_eq!(plays(&files, &path, "b"), Plays::Unknown, "a look that couldn't tell is no good one");
+    files.checked(&path, marks(None, false));
+    files.play_failed(&path, "b.mp4: it failed.".to_owned());
+    assert_eq!(plays(&files, &path, "b"), Plays::No("b.mp4: it failed.".to_owned()), "it failed on the screens");
+}
+
+/// A video whose still couldn't be read is still being looked at until its check answers: not said
+/// to be broken, nor good. A picture that couldn't be read is said to be.
+#[test]
+fn a_video_still_being_checked_is_neither_broken_nor_good() {
+    let (video, picture) = (PathBuf::from("/nowhere/b.mp4"), PathBuf::from("/nowhere/a.png"));
+    let mut state = HomeState::default();
+    let known = |state: &HomeState, path: &Path| {
+        let show = Show::new(Vec::new());
+        let facts = part(&show, state, |gather| gather.file(path.to_owned(), "b".to_owned(), Goto::Item(0, None)));
+        facts.files[0].known.clone()
+    };
+    state.files.no_picture(&video, Unavailable::Unreadable);
+    // (Without FFmpeg this computer can't play it, whatever its check would say.)
+    if !media::needs_missing_ffmpeg(&video) {
+        assert_eq!(known(&state, &video), Known::Video(Plays::Unknown));
+        state.files.check_gave_up(&video);
+        assert_eq!(known(&state, &video), Known::Unreadable);
+    }
+    state.files.no_picture(&picture, Unavailable::Unreadable);
+    assert_eq!(known(&state, &picture), Known::Unreadable);
 }
 
 /// What the report stands on, compared once a second while it is on the window: the same for as

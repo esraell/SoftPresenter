@@ -1,5 +1,5 @@
 {
-  "_note": "Español de España; see topbar.json. The media strip under the slides, its menus, and what adding pictures and videos says. Where lang-tables.js of the design has a row (Media, All Media, the empty strip), its Spanish is used.",
+  "_note": "Español de España; see topbar.json. The media strip under the slides, its menus, and what adding pictures and videos says. Where lang-tables.js of the design has a row (Media, All Media, the empty strip), its Spanish is used. New on 23 December 2026 and not yet read by a native speaker: media.too_large_sent.",
   "media.items": ["{n} elemento", "{n} elementos"],
   "media.unfold": "Mostrar la tira multimedia",
   "media.add": "Añadir imágenes o vídeos",
@@ -20,6 +20,7 @@
   "media.check.slow_format": "{name}: puede ir a tirones, porque este ordenador no puede con él. Guárdalo como H.264 (.mp4) y vuelve a añadirlo.",
   "media.check.slow_smaller": "{name}: puede ir a tirones, porque este ordenador no puede con él. Cierra otros programas o usa un vídeo más pequeño.",
   "media.check.silent": "Sin sonido aquí",
+  "media.check.cut": "Parece cortada",
   "media.locate": "Buscar…",
   "media.fold": "Ocultar la tira multimedia",
   "media.transition.hint": "Cómo da paso una imagen o un vídeo al siguiente",
@@ -112,6 +113,7 @@
   "media.samples.no_place": "No se encontró dónde guardar las imágenes en este ordenador.",
   "media.empty_inside": "la imagen está vacía",
   "media.too_large": "{name}: demasiado grande para abrirla en este ordenador ({width} × {height} píxeles). Guarda una copia de {fit_width} × {fit_height} píxeles como máximo y añádela.",
+  "media.too_large_sent": "{name}: demasiado grande para enviarla desde una página ({width} × {height} píxeles; como máximo {most} millones en total). Añádela en el ordenador o envía una copia más pequeña.",
   "media.no_memory": "{name}: este ordenador no tiene suficiente memoria libre para abrirla (necesita {size}). Guarda una copia de {fit_width} × {fit_height} píxeles como máximo y añádela.",
   "media.unknown_inside": "no es una imagen que SoftPresenter pueda leer",
   "media.damaged_inside": "el archivo está dañado o incompleto",

@@ -365,7 +365,8 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   words hidden and shown again (`words hide|show`), the slide picked for Enter and Enter itself
   (`pick`, `pick N`, `pick next|previous`, `show-picked`), the
   clears, `audience`, `identify`, `stage on|off|message`, `view service|show|edit|bible|themes`
-  (a view switched to keeps what the operator has typed in Edit Words), showing and hiding a
+  (a view switched to keeps what the operator has typed in Edit Words; it is refused,
+  `editing_at_computer`, while the Edit view is open or a name or reference is being typed there), showing and hiding a
   message or a prop, a timer's start, stop and reset, `macro run` (the macro's own steps,
   whatever they are), `announce`, the media and audio players and the video's controls, `group`,
   `hotkey`, the test patterns, a theme version used or put off).
@@ -482,7 +483,7 @@ code up, so the address the QR code opens spends nothing:
        Origin: https://192.168.1.20:4316
        Content-Type: application/json
 
-       {"code": "kP3x…"}
+       {"code": "K7M2-Q9XW"}
 
    With scripts off, the page's **Join** button sends the same as a form
    (`application/x-www-form-urlencoded`, `code=…`).
@@ -551,7 +552,7 @@ Room isn't sent (each screen's output, the displays).
   to a room phone nor added by one.
 - **Refused**, with "A phone joined to the room can't use “WORDS”; sign in with the password for
   that." (in the app's language), the words up to the one that makes it the admin's:
-  - **settings:** `settings set` (`settings reset` and the language are refused to every page;
+  - **settings:** `settings set` (the language is refused to every page;
     the main theme's end of song look, `end_look_…=`, and the church's languages,
     `church_languages=`, are settings keys too, so they are the admin's alike),
     `bible language`, `theme main`, `macro startup`, `voxlive look … key=value` (saved to
@@ -587,9 +588,9 @@ Room isn't sent (each screen's output, the displays).
   - **the other commands made after room phones were given what they have:** `song words`,
     `song loop`, `audio track move|rename|remove`, `audio playlist use|rename`, `canva stop`, the
     options that do in one step what a room phone could in two (`song new … --theme|--template|
-    --playlist|--blank`, `slide add … --blank|--media`), `audio pause on|off` and a transition's
+    --playlist|--blank`, `slide add … --blank|--media`) and a transition's
     direction (`song transition SONG push from-left 0.6`, and a slide's). Making a song (`song new
-    TITLE`, with `--words`), a slide (`slide add`), an audio playlist, `audio pause`, and a
+    TITLE`, with `--words`), a slide (`slide add`), an audio playlist, `audio pause` (with `on` and `off` too), and a
     transition with no direction stay open;
   - **how each screen goes out:** `screens`, `displays` and `decklink`;
   - **the outputs:** `output add`, `set`, `remove`, `pause`, `resume` and `test`, which send song
@@ -1083,8 +1084,8 @@ answers keep a more exact status (`410` for a code run out, `403` for a wrong ro
 ### Commands that ask before making a change
 
 For a command that needs confirmation, a page or program with the Control role gets an
-`ask` reply in the app's language. So does a room phone for `media delete`, the one thing it may
-delete. Nothing changes. The text and the question are the same.
+`ask` reply in the app's language. So does a room phone, for what it may send of these:
+`media delete`, `song reload SONG --now` and `song keep`. Nothing changes. The text and the question are the same.
 Show `question` with a Cancel button and a button labelled `yes` from the reply.
 
     {"type":"command","id":8,"args":["theme","delete","Evening"]}
@@ -1648,7 +1649,7 @@ With editing allowed, `["playlist", "move", "2", "1", "--rev", REV]` moves the w
 `["slides", "item", "3"]` (each slide with `id` and `thumb`).
 
 **`bin`** — the media bin: `{"items": [{"number", "id", "name", "kind": "picture|video", "fit",
-"loop", "poster": "/thumb/<id>/usual/<look>.jpg", "input": null, "sent": false}], "playlists": [{"id", "name", "items":
+"loop", "poster": "/thumb/<id>/usual/<look>.jpg", "input": null, "sent": false, "refused": null}], "playlists": [{"id", "name", "items":
 ["<item id>"], "seconds", "off": ["<item id>"], "times": {"<item id>": 5}}], "by_id": true}`.
 A media playlist's `items` array contains its bin item IDs in playlist order, including
 switched-off items. An empty playlist has `items: []`. Its `seconds` is how
@@ -1669,6 +1670,9 @@ part gives it, `name` its own name without the computer's, `computer` the comput
 (`""` for one on this computer). No picture of an input is sent.
 `sent` is `true` for a picture or video sent from a page ([below](#pictures-and-videos-from-a-page)),
 whose file is deleted with its item: a page says so before `media delete`.
+`refused` says why a picture or video can't be shown now, in the app's language, as `media show`
+would (its file is missing, can't be read or played here, or playing it failed); `null` when it can.
+Asking for it all the same has a file that is there looked at again.
 
 **`inputs`** — the video inputs on the network that a page may add to the bin:
 `{"ndi": "found|looking|getting_ready|none|failed", "sources": [{"id": "in0f3a…", "source": "STREAM-PC (Camera 1)",
@@ -1684,11 +1688,16 @@ only: a source's name never becomes a path, and no picture of it is sent.
 **`media`** — what plays on the media layer:
 
     {"showing": {"id", "name"},
+     "coming": {"id", "name"},
      "video": {"name", "playing", "loop", "mute", "duration_ms", "started_at", "position_ms",
                "end_action", "goes_on", "starts_at", "ends_at", "volume"},
      "ndi_muted": false,
      "media_playlist": {"id", "name", "step", "since", "advance_at"},
      "announcements": {"words", "step", "item", "since", "on_slide_screens"}}
+
+`coming` is what is to go up and isn't there yet, null when nothing is: a picture asked for that
+is still being read (`showing` stays up until then), or the video in `showing` before its first
+picture.
 
 `advance_at` is the app's time in Unix milliseconds when the playing media playlist expects
 to advance. It is null while the current item has no countdown.

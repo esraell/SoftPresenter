@@ -11,8 +11,13 @@ SoftPresenter now checks a video as you add it, and tells you at once when this 
 
 - **Videos are checked as you add them.** One this computer can't play is named in a notice, with why and what to do, and its tile in the media bin says "Can't play here". The file and its place in your playlists are kept, as another computer may play it. A video that may be too much for the computer says "May stutter", and one whose sound can't be played says "No sound here". Both can still be shown.
 - **A video the computer can't keep up with.** When a video on the screens stutters because the computer is too slow for it, a notice names it and says what to do, such as saving it in 1080p.
+- **Video in a box on a slide.** On Windows and Linux SoftPresenter uses the same graphics memory again for each picture of the video, instead of making new memory for every one.
 - **Adding many pictures at once.** They are read in the background, so the window and Next no longer wait for them.
+- **Notices in the window.** A notice, a finished download and an answered question show in the window the moment they come, not up to a second later.
+- **Pictures on slides.** Computers with 1 or 2 GB of memory keep fewer pictures ready, which leaves more memory free. After about 60 large pictures, the one on the screens is no longer the first to be let go.
 - **No sound output.** When the computer has none, for example because the TV or the mixer is off, a notice says so. Audio waits where it is and goes on once there is one.
+- **Large song libraries.** With thousands of songs, SoftPresenter does less work while nothing happens; a song that another program changed on this computer's own disk may take a few seconds longer to be noticed.
+- **The clock at the top of the window.** It shows hours and minutes, so the window is drawn once a minute instead of once a second when nothing moves.
 
 ### Fixed
 
@@ -27,10 +32,13 @@ SoftPresenter now checks a video as you add it, and tells you at once when this 
 - **Very large pictures.** A picture too large for this computer is refused, and a notice says why and what size works.
 - **A picture shown right after it was added.** The screens keep what they show until the picture has been read. If it can't be read, or isn't there after 10 seconds, a notice says so. Next and Previous go past it meanwhile.
 - **Broken pictures in a song pack.** A notice names the pictures that came with the songs and can't be read. They stay in the media bin, marked, with Locate… to choose another file.
+- **Deleted pictures and videos in media playlists.** A picture or video deleted from the media bin now leaves its media playlists too.
 - **Changes made outside SoftPresenter.** A song or theme changed by another program right after SoftPresenter saved it, and just as long as before, is now noticed. Before, SoftPresenter could save over it.
 - **Long notices.** The open list of notices grows for a longer notice instead of cutting it off.
+- **Removing a songbook with a command.** A songbook removed with a command leaves the list in Settings at once.
 - **`sp reports off` and `sp reports on`.** They no longer answer "try again" when the choice was saved. Turning reports off no longer claims that nothing was sent, as one could already have gone.
 - **What a background job says.** A remote page or an AI assistant that didn't start a job is told only whether it is done and whether it went well. `job N` no longer gives it names of files or folders.
+- **A port being typed.** A port you are typing in Settings › Remote Control is no longer put back when a phone connects or leaves.
 
 ## 1.0.1 — 23 December 2026
 

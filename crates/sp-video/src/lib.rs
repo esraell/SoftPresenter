@@ -80,7 +80,7 @@ pub use ffmpeg::NO_AV1;
 
 mod behind;
 mod pace;
-pub use pace::{PaceMinute, fps_words, take_pace_totals};
+pub use pace::{PaceMinute, Taken, fps_words, take_pace_totals};
 
 #[cfg(any(target_os = "macos", test))]
 mod gate;
@@ -265,32 +265,39 @@ pub fn video_summary(path: &Path) -> Option<(u32, u32, f64)> {
 /// broken one all the same (as it plays them: H.264 in 10 bits on an Intel Mac comes out green).
 pub fn still(path: &Path, max_side: u32) -> Result<Frame, String> {
     let _under_way = check::UnderWay::begins();
-    let by_system = system_plays(path) != Some(false);
+    #[cfg(target_os = "macos")]
+    let system = |at| mac::still(path, max_side, at);
+    #[cfg(not(target_os = "macos"))]
+    let system = |_| Err(String::new());
+    still_by(system_plays(path), system_first(path), system, |at| ffmpeg::still(path, max_side, at))
+}
+
+/// [`still`], from the picture each of the two gives at a time. `plays` is what the system says of the
+/// video ([`system_plays`]), `first` whether its player is the one meant to play it.
+fn still_by(
+    plays: Option<bool>,
+    first: bool,
+    system: impl Fn(f64) -> Result<Frame, String>,
+    ffmpeg: impl Fn(f64) -> Result<Frame, String>,
+) -> Result<Frame, String> {
+    let one = |at| {
+        let system = if plays == Some(false) { Err(String::new()) } else { system(at) };
+        system.or_else(|system_error| {
+            ffmpeg(at).map_err(|ffmpeg_error| {
+                // A video the system read fine but FFmpeg can't is still the system's problem to report.
+                if first && !system_error.is_empty() { system_error } else { ffmpeg_error }
+            })
+        })
+    };
     let mut last = None;
     for at in [0.5, 2.0, 5.0] {
-        match still_at(path, max_side, at, by_system) {
+        match one(at) {
             Ok(frame) if !dark(&frame) => return Ok(frame),
             Ok(frame) => last = Some(frame),
             Err(problem) => return last.ok_or(problem),
         }
     }
     last.ok_or_else(|| "The video has no picture.".to_owned())
-}
-
-fn still_at(path: &Path, max_side: u32, at: f64, by_system: bool) -> Result<Frame, String> {
-    // Nothing but a Mac's own player is asked first.
-    let _ = by_system;
-    #[cfg(target_os = "macos")]
-    let system = if by_system { mac::still(path, max_side, at) } else { Err(String::new()) };
-    #[cfg(not(target_os = "macos"))]
-    let system: Result<Frame, String> = Err(String::new());
-    match system {
-        Ok(frame) => Ok(frame),
-        Err(system_error) => ffmpeg::still(path, max_side, at).map_err(|ffmpeg_error| {
-            // A video the system read fine but FFmpeg can't is still the system's problem to report.
-            if system_first(path) && !system_error.is_empty() { system_error } else { ffmpeg_error }
-        }),
-    }
 }
 
 /// How long a video is, in seconds: as the system's player reads it if it can, otherwise as
@@ -424,6 +431,30 @@ impl Frames {
                 _ => true,
             },
             Frames::Web(_) | Frames::Live(_) => true,
+        }
+    }
+
+    /// What the screens have done with a playing video's pictures so far. `None` for any other
+    /// source, and while the system's player is still opening the video.
+    pub fn taken_so_far(&self) -> Option<Taken> {
+        self.pace().map(|pace| pace.so_far())
+    }
+
+    /// When a playing video's next picture is due on the screens, by the last one taken and its
+    /// pictures a second. `None` while that isn't known, and for any other source.
+    pub fn next_due(&self) -> Option<std::time::Instant> {
+        self.pace()?.next_due()
+    }
+
+    /// How a playing video's pictures reach the screens; `None` as [`Frames::taken_so_far`] says.
+    fn pace(&self) -> Option<Arc<pace::Pace>> {
+        let Frames::Video(video) = self else { return None };
+        match video.now() {
+            #[cfg(target_os = "macos")]
+            Source::System(frames) => Some(frames.pace()),
+            #[cfg(target_os = "macos")]
+            Source::Opening => None,
+            Source::Ffmpeg(frames) => Some(frames.pace()),
         }
     }
 
@@ -1527,18 +1558,21 @@ impl Player {
         }
     }
 
-    /// Sets the points for this file. A new player seeks to the start before it plays.
+    /// Sets the points for this file. A new player seeks to the start before it plays. One that
+    /// has played to its end stays there: started again, it would end once more, and what is to
+    /// happen at its end would be done again.
     pub fn set_playback_range(&mut self, range: PlaybackRange) {
         if self.range == range {
             return;
         }
         let position = self.engine.position();
         let to = range.clamp(position, self.duration());
+        let stood = self.ended_at_point || self.engine.ended();
         self.range = range;
-        self.ended_at_point = false;
+        self.ended_at_point = stood;
         self.engine.set_playback_range(range);
         self.set_looping(self.looping);
-        if to != position {
+        if to != position && !stood {
             self.seek(to);
         }
     }
@@ -1928,6 +1962,27 @@ pub(crate) fn skipped_in_part(what: &str) {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    /// The bin's still of a video the system says it can't play is FFmpeg's, though the system would
+    /// give one: an Intel Mac's of H.264 in 10 bits is mostly green. Any other is the system's, and
+    /// FFmpeg's only where the system has none.
+    #[test]
+    fn a_still_of_a_video_the_system_cannot_play_comes_from_ffmpeg() {
+        let frame = |green: u8| Frame { width: 1, height: 1, rgba: vec![200, green, 200, 255] };
+        let (by_system, by_ffmpeg) = (1, 2);
+        let green = |frame: Result<Frame, String>| frame.map(|frame| frame.rgba[1]);
+        let from = |plays| green(still_by(plays, true, |_| Ok(frame(by_system)), |_| Ok(frame(by_ffmpeg))));
+        assert_eq!(from(Some(false)), Ok(by_ffmpeg));
+        assert_eq!(from(Some(true)), Ok(by_system));
+        assert_eq!(from(None), Ok(by_system), "the system doesn't say");
+        let no = |why: &str| Err::<Frame, String>(why.to_owned());
+        let failing = green(still_by(Some(true), true, |_| no("system"), |_| Ok(frame(by_ffmpeg))));
+        assert_eq!(failing, Ok(by_ffmpeg));
+        // Neither has one: the system's reason, where it was asked.
+        let neither = |plays| green(still_by(plays, true, |_| no("system"), |_| no("ffmpeg")));
+        assert_eq!(neither(Some(true)), Err("system".to_owned()));
+        assert_eq!(neither(Some(false)), Err("ffmpeg".to_owned()));
+    }
 
     /// Stands in for the system's player on a Mac, without one: FFmpeg plays its pictures, and
     /// asked to play, it decides with the same [`gate::Gate`] whether to wait for the sound's
@@ -2435,6 +2490,54 @@ mod tests {
         assert!(held <= 2, "it stayed on its last picture while the other might come: {held} pictures then");
         assert!(starts >= 2, "it went round again at least twice once the wait was over: {starts} times");
         assert!(after.len() > 60, "pictures kept coming: {}", after.len());
+    }
+
+    /// The end point of a video that has played to its end, or to its end point, is moved, both
+    /// ways, and taken away: it stays at its end, which isn't said again. Played, it begins at its
+    /// start point and ends at its new end.
+    #[test]
+    fn a_video_at_its_end_stays_there_when_its_end_point_moves() {
+        let Some(ffmpeg) = ffmpeg::tool("ffmpeg") else {
+            crate::skipped("FFmpeg isn't on this computer: moving the end of a video that has ended wasn't checked");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("softpresenter-end-moved-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("red.mkv");
+        marker_video_of(&ffmpeg, &path, true, 3);
+        let mut player = Player::open(&path, Lend::Rows, Begin::default()).expect("FFmpeg opens the video");
+        player.set_volume(0.0);
+        let to_its_end = |player: &mut Player| {
+            let began = Instant::now();
+            while !player.take_ended() && began.elapsed() < Duration::from_secs(20) {
+                let wait = player.tick();
+                std::thread::sleep(wait.min(Duration::from_millis(5)));
+            }
+            assert!(player.ended(), "it played to its end: {:?}", player.problem());
+        };
+        player.play();
+        to_its_end(&mut player);
+        // First at the file's end, then at an end point, where it is only paused.
+        for _ in 0..2 {
+            for ends_at in [Some(1.0), Some(2.0), None] {
+                player.set_playback_range(PlaybackRange { starts_at: Some(0.5), ends_at });
+                let moved = Instant::now();
+                while moved.elapsed() < Duration::from_secs(1) {
+                    assert!(!player.take_ended(), "with its end at {ends_at:?} it ended again");
+                    assert!(player.ended() && !player.playing(), "with its end at {ends_at:?} it left its end");
+                    let wait = player.tick();
+                    std::thread::sleep(wait.min(Duration::from_millis(5)));
+                }
+            }
+            player.set_playback_range(PlaybackRange { starts_at: Some(0.5), ends_at: Some(1.5) });
+            player.play();
+            assert!((0.5..1.0).contains(&player.position()), "it begins at its start point: {}", player.position());
+            assert!(!player.take_ended(), "played again, it isn't at its end");
+            to_its_end(&mut player);
+            assert!((player.position() - 1.5).abs() < 0.1, "it ended at its new end: {}", player.position());
+        }
+        drop(player);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The first picture of a video, lent as `lend` asks, in red, green and blue: as FFmpeg

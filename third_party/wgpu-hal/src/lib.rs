@@ -263,6 +263,10 @@ pub mod noop;
 #[cfg(vulkan)]
 pub mod vulkan;
 
+// SoftPresenter: how long a thread waits for a surface's next picture.
+#[cfg(any(dx12, vulkan))]
+pub mod patience;
+
 pub mod auxil;
 pub mod api {
     #[cfg(dx12)]

@@ -357,7 +357,9 @@ struct SharedFramePixels {
     id: OnceLock<u64>,
 }
 
-type FrameTextures = HashMap<u64, (wgpu::Device, wgpu::Texture)>;
+/// By the name of its picture's blob: the device a frame's texture is on, the texture, and how
+/// many times another frame was written into it ([`Painter::picture_from_planes_again`]).
+type FrameTextures = HashMap<u64, (wgpu::Device, wgpu::Texture, u64)>;
 static FRAME_TEXTURES: OnceLock<Mutex<FrameTextures>> = OnceLock::new();
 
 impl AsRef<[u8]> for SharedFramePixels {
@@ -374,6 +376,31 @@ impl Drop for SharedFramePixels {
     }
 }
 
+/// Whether a video's next picture, of `want` pixels, can be written into the texture its last
+/// one is in: the last one is that size, and its texture (`None` when it has none: a picture
+/// of copied pixels, or one let go) is on the device that draws now (its first part) and that
+/// size too. Anything else gets a texture of its own, and the last one keeps what it shows.
+fn written_again(last: (u32, u32), texture: Option<(bool, u32, u32)>, want: (u32, u32)) -> bool {
+    last == want && texture == Some((true, want.0, want.1))
+}
+
+/// The texture of a picture [`Painter::picture_from_planes`] made, when a picture of this size
+/// can be written into it again on this device (see [`written_again`]). Counted as written:
+/// a picture painted ahead or kept with the pixels before is then known for an old one.
+fn frame_texture_again(last: &Picture, device: &wgpu::Device, width: u32, height: u32) -> Option<wgpu::Texture> {
+    if last.image.format != PixelOrder::Rgba.format() {
+        return None;
+    }
+    let mut textures = crate::pictures::timed_lock(FRAME_TEXTURES.get()?).ok()?;
+    let (owner, texture, written) = textures.get_mut(&last.image.data.id())?;
+    let found = Some((*owner == *device, texture.width(), texture.height()));
+    if !written_again((last.width(), last.height()), found, (width, height)) {
+        return None;
+    }
+    *written += 1;
+    Some(texture.clone())
+}
+
 fn frame_textures<'a>(scene: &'a Scene, device: &wgpu::Device) -> Vec<(&'a ImageData, wgpu::Texture)> {
     let Some(Ok(textures)) = FRAME_TEXTURES.get().map(crate::pictures::timed_lock) else { return Vec::new() };
     if textures.is_empty() {
@@ -386,15 +413,16 @@ fn frame_textures<'a>(scene: &'a Scene, device: &wgpu::Device) -> Vec<(&'a Image
         .iter()
         .filter_map(|patch| {
             let Patch::Image { image, .. } = patch else { return None };
-            let (owner, texture) = textures.get(&image.data.id())?;
+            let (owner, texture, _) = textures.get(&image.data.id())?;
             (owner == device).then(|| (image, texture.clone()))
         })
         .collect()
 }
 
 /// The names of the video frames `scene` draws whose pixels are only in a texture, on any
-/// device ([`Painter::picture_from_planes`]).
-fn frames_in(scene: &Scene) -> Vec<u64> {
+/// device ([`Painter::picture_from_planes`]), each with how many times its texture has been
+/// written again.
+fn frames_in(scene: &Scene) -> Vec<(u64, u64)> {
     let Some(Ok(textures)) = FRAME_TEXTURES.get().map(crate::pictures::timed_lock) else { return Vec::new() };
     if textures.is_empty() {
         return Vec::new();
@@ -405,7 +433,10 @@ fn frames_in(scene: &Scene) -> Vec<u64> {
         .patches
         .iter()
         .filter_map(|patch| match patch {
-            Patch::Image { image, .. } if textures.contains_key(&image.data.id()) => Some(image.data.id()),
+            Patch::Image { image, .. } => {
+                let id = image.data.id();
+                textures.get(&id).map(|(_, _, written)| (id, *written))
+            }
             _ => None,
         })
         .collect()
@@ -612,7 +643,7 @@ impl Painter {
             version: kept.version,
             pixels: kept.pixels.clone(),
         });
-        let frames = frames_in(scene).into_iter().map(|id| crate::cpu::Moving { id, version: 0, pixels: None });
+        let frames = frames_in(scene).into_iter().map(|(id, version)| crate::cpu::Moving { id, version, pixels: None });
         made_here.chain(frames).collect()
     }
 
@@ -972,8 +1003,9 @@ impl Painter {
         true
     }
 
-    /// Converts one frame into an immutable GPU picture. Screens, previews and thumbnails on
-    /// this device share that texture. Scenes already built keep the frame they were given.
+    /// Converts one frame into a GPU picture with a texture of its own. Screens, previews and
+    /// thumbnails on this device share that texture. Scenes already built keep the frame they
+    /// were given, unless a later one is written into it ([`Painter::picture_from_planes_again`]).
     pub fn picture_from_planes(
         &mut self,
         device: &wgpu::Device,
@@ -995,10 +1027,44 @@ impl Painter {
         let id = *pixels.id.get_or_init(|| data.id());
         crate::pictures::timed_lock(FRAME_TEXTURES.get_or_init(Mutex::default))
             .ok()?
-            .insert(id, (device.clone(), texture));
+            .insert(id, (device.clone(), texture, 0));
         let image =
             ImageData { data, format: PixelOrder::Rgba.format(), alpha_type: ImageAlphaType::Alpha, width, height };
         Some(Picture { image })
+    }
+
+    /// A video's next picture, as [`Painter::picture_from_planes`] makes one, written into the
+    /// texture of `last`, the picture made of the one before, when that is of the same size and
+    /// on this device: `last` itself is then handed back, and shows the new pixels wherever it
+    /// is drawn from now on, by any painter on the device, as a [`MovingPicture`] does for the
+    /// one painter that made it. Every painting sends such a picture's texture to the renderer
+    /// again (`paint_on`), so none goes on showing the pixels before.
+    ///
+    /// A new picture made for each of a video's costs a texture of its size each time, cleared
+    /// before it is written, and each renderer that drew one keeps it, and through it the
+    /// texture, until its own texture of pictures has no room left: some one to six pictures of
+    /// 1920 x 1080 alive at a time.
+    ///
+    /// The colours are written by one pass on the device's queue, whole, in the order the
+    /// passes were handed over: a painting handed over before it draws the pixels before, one
+    /// after it the new ones, never part of each. A scene kept with `last` (the picture a fade
+    /// starts from) shows the video's newest picture when it is drawn again, as one kept with
+    /// the video behind the slide does: whoever wants such a scene to keep its picture hands no
+    /// `last` over meanwhile. With no `last`, or one of another size or device or
+    /// with no texture, a new picture is made and `last` keeps what it shows.
+    pub fn picture_from_planes_again(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        planes: &YuvPlanes<'_>,
+        last: Option<&Picture>,
+    ) -> Option<Picture> {
+        let texture = last.and_then(|last| frame_texture_again(last, device, planes.width, planes.height));
+        let (Some(last), Some(texture)) = (last, texture) else {
+            return self.picture_from_planes(device, queue, planes);
+        };
+        let to_colours = self.to_colours.get_or_insert_with(|| ToColours::new(device));
+        to_colours.convert(device, queue, planes, &texture).then(|| last.clone())
     }
 
     /// Where the time went the last time [`Painter::show_planes`] sent a picture (nothing
@@ -1434,6 +1500,30 @@ impl Painter {
     /// fitted: the rest of a paint's time is the painter's own work.
     pub fn gpu_waited(&self) -> std::time::Duration {
         self.renderer.gpu_waited()
+    }
+
+    /// Whether what is painted from now on is painted aside, and whether it was until now: a
+    /// picture nobody must wait for (the operator's preview). Where the early stages run on the
+    /// processor ([`early_stages_on_processor`]) it then never waits for the graphics, and no
+    /// other picture waits for it. Ask [`Painter::room_aside`] first.
+    pub fn set_aside(&mut self, aside: bool) -> bool {
+        self.renderer.set_aside(aside)
+    }
+
+    /// Whether pictures are painted aside now (see [`Painter::set_aside`]).
+    pub fn is_aside(&self) -> bool {
+        self.renderer.is_aside()
+    }
+
+    /// Whether the graphics have finished everything painted aside. Never waits.
+    pub fn room_aside(&self, device: &wgpu::Device) -> bool {
+        self.renderer.room_aside(device)
+    }
+
+    /// Counts pictures the graphics never finish, `asides` of them painted aside, for as long as
+    /// what this gives back is kept. For tests of graphics that stand still.
+    pub fn pretend_unfinished(&self, others: usize, asides: usize) -> impl Send + use<> {
+        self.renderer.pretend_unfinished(others, asides)
     }
 
     /// Where the painter's own time has gone, in all, apart from waiting for the GPU: running
@@ -1916,6 +2006,20 @@ mod tests {
         naga::back::msl::write_string(&module, &info, &options, &naga::back::msl::PipelineOptions::default())
             .expect("written for Metal")
             .0
+    }
+
+    /// A video's next picture goes into its last one's texture only when nothing about it has
+    /// changed: the size of the picture, the size of the texture, and the device.
+    #[test]
+    fn a_videos_next_picture_is_written_into_its_last_ones_texture_only_when_all_is_the_same() {
+        let hd = (1920, 1080);
+        assert!(written_again(hd, Some((true, 1920, 1080)), hd));
+        assert!(!written_again(hd, Some((true, 1920, 1080)), (1280, 720)), "the video's size changed");
+        assert!(!written_again((1280, 720), Some((true, 1280, 720)), hd), "the other way too");
+        assert!(!written_again(hd, Some((false, 1920, 1080)), hd), "a texture of another device");
+        assert!(!written_again(hd, Some((true, 1280, 720)), hd), "a texture of another size than its picture");
+        assert!(!written_again(hd, None, hd), "a picture of copied pixels, or one whose texture was let go");
+        assert!(!written_again((1080, 1920), Some((true, 1080, 1920)), hd), "turned on its side");
     }
 
     /// The compiler of an Intel Iris 5100 (a Mac mini of 2014, macOS 11.6) stops at

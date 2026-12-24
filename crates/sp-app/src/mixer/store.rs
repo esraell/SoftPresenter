@@ -1,4 +1,5 @@
-//! What the app keeps of the mixer, in the data folder's `mixer.json`: the desk's address, which
+//! What the app keeps of the mixer, each computer its own (`gear::here`; the data folder's
+//! `mixer.json` has the last saved at any, for a computer with none yet): the desk's address, which
 //! kinds of step it may send (all off until turned on), the level ceiling, how long a change made
 //! on the desk is left alone by rules, the channels' names, the stereo-linked pairs, and the
 //! follow rule's rows. Nothing in it is secret: the desk's MIDI connection has no password.
@@ -15,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use super::Strip;
 use super::follow::Row;
 use super::guard::Switch;
-use crate::gear::here::{self, Here};
-use crate::whole_file::{self, Unread, What};
+use crate::gear::here;
+use crate::whole_file::{Unread, What};
 
 /// The file's name in the data folder.
 pub const FILE: &str = "mixer.json";
@@ -71,8 +72,8 @@ pub struct Settings {
     /// Its address on the studio's network, as typed (an IP address, or a `.local` name).
     pub address: String,
     pub port: u16,
-    /// Connects as the app starts, until someone disconnects. Of this computer alone, as
-    /// `automations` is: neither is in this file (`gear::here`).
+    /// Connects as the app starts, until someone disconnects. This and `automations` are this
+    /// computer's alone: neither is offered to another (`gear::here`).
     #[serde(skip)]
     pub connect: bool,
     pub allow: Allow,
@@ -91,10 +92,10 @@ pub struct Settings {
     /// on again as the app starts. Off until someone turns them on.
     #[serde(skip)]
     pub automations: bool,
-    /// The mixer is set up, but nobody has connected or disconnected it at this computer: said
-    /// once in the notices.
+    /// The mixer is set up with this library and nobody has switched it on or off at this computer:
+    /// it is left alone, and the notices say so.
     #[serde(skip)]
-    pub elsewhere: bool,
+    pub never_here: bool,
 }
 
 impl Default for Settings {
@@ -111,7 +112,7 @@ impl Default for Settings {
             links: Vec::new(),
             follow: Vec::new(),
             automations: false,
-            elsewhere: false,
+            never_here: false,
         }
     }
 }
@@ -134,6 +135,21 @@ impl Settings {
         self.links.dedup();
         self
     }
+
+    /// The address as its page shows it, and as it can be typed back: with the port when that isn't
+    /// the desk's own, so that a changed one is seen.
+    pub fn address_shown(&self) -> String {
+        if self.port == super::cq::PORT { self.address.clone() } else { self.where_to() }
+    }
+
+    /// The address and port, as `sp mixer connect` takes them; empty while no mixer is set up.
+    pub fn where_to(&self) -> String {
+        match (self.address.is_empty(), self.address.contains(':')) {
+            (true, _) => String::new(),
+            (_, true) => format!("[{}]:{}", self.address, self.port),
+            (_, false) => format!("{}:{}", self.address, self.port),
+        }
+    }
 }
 
 /// The data folder's file, for the app (none in a run with no data folder).
@@ -141,30 +157,35 @@ pub fn file() -> Option<PathBuf> {
     crate::bible_store::data_dir().map(|dir| dir.join(FILE))
 }
 
-/// What was kept. Nothing kept, or a file that can't be read, is the default: not connecting, and
-/// nothing allowed. Whether it connects and its rules act is what was switched on at `computer`
-/// (`gear::here`). A file that can't be read is kept beside itself, and is the second given, for
-/// the operator to be told (`whole_file`).
-pub fn load(path: Option<&Path>, computer: Option<&str>) -> (Settings, Option<Unread>) {
-    let Some(path) = path else { return (Settings::default(), None) };
-    let (settings, unread) = whole_file::read_or_default(path, What::Mixer, |text| {
-        serde_json::from_str::<Settings>(text).map_err(|error| error.to_string())
-    });
-    let mut settings = settings.fit();
-    let here = here::load::<Here>(path, computer);
-    settings.elsewhere = here.is_none() && !settings.address.is_empty();
-    let here = here.unwrap_or_default();
-    (settings.connect, settings.automations) = (here.connect, here.automations);
-    (settings, unread)
+impl here::Gear for Settings {
+    fn set_up(&self) -> bool {
+        !self.address.is_empty()
+    }
+
+    fn offered(self) -> Settings {
+        let Settings { allow, ceiling_db, .. } = Settings::default();
+        Settings { allow, ceiling_db, ..self }
+    }
 }
 
-/// Keeps the settings, and what is switched on at `computer`. The error is a sentence.
+/// What `computer` goes by: its own settings, or the library's with everything off and nothing
+/// allowed (`gear::here`).
+/// Nothing kept, or a file that can't be read, is the default: not connecting, and nothing allowed.
+/// A file that can't be read is kept beside itself, and is the second given, for the operator to be
+/// told (`whole_file`).
+pub fn load(path: Option<&Path>, computer: Option<&str>) -> (Settings, Option<Unread>) {
+    let Some(path) = path else { return (Settings::default(), None) };
+    let kept = here::settings::<Settings>(path, What::Mixer, computer);
+    let mut settings = kept.settings.fit();
+    (settings.connect, settings.automations) = (kept.connect, kept.automations);
+    settings.never_here = kept.never_here;
+    (settings, kept.unread)
+}
+
+/// Keeps the settings as `computer`'s own. The error is a sentence.
 pub fn save(path: Option<&Path>, settings: &Settings, computer: Option<&str>) -> Result<(), String> {
     let Some(path) = path else { return Ok(()) };
-    let json = serde_json::to_string_pretty(settings).unwrap_or_default();
-    let saved = whole_file::save_now(path, What::Mixer, json.as_bytes());
-    let here = Here { connect: settings.connect, automations: settings.automations };
-    saved.and(here::keep(path, What::Mixer, computer, &here))
+    here::save(path, What::Mixer, computer, settings, (settings.connect, settings.automations))
 }
 
 /// Whether an address is on the studio's own network: a private, loopback or link-local one.
@@ -273,7 +294,7 @@ mod tests {
         let mut settings = Settings { address: "192.168.1.20".to_owned(), ..Settings::default() };
         settings.names.insert(Strip::Input(1), "Pastor".to_owned());
         let good = serde_json::to_vec_pretty(&settings).expect("json");
-        whole_file::tests::check_loader(
+        crate::whole_file::tests::check_loader(
             FILE,
             What::Mixer,
             &good,

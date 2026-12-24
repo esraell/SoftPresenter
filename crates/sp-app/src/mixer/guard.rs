@@ -136,7 +136,7 @@ impl Refused {
                 "Not sent: a rule or macro changes outputs, mute groups and DCAs only with sp mixer allow masters on.".to_owned()
             }
             Refused::NotRead => "Not sent: SoftPresenter hasn't read that value from the mixer, so it can't change it by a step.".to_owned(),
-            Refused::AfterScene => "Not sent: a scene or a soft key may just have changed the mixer, and SoftPresenter is reading its mutes and levels again. Try again in a few seconds, or say mute, unmute or an exact level.".to_owned(),
+            Refused::AfterScene => "Not sent: SoftPresenter is still reading the mixer's mutes and levels, after connecting to it, a scene or a soft key. Try again in a few seconds, or say mute, unmute or an exact level.".to_owned(),
             Refused::NoToggle => "Not sent: a mute group or DCA can't be toggled; mute or unmute it.".to_owned(),
             Refused::DeskWins { seconds } => {
                 format!("Not sent: it was changed on the mixer a moment ago, and the desk wins for {seconds} s more.")
@@ -375,7 +375,7 @@ mod tests {
     /// The desk as just read (kept for the rest of the test's run: the rules borrow it).
     fn rules(allow: Allow, armed: bool, state: &State) -> Rules<'static> {
         let mut desk = Beliefs::default();
-        desk.read(state);
+        desk.read(state, Instant::now());
         let state = Box::leak(Box::new(desk)).sure();
         Rules { allow, ceiling_db: 0.0, desk_wins: Duration::from_secs(10), armed, state }
     }

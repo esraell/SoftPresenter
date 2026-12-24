@@ -53,6 +53,12 @@ pub(super) trait Surface: Send + Sync + 'static {
 }
 
 pub(super) trait Swapchain: Send + Sync + 'static {
+    /// SoftPresenter: whether nothing of the swapchain waits any more for a picture that was taken
+    /// and wasn't ready ([`crate::patience`]). Waits for one `most` at most.
+    ///
+    /// Must be called on a swapchain that is configured.
+    unsafe fn picture_came(&mut self, most: Duration) -> bool;
+
     /// Releases all resources associated with the swapchain, without
     /// destroying the swapchain itself. Must be called before calling
     /// either [`Surface::create_swapchain`] or dropping the swapchain.

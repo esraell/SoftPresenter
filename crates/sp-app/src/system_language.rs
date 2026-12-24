@@ -173,8 +173,9 @@ pub struct SystemLanguage {
 
 impl SystemLanguage {
     /// Starts reading the computer's language, on a thread of its own. Called once, when the app
-    /// starts; nothing waits for it. Never in a test.
-    pub fn start(&self) {
+    /// starts; nothing waits for it. Never in a test. `window` is drawn again once it has been
+    /// read, in the language it says.
+    pub fn start(&self, window: &egui::Context) {
         if cfg!(test) {
             return;
         }
@@ -189,11 +190,12 @@ impl SystemLanguage {
             let _ = self.read.set(tags.first().copied().unwrap_or_default().to_owned());
             return;
         }
-        let read = self.read.clone();
+        let (read, window) = (self.read.clone(), window.clone());
         let _ = std::thread::Builder::new().name("system language".to_owned()).spawn(move || {
             let tags = read_system();
             crate::i18n::set_computer(&tags);
             let _ = read.set(tags.into_iter().next().unwrap_or_default());
+            window.request_repaint();
         });
     }
 
@@ -329,7 +331,7 @@ mod tests {
     #[test]
     fn nothing_is_read_in_a_test() {
         let language = SystemLanguage::default();
-        language.start();
+        language.start(&egui::Context::default());
         assert_eq!(language.get(), None);
         assert_eq!(SystemLanguage::answered("ru-RU").get(), Some("ru"));
     }

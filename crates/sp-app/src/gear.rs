@@ -8,8 +8,8 @@
 //!   timer, and [`Gear::tick`] asks for no wake.
 //! - **They come back with the app, at the computer they were switched on at.** What was
 //!   connected connects again as the app starts, and mixer automations are on again if they were
-//!   left on. The names, rows and addresses are the library's, which may be synced to another
-//!   computer: there both stay off until somebody connects there ([`here`]).
+//!   left on. All that is set of them is this computer's own: at another computer with the library
+//!   both stay off until somebody connects there ([`here`]).
 //! - **The switcher is only read** unless one of its own switches is turned on at the computer.
 //! - **The follow rule** ("camera 1 on program unmutes mic 1 and mutes the others") runs here,
 //!   from the mix effect's program source and never from tally: a switcher counts a keyer's fill
@@ -139,24 +139,24 @@ impl Gear {
         [self.mixer.unread.take(), self.atem.unread.take()].into_iter().flatten().collect()
     }
 
-    /// What the notices say, once, of gear set up with this library that nobody has connected at
-    /// this computer.
-    pub fn take_elsewhere(&mut self) -> Vec<&'static str> {
+    /// What the notices say of gear set up with this library that nobody has connected at this
+    /// computer, which leaves it alone: said once.
+    pub fn take_never_here(&mut self) -> Vec<&'static str> {
         let rules = !self.mixer.settings.follow.is_empty();
-        let mixer = self.mixer.take_elsewhere().then(|| match rules {
+        let mixer = self.mixer.take_never_here().then(|| match rules {
             true => t(
                 "notices.mixer.not_here_rules",
-                "This library has a mixer set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › Mixer. The rule that opens and closes microphones with the cameras is off here too: turn on Mixer automations there.",
+                "This library has a mixer set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › Mixer, check the address and connect. The rule that opens and closes microphones with the cameras is off here too: look at its cameras, then turn on Mixer automations there. What SoftPresenter may send is off here until you allow it, and what you change stays on this computer.",
             ),
             false => t(
                 "notices.mixer.not_here",
-                "This library has a mixer set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › Mixer.",
+                "This library has a mixer set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › Mixer, check the address and connect. What SoftPresenter may send is off here until you allow it, and what you change stays on this computer.",
             ),
         });
-        let atem = self.atem.take_elsewhere().then(|| {
+        let atem = self.atem.take_never_here().then(|| {
             t(
                 "notices.atem.not_here",
-                "This library has an ATEM set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › ATEM.",
+                "This library has an ATEM set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › ATEM, check the address and connect. What SoftPresenter may send is off here until you allow it, and what you change stays on this computer.",
             )
         });
         mixer.into_iter().chain(atem).collect()
@@ -397,6 +397,7 @@ mod tests {
         Timing {
             connect: Duration::from_secs(1),
             answer,
+            late: Duration::from_secs(5),
             pace: Duration::ZERO,
             first_wait: Duration::from_millis(30),
             longest_wait: Duration::from_millis(120),
@@ -592,7 +593,7 @@ mod tests {
         gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
         gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
         assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(1)));
-        a_while(&mut gear);
+        assert!(until(&mut gear, |gear| gear.mixer.read_through()));
         let wakes = gear.mixer.wakes();
         let end = Instant::now() + Duration::from_secs(1);
         let mut changed = 0;
@@ -739,6 +740,43 @@ mod tests {
         assert_eq!(desk.changes(), vec![mute(3, false), mute(1, true), mute(2, true)]);
     }
 
+    /// The engineer mutes a mic by hand, just before the desk's connection is lost for a moment or
+    /// while it is away, and the camera whose row opens that mic is cut to meanwhile: what is made up
+    /// for as the desk is back leaves his mic shut.
+    #[test]
+    fn a_mic_muted_by_hand_stays_shut_across_a_lost_connection() {
+        for (when, before) in [("before it was lost", true), ("while it was away", false)] {
+            let desk = idle_desk();
+            desk.set(0x00, 0x01, 0x00, 0x00); // mic 2 open, camera 1 on program
+            let atem = switcher::Fake::start(switcher::studio(1));
+            let mut gear = gear(Duration::from_millis(300));
+            three_cameras(&mut gear);
+            gear.mixer_command_here(&words("mixer allow mutes on")).expect("allow");
+            gear.mixer_command_here(&words("mixer automation on")).expect("on");
+            gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
+            gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
+            assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(1)));
+            let muted = |gear: &Gear| gear.mixer.muted(mixer::Strip::Input(2)) == Some(true);
+            if before {
+                desk.change(0x00, 0x01, 0x00, 0x01);
+                assert!(until(&mut gear, muted), "{when}: heard");
+                desk.desk().kick = true;
+            } else {
+                let mut held = desk.desk();
+                held.kick = true;
+                held.values.insert((0x00, 0x01), (0x00, 0x01));
+            }
+            assert!(until(&mut gear, |gear| !gear.mixer.holds()), "{when}: lost");
+            atem.push(&[switcher::program(0, 2)]);
+            assert!(until(&mut gear, |gear| gear.program() == Some(2)));
+            assert!(until(&mut gear, |gear| gear.mixer.holds()), "{when}: back");
+            assert!(until(&mut gear, |_| !desk.changes().is_empty()), "{when}: the cut is made up for");
+            a_while(&mut gear);
+            assert!(!desk.changes().contains(&mute(2, false)), "{when}: {:?}", desk.changes());
+            assert!(muted(&gear), "{when}: still shut");
+        }
+    }
+
     /// The switcher let go and taken up again, with another camera on program by then: nobody cut
     /// to it while the rule watched, so the mics stay as they are until the next cut.
     #[test]
@@ -808,7 +846,7 @@ mod tests {
         gear.mixer_command_here(&words("mixer allow masters on")).expect("allow");
         gear.mixer_command_here(&words("mixer name main House")).expect("name");
         gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
-        assert!(until(&mut gear, |gear| gear.mixer.holds()));
+        assert!(until(&mut gear, |gear| gear.mixer.read_through()));
         for switch in ["levels", "pan", "softkeys", "scenes"] {
             gear.mixer_command_here(&words(&format!("mixer allow {switch} on"))).expect("allow");
         }
@@ -828,6 +866,8 @@ mod tests {
             "mixer level out1 0",
             "mixer level dca1 down",
             "mixer level fxin1 -5",
+            "mixer level House -10",
+            "mixer pan House left",
         ] {
             let refused = gear.mixer_command(&words(line), true).expect_err(line);
             assert!(refused.contains("Only a channel"), "{line}: {refused}");
@@ -881,17 +921,17 @@ mod tests {
             gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
             assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(1)));
         }
-        // The library synced to a computer in the office: the names and rows are there, and
+        // The library synced to a computer in the office: the names and rows are offered there, and
         // nothing touches the gear, there or at its next start, whatever is set there.
         for (start, said) in [("the first", 2), ("the next", 0)] {
             let mut gear = open_at("office");
-            let told = gear.take_elsewhere();
+            let told = gear.take_never_here();
             assert_eq!(told.len(), said, "{start}: told once");
             assert_eq!(told.iter().any(|told| told.contains("Mixer automations")), said > 0, "{start}: {told:?}");
             gear.start();
             assert_eq!(gear.tick().again, None, "{start}: nothing runs");
             assert!(!gear.mixer.armed, "{start}: no rule acts");
-            assert_eq!(gear.mixer.settings.follow.len(), 3, "{start}: the camera rows are shared");
+            assert_eq!(gear.mixer.settings.follow.len(), 3, "{start}: offered with the library");
             gear.mixer_command_here(&words("mixer name 1 Pastor")).expect("a name typed there");
         }
         // Connected there by somebody: connected, and its rules still wait to be switched on.
@@ -907,7 +947,7 @@ mod tests {
         // changes nothing.
         {
             let mut gear = open();
-            assert!(gear.take_elsewhere().is_empty(), "switched on here");
+            assert!(gear.take_never_here().is_empty(), "switched on here");
             gear.start();
             assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(1)));
             a_while(&mut gear);
@@ -930,6 +970,137 @@ mod tests {
             gear.mixer_command_here(&words("mixer connect")).expect("the address kept");
             assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program().is_some()));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two rooms with one library, each with its own desk and switcher: each computer comes back to
+    /// its own at every start, with its own camera rows, links, names, limits and keyer, its rule on,
+    /// whatever is typed or saved in the other room, and nothing has to be said again. A computer that
+    /// never had gear is offered what was saved last, and keeps its own once something is set there.
+    #[test]
+    fn two_rooms_with_one_library_each_keep_their_own_gear() {
+        let dir = std::env::temp_dir().join(format!("sp-gear-rooms-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let open_at = |computer: &str| {
+            let computer = Some(computer.to_owned());
+            Gear::with(
+                Connection::at(
+                    Some(dir.join(mixer::store::FILE)),
+                    timing(Duration::from_millis(300)),
+                    computer.clone(),
+                ),
+                Atem::at(Some(dir.join(atem::FILE)), Arc::new(|_: &str| {}), computer),
+            )
+        };
+        let rooms = [
+            ("church", idle_desk(), switcher::Fake::start(switcher::studio(1)), 1),
+            ("chapel", idle_desk(), switcher::Fake::start(switcher::studio(2)), 2),
+        ];
+        // The same cameras in both rooms, and other microphones.
+        let set: [&[&str]; 2] = [
+            &["mixer follow 3 unmute 1 mute 2", "mixer allow mutes on", "mixer name 1 Pastor", "atem allow cut"],
+            &[
+                "mixer follow 3 unmute 2 mute 1",
+                "mixer allow mutes on",
+                "mixer allow levels on",
+                "mixer link 7",
+                "mixer ceiling -6",
+                "mixer name 2 Reader",
+                "atem keyer fill 5 key 6",
+            ],
+        ];
+        let kept = |gear: &Gear| (gear.mixer.settings.clone(), gear.atem.config().clone());
+        let mut own = Vec::new();
+        for ((computer, desk, switcher, program), set) in rooms.iter().zip(set) {
+            let mut gear = open_at(computer);
+            gear.mixer_command_here(&words("mixer follow clear")).expect("none of the other room's");
+            for line in set {
+                match line.starts_with("mixer") {
+                    true => gear.mixer_command_here(&words(line)).expect(line),
+                    false => gear.atem_command(&words(line)).expect(line),
+                };
+            }
+            gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
+            gear.atem_command(&words(&format!("atem connect {}", switcher.address))).expect("the switcher");
+            gear.mixer_command_here(&words("mixer automation on")).expect("on");
+            assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(*program)));
+            own.push(kept(&gear));
+        }
+        for start in 1..=2 {
+            for ((computer, desk, _, program), own) in rooms.iter().zip(&mut own) {
+                let connections = desk.desk().connections;
+                let mut gear = open_at(computer);
+                assert!(gear.take_never_here().is_empty(), "{computer}, start {start}: nothing to say");
+                assert_eq!(kept(&gear), *own, "{computer}, start {start}: all of it its own");
+                gear.start();
+                assert!(
+                    until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(*program)),
+                    "{computer}, start {start}: its own"
+                );
+                assert!(gear.mixer.armed, "{computer}, start {start}: its rule is on");
+                assert_eq!(desk.desk().connections, connections + 1);
+                // Saved, so the library has this room's by the other's next start.
+                gear.mixer_command_here(&words(&format!("mixer name {} Choir", start + 3))).expect("a name");
+                gear.mixer_command_here(&words(&format!("mixer name {}", start + 3))).expect("and off");
+                gear.atem_command(&words(if start == 1 { "atem allow cut" } else { "atem forbid cut" }))
+                    .expect("a switch");
+                *own = kept(&gear);
+            }
+        }
+        // The church's cut opens the church's microphone, though the chapel saved last.
+        let (_, desk, switcher, _) = &rooms[0];
+        let mut gear = open_at("church");
+        gear.start();
+        assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(1)));
+        switcher.push(&[switcher::program(0, 3)]);
+        assert!(until(&mut gear, |_| desk.changes().len() >= 2), "{:?}", desk.changes());
+        a_while(&mut gear);
+        let changes = desk.changes();
+        assert!(
+            changes.len() == 2 && changes.contains(&mute(1, false)) && changes.contains(&mute(2, true)),
+            "{changes:?}"
+        );
+        assert_eq!(rooms[1].1.changes(), vec![], "nothing at the chapel's");
+        drop(gear);
+        // Off, what is set stays this room's.
+        let (_, chapel, ..) = &rooms[1];
+        let mut gear = open_at("chapel");
+        gear.mixer_command_here(&words("mixer disconnect --yes")).expect("off");
+        drop(gear);
+        let mut gear = open_at("church");
+        gear.mixer_command_here(&words("mixer name 3 Choir")).expect("a name");
+        gear.atem_command(&words("atem allow cut")).expect("a switch");
+        drop(gear);
+        assert_eq!(open_at("chapel").mixer.where_to(), chapel.typed());
+        // Never switched on at the office: it is offered what the library has, before and after that
+        // was said. What is set there is its own, and it takes no more of the library's.
+        let mut gear = open_at("office");
+        assert_eq!((gear.take_never_here().len(), gear.mixer.where_to()), (2, rooms[0].1.typed()));
+        drop(gear);
+        drop(open_at("chapel").mixer_command_here(&words("mixer connect")).expect("the chapel's own"));
+        let mut gear = open_at("office");
+        assert_eq!(gear.mixer.where_to(), chapel.typed(), "the last one saved anywhere");
+        gear.mixer_command_here(&words("mixer name 4 Office")).expect("a name");
+        drop(gear);
+        drop(open_at("church").mixer_command_here(&words("mixer connect")).expect("the church's own"));
+        let mut gear = open_at("office");
+        assert_eq!(gear.mixer.where_to(), chapel.typed(), "taken once");
+        assert!(gear.take_never_here().is_empty() && !gear.mixer.settings.connect);
+        drop(gear);
+        // Connected in the hall on what it is offered: what the church allowed isn't allowed there.
+        let (_, desk, switcher, _) = &rooms[0];
+        let (changes, received) = (desk.changes().len(), switcher.inner().received.len());
+        let mut gear = open_at("hall");
+        gear.mixer_command_here(&words("mixer connect")).expect("the address offered");
+        gear.atem_command(&words("atem on")).expect("the address offered");
+        assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program().is_some()));
+        let refused = gear.mixer_command_here(&words("mixer mute 1")).expect_err("not allowed in the hall");
+        assert!(refused.contains("allow mutes on"), "{refused}");
+        let refused = gear.atem_command(&words("atem cut")).expect_err("not allowed in the hall");
+        assert!(refused.contains("switch (cut) is off"), "{refused}");
+        a_while(&mut gear);
+        assert_eq!((desk.changes().len(), switcher.inner().received.len()), (changes, received), "nothing sent");
+        drop(gear);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

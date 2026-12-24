@@ -1009,6 +1009,15 @@ impl crate::Surface for super::Surface {
         // SAFETY: `configure`'s contract guarantees there are no resources derived from the swapchain in use.
         let mut swap_chain = self.swapchain.write();
 
+        // SoftPresenter: a picture taken whose fence is still to come: the fence, the semaphore
+        // given with it and the swapchain are still in use by the window system. It is waited for a
+        // short while, and otherwise everything stays as it is: the caller sets up again later.
+        if let Some(current) = swap_chain.as_mut() {
+            if !unsafe { current.picture_came(core::time::Duration::from_millis(50)) } {
+                return Err(crate::SurfaceError::Timeout);
+            }
+        }
+
         let mut old = swap_chain.take();
         if let Some(ref mut old) = old {
             unsafe { old.release_resources(device) };

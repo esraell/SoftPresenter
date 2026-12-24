@@ -3,6 +3,7 @@
 
 use super::Area;
 use crate::i18n::{quoted, t, tf, tk, tn};
+use crate::media_check::Marks;
 
 /// How much a fault matters. The worse one first: the lines are listed in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -114,6 +115,10 @@ pub enum Fault {
     FileBroken {
         name: String,
     },
+    /// A picture whose file ends before the picture does.
+    PictureCut {
+        name: String,
+    },
     FileInCloud {
         name: String,
     },
@@ -210,6 +215,7 @@ impl Fault {
             Fault::PassageNotMade { .. } => "passage_not_made",
             Fault::FileMissing { .. } => "file_missing",
             Fault::FileBroken { .. } => "file_unreadable",
+            Fault::PictureCut { .. } => "picture_cut",
             Fault::FileInCloud { .. } => "file_in_cloud",
             Fault::VideoCantPlay { .. } => "video_cant_play",
             Fault::VideoPoor { .. } => "video_poor",
@@ -266,6 +272,7 @@ impl Fault {
             | Fault::DeskOff => Area::Sound,
             Fault::FileMissing { .. }
             | Fault::FileBroken { .. }
+            | Fault::PictureCut { .. }
             | Fault::FileInCloud { .. }
             | Fault::VideoCantPlay { .. }
             | Fault::VideoPoor { .. }
@@ -292,6 +299,7 @@ impl Fault {
             | Fault::PlaceLeft { .. }
             | Fault::StartsGone { .. }
             | Fault::VideoPoor { .. }
+            | Fault::PictureCut { .. }
             | Fault::ScreenThemeGone { .. }
             | Fault::RoomLacks { .. }
             | Fault::SoundLow { .. }
@@ -470,6 +478,8 @@ impl Fault {
             Fault::FileBroken { name } => {
                 named(tk("ready.file_broken", "{name} can't be opened. Add a good copy of the file."), name)
             }
+            // As its tile in the media bin says it.
+            Fault::PictureCut { name } => Marks { cut: true, ..Marks::default() }.said(name),
             Fault::FileInCloud { name } => named(
                 tk("ready.file_in_cloud", "{name} is only in the cloud. Open it once now, so it is on this computer."),
                 name,
@@ -617,6 +627,13 @@ impl Fault {
                 n,
                 "{n} file can't be opened: {name}. Add a good copy.",
                 "{n} files can't be opened, {name} first. Add good copies.",
+                &[("name", &quoted(name))],
+            )),
+            Fault::PictureCut { name } => Some(tn(
+                "ready.many.picture_cut",
+                n,
+                "{n} picture looks cut off: {name}. Add it again from a good copy.",
+                "{n} pictures look cut off, {name} first. Add them again from good copies.",
                 &[("name", &quoted(name))],
             )),
             Fault::FileInCloud { name } => Some(tn(

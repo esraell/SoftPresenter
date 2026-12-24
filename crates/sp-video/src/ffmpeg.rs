@@ -1161,12 +1161,18 @@ fn info_from(json: &serde_json::Value) -> Option<Info> {
     })
 }
 
-/// FFmpeg or ffprobe, to be started without a console window. SoftPresenter is a window
-/// program on Windows, and a console program it starts would otherwise open a black window of
-/// its own on the operator's screen, every time a video plays.
+/// The largest picture FFmpeg may unpack: a little more than the largest video there is (15,360 by
+/// 8,640). FFmpeg goes by what a file holds and not by its name, so a picture of any size named as a
+/// video would be unpacked whole, and several at once.
+const MOST_PIXELS: [&str; 2] = ["-max_pixels", "134217728"];
+
+/// FFmpeg or ffprobe, as the app starts each of them: told the largest picture it may unpack
+/// ([`MOST_PIXELS`], which counts for the first file named after it), and without a console window.
+/// SoftPresenter is a window program on Windows, and a console program it starts would otherwise
+/// open a black window of its own on the operator's screen, every time a video plays.
 fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
-    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut command = Command::new(program);
+    command.args(MOST_PIXELS);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1210,7 +1216,9 @@ fn fell_back_to_processor(previous: &str, line: &str) -> Option<String> {
 /// Whether a line FFmpeg wrote says its `av1` decoder can't decode a video. That decoder works only
 /// through the graphics chip's: where the chip can't take the video, or isn't asked, it never goes
 /// on by itself as other codecs' do, but says this of every picture and gives none
-/// (`libavcodec/av1dec.c`).
+/// (`libavcodec/av1dec.c`). FFmpeg takes it only when asked for the chip (`-hwaccel`), or where it
+/// has no other: the Mac app's has dav1d, which it takes when the chip isn't asked for; the Windows
+/// and Linux packages' have no other.
 fn av1_needs_a_chip(line: &str) -> bool {
     line.contains("doesn't support hardware accelerated AV1 decoding")
 }
@@ -1270,6 +1278,43 @@ impl Fruitless {
 /// more before the end meant (`end`), its last picture at `at`.
 fn stopped_in_the_middle(at: f64, end: Option<f64>) -> bool {
     end.is_some_and(|end| at < end - 1.0)
+}
+
+/// How long before their end a video's pictures are sure to have one still to give: its last two
+/// pictures' time. (FFmpeg gives one picture from there, or none from part way into the last.)
+fn last_pictures(fps: f64) -> f64 {
+    (2.0 / fps.max(1.0)).max(0.05)
+}
+
+/// Where a video that doesn't loop is started when it is asked to go to `from`: there, or at the
+/// last pictures before its `end` point or its `pictures`' own end, whichever comes first, so that
+/// one sought past them stands on its last picture and has played to its end. A file is often a
+/// little longer than its pictures, as its sound is.
+fn within_its_pictures(from: f64, start_point: f64, end: Option<f64>, pictures: Option<f64>, fps: f64) -> f64 {
+    let end = end.into_iter().chain(pictures).reduce(f64::min);
+    end.map_or(from, |end| from.min((end - last_pictures(fps)).max(start_point)))
+}
+
+/// Whether a run from `from` begins at the end of its video's pictures, where the file says how long
+/// they are.
+fn begins_at_their_end(from: f64, pictures: Option<f64>, fps: f64) -> bool {
+    pictures.is_some_and(|length| from > length - 2.0 * last_pictures(fps))
+}
+
+/// Whether a run that gave no picture, begun later than its video's start (`later`), is the video at
+/// its end: it began past the last picture, or in one that stands for the rest of the video, as in a
+/// screen recording. FFmpeg, saying `said`, named nothing wrong, and the video has given pictures
+/// before; at the end of its pictures (`near_end`) one of the two is enough, as its last ones may be
+/// damaged. A run from the video's start (its start point) that gives none is a video that can't play.
+fn is_at_its_end(later: bool, near_end: bool, gave_before: bool, said: &str) -> bool {
+    let nothing_wrong = named_nothing_wrong(said);
+    later && if near_end { nothing_wrong || gave_before } else { nothing_wrong && gave_before }
+}
+
+/// Whether FFmpeg, in a run that gave no picture, named nothing wrong (`said`, its first line): that
+/// nothing was there to write is no fault of the video's.
+fn named_nothing_wrong(said: &str) -> bool {
+    said.is_empty() || said.contains("Nothing was written into output file")
 }
 
 /// Linux's chip decoder a run asked for (`hardware`) that FFmpeg went on without, and why
@@ -1786,9 +1831,8 @@ fn still_with(path: &Path, max_side: u32, at: f64, hardware: Option<&'static str
     let (w, h) = fitted(&info, max_side, max_side);
     let at = info.duration.map_or(0.0, |length| at.min(length * 0.5));
     // As for playing: the graphics chip's decoder where the codec allows (and FFmpeg's own
-    // decoder where it doesn't). AV1, which FFmpeg alone decodes only through the hardware,
-    // needs it. One that can't be set up gets nothing, and this picture is asked for again
-    // without it.
+    // decoder where it doesn't). One that can't be set up gets nothing, and this picture is asked
+    // for again without it, which for AV1 needs an FFmpeg with dav1d (the Mac app's).
     let (hardware, _) = decoder_for(hardware, &info, true);
     let read = |hardware: Option<&str>| {
         let mut command = quiet(&ffmpeg);
@@ -3179,6 +3223,7 @@ impl Frames {
     /// that come as planes (a player opened to lend them) are only lent, by
     /// [`Frames::next_with`]: this takes them and gives nothing.
     pub fn next(&self) -> Option<Frame> {
+        self.pace.looked();
         let (decoded, counted) = {
             let mut slot = self.slot.lock().ok()?;
             (slot.frame.take()?, std::mem::take(&mut slot.frame_out))
@@ -3194,9 +3239,14 @@ impl Frames {
         })
     }
 
+    pub(crate) fn pace(&self) -> Arc<crate::pace::Pace> {
+        self.pace.clone()
+    }
+
     /// Lends the newest picture, as [`crate::Frames::next_with`] says; its room is then filled
     /// with a later picture, not let go.
     pub fn next_with<R>(&self, show: impl FnOnce(Lending<'_>) -> R) -> Option<R> {
+        self.pace.looked();
         let (decoded, counted) = {
             let mut slot = self.slot.lock().ok()?;
             (slot.frame.take()?, std::mem::take(&mut slot.frame_out))
@@ -3590,7 +3640,11 @@ impl Direct {
         let drm_first = (self.hardware == Some(DRM)).then(|| Arc::new(OnceLock::new()));
         let (start_point, end_point) = self.range.bounds(self.info.duration);
         let from = if self.range.starts_at == Some(from) { start_point } else { from.max(start_point) };
-        let from = end_point.map_or(from, |end| from.min((end - 0.05).max(start_point)));
+        let from = if self.looping {
+            end_point.map_or(from, |end| from.min((end - 0.05).max(start_point)))
+        } else {
+            within_its_pictures(from, start_point, end_point, self.info.pictures, self.info.fps)
+        };
         // A looping video asked to go to within its last two pictures goes round from its start
         // now: FFmpeg gives one picture from there, or none from part way into the last.
         let last_two = |length: f64| from > length - 2.0 / self.info.fps.max(1.0);
@@ -3687,6 +3741,10 @@ impl Direct {
                 (from, goes_round, limit),
             ),
         };
+        #[cfg(test)]
+        if tests::refuses_a_start(&self.path) {
+            return Err("FFmpeg could not be started: refused, as the test says".to_owned());
+        }
         let mut child = pictures.spawn().map_err(|e| format!("FFmpeg could not be started: {e}"))?;
         let (Some(out), Some(errors)) = (child.stdout.take(), child.stderr.take()) else {
             return Err("FFmpeg could not be started.".to_owned());
@@ -3797,6 +3855,11 @@ impl Direct {
         let end = limit.map(|limit| from + limit).or(self.info.pictures).filter(|_| !goes_round && !joined);
         let began = Instant::now();
         let picture_out_v = picture_out.clone();
+        let later = from > start_point;
+        let gave_before = self.first.get().is_some();
+        let near_end = begins_at_their_end(from, self.info.pictures, fps);
+        // How long its last picture stands, for a run that begins in it.
+        let left = end.map(|end| end - from);
         if let Some((colours, own)) = decoded_here {
             let run_of = chip::ChipRun {
                 hardware_failed,
@@ -3812,6 +3875,8 @@ impl Direct {
                 heard_after,
                 sound_drives,
                 from,
+                later,
+                left,
                 start: self.info.start,
                 limit,
                 looping,
@@ -4084,7 +4149,21 @@ impl Direct {
                             hardware_failed.store(true, Ordering::Relaxed);
                             return;
                         }
-                        if shown == 0 && !stop_v.load(Ordering::Relaxed) {
+                        // Begun past its last picture, or in it, it is at its end, as if it had played
+                        // there: that says nothing of the chip's decoder or scaler. (Where the scaler
+                        // said itself that it failed, the run is made again without it.)
+                        let said = first_error.lock().map(|first| first.clone()).unwrap_or_default();
+                        let at_its_end = shown == 0
+                            && is_at_its_end(later, near_end, gave_before, &said)
+                            && scale_start.as_deref().and_then(scale_failure).is_none();
+                        // Away from a known end, a chip that stopped without a word looks the same: the
+                        // processor is asked once, and its silence is the end. (A looping video goes
+                        // round now, and keeps the chip.)
+                        if at_its_end && on_hardware && !near_end && !looping && !stop_v.load(Ordering::Relaxed) {
+                            hardware_failed.store(true, Ordering::Relaxed);
+                            return;
+                        }
+                        if shown == 0 && !at_its_end && !stop_v.load(Ordering::Relaxed) {
                             if let Some(start) = &scale_start {
                                 if !stop_v.load(Ordering::Relaxed) {
                                     start.lock().unwrap_or_else(PoisonError::into_inner).failed(None);
@@ -4096,7 +4175,6 @@ impl Direct {
                                 hardware_failed.store(true, Ordering::Relaxed);
                                 return;
                             }
-                            let said = first_error.lock().map(|first| first.clone()).unwrap_or_default();
                             if on_hardware && !said.is_empty() {
                                 // Most likely the graphics chip's decoder couldn't be set up: neither
                                 // ended nor a problem yet, as the player asks again without it.
@@ -4119,19 +4197,47 @@ impl Direct {
                             if let Ok(mut problem) = problem.lock() {
                                 *problem = Some(unplayable(&name, &first));
                             }
+                            ended_v.store(!looping, Ordering::Relaxed);
+                            return;
                         }
-                        if let Some(limit) = limit.filter(|_| shown > 0) {
-                            // The clock (and the sound) can still have part of the last frame left.
-                            while !stop_v.load(Ordering::Relaxed)
-                                && clock_v.elapsed().is_none_or(|elapsed| elapsed < limit)
-                            {
-                                let ms = if clock_v.paused() { 30 } else { 2 };
-                                std::thread::sleep(Duration::from_millis(ms));
+                        if at_its_end && !stop_v.load(Ordering::Relaxed) {
+                            // (No picture is waited for any more: see `drm_retry_needed`.)
+                            #[cfg(target_os = "linux")]
+                            if drm_first.as_ref().is_some_and(|first| first.set(true).is_err()) {
+                                return;
                             }
+                            if looping {
+                                ran_out.store(true, Ordering::Relaxed);
+                                return;
+                            }
+                            // The picture on the screens is its last: what is left of its sound, and
+                            // its time, go on from here.
+                            picture_out_v.store(true, Ordering::Release);
+                            if !sound_drives {
+                                clock_v.start();
+                            }
+                        }
+                        // The clock (and the sound) can still have part of the last frame left. And a
+                        // video paused on its last picture, or moved there paused, has not played to
+                        // its end: it has once it plays on. (One that went on after the chip and found
+                        // nothing more was cut short: it doesn't stand for what is missing.)
+                        let limit = if at_its_end { left.filter(|_| !went_on) } else { limit };
+                        while !stop_v.load(Ordering::Relaxed)
+                            && (clock_v.paused()
+                                || limit.is_some_and(|limit| clock_v.elapsed().is_none_or(|elapsed| elapsed < limit)))
+                        {
+                            let ms = if clock_v.paused() { 30 } else { 2 };
+                            std::thread::sleep(Duration::from_millis(ms));
+                        }
+                        // Stopped by the player, to start it elsewhere or decoded otherwise: that is no
+                        // end of the video. The player's holder still reads this run until the next
+                        // has started, and would take the video off the screens, or go on to the next.
+                        if stop_v.load(Ordering::Relaxed) {
+                            return;
                         }
                         if !looping {
                             ended_v.store(true, Ordering::Relaxed);
-                        } else if shown > 0 && !stop_v.load(Ordering::Relaxed) {
+                        } else {
                             // Meant to go round, and it has stopped after showing pictures: at its
                             // end, or where FFmpeg couldn't take it round by itself.
                             ran_out.store(true, Ordering::Relaxed);
@@ -4431,8 +4537,10 @@ impl Direct {
                     }
                 }
             }
+            // (One that has played to its end stays there, as for looping: its new points are for
+            // when it is played again.)
             Ask::Range(range) => {
-                if self.range.ends_at != range.ends_at {
+                if self.range.ends_at != range.ends_at && !self.ended() {
                     start.get_or_insert_with(|| self.position());
                     let point = |end: Option<f64>| end.map_or("none".to_owned(), |end| format!("{end:.3} s"));
                     self.why.push(format!(
@@ -4888,6 +4996,10 @@ fn tell<R>(told: &Mutex<Told>, change: impl FnOnce(&mut Told) -> R) -> R {
     change(&mut told.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
+/// How long a video that has played rests before FFmpeg, which the computer just refused to start
+/// for it (busy, or with no files left to open for a moment), is asked once more.
+const REST_AFTER_REFUSED: Duration = Duration::from_millis(300);
+
 /// A player's own thread: asks FFmpeg what the video is, opens the sound output, starts FFmpeg,
 /// and then carries out what the holder asks until the player is let go, which ends FFmpeg.
 /// Everything that can wait on the computer (two programs started, a sound device opened,
@@ -4932,6 +5044,9 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Arc<Mutex<
     });
     let (mut start, mut seeks, mut starts, mut told_seeks) = (Some(0.0), 0u64, 0u32, 0u64);
     let (mut said_opened, mut said_first, mut said_decoding) = (false, false, false);
+    // Whether FFmpeg has been started for it, and until when a start refused since rests before
+    // the one more try it gets (`start` keeps it meanwhile, and all that is asked is taken).
+    let (mut has_started, mut resting) = (false, None::<Instant>);
     loop {
         // Everything asked so far is taken together, so FFmpeg is started once for all of it.
         loop {
@@ -4944,14 +5059,33 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Arc<Mutex<
         if start.is_none() {
             start = direct.start_again_from();
         }
-        if let Some(from) = start.take() {
+        let due = start.take_if(|_| resting.is_none_or(|until| Instant::now() >= until));
+        let made = due.and_then(|from| {
             let starting = Instant::now();
             let why = std::mem::take(&mut direct.why);
+            let went_on = direct.went_on;
             let started = direct.start_at(
                 from,
                 #[cfg(target_os = "linux")]
                 told,
             );
+            if has_started
+                && resting.is_none()
+                && let Err(problem) = &started
+            {
+                // The holder still reads the run before, whose last picture stays on the screens.
+                direct.why = why;
+                direct.why.push(format!("a start that was refused ({problem})"));
+                direct.went_on = went_on;
+                start = Some(from);
+                resting = Some(Instant::now() + REST_AFTER_REFUSED);
+                return None;
+            }
+            has_started |= started.is_ok();
+            resting = None;
+            Some((from, starting, why, started))
+        });
+        if let Some((from, starting, why, started)) = made {
             starts += 1;
             // Every start after the first is said, with what asked for it: one nobody can see
             // the reason for holds the pictures up for as long as FFmpeg takes to start.
@@ -4986,7 +5120,7 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Arc<Mutex<
                     told.problem.get_or_insert(problem);
                 }
             });
-        } else if seeks != told_seeks {
+        } else if start.is_none() && seeks != told_seeks {
             // A seek to where it already was, made without starting FFmpeg: the holder is told it
             // is made, or it would take the video to be on its way there for good.
             told_seeks = seeks;
@@ -5465,7 +5599,7 @@ mod tests {
                 hardware,
                 (0.0, true, None),
             );
-            let mut expected = prefix.to_vec();
+            let mut expected = [&MOST_PIXELS[..], prefix].concat();
             let threads = threads_above_1080(hardware, false).map(|threads| threads.to_string());
             if let Some(threads) = threads.as_deref().filter(|_| !on_chip && info.stored.1 > MAX_H) {
                 expected.extend(["-threads", threads]);
@@ -5508,6 +5642,8 @@ mod tests {
         assert_eq!(
             command.get_args().map(|arg| arg.to_str().unwrap()).collect::<Vec<_>>(),
             [
+                "-max_pixels",
+                "134217728",
                 "-hwaccel",
                 "d3d11va",
                 "-hwaccel_output_format",
@@ -5936,8 +6072,8 @@ mod tests {
         };
         let software = args("hevc", None, false);
         let hardware = args("hevc", None, true);
-        assert_eq!(hardware[..2], ["-hwaccel", "drm"]);
-        assert_eq!(&hardware[2..], software.as_slice());
+        assert_eq!(hardware[2..4], ["-hwaccel", "drm"]);
+        assert_eq!([&hardware[..2], &hardware[4..]].concat(), software);
         assert!(software.iter().any(|arg| arg == "-i"));
         assert!(!software.iter().any(|arg| arg == "-hwaccel"));
         assert_eq!(args("h264", None, true), software);
@@ -6701,15 +6837,21 @@ mod tests {
         assert!(decoder_failed_before(&memory, hd), "the first kept stay");
     }
 
+    /// Whether the FFmpeg here has one of the decoders `named`. (The app's own builds are made with
+    /// few, and not the same few for every system.)
+    fn decodes_with(named: &[&str]) -> bool {
+        tool("ffmpeg").is_some_and(|ffmpeg| {
+            let said = Command::new(ffmpeg).args(["-hide_banner", "-decoders"]).output().expect("FFmpeg runs");
+            // (A line each: what it can do, its name, and what it is.)
+            let said = String::from_utf8_lossy(&said.stdout).into_owned();
+            said.lines().filter_map(|line| line.split_whitespace().nth(1)).any(|name| named.contains(&name))
+        })
+    }
+
     /// An AV1 clip, written to a folder of the test's own; `None` (said) where the FFmpeg here
     /// can't decode AV1 on the processor. The clips in `testdata` are test patterns FFmpeg drew.
     fn av1_video(test: &str, clip: &[u8]) -> Option<(PathBuf, PathBuf)> {
-        let decodes = tool("ffmpeg").is_some_and(|ffmpeg| {
-            let said = Command::new(ffmpeg).args(["-hide_banner", "-decoders"]).output().expect("FFmpeg runs");
-            let said = String::from_utf8_lossy(&said.stdout).into_owned();
-            said.contains("libdav1d") || said.contains("libaom-av1")
-        });
-        if !decodes {
+        if !decodes_with(&["libdav1d", "libaom-av1"]) {
             crate::skipped(&format!("no FFmpeg that decodes AV1 on the processor here: {test} wasn't checked"));
             return None;
         }
@@ -6722,6 +6864,8 @@ mod tests {
 
     /// A tenth of a second in 4:4:4, which no graphics chip's decoder takes.
     const AV1_444: &[u8] = include_bytes!("../testdata/av1-444.mkv");
+    /// A tenth of a second in 4:2:0.
+    const AV1_420: &[u8] = include_bytes!("../testdata/av1-420.mkv");
     /// A second and a half in 4:2:0, which a chip with AV1 takes, then the same again in 4:4:4.
     const AV1_CHANGES: &[u8] = include_bytes!("../testdata/av1-changes.mkv");
 
@@ -6763,6 +6907,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(pictures, 3, "{problem:?}, {asked}");
         assert!(HARDWARE.is_none() || asked.starts_with("decoding on the processor;"), "{asked}");
+    }
+
+    /// FFmpeg asked for the graphics chip as the app asks it takes its own `av1` decoder, the one
+    /// that has the chip's, though dav1d comes before it in FFmpeg; not asked for the chip, it takes
+    /// a decoder for the processor, where it has one (the Windows and Linux packages' have none).
+    #[test]
+    fn av1_goes_to_the_chips_decoder_where_the_chip_is_asked_for() {
+        let Some((dir, path)) = av1_video("av1-chosen", AV1_420) else { return };
+        let info = probe(&path).expect("ffprobe reads it");
+        assert_eq!(info.codec, Codec::Av1);
+        let said = |hardware: Option<&str>| {
+            let pictures = Pictures { size: (64, 36), planes: None, on_chip: false, light: Light::Whole };
+            let command = pictures.command(&tool("ffmpeg").unwrap(), &path, &info, hardware, (0.0, false, None));
+            let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+            assert!(!args.iter().any(|arg| arg == "-c:v"), "no decoder is named: {args:?}");
+            let loud = args.iter().map(|arg| if arg == "error" { "verbose" } else { arg.as_str() });
+            let out = Command::new(command.get_program()).args(loud).output().expect("FFmpeg runs");
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+        let processor = said(None);
+        // Linux's chip decoder depends on the graphics that draw, so it isn't asked here.
+        let chip = HARDWARE.filter(|_| !cfg!(target_os = "linux")).map(|decoder| said(Some(decoder)));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!processor.contains("Selecting decoder"), "{processor}");
+        let none = !cfg!(target_os = "macos") && av1_needs_a_chip(&processor);
+        assert!(none || processor.contains("libdav1d") || processor.contains("libaom-av1"), "{processor}");
+        if let Some(chip) = chip {
+            assert!(chip.contains("Selecting decoder 'av1' because of requested hwaccel"), "{chip}");
+        }
     }
 
     /// A video the chip's decoder gives up in the middle goes on on the processor, to its end.
@@ -6970,10 +7143,39 @@ mod tests {
         }
     }
 
+    /// A picture as large as the largest allowed is read from a file named as a video, and one a row
+    /// higher is not: it is said to be unreadable, not unfinished. (Pictures of one bit a pixel, so that
+    /// neither takes much memory where this fails.)
+    #[test]
+    fn a_picture_past_the_largest_video_is_not_unpacked_by_ffmpeg() {
+        const MOST: &[u8] = include_bytes!("../testdata/most-pixels.png");
+        const PAST: &[u8] = include_bytes!("../testdata/past-most-pixels.png");
+        // (The Windows package's reads none.)
+        if !decodes_with(&["png"]) || tool("ffprobe").is_none() {
+            return crate::skipped("no FFmpeg that reads a PNG here: a picture past the largest wasn't checked");
+        }
+        let dir = std::env::temp_dir().join(format!("softpresenter-most-pixels-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            measuring::first_picture(&path, &AtomicBool::new(false))
+        };
+        assert_eq!(first("most.mp4", MOST), Ok(()));
+        assert_eq!(first("past.mp4", PAST), Err(crate::check::Why::Unreadable));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Three seconds of video played with a decoder of the computer's own that `does` so: how
     /// many pictures came, and what was said. `None`, said, where FFmpeg can't make the video.
-    /// `spoil` changes the file first.
-    fn played_on_a_stand_in(test: &str, does: Does, spoil: impl Fn(&mut Vec<u8>)) -> Option<(usize, String)> {
+    /// `spoil` changes the file first. With `moved_to`, the file says no length, and the video is
+    /// moved there once it plays.
+    fn played_on_a_stand_in(
+        test: &str,
+        does: Does,
+        moved_to: Option<f64>,
+        spoil: impl Fn(&mut Vec<u8>),
+    ) -> Option<(usize, String)> {
         // One at a time: what the stand-in does is one for the process.
         static ONE: Mutex<()> = Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -6983,12 +7185,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("clip.mkv");
         let made = tool("ffmpeg").is_some_and(|ffmpeg| {
-            Command::new(ffmpeg)
-                .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=30:d=3", "-pix_fmt", "yuv420p"])
-                .args(["-c:v", "libx264", "-bf", "0", "-g", "15"])
-                .arg(&path)
-                .status()
-                .is_ok_and(|status| status.success())
+            let mut make = Command::new(ffmpeg);
+            make.args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=30:d=3", "-pix_fmt", "yuv420p"])
+                .args(["-c:v", "libx264", "-bf", "0", "-g", "15"]);
+            // (Written to a pipe, a Matroska file has no lengths in it.)
+            match moved_to {
+                Some(_) => make.args(["-f", "matroska", "pipe:1"]).stdout(std::fs::File::create(&path).unwrap()),
+                None => make.arg(&path),
+            };
+            make.status().is_ok_and(|status| status.success())
         });
         if !made {
             crate::skipped(&format!("FFmpeg isn't here, or can't make H.264: {test} wasn't checked"));
@@ -7001,8 +7206,13 @@ mod tests {
         let mut player =
             Player::open_with(&path, true, Arc::default(), begin, Some(CHIP), Duration::ZERO).expect("it opens");
         player.play();
-        let (began, mut pictures) = (Instant::now(), 0);
+        let (began, mut pictures, mut to_come) = (Instant::now(), 0, moved_to);
         while began.elapsed() < Duration::from_secs(30) && !player.ended() && player.problem().is_none() {
+            if player.position() >= 0.3
+                && let Some(to) = to_come.take()
+            {
+                player.seek(to);
+            }
             std::thread::sleep(player.tick().min(Duration::from_millis(5)));
             pictures += usize::from(player.frames().next().is_some());
         }
@@ -7024,7 +7234,7 @@ mod tests {
             ("own-ends", Does::EndsAfter(45)),
         ];
         for (test, does) in gives_up {
-            let Some((pictures, said)) = played_on_a_stand_in(test, does, |_| {}) else { return };
+            let Some((pictures, said)) = played_on_a_stand_in(test, does, None, |_| {}) else { return };
             let from =
                 said.split("in the app from ").nth(1).and_then(|rest| rest.split(' ').next()?.parse::<f64>().ok());
             assert!(from.is_some_and(|from| (1.0..2.9).contains(&from)), "{test}: it went on from {from:?}: {said}");
@@ -7038,17 +7248,24 @@ mod tests {
     #[test]
     fn a_damaged_file_stays_with_the_computers_own_decoder() {
         assert!(Fruitless::of_a_run(true).is_none() && Fruitless::of_a_run(false).is_some());
-        let whole = played_on_a_stand_in("own-whole", Does::All, |_| {});
-        let damaged = played_on_a_stand_in("own-damaged", Does::All, |bytes| {
+        let whole = played_on_a_stand_in("own-whole", Does::All, None, |_| {});
+        let damaged = played_on_a_stand_in("own-damaged", Does::All, None, |bytes| {
             let middle = bytes.len() / 2;
             bytes[middle..middle + 300].fill(0x5a);
         });
-        let short = played_on_a_stand_in("own-short", Does::All, |bytes| bytes.truncate(bytes.len() / 2));
+        let short = played_on_a_stand_in("own-short", Does::All, None, |bytes| bytes.truncate(bytes.len() / 2));
         for (what, played) in [("whole", whole), ("damaged", damaged), ("cut short", short)] {
             let Some((pictures, said)) = played else { return };
             println!("{what}: {pictures} pictures");
             assert!(pictures > 10 && !said.contains("couldn't decode"), "{what}: {pictures} pictures: {said}");
         }
+    }
+
+    /// Moved past its last picture, such a video has ended too, with nothing said to be wrong.
+    #[test]
+    fn a_video_on_the_computers_own_decoder_moved_past_its_last_picture_is_at_its_end() {
+        let Some((_, said)) = played_on_a_stand_in("own-past", Does::All, Some(10.0), |_| {}) else { return };
+        assert!(said.contains("a seek to 10.000 s"), "it was moved: {said}");
     }
 
     /// A still retries on the processor without recording a playback failure.
@@ -7892,6 +8109,204 @@ mod tests {
             let passes = seen.passes();
             assert!(passes.len() >= 2 && passes[1][0].1 <= 1, "{test}: it went round from the start: {passes:?}");
             assert!(passes[1].len() > 30, "{test}: and played on: {passes:?}");
+        }
+    }
+
+    /// Where a video that doesn't loop is started when it is moved to its end: on its last two
+    /// pictures, before its end point or its pictures' end, however few it has a second; a run from
+    /// there begins at their end.
+    #[test]
+    fn a_place_past_the_last_picture_is_the_last_picture() {
+        let near = |at: f64, wanted: f64| assert!((at - wanted).abs() < 1e-9, "{at}, not {wanted}");
+        near(within_its_pictures(12.0, 0.0, Some(12.0), Some(10.0), 25.0), 9.92);
+        near(within_its_pictures(10.0, 0.0, Some(10.0), Some(10.0), 10.0), 9.8);
+        near(within_its_pictures(10.0, 0.0, Some(10.0), Some(10.0), 60.0), 9.95);
+        near(within_its_pictures(9.0, 0.0, Some(5.0), Some(10.0), 10.0), 4.8);
+        near(within_its_pictures(7.0, 0.0, Some(12.0), Some(10.0), 25.0), 7.0);
+        near(within_its_pictures(40.0, 0.0, None, None, 25.0), 40.0);
+        near(within_its_pictures(9.99, 9.99, Some(12.0), Some(10.0), 25.0), 9.99);
+        for fps in [1.0, 10.0, 25.0, 60.0] {
+            let end = within_its_pictures(100.0, 0.0, Some(100.0), Some(90.0), fps);
+            assert!(begins_at_their_end(end, Some(90.0), fps), "at {end}, {fps} a second");
+            assert!(!begins_at_their_end(45.0, Some(90.0), fps), "in the middle");
+            assert!(!begins_at_their_end(1000.0, None, fps), "no length said");
+        }
+    }
+
+    /// Which runs that give no picture are their video at its end: begun near it, one that has played
+    /// or of which FFmpeg says nothing wrong; begun elsewhere, only one of which both are true.
+    #[test]
+    fn a_run_without_a_picture_is_the_end_only_of_a_video_that_plays() {
+        let nothing = "[out#0/rawvideo @ 0x1] Nothing was written into output file, because at least one of its \
+                       streams received no packets.";
+        assert!(named_nothing_wrong("") && named_nothing_wrong(nothing));
+        let wrong = "clip.mkv: Invalid data found when processing input";
+        assert!(!named_nothing_wrong(wrong));
+        assert!(is_at_its_end(true, true, false, "") && is_at_its_end(true, true, true, nothing));
+        assert!(is_at_its_end(true, true, true, wrong), "its last pictures are damaged");
+        assert!(!is_at_its_end(true, true, false, wrong), "it has given no picture, and FFmpeg says why");
+        assert!(is_at_its_end(true, false, true, ""), "its last picture stands long, or it says no length");
+        assert!(!is_at_its_end(true, false, true, wrong) && !is_at_its_end(true, false, false, ""));
+        assert!(!is_at_its_end(false, true, true, ""), "from its start");
+    }
+
+    /// Looks at a player until `done` says so, or for 20 s; returns the number of the newest
+    /// picture that came, of a numbered video.
+    fn look_until(player: &mut Player, mut done: impl FnMut(&Player, Option<u32>) -> bool) -> Option<u32> {
+        let (frames, began, mut newest) = (player.frames(), Instant::now(), None);
+        loop {
+            // (Asked first: a picture put out before the end is then taken below.)
+            let over = done(player, newest) || began.elapsed() > Duration::from_secs(20);
+            newest = frames.next().map(|frame| number(&frame)).or(newest);
+            if over {
+                return newest;
+            }
+            std::thread::sleep(player.tick().min(Duration::from_millis(5)));
+        }
+    }
+
+    /// A video that doesn't loop, moved to the end of its file, whose sound goes on after its
+    /// pictures (or that says no length, moved far on), has played to its end: nothing is said to
+    /// be wrong, its last picture stands, and it can be moved back and played.
+    #[test]
+    fn a_video_moved_past_its_last_picture_is_at_its_end() {
+        for (test, sound, piped, to) in
+            [("end-past-sound", Some(5), false, None), ("end-past-piped", None, true, Some(10.0))]
+        {
+            let Some((dir, path)) = numbered_video(test, 3, sound, piped) else { return };
+            let mut player =
+                Player::open_with(&path, false, Arc::default(), Begin::default(), None, Duration::ZERO).expect("opens");
+            player.set_volume(0.0);
+            player.play();
+            look_until(&mut player, |player, newest| newest.is_some() && player.position() >= 0.3);
+            player.seek(to.or(player.duration()).expect("a length to seek to"));
+            let last = look_until(&mut player, |player, _| player.ended() || player.problem().is_some());
+            assert_eq!(player.problem(), None, "{test}");
+            assert!(player.ended() && !player.playing(), "{test}: it is at its end");
+            if !piped {
+                assert_eq!(last, Some(89), "{test}: its last picture stands");
+                assert!((2.9..=5.0).contains(&player.position()), "{test}: at {}", player.position());
+            }
+            player.seek(1.0);
+            let back = look_until(&mut player, |player, newest| {
+                newest.is_some_and(|number| (30..89).contains(&number)) || player.problem().is_some()
+            });
+            assert_eq!(player.problem(), None, "{test}: moved back");
+            assert!(back.is_some_and(|number| (30..89).contains(&number)), "{test}: it plays from there: {back:?}");
+            drop(player);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// On the graphics chip, a run from a later place that gives nothing and says nothing is made
+    /// once more on the processor, whose silence is the video's end; a looping video goes round at
+    /// once, still on the chip.
+    #[test]
+    fn a_silent_run_on_the_chip_is_tried_on_the_processor_unless_it_loops() {
+        for looping in [false, true] {
+            // (Linux may leave the chip by itself for this file, which FFmpeg says a moment later.)
+            if looping && cfg!(target_os = "linux") {
+                continue;
+            }
+            let test = if looping { "silent-chip-loop" } else { "silent-chip" };
+            let Some((dir, path)) = numbered_video(test, 3, None, true) else { return };
+            let begin = Begin { looping, ..Begin::default() };
+            let mut player =
+                Player::open_with(&path, false, Arc::default(), begin, HARDWARE, Duration::ZERO).expect("opens");
+            player.play();
+            look_until(&mut player, |player, newest| newest.is_some() && player.position() >= 0.3);
+            let (asked, starts) = (player.asked(), player.told(|told| told.starts));
+            player.seek(10.0);
+            look_until(&mut player, |player, _| {
+                let round = looping && player.told(|told| told.starts) >= starts + 2;
+                round || player.ended() || player.problem().is_some()
+            });
+            assert_eq!(player.problem(), None, "{test}");
+            assert_eq!(player.ended(), !looping, "{test}");
+            if looping {
+                assert_eq!(player.asked(), asked, "it goes round as it was decoded");
+            } else {
+                assert!(player.asked().starts_with("decoding on the processor;"), "{}", player.asked());
+            }
+            drop(player);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Moved to its end while paused, a video hasn't ended, whether it stands on its last picture
+    /// or was moved past it in a file that says no length: what is to happen at its end waits until
+    /// it plays on.
+    #[test]
+    fn a_paused_video_moved_to_its_end_ends_once_it_plays() {
+        for (test, sound, piped, to) in
+            [("end-paused", Some(5), false, None), ("end-paused-piped", None, true, Some(10.0))]
+        {
+            let Some((dir, path)) = numbered_video(test, 3, sound, piped) else { return };
+            let mut player =
+                Player::open_with(&path, false, Arc::default(), Begin::default(), None, Duration::ZERO).expect("opens");
+            player.set_volume(0.0);
+            look_until(&mut player, |player, _| player.ready());
+            player.seek(to.or(player.duration()).expect("a length to seek to"));
+            let last = look_until(&mut player, |player, newest| {
+                let there = if piped { player.told(|told| told.seeks) == 1 } else { newest >= Some(88) };
+                there || player.problem().is_some()
+            });
+            assert!(piped || last >= Some(88), "{test}: one of its last pictures is shown: {last:?}");
+            // Time for FFmpeg to stop with no picture: no end, and no problem.
+            let looked = Instant::now();
+            look_until(&mut player, |player, _| {
+                player.ended() || player.problem().is_some() || looked.elapsed() > Duration::from_secs(2)
+            });
+            assert_eq!(player.problem(), None, "{test}");
+            assert!(!player.ended(), "{test}: paused, it hasn't ended");
+            player.play();
+            look_until(&mut player, |player, _| player.ended() || player.problem().is_some());
+            assert_eq!(player.problem(), None, "{test}");
+            assert!(player.ended(), "{test}: played on, it has");
+            drop(player);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// The videos whose next starts of FFmpeg are refused, and how many of them.
+    static REFUSED: Mutex<Vec<(PathBuf, u32)>> = Mutex::new(Vec::new());
+
+    /// Whether this start of the pictures' FFmpeg is refused, as a test asked; it is counted.
+    pub(super) fn refuses_a_start(path: &Path) -> bool {
+        let mut refused = REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((_, left)) = refused.iter_mut().find(|(of, left)| of == path && *left > 0) else { return false };
+        *left -= 1;
+        true
+    }
+
+    /// FFmpeg refused once when a video that has played is moved is asked again, and the video
+    /// goes on from there, with nothing said to be wrong; refused twice, or as the video opens, it
+    /// can't play.
+    #[test]
+    fn a_start_of_ffmpeg_refused_in_the_middle_is_tried_once_more() {
+        for (test, refused, at_first, plays) in
+            [("refused-once", 1, false, true), ("refused-twice", 2, false, false), ("refused-first", 1, true, false)]
+        {
+            let Some((dir, path)) = numbered_video(test, 3, None, false) else { return };
+            let refuse = || REFUSED.lock().unwrap_or_else(PoisonError::into_inner).push((path.clone(), refused));
+            if at_first {
+                refuse();
+            }
+            let mut player =
+                Player::open_with(&path, false, Arc::default(), Begin::default(), None, Duration::ZERO).expect("opens");
+            player.play();
+            if !at_first {
+                look_until(&mut player, |_, newest| newest.is_some());
+                refuse();
+                player.seek(2.5);
+            }
+            let newest = look_until(&mut player, |player, newest| {
+                newest.is_some_and(|number| number >= 75) || player.problem().is_some()
+            });
+            assert_eq!(player.problem().is_none(), plays, "{test}: {:?}", player.problem());
+            assert_eq!(newest.is_some_and(|number| number >= 75), plays, "{test}: {newest:?}");
+            drop(player);
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 

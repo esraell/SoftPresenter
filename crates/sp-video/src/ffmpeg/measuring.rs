@@ -361,7 +361,7 @@ fn may_pass(said: &str) -> bool {
 
 /// Whether FFmpeg's words name a fault of the file's own, or a format it has no decoder for.
 fn of_the_file(said: &str) -> bool {
-    const WORDS: [&str; 10] = [
+    const WORDS: [&str; 11] = [
         "invalid data found",
         "moov atom not found",
         "could not find codec parameters",
@@ -372,6 +372,7 @@ fn of_the_file(said: &str) -> bool {
         "not yet implemented in ffmpeg",
         "end of file",
         "no frame!",
+        "max pixel count",
     ];
     lacks_decoder(said) || WORDS.iter().any(|words| said.contains(words))
 }
@@ -438,6 +439,10 @@ mod tests {
         assert_eq!(words("/Videos/The network is stale.mp4: Invalid data found when processing input"), (false, true));
         assert_eq!(words("/Videos/The network is stale.mp4: Input/output error"), (true, false));
         assert_eq!(words("/Videos/The network is stale.mp4: Operation timed out"), (true, false));
+        // (What a picture larger than any video is refused with.)
+        let past =
+            "[png @ 0x1] Picture size 16384x8193 exceeds specified max pixel count 134217728, see the documentation";
+        assert_eq!(words(past), (false, true));
         assert_eq!(words(""), (false, false));
     }
 

@@ -29,6 +29,7 @@ use super::view::{Request, RowState, ServiceRow};
 use super::wire::{Id, SongUse};
 use crate::catalog::{self, Verdict};
 use crate::i18n::{tf, tn};
+use crate::put_song::{Change, Kind, Who};
 use crate::service::{Service, ServiceOrigin};
 
 /// How soon what waits to be applied (something was on screen) is looked at again.
@@ -201,15 +202,18 @@ impl crate::App {
                         Verdict::Update => Some(catalog::refreshed_song(&old, made.song)),
                         other => catalog::marked(&old, other),
                     };
+                    if let Some(song) = song {
+                        if !self.replace_song_quietly(at, song) {
+                            complete = false;
+                            continue;
+                        }
+                        self.timelychurch.hold_song(key.clone());
+                        changed = true;
+                    }
                     match verdict {
                         Verdict::Update => done.updated += 1,
                         Verdict::Offer(_) => done.offered += 1,
                         _ => {}
-                    }
-                    if let Some(song) = song {
-                        self.replace_song_quietly(at, song);
-                        self.timelychurch.hold_song(key.clone());
-                        changed = true;
                     }
                 }
             }
@@ -232,7 +236,7 @@ impl crate::App {
                 .seen_song(song, arrangement.as_ref())
                 .map_or_else(|| super::song_key(&church, song, arrangement.as_ref()), |seen| seen.key.clone());
             if let Some(at) = copies.get(&key).copied() {
-                if !full {
+                if !full || self.running.as_ref().is_some_and(|r| r.home_state.update_waits(at)) {
                     complete = false;
                     continue;
                 }
@@ -240,7 +244,10 @@ impl crate::App {
                 if let Some(song) = marked.filter(|_| {
                     self.show.presentations().get(at).is_some_and(|old| old.catalog.as_ref().is_some_and(|m| !m.gone))
                 }) {
-                    self.replace_song_quietly(at, song);
+                    if !self.replace_song_quietly(at, song) {
+                        complete = false;
+                        continue;
+                    }
                     self.timelychurch.hold_song(key.clone());
                     changed = true;
                 }
@@ -703,10 +710,7 @@ impl crate::App {
         })?;
         let made = super::make_song(&church, &sent, sp_model::MOST_LINES, now());
         let song = catalog::refreshed_song(&old, made.song);
-        if let Some(running) = self.running.as_ref() {
-            running.home_state.leaves_open_slide(at, &old, Some(&song))?;
-        }
-        self.change_song(at, song);
+        self.put_song(&Change::new(at, song, Kind::Slides), Who::Command)?;
         crate::applog::event("timelychurch", &format!("{} took the newer version from TimelyChurch", mark.key));
         Ok(format!("{} now has the newer version from TimelyChurch. Undo brings your version back.", old.title))
     }

@@ -263,7 +263,12 @@ impl Run {
     /// Another folder, inside this run's and in its turn: a data folder and socket of its own,
     /// for a copy that runs beside this run's.
     fn beside(&self) -> Run {
-        let root = self.root.join("b");
+        self.beside_in("b")
+    }
+
+    /// The same, in a folder of that name: for a copy after another that ran beside this run's.
+    fn beside_in(&self, folder: &str) -> Run {
+        let root = self.root.join(folder);
         std::fs::create_dir_all(root.join("files")).expect("the other folder");
         let socket = root.join("s").join("ctl.sock");
         assert!(socket.as_os_str().len() <= SOCKET_PATH_MOST, "the socket's path is too long: {}", socket.display());
@@ -3713,7 +3718,7 @@ fn a_window_that_is_not_shown_does_not_hold_up_sp() {
     // gives no picture each time it is asked; and the window is drawn again at once, always.
     let copy = run.start(&[("SOFTPRESENTER_WINDOW_NOT_SHOWN", "3"), ("SOFTPRESENTER_STRESS", "1")]);
     let usual = copy.ok(&["status"]).took;
-    const SAID: &str = "the operator's window isn't being shown";
+    const SAID: &str = "The operator's window isn't being shown";
     let began = Instant::now();
     while !run.log().contains(SAID) {
         if began.elapsed() > Duration::from_secs(20) {
@@ -3756,6 +3761,246 @@ fn a_window_that_is_not_shown_does_not_hold_up_sp() {
         .map(|(_, line)| line)
         .collect();
     assert!(said.len() <= 1, "each drawing that waited was said in the log: {said:?}{}", run.context());
+}
+
+/// How the operator's window's pictures are asked for in these tests: as each system does
+/// unasked (a Mac on a thread of the window's own, Windows and Linux briefly on the window's
+/// thread), and on a Mac the others' way too.
+const PICTURES_ASKED: &[&str] = if cfg!(target_os = "macos") { &["", "brief"] } else { &[""] };
+
+/// A window resized while its pictures come late is still drawn, at its size, afterwards. Every
+/// picture of the operator's window comes 150 ms late (SOFTPRESENTER_WINDOW_PICTURE_LATE)
+/// while the window is resized there and back twice, forty sizes each way, some of them the
+/// size it already has (SOFTPRESENTER_RESIZE_AID). A picture that came late was once let go at
+/// each new size, set-up or not, and one let go with no set-up after it is not given back
+/// everywhere: the window could be left with none to draw into. `sp` is answered meanwhile.
+///
+/// It shows this only where the window is given pictures (not on a Mac whose quiet copy is
+/// covered, which it says).
+#[test]
+fn a_window_resized_while_its_pictures_are_late_is_drawn_at_its_size_after() {
+    let name = "a_window_resized_while_its_pictures_are_late_is_drawn_at_its_size_after";
+    let Some(run) = Run::new(name) else { return };
+    for (folder, how) in ["c", "d"].into_iter().zip(PICTURES_ASKED.iter().copied()) {
+        resized_while_late(name, &run.beside_in(folder), how);
+    }
+}
+
+/// The test above, with the window's pictures asked for `how`.
+fn resized_while_late(name: &str, run: &Run, how: &str) {
+    const RESIZED: &str = "Testing aid: the operator's window was resized ";
+    const DREW: &str = "Testing aid: the operator's window was drawn at its window's size after its resizes";
+    let copy = run.start(&[
+        ("SOFTPRESENTER_WINDOW_PICTURE_LATE", "150"),
+        ("SOFTPRESENTER_RESIZE_AID", "900x1400x2@2"),
+        ("SOFTPRESENTER_STRESS", "1"),
+        ("SOFTPRESENTER_WINDOW_WAITS", how),
+    ]);
+    let said = |what: &str| run.log().contains(what);
+    let began = Instant::now();
+    let (mut asked, mut slow, mut longest) = (0, 0, Duration::ZERO);
+    let mut resized_at = None;
+    let drew = loop {
+        let took = copy.ok(&["status"]).took;
+        asked += 1;
+        slow += usize::from(took >= Duration::from_millis(300));
+        longest = longest.max(took);
+        if resized_at.is_none() && said(RESIZED) {
+            resized_at = Some(Instant::now());
+        }
+        let over = match resized_at {
+            Some(at) => at.elapsed() > Duration::from_secs(10),
+            None => began.elapsed() > Duration::from_secs(120),
+        };
+        if said(DREW) || over {
+            break said(DREW);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    say(&format!(
+        "{name} (asked for {how:?}): status answered {asked} times, {slow} of them in 300 ms or more, the slowest in {longest:?}; \
+         resized: {}, drawn after: {drew}",
+        resized_at.is_some()
+    ));
+    let quitted = copy.quit();
+    assert!(resized_at.is_some(), "the window was resized there and back twice within two minutes{}", run.context());
+    // Not asserted on a Mac that asks on the window's thread: Metal's own wait for a picture (up
+    // to a second, for a window that is covered, as a quiet copy's comes to be) can't be cut
+    // short, and is not the 150 ms played here. Asked for on a thread of the window's own, as a
+    // Mac does unasked, that wait is the other thread's.
+    assert!(
+        (cfg!(target_os = "macos") && how == "brief") || (slow <= 3 && asked >= 20 * slow),
+        "{slow} of {asked} answers waited 300 ms or more while the window was resized (the slowest {longest:?}){}",
+        run.context()
+    );
+    quitted.assert_clean(run);
+    if !drew {
+        // Told apart from a window left without a picture by whether it was ever given one:
+        // every picture that comes late is said in the log.
+        assert!(
+            !quitted.log.contains("was given its next picture after"),
+            "the window was given pictures, and none was drawn at its size after the resizes{}",
+            run.context()
+        );
+        say_skipped(name, "the copy's window was given no picture to draw into (covered, or the display is asleep)");
+    }
+}
+
+/// A window whose next picture is late doesn't hold up `sp`. Each drawing waited on the window's
+/// own thread for the window's next picture, for as long as the system kept it (a second at
+/// most), with every key and command behind it: seen in the drawing log at a display change on
+/// a Mac. Here every picture of the operator's window comes 0.9 s late
+/// (SOFTPRESENTER_WINDOW_PICTURE_LATE) while the window asks to be drawn all the time. The
+/// window's thread waits for it a short while only, so every `status` is answered as fast
+/// as ever; with the way back (SOFTPRESENTER_WINDOW_WAITS=1), which waits on the window's
+/// thread as before, answers wait behind a drawing for most of that time: that copy is run too,
+/// to show the aid holds what it says it holds.
+#[test]
+fn a_window_whose_picture_is_late_does_not_hold_up_sp() {
+    let name = "a_window_whose_picture_is_late_does_not_hold_up_sp";
+    let Some(run) = Run::new(name) else { return };
+    const LATE: (&str, &str) = ("SOFTPRESENTER_WINDOW_PICTURE_LATE", "900");
+    const ALWAYS: (&str, &str) = ("SOFTPRESENTER_STRESS", "1");
+    // How `status` is answered for eight seconds: how many, how many of them late, the slowest.
+    let answers = |copy: &Copy<'_>| {
+        let held_up = Duration::from_millis(300);
+        let watching = Instant::now();
+        let (mut asked, mut slow, mut longest) = (0, 0, Duration::ZERO);
+        while watching.elapsed() < Duration::from_secs(8) {
+            let took = copy.ok(&["status"]).took;
+            asked += 1;
+            slow += usize::from(took >= held_up);
+            longest = longest.max(took);
+        }
+        (asked, slow, longest)
+    };
+    for (folder, how) in ["c", "d"].into_iter().zip(PICTURES_ASKED.iter().copied()) {
+        let run = run.beside_in(folder);
+        let copy = run.start(&[LATE, ALWAYS, ("SOFTPRESENTER_WINDOW_WAITS", how)]);
+        let (asked, slow, longest) = answers(&copy);
+        say(&format!(
+            "{name} (asked for {how:?}): with each window picture 0.9 s late, status answered {asked} times in 8 s, {slow} of them in \
+         300 ms or more, the slowest in {longest:?}"
+        ));
+        // (A few may be late for reasons of the computer's own, as in the test of a window not shown.)
+        assert!(
+            slow <= 3 && asked >= 20 * slow,
+            "{slow} of {asked} answers waited 300 ms or more behind the window's picture (the slowest {longest:?}){}",
+            run.context()
+        );
+        let quitted = copy.quit();
+        quitted.assert_clean(&run);
+        // Only the first is waited for as long as it takes, as the window opens. (Waits after one
+        // said a moment ago are counted together, "busy again 8 times".)
+        let waited: Vec<&str> = quitted
+            .log
+            .lines()
+            .filter(|line| line.contains("[stall] the window's thread was busy") && line.contains("drawing the window"))
+            .collect();
+        assert!(
+            waited.len() <= 1 && !waited.iter().any(|line| line.contains("busy again")),
+            "the window's thread waited for the window's picture: {waited:?}{}",
+            run.context()
+        );
+    }
+    // The way back, in a copy of its own: the same aid holds the window's thread.
+    let before = run.beside();
+    let copy = before.start(&[LATE, ALWAYS, ("SOFTPRESENTER_WINDOW_WAITS", "1")]);
+    let (asked, slow, longest) = answers(&copy);
+    say(&format!(
+        "{name}: the way back, waiting on the window's thread: status answered {asked} times in 8 s, {slow} of them \
+         in 300 ms or more, the slowest in {longest:?}"
+    ));
+    // Not every answer: on Linux a picture this late counts as a window not shown, whose
+    // surface is then asked less and less often (see the test above), with answers at once
+    // between.
+    assert!(
+        slow >= 1 && longest >= Duration::from_millis(600),
+        "the aid held up {slow} of {asked} answers the way back, the slowest {longest:?}: it shows nothing{}",
+        before.context()
+    );
+    copy.quit().assert_clean(&before);
+}
+
+/// Next reaches the audience at once while the operator's window can't draw. Every picture of
+/// that window comes 0.9 s late (SOFTPRESENTER_WINDOW_PICTURE_LATE) and it asks to be drawn all
+/// the time; the song's two slides are shown in turn, and what NDI and DeckLink are sent must
+/// change as fast as ever each time. The press is `sp`'s, which is handled on the window's thread as a
+/// key is. With the way back (SOFTPRESENTER_WINDOW_WAITS=1) the same presses must reach them late:
+/// the fault this is about, which shows that the test would see it.
+#[test]
+fn next_reaches_the_audience_at_once_while_the_window_cannot_draw() {
+    let name = "next_reaches_the_audience_at_once_while_the_window_cannot_draw";
+    let Some(run) = Run::new(name) else { return };
+    let ways = PICTURES_ASKED.iter().map(|how| (*how, false)).chain([("1", true)]);
+    for (folder, (how, held)) in ["c", "d", "e"].into_iter().zip(ways) {
+        let run = run.beside_in(folder);
+        let copy = copy_whose_screens_panic(
+            &run,
+            "",
+            &[
+                ("SOFTPRESENTER_WINDOW_PICTURE_LATE", "900"),
+                ("SOFTPRESENTER_STRESS", "1"),
+                ("SOFTPRESENTER_WINDOW_WAITS", how),
+            ],
+        );
+        let (_, mut shown) = first_slide_goes_on(&run, &copy);
+        let mut took = Vec::new();
+        for press in 0..10 {
+            // At another moment of the window's 0.9 s each time: pressed as soon as the slide before
+            // had rested, each came at the same one.
+            std::thread::sleep(Duration::from_millis(90) * press);
+            let from = run.log().len();
+            let pressed = Instant::now();
+            copy.ok(&[if press % 2 == 0 { "next" } else { "previous" }]);
+            // The first picture unlike the slide before it, on either.
+            while !sent_pictures(run.log().get(from..).unwrap_or_default())
+                .iter()
+                .any(|(id, mean)| shown.get(id).is_some_and(|before| (before - mean).abs() >= 0.3))
+            {
+                assert!(pressed.elapsed() < Duration::from_secs(20), "press {press} never came{}", run.context());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            took.push(pressed.elapsed());
+            shown = sent_leaves(&run, from, &shown, "the slide pressed for");
+        }
+        took.sort();
+        say(&format!("{name} (asked for {how:?}): the presses reached NDI or DeckLink after {took:?}"));
+        if held {
+            assert!(
+                took[9] >= Duration::from_millis(500),
+                "no press was held by the window, so this shows nothing: {took:?}{}",
+                run.context()
+            );
+        } else {
+            // One may be late for reasons of the computer's own.
+            assert!(
+                took[8] < Duration::from_millis(400),
+                "presses reached the audience late: {took:?}{}",
+                run.context()
+            );
+        }
+        copy.quit().assert_clean(&run);
+    }
+}
+
+/// Quitting doesn't wait for a picture of the operator's window that is still on its way. From
+/// two seconds after the start a picture asked for comes eight seconds late
+/// (SOFTPRESENTER_WINDOW_PICTURE_LATE), and the copy is told to quit a second into that wait. On
+/// a Mac the picture is on its way on a thread of the window's own then, which nothing may wait
+/// for: the copy must be gone long before the picture would have come.
+#[test]
+fn quitting_does_not_wait_for_the_windows_picture_on_its_way() {
+    let name = "quitting_does_not_wait_for_the_windows_picture_on_its_way";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_WINDOW_PICTURE_LATE", "8000@2"), ("SOFTPRESENTER_STRESS", "1")]);
+    std::thread::sleep(Duration::from_secs(3));
+    let quitting = Instant::now();
+    let quitted = copy.quit();
+    let took = quitting.elapsed();
+    say(&format!("{name}: with the window's picture eight seconds late, the copy had quit after {took:?}"));
+    assert!(took < Duration::from_secs(4), "quitting took {took:?}: it waited for the picture{}", run.context());
+    quitted.assert_clean(&run);
 }
 
 /// Runs `sp` with these words, `--json` and the timing switch (`SOFTPRESENTER_TRACE_CLI=1`), as a
@@ -4259,6 +4504,517 @@ fn a_video_the_system_cannot_play_is_tried_once_where_there_is_no_ffmpeg() {
     copy.ok(&["media-playlist", "play", "Loop"]);
     copy.wait_for("the playlist to go on from it", Duration::from_secs(20), |status| status["media"] == "Blue.png");
     copy.quit().assert_clean(&run);
+}
+
+/// A file that was refused and is saved again under its name is shown when it is asked for once more,
+/// with no restart: a picture that couldn't be read at the start, and a video that failed as it played
+/// and is still up.
+#[test]
+fn a_refused_file_saved_again_under_its_name_is_shown_when_asked_for_again() {
+    let name = "a_refused_file_saved_again_under_its_name_is_shown_when_asked_for_again";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_for_ffmpeg(&run, name) else { return };
+    let picture = run.file("Blue.png");
+    write_png(&picture, [30, 90, 200]);
+    let (whole_video, whole_picture) = (std::fs::read(&video).expect("it"), std::fs::read(&picture).expect("it"));
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video.to_string_lossy(), &picture.to_string_lossy()]);
+    bin_read(&run);
+    copy.quit().assert_clean(&run);
+
+    std::fs::write(&picture, "not a picture at all").expect("junk");
+    let start = run.log().len();
+    let copy = run.start(&[]);
+    wait_for_log(&run, start, "read the bin's", Duration::from_secs(30));
+    copy.refused(&["media", "show", "blue"], "can't be read");
+    std::fs::write(&picture, whole_picture).expect("whole again");
+    wait_until(&run, "the picture shown", Duration::from_secs(10), || {
+        let _ = copy.sp(&["media", "show", "blue"]);
+        copy.status()["media"] == "Blue.png"
+    });
+
+    std::fs::write(&video, "not a video at all").expect("junk");
+    let _ = copy.sp(&["media", "show", "grey"]);
+    wait_until(&run, "the operator told of the video", Duration::from_secs(15), || {
+        copy.ok(&["notices"]).data.to_string().contains("Grey.mkv")
+    });
+    std::fs::write(&video, whole_video).expect("whole again");
+    let whole = run.log().len();
+    copy.refused(&["media", "show", "grey"], "Grey.mkv");
+    wait_for_log(&run, whole, "the first picture of Grey.mkv came", Duration::from_secs(15));
+    copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
+}
+
+/// Puts another file under `path`'s name, as one saved again is: whoever has the old one open reads on.
+fn replace_file(run: &Run, path: &Path, with: &[u8]) {
+    let new = run.file("Saving.tmp");
+    std::fs::write(&new, with).expect("the new file");
+    std::fs::rename(&new, path).expect("the new file in its place");
+}
+
+/// What the pages are told of the media bin's items just now: a new sign-in's first snapshot.
+fn bin_on_a_page(copy: &Copy<'_>) -> Value {
+    const PASSWORD: &str = "a password for this test";
+    let run = copy.run;
+    if copy.ok(&["remote"]).data["on"] != true {
+        assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+        let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+        copy.ok(&["remote", "port", &port.to_string()]);
+        copy.ok(&["remote", "on"]);
+    }
+    let address = copy.ok(&["remote"]).data["address"].as_str().expect("the page's address").to_owned();
+    let port = address.rsplit(':').next().and_then(|port| port.parse().ok()).expect("its port");
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let signed = page.http(
+        "POST",
+        "/api/login",
+        &[("Origin", &page.origin()), ("Content-Type", "application/json")],
+        &serde_json::json!({"password": PASSWORD}).to_string(),
+    );
+    assert_eq!(signed.status, 200, "{}", signed.body);
+    let cookie = signed.header("set-cookie").and_then(|cookie| cookie.strip_prefix(&format!("{}=", remote::COOKIE)));
+    let token = cookie.and_then(|rest| rest.split(';').next()).expect("the device's token");
+    let mut socket = page.socket(token);
+    page.send(&mut socket, serde_json::json!({"type": "hello"}));
+    page.receive_type(&mut socket, "snapshot")["parts"]["bin"]["items"].clone()
+}
+
+/// How often the log says that this video failed in a box.
+fn failed_in_a_box(run: &Run, file: &str) -> usize {
+    run.log().matches(&format!("{file} in a box on the slide: ")).count()
+}
+
+/// A video that fails in a box is said once and let go of: the bin says why beside its name, a media
+/// playlist goes past it, and mended and asked for again it plays in its box with the slide, or the
+/// stage's layout, still up.
+fn a_box_video_mended(name: &'static str, on_stage: bool) {
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_for_ffmpeg(&run, name) else { return };
+    let picture = run.file("Blue.png");
+    write_png(&picture, [30, 90, 200]);
+    let whole_video = std::fs::read(&video).expect("it");
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video.to_string_lossy(), &picture.to_string_lossy()]);
+    bin_read(&run);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "grey", "blue", "to", "Loop"]);
+    if on_stage {
+        copy.ok(&["object", "add", "stage", "Words Only", "media", "Grey.mkv"]);
+    } else {
+        copy.ok(&["song", "new", "Hill Road", "--words", "Morning light"]);
+        copy.ok(&["object", "add", "slide", "Hill Road", "1", "media", "Grey.mkv"]);
+    }
+    replace_file(&run, &video, b"not a video at all");
+    if on_stage {
+        copy.ok(&["screen", "add", "stage", "Band", "on", "window"]);
+        copy.ok(&["screen", "set", "Band", "layout=Words Only"]);
+    } else {
+        copy.ok(&["go", "Hill Road", "1"]);
+    }
+    let failures = || failed_in_a_box(&run, "Grey.mkv");
+    wait_until(&run, "the box's video failing", Duration::from_secs(15), || failures() == 1);
+    let listed = copy.ok(&["media"]).text;
+    assert!(listed.contains("Grey.mkv ("), "the bin says that it failed: {listed}{}", run.context());
+    // The pages say why, in the words `media show` refuses it with; a part sent seldom, so it is waited for.
+    let refused_on_a_page = |file: &str| {
+        let items = bin_on_a_page(&copy);
+        let item = items.as_array().into_iter().flatten().find(|item| item["name"] == file).cloned();
+        item.unwrap_or_else(|| panic!("{file} in {items}"))["refused"].clone()
+    };
+    if !on_stage {
+        assert_eq!(refused_on_a_page("Blue.png"), Value::Null, "{}", run.context());
+        wait_until(&run, "the pages told why", Duration::from_secs(20), || {
+            refused_on_a_page("Grey.mkv").as_str().is_some_and(|why| why.contains("Grey.mkv"))
+        });
+    }
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    assert_eq!(copy.status()["media"], "Blue.png", "the playlist goes past it{}", run.context());
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(failures(), 1, "told once, not at each look{}", run.context());
+
+    // Asked for while it is still broken, it is tried once more, and its check marks it.
+    copy.refused(&["media", "show", "grey"], "Grey.mkv");
+    wait_until(&run, "the box's video failing again", Duration::from_secs(15), || failures() == 2);
+    wait_for_log(&run, 0, "Grey.mkv can't be played here", Duration::from_secs(30));
+    replace_file(&run, &video, &whole_video);
+    let whole = run.log().len();
+    let _ = copy.sp(&["media", "show", "grey"]);
+    wait_until(&run, "the box's video playing", Duration::from_secs(15), || {
+        let log = run.log();
+        log[whole..].lines().any(|line| line.contains("playing ") && line.contains("Grey.mkv in a box on the slide"))
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(failures(), 2, "it plays{}", run.context());
+    wait_until(&run, "nothing being wrong with it", Duration::from_secs(15), || {
+        !copy.ok(&["media"]).text.contains("Grey.mkv (")
+    });
+    copy.quit().assert_clean(&run);
+}
+
+#[test]
+fn a_video_that_failed_in_a_box_plays_there_once_it_is_mended() {
+    a_box_video_mended("a_video_that_failed_in_a_box_plays_there_once_it_is_mended", false);
+}
+
+#[test]
+fn a_video_that_failed_on_a_stage_layout_plays_there_once_it_is_mended() {
+    a_box_video_mended("a_video_that_failed_on_a_stage_layout_plays_there_once_it_is_mended", true);
+}
+
+/// A video in a followed folder that failed in a box, and that its check marked, is put right while another
+/// video plays, with nobody asking for it: its still is read anew, it plays in its box again, and its mark
+/// goes though the other plays on.
+#[test]
+fn a_video_put_right_in_a_followed_folder_loses_its_mark_while_another_plays() {
+    let name = "a_video_put_right_in_a_followed_folder_loses_its_mark_while_another_plays";
+    let Some(run) = Run::new(name) else { return };
+    let Some(made) = video_for_ffmpeg(&run, name) else { return };
+    let Some(long) = video_of_length(&run, name, "Long.mkv", 120) else { return };
+    let whole = std::fs::read(&made).expect("the video");
+    let folder = run.file("Loops");
+    std::fs::create_dir_all(&folder).expect("the folder");
+    let video = folder.join("Followed.mkv");
+    std::fs::write(&video, &whole).expect("a video");
+    // Testing aid: it decodes fast enough, so a slow computer's "May stutter" isn't taken for the mark.
+    let copy = run.start(&[("SOFTPRESENTER_DECODE_SPEED", "Followed.mkv=9")]);
+    copy.ok(&["media", "add", &long.to_string_lossy()]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "follow", "Loop", &folder.to_string_lossy()]);
+    wait_for_log(&run, 0, "Followed.mkv plays", Duration::from_secs(60));
+    copy.ok(&["song", "new", "Hill Road", "--words", "Morning light"]);
+    copy.ok(&["object", "add", "slide", "Hill Road", "1", "media", "Followed.mkv"]);
+    // (It plays from here to the end: no video is checked meanwhile that nobody waits for.)
+    copy.ok(&["media", "show", "long"]);
+    replace_file(&run, &video, b"not a video at all");
+    copy.ok(&["go", "Hill Road", "1"]);
+    let failures = || failed_in_a_box(&run, "Followed.mkv");
+    wait_until(&run, "the box's video failing", Duration::from_secs(15), || failures() == 1);
+    copy.refused(&["media", "show", "followed"], "Followed.mkv");
+    wait_until(&run, "it failing again, asked for", Duration::from_secs(15), || failures() == 2);
+    wait_for_log(&run, 0, "Followed.mkv can't be played here", Duration::from_secs(30));
+
+    let from = run.log().len();
+    replace_file(&run, &video, &whole);
+    wait_until(&run, "it playing in its box", Duration::from_secs(40), || {
+        let log = run.log();
+        log[from..].lines().any(|line| line.contains("playing ") && line.contains("Followed.mkv in a box on the slide"))
+    });
+    // (Twenty seconds of steady play would take the mark away too.)
+    wait_until(&run, "nothing being wrong with it", Duration::from_secs(15), || {
+        !copy.ok(&["media"]).text.contains("Followed.mkv (")
+    });
+    assert_eq!(copy.status()["media"], "Long.mkv", "the other plays on{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A file replaced while a media playlist plays it fails in a box on the slide put up next. Where it
+/// plays already it plays on: on the Announcements layer, whose playlist has nothing else (it was
+/// cleared), and on the Media layer, whose playlist has a picture to go on to (it went on to it after
+/// 8 s, in the middle of the video). A lobby screen keeps the announcements up beside the slide.
+/// (Not on Windows, where a file that FFmpeg has open isn't replaced.)
+#[cfg(not(windows))]
+#[test]
+fn a_video_failing_in_a_box_plays_on_where_a_layer_plays_it() {
+    let name = "a_video_failing_in_a_box_plays_on_where_a_layer_plays_it";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Long.mkv", 120) else { return };
+    let picture = run.file("Blue.png");
+    write_png(&picture, [30, 90, 200]);
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video.to_string_lossy(), &picture.to_string_lossy()]);
+    bin_read(&run);
+    for (list, items) in [("Alone", &["long"][..]), ("Loop", &["long", "blue"][..])] {
+        copy.ok(&["media-playlist", "new", list]);
+        for item in items {
+            copy.ok(&["media-playlist", "add", item, "to", list]);
+        }
+    }
+    copy.ok(&["song", "new", "Hill Road", "--words", "Morning light"]);
+    copy.ok(&["object", "add", "slide", "Hill Road", "1", "media", "Long.mkv"]);
+    copy.ok(&["screen", "add", "audience", "Lobby", "on", "window"]);
+    copy.ok(&["screen", "set", "Lobby", "layers=announcements"]);
+    copy.ok(&["announce", "media-playlist", "Alone"]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    let place = |layer: &str| {
+        // (0 while the layer has no video yet, or no more.)
+        copy.sp(&["video", "status", "--layer", layer]).data["position"].as_f64().unwrap_or(0.0)
+    };
+    wait_until(&run, "both layers playing it", Duration::from_secs(30), || {
+        ["media", "announcements"].into_iter().all(|layer| place(layer) > 0.5)
+    });
+
+    replace_file(&run, &video, b"not a video at all");
+    copy.ok(&["go", "Hill Road", "1"]);
+    wait_until(&run, "the box's video failing", Duration::from_secs(15), || failed_in_a_box(&run, "Long.mkv") == 1);
+    let before = [place("media"), place("announcements")];
+    // (A picture's time in a playlist, 8 s, is how long a video that won't play is stayed on.)
+    std::thread::sleep(Duration::from_secs(10));
+    let status = copy.status();
+    assert_eq!(status["media"], "Long.mkv", "the Media layer plays on{}", run.context());
+    let announced = status["announcements"].as_str().unwrap_or_default();
+    assert!(announced.starts_with("Alone (Long.mkv)"), "so do the announcements: {announced}{}", run.context());
+    let after = [place("media"), place("announcements")];
+    assert!(after[0] > before[0] + 5.0 && after[1] > before[1] + 5.0, "{before:?} then {after:?}{}", run.context());
+    // Its playlist comes to it again: it plays on, and isn't said to have failed nor tried in the box anew.
+    let from = run.log().len();
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(place("media") > after[0], "it plays on from {}{}", after[0], run.context());
+    assert!(!run.log()[from..].contains("[refused]"), "nothing was refused{}", run.context());
+    assert_eq!(failed_in_a_box(&run, "Long.mkv"), 1, "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A media playlist on the Announcements layer goes on from a video that can't play after 8 s, round
+/// and round (it stayed on it until someone acted); one with nothing else stops after a round, says
+/// so once, and goes round again once one of them has been put right.
+#[test]
+fn an_announcement_loop_goes_on_from_a_video_that_cant_play_and_stops_after_a_round_of_them() {
+    let name = "an_announcement_loop_goes_on_from_a_video_that_cant_play_and_stops_after_a_round_of_them";
+    let Some(run) = Run::new(name) else { return };
+    let Some(made) = video_for_ffmpeg(&run, name) else { return };
+    let junk = [run.file("Junk one.mkv"), run.file("Junk two.mkv")];
+    let picture = run.file("Blue.png");
+    write_png(&picture, [30, 90, 200]);
+    let copy = run.start(&[]);
+    for path in &junk {
+        std::fs::copy(&made, path).expect("a video");
+    }
+    copy.ok(&["media", "add", &junk[0].to_string_lossy(), &junk[1].to_string_lossy(), &picture.to_string_lossy()]);
+    bin_read(&run);
+    for (list, items) in [("Mixed", ["junk one", "blue"]), ("Spoiled", ["junk one", "junk two"])] {
+        copy.ok(&["media-playlist", "new", list]);
+        copy.ok(&["media-playlist", "add", items[0], items[1], "to", list]);
+    }
+    for path in &junk {
+        replace_file(&run, path, b"not a video at all");
+    }
+    let shows = |what: &str| copy.status()["announcements"] == what;
+    copy.ok(&["announce", "media-playlist", "Mixed"]);
+    let began = Instant::now();
+    for item in ["Mixed (Blue.png)", "Mixed (Junk one.mkv)", "Mixed (Blue.png)"] {
+        wait_until(&run, item, Duration::from_secs(20), || shows(item));
+    }
+    assert!(began.elapsed() > Duration::from_secs(20), "each was up for its 8 s{}", run.context());
+
+    copy.ok(&["announce", "media-playlist", "Spoiled"]);
+    let stop = "None of the videos in \u{201c}Spoiled\u{201d} would play, so it stopped going round.";
+    let said = || copy.ok(&["notices"]).data.as_array().into_iter().flatten().filter(|n| n["text"] == stop).count();
+    wait_until(&run, "it stopping", Duration::from_secs(40), || said() == 1);
+    std::thread::sleep(Duration::from_secs(10));
+    assert_eq!(said(), 1, "said once{}", run.context());
+    assert!(shows("Spoiled (Junk two.mkv)"), "it stays on the last of them{}", run.context());
+    // One of them put right under its name: it goes round again by itself.
+    replace_file(&run, &junk[1], &std::fs::read(&made).expect("a video"));
+    wait_until(&run, "it going round again", Duration::from_secs(20), || shows("Spoiled (Junk one.mkv)"));
+    copy.quit().assert_clean(&run);
+}
+
+/// A video that fails on the Announcements layer is refused as one that fails behind the words is: the
+/// bin says why beside its name, and `media show` too. Put right, it plays there again: by itself in a
+/// media playlist, though it is the only item, and once it is asked for when it plays alone.
+#[test]
+fn a_video_that_fails_on_the_announcements_is_refused_until_it_is_put_right() {
+    let name = "a_video_that_fails_on_the_announcements_is_refused_until_it_is_put_right";
+    let Some(run) = Run::new(name) else { return };
+    let Some(made) = video_for_ffmpeg(&run, name) else { return };
+    let whole = std::fs::read(&made).expect("the video");
+    let files = ["Junk one.mkv", "Junk two.mkv"];
+    // Testing aid: they decode fast enough, so a slow computer's "May stutter" isn't taken for the failure.
+    let copy = run.start(&[("SOFTPRESENTER_DECODE_SPEED", "Junk one.mkv=9,Junk two.mkv=9")]);
+    for file in files {
+        std::fs::write(run.file(file), &whole).expect("a video");
+        copy.ok(&["media", "add", &run.file(file).to_string_lossy()]);
+    }
+    bin_read(&run);
+    for file in files {
+        // (Looked at while it is whole: what the bin says of it from here on is that it failed.)
+        wait_for_log(&run, 0, &format!("{file} plays"), Duration::from_secs(40));
+    }
+    copy.ok(&["media-playlist", "new", "Alone"]);
+    copy.ok(&["media-playlist", "add", "junk one", "to", "Alone"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "media", "Junk two.mkv"]);
+    for (file, what) in files.into_iter().zip([["media-playlist", "Alone"], ["media", "junk two"]]) {
+        let path = run.file(file);
+        replace_file(&run, &path, b"not a video at all");
+        copy.ok(&["announce", what[0], what[1]]);
+        let marked = || copy.ok(&["media"]).text.contains(&format!("{file} ("));
+        wait_until(&run, "the bin saying that it failed", Duration::from_secs(30), marked);
+        copy.refused(&["media", "show", file], file);
+        // (Asked for, it is tried again, and fails again. Its playlist has looked at it by then too.)
+        std::thread::sleep(Duration::from_secs(10));
+        wait_until(&run, "it failing again", Duration::from_secs(30), marked);
+        let up = copy.status();
+        assert!(up["announcements"].as_str().is_some_and(|up| up.contains(file)), "it stays: {up}{}", run.context());
+        assert!(up["media"].is_null(), "it isn't put behind the words: {up}{}", run.context());
+        replace_file(&run, &path, &whole);
+        if what[0] == "media" {
+            // As a click on its tile does: it is up there already, but failed, so it is tried anew.
+            copy.ok(&["playlist", "go", "1", "1"]);
+        }
+        wait_until(&run, "it playing", Duration::from_secs(40), || {
+            copy.sp(&["video", "status", "--layer", "announcements"]).data["position"].as_f64() > Some(0.0)
+        });
+        // (Checked anew as it is tried anew: the check may answer after its first picture.)
+        wait_until(&run, "nothing being wrong with it", Duration::from_secs(15), || !marked());
+        copy.ok(&["clear", "announcements"]);
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// A video that needs longer to its first picture than one is waited for (10 s) isn't passed over in
+/// silence: on either layer, a media playlist that goes on from it says so, naming it, once.
+#[test]
+fn a_video_too_slow_to_start_is_named_as_a_playlist_goes_on_from_it_on_either_layer() {
+    let name = "a_video_too_slow_to_start_is_named_as_a_playlist_goes_on_from_it_on_either_layer";
+    let Some(run) = Run::new(name) else { return };
+    let Some(made) = video_for_ffmpeg(&run, name) else { return };
+    let (slow, picture) = (run.file("Slow.mkv"), run.file("Blue.png"));
+    std::fs::copy(&made, &slow).expect("the slow video");
+    write_png(&picture, [30, 90, 200]);
+    // Testing aid: FFmpeg held back 15 s for a file whose name says Slow.
+    let copy = run.start(&[("SOFTPRESENTER_VIDEO_OPEN_SLOW", "15000@Slow")]);
+    copy.ok(&["media", "add", &slow.to_string_lossy(), &picture.to_string_lossy()]);
+    bin_read(&run);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "slow", "blue", "to", "Loop"]);
+    copy.ok(&["announce", "media-playlist", "Loop"]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    let said = "Slow.mkv: this video hasn\u{2019}t started after 10 seconds, so the media playlist \
+                \u{201c}Loop\u{201d} goes on to its next item.";
+    for (layer, area, next) in
+        [("media", "[video]", "Blue.png"), ("announcements", "[announcements]", "Loop (Blue.png)")]
+    {
+        wait_until(&run, layer, Duration::from_secs(25), || copy.status()[layer] == next);
+        let gone_on = |line: &str| line.contains(area) && line.contains("no picture of Slow.mkv came in");
+        assert!(run.log().lines().any(gone_on), "{layer}: the log says why{}", run.context());
+    }
+    assert_eq!(not_started_notices(&copy), [said], "{}", run.context());
+    let listed = copy.ok(&["media"]).text;
+    assert!(!listed.contains("Slow.mkv ("), "slow isn't broken: {listed}{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// Two media playlists with one video that never starts, one on each layer: what is said of it for the
+/// one stays while the other says its own, round after round, and goes once that playlist is deleted.
+#[test]
+fn a_video_skipped_by_a_playlist_on_each_layer_is_named_once_for_each_of_them() {
+    let name = "a_video_skipped_by_a_playlist_on_each_layer_is_named_once_for_each_of_them";
+    let Some(run) = Run::new(name) else { return };
+    let Some(made) = video_for_ffmpeg(&run, name) else { return };
+    let (stuck, picture) = (run.file("Stuck.mkv"), run.file("Blue.png"));
+    std::fs::copy(&made, &stuck).expect("the video that never starts");
+    write_png(&picture, [30, 90, 200]);
+    // Testing aids: FFmpeg held back ten minutes for a file whose name says Stuck, and the most
+    // a video's first picture is waited for 1 s, not 10.
+    let copy = run.start(&[("SOFTPRESENTER_VIDEO_OPEN_SLOW", "600000@Stuck"), ("SOFTPRESENTER_VIDEO_WAIT", "1000")]);
+    copy.ok(&["media", "add", &stuck.to_string_lossy(), &picture.to_string_lossy()]);
+    bin_read(&run);
+    for list in ["Foyer", "Loop"] {
+        copy.ok(&["media-playlist", "new", list]);
+        copy.ok(&["media-playlist", "add", "stuck", "blue", "to", list]);
+    }
+    copy.ok(&["announce", "media-playlist", "Foyer"]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    let turns = |list: &str| run.log().matches(&format!("the media playlist {list} goes on to its next item")).count();
+    wait_until(&run, "each playlist going on from it", Duration::from_secs(60), || {
+        ["Foyer", "Loop"].into_iter().all(|list| turns(list) >= 1)
+    });
+    copy.ok(&["notices", "seen"]);
+    let before = ["Foyer", "Loop"].map(turns);
+    wait_until(&run, "each coming to it again", Duration::from_secs(90), || {
+        ["Foyer", "Loop"].map(turns).into_iter().zip(before).all(|(now, before)| now > before)
+    });
+    let listed = copy.ok(&["notices"]).data;
+    let about = |list: &str| -> Vec<Value> {
+        let of_it = |notice: &&Value| {
+            let text = notice["text"].as_str().unwrap_or_default();
+            text.starts_with("Stuck.mkv: ") && text.contains(&format!("\u{201c}{list}\u{201d}"))
+        };
+        listed.as_array().into_iter().flatten().filter(of_it).cloned().collect()
+    };
+    for list in ["Foyer", "Loop"] {
+        let about = about(list);
+        assert_eq!(about.len(), 1, "{list}: said once: {listed}{}", run.context());
+        assert_eq!(about[0]["seen"], true, "{list}: not raised again as new: {listed}{}", run.context());
+    }
+    copy.ok(&["media-playlist", "delete", "Foyer", "--yes"]);
+    wait_until(&run, "what was said of the deleted one gone", Duration::from_secs(15), || {
+        let said = not_started_notices(&copy);
+        said.len() == 1 && said[0].contains("\u{201c}Loop\u{201d}")
+    });
+    copy.quit().assert_clean(&run);
+}
+
+/// A video that a Mac's own player is given up on for, late, plays with FFmpeg in an announcements
+/// playlist too: its first picture is waited for anew (the wait was over already, and the playlist went
+/// on from it every round).
+#[cfg(target_os = "macos")]
+#[test]
+fn an_announcement_loop_stays_on_a_video_ffmpeg_takes_over_late() {
+    let name = "an_announcement_loop_stays_on_a_video_ffmpeg_takes_over_late";
+    let Some(run) = Run::new(name) else { return };
+    let video = run.file("Undecodable.mov");
+    let bars = ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=30", "-pix_fmt", "yuv420p", "-c:v", "ffv1"];
+    if !made_with_ffmpeg(name, &video, &bars) {
+        return;
+    }
+    let picture = run.file("Blue.png");
+    write_png(&picture, [30, 90, 200]);
+    // Testing aids: the system says it can play it; each player opens it 1 s late, so FFmpeg's has no
+    // picture at the first look.
+    let copy = run.start(&[("SOFTPRESENTER_SYSTEM_SAYS_PLAYS", "1"), ("SOFTPRESENTER_VIDEO_OPEN_SLOW", "1000")]);
+    copy.ok(&["media", "add", &video.to_string_lossy(), &picture.to_string_lossy()]);
+    bin_read(&run);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "undecodable", "blue", "to", "Loop"]);
+    copy.ok(&["announce", "media-playlist", "Loop"]);
+    wait_for_log(&run, 0, "playing the video Undecodable.mov with FFmpeg", Duration::from_secs(30));
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(copy.status()["announcements"], "Loop (Undecodable.mov)", "it stays{}", run.context());
+    let position = copy.ok(&["video", "status", "--layer", "announcements"]).data["position"].as_f64();
+    assert!(position > Some(1.0), "and plays: {position:?}{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A video on the Announcements layer whose still can't be read (its file went meanwhile) plays on there,
+/// by itself and from a media playlist (it was taken off as its item was marked).
+/// (Not on Windows, which doesn't let a file go that is being played.)
+#[cfg(not(windows))]
+#[test]
+fn an_announcements_video_plays_on_when_its_still_cant_be_read() {
+    let name = "an_announcements_video_plays_on_when_its_still_cant_be_read";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Slow grey.mkv", 60) else { return };
+    let whole = std::fs::read(&video).expect("the video");
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    bin_read(&run);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "slow grey", "to", "Loop"]);
+    copy.quit().assert_clean(&run);
+    for (what, shown) in
+        [(["media", "Slow grey"], "Slow grey.mkv"), (["media-playlist", "Loop"], "Loop (Slow grey.mkv)")]
+    {
+        std::fs::write(&video, &whole).expect("the video");
+        // Testing aid: the bin's readers take 20 s for its still.
+        let from = run.log().len();
+        let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "20000:Slow")]);
+        copy.ok(&["announce", what[0], what[1]]);
+        let place =
+            || copy.sp(&["video", "status", "--layer", "announcements"]).data["position"].as_f64().unwrap_or(0.0);
+        wait_until(&run, "it playing", Duration::from_secs(18), || place() > 0.2);
+        std::fs::remove_file(&video).expect("the video's file");
+        wait_for_log(&run, from, "read the bin's", Duration::from_secs(60));
+        let before = place();
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(copy.status()["announcements"], shown, "it stays{}", run.context());
+        assert!(place() > before + 1.0, "and plays on from {before}{}", run.context());
+        copy.quit().assert_clean(&run);
+    }
 }
 
 /// A video in a MOV that the system has no decoder for (it says it is ready, reports no failure, its
@@ -4894,6 +5650,101 @@ fn a_video_that_cant_play_in_a_followed_folder_is_told_of() {
     wait_until(&run, "the notice", Duration::from_secs(40), || {
         notices_said(&copy).iter().any(|text| text.contains("Broken.mp4: it can't be played"))
     });
+    copy.quit().assert_clean(&run);
+}
+
+/// A file of a followed folder that is away for a moment, or whose tile is deleted while the folder still
+/// has it, is back in the media playlist it was also put in by hand, with its own time there. So is one
+/// that was added to the bin by hand too.
+#[test]
+fn a_followed_folders_file_that_comes_back_has_its_place_in_another_media_playlist() {
+    let name = "a_followed_folders_file_that_comes_back_has_its_place_in_another_media_playlist";
+    let Some(run) = Run::new(name) else { return };
+    let folder = run.file("Loops");
+    std::fs::create_dir_all(&folder).expect("the folder");
+    let (blue, away) = (folder.join("Blue.png"), run.file("Away.png"));
+    write_png(&blue, [30, 90, 200]);
+    for file in ["Red.png", "Green.png"] {
+        write_png(&run.file(file), [200, 40, 30]);
+    }
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &run.file("Red.png").to_string_lossy(), &run.file("Green.png").to_string_lossy()]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "follow", "Loop", &folder.to_string_lossy()]);
+    let in_bin = || copy.ok(&["media"]).data.to_string().contains("Blue.png");
+    wait_until(&run, "the folder's file", Duration::from_secs(40), in_bin);
+    copy.ok(&["media-playlist", "new", "Walk-in"]);
+    copy.ok(&["media-playlist", "add", "Red.png", "to", "Walk-in"]);
+    copy.ok(&["media-playlist", "add", "Blue.png", "to", "Walk-in"]);
+    copy.ok(&["media-playlist", "add", "Green.png", "to", "Walk-in"]);
+    copy.ok(&["media-playlist", "item-seconds", "Blue.png", "in", "Walk-in", "5"]);
+    let has_its_place = || {
+        let listed = copy.ok(&["media-playlist", "items", "Walk-in"]);
+        assert_eq!(names_in(&listed), ["Red.png", "Blue.png", "Green.png"], "{}", run.context());
+        assert_eq!(listed.data["items"][1]["seconds"], 5, "{}", listed.data);
+    };
+    has_its_place();
+    let listed = || names_in(&copy.ok(&["media-playlist", "items", "Loop"]));
+    std::fs::rename(&blue, &away).expect("the file taken away");
+    wait_until(&run, "it to leave its folder's playlist", Duration::from_secs(40), || listed().is_empty());
+    std::fs::rename(&away, &blue).expect("the file put back");
+    wait_until(&run, "it to be there again", Duration::from_secs(40), || listed() == ["Blue.png"]);
+    has_its_place();
+    copy.ok(&["media", "delete", "Blue.png", "--yes"]);
+    wait_until(&run, "the folder to bring it back", Duration::from_secs(40), in_bin);
+    has_its_place();
+    // In the bin already, it counts as added by hand from here on.
+    let again = copy.sp(&["media", "add", &blue.to_string_lossy()]);
+    assert!(again.text.contains("already in the media bin"), "{}", again.text);
+    copy.ok(&["media", "delete", "Blue.png", "--yes"]);
+    wait_until(&run, "the folder to bring it back again", Duration::from_secs(40), in_bin);
+    has_its_place();
+    copy.quit().assert_clean(&run);
+}
+
+/// A media playlist keeps the places of files that aren't in the bin as the app opens: one of a followed
+/// folder on a share that is empty just then, and one deleted with an earlier build, are in their places when
+/// they come back. Only a file sent from a page isn't: it is another one, of the name a deleted one had.
+#[test]
+fn a_media_playlist_opened_while_a_share_is_empty_keeps_its_places() {
+    let Some(run) = Run::new("a_media_playlist_opened_while_a_share_is_empty_keeps_its_places") else { return };
+    let (folder, uploads) = (run.file("Loops"), run.data.join("Media").join("Uploads"));
+    for folder in [&folder, &uploads] {
+        std::fs::create_dir_all(folder).expect("a folder");
+    }
+    let (red, green, back) = (run.file("Red.png"), run.file("Green.png"), run.file("Back.png"));
+    let (blue, away, sent) = (folder.join("Blue.png"), run.file("Away.png"), uploads.join("Sent.png"));
+    for path in [&red, &green, &back, &away, &sent] {
+        write_png(path, [90, 160, 60]);
+    }
+    let list = serde_json::json!({
+        "entries": [{ "path": red }, { "path": green }],
+        "playlists": [
+            { "id": "3c1d6a52-8f0b-4b8e-9c7a-2f1e5d4c3b2b", "name": "Loop", "files": [], "folder": folder },
+            {
+                "id": "3c1d6a52-8f0b-4b8e-9c7a-2f1e5d4c3b2c",
+                "name": "Walk-in",
+                "files": [red, blue, sent, back, green],
+                "own": [{ "file": blue, "seconds": 5 }],
+            },
+        ],
+    });
+    std::fs::write(run.data.join("media.json"), list.to_string()).expect("the media bin's file");
+    let copy = run.start(&[]);
+    let items = || copy.ok(&["media-playlist", "items", "Walk-in"]);
+    assert_eq!(names_in(&items()), ["Red.png", "Green.png"], "{}", run.context());
+    // The share is back.
+    std::fs::rename(&away, &blue).expect("the folder's file");
+    let in_bin = || copy.ok(&["media"]).data.to_string().contains("Blue.png");
+    wait_until(&run, "the folder's file", Duration::from_secs(40), in_bin);
+    let listed = items();
+    assert_eq!(names_in(&listed), ["Red.png", "Blue.png", "Green.png"], "{}", run.context());
+    assert_eq!(listed.data["items"][1]["seconds"], 5, "{}", listed.data);
+    copy.ok(&["media", "add", &back.to_string_lossy()]);
+    assert_eq!(names_in(&items()), ["Red.png", "Blue.png", "Back.png", "Green.png"], "{}", run.context());
+    copy.ok(&["media", "add", &sent.to_string_lossy()]);
+    assert!(copy.ok(&["media"]).data.to_string().contains("Sent.png"), "{}", run.context());
+    assert_eq!(names_in(&items()), ["Red.png", "Blue.png", "Back.png", "Green.png"], "{}", run.context());
     copy.quit().assert_clean(&run);
 }
 
@@ -6111,6 +6962,13 @@ fn an_announcement_refused_leaves_the_one_playing_and_a_clear_takes_it_off() {
         playing("a macro's step");
         copy.ok(clear);
         assert!(copy.status()["announcements"].is_null(), "{clear:?}: {}", copy.status());
+    }
+    // A macro says which step can't be shown and why, each time it is run.
+    for _ in 0..2 {
+        let ran = copy.ok(&["macro", "run", "Picture"]);
+        let nothing = &ran.data["did_nothing"][0];
+        assert_eq!(nothing["step"], 1, "{}", ran.text);
+        assert!(nothing["why"].as_str().is_some_and(|why| why.contains("isn't on this computer")), "{}", ran.text);
     }
     // Refused again while it plays, itself: said, and it isn't said to play anew.
     copy.ok(&["announce", "Notices"]);
@@ -9873,6 +10731,35 @@ fn ndi_lines(log: &str, name: &str) -> Vec<(u32, u32, u32, Option<f64>)> {
         .collect()
 }
 
+/// A screen's window is late with its next picture as the words are cleared, and the window
+/// system then gives up on that picture (after a second, as it does). Nothing else changes
+/// after, so unless the window is asked again the slide stays on the screen after the Clear.
+#[test]
+fn a_window_whose_late_picture_never_came_is_asked_again() {
+    let name = "a_window_whose_late_picture_never_came_is_asked_again";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_HOLD_WINDOW_PICTURE", "1000@6:none")]);
+    let file = run.file("Hill Road.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "Morning light on the hill")])).expect("the song's file");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    // With no fade, whose next step would ask in any case.
+    copy.ok(&["settings", "set", "transition=cut"]);
+    copy.ok(&["go", "Hill Road"]);
+    std::thread::sleep(Duration::from_secs(8));
+    let from = run.log().len();
+    copy.ok(&["clear", "slide"]);
+    std::thread::sleep(Duration::from_secs(5));
+    let quitted = copy.quit();
+    let after = quitted.log.get(from..).unwrap_or_default();
+    assert!(after.contains("was not given its next picture"), "the window was not late{}", run.context());
+    assert!(
+        after.contains("a window is asked for a picture after the one that never came"),
+        "nobody asked again: the slide stays on the screen{}",
+        run.context()
+    );
+    quitted.assert_clean(&run);
+}
+
 /// The fades a copy's `go` and `next` began, from its log, in order: how many of each one's
 /// pictures went to NDI by the screens' own count, `None` for one that didn't end whole (no "A
 /// Dissolve fade of" line before the next began); and whether a screen's window was uncovered
@@ -10453,6 +11340,83 @@ fn slides_changed_over_a_playing_video_dissolve_from_their_textures() {
                 assert!(fade.contains(" of its pictures went to NDI"), "{fade}{}", run.context());
             }
         }
+    }
+}
+
+/// A slide changed over a playing video is laid out once for each place that shows it, the window,
+/// the live preview and an NDI picture, whether it cuts or dissolves. It was laid out twice: whole, and again as
+/// the part kept over the video (in a cut, for the video's next picture). While that went on no
+/// picture of the video was shown.
+#[test]
+fn a_slide_changed_over_a_playing_video_is_laid_out_once_for_each_place() {
+    let name = "a_slide_changed_over_a_playing_video_is_laid_out_once_for_each_place";
+    let Some(run) = Run::new(name) else { return };
+    let Some(ffmpeg) = sp_video::ffmpeg_program() else {
+        say_skipped(name, "FFmpeg isn't on this computer");
+        return;
+    };
+    let video = run.file("Moving.mkv");
+    let made = Command::new(ffmpeg)
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=40", "-c:v", "ffv1"])
+        .arg(&video)
+        .stdin(Stdio::null())
+        .status();
+    if !made.is_ok_and(|status| status.success()) {
+        say_skipped(name, "this computer's FFmpeg can't make a test video");
+        return;
+    }
+    let words = song_text(&[
+        ("Verse 1", "Morning light on the hill"),
+        ("Verse 2", "We walk the quiet road"),
+        ("Verse 3", "Evening comes with gentle rain"),
+        ("Verse 4", "Night falls soft on the town"),
+        ("Verse 5", "A lamp is lit in every home"),
+    ]);
+    let file = run.file("Hill Road.txt");
+    std::fs::write(&file, words).expect("the song's file");
+    // (Where slides are painted on the processor, a cut in a window is still painted whole first.)
+    let trace = [("SOFTPRESENTER_TRACE_LIVE", "1"), ("SOFTPRESENTER_SLIDE_PAINTER", "gpu")];
+    let ndi = [("SOFTPRESENTER_PRETEND_NDI", "2"), ("SOFTPRESENTER_NDI", "Stream")];
+    // (A cut's NDI picture that finds the one before still on its way back is drawn after it, whole:
+    // only the dissolves are counted with NDI on.)
+    for (at, (look, on_ndi)) in
+        [("cut", false), ("dissolve:0.4", false), ("dissolve:0.4", true)].into_iter().enumerate()
+    {
+        let switches: Vec<_> = trace.into_iter().chain(ndi.into_iter().filter(|_| on_ndi)).collect();
+        let copy = run.start(&switches);
+        if draws_in_software(&copy) {
+            say_skipped(name, "this computer draws in software, too slowly for a fade's pictures");
+            copy.quit().assert_clean(&run);
+            return;
+        }
+        if at == 0 {
+            copy.ok(&["song", "import", &file.to_string_lossy()]);
+            copy.ok(&["media", "add", &video.to_string_lossy()]);
+        }
+        copy.ok(&["settings", "set", "transition=cut"]);
+        copy.ok(&["media", "show", "Moving.mkv"]);
+        std::thread::sleep(Duration::from_millis(2500));
+        copy.ok(&["go", "Hill Road"]);
+        std::thread::sleep(Duration::from_millis(1500));
+        copy.ok(&["settings", "set", &format!("transition={look}")]);
+        std::thread::sleep(Duration::from_millis(500));
+        for _ in 0..2 {
+            let from = run.log().len();
+            copy.ok(&["next"]);
+            std::thread::sleep(Duration::from_millis(1500));
+            let log = run.log();
+            let laid =
+                |line: &str| line.split_once("was laid out (")?.1.split_once(')').map(|(size, _)| size.to_owned());
+            let mut sizes: Vec<String> = log.get(from..).unwrap_or_default().lines().filter_map(laid).collect();
+            sizes.sort_unstable();
+            say(&format!("{look}, on NDI {on_ndi}: laid out for {sizes:?}"));
+            let mut places = sizes.clone();
+            places.dedup();
+            assert!(places.len() >= 2, "the window and the live preview: {sizes:?}{}", run.context());
+            assert!(!on_ndi || places.iter().any(|size| size == "1920 x 1080"), "NDI's: {sizes:?}{}", run.context());
+            assert_eq!(sizes, places, "{look}: each once{}", run.context());
+        }
+        copy.quit().assert_clean(&run);
     }
 }
 
@@ -11292,6 +12256,191 @@ fn slides_painted_on_their_own_thread_end_on_the_slide_asked_for() {
     assert_clean_but_for_panics(&copy.quit(), &run, 0);
 }
 
+/// What the log says of each new picture handed to the screens, from a place in it on, in a copy
+/// started with `SOFTPRESENTER_TRACE_LIVE` whose slides are painted on the thread for it.
+fn new_pictures_handed(run: &Run, from: usize) -> Vec<String> {
+    let log = run.log();
+    let since = log.get(from..).unwrap_or_default();
+    since.lines().filter(|line| line.contains("A new picture was handed to the screens")).map(str::to_owned).collect()
+}
+
+/// Opens an item of the playlist in front (from 1) as a click on its row does.
+fn open_a_row(copy: &Copy<'_>, click: &std::path::Path, item: usize) {
+    std::fs::write(click, (item - 1).to_string()).expect("the click");
+    copy.wait_for("the item to be opened", Duration::from_secs(20), |status| {
+        status["playlist"]["item"] == item && !click.exists()
+    });
+}
+
+/// Opens an item of the playlist in front (from 1) as a click on its row does, with nothing on
+/// screen, and waits until the slide painter is quiet. Nothing goes to the screens meanwhile.
+fn open_and_wait_for_the_painter(run: &Run, copy: &Copy<'_>, click: &std::path::Path, item: usize) {
+    let from = run.log().len();
+    open_a_row(copy, click, item);
+    wait_for_the_painter(run);
+    assert_eq!(copy.live(), None, "opening puts nothing on");
+    assert_eq!(new_pictures_handed(run, from), Vec::<String>::new(), "nothing went to the screens{}", run.context());
+}
+
+/// Waits until the slide painter has painted nothing for a second.
+fn wait_for_the_painter(run: &Run) {
+    let count = || run.log().matches("The slide painter has painted").count();
+    let mut seen = (count(), Instant::now());
+    while seen.1.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(50));
+        if count() != seen.0 {
+            seen = (count(), Instant::now());
+        }
+    }
+}
+
+/// Presses Next with nothing on screen and asserts that the slide's pictures were there already.
+fn next_finds_its_pictures(run: &Run, copy: &Copy<'_>, slide: (&str, u64)) {
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    assert_eq!(copy.live(), Some((slide.0.to_owned(), slide.1)));
+    wait_for_log(run, from, "A new picture was handed to the screens", Duration::from_secs(20));
+    let handed = new_pictures_handed(run, from);
+    say(&format!("{slide:?}: {}", handed[0]));
+    assert!(handed[0].contains("its pictures were painted before"), "{slide:?}: {handed:?}{}", run.context());
+}
+
+/// Where slides are painted on the processor, the slide Next puts on an empty screen is painted
+/// before Next is pressed: a song's or a passage's first when its item is opened, and the next one
+/// after a clear. Before, it was painted only after the press.
+#[test]
+fn a_slide_brought_up_from_an_empty_screen_was_painted_before_next_was_pressed() {
+    let name = "a_slide_brought_up_from_an_empty_screen_was_painted_before_next_was_pressed";
+    let Some(run) = Run::new(name) else { return };
+    let click = run.file("Open this item");
+    let more = [
+        ON_THE_PROCESSOR,
+        ("SOFTPRESENTER_TRACE_LIVE", "1"),
+        ("SOFTPRESENTER_OPEN_ITEM_WHEN", &click.to_string_lossy()),
+    ];
+    let copy = copy_whose_screens_panic(&run, "", &more);
+    a_reading_among_songs(&run, &copy);
+    // (Cleared, and the clear's own picture gone to the screens.)
+    let clear = || {
+        copy.ok(&["clear", "all"]);
+        wait_for_the_painter(&run);
+    };
+    clear();
+    let next = |slide| next_finds_its_pictures(&run, &copy, slide);
+    // A song whose first slide was never shown.
+    open_and_wait_for_the_painter(&run, &copy, &click, 3);
+    next(("Beta", 1));
+    // Cleared: Next goes on with the slide after it, painted while this one was on screen.
+    clear();
+    next(("Beta", 2));
+    // A passage of the playlist, whose slides are made as it is opened.
+    clear();
+    open_and_wait_for_the_painter(&run, &copy, &click, 2);
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    wait_for_log(&run, from, "A new picture was handed to the screens", Duration::from_secs(20));
+    let handed = new_pictures_handed(&run, from);
+    assert!(handed[0].contains("its pictures were painted before"), "the passage: {handed:?}{}", run.context());
+    assert_clean_but_for_panics(&copy.quit(), &run, 0);
+}
+
+/// A slide whose picture can't even be built, painted ahead for an empty screen: the screens start
+/// again, and it is not painted ahead a second time. However many such are opened, the screens
+/// never stop drawing (a third panic with nothing on screen would stop them), and a picture
+/// that is on stays on: the next slide goes on, on every output.
+#[test]
+fn panics_painting_ahead_for_an_empty_screen_never_stop_the_screens() {
+    let name = "panics_painting_ahead_for_an_empty_screen_never_stop_the_screens";
+    let Some(run) = Run::new(name) else { return };
+    let click = run.file("Open this item");
+    let more = [ON_THE_PROCESSOR, ("SOFTPRESENTER_OPEN_ITEM_WHEN", &click.to_string_lossy())];
+    let copy = copy_whose_screens_panic(&run, "ahead:4@1", &more);
+    let (nothing, first) = first_slide_goes_on(&run, &copy);
+    a_reading_among_songs(&run, &copy);
+    copy.ok(&["continuous", "on"]);
+    let restarted = "the slide it was painting ahead is painted when it is shown";
+    let panics = || run.log().matches(restarted).count();
+    let until = |count: usize| {
+        let began = Instant::now();
+        while panics() < count {
+            assert!(began.elapsed() < Duration::from_secs(30), "{} of {count} panics{}", panics(), run.context());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    copy.ok(&["clear", "all"]);
+    until(1);
+    let from = run.log().len();
+    let file = run.file("blue.png");
+    write_png(&file, [30, 90, 200]);
+    copy.ok(&["media", "add", &file.to_string_lossy()]);
+    copy.ok(&["media", "show", "blue"]);
+    let picture = sent_leaves(&run, from, &nothing, "the picture");
+    let from = run.log().len();
+    for (count, item) in [(2, 3), (3, 2), (4, 3)] {
+        open_a_row(&copy, &click, item);
+        until(count);
+    }
+    sent_comes_to(&run, from, &picture, "the picture, still on");
+    assert_eq!(panics(), 4);
+    copy.ok(&["clear", "all"]);
+    let from = run.log().len();
+    copy.ok(&["go", "Brighter"]);
+    sent_comes_to(&run, from, &first, "the slide shown after");
+    assert!(!run.log().contains("are not started again"), "the screens stopped drawing{}", run.context());
+    assert_clean_but_for_panics(&copy.quit(), &run, 4);
+}
+
+/// A slide painted ahead is never shown for what it was: its words, then its theme, changed while
+/// nothing is on screen, Next shows it as it is now, on NDI and DeckLink too, which are sent
+/// nothing until then; and what was changed was painted ahead again.
+#[test]
+fn a_slide_changed_after_it_was_painted_ahead_goes_on_as_it_is_now() {
+    let name = "a_slide_changed_after_it_was_painted_ahead_goes_on_as_it_is_now";
+    let Some(run) = Run::new(name) else { return };
+    let click = run.file("Open this item");
+    let more = [
+        ON_THE_PROCESSOR,
+        ("SOFTPRESENTER_TRACE_LIVE", "1"),
+        ("SOFTPRESENTER_OPEN_ITEM_WHEN", &click.to_string_lossy()),
+    ];
+    let copy = copy_whose_screens_panic(&run, "", &more);
+    let (nothing, dim) = first_slide_goes_on(&run, &copy);
+    let from = run.log().len();
+    copy.ok(&["clear", "all"]);
+    sent_comes_to(&run, from, &nothing, "cleared");
+    copy.ok(&["theme", "duplicate", "Built-in", "as", "Evening"]);
+    copy.ok(&["theme", "main", "Evening"]);
+    copy.ok(&["song", "new", "Dawn", "--words", "I\n\nMMMMMM\nMMMMMM\nMMMMMM"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.ok(&["playlist", "add", "Brighter", "to", "Sunday"]);
+    copy.ok(&["playlist", "add", "Dawn", "to", "Sunday"]);
+    open_and_wait_for_the_painter(&run, &copy, &click, 2);
+    // The words.
+    let from = run.log().len();
+    copy.ok(&["slide", "text", "Dawn", "1", "MMMMM\nMMMMM\nMMMMM"]);
+    wait_for_the_painter(&run);
+    assert!(new_pictures_handed(&run, from).is_empty(), "a change shows nothing{}", run.context());
+    let shown = run.log().len();
+    next_finds_its_pictures(&run, &copy, ("Dawn", 1));
+    let bright = sent_leaves(&run, shown, &nothing, "the slide with its new words");
+    for (id, mean) in &bright {
+        assert!(mean - dim[id] > 1.0, "the words before went on {id}: {dim:?} {bright:?}{}", run.context());
+    }
+    // The theme: smaller letters, so a darker picture of the second slide, with the same words.
+    copy.ok(&["clear", "all"]);
+    wait_for_the_painter(&run);
+    copy.ok(&["theme", "box", "Evening", "One language", "main", "size=30"]);
+    wait_for_the_painter(&run);
+    let shown = run.log().len();
+    next_finds_its_pictures(&run, &copy, ("Dawn", 2));
+    let small = sent_leaves(&run, shown, &nothing, "the slide in its new theme");
+    for (id, mean) in &small {
+        assert!(bright[id] - mean > 1.0, "the theme before went on {id}: {bright:?} {small:?}{}", run.context());
+    }
+    assert_clean_but_for_panics(&copy.quit(), &run, 0);
+}
+
 #[test]
 fn the_screens_start_again_after_a_panic_in_a_drawing() {
     the_screens_start_again_after_a_panic("the_screens_start_again_after_a_panic_in_a_drawing", "draw", false, false);
@@ -11835,6 +12984,37 @@ fn the_screens_that_cannot_start_again_keep_their_outputs() {
     assert_held_and_quit(copy, &run, at, 2);
 }
 
+/// The output's end is told at once in the Edit view too, where nothing has the window drawn: the
+/// screens' thread waking the app is enough. It is said once, and not again once the person has
+/// cleared it. (The log is read, not `sp notices`: a command may have the window drawn.)
+#[test]
+fn the_output_stopping_is_told_at_once_while_the_edit_view_rests() {
+    let Some(run) = Run::new("the_output_stopping_is_told_at_once_while_the_edit_view_rests") else { return };
+    // The screens' thread gives up three seconds after the second slide: the window rests by then.
+    let copy = copy_whose_screens_panic(&run, "draw@2;slow-restart;restart", &[]);
+    copy.ok(&["go", "Brighter"]);
+    copy.ok(&["view", "edit"]);
+    // `redo` takes the Edit view's step while it is open, and changes nothing either way here.
+    let editing = || copy.sp(&["redo"]).text.contains("Edit view");
+    let began = Instant::now();
+    while !editing() {
+        assert!(began.elapsed() < Duration::from_secs(20), "the Edit view never opened{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!run.log().contains("[crash]"), "the screens panicked before the second slide{}", run.context());
+    copy.ok(&["next"]);
+    assert!(editing(), "the Edit view is still open{}", run.context());
+    let stopped = "The output has stopped. Restart SoftPresenter to bring it back.";
+    let gave_up = wait_for_log(&run, 0, "could not be started again", Duration::from_secs(60));
+    wait_for_log(&run, gave_up, stopped, Duration::from_secs(5));
+    copy.ok(&["notices", "clear"]);
+    copy.ok(&["previous"]);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!copy.ok(&["notices"]).text.contains(stopped), "cleared, it came back{}", run.context());
+    assert_eq!(run.log().matches(stopped).count(), 1, "said once{}", run.context());
+    assert_clean_but_for_panics(&copy.quit(), &run, 2);
+}
+
 /// A panic as the screens' thread is told the app is closing: the message was taken, so a thread
 /// started again would wait for good, and the app with it. It is not started again; the NDI
 /// source is still stopped before the program goes, and the copy quits in its usual time.
@@ -12362,6 +13542,7 @@ fn import_files_join_the_listed_library_and_one_undo_removes_them() {
     std::fs::write(run.file("Imported lyrics.txt"), "[Verse 1]\nWords for a second import")
         .expect("the replacement text file");
     copy.ok(&["menu", "Import"]);
+    wait_for(&run, "the second import is in", &|| titles().len() == 3);
     assert_eq!(titles(), ["Imported lyrics", "Imported chords", "Imported lyrics"]);
     copy.ok(&["undo"]);
     assert_eq!(titles(), ["Imported lyrics", "Imported chords"]);
@@ -13502,6 +14683,17 @@ fn a_song_pack_with_a_broken_picture_comes_in_and_names_it() {
     }
     let status = copy.status();
     assert!(status.to_string().contains("A light upon the water"), "{status}");
+    // Its file is found to be cut short as well, a little later: its line says so, and no second notice.
+    let cut = || copy.ok(&["media"]).text.contains("Broken.png (Looks cut off)");
+    wait_until(&run, "the broken picture found to be cut short", Duration::from_secs(40), cut);
+    let told = || {
+        let kept = std::fs::read(run.data.join("video-checks.json")).unwrap_or_default();
+        let kept: Value = serde_json::from_slice(&kept).unwrap_or_default();
+        kept["videos"].as_array().is_some_and(|all| all.iter().any(|one| one["told"] == serde_json::json!(["cut"])))
+    };
+    wait_until(&run, "that told to the window", Duration::from_secs(10), told);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(named().len(), 1, "{:?}", named());
     copy.quit().assert_clean(&run);
 }
 
@@ -13591,11 +14783,12 @@ fn songs_a_pack_replaces_are_copied_first() {
     copy.ok(&["song", "import", &pack, "--replace"]);
     assert_eq!(backups().len(), 2);
     assert_eq!(copied(&made[0]), kept);
+    // Read again while there is one song of that name.
+    copy.ok(&["song", "reload", "Lantern", "--now"]);
     // Skipped or kept beside, nothing is gone over, and no copy is made.
     copy.ok(&["song", "import", &pack]);
     copy.ok(&["song", "import", &pack, "--keep-both"]);
     assert_eq!(backups().len(), 2);
-    copy.ok(&["song", "reload", "Lantern", "--now"]);
     // The copies are never taken for songs: not when the songs are read again, nor at a start.
     let listed = |copy: &Copy<'_>| {
         let mut all = titles(copy);
@@ -13707,7 +14900,7 @@ fn songs_changed_outside_are_copied_as_the_app_has_them_before_a_pack_replaces_t
         copy.ok(&["song", "words", title, &format!("[Verse 1]\n{title} at church")]);
     }
     let file_of = |words: &str| {
-        let files = std::fs::read_dir(run.data.join("Songs")).expect("the songs").flatten();
+        let files = std::fs::read_dir(run.data.join("Songs")).into_iter().flatten().flatten();
         files.map(|entry| entry.path()).find(|path| std::fs::read_to_string(path).is_ok_and(|t| t.contains(words)))
     };
     for title in songs {
@@ -13843,7 +15036,7 @@ fn a_song_changed_after_it_was_copied_is_not_gone_over_by_a_pack() {
         copy.ok(&["song", "words", title, &format!("[Verse 1]\n{title} at church")]);
     }
     let file_of = |words: &str| {
-        let files = std::fs::read_dir(run.data.join("Songs")).expect("the songs").flatten();
+        let files = std::fs::read_dir(run.data.join("Songs")).into_iter().flatten().flatten();
         files.map(|entry| entry.path()).find(|path| std::fs::read_to_string(path).is_ok_and(|t| t.contains(words)))
     };
     for title in songs {
@@ -13943,6 +15136,99 @@ fn five_hundred_songs_replaced_by_a_pack_timed() {
     for line in run.log().lines().filter(|line| line.contains("before a pack's go over") || line.contains("[stall]")) {
         eprintln!("e2e: {line}");
     }
+}
+
+/// A picture whose file is cut in half is shown as far as it goes, as the Mac draws it, with a mark and a
+/// notice; once the whole file is there, both go by themselves.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_picture_cut_in_half_is_marked_and_shown_until_it_is_whole() {
+    let Some(run) = Run::new("a_picture_cut_in_half_is_marked_and_shown_until_it_is_whole") else { return };
+    let picture = run.file("Harbour.png");
+    let colours = |x: u32, y: u32| image::Rgb([x as u8, y as u8, (x * y) as u8]);
+    image::RgbImage::from_fn(320, 180, colours).save(&picture).expect("the picture");
+    let whole = std::fs::read(&picture).expect("the picture");
+    std::fs::write(&picture, &whole[..whole.len() / 2]).expect("half of it");
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    let marked = || copy.ok(&["media"]).text.contains("Harbour.png (Looks cut off)");
+    let named = || copy.ok(&["notices"]).text.contains("Harbour.png: this picture looks cut off");
+    wait_until(&run, "the mark and the notice", Duration::from_secs(40), || marked() && named());
+    copy.ok(&["media", "show", "Harbour.png"]);
+    assert_eq!(copy.status()["media"], "Harbour.png", "{}", copy.status());
+    std::fs::write(&picture, &whole).expect("all of it");
+    wait_until(&run, "the mark and the notice gone", Duration::from_secs(60), || !marked() && !named());
+    copy.quit().assert_clean(&run);
+}
+
+/// A picture added while its file is still being copied, and read as far as it was there, is read again
+/// by itself once the whole file is there, with nothing said of it; and only then.
+fn a_picture_copied_in_two_halves_is_read_again(run: &Run, name: &str) {
+    let picture = run.file(name);
+    let colours = |x: u32, y: u32| image::Rgb([x as u8, y as u8, (x * y) as u8]);
+    image::RgbImage::from_fn(640, 360, colours).save(&picture).expect("the picture");
+    let whole = std::fs::read(&picture).expect("the picture");
+    std::fs::write(&picture, &whole[..whole.len() / 2]).expect("half of it");
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    std::thread::sleep(Duration::from_secs(1));
+    std::fs::write(&picture, &whole).expect("all of it");
+    let again = || run.log().matches("changed after it was read: it is read again").count();
+    wait_until(run, "the picture read again", Duration::from_secs(20), || again() == 1);
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(again(), 1, "read again once");
+    assert!(copy.ok(&["media"]).text.trim_end().ends_with(name), "not marked");
+    let notices = copy.ok(&["notices"]).text;
+    assert!(!notices.contains(name), "{notices}");
+    copy.quit().assert_clean(run);
+}
+
+#[test]
+fn a_jpeg_copied_in_two_halves_is_read_again() {
+    let Some(run) = Run::new("a_jpeg_copied_in_two_halves_is_read_again") else { return };
+    a_picture_copied_in_two_halves_is_read_again(&run, "Harbour.jpg");
+}
+
+/// (Elsewhere a PNG that is half there can't be read, and is turned away as it is added.)
+#[cfg(target_os = "macos")]
+#[test]
+fn a_png_copied_in_two_halves_is_read_again() {
+    let Some(run) = Run::new("a_png_copied_in_two_halves_is_read_again") else { return };
+    a_picture_copied_in_two_halves_is_read_again(&run, "Harbour.png");
+}
+
+/// Several pictures of the bin whose files are cut short are told of at a start in one notice, though one
+/// of them is read long after the others.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_bin_with_cut_pictures_tells_of_them_at_a_start_in_one_notice() {
+    let Some(run) = Run::new("a_bin_with_cut_pictures_tells_of_them_at_a_start_in_one_notice") else { return };
+    let pictures = ["One.png", "Two.png", "Slow.png", "Four.png"].map(|name| run.file(name));
+    let colours = |x: u32, y: u32| image::Rgb([x as u8, y as u8, (x * y) as u8]);
+    for picture in &pictures {
+        image::RgbImage::from_fn(320, 180, colours).save(picture).expect("the picture");
+    }
+    let copy = run.start(&[]);
+    for picture in &pictures {
+        copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    }
+    copy.quit().assert_clean(&run);
+    for picture in &pictures {
+        let whole = std::fs::read(picture).expect("the picture");
+        std::fs::write(picture, &whole[..whole.len() / 2]).expect("half of it");
+    }
+    // Long enough ago that nobody could be copying them: each would be told of as it is looked at.
+    std::thread::sleep(Duration::from_secs(12));
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "3000:Slow")]);
+    let marked = || copy.ok(&["media"]).text.matches("(Looks cut off)").count();
+    wait_until(&run, "all four marked", Duration::from_secs(40), || marked() == 4);
+    std::thread::sleep(Duration::from_secs(2));
+    let notices = copy.ok(&["notices"]).data;
+    let texts = notices.as_array().unwrap().iter().map(|notice| notice["text"].as_str().unwrap().to_owned());
+    let cut: Vec<String> = texts.filter(|text| text.contains("cut off")).collect();
+    assert_eq!(cut.len(), 1, "{cut:?}");
+    assert!(cut[0].starts_with("4 pictures look cut off"), "{cut:?}");
+    copy.quit().assert_clean(&run);
 }
 
 /// More than thirty songs imported with a playlist listed wait for the operator's word, as a
@@ -15369,6 +16655,38 @@ fn audio_is_added_played_moved_through_and_stopped() {
     copy.quit().assert_clean(&run);
     let saved = std::fs::read_to_string(run.data.join("audio.json")).unwrap_or_default();
     assert!(saved.contains("Tone.wav"), "the audio playlist was saved: {saved}");
+}
+
+/// A computer with no sound output at all, which then gets one: the track waits where it is, a
+/// notice says why, and goes once there is an output. The copy has a sound setup of its own, a
+/// file that names no output until the test writes one in. That one takes sound as fast as it is
+/// given, so how the track plays on isn't judged here.
+#[cfg(target_os = "linux")]
+#[test]
+fn with_no_sound_output_a_notice_says_so_until_there_is_one() {
+    let Some(run) = Run::new("with_no_sound_output_a_notice_says_so_until_there_is_one") else { return };
+    let tone = run.file("Tone.wav");
+    write_wav(&tone, 600);
+    let setup = run.file("sound.conf");
+    std::fs::write(&setup, "# No sound output.\n").expect("the sound setup");
+    let copy = run.start(&[("ALSA_CONFIG_PATH", &setup.to_string_lossy())]);
+    let said = || {
+        let text = copy.ok(&["notices"]).data.to_string();
+        text.matches("This computer has no sound output right now.").count()
+    };
+    copy.ok(&["audio", "add", &tone.to_string_lossy()]);
+    assert_eq!(said(), 0, "nothing plays yet, so nothing is said{}", run.context());
+    copy.sp(&["audio", "play", "tone"]);
+    wait_for(&run, "a notice says that there is no sound output", &|| said() == 1);
+    // It stands, said once, and the track waits.
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(said(), 1, "{}", run.context());
+    let waits = copy.status()["audio"].clone();
+    assert_eq!((&waits["track"], &waits["seconds"]), (&"Tone".into(), &0.into()), "{waits}{}", run.context());
+    std::fs::write(&setup, "pcm.!default { type null }\n").expect("the sound setup");
+    wait_for(&run, "the notice goes once there is an output", &|| said() == 0);
+    assert!(run.log().contains("the sound output was opened again"), "{}", run.context());
+    copy.quit().assert_clean(&run);
 }
 
 /// A track slow to open holds up neither the window nor other commands. `audio play` still waits
@@ -17069,6 +18387,27 @@ fn page_ask_binds_device_and_song() {
     copy.quit().assert_clean(&run);
 }
 
+/// A page's command that asks first is answered once each time it is sent: with the question, then,
+/// sent again with the yes, with what was done.
+#[test]
+fn a_page_is_answered_once_with_the_question_and_once_with_what_was_done() {
+    let Some(run) = Run::new("a_page_is_answered_once_with_the_question_and_once_with_what_was_done") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "First Hymn", "--words", "The first hymn"]);
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    let replies = |more: Vec<Value>| more.into_iter().filter(|message| message["type"] == "reply").collect::<Vec<_>>();
+    let command = ["song", "delete", "First Hymn", "--yes"];
+    let asked = page.command(&mut socket, 1, &command);
+    assert_eq!((&asked["ok"], &asked["code"]), (&Value::from(false), &Value::from("needs_confirmation")), "{asked}");
+    assert_eq!(replies(page.receive_all(&mut socket)), Vec::<Value>::new(), "nothing after the question");
+    assert!(copy.ok(&["songs"]).text.contains("First Hymn"), "kept until the yes");
+    let done = page.command_with_ask(&mut socket, 2, &command, &asked["data"]["ask"]["token"]);
+    assert_eq!(done["ok"], true, "{done}");
+    assert_eq!(replies(page.receive_all(&mut socket)), Vec::<Value>::new(), "nothing after what was done");
+    assert!(!copy.ok(&["songs"]).text.contains("First Hymn"));
+    copy.quit().assert_clean(&run);
+}
+
 /// Only a page signed in with the password sets up an OSC output, through the server's check and
 /// the app's own, and never one to this computer, by a loopback address or by this computer's own
 /// address on the network; a program paired with editing allowed (Control too) only lists them.
@@ -17277,6 +18616,25 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
         let kept = run.data.join("Media").join("Uploads").join("Clip.mp4");
         assert!(kept.is_file(), "a slide still shows it");
     }
+    // Nor does the file go while Undo can bring back a slide that shows it.
+    let undone = mp4_of_length(&run, name, "Undone.mp4", 3);
+    if let Some(clip) = &undone {
+        let mut headers = headers;
+        headers[3] = ("X-SP-Name", "Undone.mp4");
+        let bytes = std::fs::read(clip).expect("the video");
+        let added = page.post_bytes("/api/media/upload", &headers, &bytes);
+        assert_eq!(added.status, 200, "{}", added.body);
+        copy.ok(&["song", "new", "Clips", "--words", "One\n\nTwo"]);
+        copy.ok(&["object", "add", "slide", "Clips", "1", "media", "Undone.mp4"]);
+        copy.ok(&["slide", "delete", "Clips", "1"]);
+        let deleted = copy.ok(&["media", "delete", "Undone.mp4", "--yes"]);
+        assert_eq!(deleted.text, "Deleted Undone.mp4 from the media bin (the file stays where it is).");
+        let kept = run.data.join("Media").join("Uploads").join("Undone.mp4");
+        assert!(kept.is_file(), "Undo can bring its slide back");
+        copy.ok(&["undo"]);
+        assert_eq!(std::fs::read(&kept).expect("the slide's video"), bytes);
+        copy.ok(&["redo"]);
+    }
     // A right beginning with a broken body: the page is told that it couldn't be added, by its name
     // and with why, and neither a tile nor its file stays.
     let uploads = run.data.join("Media").join("Uploads");
@@ -17302,6 +18660,24 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
     copy.ok(&["media-playlist", "add", "Sent.png", "to", "Walk-in"]);
     copy.refused(&["media", "delete", "Sent.png"], "Still used: 1 media playlist. Add --yes to do it.");
     copy.ok(&["media", "delete", "Sent.png", "--yes"]);
+    // Another of that name, sent since, gets the same file name. It isn't in the playlist by itself: played,
+    // the playlist has nothing to show, and going round it doesn't come to it.
+    let added = page.post_bytes("/api/media/upload", &headers, &bytes);
+    assert_eq!(added.status, 200, "{}", added.body);
+    assert!(kept.is_file(), "under the name the deleted one had");
+    let listed = copy.ok(&["media-playlist", "items", "Walk-in"]).data;
+    assert_eq!(listed["items"], serde_json::json!([]), "{listed}");
+    assert!(!copy.sp(&["media-playlist", "play", "Walk-in"]).ok, "nothing in it to play");
+    let status = copy.status();
+    assert!(status["media"].is_null() && status["media_coming"].is_null(), "{status}");
+    copy.ok(&["media-playlist", "add", "Mine.png", "to", "Walk-in"]);
+    copy.ok(&["media-playlist", "seconds", "Walk-in", "1"]);
+    copy.ok(&["media-playlist", "play", "Walk-in"]);
+    copy.wait_for("the playlist's own picture", Duration::from_secs(20), |status| status["media"] == "Mine.png");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(copy.status()["media"], "Mine.png", "{}", run.context());
+    copy.ok(&["clear", "all"]);
+    copy.ok(&["media", "delete", "Sent.png", "--yes"]);
     // A file of the computer's own stays where it is.
     let deleted = copy.ok(&["media", "delete", "Mine.png", "--yes"]);
     assert_eq!(deleted.text, "Deleted Mine.png from the media bin (the file stays where it is).");
@@ -17310,19 +18686,111 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
     // With a media playlist open in the window, a file added at the computer joins it; one sent from
     // a page goes in the bin alone, so it can't come up by itself in a list that is playing.
     copy.quit().assert_clean(&run);
+    let from = run.log().len();
     let copy = run.start(&[("SOFTPRESENTER_CAPTURE_MEDIA_PLAYLIST", "1")]);
+    if undone.is_some() {
+        // Its slide was deleted again, and Undo went with the app: the log names the file.
+        wait_for_log(&run, from, "Undone.mp4 was sent from a page and nothing uses it", Duration::from_secs(20));
+    }
     wait_until(&run, "the page's server on again", Duration::from_secs(20), || {
         std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
     });
     let listed = || copy.ok(&["media-playlist", "items", "Walk-in"]).data.to_string();
-    // (Under a name of its own: the list still names Sent.png, deleted from the bin above.)
-    let mut headers = headers;
-    headers[3] = ("X-SP-Name", "Later.png");
     let added = page.post_bytes("/api/media/upload", &headers, &bytes);
     assert_eq!(added.status, 200, "{}", added.body);
     copy.ok(&["media", "add", &mine.to_string_lossy()]);
     assert!(listed().contains("Mine.png"), "the playlist is the one open in the window: {}", listed());
-    assert!(!listed().contains("Later.png"), "a file sent from a page joined it: {}", listed());
+    assert!(!listed().contains("Sent.png"), "a file sent from a page joined it: {}", listed());
+}
+
+/// A video sent from a page and shown while its still is being read, behind the words or as an announcement,
+/// plays on when the still can't be read, and its file, which is the app's own, isn't deleted under it.
+#[cfg(unix)]
+#[test]
+fn a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+    const PASSWORD: &str = "a password for this test";
+    let name = "a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_read";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Sent.mkv", 60) else { return };
+    let bytes = std::fs::read(&video).expect("the video");
+    // Testing aid: the still is read twelve seconds late, so the video plays first.
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "12000:Sent")]);
+    let set = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
+    assert!(set.ok, "{}", set.text);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let origin = page.origin();
+    let login = serde_json::json!({ "password": PASSWORD }).to_string();
+    let right = page.http("POST", "/api/login", &[("Origin", &origin), ("Content-Type", "application/json")], &login);
+    assert_eq!(right.status, 200, "{}", right.body);
+    let token = right
+        .header("set-cookie")
+        .and_then(|cookie| cookie.strip_prefix(&format!("{}=", remote::COOKIE)))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token")
+        .to_owned();
+    let cookie = format!("{}={token}", remote::COOKIE);
+    let headers = [
+        ("Origin", origin.as_str()),
+        ("Cookie", cookie.as_str()),
+        ("Content-Type", "application/octet-stream"),
+        ("X-SP-Name", "Sent.mkv"),
+    ];
+    let kept = run.data.join("Media").join("Uploads").join("Sent.mkv");
+    for (layer, show, shown) in [
+        ("media", ["media", "show", "Sent.mkv"], "media"),
+        ("announcements", ["announce", "media", "Sent.mkv"], "announcements"),
+    ] {
+        let from = run.log().len();
+        let place = || copy.sp(&["video", "status", "--layer", layer]).data["position"].as_f64().unwrap_or(0.0);
+        let added = std::thread::scope(|scope| {
+            // Answered only once the still has been read, or not.
+            let sending = scope.spawn(|| page.post_bytes("/api/media/upload", &headers, &bytes));
+            wait_until(&run, "the video in the bin", Duration::from_secs(5), || {
+                copy.ok(&["media"]).data == serde_json::json!(["Sent.mkv"])
+            });
+            copy.ok(&show);
+            wait_until(&run, "it playing", Duration::from_secs(10), || place() > 0.2);
+            // Its player has the video open; the reader finds a file that is no video.
+            let broken = run.file("Broken.mkv");
+            std::fs::write(&broken, [7u8; 4096]).expect("a broken file");
+            std::fs::rename(&broken, &kept).expect("put in its place");
+            sending.join().expect("the page's answer")
+        });
+        assert!(kept.exists(), "{layer}: the file of the video on screen was deleted{}", run.context());
+        assert_eq!(added.status, 200, "{layer}: {}{}", added.body, run.context());
+        wait_for_log(&run, from, "the still of a video on the screens couldn't be read", Duration::from_secs(5));
+        let before = place();
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(copy.status()[shown], "Sent.mkv", "it stays{}", run.context());
+        assert!(place() > before + 1.0, "{layer}: and plays on from {before}{}", run.context());
+        assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Sent.mkv"]));
+        // Out of the way for the next. Its file can't be deleted at first, as on Windows while a player has
+        // it open: it goes once it can be. (Nothing keeps root from it, so for root the file goes at once.)
+        let folder = kept.parent().expect("its folder");
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o555)).expect("its folder's permissions");
+        copy.ok(&["clear", "all"]);
+        let said = copy.ok(&["media", "delete", "Sent.mkv", "--yes"]).text;
+        let waits = kept.exists();
+        assert_eq!(waits, said.contains("tries again for a minute"), "{said}");
+        // Another file of the same name by then isn't the one to be deleted.
+        let another = waits && layer == "announcements";
+        if another {
+            std::fs::write(&kept, b"another file").expect("another file in its place");
+        }
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).expect("its folder's permissions");
+        if another {
+            std::thread::sleep(Duration::from_secs(3));
+            assert_eq!(std::fs::read(&kept).expect("still there"), b"another file");
+        } else {
+            wait_until(&run, "the file gone, as its item has", Duration::from_secs(10), || !kept.exists());
+        }
+    }
+    copy.quit().assert_clean(&run);
 }
 
 /// Thirty large pictures at once, dropped on the window or added by a command, go in the bin in
@@ -17521,6 +18989,183 @@ fn a_picture_asked_for_while_it_is_read_leaves_the_screens_as_they_are_until_it_
     copy.quit().assert_clean(&run);
 }
 
+/// A macro that asks for a picture still being read and then for another: the page isn't told that the
+/// first is to come.
+#[test]
+fn a_page_isnt_told_that_a_picture_comes_when_its_macro_went_on_to_another() {
+    let name = "a_page_isnt_told_that_a_picture_comes_when_its_macro_went_on_to_another";
+    let Some(run) = Run::new(name) else { return };
+    let copy = with_pictures_in_the_bin(&run, &["Blue.png", "Slow.png"], &[]);
+    copy.ok(&["macro", "new", "Both"]);
+    copy.ok(&["macro", "add", "Both", "media", "Slow.png"]);
+    copy.ok(&["macro", "add", "Both", "media", "Blue.png"]);
+    copy.quit().assert_clean(&run);
+    // (Longer than the test takes, however busy the computer is.)
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "60000:Slow")]);
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    let reply = page.command(&mut socket, 1, &["macro", "run", "Both"]);
+    assert_eq!((&reply["ok"], &reply["data"]["media"]), (&true.into(), &"not_shown".into()), "{reply}");
+    let status = copy.status();
+    assert!(status["media"] == "Blue.png" && status["media_coming"].is_null(), "{status}{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// The picture asked for last comes up though a media playlist was waiting for another, which turns out
+/// not to be readable: the playlist doesn't start again over it, but stops, as for any other media shown.
+/// Whether the refused one stays in the bin (it was there as the app started) or leaves it (just added).
+#[test]
+fn a_media_playlist_whose_picture_is_refused_doesnt_take_the_place_of_one_asked_for_since() {
+    let name = "a_media_playlist_whose_picture_is_refused_doesnt_take_the_place_of_one_asked_for_since";
+    let Some(run) = Run::new(name) else { return };
+    let copy = with_pictures_in_the_bin(&run, &["Blue.png", "Slow 1.png"], &[]);
+    copy.quit().assert_clean(&run);
+    for name in ["Slow 1.png", "Slow 3.png"] {
+        std::fs::write(run.file(name), "no picture").expect("a broken one");
+    }
+    for name in ["Slow 2.png", "Slow 4.png"] {
+        write_png(&run.file(name), [30, 90, 200]);
+    }
+    // (Each is read for as long, so the one asked for, added last, is there last.)
+    let aids = [("SOFTPRESENTER_SLOW_PICTURES", "15000:Slow"), ("SOFTPRESENTER_VIDEO_WAIT", "60000")];
+    let copy = run.start(&aids);
+    for (list, refused, asked) in [("Stays", "Slow 1.png", "Slow 2.png"), ("Leaves", "Slow 3.png", "Slow 4.png")] {
+        std::thread::scope(|scope| {
+            if list == "Leaves" {
+                adding(scope, &run, &[refused]);
+            }
+            copy.ok(&["media-playlist", "new", list]);
+            copy.ok(&["media-playlist", "add", refused, "Blue.png", "to", list]);
+            scope.spawn(|| run.sp(&["media-playlist", "play", list]));
+            let coming = |picture: &'static str| {
+                copy.wait_for("it asked for", Duration::from_secs(10), move |status| status["media_coming"] == picture)
+            };
+            coming(refused);
+            adding(scope, &run, &[asked]);
+            scope.spawn(|| run.sp(&["media", "show", asked]));
+            coming(asked);
+            copy.wait_for("the picture asked for", Duration::from_secs(40), |status| status["media"] == asked);
+            let status = copy.status();
+            assert!(status["media_playlist"].is_null(), "{list}: {status}{}", run.context());
+            let refusal = format!("{refused}: could not be opened");
+            assert!(run.log().contains(&refusal), "{list}: the other was refused{}", run.context());
+        });
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// A video goes up while its still is being read. Its file turns out to be missing before it has given a
+/// picture, so it is taken off, and a picture asked for since still comes.
+#[test]
+fn a_picture_asked_for_still_comes_when_the_video_before_it_is_taken_off_as_missing() {
+    // (Windows doesn't let a file go that is being played.)
+    if cfg!(windows) {
+        return;
+    }
+    let name = "a_picture_asked_for_still_comes_when_the_video_before_it_is_taken_off_as_missing";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Slow grey.mkv", 60) else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.quit().assert_clean(&run);
+    write_png(&run.file("Slow.png"), [30, 90, 200]);
+    // (The video is held back, as one that has given a picture stays up.)
+    let aids = [
+        ("SOFTPRESENTER_SLOW_PICTURES", "15000:Slow"),
+        ("SOFTPRESENTER_VIDEO_WAIT", "60000"),
+        ("SOFTPRESENTER_VIDEO_OPEN_SLOW", "600000@grey"),
+    ];
+    let copy = run.start(&aids);
+    copy.ok(&["media", "show", "Slow grey"]);
+    std::thread::scope(|scope| {
+        // (Added after the start, so it is read last.)
+        adding(scope, &run, &["Slow.png"]);
+        scope.spawn(|| run.sp(&["media", "show", "Slow.png"]));
+        let status = copy
+            .wait_for("the picture asked for", Duration::from_secs(10), |status| status["media_coming"] == "Slow.png");
+        assert_eq!(status["media"], "Slow grey.mkv", "the video stays up meanwhile{}", run.context());
+        std::fs::remove_file(&video).expect("the video's file gone");
+        wait_until(&run, "the video found missing", Duration::from_secs(20), || {
+            run.log().contains("kept in the bin, marked Missing")
+        });
+        copy.wait_for("the picture", Duration::from_secs(20), |status| status["media"] == "Slow.png");
+    });
+    copy.quit().assert_clean(&run);
+}
+
+/// A video that plays while its still can't be read (its file went meanwhile) plays on, and its media
+/// playlist goes on after it.
+#[test]
+fn a_video_that_plays_stays_up_when_its_still_cant_be_read() {
+    // (Windows doesn't let a file go that is being played.)
+    if cfg!(windows) {
+        return;
+    }
+    let name = "a_video_that_plays_stays_up_when_its_still_cant_be_read";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Slow grey.mkv", 20) else { return };
+    let copy = with_pictures_in_the_bin(&run, &["Blue.png"], &[]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "Slow grey.mkv", "Blue.png", "to", "Loop"]);
+    copy.quit().assert_clean(&run);
+    let from = run.log().len();
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "8000:Slow")]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    copy.wait_for("its first picture", Duration::from_secs(7), |status| {
+        status["media"] == "Slow grey.mkv" && status["media_coming"].is_null()
+    });
+    std::fs::remove_file(&video).expect("the video's file");
+    wait_for_log(&run, from, "read the bin's", Duration::from_secs(20));
+    std::thread::sleep(Duration::from_millis(500));
+    let status = copy.status();
+    assert_eq!(status["media"], "Slow grey.mkv", "it plays on{}", run.context());
+    assert!(!status["media_playlist"].is_null(), "{status}");
+    copy.wait_for("the playlist's next", Duration::from_secs(40), |status| status["media"] == "Blue.png");
+    copy.quit().assert_clean(&run);
+}
+
+/// A video whose check says that it plays can be shown while its still is read once more. That still
+/// being refused, before the video has given a picture, takes nothing off the screens: its media playlist
+/// waits for it (it was taken off, and the playlist started again).
+#[test]
+fn a_video_known_to_play_stays_up_when_its_still_is_refused_before_its_first_picture() {
+    let name = "a_video_known_to_play_stays_up_when_its_still_is_refused_before_its_first_picture";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Slow grey.mkv", 5) else { return };
+    let whole = std::fs::read(&video).expect("the video");
+    std::fs::write(&video, "not a video at all").expect("junk");
+    // Testing aids: the bin's readers take 40 s for its still, FFmpeg never comes to play it, and the
+    // screens wait for it.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_SLOW_PICTURES", "40000:Slow"),
+        ("SOFTPRESENTER_VIDEO_OPEN_SLOW", "600000@Slow"),
+        ("SOFTPRESENTER_VIDEO_WAIT", "300000"),
+    ]);
+    std::thread::scope(|scope| {
+        adding(scope, &run, &["Slow grey.mkv"]);
+        wait_for_log(&run, 0, "marked Unreadable", Duration::from_secs(120));
+    });
+    copy.ok(&["media-playlist", "new", "Alone"]);
+    copy.ok(&["media-playlist", "add", "Slow grey.mkv", "to", "Alone"]);
+    // Whole, it is found to play once it is asked for, and its still is read again.
+    let from = run.log().len();
+    std::fs::write(&video, whole).expect("the video");
+    wait_until(&run, "it in the playlist", Duration::from_secs(60), || {
+        let _ = copy.sp(&["media", "show", "Slow grey.mkv"]);
+        copy.sp(&["media-playlist", "play", "Alone"]).ok
+    });
+    std::fs::write(&video, "not a video at all").expect("junk again");
+    let started = run.log().len();
+    wait_for_log(&run, from, "marked Unreadable", Duration::from_secs(120));
+    std::thread::sleep(Duration::from_secs(1));
+    let status = copy.status();
+    assert_eq!(status["media"], "Slow grey.mkv", "it stays up{}", run.context());
+    assert!(!status["media_playlist"].is_null(), "and so does its playlist: {status}{}", run.context());
+    let again = run.log()[started..].matches("playing media playlist").count();
+    assert_eq!(again, 0, "which isn't started again{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// A picture asked for that turns out not to be readable changes nothing on the screens, and is said.
 #[test]
 fn a_picture_asked_for_that_cant_be_read_leaves_the_screens_as_they_were() {
@@ -17546,7 +19191,7 @@ fn a_picture_asked_for_that_cant_be_read_leaves_the_screens_as_they_were() {
 fn a_macro_or_media_playlist_is_done_though_its_picture_cant_be_read() {
     let Some(run) = Run::new("a_macro_or_media_playlist_is_done_though_its_picture_cant_be_read") else { return };
     write_png(&run.file("Blue.png"), [30, 90, 200]);
-    let slow = ["Slow 1.png", "Slow 2.png"];
+    let slow = ["Slow 1.png", "Slow 2.png", "Slow 3.png", "Slow 4.png"];
     for name in slow {
         let broken = [&b"\x89PNG\r\n\x1a\n"[..], &[7u8; 4096]].concat();
         std::fs::write(run.file(name), broken).expect("a broken picture");
@@ -17566,14 +19211,40 @@ fn a_macro_or_media_playlist_is_done_though_its_picture_cant_be_read() {
         assert_eq!(done.data["media"], "not_read");
         assert!(!copy.status()["message"].is_null(), "the message is up{}", run.context());
     });
+    // The picture that was refused has left the bin: run again, the macro still says so.
+    let again = copy.ok(&["macro", "run", "Opening"]);
+    assert_eq!(again.data["did_nothing"][0]["step"], 1, "{}", again.text);
     std::thread::scope(|scope| {
         copy.ok(&["media-playlist", "new", "Loop"]);
-        adding(scope, &run, &slow[1..]);
+        adding(scope, &run, &slow[1..2]);
         copy.ok(&["media-playlist", "add", slow[1], "Blue.png", "to", "Loop"]);
         let done = copy.ok(&["media-playlist", "play", "Loop"]);
         assert!(done.text.starts_with("Done, but not all of it"), "{}{}", done.text, run.context());
         assert!(done.text.contains("Playing the media playlist Loop."), "{}{}", done.text, run.context());
         assert!(done.text.contains("Slow 2.png: could not be opened"), "{}{}", done.text, run.context());
+        copy.wait_for("the playlist to go on", Duration::from_secs(20), |status| status["media"] == "Blue.png");
+    });
+    // One with nothing it can show doesn't play, and isn't said to.
+    copy.ok(&["media-playlist", "stop"]);
+    copy.ok(&["clear"]);
+    std::thread::scope(|scope| {
+        copy.ok(&["media-playlist", "new", "Alone"]);
+        adding(scope, &run, &slow[2..3]);
+        copy.ok(&["media-playlist", "add", slow[2], "to", "Alone"]);
+        copy.refused(&["media-playlist", "play", "Alone"], "Slow 3.png: could not be opened");
+        assert!(copy.status()["media_playlist"].is_null(), "{}{}", copy.status(), run.context());
+    });
+    // Started as a playlist's item, it is answered as by its own command.
+    std::thread::scope(|scope| {
+        copy.ok(&["playlist", "new", "Sunday"]);
+        copy.ok(&["media-playlist", "new", "Later"]);
+        adding(scope, &run, &slow[3..]);
+        copy.ok(&["media-playlist", "add", slow[3], "Blue.png", "to", "Later"]);
+        copy.ok(&["playlist", "media-playlist", "Later", "in", "Sunday"]);
+        copy.ok(&["playlist", "open", "Sunday"]);
+        let done = copy.ok(&["playlist", "go", "1", "1"]);
+        assert!(done.text.starts_with("Done, but not all of it"), "{}{}", done.text, run.context());
+        assert!(done.text.contains("Slow 4.png: could not be opened"), "{}{}", done.text, run.context());
         copy.wait_for("the playlist to go on", Duration::from_secs(20), |status| status["media"] == "Blue.png");
     });
     copy.quit().assert_clean(&run);
@@ -17808,11 +19479,12 @@ fn next_and_previous_go_past_pictures_still_being_read() {
         let (copy, run) = (run.start(&aids), &run);
         std::thread::scope(|scope| {
             for &(ask, picture) in asks {
+                // (The copies write to one log: only what is new in it says that this one has asked.)
+                let from = run.log().len();
                 // (The reply comes once it is known what became of the picture.)
                 scope.spawn(move || run.sp(ask));
                 let waits = format!("{picture} is shown once it has been read");
-                let what = format!("{ask:?} to ask for {picture}");
-                wait_until(run, &what, Duration::from_secs(5), || run.log().contains(&waits));
+                wait_for_log(run, from, &waits, Duration::from_secs(5));
             }
             if let Some((key, song)) = key {
                 copy.ok(&[key]);
@@ -17833,8 +19505,9 @@ fn next_and_previous_go_past_pictures_still_being_read() {
     }
 }
 
-/// Once an open picture has been waited for long enough, Next still goes on in the words on screen: it
-/// doesn't ask for the picture again at each slide. Asked for by name, the picture is waited for anew.
+/// Once an open picture has been waited for long enough, Next still goes on in the words on screen, as the
+/// picture is still to come: it isn't asked for again at each slide. Asked for by name, it is waited for
+/// anew.
 #[test]
 fn next_goes_on_in_the_words_past_an_open_picture_that_never_comes() {
     let Some(run) = Run::new("next_goes_on_in_the_words_past_an_open_picture_that_never_comes") else { return };
@@ -17850,22 +19523,25 @@ fn next_goes_on_in_the_words_past_an_open_picture_that_never_comes() {
     let told = || notices_said(&copy).iter().filter(|text| text.starts_with("Slow.png: ")).count();
     let slide = || copy.live().map(|(_, slide)| slide);
     copy.ok(&["playlist", "go", "Words", "1"]);
-    copy.refused(&["playlist", "go", "Slow.png", "1"], "this picture is still being read after 1 second");
+    let said = copy.ok(&["playlist", "go", "Slow.png", "1"]);
+    assert!(said.text.contains("isn't shown yet"), "{}{}", said.text, run.context());
     assert_eq!((slide(), told()), (Some(1), 1), "{}", run.context());
     for (key, at) in [("next", 2), ("next", 3), ("previous", 2)] {
         copy.ok(&[key]);
         assert_eq!((slide(), told()), (Some(at), 1), "{key}, and no new notice{}", run.context());
+        assert_eq!(copy.status()["media_coming"], "Slow.png", "{key}: it is still to come{}", run.context());
     }
-    copy.refused(&["playlist", "go", "Slow.png", "1"], "this picture is still being read after 1 second");
+    let said = copy.ok(&["playlist", "go", "Slow.png", "1"]);
+    assert!(said.text.contains("isn't shown yet"), "{}{}", said.text, run.context());
     assert_eq!(run.log().matches("Slow.png is shown once it has been read").count(), 2, "{}", run.context());
     copy.ok(&["next"]);
     assert_eq!(slide(), Some(3), "{}", run.context());
     copy.quit().assert_clean(&run);
 }
 
-/// A picture whose file doesn't answer (on a network drive, say) is waited for no longer than a video's
-/// first picture: a notice says so, a media playlist goes on, an ended video is taken off, and the
-/// picture doesn't come up by itself later.
+/// A picture whose file doesn't answer (on a network drive, say) holds up nothing longer than a video's
+/// first picture does: a notice says so, a media playlist goes on, and an ended video is taken off. The
+/// picture comes up once it has been read, and the notice goes.
 #[test]
 fn a_picture_whose_file_never_answers_is_waited_for_only_so_long() {
     let name = "a_picture_whose_file_never_answers_is_waited_for_only_so_long";
@@ -17907,12 +19583,441 @@ fn a_picture_whose_file_never_answers_is_waited_for_only_so_long() {
     if video.is_some() {
         copy.ok(&["media", "show", "Grey"]);
     }
-    copy.refused(&["media", "show", "Slow.png"], "Slow.png: this picture is still being read after 3 seconds");
+    let said = copy.ok(&["media", "show", "Slow.png"]);
+    assert!(said.text.contains("isn't shown yet"), "{}{}", said.text, run.context());
     copy.wait_for("the ended video taken off", Duration::from_secs(5), |status| status["media"].is_null());
     assert!(started.elapsed() < Duration::from_secs(28), "too slow to tell what follows{}", run.context());
-    // Read by now, it doesn't come up.
-    std::thread::sleep(Duration::from_secs(33).saturating_sub(started.elapsed()));
-    assert!(copy.status()["media"].is_null(), "it came up by itself{}", run.context());
+    let late = || notices_said(&copy).iter().any(|text| text.contains("It will show as soon as it has been read"));
+    assert!(late(), "the notice{}", run.context());
+    let status =
+        copy.wait_for("the picture once read", Duration::from_secs(40), |status| status["media"] == "Slow.png");
+    assert!(status["media_coming"].is_null(), "{status}");
+    assert!(!late(), "the notice is taken back{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A copy that starts with these in its media bin, each a small blue picture, read as `aids` say.
+fn with_pictures_in_the_bin<'a>(run: &'a Run, names: &[&str], aids: &[(&str, &str)]) -> Copy<'a> {
+    let files: Vec<String> = names
+        .iter()
+        .map(|name| {
+            write_png(&run.file(name), [30, 90, 200]);
+            run.file(name).to_string_lossy().into_owned()
+        })
+        .collect();
+    let copy = run.start(&[]);
+    let mut add = vec!["media", "add"];
+    add.extend(files.iter().map(String::as_str));
+    copy.ok(&add);
+    copy.quit().assert_clean(run);
+    run.start(aids)
+}
+
+/// The notices about a picture that is late.
+fn late_pictures(copy: &Copy) -> usize {
+    notices_said(copy).iter().filter(|text| text.contains("It will show as soon as it has been read")).count()
+}
+
+/// While a picture asked for is late, what was up stays up, and `media next` goes on from it. A clear, or
+/// another picture, ends the wait and takes the notice back, and the picture never comes.
+#[test]
+fn a_late_picture_leaves_what_is_up_and_a_clear_or_another_ends_the_wait() {
+    let Some(run) = Run::new("a_late_picture_leaves_what_is_up_and_a_clear_or_another_ends_the_wait") else { return };
+    let names = ["Blue.png", "Slow.png", "Green.png"];
+    let aids = [("SOFTPRESENTER_SLOW_PICTURES", "15000:Slow"), ("SOFTPRESENTER_VIDEO_WAIT", "1000")];
+    let copy = with_pictures_in_the_bin(&run, &names, &aids);
+    let from = run.log().len();
+    copy.ok(&["media", "show", "Blue.png"]);
+    let ways: [(&[&str], Value); 2] = [(&["media", "next"], "Green.png".into()), (&["clear", "media"], Value::Null)];
+    for (then, left) in ways {
+        copy.ok(&["media", "show", "Blue.png"]);
+        copy.ok(&["media", "next"]);
+        let status = copy.status();
+        assert_eq!((&status["media"], &status["media_coming"]), (&"Blue.png".into(), &"Slow.png".into()));
+        assert_eq!(late_pictures(&copy), 1, "{}", run.context());
+        copy.ok(then);
+        let status = copy.status();
+        assert_eq!(status["media"], left, "{then:?}{}", run.context());
+        assert!(status["media_coming"].is_null(), "{then:?}: {status}");
+        assert_eq!(late_pictures(&copy), 0, "{then:?}: the notice goes{}", run.context());
+    }
+    // Every picture has been read: it doesn't come.
+    wait_for_log(&run, from, "read the bin's", Duration::from_secs(30));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(copy.status()["media"].is_null(), "it came up after a clear{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A picture found broken only once it is late leaves what is up as it was.
+#[test]
+fn a_picture_found_broken_once_it_is_late_leaves_the_old_one_up() {
+    let Some(run) = Run::new("a_picture_found_broken_once_it_is_late_leaves_the_old_one_up") else { return };
+    let copy = with_pictures_in_the_bin(&run, &["Blue.png", "Slow.png"], &[]);
+    copy.quit().assert_clean(&run);
+    std::fs::write(run.file("Slow.png"), "no picture").expect("a broken one");
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "6000:Slow"), ("SOFTPRESENTER_VIDEO_WAIT", "1000")]);
+    copy.ok(&["media", "show", "Blue.png"]);
+    copy.ok(&["media", "show", "Slow.png"]);
+    assert_eq!(late_pictures(&copy), 1, "{}", run.context());
+    let status =
+        copy.wait_for("it to be found broken", Duration::from_secs(20), |status| status["media_coming"].is_null());
+    assert_eq!(status["media"], "Blue.png", "{}", run.context());
+    assert_eq!(late_pictures(&copy), 0, "{}", run.context());
+    assert!(!run.sp(&["media", "show", "Slow.png"]).ok, "it is refused now{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// The video on the screens stays in the operator's hands while a picture is waited for, late or not, and
+/// plays on without a break when it is asked for again.
+#[test]
+fn a_video_stays_in_hand_while_a_picture_is_waited_for_and_plays_on_when_asked_for_again() {
+    let name = "a_video_stays_in_hand_while_a_picture_is_waited_for_and_plays_on_when_asked_for_again";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Grey.mkv", 60) else { return };
+    let aids = [
+        ("SOFTPRESENTER_SLOW_PICTURES", "60000:Slow"),
+        ("SOFTPRESENTER_VIDEO_WAIT", "3000"),
+        ("SOFTPRESENTER_VIDEO_OPEN_SLOW", "1500"),
+    ];
+    let copy = with_pictures_in_the_bin(&run, &["Slow.png"], &aids);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["media", "show", "Grey"]);
+    let status = copy.status();
+    assert_eq!((&status["media"], &status["media_coming"]), (&"Grey.mkv".into(), &"Grey.mkv".into()));
+    copy.wait_for("its first picture", Duration::from_secs(30), |status| status["media_coming"].is_null());
+    let position = || copy.ok(&["video", "status"]).data["position"].as_f64().expect("where it is");
+    let playing = || copy.ok(&["video", "status"]).data["playing"] == true;
+    let opened =
+        || run.log().lines().filter(|line| line.contains("[video] opening ") && line.contains("Grey.mkv")).count();
+    let opened_before = opened();
+    assert!(opened_before > 0, "the log says it was opened{}", run.context());
+    copy.ok(&["media", "show", "Slow.png"]);
+    assert_eq!(late_pictures(&copy), 1, "{}", run.context());
+    copy.ok(&["video", "mute", "on"]);
+    copy.ok(&["video", "pause"]);
+    wait_until(&run, "it to pause", Duration::from_secs(5), || !playing());
+    copy.ok(&["video", "seek", "30"]);
+    wait_until(&run, "it to go there", Duration::from_secs(10), || position() >= 29.0);
+    copy.ok(&["video", "play"]);
+    wait_until(&run, "it to play", Duration::from_secs(5), playing);
+    let status = copy.status();
+    assert_eq!((&status["media"], &status["media_coming"]), (&"Grey.mkv".into(), &"Slow.png".into()));
+    copy.ok(&["media", "show", "Grey"]);
+    std::thread::sleep(Duration::from_secs(1));
+    let status = copy.status();
+    assert!(status["media"] == "Grey.mkv" && status["media_coming"].is_null(), "{status}");
+    assert!(position() >= 29.0, "it goes on from where it was{}", run.context());
+    assert_eq!(opened(), opened_before, "it isn't opened anew{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A video of a media playlist whose next picture turns out broken, or is deleted, while it waits for it
+/// plays again from its start.
+#[test]
+fn a_video_plays_again_when_the_picture_after_it_in_a_media_playlist_is_refused_or_deleted() {
+    let name = "a_video_plays_again_when_the_picture_after_it_in_a_media_playlist_is_refused_or_deleted";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Grey.mkv", 60) else { return };
+    let copy = with_pictures_in_the_bin(&run, &["Slow 1.png", "Slow 2.png"], &[]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    for (list, picture) in [("Refused", "Slow 1.png"), ("Deleted", "Slow 2.png")] {
+        copy.ok(&["media-playlist", "new", list]);
+        copy.ok(&["media-playlist", "add", "Grey", picture, "to", list]);
+        copy.ok(&["media-playlist", "item-seconds", "Grey", "in", list, "4"]);
+    }
+    copy.quit().assert_clean(&run);
+    std::fs::write(run.file("Slow 1.png"), "no picture").expect("a broken one");
+    for (list, picture) in [("Refused", "Slow 1.png"), ("Deleted", "Slow 2.png")] {
+        let aids = [("SOFTPRESENTER_SLOW_PICTURES", "15000:Slow"), ("SOFTPRESENTER_VIDEO_WAIT", "60000")];
+        let copy = run.start(&aids);
+        copy.ok(&["media-playlist", "play", list]);
+        copy.wait_for("its picture asked for", Duration::from_secs(14), |status| status["media_coming"] == picture);
+        let position = || copy.ok(&["video", "status"]).data["position"].as_f64().expect("where it is");
+        let at = position();
+        assert!(at >= 3.0, "{list}: it had its time ({at}){}", run.context());
+        if list == "Deleted" {
+            copy.ok(&["media", "delete", picture, "--yes"]);
+        }
+        copy.wait_for("the wait to end", Duration::from_secs(20), |status| status["media_coming"].is_null());
+        wait_until(&run, "it to start again", Duration::from_secs(5), || position() < 3.0);
+        let again = position();
+        wait_until(&run, "it to play", Duration::from_secs(5), || position() > again);
+        assert_eq!(copy.status()["media"], "Grey.mkv", "{list}{}", run.context());
+        copy.quit().assert_clean(&run);
+    }
+}
+
+/// Played while its first video is up and playing, a media playlist lets that go on; one that has ended
+/// plays again.
+#[test]
+fn a_media_playlist_played_over_its_first_video_lets_it_go_on_unless_it_has_ended() {
+    let name = "a_media_playlist_played_over_its_first_video_lets_it_go_on_unless_it_has_ended";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Grey.mkv", 60) else { return };
+    let copy = with_pictures_in_the_bin(&run, &["Blue.png"], &[]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "Grey", "Blue.png", "to", "Loop"]);
+    copy.ok(&["media", "show", "Grey"]);
+    copy.wait_for("its first picture", Duration::from_secs(30), |status| status["media_coming"].is_null());
+    copy.ok(&["video", "end", "stop"]);
+    let position = || copy.ok(&["video", "status"]).data["position"].as_f64().expect("where it is");
+    copy.ok(&["video", "seek", "30"]);
+    wait_until(&run, "it to go there", Duration::from_secs(10), || (30.0..45.0).contains(&position()));
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(position() >= 30.0, "it goes on{}", run.context());
+    copy.ok(&["media-playlist", "stop"]);
+    copy.ok(&["video", "seek", "59"]);
+    wait_until(&run, "it to end", Duration::from_secs(20), || {
+        copy.ok(&["video", "status"]).data["playing"] == false && position() >= 59.0
+    });
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    wait_until(&run, "it to play again", Duration::from_secs(10), || position() < 30.0);
+    assert_eq!(copy.status()["media"], "Grey.mkv", "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// An open picture that this computer hasn't the memory for just now is waited for as one still being
+/// read: Next goes on in the words, it is asked for once, and it comes up once there is memory.
+#[test]
+fn next_goes_on_past_an_open_picture_there_is_no_memory_for_and_it_comes_once_there_is() {
+    let name = "next_goes_on_past_an_open_picture_there_is_no_memory_for_and_it_comes_once_there_is";
+    let Some(run) = Run::new(name) else { return };
+    let copy = with_pictures_in_the_bin(&run, &["Short.png"], &[]);
+    copy.ok(&["song", "new", "Words", "--words", "One\n\nTwo\n\nThree\n\nFour"]);
+    copy.ok(&["playlist", "add", "Words"]);
+    copy.ok(&["playlist", "media", "Short.png"]);
+    copy.quit().assert_clean(&run);
+
+    // Not at the start, nor when it is asked for: some seconds later, when it is tried again.
+    let copy = run.start(&[("SOFTPRESENTER_SHORT_PICTURES", "3:Short"), ("SOFTPRESENTER_VIDEO_WAIT", "1000")]);
+    wait_until(&run, "it to be tried", Duration::from_secs(10), || run.log().contains("no memory for it just now"));
+    copy.ok(&["playlist", "go", "Words", "1"]);
+    let said = copy.ok(&["playlist", "go", "Short.png", "1"]);
+    assert!(said.text.contains("isn't shown yet"), "{}{}", said.text, run.context());
+    for (key, at) in [("next", 2), ("next", 3), ("previous", 2)] {
+        copy.ok(&[key]);
+        assert_eq!(copy.live().map(|(_, slide)| slide), Some(at), "{key}{}", run.context());
+    }
+    assert_eq!(run.log().matches("Short.png is shown once it has been read").count(), 1, "{}", run.context());
+    copy.wait_for("the picture", Duration::from_secs(40), |status| status["media"] == "Short.png");
+    assert_eq!(late_pictures(&copy), 0, "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// Pictures of a media playlist refused together (their drive is away as the app starts) are gone past: what
+/// was up stays up until the first that can be shown is.
+#[test]
+fn a_media_playlist_goes_past_pictures_refused_together() {
+    let Some(run) = Run::new("a_media_playlist_goes_past_pictures_refused_together") else { return };
+    let gone = ["Gone 1.png", "Gone 2.png", "Gone 3.png"];
+    let copy = with_pictures_in_the_bin(&run, &["Blue.png", gone[0], gone[1], gone[2], "Green.png"], &[]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", gone[0], gone[1], gone[2], "Green.png", "to", "Loop"]);
+    copy.quit().assert_clean(&run);
+    for name in gone {
+        std::fs::remove_file(run.file(name)).expect("the picture is there");
+    }
+    // As many readers as there are of them, each held as long, so they are refused at about the same time.
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "4000:Gone")]);
+    copy.ok(&["media", "show", "Blue.png"]);
+    std::thread::scope(|scope| {
+        scope.spawn(|| run.sp(&["media-playlist", "play", "Loop"]));
+        copy.wait_for("the first that is there", Duration::from_secs(30), |status| {
+            let media = &status["media"];
+            assert!(media == "Blue.png" || media == "Green.png", "{media} is up{}", run.context());
+            media == "Green.png"
+        });
+    });
+    copy.quit().assert_clean(&run);
+}
+
+/// Pictures of a media playlist refused together (their drive is away as the app starts), with nothing else
+/// in it: what was up stays up.
+#[test]
+fn a_media_playlist_whose_pictures_are_refused_together_leaves_the_screens_as_they_are() {
+    let name = "a_media_playlist_whose_pictures_are_refused_together_leaves_the_screens_as_they_are";
+    let Some(run) = Run::new(name) else { return };
+    let gone = ["Gone 1.png", "Gone 2.png", "Gone 3.png"];
+    let copy = with_pictures_in_the_bin(&run, &["Blue.png", gone[0], gone[1], gone[2]], &[]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", gone[0], gone[1], gone[2], "to", "Loop"]);
+    copy.quit().assert_clean(&run);
+    for name in gone {
+        std::fs::remove_file(run.file(name)).expect("the picture is there");
+    }
+    // Testing aids: all three are refused at once, after four seconds.
+    let from = run.log().len();
+    let copy =
+        run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "4000:Gone"), ("SOFTPRESENTER_PICTURES_TOGETHER", "3:Gone")]);
+    copy.ok(&["media", "show", "Blue.png"]);
+    std::thread::scope(|scope| {
+        scope.spawn(|| run.sp(&["media-playlist", "play", "Loop"]));
+        copy.wait_for("the first to be asked for", Duration::from_secs(3), |status| {
+            status["media_coming"] == "Gone 1.png"
+        });
+        wait_for_log(&run, from, "read the bin's", Duration::from_secs(20));
+        copy.wait_for("the playlist to stop", Duration::from_secs(10), |status| status["media_playlist"].is_null());
+    });
+    assert_eq!(copy.status()["media"], "Blue.png", "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// Stop on a media playlist ends its wait for a picture: the notice goes, and the picture never comes.
+/// Another picture asked for by hand is still waited for.
+#[test]
+fn a_media_playlist_stopped_while_its_picture_is_waited_for_never_shows_it() {
+    let Some(run) = Run::new("a_media_playlist_stopped_while_its_picture_is_waited_for_never_shows_it") else { return };
+    let copy = with_pictures_in_the_bin(&run, &["Blue.png", "Slow.png", "Slower.png"], &[]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "Slow.png", "to", "Loop"]);
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "15000:Slow"), ("SOFTPRESENTER_VIDEO_WAIT", "1000")]);
+    let from = run.log().len();
+    copy.ok(&["media", "show", "Blue.png"]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    wait_until(&run, "the notice", Duration::from_secs(8), || late_pictures(&copy) == 1);
+    copy.ok(&["media-playlist", "stop"]);
+    let status = copy.status();
+    assert!(status["media"] == "Blue.png" && status["media_coming"].is_null(), "{status}");
+    assert_eq!(late_pictures(&copy), 0, "{}", run.context());
+    // Every picture has been read: it doesn't come.
+    wait_for_log(&run, from, "read the bin's", Duration::from_secs(40));
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(copy.status()["media"], "Blue.png", "it came up after Stop{}", run.context());
+    copy.quit().assert_clean(&run);
+
+    // One asked for by hand is not the playlist's: Stop leaves it to come.
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "8000:Slower"), ("SOFTPRESENTER_VIDEO_WAIT", "1000")]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    copy.ok(&["media", "show", "Slower.png"]);
+    copy.ok(&["media-playlist", "stop"]);
+    copy.wait_for("the one asked for by hand", Duration::from_secs(40), |status| status["media"] == "Slower.png");
+    copy.quit().assert_clean(&run);
+}
+
+/// Stop on a media playlist whose only video hasn't started in time: the notice goes, and the video never
+/// starts. Shown again, it is opened again.
+#[test]
+fn a_media_playlist_stopped_while_its_video_is_late_never_starts_it() {
+    let name = "a_media_playlist_stopped_while_its_video_is_late_never_starts_it";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_for_ffmpeg(&run, name) else { return };
+    // Testing aids: FFmpeg held back 6 s, the screens' wait 1 s.
+    let copy = run.start(&[("SOFTPRESENTER_VIDEO_OPEN_SLOW", "6000"), ("SOFTPRESENTER_VIDEO_WAIT", "1000")]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "Grey.mkv", "to", "Loop"]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    wait_until(&run, "the notice", Duration::from_secs(5), || !not_started_notices(&copy).is_empty());
+    copy.ok(&["media-playlist", "stop"]);
+    assert!(not_started_notices(&copy).is_empty(), "{}", run.context());
+    let came = || run.log().contains("the first picture of Grey.mkv came");
+    assert!(!came(), "too slow to tell what follows{}", run.context());
+    std::thread::sleep(Duration::from_secs(8));
+    assert!(!came(), "it started all the same{}", run.context());
+    assert_eq!(copy.status()["media"], "Grey.mkv", "what is on the screens stays up{}", run.context());
+    let opened = || run.log().matches("Grey.mkv with FFmpeg").count();
+    let before = opened();
+    copy.ok(&["media", "show", "Grey.mkv"]);
+    // By the command itself, not by whatever next has the screens told something.
+    wait_until(&run, "the video to be opened again", Duration::from_secs(2), || opened() > before);
+    wait_until(&run, "the video to start", Duration::from_secs(40), came);
+    copy.quit().assert_clean(&run);
+}
+
+/// A media playlist whose pictures all don't answer goes from one to the next, says so once of each, and
+/// leaves the screens as they are.
+#[test]
+fn a_media_playlist_whose_pictures_never_answer_leaves_the_screens_as_they_are() {
+    let name = "a_media_playlist_whose_pictures_never_answer_leaves_the_screens_as_they_are";
+    let Some(run) = Run::new(name) else { return };
+    let copy = with_pictures_in_the_bin(&run, &["Blue.png", "Slow 1.png", "Slow 2.png"], &[]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "Slow 1.png", "Slow 2.png", "to", "Loop"]);
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "60000:Slow"), ("SOFTPRESENTER_VIDEO_WAIT", "1000")]);
+    copy.ok(&["media", "show", "Blue.png"]);
+    let from = run.log().len();
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    let asked = |name: &str| run.log()[from..].matches(&format!("{name} is shown once it has been read")).count();
+    wait_until(&run, "two rounds", Duration::from_secs(15), || asked("Slow 1.png") >= 2 && asked("Slow 2.png") >= 2);
+    assert_eq!(copy.status()["media"], "Blue.png", "{}", run.context());
+    let goes_on = notices_said(&copy).iter().filter(|text| text.contains("goes on to its next item")).count();
+    assert_eq!(goes_on, 2, "each said once{}", run.context());
+    copy.ok(&["clear", "media"]);
+    let status = copy.status();
+    assert!(status["media"].is_null() && status["media_coming"].is_null(), "{status}");
+    copy.quit().assert_clean(&run);
+}
+
+/// A media playlist going round doesn't stand still for another picture asked for once that is late. The
+/// picture still comes, and then the playlist stops.
+#[test]
+fn a_media_playlist_goes_round_until_a_late_picture_asked_for_comes() {
+    let Some(run) = Run::new("a_media_playlist_goes_round_until_a_late_picture_asked_for_comes") else { return };
+    let copy = with_pictures_in_the_bin(&run, &["Blue.png", "Green.png", "Slow.png"], &[]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "Blue.png", "Green.png", "to", "Loop"]);
+    copy.ok(&["media-playlist", "seconds", "Loop", "2"]);
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "20000:Slow"), ("SOFTPRESENTER_VIDEO_WAIT", "1000")]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    copy.ok(&["media", "show", "Slow.png"]);
+    for picture in ["Green.png", "Blue.png"] {
+        let status = copy.wait_for(picture, Duration::from_secs(10), |status| status["media"] == picture);
+        assert_eq!(status["media_coming"], "Slow.png", "{status}");
+    }
+    assert_eq!(late_pictures(&copy), 1, "{}", run.context());
+    copy.wait_for("the picture, and the playlist to stop", Duration::from_secs(30), |status| {
+        status["media"] == "Slow.png" && status["media_playlist"].is_null()
+    });
+    assert_eq!(late_pictures(&copy), 0, "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A picture asked for whose file never answers doesn't keep the reader of the screens' pictures: another
+/// shown after it comes in its full size.
+#[test]
+fn a_picture_whose_file_never_answers_leaves_the_next_one_its_full_size() {
+    let name = "a_picture_whose_file_never_answers_leaves_the_next_one_its_full_size";
+    let Some(run) = Run::new(name) else { return };
+    let copy = with_pictures_in_the_bin(&run, &["Slow 1.png", "Slow 2.png", "Slow 3.png", "Slow 4.png"], &[]);
+    let large = run.file("Large.png");
+    image::RgbImage::from_pixel(1920, 1080, image::Rgb([30, 90, 200])).save(&large).expect("a large picture");
+    copy.ok(&["media", "add", &large.to_string_lossy()]);
+    copy.quit().assert_clean(&run);
+    // The first three keep the readers of small copies, and the fourth, asked for, the screens' reader.
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "120000:Slow"), ("SOFTPRESENTER_VIDEO_WAIT", "2000")]);
+    copy.ok(&["media", "show", "Slow 4.png"]);
+    let from = run.log().len();
+    copy.ok(&["media", "show", "Large.png"]);
+    copy.wait_for("the next one", Duration::from_secs(10), |status| status["media"] == "Large.png");
+    wait_for_log(&run, from, "full-size picture on screen", Duration::from_secs(15));
+    copy.quit().assert_clean(&run);
+}
+
+/// A picture being added that somebody shows meanwhile, and that is late: the reply to the show says so,
+/// and the reply to `media add` waits until it is known whether it could be read.
+#[test]
+fn a_late_picture_shown_while_it_is_added_was_added_all_the_same() {
+    let Some(run) = Run::new("a_late_picture_shown_while_it_is_added_was_added_all_the_same") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "6000:Slow"), ("SOFTPRESENTER_VIDEO_WAIT", "1000")]);
+    write_png(&run.file("Slow.png"), [30, 90, 200]);
+    let file = run.file("Slow.png").to_string_lossy().into_owned();
+    std::thread::scope(|scope| {
+        let added = scope.spawn(|| run.sp(&["media", "add", &file]));
+        wait_until(&run, "it to be in the bin", Duration::from_secs(5), || {
+            run.log().contains("Slow.png (its picture is read on a reader)")
+        });
+        let shown = copy.ok(&["media", "show", "Slow.png"]);
+        assert!(shown.text.contains("isn't shown yet"), "{}{}", shown.text, run.context());
+        assert!(!added.is_finished(), "it isn't known yet{}", run.context());
+        let added = added.join().expect("a reply");
+        assert!(added.ok && added.text.contains("Added Slow.png"), "{}{}", added.text, run.context());
+    });
+    copy.wait_for("the picture", Duration::from_secs(5), |status| status["media"] == "Slow.png");
     copy.quit().assert_clean(&run);
 }
 
@@ -19532,6 +21637,39 @@ fn a_page_cannot_undo_while_a_song_is_edited_at_the_computer() {
     assert_eq!(put_back["ok"], true, "{put_back}");
     assert_eq!(put_back["data"]["by"], "from the command line");
     assert!(copy.ok(&["timers"]).text.contains("Countdown"));
+    copy.quit().assert_clean(&run);
+}
+
+/// Add Slide pressed twice with a change to the first new slide between: Undo in the editor takes
+/// away the second slide, and the change made before it stays when Undo is pressed again.
+#[test]
+fn undo_after_add_slide_keeps_what_was_changed_before_it() {
+    let Some(run) = Run::new("undo_after_add_slide_keeps_what_was_changed_before_it") else { return };
+    let copy = run.start(&[LOOK_OFF]);
+    let song = run.file("River.txt");
+    std::fs::write(&song, song_text(&[("Verse 1", "The river runs")])).expect("a song");
+    copy.ok(&["song", "import", &song.to_string_lossy()]);
+    copy.ok(&["select", "River"]);
+    let slides = || copy.ok(&["slides", "River"]).data.as_array().map_or(0, Vec::len);
+    let objects = || copy.ok(&["slide", "River", "2"]).data["objects"].as_array().map_or(0, Vec::len);
+    copy.ok(&["menu", "EditView"]);
+    wait_for(&run, "no Edit view", &|| copy.sp(&["redo"]).text.contains("Edit view"));
+    copy.ok(&["menu", "Add Slide"]);
+    wait_for(&run, "no slide added", &|| slides() == 2);
+    let before = objects();
+    copy.ok(&["menu", "SelectAll"]);
+    copy.ok(&["menu", "Duplicate"]);
+    wait_for(&run, "the new slide never changed", &|| objects() > before);
+    let changed = objects();
+    copy.ok(&["menu", "Add Slide"]);
+    wait_for(&run, "no second slide added", &|| slides() == 3);
+    copy.ok(&["undo"]);
+    wait_for(&run, "the second slide can't be taken back", &|| slides() == 2);
+    assert_eq!(objects(), changed, "the change stays{}", run.context());
+    copy.ok(&["undo"]);
+    // Time for a step that must not be taken.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!((slides(), objects()), (2, changed), "Undo took back the change{}", run.context());
     copy.quit().assert_clean(&run);
 }
 
@@ -22638,6 +24776,481 @@ fn song_report_counts_live_playlist_items_and_reprises_only() {
     copy.quit().assert_clean(&run);
 }
 
+/// A prop's picture and the backdrop's are copied while the window goes on: Clear is carried out
+/// at once meanwhile, the command's reply comes when the picture is there, and one that can't be
+/// read leaves nothing behind.
+#[test]
+fn a_picture_slow_to_copy_holds_up_neither_clear_nor_the_window() {
+    let name = "a_picture_slow_to_copy_holds_up_neither_clear_nor_the_window";
+    let Some(run) = Run::new(name) else { return };
+    let (red, broken) = (run.file("Red.png"), run.file("Broken.png"));
+    write_png(&red, [220, 20, 20]);
+    std::fs::write(&broken, "nothing a picture starts with").expect("the broken picture");
+    let (red, broken) = (red.to_string_lossy(), broken.to_string_lossy());
+    // Testing aid: SOFTPRESENTER_SLOW_FILES makes each file read, measured or copied this slow.
+    const SLOW: Duration = Duration::from_millis(2500);
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_FILES", "2500")]);
+    let usual = copy.ok(&["clear", "all"]).took;
+    let held_up = (usual * 10).clamp(Duration::from_millis(1000), SLOW / 2);
+    // The reply to `words`, with Clear asked for again and again until it has come.
+    let meanwhile = |words: &[&str]| {
+        std::thread::scope(|scope| {
+            let asked = scope.spawn(|| run.sp(words));
+            let (mut clears, mut longest) = (0, Duration::ZERO);
+            while !asked.is_finished() {
+                longest = longest.max(copy.ok(&["clear", "all"]).took);
+                clears += 1;
+            }
+            assert!(clears > 1 && longest < held_up, "{words:?}: {clears} clears, the slowest in {longest:?}");
+            asked.join().expect("its reply")
+        })
+    };
+    let pictures = || std::fs::read_dir(run.data.join("Images")).map_or(0, Iterator::count);
+
+    let made = meanwhile(&["prop", "new", "Logo", &red]);
+    assert!(made.ok && made.text == "Made the prop Logo, showing a picture.", "{}", made.text);
+    assert!(made.took >= SLOW, "the reply comes when it is done: {:?}", made.took);
+    assert!(copy.ok(&["props"]).text.contains("Logo"));
+    assert_eq!(pictures(), 1);
+    let refused = meanwhile(&["prop", "new", "Other", &broken]);
+    assert!(!refused.ok && refused.text.contains("Broken.png"), "{}", refused.text);
+    assert!(!copy.ok(&["props"]).text.contains("Other"));
+    assert_eq!(pictures(), 1, "nothing of the broken one is kept");
+
+    let set = meanwhile(&["backdrop", "set", &red, "--fit"]);
+    assert!(set.ok && set.text.starts_with("Red is the backdrop"), "{}", set.text);
+    assert_eq!((&set.data["backdrop"]["name"], &set.data["backdrop"]["size"]), (&"Red".into(), &"fit".into()));
+    let refused = meanwhile(&["backdrop", "set", &broken]);
+    assert!(!refused.ok && refused.text.contains("Broken.png"), "{}", refused.text);
+    assert_eq!(copy.status()["backdrop"]["name"], "Red", "the one there was stays");
+    let log = run.log();
+    assert!(!log.contains("file work on the window's thread"), "{log}");
+    copy.quit().assert_clean(&run);
+}
+
+/// Songs are read, packs written and opened, and the sample backgrounds copied while the window
+/// goes on: Clear is carried out at once meanwhile, and each command's reply comes when it is done,
+/// however long that takes.
+#[test]
+fn songs_slow_to_import_hold_up_neither_clear_nor_the_window() {
+    let name = "songs_slow_to_import_hold_up_neither_clear_nor_the_window";
+    let Some(run) = Run::new(name) else { return };
+    let red = run.file("Red.png");
+    write_png(&red, [220, 20, 20]);
+    let hymns: Vec<String> = ["Brook", "Harbour", "Lantern", "Meadow", "Morning", "River"]
+        .map(|title| {
+            let file = run.file(&format!("{title}.txt"));
+            std::fs::write(&file, format!("[Verse 1]\n{title} in the evening")).expect("a song's words");
+            file.to_string_lossy().into_owned()
+        })
+        .into();
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_FILES", "2500")]);
+    let usual = copy.ok(&["clear", "all"]).took;
+    let held_up = (usual * 10).clamp(Duration::from_millis(1000), Duration::from_millis(1250));
+    let meanwhile = |words: &[&str]| {
+        std::thread::scope(|scope| {
+            let asked = scope.spawn(|| run.sp(words));
+            let (mut clears, mut longest) = (0, Duration::ZERO);
+            while !asked.is_finished() {
+                longest = longest.max(copy.ok(&["clear", "all"]).took);
+                clears += 1;
+            }
+            assert!(clears > 1 && longest < held_up, "{words:?}: {clears} clears, the slowest in {longest:?}");
+            let reply = asked.join().expect("its reply");
+            assert!(reply.ok, "{words:?}: {}{}", reply.text, run.context());
+            reply
+        })
+    };
+
+    // Six files take longer than a reply is held (12 s): `sp` waits for the job, and says the same.
+    let mut words = vec!["song", "import"];
+    words.extend(hymns.iter().map(String::as_str));
+    let said = meanwhile(&words);
+    assert!(said.took > Duration::from_secs(12), "{:?}", said.took);
+    assert_eq!(said.text, "Imported 6 songs: Brook, Harbour, Lantern, Meadow, Morning, River.");
+    assert_eq!(titles(&copy).len(), 6);
+    // One is waited for by its reply, which names what it made.
+    let more = run.file("Star.txt");
+    std::fs::write(&more, "[Verse 1]\nA star above").expect("a song's words");
+    copy.ok(&["playlist", "new", "Sunday"]);
+    let said = meanwhile(&["song", "import", &more.to_string_lossy(), "--playlist", "Sunday"]);
+    assert!(said.text.contains("Imported Star") && said.text.contains("in Sunday."), "{}", said.text);
+    assert_eq!(said.data["changed"].as_array().map(Vec::len), Some(2), "the song and the playlist: {}", said.data);
+
+    // A pack with a picture: written, and brought in again.
+    meanwhile(&["object", "add", "Star", "1", "media", &red.to_string_lossy()]);
+    let pack = run.file("Star.sppack").to_string_lossy().into_owned();
+    let said = meanwhile(&["song", "export", "Star", "--to", &pack]);
+    assert!(std::fs::metadata(&pack).is_ok_and(|meta| meta.len() > 0), "{}", said.text);
+    meanwhile(&["song", "import", &pack, "--keep-both"]);
+    assert_eq!(titles(&copy).iter().filter(|title| title.starts_with("Star")).count(), 2);
+
+    let said = meanwhile(&["media", "samples"]);
+    assert!(said.text.starts_with("Added "), "{}", said.text);
+    let log = run.log();
+    assert!(!log.contains("file work on the window's thread"), "{log}");
+    copy.quit().assert_clean(&run);
+}
+
+/// A big library comes in without holding up the window: its files are read on a thread, and its
+/// songs taken in a few milliseconds' worth at a time.
+#[test]
+fn five_thousand_songs_come_in_and_clear_is_carried_out_meanwhile() {
+    let name = "five_thousand_songs_come_in_and_clear_is_carried_out_meanwhile";
+    let Some(run) = Run::new(name) else { return };
+    let folder = songs_in(&run, "Hymns", 5000);
+    let copy = run.start(&[]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    let usual = copy.ok(&["clear", "all"]).took;
+    let longest = std::thread::scope(|scope| {
+        let asked = scope.spawn(|| run.sp(&["song", "import", &folder, "--playlist", "Sunday"]));
+        let mut longest = Duration::ZERO;
+        while !asked.is_finished() {
+            longest = longest.max(copy.ok(&["clear", "all"]).took);
+        }
+        // `sp` answers only once every song is in, and names each.
+        let reply = asked.join().expect("its reply");
+        assert!(reply.ok && reply.text.starts_with("Imported 5000 songs"), "{}", reply.text);
+        assert!(reply.text.contains("Put 5000 at place 1 in Sunday."), "{}", reply.text);
+        longest
+    });
+    assert_eq!(copy.ok(&["library", "Hymns"]).data.as_array().map(Vec::len), Some(5000));
+    let log = run.log();
+    let took = log.lines().find(|line| line.contains("ms on the window's thread")).expect("how long it took");
+    eprintln!("a Clear takes {usual:?}; the slowest during the import {longest:?}\n{took}");
+    let after = |words: &str| -> u64 {
+        let rest = took.split_once(words).unwrap_or_else(|| panic!("no \"{words}\" in {took}")).1;
+        rest.trim_start().split(' ').next().and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{took}"))
+    };
+    // (A busy computer can take the thread away in the middle of a pass; never in most of them.)
+    let passes = after("thread, in");
+    assert!(passes >= 5, "in passes: {took}");
+    assert!(after("; ") / passes <= 20, "each pass is short: {took}");
+    assert!(after("the longest") <= 50 && after("ms, and") <= 50, "{took}");
+    assert!(longest < (usual * 10).clamp(Duration::from_millis(1000), Duration::from_secs(3)), "{longest:?}");
+    copy.quit().assert_clean(&run);
+}
+
+/// A folder of songs, "NAME 0000" and on, to import.
+fn songs_in(run: &Run, name: &str, count: usize) -> String {
+    let folder = run.file(name);
+    std::fs::create_dir_all(&folder).expect("the folder");
+    for n in 0..count {
+        let words = format!("[Verse 1]\nHymn {n} in the morning\nand the evening\n\n[Chorus]\nSing {n} again");
+        std::fs::write(folder.join(format!("{name} {n:04}.txt")), words).expect("a song's words");
+    }
+    folder.to_string_lossy().into_owned()
+}
+
+/// An operator who opens another playlist while songs come in stays there; the songs go where the
+/// import was asked for all the same, after the item that was open, and one Undo takes them out.
+#[test]
+fn songs_coming_in_go_where_they_were_asked_for_and_the_operator_stays_where_he_went() {
+    let name = "songs_coming_in_go_where_they_were_asked_for_and_the_operator_stays_where_he_went";
+    let Some(run) = Run::new(name) else { return };
+    let folder = songs_in(&run, "Lamp", 12);
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", &folder), ("SOFTPRESENTER_SLOW_SONGS", "250")]);
+    for list in ["Sunday", "Evening"] {
+        copy.ok(&["playlist", "new", list]);
+        copy.ok(&["playlist", "add", "Sample song", "to", list]);
+        copy.ok(&["playlist", "header", "Closing", "in", list]);
+    }
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.ok(&["playlist", "go", "1", "1"]);
+    let live = copy.live();
+    let items = |list: &str| -> Vec<String> {
+        let items = copy.ok(&["playlist", list]).data;
+        let items = items.as_array().expect("its items").iter();
+        items.map(|item| item["title"].as_str().unwrap_or_default().to_owned()).collect()
+    };
+    let come = || titles(&copy).iter().filter(|title| title.starts_with("Lamp")).count();
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "some songs are in", &|| come() >= 2);
+    copy.ok(&["playlist", "open", "Evening"]);
+    let there = copy.status();
+    assert!(come() < 12, "it was still coming in as the operator left");
+    assert_eq!(items("Sunday"), ["Sample song", "Closing"], "together, once all are in");
+    wait_for(&run, "the songs are in the playlist", &|| items("Sunday").len() == 14);
+    let lamps: Vec<String> = (0..12).map(|n| format!("Lamp {n:04}")).collect();
+    let mut expected = vec!["Sample song".to_owned()];
+    expected.extend(lamps.clone());
+    expected.push("Closing".to_owned());
+    assert_eq!(items("Sunday"), expected, "after the item open as they were asked for");
+    assert_eq!(items("Evening"), ["Sample song", "Closing"]);
+    let status = copy.status();
+    for what in ["name", "listed", "item", "item_last_opened"] {
+        assert_eq!(status["playlist"][what], there["playlist"][what], "{what}: {status}");
+    }
+    assert_eq!(status["selected_song"], there["selected_song"]);
+    assert_eq!(copy.live(), live, "nothing changed on the screens");
+    assert_eq!(run.log().matches("imported 12 songs").count(), 1, "said once{}", run.context());
+    copy.ok(&["undo"]);
+    assert_eq!(items("Sunday"), ["Sample song", "Closing"], "one step");
+    copy.quit().assert_clean(&run);
+}
+
+/// A quit while songs come in: those in the library are whole and in their folder's library, the
+/// others didn't come, and whoever waits for the import is told.
+#[test]
+fn a_quit_while_songs_come_in_leaves_whole_songs_only() {
+    let Some(run) = Run::new("a_quit_while_songs_come_in_leaves_whole_songs_only") else { return };
+    let folder = songs_in(&run, "Lamp", 60);
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_SONGS", "150")]);
+    let come = |copy: &Copy<'_>| titles(copy).iter().filter(|title| title.starts_with("Lamp")).count();
+    let reply = std::thread::scope(|scope| {
+        let asked = scope.spawn(|| run.sp(&["song", "import", &folder]));
+        wait_for(&run, "some songs are in", &|| come(&copy) >= 5);
+        copy.quit().assert_clean(&run);
+        asked.join().expect("its reply")
+    });
+    assert!(!reply.ok && reply.text.contains("SoftPresenter is quitting"), "{}{}", reply.text, run.context());
+    let songs = std::fs::read_dir(run.data.join("Songs")).expect("the songs").flatten();
+    let texts: Vec<String> = songs.filter_map(|song| std::fs::read_to_string(song.path()).ok()).collect();
+    let whole = |text: &&String| text.contains("Lamp ") && serde_json::from_str::<Value>(text).is_ok();
+    let written = texts.iter().filter(whole).count();
+    assert_eq!(written, texts.iter().filter(|text| text.contains("Hymn ")).count(), "each is whole");
+    assert!((5..60).contains(&written), "{written} came in");
+    let copy = run.start(&[]);
+    assert_eq!(come(&copy), written);
+    assert_eq!(copy.ok(&["library", "Lamp"]).data.as_array().map(Vec::len), Some(written));
+    copy.quit().assert_clean(&run);
+}
+
+/// A copy whose files are slow, and a hand in its editors (SOFTPRESENTER_PUT_WHEN).
+struct SlowFiles<'a> {
+    copy: Copy<'a>,
+    asked: PathBuf,
+}
+
+/// How much slower each file read, measured or copied is in [`SlowFiles`].
+const SLOW_FILE: Duration = Duration::from_millis(1500);
+
+impl<'a> SlowFiles<'a> {
+    fn start(run: &'a Run) -> SlowFiles<'a> {
+        let asked = run.file("Put this");
+        let copy =
+            run.start(&[("SOFTPRESENTER_SLOW_FILES", "1500"), ("SOFTPRESENTER_PUT_WHEN", &asked.to_string_lossy())]);
+        SlowFiles { copy, asked }
+    }
+
+    /// Does this in the editors.
+    fn hand(&self, words: &[&str]) {
+        std::fs::write(&self.asked, words.join("\t")).expect("what to put");
+        self.copy.wait_for(&words.join(" "), Duration::from_secs(20), |_| !self.asked.exists());
+    }
+
+    /// The pictures on a slide, prop or template, by their names, the lowest first.
+    fn pictures(&self, of: &[&str]) -> Vec<String> {
+        let listed = self.copy.ok(&[&["object", "list"], of].concat()).data;
+        let objects = listed["objects"].as_array().cloned().unwrap_or_default();
+        let pictures = objects.iter().filter(|object| object["kind"] == "media");
+        pictures.map(|object| object["name"].as_str().unwrap_or_default().to_owned()).collect()
+    }
+
+    /// Waits until `there` holds, asking for Clear all the while: none may wait for a file.
+    fn until(&self, what: &str, there: impl Fn() -> bool) {
+        let began = Instant::now();
+        let mut longest = Duration::ZERO;
+        while !there() {
+            let run = self.copy.run;
+            assert!(began.elapsed() < Duration::from_secs(60), "{what}: it never came{}", run.context());
+            longest = longest.max(self.copy.ok(&["clear", "all"]).took);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(longest < SLOW_FILE, "{what}: a Clear waited {longest:?}");
+    }
+
+    fn quit(self) {
+        let run = self.copy.run;
+        let log = run.log();
+        assert!(!log.contains("file work on the window's thread"), "{log}");
+        self.copy.quit().assert_clean(run);
+    }
+}
+
+/// Every way of putting a picture somewhere in the editors: it goes where it was asked for,
+/// though something else is open by the time its file is there, as one step for Undo, in the
+/// drop's order, and of two chosen for one thing the last counts. The window goes on meanwhile.
+#[test]
+fn a_picture_goes_where_it_was_asked_for_whatever_is_open_when_it_comes() {
+    let name = "a_picture_goes_where_it_was_asked_for_whatever_is_open_when_it_comes";
+    let Some(run) = Run::new(name) else { return };
+    let files: Vec<String> = [("Red.png", [220, 20, 20]), ("Blue.png", [20, 20, 220]), ("Green.png", [20, 200, 20])]
+        .into_iter()
+        .map(|(name, colour)| {
+            write_png(&run.file(name), colour);
+            run.file(name).to_string_lossy().into_owned()
+        })
+        .collect();
+    let [red, blue, green] = [files[0].as_str(), files[1].as_str(), files[2].as_str()];
+    let slow = SlowFiles::start(&run);
+    let copy = &slow.copy;
+    copy.ok(&["song", "new", "Alpha", "--words", "Alpha one\n\nAlpha two\n\nAlpha three"]);
+    copy.ok(&["song", "new", "Beta", "--words", "Beta one"]);
+    copy.ok(&["media", "add", red, blue, green]);
+    copy.ok(&["prop", "new", "Logo"]);
+    copy.ok(&["prop", "new", "Banner"]);
+    copy.ok(&["theme", "duplicate", "Built-in", "as", "Evening"]);
+    let item = |stem: &str| -> String {
+        let listed = copy.ok(&["media"]).data;
+        let items = listed["items"].as_array().or_else(|| listed.as_array()).cloned().unwrap_or_default();
+        let mut names = items.iter().filter_map(|item| item["name"].as_str().map(str::to_owned));
+        names.find(|name| name.starts_with(stem)).unwrap_or_else(|| panic!("no {stem} in {listed}"))
+    };
+    let (one, two, three) = (["slide", "Alpha", "1"], ["slide", "Alpha", "2"], ["slide", "Alpha", "3"]);
+
+    // Two dropped on a slide, and the next slide opened: both on the first, a step each.
+    slow.hand(&["slide", "Alpha", "1"]);
+    slow.hand(&["drop", red, blue]);
+    slow.hand(&["slide", "Alpha", "2"]);
+    slow.until("dropped", || slow.pictures(&one).len() == 2);
+    assert_eq!(slow.pictures(&one), ["Red", "Blue"]);
+    assert!(slow.pictures(&two).is_empty());
+    copy.ok(&["undo"]);
+    assert_eq!(slow.pictures(&one), ["Red"]);
+
+    // From the media bin, and the editor closed.
+    slow.hand(&["add", &item("Green")]);
+    slow.hand(&["close"]);
+    slow.until("from the media bin", || !slow.pictures(&two).is_empty());
+    assert_eq!(slow.pictures(&two), ["Green"]);
+
+    // Chosen from a file window, and another song opened.
+    slow.hand(&["slide", "Alpha", "3"]);
+    slow.hand(&["choose", blue]);
+    slow.hand(&["slide", "Beta", "1"]);
+    slow.until("chosen", || !slow.pictures(&three).is_empty());
+    assert!(slow.pictures(&["slide", "Beta", "1"]).is_empty());
+
+    // Two for one box: the last, and one step takes it back.
+    let shows = |of: &[&str]| copy.ok(&[&["object", "info"], of, &["Green"]].concat()).text;
+    slow.hand(&["slide", "Alpha", "2"]);
+    slow.hand(&["into", red]);
+    slow.hand(&["into", blue]);
+    slow.hand(&["close"]);
+    slow.until("into a box", || shows(&two).contains("media Blue.png"));
+    copy.ok(&["undo"]);
+    assert!(shows(&two).contains("media Green.png"), "{}", shows(&two));
+
+    // Dropped on a prop, and another opened; and on a theme's template, and its editor closed.
+    slow.hand(&["prop", "Logo"]);
+    slow.hand(&["drop", green]);
+    slow.hand(&["prop", "Banner"]);
+    slow.until("on a prop", || !slow.pictures(&["prop", "Logo"]).is_empty());
+    assert!(slow.pictures(&["prop", "Banner"]).is_empty());
+    slow.hand(&["close"]);
+    let template = ["template", "Evening", "One language"];
+    slow.hand(&["theme", "Evening"]);
+    slow.hand(&["drop", red]);
+    slow.hand(&["close"]);
+    let templates = || {
+        let listed = copy.ok(&["object", "list", "template", "Evening", "One language"]);
+        listed.text.contains("(media)")
+    };
+    slow.until("on a template", templates);
+    copy.ok(&["undo"]);
+    assert!(slow.pictures(&template).is_empty(), "one step for undo");
+
+    // Behind a theme, whose editor is closed meanwhile.
+    let kept_behind = || {
+        let themes = std::fs::read_dir(run.data.join("Themes")).into_iter().flatten().flatten();
+        themes.filter_map(|file| std::fs::read_to_string(file.path()).ok()).any(|theme| theme.contains("Red.png"))
+    };
+    slow.hand(&["theme", "Evening"]);
+    slow.hand(&["behind", red]);
+    slow.hand(&["close"]);
+    slow.until("behind a theme", kept_behind);
+
+    // The Props tab's Picture, twice: the last; the prop opened meanwhile goes on with it.
+    slow.hand(&["show", "Banner", &item("Red")]);
+    slow.hand(&["show", "Banner", &item("Blue")]);
+    slow.hand(&["prop", "Banner"]);
+    slow.until("a prop's Picture", || !slow.pictures(&["prop", "Banner"]).is_empty());
+    assert_eq!(slow.pictures(&["prop", "Banner"]), ["Blue"]);
+    slow.hand(&["choose", green]);
+    slow.until("beside it", || slow.pictures(&["prop", "Banner"]).len() == 2);
+    slow.hand(&["close"]);
+
+    // Dragged from the media bin into a song: a slide of its own.
+    slow.hand(&["drag", &item("Green"), "Beta", "1"]);
+    slow.until("dragged", || copy.sp(&["object", "list", "slide", "Beta", "2"]).ok);
+    assert_eq!(slow.pictures(&["slide", "Beta", "2"]), ["Green"]);
+    slow.quit();
+}
+
+/// A box of a prop typed in while the picture that was to be all the prop shows is still being
+/// copied: the command is refused then, with the code of what is being edited at the computer,
+/// the prop stays as it was, and no copy is left.
+#[test]
+fn a_props_picture_is_refused_with_its_code_when_a_box_is_typed_in_while_it_is_copied() {
+    let name = "a_props_picture_is_refused_with_its_code_when_a_box_is_typed_in_while_it_is_copied";
+    let Some(run) = Run::new(name) else { return };
+    let red = run.file("Red.png");
+    write_png(&red, [220, 20, 20]);
+    let asked = run.file("Put this");
+    let copy = run.start(&[
+        ("SOFTPRESENTER_SLOW_FILES", "2000"),
+        ("SOFTPRESENTER_PUT_WHEN", &asked.to_string_lossy()),
+        ("SOFTPRESENTER_TYPING_IN", "Typed"),
+    ]);
+    let slow = SlowFiles { copy, asked };
+    let copy = &slow.copy;
+    copy.ok(&["media", "add", &red.to_string_lossy()]);
+    copy.ok(&["prop", "new", "Logo"]);
+    copy.ok(&["object", "add", "prop", "Logo", "text", "Words being typed", "name=Typed"]);
+    let objects = || copy.ok(&["object", "list", "prop", "Logo"]).data["objects"].clone();
+    let before = objects();
+    let images = run.data.join("Images");
+    assert!(!images.exists(), "it is made as the first picture is copied");
+    let refused = std::thread::scope(|scope| {
+        let set = scope.spawn(|| run.sp(&["prop", "set", "Logo", "picture=Red.png"]));
+        // The folder is made just before the copy: the command was taken, with nothing held then.
+        wait_until(&run, "the copy to begin", Duration::from_secs(30), || images.exists() || set.is_finished());
+        slow.hand(&["prop", "Logo"]);
+        set.join().expect("its reply")
+    });
+    assert!(run.log().contains("typing in Typed"), "never typed in{}", run.context());
+    assert!(!refused.ok && refused.text.contains("Typed is being edited at the computer"), "{}", refused.text);
+    assert_eq!(refused.code.as_deref(), Some("editing_at_computer"), "{}", refused.text);
+    assert_eq!(objects(), before, "nothing of the prop changed");
+    assert_eq!(std::fs::read_dir(&images).map_or(0, Iterator::count), 0, "no copy is left");
+    slow.quit();
+}
+
+/// What a picture was for is gone when its file is there: nothing is added, that is said once,
+/// and no copy is left. Quitting in mid-copy is said at the next start.
+#[test]
+fn a_picture_whose_place_is_gone_leaves_no_copy_and_quitting_in_mid_copy_is_said() {
+    let name = "a_picture_whose_place_is_gone_leaves_no_copy_and_quitting_in_mid_copy_is_said";
+    let Some(run) = Run::new(name) else { return };
+    let (red, blue) = (run.file("Red.png"), run.file("Blue.png"));
+    write_png(&red, [220, 20, 20]);
+    write_png(&blue, [20, 20, 220]);
+    let (red, blue) = (red.to_string_lossy(), blue.to_string_lossy());
+    let slow = SlowFiles::start(&run);
+    let copies = || std::fs::read_dir(run.data.join("Images")).map_or(0, Iterator::count);
+    let said = |copy: &Copy<'_>, words: &str| copy.ok(&["notices"]).data.to_string().contains(words);
+    slow.copy.ok(&["prop", "new", "Logo"]);
+    slow.hand(&["prop", "Logo"]);
+    slow.hand(&["drop", &red, &blue]);
+    slow.copy.ok(&["prop", "delete", "Logo", "--yes"]);
+    slow.until("the notice", || said(&slow.copy, "what it was for is gone"));
+    assert!(said(&slow.copy, "Red.png, Blue.png"), "{}", slow.copy.ok(&["notices"]).text);
+    slow.until("the copy cleared away", || copies() == 0);
+
+    slow.copy.ok(&["prop", "new", "Banner"]);
+    slow.hand(&["prop", "Banner"]);
+    slow.hand(&["drop", &blue]);
+    slow.quit();
+    let copy = run.start(&[]);
+    assert!(said(&copy, "Blue.png"), "{}{}", copy.ok(&["notices"]).text, run.context());
+    assert_eq!(copies(), 0);
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    assert!(!said(&copy, "Blue.png"), "said once");
+    copy.quit().assert_clean(&run);
+}
+
 /// The Backdrop: one picture that stands where the audience screens would be black. Set with
 /// `sp backdrop set` from the media bin or from a file, it is named by `status` while nothing
 /// is on screen, media goes over it and Clear All comes back to it (the first screen's picture
@@ -23179,6 +25792,37 @@ fn timelychurchs_newer_version_waits_for_the_slide_open_in_the_editor() {
     copy.quit().assert_clean(&run);
 }
 
+/// The church above, which has deleted Quiet Harbour once changed: it is asked for and isn't there.
+fn church_without_harbour(target: &str, changed: bool) -> (&'static str, Vec<u8>) {
+    let asked = target.split('?').next().unwrap_or("");
+    church_answer(if changed && asked.ends_with("/songs/101") { "/songs/deleted" } else { target }, changed)
+}
+
+/// A song the church deleted while it is open in the Edit view here: its copy is marked so once the
+/// editor lets go of it. (The mark was refused while it was open, and noted as made all the same, so
+/// it never came.)
+#[test]
+fn a_song_gone_from_timelychurch_is_marked_once_the_editor_lets_go_of_it() {
+    let Some(run) = Run::new("a_song_gone_from_timelychurch_is_marked_once_the_editor_lets_go_of_it") else { return };
+    let church = SourceStandIn::serve(church_without_harbour);
+    let address = format!("http://127.0.0.1:{}/api/v1/worship", church.port);
+    let copy = run.start(&[LOOK_OFF, ("SOFTPRESENTER_TIMELYCHURCH_URL", address.as_str())]);
+    pair_with_the_church(&run, &copy);
+    copy.ok(&["select", "Quiet Harbour"]);
+    copy.ok(&["menu", "EditView"]);
+    wait_for(&run, "no Edit view", &|| copy.sp(&["redo"]).text.contains("Edit view"));
+    church.change();
+    copy.ok(&["timelychurch", "check"]);
+    // The other song takes its update in the same pass.
+    wait_for(&run, "the update never came", &|| song_says(&copy, "Open Field", "The newer line"));
+    let marked = || copy.ok(&["timelychurch", "newer"]).text.contains("Quiet Harbour");
+    assert!(!marked(), "marked under the editor{}", run.context());
+    copy.ok(&["view", "service"]);
+    wait_for(&run, "never marked as gone", &marked);
+    assert!(song_says(&copy, "Quiet Harbour", "The first line"), "the copy stays{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// Once Edit Words lets go of a song with nothing changed, the update that waited comes in by
 /// itself, in the same run.
 #[test]
@@ -23562,8 +26206,8 @@ fn a_song_read_again_keeps_a_change_not_saved_yet() {
     copy.ok(&["menu", "SelectAll"]);
     copy.ok(&["menu", "Duplicate"]);
     wait_for(&run, "no second change", &|| objects() > changed);
-    // Not while the slide whose words it changes is open in the editor.
-    copy.refused(&["song", "reload", "Own Song", "--now"], "Slide 1 of Own Song is open in the editor");
+    // Not while a box the file doesn't have is picked in the editor.
+    copy.refused(&["song", "reload", "Own Song", "--now"], "is being edited at the computer, so nothing was changed");
     assert!(objects() > changed && !song_says(&copy, "Own Song", "Written outside"), "{}", run.context());
     copy.ok(&["view", "service"]);
     let said = copy.ok(&["song", "reload", "Own Song", "--now"]).text;
@@ -24026,6 +26670,12 @@ fn a_song_in_use_is_asked_about_when_its_file_changes() {
             copy.assert_live("Alpha", 1);
         }
         assert_eq!(asked_about_files(&copy), 1, "once");
+        if editing {
+            // Not under the hands of the one who has the slide open.
+            copy.refused(&["song", "reload", "Alpha", "--now"], "Slide 1 of Alpha is open in the editor");
+            assert_eq!(asked_about_files(&copy), 1, "still asked");
+            copy.ok(&["view", "service"]);
+        }
         copy.ok(&["song", "reload", "Alpha", "--now"]);
         assert!(has_song(&copy, "Alpha changed") && asked_about_files(&copy) == 0, "editing {editing}");
         copy.quit().assert_clean(&run);

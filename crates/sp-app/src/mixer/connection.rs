@@ -17,7 +17,7 @@ use super::guard::{self, Limiter, Origin, Refused, Rules};
 use super::store::{self, Settings};
 use super::worker::{self, By, BytesWaiting, Heard, Input, Job, Status, Target, Timing, Told, Wires};
 use super::{Action, Bus, Fader, LevelTo, Mixer, PanTo, Param, Strip, Value, follow};
-use crate::gear::here::{self, Here};
+use crate::gear::here;
 use crate::whole_file::What;
 
 /// Something to say in the window's notices.
@@ -135,17 +135,17 @@ impl Connection {
         Connection::new(store::file())
     }
 
-    /// Whether the mixer is set up but was never connected or disconnected at this computer: said
-    /// the first time only, as from then on it is kept as off here.
-    pub fn take_elsewhere(&mut self) -> bool {
-        let elsewhere = std::mem::take(&mut self.settings.elsewhere);
-        if elsewhere && let Some(file) = &self.file {
-            let kept = here::keep(file, What::Mixer, self.computer.as_deref(), &Here::default());
-            if let Err(problem) = kept {
-                crate::applog::problem("mixer", &problem);
-            }
+    /// Whether the mixer is set up with this library and nobody has connected it at this computer,
+    /// for the notices: said once, as from then on it is kept as off here.
+    pub fn take_never_here(&mut self) -> bool {
+        let never_here = std::mem::take(&mut self.settings.never_here);
+        if never_here
+            && let Some(file) = &self.file
+            && let Err(problem) = here::told(file, What::Mixer, self.computer.as_deref())
+        {
+            crate::applog::problem("mixer", &problem);
         }
-        elsewhere
+        never_here
     }
 
     /// As the app starts: connects when it was left connected at this computer.
@@ -155,27 +155,28 @@ impl Connection {
         }
     }
 
-    /// Connects to an address as typed (`192.168.1.20`, or with `:PORT`), or the one kept. Returns
-    /// where it connects. The error is a sentence.
+    /// Connects to an address as typed (`192.168.1.20`, on the desk's own port, or with `:PORT`), or
+    /// the one kept, with its port. Returns where it connects. The error is a sentence.
     pub fn connect(&mut self, typed: Option<&str>) -> Result<String, String> {
+        let before = self.where_to();
         let typed = typed.map(str::to_owned).unwrap_or_else(|| self.where_to());
         let (host, port) = store::address(&typed)?;
         self.settings.address = host;
-        if let Some(port) = port {
-            self.settings.port = port;
-        }
+        self.settings.port = port.unwrap_or(super::cq::PORT);
         self.settings.connect = true;
+        self.settings.never_here = false;
         self.save();
+        // Another desk: what was last known of the one before says nothing of its values.
+        if self.where_to() != before {
+            self.state = Beliefs::default();
+        }
         self.open()?;
         Ok(self.where_to())
     }
 
     /// The address and port, as `sp mixer connect` takes them.
     pub fn where_to(&self) -> String {
-        match self.settings.address.contains(':') {
-            true => format!("[{}]:{}", self.settings.address, self.settings.port),
-            false => format!("{}:{}", self.settings.address, self.settings.port),
-        }
+        self.settings.where_to()
     }
 
     fn open(&mut self) -> Result<(), String> {
@@ -217,6 +218,7 @@ impl Connection {
     pub fn disconnect(&mut self) {
         self.close();
         self.settings.connect = false;
+        self.settings.never_here = false;
         self.save();
     }
 
@@ -252,13 +254,14 @@ impl Connection {
                     }
                 }
                 Heard::Snapshot(state) => {
-                    self.state.read(state);
+                    self.state.read(state, now);
                 }
                 Heard::Done(step) => self.state.done(*step),
                 Heard::Value { param, raw, value, by } => {
-                    self.state.heard(*param, *raw, *value, *by, now);
-                    // (`By::Us` is said as a step goes out, before the desk has said anything.)
-                    if *by != By::Us {
+                    let since = self.state.heard(*param, *raw, *value, *by, now);
+                    // (`By::Us` is said as a step goes out, before the desk has said anything; and
+                    // what it said before a step is no word on that step.)
+                    if *by != By::Us && since {
                         let (count, last) = self.words.entry(*param).or_insert((0, *value));
                         (*count, *last) = (*count + 1, *value);
                     }
@@ -283,6 +286,12 @@ impl Connection {
     #[cfg(test)]
     pub(super) fn settled(&self, fader: Fader) -> bool {
         matches!(self.state.sure().level(fader), Ok(Some(_)))
+    }
+
+    /// Connected, and read until every value is sure (for the tests).
+    #[cfg(test)]
+    pub(crate) fn read_through(&self) -> bool {
+        self.holds() && self.state.all_sure()
     }
 
     /// How many times the desk itself has said a value, and what it said last.
@@ -379,7 +388,7 @@ impl Connection {
     /// longer than a moment).
     pub fn arm(&mut self, on: bool) {
         self.armed = on;
-        if self.settings.automations != on {
+        if std::mem::take(&mut self.settings.never_here) || self.settings.automations != on {
             self.settings.automations = on;
             self.save();
         }

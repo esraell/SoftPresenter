@@ -10,6 +10,7 @@ use super::sound::HARDLY;
 use super::{
     Area, Deck, DeckUse, Facts, Fault, FileKind, FileUse, Finding, Goto, Known, Plays, Unchecked, items_words,
 };
+use crate::file_facts::FileFacts;
 use crate::home::{HomeState, Pane};
 use crate::i18n::{quoted, tf, tk};
 use crate::media::{self, Unavailable};
@@ -19,14 +20,15 @@ use crate::room::link::LinkStatus;
 use crate::screens::{Health, HealthState, Kind, Output};
 use crate::service::{Item, ShowWith};
 
-/// Whether this computer plays a video, from what the media bin's own look at its videos found
-/// (`media_check`). Nothing is decoded for the check: a video nobody has looked at yet is said to
-/// be unchecked.
-fn plays(state: &HomeState, path: &Path, name: &str) -> Plays {
-    match state.video_checks.get(path) {
-        Some(marks) if marks.cant.is_some() => Plays::No(marks.said(name)),
-        Some(marks) if marks.slow || marks.silent => Plays::Poorly(marks.said(name)),
-        _ if state.videos_checked.contains(path) => Plays::Yes,
+/// Whether this computer plays a video, from what the app knows of the file (`file_facts`): the media
+/// bin's own look at it, and whether playing it failed. Nothing is decoded for the check: a video
+/// nobody has looked at yet, or whose look couldn't tell, is said to be unchecked.
+fn plays(files: &FileFacts, path: &Path, name: &str) -> Plays {
+    match (files.marks(path), files.failure(path)) {
+        (Some(marks), _) if marks.cant.is_some() => Plays::No(marks.said(name)),
+        (_, Some(why)) => Plays::No(why.to_owned()),
+        (Some(marks), _) if marks.slow || marks.silent => Plays::Poorly(marks.said(name)),
+        _ if files.known_to_play(path) => Plays::Yes,
         _ => Plays::Unknown,
     }
 }
@@ -81,22 +83,25 @@ impl<'a> Gather<'a> {
         self.facts.report.unchecked.push(unchecked);
     }
 
-    fn file(&mut self, path: PathBuf, name: String, why: Option<Unavailable>, goto: Goto) {
+    fn file(&mut self, path: PathBuf, name: String, goto: Goto) {
+        let files = &self.state.files;
+        // (A video whose check hasn't answered yet isn't known to be bad.)
+        let unreadable = files.unavailable(&path) == Some(Unavailable::Unreadable) && !files.unchecked(&path);
         let video = media::is_video(&path);
         self.videos |= video;
         let known = if video {
             let ending = path.extension().map(|ext| ext.to_string_lossy().to_lowercase()).unwrap_or_default();
-            let plays = plays(self.state, &path, &name);
+            let plays = plays(files, &path, &name);
             if matches!(plays, Plays::No(_) | Plays::Poorly(_)) {
                 Known::Video(plays)
             } else if *self.needs_ffmpeg.entry(ending).or_insert_with(|| media::needs_missing_ffmpeg(&path)) {
                 Known::Video(Plays::No(needs_ffmpeg(&name)))
-            } else if why == Some(Unavailable::Unreadable) {
+            } else if unreadable {
                 Known::Unreadable
             } else {
                 Known::Video(plays)
             }
-        } else if why == Some(Unavailable::Unreadable) {
+        } else if unreadable {
             Known::Unreadable
         } else {
             Known::Nothing
@@ -114,8 +119,7 @@ impl<'a> Gather<'a> {
             }
             return;
         }
-        let why = self.state.media_unavailable.get(&item.id).copied();
-        self.file(item.path.clone(), item.name.clone(), why, goto);
+        self.file(item.path.clone(), item.name.clone(), goto);
     }
 
     /// A camera, a capture card or an NDI source, by what the app already sees of it: it is
@@ -157,7 +161,7 @@ impl<'a> Gather<'a> {
                 Some(item) => self.media(item, goto),
                 None => {
                     let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.file(path.clone(), name, None, goto);
+                    self.file(path.clone(), name, goto);
                 }
             }
         }
@@ -248,7 +252,7 @@ impl<'a> Gather<'a> {
                     let named = |path: &Path| path.file_name().map(|name| name.to_string_lossy().into_owned());
                     let Some(path) = crate::images::resolve(file) else { continue };
                     let name = object_file_name(object).or_else(|| named(&path)).unwrap_or_default();
-                    self.file(path, name, None, goto);
+                    self.file(path, name, goto);
                 }
                 ObjectKind::Ndi { source, .. } if !source.is_empty() => self.input(source, "", goto),
                 ObjectKind::Web { url } if !url.is_empty() => self.web_pages += 1,
@@ -285,7 +289,7 @@ impl<'a> Gather<'a> {
         }
         if let Some(path) = theme.background_picture.as_deref().and_then(crate::images::resolve) {
             let name = theme.background_picture_name.clone().unwrap_or_else(|| theme.name.clone());
-            self.file(path, name, None, goto);
+            self.file(path, name, goto);
         }
         for template in theme.all_templates() {
             self.objects(template.objects.iter(), goto);

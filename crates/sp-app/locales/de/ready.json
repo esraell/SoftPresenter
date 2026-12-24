@@ -67,6 +67,7 @@
   "ready.many.passage_not_made": ["{n} Bibelstelle lässt sich nicht zeigen: {name}.", "{n} Bibelstellen lassen sich nicht zeigen, zuerst {name}."],
   "ready.many.file_missing": ["{n} Datei ist nicht mehr, wo sie war: {name}. Schließe das Laufwerk an oder wähle die Datei neu.", "{n} Dateien sind nicht mehr, wo sie waren, zuerst {name}. Schließe das Laufwerk an oder wähle die Dateien neu."],
   "ready.many.file_broken": ["{n} Datei lässt sich nicht öffnen: {name}. Füge eine heile Kopie hinzu.", "{n} Dateien lassen sich nicht öffnen, zuerst {name}. Füge heile Kopien hinzu."],
+  "ready.many.picture_cut": ["{n} Bild ist wohl unvollständig: {name}. Füge es aus einer guten Kopie neu hinzu.", "{n} Bilder sind wohl unvollständig, zuerst {name}. Füge sie aus guten Kopien neu hinzu."],
   "ready.many.file_in_cloud": ["{n} Datei ist nur in der Cloud: {name}. Öffne sie jetzt einmal.", "{n} Dateien sind nur in der Cloud, zuerst {name}. Öffne jede jetzt einmal."],
   "ready.many.video_cant_play": ["Dieser Computer kann {n} Video nicht abspielen: {name}.", "Dieser Computer kann {n} Videos nicht abspielen, zuerst {name}."],
   "ready.many.video_poor": ["{n} Video läuft vielleicht nicht gut: {name}.", "{n} Videos laufen vielleicht nicht gut, zuerst {name}."],

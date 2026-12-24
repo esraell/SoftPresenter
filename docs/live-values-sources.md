@@ -37,7 +37,8 @@ that says nothing for 45 s is opened again.
 A value with `stale=` stays fresh while its stream is open, even when nothing new comes. After a
 drop it does so again once anything is heard on the new connection (an event, a comment, a
 message, a ping's answer): a server that only takes connections and closes them keeps nothing
-fresh.
+fresh. A server that sends nothing for 45 s, neither comments nor values, goes stale: its
+stream is opened again, and each value's `stale=` time runs until something is heard.
 
 **file.** For programs that write their data into a file: scoreboards, streaming tools. A file
 that can't be read, half-written say, is tried again at the next look. It must be a plain file:

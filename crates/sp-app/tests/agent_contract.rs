@@ -172,10 +172,16 @@ impl Run {
     /// Starts a copy with these variables set too (a test copy's switches), and waits until it
     /// answers.
     fn start_with(&self, set: &[(&str, &str)]) -> Copy<'_> {
+        self.start_as(&[], set)
+    }
+
+    /// The same, with these words on its command line (`--screens-only`).
+    fn start_as(&self, words: &[&str], set: &[(&str, &str)]) -> Copy<'_> {
         let number = self.started.fetch_add(1, Ordering::Relaxed);
         let out = self.root.join(format!("app-{number}.out"));
         let err = self.root.join(format!("app-{number}.err"));
         let mut program = self.program();
+        program.args(words);
         for (name, value) in set {
             program.env(name, value);
         }
@@ -475,6 +481,40 @@ fn a_copy_whose_song_changed_outside(run: &Run) -> Copy<'_> {
 
 // ---------------------------------------------------------------------------------------------
 // Pinning tests: the replies agents meet today
+
+/// The question a song changed outside waits with, answered Reload while a slide the file changes is
+/// open in the editor: refused, and the question stays; the editor closed, the file is read.
+#[test]
+fn a_changed_songs_question_answered_reload_leaves_the_slide_in_the_editor() {
+    let Some(run) = Run::new("a_changed_songs_question_answered_reload_leaves_the_slide_in_the_editor") else { return };
+    let copy = a_copy_whose_song_changed_outside(&run);
+    copy.ok(&["view", "edit"]);
+    let began = Instant::now();
+    let question = loop {
+        let listed = copy.ok(&["notices"]).data().clone();
+        let open = copy.sp(&["pick", "1"]).text().contains("The Edit view is open");
+        let found =
+            listed.as_array().into_iter().flatten().find(|notice| notice.to_string().contains("outside:reload"));
+        if let (Some(notice), true) = (found, open) {
+            break notice["id"].as_u64().expect("its number").to_string();
+        }
+        assert!(began.elapsed() < Duration::from_secs(30), "no question, or no editor: {listed}{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let answer = ["notices", "answer", &question, "outside:reload"];
+    let refused = copy.sp(&answer);
+    assert_eq!(refused.reply["code"], "editing_at_computer", "{refused:?}");
+    assert!(refused.text().contains("Slide 1 of River is open in the editor"), "{refused:?}");
+    assert_eq!(words_of(&copy, "River", 1), "The river flows", "nothing read");
+    copy.ok(&["view", "service"]);
+    let began = Instant::now();
+    while !copy.sp(&answer).ok() {
+        assert!(began.elapsed() < Duration::from_secs(20), "never answered{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(words_of(&copy, "River", 1), "The river turned, outside");
+    copy.quit();
+}
 
 /// `sp menu Bold` with no editor open: the window does nothing, and the command says so, with the
 /// code `nothing_done` (exit 5), the slide as it was.
@@ -894,6 +934,75 @@ fn the_theme_editors_next_change_keeps_what_a_command_changed() {
     }
     assert_eq!(boxes(), changed, "the editor's change went on from the command's");
     copy.quit();
+}
+
+/// While the operator types in a template, a prop or a stage layout, commands and their undo
+/// change the ones beside it and he types on; what would delete the open one is refused.
+#[test]
+fn commands_leave_the_operator_typing_in_a_template_prop_or_stage_layout() {
+    let Some(run) = Run::new("commands_leave_the_operator_typing_in_a_template_prop_or_stage_layout") else { return };
+    for (edit, new, target, delete, renamed) in [
+        (
+            "themes",
+            &["theme", "duplicate", "1", "as", "Look"][..],
+            "template",
+            &["theme", "template", "delete"][..],
+            "2",
+        ),
+        ("props", &["prop", "new", "Look"][..], "prop", &["prop", "delete"][..], "Other"),
+        ("stage", &["stage", "layout", "new", "Look"][..], "stage", &["stage", "layout", "delete"][..], "Other"),
+    ] {
+        let env: &[(&str, &str)] = match edit {
+            "themes" => &[("SOFTPRESENTER_TYPING_IN", "Typed")],
+            "props" => &[("SOFTPRESENTER_TYPING_IN", "Typed"), ("SOFTPRESENTER_EDIT", "props")],
+            _ => &[("SOFTPRESENTER_TYPING_IN", "Typed"), ("SOFTPRESENTER_EDIT", "stage")],
+        };
+        // Made in a run before, so that it is there when the editor opens on the first of them.
+        let copy = run.start();
+        copy.ok(new);
+        match edit {
+            "themes" => {
+                copy.ok(&["theme", "main", "Look"]);
+            }
+            "props" => {
+                copy.ok(&["prop", "new", "Other"]);
+            }
+            _ => {
+                copy.ok(&["stage", "layout", "new", "Other"]);
+                copy.ok(&["stage", "layout", "move", "Look", "1"]);
+            }
+        }
+        let mut place = vec!["object", "add", target, "Look"];
+        let mut list = vec!["object", "list", target, "Look"];
+        if edit == "themes" {
+            place.push("1");
+            list.push("1");
+        }
+        place.extend(["text", "Words being typed", "name=Typed"]);
+        copy.ok(&place);
+        copy.quit();
+        let from = run.log().len();
+        let copy = run.start_with(env);
+        if edit == "themes" {
+            copy.ok(&["view", "themes"]);
+        }
+        let count = copy.ok(&list).data()["objects"].as_array().expect("its objects").len();
+        wait_for_objects(&run, from, count);
+        let open: &[&str] = if edit == "themes" { &["Look", "1"] } else { &["Look"] };
+        let other: &[&str] = if edit == "themes" { &["Look", renamed] } else { &[renamed] };
+        let refused = copy.sp(&[delete, open].concat());
+        assert_eq!(refused.reply["code"], "editing_at_computer", "{edit}: {refused:?}");
+        copy.ok(&[delete, other].concat());
+        copy.ok(&["undo"]);
+        copy.ok(&["redo"]);
+        copy.ok(&["undo"]);
+        assert_eq!(copy.ok(&list).data()["objects"].as_array().expect("its objects").len(), count, "{edit}");
+        copy.ok(&["status"]);
+        let said = typing_said(&run, from);
+        assert!(!said.is_empty(), "{edit}");
+        assert!(said.iter().all(|line| line.starts_with("typing in Typed, 2 to 5 selected")), "{edit}: {said:?}");
+        copy.quit();
+    }
 }
 
 /// Waits until River's words hold `gone` no more, and gives them.
@@ -5183,6 +5292,46 @@ fn undo_by_session_takes_back_that_sessions_changes_and_leaves_everyone_elses() 
     copy.quit();
 }
 
+/// `agents undo` stopped by what is typed in at the computer changes nothing: the assistant's step is
+/// back at its own place among the others', so the person's own Undo takes back the person's change;
+/// with the editor closed the assistant's is taken back.
+#[test]
+fn undo_by_session_puts_back_a_step_the_editor_holds() {
+    let Some(run) = Run::new("undo_by_session_puts_back_a_step_the_editor_holds") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control_and(&run, &[("SOFTPRESENTER_TYPING_IN", "Typed")]) else { return };
+    copy.ok(&["theme", "duplicate", "1", "as", "Look"]);
+    copy.ok(&["theme", "main", "Look"]);
+    copy.ok(&["message", "new", "M1", "Hello"]);
+    let (token, id) = hello(&copy, "claude-code");
+    let add = ["object", "add", "template", "Look", "1", "text", "Words being typed", "name=Typed"];
+    let added = unhurried(&copy, &token, &add);
+    assert_eq!(added["ok"], true, "{added}{}", run.context());
+    copy.ok(&["message", "delete", "M1"]);
+    let objects = || {
+        let listed = copy.ok(&["object", "list", "template", "Look", "1"]);
+        listed.data()["objects"].as_array().expect("its objects").len()
+    };
+    let (from, count) = (run.log().len(), objects());
+    copy.ok(&["view", "themes"]);
+    wait_for_objects(&run, from, count);
+    let refused = copy.sp(&["agents", "undo", &id]);
+    assert_eq!(refused.reply["code"], "editing_at_computer", "{refused:?}");
+    assert_eq!(objects(), count, "nothing taken back");
+    copy.ok(&["view", "service"]);
+    let began = Instant::now();
+    while !copy.sp(&["pick", "1"]).ok() && copy.sp(&["pick", "1"]).text().contains("The Edit view is open") {
+        assert!(began.elapsed() < Duration::from_secs(20), "the editor never closed{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    copy.ok(&["undo"]);
+    assert!(names(&copy, "messages").contains(&"M1".to_owned()), "the person's own change was the last");
+    assert_eq!(objects(), count, "the assistant's stays");
+    copy.ok(&["agents", "undo", &id]);
+    assert_eq!(objects(), count - 1);
+    copy.quit();
+}
+
 /// Talks to the copy as an assistant does, through `sp mcp` itself: the JSON-RPC lines written,
 /// then the end of its input; every line it wrote back.
 fn through_mcp(run: &Run, lines: &[Value]) -> Vec<Value> {
@@ -5373,6 +5522,79 @@ fn what_cant_be_undone_waits_on_a_yes_in_the_window() {
     // Stop assistants ends it, and takes the question out of the window.
     copy.ok(&["agents", "stop"]);
     assert_eq!(asked_in_window(&copy, &question), None, "Stop takes the question away");
+    copy.quit();
+}
+
+/// While a slide is open in the editor, an assistant's `view service` is refused and the editor
+/// stays, in its dry run too; the same view, and the person's own `view service`, go through.
+#[test]
+fn a_view_asked_for_from_outside_leaves_the_editor_open() {
+    let Some(run) = Run::new("a_view_asked_for_from_outside_leaves_the_editor_open") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control_and(&run, &[("SOFTPRESENTER_TYPING_IN", "Typed")]) else { return };
+    copy.ok(&["song", "new", "River", "--words", "Alder"]);
+    copy.ok(&["object", "add", "slide", "River", "1", "text", "Words being typed", "name=Typed"]);
+    let listed = copy.ok(&["object", "list", "slide", "River", "1"]);
+    let count = listed.data()["objects"].as_array().expect("its objects").len();
+    let from = run.log().len();
+    copy.ok(&["view", "edit"]);
+    wait_for_objects(&run, from, count);
+    let (token, _) = hello(&copy, "claude-code");
+    for view in ["service", "bible", "themes"] {
+        let refused = unhurried(&copy, &token, &["view", view]);
+        assert_eq!((&refused["ok"], &refused["code"]), (&json!(false), &json!("editing_at_computer")), "{refused}");
+        assert!(refused["text"].as_str().unwrap_or_default().ends_with("Close it there, then try again."), "{refused}");
+    }
+    assert_eq!(unhurried(&copy, &token, &["view", "edit"])["ok"], true);
+    copy.ok(&["object", "add", "slide", "River", "1", "shape", "name=Bar"]);
+    wait_for_objects(&run, from, count + 1);
+    copy.ok(&["view", "service"]);
+    let began = Instant::now();
+    while unhurried(&copy, &token, &["view", "bible"])["ok"] != true {
+        assert!(began.elapsed() < Duration::from_secs(20), "still refused{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    copy.quit();
+}
+
+/// The ATEM's stream, its macros and the end of its recording wait on a yes in the window too; what
+/// the switcher would refuse anyway (none is connected here) is refused so, and nobody is asked.
+#[test]
+fn nobody_is_asked_about_a_switcher_that_isnt_connected() {
+    let Some(run) = Run::new("nobody_is_asked_about_a_switcher_that_isnt_connected") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    let (token, _) = hello(&copy, "claude-code");
+    let listed = copy.ok(&["notices"]).data().clone();
+    for line in ["atem stream start", "atem stream stop", "atem macro run 1", "atem record stop", "atem record start"] {
+        let words: Vec<&str> = line.split(' ').collect();
+        let refused = unhurried(&copy, &token, &words);
+        assert_eq!(refused["ok"], false, "{line}: {refused}");
+        assert!(refused["text"].as_str().unwrap_or_default().contains("isn't connected"), "{line}: {refused}");
+        assert_ne!(refused["code"], "needs_confirmation", "{line}: {refused}");
+    }
+    assert_eq!(copy.ok(&["notices"]).data(), &listed, "nothing is asked");
+    copy.quit();
+}
+
+/// A copy that runs its screens only has no window to ask in: what needs a yes there is refused with
+/// the reason, and nothing is done.
+#[test]
+fn what_needs_a_yes_is_refused_where_there_is_no_window_to_ask_in() {
+    let Some(run) = Run::new("what_needs_a_yes_is_refused_where_there_is_no_window_to_ask_in") else { return };
+    assistants_let_in(&run);
+    let copy = run.start_as(&["--screens-only"], &[FULL_CONTROL_TEST]);
+    if copy.ok(&["agents"]).data()["level"] != "full" {
+        assert!(std::env::var_os("SOFTPRESENTER_E2E_APP").is_some(), "Full control wasn't chosen{}", run.context());
+        copy.quit();
+        return;
+    }
+    copy.ok(&["song", "new", "Old Hymn", "--words", "Plain words"]);
+    let (token, _) = hello(&copy, "claude-code");
+    let refused = unhurried(&copy, &token, &["song", "delete", "Old Hymn"]);
+    assert_eq!((&refused["ok"], &refused["code"]), (&json!(false), &json!("refused_here")), "{refused}");
+    assert!(refused["text"].as_str().unwrap_or_default().contains("no window to ask in"), "{refused}");
+    assert!(song_titles(&copy).contains(&"Old Hymn".to_owned()), "kept");
     copy.quit();
 }
 
@@ -6650,13 +6872,16 @@ fn a_camera_refused_is_said_with_a_way_out_and_shows_once_it_is_allowed() {
     };
     access("not_asked");
     assert_eq!(answered(), "not-asked", "listing the inputs asks nothing");
-    copy.ok(&["media", "input", "add", "Desk Camera"]);
-    copy.ok(&["media", "input", "add", "Side Camera"]);
-    access("asking");
+    let first = unhurried(&copy, &token, &["media", "input", "add", "Desk Camera"]);
+    assert_eq!((&first["ok"], &first["data"]["camera_access"]), (&json!(true), &json!("asking")), "{first}");
+    assert!(first["text"].as_str().is_some_and(|text| text.contains("The computer is asking")), "{first}");
+    let second = copy.ok(&["media", "input", "add", "Side Camera"]);
+    assert_eq!(second.data()["camera_access"], "asking", "{}", second.reply);
     assert_eq!(answered(), "asking", "adding one does");
     notices(0);
-    // The person refuses: the camera they added says so by itself.
+    // The person refuses: the camera they added says so by itself, with nothing asked again.
     answer("refused");
+    notices(1);
     let said = access("denied");
     assert!(said["text"].as_str().is_some_and(|text| text.contains("At the computer")), "{said}");
     for what in ["Desk Camera", "Side Camera"] {

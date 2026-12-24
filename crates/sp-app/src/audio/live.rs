@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::time::{Duration, Instant, SystemTime};
 
-use super::deck::{Controls, Deck, Order};
+use super::deck::{Controls, Deck, Keeps, Order};
 use super::resample::{Frame, Resampler, fold};
 use super::stream::{LIVE_KEEP, Shared};
 
@@ -32,8 +32,7 @@ impl LiveDeck {
     fn new(rate: u32) -> (Self, Deck) {
         let (orders, receive) = sync_channel(32);
         let (returned_out, returned) = sync_channel(64);
-        let mut deck = Deck::new(rate, receive, returned_out, Arc::new(Controls::default()));
-        deck.live = true;
+        let deck = Deck::new(rate, Keeps::Now, receive, returned_out, Arc::new(Controls::default()));
         (Self { rate, heard_after: None, orders, returned }, deck)
     }
 }
@@ -484,64 +483,42 @@ mod tests {
         assert!(after <= before, "{after} packets behind after it, {before} before");
     }
 
-    /// The sound output takes nothing for a while and goes on by itself, as one in a display that
-    /// slept does: the sound is as far behind what comes as it was before, and has no gap.
+    /// The sound output takes nothing for a while and goes on by itself, and what was missed is let
+    /// go of at once: the sound is as far behind what comes as it was before, and has no gap.
     #[test]
-    fn live_sound_is_as_old_as_before_after_the_sound_output_stopped_for_a_while() {
+    fn live_sound_is_as_old_as_before_once_what_a_stopped_output_missed_is_let_go() {
         // How many packets of 10 ms wait at first, and how many come while it is stopped.
         for (waiting, stopped) in [(0, 15), (0, 100), (8, 15), (8, 100)] {
             let (mut live, mut deck) = rig(48_000);
             let mut writer = live.start().unwrap().expect("open");
             let mut packet = 0;
-            let mut step = |taken: bool| {
+            let mut comes = || {
                 packet += 1;
                 writer.push(48_000, std::iter::once(&[packet as f32 / 1000.0; PACKET][..]), Instant::now(), None);
-                super::super::deck::TIME.set(super::super::deck::TIME.get() + Duration::from_millis(10));
-                let heard = if taken { take(&mut deck, PACKET)[PACKET - 1][0] } else { 0.0 };
-                packet - (heard * 1000.0).round() as i32
+                packet
             };
+            let mut behind = |packet: i32| packet - (take(&mut deck, PACKET)[PACKET - 1][0] * 1000.0).round() as i32;
             for _ in 0..waiting {
-                step(false);
+                comes();
             }
-            let before = (0..50).map(|_| step(true)).last().unwrap();
+            let before = (0..50).map(|_| behind(comes())).last().unwrap();
             assert!((0..12).contains(&before), "{before} packets behind to begin with");
             for _ in 0..stopped {
-                step(false);
+                comes();
             }
+            sp_video::sound::while_unheard(|| {
+                sp_video::sound::while_catching_up(|| (0..stopped).for_each(|_| _ = behind(0)));
+            });
             // The first fades in.
-            step(true);
+            behind(comes());
             for _ in 0..50 {
-                let after = step(true);
+                let after = behind(comes());
                 assert!(
                     (before - 1..=before).contains(&after),
                     "{after} packets behind after {stopped} missed, {before} before"
                 );
             }
         }
-    }
-
-    /// An output that takes its sound in parts of 120 ms asks for nothing between them, and hasn't
-    /// stopped: nothing is let go.
-    #[test]
-    fn an_output_that_takes_large_parts_is_not_one_that_stopped() {
-        let (mut live, mut deck) = rig(48_000);
-        let mut writer = live.start().unwrap().expect("open");
-        let mut frames = 0;
-        let mut heard = Vec::new();
-        for part in 0..20 {
-            // Four packets more at first, which wait from then on.
-            for _ in 0..if part == 0 { 16 } else { 12 } {
-                let packet: Vec<f32> = (1..=PACKET).map(|at| (frames + at) as f32).collect();
-                frames += PACKET;
-                writer.push(48_000, std::iter::once(&packet[..]), Instant::now(), None);
-            }
-            super::super::deck::TIME.set(super::super::deck::TIME.get() + Duration::from_millis(120));
-            heard.extend(take(&mut deck, 12 * PACKET));
-        }
-        // Past its fade in.
-        let steady = &heard[2 * PACKET..];
-        let lost = steady.windows(2).filter(|two| two[1][0] - two[0][0] != 1.0).count();
-        assert_eq!(lost, 0, "sound was let go, or silent, {lost} times");
     }
 
     /// Plays `steps` of 10 ms: before each, the packets due then arrive (`due` says how many),

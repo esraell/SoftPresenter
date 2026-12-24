@@ -682,6 +682,34 @@ pub fn clear_spans_for_changes(
     }
 }
 
+/// Puts a picture or a video on a slide, just above its background and under everything else
+/// ([`Slide::over_the_background`]). Returns its id.
+pub fn put_picture(slide: &mut Slide, picture: &crate::images::Imported) -> Uuid {
+    let object = picture.object();
+    let id = object.id;
+    let at = slide.over_the_background();
+    slide.objects.insert(at, object);
+    id
+}
+
+/// Whether the slide has this box, and it is a picture's or a video's.
+pub fn is_picture_box(slide: &Slide, id: Uuid) -> bool {
+    slide.objects.iter().any(|object| object.id == id && matches!(object.kind, ObjectKind::Image { .. }))
+}
+
+/// Changes the media in one box of a slide, leaving its frame and look as they were. False when the
+/// slide has no such box, or it shows that already.
+pub fn change_picture(slide: &mut Slide, id: Uuid, picture: &crate::images::Imported) -> bool {
+    let Some(object) = slide.objects.iter_mut().find(|object| object.id == id) else { return false };
+    let ObjectKind::Image { file, file_name, .. } = &mut object.kind else { return false };
+    if *file == picture.file && *file_name == picture.file_name {
+        return false;
+    }
+    file.clone_from(&picture.file);
+    file_name.clone_from(&picture.file_name);
+    true
+}
+
 impl EditDraft {
     /// Starts editing a slide of the show.
     pub fn of(show: &Show, at: SlideRef) -> Option<EditDraft> {
@@ -905,6 +933,11 @@ impl EditDraft {
         !self.redo.is_empty()
     }
 
+    /// Whether undoing or redoing a change of the draft can bring back an object that shows this file.
+    pub fn steps_show_file(&self, path: &std::path::Path) -> bool {
+        self.undo.iter().chain(&self.redo).any(|slide| crate::images::on_slide(slide, path))
+    }
+
     pub fn clear_redo(&mut self) {
         self.redo.clear();
     }
@@ -1001,34 +1034,8 @@ impl EditDraft {
     /// ([`Slide::over_the_background`]).
     pub fn add_image(&mut self, picture: &crate::images::Imported) {
         self.record();
-        let object = picture.object();
-        self.selected = Some(object.id);
+        self.selected = Some(put_picture(&mut self.slide, picture));
         self.also.clear();
-        let at = self.slide.over_the_background();
-        self.slide.objects.insert(at, object);
-    }
-
-    /// Puts several pictures or videos on the slide, as [`EditDraft::add_image`] does each, in
-    /// the order given (dropped together, say): the first is the lowest, and the last is picked.
-    pub fn add_images(&mut self, pictures: &[crate::images::Imported]) {
-        for picture in pictures {
-            self.add_image(picture);
-        }
-    }
-
-    /// Changes the media in one box, leaving its frame and look as they were.
-    pub fn replace_image(&mut self, id: Uuid, picture: crate::images::Imported) {
-        let Some(at) = self.slide.objects.iter().position(|object| object.id == id) else { return };
-        let ObjectKind::Image { file, file_name, .. } = &self.slide.objects[at].kind else { return };
-        if *file == picture.file && *file_name == picture.file_name {
-            return;
-        }
-        self.record();
-        self.break_run();
-        if let ObjectKind::Image { file, file_name, .. } = &mut self.slide.objects[at].kind {
-            *file = picture.file;
-            *file_name = picture.file_name;
-        }
     }
 
     /// Puts an object on the slide, in front of everything, selected.
@@ -2352,7 +2359,7 @@ mod tests {
                 height: 600,
             })
             .collect();
-        d.add_images(&dropped);
+        dropped.iter().for_each(|picture| d.add_image(picture));
         let names: Vec<&str> = d.slide.objects.iter().map(|o| o.name.as_str()).collect();
         assert_eq!(&names[..3], ["one", "two", "three"]);
         for (object, picture) in d.slide.objects.iter().zip(&dropped) {
@@ -2452,6 +2459,20 @@ mod tests {
         // The edges not being dragged are never moved, however near a line they are.
         let frame = SlideRect { x: 3.0, y: 200.0, w: 500.0, h: 300.0 };
         assert_eq!(snapped_resize(frame, Handle::Bottom, &[]).0, frame);
+    }
+
+    #[test]
+    fn a_video_taken_off_the_slide_is_known_while_undo_can_bring_it_back() {
+        let video = std::env::temp_dir().join("Clip.mp4");
+        let object = Object::image(video.to_string_lossy().into_owned(), "Clip".to_owned(), 16, 9);
+        let mut draft = EditDraft::of_slide(Slide::new(Vec::new()), 0);
+        assert!(!draft.steps_show_file(&video));
+        draft.undo.push(Slide::new(vec![object]));
+        assert!(draft.steps_show_file(&video), "to undo");
+        assert!(draft.undo() && draft.undo.is_empty());
+        assert!(!draft.steps_show_file(&video), "on the slide itself now");
+        assert!(draft.redo());
+        assert!(draft.steps_show_file(&video) && !draft.steps_show_file(&video.with_file_name("Other.mp4")));
     }
 
     #[test]

@@ -13,7 +13,11 @@
 //! 3. a large one waits for its turn, so several sent together never add up, and those for the
 //!    screens go before the media bin's small copies; one too large for the memory free then waits
 //!    a little for more ([`turn`]);
-//! 4. a large PNG is shrunk row by row as it is unpacked, so it is never held whole.
+//! 4. a large PNG is shrunk row by row as it is unpacked, so it is never held whole;
+//! 5. one no longer wanted (deleted, or changed) is given up, waiting or between two rows
+//!    ([`Wanted`]): a PNG of one colour can take a small computer a minute, and holds the turn;
+//! 6. one whose file doesn't answer any more (on a drive that has gone) loses its turn to the next
+//!    ([`at_file`]).
 //!
 //! What is refused is therefore what a picture costs, not how many pixels it has: a PNG of 800
 //! million takes some hundred megabytes, a JPEG that has to be held whole takes gigabytes. A Mac's
@@ -24,8 +28,9 @@
 
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat};
@@ -33,10 +38,17 @@ use sp_render::Picture;
 
 use crate::i18n::{t, tf};
 
+pub mod at_file;
+
+use at_file::{Answering, AtFile};
+
 /// The most pixels a picture may have, however little memory it takes: a bound on the time a
 /// file made to be slow can take. A banner three metres by one scanned at 600 dots an inch is
 /// 1,670 million; phones make 200 million.
 pub const MOST_PIXELS: u64 = 2_000_000_000;
+
+/// The most pixels a picture sent from a page may have: what the largest phone photos have.
+pub const MOST_SENT: u64 = 200_000_000;
 
 /// The most memory unpacking one picture may take, where the computer's own isn't known.
 const MOST_MEMORY: u64 = 2 * 1024 * 1024 * 1024;
@@ -66,8 +78,34 @@ const MOST_UNKNOWN_FILE: u64 = 256 * 1024 * 1024;
 /// What a decoder may keep beside the pixels while a file's header is read (a colour profile).
 const HEADER_MEMORY: u64 = 64 * 1024 * 1024;
 
+/// Whether a picture being read is still wanted: shared by whoever asked for it and the thread
+/// that reads it.
+#[derive(Clone, Debug, Default)]
+pub struct Wanted(Arc<AtomicBool>);
+
+impl Wanted {
+    /// It isn't any more: a reading of it that waits for its turn ends now, one under way at its
+    /// next row. Never waits for a picture being unpacked.
+    pub fn let_go(&self) {
+        {
+            // (Under the lock, so one about to wait doesn't miss it.)
+            let _line = line();
+            self.0.store(true, Ordering::Release);
+        }
+        LINE_MOVED.notify_all();
+    }
+
+    pub fn still(&self) -> bool {
+        !self.0.load(Ordering::Acquire)
+    }
+
+    fn check(&self) -> Result<(), Refused> {
+        if self.still() { Ok(()) } else { Err(Refused::LetGo) }
+    }
+}
+
 /// What a picture may be at most.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Bounds {
     /// Pixels in all.
     pub pixels: u64,
@@ -79,6 +117,10 @@ pub struct Bounds {
     pub free: fn() -> Option<u64>,
     /// Whether it is for the screens, and so takes its turn before those that aren't.
     pub first: bool,
+    /// Whether it is still wanted.
+    pub wanted: Wanted,
+    /// How long one operation on a file may last before the turn it holds goes to the next.
+    pub answers_within: Duration,
 }
 
 impl Default for Bounds {
@@ -86,7 +128,15 @@ impl Default for Bounds {
         static MEMORY: OnceLock<u64> = OnceLock::new();
         let memory = *MEMORY
             .get_or_init(|| memory_in_all().map_or(MOST_MEMORY, |memory| share(memory, !cfg!(target_os = "linux"))));
-        Bounds { pixels: MOST_PIXELS, side: u32::MAX, memory, free: memory_free, first: false }
+        Bounds {
+            pixels: MOST_PIXELS,
+            side: u32::MAX,
+            memory,
+            free: memory_free,
+            first: false,
+            wanted: Wanted::default(),
+            answers_within: crate::video_wait::limit(),
+        }
     }
 }
 
@@ -99,7 +149,7 @@ fn share(memory: u64, makes_room: bool) -> u64 {
 }
 
 /// The memory this computer has, where it says.
-fn memory_in_all() -> Option<u64> {
+pub(crate) fn memory_in_all() -> Option<u64> {
     #[cfg(target_os = "macos")]
     {
         Some(sp_video::memory_in_all())
@@ -117,6 +167,8 @@ fn memory_in_all() -> Option<u64> {
 /// Why a picture isn't read. The words are [`Refused::said`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
+    /// Sent from a page, and more pixels than such a one may have ([`MOST_SENT`]).
+    TooLargeToSend { width: u32, height: u32 },
     /// More pixels than allowed, or more memory than a picture may take on this computer; and the
     /// size of a copy that would do.
     TooLarge { width: u32, height: u32, fits: (u32, u32) },
@@ -131,6 +183,8 @@ pub enum Refused {
     Damaged,
     /// The file couldn't be opened.
     Unopened(String),
+    /// It was no longer wanted before it was read ([`Wanted`]): nobody is told.
+    LetGo,
 }
 
 impl Refused {
@@ -151,6 +205,16 @@ impl Refused {
                     ("fit_height", &fits.1.to_string()),
                 ],
             ),
+            Refused::TooLargeToSend { width, height } => tf(
+                "media.too_large_sent",
+                "{name}: too large to be sent from a page ({width} × {height} pixels; at most {most} million in all). Add it at the computer, or send a smaller copy.",
+                &[
+                    ("name", name),
+                    ("width", &width.to_string()),
+                    ("height", &height.to_string()),
+                    ("most", &(MOST_SENT / 1_000_000).to_string()),
+                ],
+            ),
             Refused::NoMemory { needs, fits } => tf(
                 "media.no_memory",
                 "{name}: this computer hasn't enough free memory to open it (it takes {size}). Save a copy of at most {fit_width} × {fit_height} pixels and add that.",
@@ -165,6 +229,8 @@ impl Refused {
             Refused::Unknown => because(t("media.unknown_inside", "it isn't a picture SoftPresenter can read")),
             Refused::Damaged => because(t("media.damaged_inside", "the file is damaged or incomplete")),
             Refused::Unopened(error) => because(error),
+            // (Never said to anyone.)
+            Refused::LetGo => because("no longer wanted"),
         }
     }
 }
@@ -174,7 +240,11 @@ fn check_size(width: u32, height: u32, bounds: &Bounds) -> Result<(), Refused> {
     if width == 0 || height == 0 {
         return Err(Refused::Empty);
     }
-    if u64::from(width) * u64::from(height) > bounds.pixels || width.max(height) > bounds.side {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > bounds.pixels && pixels <= MOST_PIXELS && bounds.pixels == MOST_SENT {
+        return Err(Refused::TooLargeToSend { width, height });
+    }
+    if pixels > bounds.pixels || width.max(height) > bounds.side {
         return Err(Refused::TooLarge { width, height, fits: smaller(width, height, |_, _| true) });
     }
     Ok(())
@@ -215,44 +285,107 @@ pub fn system_need(path: &Path, bounds: &Bounds) -> Result<u64, Refused> {
 
 /// The large pictures waiting to be unpacked, one at a time.
 struct Line {
-    taken: bool,
+    holder: Option<Holder>,
+    /// Those whose turn went to the next because their file didn't answer. One whose file does after
+    /// all waits for the turn again ([`take_turn_back`]).
+    passed_over: Vec<Holder>,
     /// How many of those waiting are for the screens.
     first: usize,
+    /// The number the last turn was given.
+    last: u64,
 }
 
-static LINE: Mutex<Line> = Mutex::new(Line { taken: false, first: 0 });
+/// Who has the turn.
+#[derive(Clone, Debug)]
+struct Holder {
+    turn: u64,
+    first: bool,
+    wanted: Wanted,
+    answers_within: Duration,
+    at: AtFile,
+}
+
+static LINE: Mutex<Line> = Mutex::new(Line { holder: None, passed_over: Vec::new(), first: 0, last: 0 });
 static LINE_MOVED: Condvar = Condvar::new();
 
 fn line() -> MutexGuard<'static, Line> {
     LINE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// One large picture's turn to be unpacked, until it is dropped.
+impl Holder {
+    /// Waits for the turn, or takes it from one whose file doesn't answer. False once it is no longer
+    /// wanted.
+    fn wait(self, mut line: MutexGuard<'static, Line>) -> bool {
+        line.first += usize::from(self.first);
+        while self.wanted.still() {
+            let now = Instant::now();
+            let due = line.holder.as_ref().map(|holder| holder.at.due(now, self.answers_within));
+            if due.is_none_or(|due| due <= now) && (self.first || line.first == 0) {
+                break;
+            }
+            // (Looked at again only when it can have hung for long enough.)
+            let within = due.map_or(self.answers_within, |due| due.saturating_duration_since(now));
+            let within = within.max(Duration::from_millis(1));
+            line = LINE_MOVED.wait_timeout(line, within).unwrap_or_else(PoisonError::into_inner).0;
+        }
+        line.first -= usize::from(self.first);
+        if !self.wanted.still() {
+            drop(line);
+            // (Those that let it go before them may go now.)
+            LINE_MOVED.notify_all();
+            return false;
+        }
+        if let Some(hangs) = line.holder.replace(self) {
+            line.passed_over.push(hangs);
+            drop(line);
+            crate::applog::event("media", "the file of a large picture doesn't answer: the next one has its turn");
+        }
+        true
+    }
+}
+
+/// After an operation on a file: if it lasted so long that this thread's turn went to another picture,
+/// waits for it again. An error once the picture is no longer wanted.
+fn take_turn_back() -> std::io::Result<()> {
+    let mut line = line();
+    if line.passed_over.is_empty() {
+        return Ok(());
+    }
+    let mine = AtFile::mine();
+    let Some(at) = line.passed_over.iter().position(|holder| holder.at.is(&mine)) else { return Ok(()) };
+    let holder = line.passed_over.remove(at);
+    if holder.wait(line) { Ok(()) } else { Err(std::io::Error::other("no longer wanted")) }
+}
+
+/// One large picture's turn to be unpacked, until it is dropped, or its file doesn't answer while
+/// another waits.
 #[derive(Debug)]
-pub struct Turn(());
+pub struct Turn(u64);
 
 impl Turn {
-    fn take(first: bool) -> Turn {
+    /// Waits for its turn; `None` once it is no longer wanted.
+    fn take(bounds: &Bounds) -> Option<Turn> {
         let mut line = line();
-        line.first += usize::from(first);
-        while line.taken || !first && line.first > 0 {
-            line = LINE_MOVED.wait(line).unwrap_or_else(PoisonError::into_inner);
-        }
-        line.first -= usize::from(first);
-        line.taken = true;
-        Turn(())
+        line.last += 1;
+        let turn = line.last;
+        let (first, wanted, answers_within) = (bounds.first, bounds.wanted.clone(), bounds.answers_within);
+        Holder { turn, first, wanted, answers_within, at: AtFile::mine() }.wait(line).then_some(Turn(turn))
     }
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        line().taken = false;
-        LINE_MOVED.notify_all();
+        let mut line = line();
+        line.passed_over.retain(|holder| holder.turn != self.0);
+        // (It may be another's by now.)
+        if line.holder.take_if(|holder| holder.turn == self.0).is_some() {
+            LINE_MOVED.notify_all();
+        }
     }
 }
 
 /// Waits for a picture that takes `needs` bytes to have its turn; nothing to wait for unless it
-/// is large. If the computer hasn't that much free then, the others go on and it looks again a few
+/// is large, nor once it is no longer wanted (to be looked at after: [`Wanted::still`]). If the computer hasn't that much free then, the others go on and it looks again a few
 /// times; one still without is an error, the bytes it may take now, unless it is an ordinary one.
 /// Never called on the app's main thread, nor on the one that draws the screens.
 pub fn turn(needs: u64, bounds: &Bounds) -> Result<Option<Turn>, u64> {
@@ -261,7 +394,7 @@ pub fn turn(needs: u64, bounds: &Bounds) -> Result<Option<Turn>, u64> {
     }
     let mut looks = 0;
     loop {
-        let turn = Turn::take(bounds.first);
+        let Some(turn) = Turn::take(bounds) else { return Ok(None) };
         looks += 1;
         let short = (bounds.free)().map(|free| free.saturating_sub(KEEP_FREE)).filter(|room| needs > *room);
         let short = match short {
@@ -434,8 +567,30 @@ pub fn size_of_file(path: &Path, bounds: &Bounds) -> Result<(u32, u32), Refused>
     })
 }
 
-fn open(path: &Path) -> Result<std::io::BufReader<std::fs::File>, Refused> {
-    std::fs::File::open(path).map(std::io::BufReader::new).map_err(|e| Refused::Unopened(e.to_string()))
+fn open(path: &Path) -> Result<std::io::BufReader<Answering>, Refused> {
+    Answering::open(path).map(std::io::BufReader::new).map_err(|e| Refused::Unopened(e.to_string()))
+}
+
+/// How much of a file is read at a time by [`read_through`]: a slow share answers for this much in time.
+const PART: usize = 256 * 1024;
+
+/// Reads a file the system then reads by itself, so that one that doesn't answer is noticed here
+/// ([`at_file`]) and before its turn. The system then has it from its memory of files just read.
+pub fn read_through(path: &Path, wanted: &Wanted) -> Result<(), Refused> {
+    let mut file = open(path)?.into_inner();
+    let mut part = vec![0; PART];
+    while file.read(&mut part).map_err(unread)? > 0 {
+        wanted.check()?;
+    }
+    Ok(())
+}
+
+/// Reads the start of a file that is then opened by itself elsewhere (a video), for the same reason.
+/// Why it can't be read is said there.
+pub fn read_start(path: &Path) {
+    if let Ok(mut file) = Answering::open(path) {
+        let _ = file.read(&mut [0; 4096]);
+    }
 }
 
 /// Unpacks a picture for the screens (see the module's head). Not for the app's main thread.
@@ -480,14 +635,17 @@ pub fn pixels<R: BufRead + Seek>(
         let needs = header.within(need, bounds.memory)?;
         let _turn =
             turn(needs, bounds).map_err(|room| Refused::NoMemory { needs, fits: header.smaller(need, room) })?;
+        bounds.wanted.check()?;
         source.seek(SeekFrom::Start(0)).map_err(unread)?;
         let step = step(header.width, header.height, max_side);
         let picture = if header.shrunk_by_rows() && step > 1 {
-            reduced_png(&mut source, &header, step)?
+            reduced_png(&mut source, &header, step, &bounds.wanted)?
         } else {
             let whole = unpacked(&mut source, &header)?;
+            bounds.wanted.check()?;
             if step > 1 { reduced(whole, step) } else { whole }
         };
+        bounds.wanted.check()?;
         let (width, height) = fitted(header.width, header.height, max_side);
         let mut picture = if (picture.width(), picture.height()) == (width, height) {
             picture
@@ -679,8 +837,72 @@ fn unpacked<R: BufRead + Seek>(source: R, header: &Header) -> Result<DynamicImag
     DynamicImage::from_decoder(decoder).map_err(failed)
 }
 
+/// Whether a picture's file surely ends before the picture does: a PNG without the part that ends one,
+/// however much of it can be drawn. Of every other kind the file alone doesn't say (many a good JPEG
+/// has no end mark), so it is not said of them. Nor is anything said of a file that can't be read now.
+/// Only the heads of the file's parts are read; not for the app's main thread all the same.
+pub fn cut_short(path: &Path) -> std::io::Result<bool> {
+    ends_early(&mut std::io::BufReader::new(Answering::open(path)?))
+}
+
+/// [`cut_short`] of a file open at its start. A file that stops being a PNG on the way isn't said to be
+/// cut, but damaged in some other way.
+fn ends_early<R: BufRead + Seek>(source: &mut R) -> std::io::Result<bool> {
+    let length = source.seek(SeekFrom::End(0))?;
+    source.seek(SeekFrom::Start(0))?;
+    let mut start = Vec::new();
+    source.by_ref().take(8).read_to_end(&mut start)?;
+    if start != b"\x89PNG\r\n\x1a\n" {
+        return Ok(false);
+    }
+    let mut at = 8;
+    loop {
+        // Each part: how long it is, its name, what is in it, and four bytes to check it by.
+        if at + 12 > length {
+            return Ok(true);
+        }
+        source.seek(SeekFrom::Start(at))?;
+        let mut head = [0; 8];
+        source.read_exact(&mut head)?;
+        let [a, b, c, d, name @ ..] = head;
+        if !name.iter().all(u8::is_ascii_alphabetic) {
+            return Ok(false);
+        }
+        at += 12 + u64::from(u32::from_be_bytes([a, b, c, d]));
+        if at > length {
+            return Ok(true);
+        }
+        if &name == b"IEND" {
+            return Ok(false);
+        }
+    }
+}
+
+/// Whether a file is cut so short ([`cut_short`]) that not one row of its picture is there. A Mac's own
+/// reader gives an empty picture for one, and says that nothing is wrong.
+pub fn holds_nothing(path: &Path) -> bool {
+    cut_short(path).unwrap_or(false)
+        && caught(|| {
+            let mut decoder = png::Decoder::new(open(path)?);
+            decoder.set_transformations(png::Transformations::IDENTITY);
+            let ended = |error: &png::DecodingError| {
+                matches!(error, png::DecodingError::IoError(error) if error.kind() == std::io::ErrorKind::UnexpectedEof)
+            };
+            Ok(match decoder.read_info() {
+                Ok(mut reader) => reader.next_row().as_ref().is_err_and(ended),
+                Err(error) => ended(&error),
+            })
+        })
+        .unwrap_or(false)
+}
+
 /// Unpacks a PNG row by row, making `step` pixels each way into one as they come.
-fn reduced_png<R: BufRead + Seek>(source: R, header: &Header, step: u32) -> Result<DynamicImage, Refused> {
+fn reduced_png<R: BufRead + Seek>(
+    source: R,
+    header: &Header,
+    step: u32,
+    wanted: &Wanted,
+) -> Result<DynamicImage, Refused> {
     let row = usize::try_from(u64::from(header.width) * 16).map_err(unread)?;
     let room = usize::try_from(HEADER_MEMORY).unwrap_or(usize::MAX).saturating_add(row);
     let mut decoder = png::Decoder::new_with_limits(source, png::Limits { bytes: room });
@@ -693,6 +915,7 @@ fn reduced_png<R: BufRead + Seek>(source: R, header: &Header, step: u32) -> Resu
     let mut reducer = Reducer::new(header.width, header.height, channels, step);
     while let Some(row) = reader.next_row().map_err(unread)? {
         reducer.row(row.data());
+        wanted.check()?;
     }
     reducer.finish().ok_or(Refused::Damaged)
 }

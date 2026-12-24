@@ -175,7 +175,8 @@ impl crate::App {
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         let media = self.show.media();
         let said = crate::i18n::with_language(crate::i18n::Language::English, || listing(&state.ndi, media, devices));
-        // Whoever is offered no cameras isn't told how they stand either.
+        // (This list names no camera to whoever is offered none, so it leaves out how they stand
+        // too. The notices, and the reply to a camera's tile shown, still say why one is black.)
         Ok(if devices { crate::camera_access::say_in(said, &state.camera) } else { said })
     }
 

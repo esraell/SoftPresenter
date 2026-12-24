@@ -12,7 +12,15 @@ const MB: u64 = 1024 * 1024;
 
 /// Bounds for tests: what a computer has free isn't looked at.
 fn bounds(pixels: u64, memory: u64) -> Bounds {
-    Bounds { pixels, side: u32::MAX, memory, free: || None, first: false }
+    Bounds {
+        pixels,
+        side: u32::MAX,
+        memory,
+        free: || None,
+        first: false,
+        wanted: Wanted::default(),
+        answers_within: Duration::from_secs(600),
+    }
 }
 
 fn read(bytes: &[u8], max_side: u32) -> Result<Picture, Refused> {
@@ -266,6 +274,155 @@ fn a_shortage_that_passes_refuses_nothing() {
     assert!(turn(1000 * MB, &passing).is_ok(), "asked again");
 }
 
+/// One no longer wanted gives up its place in line, the screens' before the bin's too, and those
+/// behind it go on.
+#[test]
+fn a_large_picture_no_longer_wanted_does_not_wait_for_its_turn() {
+    let any = bounds(MOST_PIXELS, MOST_MEMORY);
+    let held = turn(LARGE + 1, &any).unwrap();
+    let (said, heard) = mpsc::channel();
+    let wait = |name: &'static str, first: bool| {
+        let (said, bounds) = (said.clone(), Bounds { first, ..bounds(MOST_PIXELS, MOST_MEMORY) });
+        let wanted = bounds.wanted.clone();
+        let waits = std::thread::spawn(move || {
+            let turn = turn(LARGE + 1, &bounds).unwrap();
+            said.send((name, turn.is_some())).unwrap();
+        });
+        // Time to get in line.
+        std::thread::sleep(Duration::from_millis(100));
+        (waits, wanted)
+    };
+    let (screens, screens_wanted) = wait("screens", true);
+    let (bin, _) = wait("bin", false);
+    assert!(heard.recv_timeout(Duration::from_millis(100)).is_err(), "both wait");
+    screens_wanted.let_go();
+    assert_eq!(heard.recv_timeout(Duration::from_secs(60)), Ok(("screens", false)), "with the turn still held");
+    drop(held);
+    assert_eq!(heard.recv_timeout(Duration::from_secs(60)), Ok(("bin", true)));
+    screens.join().unwrap();
+    bin.join().unwrap();
+}
+
+/// The turn, or none if it hasn't come within a minute.
+fn turn_in_time(bounds: &Bounds) -> Option<Turn> {
+    let wanted = bounds.wanted.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(60));
+        wanted.let_go();
+    });
+    turn(LARGE + 1, bounds).unwrap()
+}
+
+/// A drive that goes while a large picture is read from it doesn't keep the turn from the next. If its
+/// file answers after all, it waits for the turn again, and ending gives up only its own.
+#[test]
+fn a_large_picture_whose_file_never_answers_loses_its_turn_to_the_next() {
+    let within = Duration::from_millis(300);
+    let any = move || Bounds { answers_within: within, ..bounds(MOST_PIXELS, MOST_MEMORY) };
+    let (said, heard) = mpsc::channel();
+    let (answers, answer) = mpsc::channel::<()>();
+    let hangs = std::thread::spawn(move || {
+        let _turn = turn(LARGE + 1, &any()).unwrap();
+        said.send("has it").unwrap();
+        at_file::ask(|| answer.recv().unwrap());
+        take_turn_back().unwrap();
+        said.send("has it again").unwrap();
+    });
+    assert_eq!(heard.recv_timeout(Duration::from_secs(60)), Ok("has it"));
+    let second = turn_in_time(&any());
+    assert!(second.is_some(), "its turn never came");
+    answers.send(()).unwrap();
+    assert!(heard.recv_timeout(within * 3).is_err(), "two at once");
+    drop(second);
+    assert_eq!(heard.recv_timeout(Duration::from_secs(60)), Ok("has it again"));
+    hangs.join().unwrap();
+    assert!(turn(LARGE + 1, &any()).unwrap().is_some(), "and it gives it back");
+}
+
+/// One that ends while the turn it lost is another's doesn't end that one's.
+#[test]
+fn a_turn_lost_ends_without_the_next_ones() {
+    let any = move || Bounds { answers_within: Duration::from_millis(100), ..bounds(MOST_PIXELS, MOST_MEMORY) };
+    let (said, heard) = mpsc::channel();
+    let (ends, end) = mpsc::channel::<()>();
+    let hangs = std::thread::spawn(move || {
+        let turn = turn(LARGE + 1, &any()).unwrap();
+        said.send(()).unwrap();
+        at_file::ask(|| end.recv().unwrap());
+        drop(turn);
+    });
+    heard.recv_timeout(Duration::from_secs(60)).expect("its turn never came");
+    let second = turn_in_time(&any()).expect("its turn never came");
+    ends.send(()).unwrap();
+    hangs.join().unwrap();
+    assert_eq!(line().holder.as_ref().map(|holder| holder.turn), Some(second.0));
+}
+
+/// A picture that only takes long to unpack keeps its turn, however long the next waits.
+#[test]
+fn a_large_picture_that_only_takes_long_keeps_its_turn() {
+    let any = move || Bounds { answers_within: Duration::from_millis(50), ..bounds(MOST_PIXELS, MOST_MEMORY) };
+    let held = turn(LARGE + 1, &any()).unwrap();
+    let (said, heard) = mpsc::channel();
+    let next = std::thread::spawn(move || {
+        let _turn = turn(LARGE + 1, &any()).unwrap();
+        said.send(()).unwrap();
+    });
+    assert!(heard.recv_timeout(Duration::from_millis(500)).is_err(), "two at once");
+    drop(held);
+    heard.recv_timeout(Duration::from_secs(60)).expect("its turn never came");
+    next.join().unwrap();
+}
+
+/// One let go while it is unpacked ends at its next row: long before the last of them.
+#[test]
+fn a_picture_no_longer_wanted_is_given_up_between_its_rows() {
+    /// A file whose bytes come one at a time, and which lets the picture go part-way.
+    struct LetsGo<'a> {
+        bytes: Cursor<&'a [u8]>,
+        after: u64,
+        wanted: Wanted,
+    }
+    impl Read for LetsGo<'_> {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            if self.bytes.position() >= self.after {
+                self.wanted.let_go();
+            }
+            let some = into.len().min(64);
+            self.bytes.read(&mut into[..some])
+        }
+    }
+    impl BufRead for LetsGo<'_> {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            if self.bytes.position() >= self.after {
+                self.wanted.let_go();
+            }
+            let left = self.bytes.fill_buf()?;
+            Ok(&left[..left.len().min(64)])
+        }
+        fn consume(&mut self, read: usize) {
+            self.bytes.consume(read);
+        }
+    }
+    impl Seek for LetsGo<'_> {
+        fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+            self.bytes.seek(to)
+        }
+    }
+    let bytes = sample(1601, 903, ImageFormat::Png);
+    let of = |after: u64| {
+        let bounds = bounds(MOST_PIXELS, 256 * MB);
+        let mut source = LetsGo { bytes: Cursor::new(&bytes), after, wanted: bounds.wanted.clone() };
+        let read = decode(&mut source, 160, &bounds).map(|picture| (picture.width(), picture.height()));
+        (read, source.bytes.position())
+    };
+    let length = bytes.len() as u64;
+    assert_eq!(of(u64::MAX).0, Ok((160, 90)));
+    let (read, at) = of(length / 3);
+    assert_eq!(read, Err(Refused::LetGo));
+    assert!(at < length * 2 / 3, "read on to {at} of {length}");
+}
+
 /// Of the large pictures waiting for their turn, one for the screens goes before the bin's.
 #[test]
 fn a_large_picture_for_the_screens_takes_its_turn_before_the_bins() {
@@ -344,7 +501,7 @@ fn a_png_shrunk_by_rows_is_the_same_picture() {
         let header = header(&mut Cursor::new(&png)).unwrap();
         assert!(header.in_rows);
         for step in [2, 3, 10, 500] {
-            let by_rows = reduced_png(Cursor::new(&png), &header, step).unwrap();
+            let by_rows = reduced_png(Cursor::new(&png), &header, step, &Wanted::default()).unwrap();
             let whole = reduced(unpacked(Cursor::new(&png), &header).unwrap(), step);
             assert_eq!(by_rows, whole, "{color:?} by {step}");
         }
@@ -395,6 +552,50 @@ fn a_damaged_file_says_so() {
     let mut lies = sample(400, 300, ImageFormat::Png);
     lies.splice(..33, png_start(800, 600, 8, 2, 0)[..33].iter().copied());
     assert_eq!(read(&lies, 100).unwrap_err(), Refused::Damaged);
+}
+
+/// Only a file that surely ends before its picture does is said to be cut short: a PNG without its last
+/// part. A JPEG without its end mark can be a whole one, and the other kinds can't say either.
+#[test]
+fn only_a_png_is_said_to_be_cut_short() {
+    let cut = |bytes: &[u8]| ends_early(&mut Cursor::new(bytes)).unwrap();
+    let png = sample(400, 300, ImageFormat::Png);
+    assert!(!cut(&png));
+    assert!(!cut(&[&png[..], b"more after its end"].concat()));
+    for keep in (8..png.len()).step_by(97).chain([33, 42, png.len() - 12, png.len() - 1]) {
+        assert!(cut(&png[..keep]), "cut at {keep} of {}", png.len());
+    }
+    let mut damaged = png.clone();
+    damaged[37..41].copy_from_slice(&[0, 1, 2, 3]);
+    assert!(!cut(&damaged), "damaged in some other way");
+    let jpeg = sample(400, 300, ImageFormat::Jpeg);
+    assert!(!cut(&jpeg[..jpeg.len() - 2]) && read(&jpeg[..jpeg.len() - 2], 100).is_ok());
+    for format in READ_HERE.into_iter().filter(|format| *format != ImageFormat::Png) {
+        let whole = sample(400, 300, format);
+        assert!(!cut(&whole) && !cut(&whole[..whole.len() / 2]), "{format:?}");
+    }
+    assert!(!cut(b"") && !cut(b"words"));
+}
+
+/// Of a PNG cut so short that no row of it came, there is nothing to draw; any more of it is a part of
+/// the picture, which a Mac draws.
+#[test]
+fn a_png_with_no_row_of_its_picture_holds_nothing() {
+    let file = std::env::temp_dir().join(format!("sp-holds-nothing-{}.png", std::process::id()));
+    let holds_nothing = |bytes: &[u8]| {
+        std::fs::write(&file, bytes).unwrap();
+        holds_nothing(&file)
+    };
+    let png = sample(400, 300, ImageFormat::Png);
+    for keep in [8, 20, 33, 42] {
+        assert!(holds_nothing(&png[..keep]), "cut at {keep}");
+    }
+    for keep in [png.len() / 2, png.len() - 12, png.len()] {
+        assert!(!holds_nothing(&png[..keep]), "cut at {keep}");
+    }
+    let jpeg = sample(400, 300, ImageFormat::Jpeg);
+    assert!(!holds_nothing(&jpeg[..jpeg.len() / 2]));
+    let _ = std::fs::remove_file(&file);
 }
 
 /// Files changed at random are read or refused, and nothing else: no panic reaches the caller.
