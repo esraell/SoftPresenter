@@ -92,7 +92,7 @@ fn standing(audience_on: bool, screen_on: bool, sending: &NdiStatus, waited: Dur
             CARE,
         ),
         NdiStatus::On(_, Some(0)) => {
-            (t("screens.stream.ready", "Ready. Nothing is receiving it yet.").to_owned(), TEXT_DIM)
+            (t("screens.stream.ready", "The screen is added and stays. Nothing is receiving it yet.").to_owned(), TEXT)
         }
         NdiStatus::On(_, Some(_)) => (t("screens.stream.received", "Something is receiving it.").to_owned(), READY),
         // NDI can't count its receivers here.
@@ -178,21 +178,26 @@ pub fn window(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
         let (body, small) = (FontId::proportional(13.0), FontId::proportional(12.0));
         // The title and the close key.
         let title = part(0.0, 0.0, INSIDE.x, TITLE_ROW).left_center();
-        kit::sheet_title(ui, title, t("screens.stream.title", "Add a Screen for the Stream"));
+        // (Added, it is there: the title no longer says that it will be.)
+        let says = if screen.is_some() {
+            t("screens.stream.title.there", "The Screen for the Stream")
+        } else {
+            t("screens.stream.title", "Add a Screen for the Stream")
+        };
+        kit::sheet_title(ui, title, says);
         let x = kit::sheet_close(ui, part(INSIDE.x - 24.0, 0.0, 30.0, 30.0), id.with("close"));
         x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("import.close", "Close")));
         leave |= x.hint(t("quickhelp.sheet.close", "Close this window.")).clicked();
-        // What it is: the picture, and beside it the words.
+        // What it is, in a picture; beside it the one thing to look out for in a service, marked,
+        // and that nothing else changes.
         sample(ui, part(0.0, TOP, PICTURE.x, PICTURE.y));
         let beside = PICTURE.x + 20.0;
         let room = INSIDE.x - beside;
-        let lead = t(
-            "screens.stream.lead",
-            "The words stand low on the picture, over your camera. Your other screens stay as they are.",
-        );
-        words_in(ui, part(beside, TOP, room, 58.0), lead, body.clone(), TEXT);
+        ui.painter().rect_filled(part(beside, TOP + 1.0, 3.0, 52.0), 1.5, CARE);
         let covers = t("screens.stream.covers", "A PDF page or a full picture on a slide covers the camera.");
-        words_in(ui, part(beside, TOP + 62.0, room, 34.0), covers, small.clone(), TEXT_DIM);
+        words_in(ui, part(beside + 14.0, TOP, room - 14.0, 58.0), covers, semibold(14.0), TEXT);
+        let lead = t("screens.stream.lead", "Your other screens stay as they are.");
+        words_in(ui, part(beside, TOP + 64.0, room, 34.0), lead, small.clone(), TEXT_DIM);
         if cfg!(windows) {
             let network = t(
                 "screens.stream.windows_network",
@@ -308,7 +313,7 @@ fn close(state: &mut HomeState) {
     state.test_line = None;
 }
 
-/// "Now in your streaming program", the choice OBS | Another Program, and that one's steps, with
+/// "In your streaming program", the choice OBS | Another Program, and that one's steps, with
 /// the name the screen is really sent under.
 fn steps(
     ui: &egui::Ui,
@@ -319,7 +324,7 @@ fn steps(
     other_program: &mut bool,
 ) {
     let strip = Rect::from_min_size(whole.min + vec2(INSIDE.x - 300.0, RULE + 14.0), vec2(300.0, kit::STRIP));
-    let caption = t("screens.stream.now", "Now in your streaming program").to_uppercase();
+    let caption = t("screens.stream.now", "In your streaming program").to_uppercase();
     let room = strip.min.x - whole.min.x - 12.0;
     let caption = spaced_within(ui, &caption, fixed_semibold(11.0), TEXT_FAINT, 0.6, room);
     let at = Align2::LEFT_CENTER.anchor_size(pos2(whole.min.x, strip.center().y), caption.size());
@@ -447,14 +452,14 @@ mod tests {
             let ((show, mut state), ctx) = (room(), ctx());
             let room = state.screens[0].clone();
             open(&mut state);
-            settled(&ctx, &show, &mut state);
+            assert!(has(&settled(&ctx, &show, &mut state), "ADD A SCREEN FOR THE STREAM"));
             let id = added(&mut state, 0);
             let drawn = settled(&ctx, &show, &mut state);
             assert!(!state.stream_request, "no second one");
-            for words in ["ADD A SCREEN FOR THE STREAM", "OBS", "Another Program", "Show a Test Line", "DONE"] {
+            for words in ["THE SCREEN FOR THE STREAM", "OBS", "Another Program", "Show a Test Line", "DONE"] {
                 assert!(has(&drawn, words), "{words}: {drawn:?}");
             }
-            assert!(has(&drawn, "Ready. Nothing is receiving it yet."), "{drawn:?}");
+            assert!(has(&drawn, "The screen is added and stays. Nothing is receiving it yet."), "{drawn:?}");
             assert!(!has(&drawn, "ADD ANOTHER") && !has(&drawn, "CANCEL"), "{drawn:?}");
             assert!(drawn.iter().any(|(said, _)| said.contains("SoftPresenter Stream")), "{drawn:?}");
             click(&ctx, &show, &mut state, "Another Program");
@@ -542,6 +547,63 @@ mod tests {
         });
     }
 
+    /// Every state of the window laid out in each language, in the faces the app carries (they come
+    /// first on every computer): no words are cut short with "…", or wider than the window.
+    #[test]
+    fn no_words_are_cut_short_in_any_language() {
+        fn check(shape: &egui::Shape, said: &str) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    assert!(!text.galley.elided, "{said}: {:?} is cut short", text.galley.text());
+                    let wide = text.visual_bounding_rect().width();
+                    assert!(wide <= INSIDE.x + 1.0, "{said}: {:?} is {wide} wide", text.galley.text());
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| check(shape, said)),
+                _ => {}
+            }
+        }
+        for language in crate::i18n::Language::ALL {
+            crate::i18n::with_language(language, || {
+                let ctx = crate::studio::tests::styled();
+                let (_, mut state) = room();
+                let stream = Screen::stream("Stream 2".to_owned(), "SoftPresenter Stream 2".to_owned());
+                let id = stream.id;
+                state.screens.push(stream);
+                // Long ago enough for the question about the network; a clock that can't go back
+                // that far leaves the short line.
+                let long_ago = Instant::now().checked_sub(LONG_WAIT);
+                for (ndi, audience, other_program, waiting, receivers, line) in [
+                    (false, true, false, None, 0, false),
+                    (true, true, false, None, 0, false),
+                    (true, true, true, long_ago, 0, false),
+                    (true, true, false, None, 1, true),
+                    (true, false, true, None, 1, false),
+                ] {
+                    let mut show = Show::new(Vec::new());
+                    show.apply(sp_engine::Command::SetOutputEnabled(audience));
+                    state.ndi_available = ndi;
+                    // (The name as long as NDI gives one, with the computer's before it.)
+                    let name = "SANCTUARY-PC (SoftPresenter Stream 2)".to_owned();
+                    state.stream_status = vec![(id, NdiStatus::On(name, Some(receivers)))];
+                    state.test_line = line.then(|| (id, Instant::now() + TEST_LINE));
+                    state.stream_adding =
+                        Some(Adding { screen: ndi.then_some(id), again: ndi, asked: false, other_program, waiting });
+                    let said =
+                        format!("{language:?}, NDI {ndi}, audience {audience}, other {other_program}, line {line}");
+                    for _ in 0..3 {
+                        let raw = egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 700.0))),
+                            ..Default::default()
+                        };
+                        let output = ctx.run_ui(raw, |ui| window(ui, &show, &mut state));
+                        output.shapes.iter().for_each(|clipped| check(&clipped.shape, &said));
+                        output.drop_without_applying_deltas();
+                    }
+                }
+            });
+        }
+    }
+
     /// One line says how it stands; the audience screens' switch is said first, and the question
     /// about the network only after two minutes. No line is to be had while no words go out.
     #[test]
@@ -552,7 +614,7 @@ mod tests {
                 let (said, _) = standing(audience, screen, sending, Duration::from_secs(waited));
                 assert!(said.contains(words), "{said}: {words}");
             };
-            says(true, true, &on(Some(0)), 119, "Ready.");
+            says(true, true, &on(Some(0)), 119, "is added");
             says(true, true, &on(Some(0)), 120, "firewall");
             says(true, true, &on(Some(1)), 500, "Something is receiving it.");
             says(true, true, &on(None), 500, "Sending as");

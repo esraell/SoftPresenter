@@ -3559,11 +3559,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   screen (`sp screen add stream` does the same). It adds an audience screen called Stream, last
   in the list, sent over NDI, see-through (straight), with its own theme, Over the camera: the
   words low on the picture, each line on a dark band; a song in both its languages, a verse in
-  its first translation only, with its reference. It shows the slides, props and messages, not
-  the media layer, announcements or VoxLive's captions, and sends no sound. The other screens
-  and the main theme are left as they are. A PDF page or a full picture on a slide does cover
+  its first translation only, with its reference. Adding it, as any screen, has every screen
+  drawn again: a fade under way at that moment ends at its last picture. It shows
+  the slides, props and messages, not the media layer, announcements or VoxLive's captions, and
+  sends no sound. The other screens and the main theme are left as they are. A PDF page or a full picture on a slide does cover
   the camera. The window the card opens gives the steps for OBS or another program with the
-  name the screen is sent under, and says how it stands (ready, being received, all audience
+  name the screen is sent under, and says how it stands (added, being received, all audience
   screens off; after two minutes with nothing receiving it, it asks about the network and the
   firewall). Without NDI it opens Install NDI's own window first, and adds the screen once NDI
   is here. **Show a Test Line** puts "The words stand here" on that one NDI picture, for 30
