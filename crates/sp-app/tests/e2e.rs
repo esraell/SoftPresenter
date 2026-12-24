@@ -19021,7 +19021,7 @@ fn a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_rea
         ("media", ["media", "show", "Sent.mkv"], "media"),
         ("announcements", ["announce", "media", "Sent.mkv"], "announcements"),
     ] {
-        let from = run.log().len();
+        let (from, service) = (run.log().len(), format!("For {layer}"));
         let place = || copy.sp(&["video", "status", "--layer", layer]).data["position"].as_f64().unwrap_or(0.0);
         let added = std::thread::scope(|scope| {
             // Answered only once the still has been read, or not.
@@ -19029,6 +19029,8 @@ fn a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_rea
             wait_until(&run, "the video in the bin", Duration::from_secs(5), || {
                 copy.ok(&["media"]).data == serde_json::json!(["Sent.mkv"])
             });
+            copy.ok(&["playlist", "new", &service]);
+            copy.ok(&["playlist", "media", "Sent.mkv", "in", &service]);
             copy.ok(&show);
             wait_until(&run, "it playing", Duration::from_secs(10), || place() > 0.2);
             // Its player has the video open; the reader finds a file that is no video.
@@ -19040,6 +19042,8 @@ fn a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_rea
         assert!(kept.exists(), "{layer}: the file of the video on screen was deleted{}", run.context());
         assert_eq!(added.status, 200, "{layer}: {}{}", added.body, run.context());
         wait_for_log(&run, from, "the still of a video on the screens couldn't be read", Duration::from_secs(5));
+        let placed = names_in(&copy.ok(&["playlist", &service]));
+        assert_eq!(placed, ["Sent.mkv"], "{layer}: it left its service's playlist{}", run.context());
         let before = place();
         std::thread::sleep(Duration::from_secs(2));
         assert_eq!(copy.status()[shown], "Sent.mkv", "it stays{}", run.context());
