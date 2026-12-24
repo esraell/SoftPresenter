@@ -2763,8 +2763,9 @@ mod tests {
         assert_eq!(run(&|held, _| drop(Reading(held))), 0, "the helper has gone");
     }
 
-    /// What a run of [`beside_each_other`] found in each ten seconds, in milliseconds after their
-    /// times: when pictures were handed on, and when the sound was heard.
+    /// Pictures and their sound over a link that holds up what is due at a moment for that long: in
+    /// each second, how long after their times pictures were handed on and the sound was heard, the
+    /// middle of each, in milliseconds.
     fn beside_each_other(seconds: u64, held_up: impl Fn(u64) -> u64) -> Vec<(f64, f64)> {
         let (mut live, mut deck) = crate::audio::live::Live::without_a_card(48_000);
         let sound = DeviceSound::default();
@@ -2815,7 +2816,7 @@ mod tests {
                 }
                 played += 512;
             }
-            if ms % 10_000 == 9_999 {
+            if ms % 1000 == 999 {
                 found.push((middle(&mut shown), middle(&mut heard)));
             }
         }
@@ -2834,14 +2835,20 @@ mod tests {
             _ => 0,
         });
         for (what, found) in [("good", &good), ("bad", &bad)] {
-            for (at, (shown, heard)) in found.iter().enumerate().skip(1) {
-                assert!((heard - shown).abs() < 15.0, "{what}, from {at}0 s: {shown} and {heard}: {found:?}");
+            let said: Vec<_> = found.iter().map(|(shown, heard)| (shown.round(), heard.round())).collect();
+            // From the third second, when how the sound comes is known. No second may be further off
+            // than 45 ms, which is about where sound behind its picture begins to be seen; and that
+            // only for a moment: the middle second of any ten is within 15.
+            for (at, ten) in found[3..].windows(10).enumerate() {
+                let mut off: Vec<f64> = ten.iter().map(|(shown, heard)| (heard - shown).abs()).collect();
+                off.sort_by(f64::total_cmp);
+                assert!(off[9] < 45.0 && off[5] < 15.0, "{what}, from second {}: {off:?} in {said:?}", at + 3);
             }
             // Nobody waits longer than the link asks for: at the end as on a good one.
             let (shown, heard) = found.last().unwrap();
-            assert!((heard - shown).abs() < 6.0 && *shown < 50.0, "{what}: {found:?}");
+            assert!((heard - shown).abs() < 6.0 && *shown < 50.0, "{what}: {said:?}");
         }
-        let most = bad.iter().fold(0.0, |most: f64, (shown, _)| most.max(*shown));
+        let most = bad[3..].iter().fold(0.0, |most: f64, (shown, _)| most.max(*shown));
         assert!((70.0..=115.0).contains(&most), "held for the late ones: {bad:?}");
     }
 

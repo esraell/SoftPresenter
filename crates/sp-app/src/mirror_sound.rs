@@ -37,10 +37,13 @@ const LATELY: usize = 31;
 /// The most a picture is held after it came, in seconds.
 const HELD_MOST: f64 = 0.100;
 /// How much later pictures may be shown from one second to the next, in seconds: no faster than the
-/// sound follows by its pace. Sooner again is no hurry, and the sound stays closer. (Of a still
-/// screen's long time between two pictures, so much counts.)
+/// sound follows by its pace; but at once after a gap in the sound, which went on later at once too,
+/// when whatever held up the sound held up the pictures. Sooner again is no hurry: the sound is
+/// steered by a tenth of what it is off each second (`audio::live`), so it is behind a picture that
+/// moves by ten seconds of that, 5 ms. (Of a still screen's long time between two pictures, so much
+/// counts.)
 const LATER: f64 = MOST_TRIM;
-const SOONER: f64 = MOST_TRIM / 3.0;
+const SOONER: f64 = MOST_TRIM / 6.0;
 const BETWEEN_MOST: f64 = 10.0;
 
 /// The device's clock on this computer's ([`Instant`], which never jumps): one moment of each,
@@ -80,8 +83,8 @@ impl SenderClock {
     }
 
     /// How long after its time a picture that comes now is to be handed to the screens, in seconds,
-    /// for sound that can be heard `needs` after its own. `None`: at once.
-    fn hold(&mut self, needs: Option<f64>, now: Instant) -> Option<f64> {
+    /// for sound that can be heard `needs` after its own, and just had a gap or not. `None`: at once.
+    fn hold(&mut self, needs: Option<f64>, gap: bool, now: Instant) -> Option<f64> {
         let (Some(needs), Some(comes)) = (needs, self.comes()) else {
             self.held = None;
             return None;
@@ -89,7 +92,8 @@ impl SenderClock {
         let want = needs.clamp(comes, comes + HELD_MOST);
         let held = self.held.map_or(want, |(held, at)| {
             let since = now.saturating_duration_since(at).as_secs_f64().min(BETWEEN_MOST);
-            held + (want - held).clamp(-SOONER * since, LATER * since)
+            let later = if gap { HELD_MOST } else { LATER * since };
+            held + (want - held).clamp(-SOONER * since, later)
         });
         self.held = Some((held, now));
         (held - comes > 0.0005).then_some(held)
@@ -283,7 +287,7 @@ impl DeviceSound {
         // From where it is handed over a picture may take a while yet, to be decoded and to reach
         // a display that says when it did.
         let way = reached().zip(clock.shown()).map_or(0.0, |(reached, shown)| (reached.as_secs_f64() - shown).max(0.0));
-        let held = clock.hold(writer.needs(now).map(|needs| needs - way), now);
+        let held = clock.hold(writer.needs(now).map(|needs| needs - way), writer.had_a_gap(now), now);
         let most = now + Duration::from_secs_f64(HELD_MOST);
         let until = held.and_then(|held| at.checked_add(Duration::try_from_secs_f64(held).ok()?));
         (Some(at), until.map(|until| until.min(most)).filter(|until| *until > now))
@@ -552,14 +556,16 @@ mod tests {
     fn pictures_are_held_as_long_as_the_sound_needs_and_no_longer_once_it_does_not() {
         let began = Instant::now() + Duration::from_secs(100);
         let mut clock = SenderClock::default();
-        let mut hold = |n: u64, needs: Option<f64>| {
+        let mut hold = |n: u64, needs: Option<f64>, gap: bool| {
             // They come 30 ms after their times, every 40 ms.
             let now = began + Duration::from_millis(n * 40);
             let at = shown(&mut clock, 1_000_000_000 + n * 40_000_000, now);
             let comes = now.duration_since(at).as_secs_f64();
-            (clock.hold(needs.map(|needs| comes + needs), now)).map(|held| ((held - comes) * 1000.0).round() as i64)
+            (clock.hold(needs.map(|needs| comes + needs), gap, now))
+                .map(|held| ((held - comes) * 1000.0).round() as i64)
         };
-        let mut after = |pictures: std::ops::RangeInclusive<u64>, needs| pictures.fold(None, |_, n| hold(n, needs));
+        let mut after =
+            |pictures: std::ops::RangeInclusive<u64>, needs| pictures.fold(None, |_, n| hold(n, needs, false));
         // Not while no sound is heard; then at once what it needs; never more than a tenth.
         assert_eq!(after(0..=0, None), None);
         assert_eq!(after(1..=1, Some(0.020)), Some(20));
@@ -569,8 +575,13 @@ mod tests {
         assert_eq!(after(28..=500, Some(0.060)), Some(60));
         assert_eq!(after(501..=1500, Some(5.0)), Some(100));
         // And down again, however long it was; sound that comes ahead of its pictures holds none.
-        assert_eq!(after(1501..=4000, Some(0.010)), Some(10));
-        assert_eq!(after(4001..=5000, Some(-2.0)), None);
-        assert_eq!(after(5001..=5001, None), None);
+        assert_eq!(after(1501..=6500, Some(0.010)), Some(10));
+        assert_eq!(after(6501..=7500, Some(-2.0)), None);
+        assert_eq!(after(7501..=7501, None), None);
+        // After a gap in the sound, at once; never more than the most, and never sooner for it.
+        assert_eq!(hold(7502, Some(0.020), false), Some(20));
+        assert_eq!(hold(7503, Some(0.060), true), Some(60));
+        assert_eq!(hold(7504, Some(5.0), true), Some(100));
+        assert_eq!(hold(7505, Some(0.010), true), Some(100));
     }
 }

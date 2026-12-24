@@ -224,6 +224,13 @@ impl Writer {
         self.align.as_ref()?.needs(now)
     }
 
+    /// Whether a gap was heard in the last two seconds: the sound went on later at once, and how
+    /// late the packets of that second came is known after it.
+    pub fn had_a_gap(&self, now: Instant) -> bool {
+        let gap = self.align.as_ref().and_then(|align| align.late.gap);
+        gap.is_some_and(|gap| now.saturating_duration_since(gap) < Duration::from_secs(2))
+    }
+
     /// The clock the stamps are put on was moved: they are this much later, in seconds; or, with
     /// `None`, was begun again.
     pub fn clock_moved(&mut self, by: Option<f64>) {
@@ -394,7 +401,8 @@ impl Writer {
 ///
 /// Sound that must be in step on every computer ([`Live::start_in_step`]) is moved at once when it
 /// is more than [`FAR`] off its picture, what waits thrown away where it is late: at the pace alone
-/// that would take most of a minute. Where the picture is shown sooner than that floor allows, its
+/// that would take most of a minute. So is what waits at the start beyond what this network turns
+/// out to need, once, two seconds in. Where the picture is shown sooner than that floor allows, its
 /// pictures are held until then ([`Writer::needs`]).
 struct Align {
     /// The card's delay.
@@ -405,6 +413,9 @@ struct Align {
     /// The least kept waiting; and, of sound that is moved, what that follows from.
     floor: f64,
     late: Late,
+    /// How much more waits than has to, known once after sound begins: it begins with enough for
+    /// any network.
+    spare: Option<f64>,
     /// How far the sound is from its picture, smoothed, in seconds (behind it when more than 0).
     off: Option<f64>,
     /// The last figures, for the trace: when the sound is heard after its stamp, when the
@@ -444,8 +455,10 @@ const HELD_MOST: f64 = 2.5;
 /// What is left waiting above the floor when some is left out, in seconds: the packets do not come
 /// evenly.
 const LIVE_MARGIN: f64 = 0.010;
-/// The least that is worth leaving out, in seconds.
+/// The least that is worth leaving out, in seconds; and of what was waited for at the start, before
+/// anything was known.
 const LEAST_SKIP: f64 = 0.020;
+const LEAST_SPARE: f64 = 0.005;
 
 /// What is done at once with sound far off its picture, in frames.
 #[derive(Debug, PartialEq)]
@@ -481,6 +494,11 @@ struct Late {
     missed: bool,
     last: Option<Instant>,
     anew: bool,
+    /// When a gap was last heard.
+    gap: Option<Instant>,
+    /// This is the second after the first; and it is over, with no gap in it.
+    second: bool,
+    settled: bool,
     /// The worst of each of the last seconds.
     worst: std::collections::VecDeque<f64>,
 }
@@ -502,26 +520,33 @@ impl Late {
         self.waited = (self.waited.0 + waits + late, self.waited.1 + 1);
         if dry > self.dry {
             self.dry = dry;
+            self.gap = Some(now);
             self.missed |= self.latest < floor && !paused && !self.anew;
         }
-        let least = self.level.0.min(self.level.1);
+        // (While the ring fills, what waits says nothing.)
+        let least = if self.anew { waits + late } else { self.level.0.min(self.level.1) };
         if now.duration_since(since) < Duration::from_secs(1) {
             return (least, None);
         }
         if self.worst.len() == SECONDS {
             self.worst.pop_front();
         }
-        if self.latest <= COVERED {
+        // (Not from a second in which the ring filled anew, or ran dry.)
+        let filled = self.anew || self.gap.is_some_and(|gap| gap >= since);
+        if self.latest <= COVERED && !filled {
             let more = (self.waited.0 / f64::from(self.waited.1) - self.level.1).max(0.0);
             self.uneven = Some(self.uneven.map_or(more, |uneven| uneven + UNEVEN * (more - uneven)));
         }
         self.waited = (0.0, 0);
         self.worst.push_back(if self.missed { floor + LOWEST } else { self.latest });
+        self.settled = self.second && !filled;
+        self.second = self.anew;
+        self.level.0 = if self.anew { f64::INFINITY } else { self.level.1 };
         (self.since, self.missed, self.anew) = (Some(now), false, false);
         self.soonest = (self.soonest.1, after);
         let late = after - self.soonest.0.min(after);
         self.latest = late;
-        self.level = (self.level.1, waits + late);
+        self.level.1 = waits + late;
         (least, Some(LOWEST + self.covered()))
     }
 
@@ -534,6 +559,12 @@ impl Late {
     /// below zero), and nothing came later for that.
     fn moved(&mut self, by: f64) {
         self.soonest = (self.soonest.0 - by, self.soonest.1 - by);
+    }
+
+    /// This much of what waited was left out, in seconds.
+    fn left_out(&mut self, by: f64) {
+        self.level = (self.level.0 - by, self.level.1 - by);
+        self.waited.0 -= by * f64::from(self.waited.1);
     }
 
     /// The stamps are another clock's from now on, or what waited was thrown away: how late the
@@ -552,6 +583,7 @@ impl Align {
             ceiling: CEILING,
             floor: FLOOR,
             late: Late::default(),
+            spare: None,
             off: None,
             said,
             trim: Trim::default(),
@@ -570,6 +602,11 @@ impl Align {
         }
         let (least, floor) = self.late.came(after.unwrap_or(0.0), waits, dry, self.floor, now);
         self.floor = floor.unwrap_or(self.floor);
+        if std::mem::take(&mut self.late.settled) {
+            self.spare = Some(least - self.floor);
+        } else if self.late.anew {
+            self.spare = None;
+        }
         least
     }
 
@@ -581,7 +618,7 @@ impl Align {
         let comes = last.is_some_and(|last| now.saturating_duration_since(last) < Duration::from_secs(1));
         let known = self.moves && since.is_some() && !anew && comes;
         let soonest = soonest.0.min(soonest.1);
-        known.then(|| soonest + self.floor + uneven.unwrap_or(0.0) + self.heard_after.as_secs_f64())
+        known.then(|| soonest + self.floor + uneven.unwrap_or(LOWEST) + self.heard_after.as_secs_f64())
     }
 
     /// Whether the sound is so far off its picture that it is moved at once, with `waiting` frames
@@ -591,11 +628,21 @@ impl Align {
         // By how far off it is now: the smoothed one has only begun to follow a jump.
         let by = (self.said.0 - self.said.1) / 1000.0;
         let frames = |seconds: f64| (seconds * f64::from(rate)) as usize;
+        let waits = waiting as f64 / f64::from(rate.max(1));
+        // Once, in the sound's first seconds: at the pace alone it would take twenty.
+        if let Some(spare) = self.spare.take() {
+            let skip = by.min(spare).min(waits);
+            if skip >= LEAST_SPARE {
+                self.off = None;
+                self.late.left_out(skip);
+                return Move::Skip(frames(skip));
+            }
+        }
         if off > FAR {
-            let most = waiting as f64 / f64::from(rate.max(1)) - self.floor - LIVE_MARGIN;
-            let skip = by.min(most);
+            let skip = by.min(waits - self.floor - LIVE_MARGIN);
             if skip >= LEAST_SKIP {
                 self.off = None;
+                self.late.left_out(skip);
                 return Move::Skip(frames(skip));
             }
         } else if off < -FAR && (-HELD_MOST..0.0).contains(&by) {

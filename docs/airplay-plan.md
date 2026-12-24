@@ -498,8 +498,8 @@ changes nothing. Sound has to wait a little so that a late packet makes no gap; 
 good link, more on a bad one, never more than 100 ms after it came. Whoever holds the phone sees
 their own screen at once; the room sees and hears both together. How long follows only from how late
 packets come and how long the sound card takes, never from how much sound happens to wait, so
-neither drives the other; it changes by no more than 3 ms a second, which the sound can follow
-unheard. Nothing is held while the sound isn't heard or none comes. Held pictures wait before they
+neither drives the other. It grows by no more than 3 ms a second, which the sound can follow
+unheard, but at once after a gap in the sound, and shrinks by half a millisecond a second. Nothing is held while the sound isn't heard or none comes. Held pictures wait before they
 are decoded or copied to the display's memory, at most 48 MB of them before the oldest go on early.
 After Clear those held go to the media bin's tile, not to the screens; when the device leaves, or
 AirPlay is switched off, they are dropped.
@@ -514,6 +514,8 @@ How much sound waits, so that a late packet makes no gap, follows from how late 
 the last three minutes, each against the soonest around it: 5 ms more than the latest, leaving
 out those later than 75 ms, which no wait in reason covers. It comes down again by itself, and the
 same network always gives the same wait.
+Sound begins with 35 ms waiting, before anything is known of the network. Two seconds in, what is
+more than this network needs is left out once, its edges faded, unless there was a gap meanwhile.
 
 **Volume.** The volume keys on the phone change nothing here: the operator's volume and mute are
 the ones that count.
