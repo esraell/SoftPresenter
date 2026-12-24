@@ -45,7 +45,8 @@ Website: [softpresenter.com](https://softpresenter.com)
 </table>
 
 **Works with:** NDI, Blackmagic DeckLink, AirPlay from an iPhone, iPad or Mac (unofficial, on a Mac and Linux), Canva Sync,
-VoxLive captions and TimelyChurch, each optional.
+VoxLive captions, TimelyChurch, a Blackmagic ATEM switcher, an Allen & Heath CQ mixer and a Stream Deck XL
+(on Linux), each optional.
 
 ## Who it's for
 
@@ -78,7 +79,7 @@ under Settings › About › What's new. In short:
   come in as slides too. Import puts them into the playlist or library you have open.
 - **Bible.** Four Bibles come with the app and seventy-seven more, in 29 languages, install from
   its Bibles window; up to four translations on one slide, and book names in English, Russian,
-  Ukrainian and German.
+  Ukrainian, German and Spanish. A verse too long for one slide goes on over the next.
 - **Media.** Pictures and videos behind the words or on their own, laid out in rows in the media
   bin, and an announcements layer that loops by itself, passing over the items you turn off and
   showing each picture for its own time. One whose file can't be reached stays in
@@ -99,13 +100,15 @@ under Settings › About › What's new. In short:
   VoxLive captions can be left off any screen, such as the livestream. A backdrop picture can
   stand where the audience screens would be black, so Clear All comes back to it; keyed and
   stage screens never show it. A DeckLink output that isn't going out says why and what to do,
-  and a notice says when NDI goes over Wi-Fi.
+  and a notice says when NDI goes over Wi-Fi. For an LED wall, a screen can fill the
+  wall's shape or use only a part of the display, with a test picture to check it; this hasn't been tried on a real wall yet
+  ([how to](docs/help/led-walls.md)).
 - **Remote Control.** Run the show from a phone, tablet or computer on the church's network: switched
   on in Settings, the app serves a page over HTTPS behind a password
   ([docs/remote-api.md](docs/remote-api.md)). A program, such as a button panel's, can pair with
   a one-time code from `sp remote pair` and then only runs the show. Add Media on the page sends
   pictures and videos from the phone into the media bin. The page's Bible key looks up a passage
-  and shows it.
+  and shows it, and playlists can be arranged there too.
 - **Streams and other programs.** Overlay pages with the words, the song's title and timers go
   into a streaming program's browser source. What is on screen can go to other programs over OSC,
   as text files or to a web address, and numbers from other programs can show on the screens;
@@ -147,7 +150,9 @@ under Settings › About › What's new. In short:
    words). A song written in two languages (English with Russian or Ukrainian) comes in with each
    slide's translation on the same slide. Settings › Song files › Find songs on this computer
    looks for the songbooks and song files already on the computer and brings in the ones you
-   tick.
+   tick. It also imports songs from EasyWorship, tried so far only with files made for testing.
+   Undo Import takes the songs out again, except those you have changed or are using. The steps are in
+   [Bring songs in from another program](docs/help/songs-from-other-programs.md).
 3. **Build the running order.** Make a playlist with the + beside PLAYLISTS (say "Sunday
    Morning"), drag songs into it in order (the find box keeps its search, so you can drag one
    after another), and add headers to group them. Sermon and notice
@@ -164,12 +169,15 @@ under Settings › About › What's new. In short:
    right-click a song, picture or video and choose Play on Announcements Layer.
 6. **Choose what the stage sees.** In the Stage tab, give each stage screen a layout: Words and
    Next, Words Only, Words and Notes, Clock and Timer, or one you design.
-7. **Run it.** In the Service view (Command-1), open the playlist and click the first slide, or press
-   Space. The right arrow and Space go forward, the left arrow goes back, and letters jump to a
-   group (A for Verse 1, C for the chorus). Escape clears everything; the layer keys under the
-   preview clear one layer at a time (on Windows and Linux, F2 to F6 do too). Timers, messages
-   and macros sit in the tabs under Clear All.
-8. **Afterwards.** There is nothing to save: every change is written as you make it, and the
+7. **Check it.** In the Service view (Command-1), open the playlist and press Ready for the service?,
+   under Add to Playlist. It lists what to fix and what it couldn't check
+   ([how to](docs/help/ready-check.md)).
+8. **Run it.** Click the playlist's first slide, or press Space. The right arrow and Space go
+   forward, the left arrow goes back, and letters jump to a group (A for Verse 1, C for the
+   chorus). Escape clears everything; the layer keys under the preview clear one layer at a time
+   (on Windows and Linux, F2 to F6 do too). Timers, messages and macros sit in the tabs under
+   Clear All.
+9. **Afterwards.** There is nothing to save: every change is written as you make it, and the
    playlist is ready for next week.
 
 ## Get started
@@ -346,7 +354,10 @@ screens and a few preferences, where you can see it and back it up. The log is i
 `~/.local/share/softpresenter/`; on Windows, in `%APPDATA%\SoftPresenter`.) Nothing of yours
 leaves the computer: SoftPresenter sends only small anonymous reports of how it runs and what
 goes wrong, which you can read and turn off in
-Settings › About ([PRIVACY.md](PRIVACY.md)). A library kept in `~/Library/Application Support/SoftPresenter/`
+Settings › About ([PRIVACY.md](PRIVACY.md)). Before every update SoftPresenter copies your songs,
+playlists, themes, settings and screens, but not pictures, videos or Bibles. Settings › About puts
+a copy back or returns to the last version ([how to](docs/help/safety-copies.md)). A library kept in
+`~/Library/Application Support/SoftPresenter/`
 by an earlier version is moved to Documents the first time the new one starts; the old folder is
 kept beside it as "SoftPresenter (moved to Documents)".
 
@@ -447,7 +458,7 @@ on real church services. If it serves your church, you can help keep it going th
 
 What sponsorship pays for:
 
-- **Code signing for Mac and Windows**, so installing it no longer shows an "unverified developer" warning.
+- **Code signing for Mac and Windows**, so both systems can name who made it when you install it.
 - **The servers** that deliver updates and receive problem reports.
 - **Test machines**: older Macs and Windows PCs, so it keeps working on the computers churches already have.
 
