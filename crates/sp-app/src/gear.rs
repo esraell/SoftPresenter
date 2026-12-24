@@ -398,6 +398,7 @@ mod tests {
         Timing {
             connect: Duration::from_secs(1),
             answer,
+            late: Duration::from_secs(5),
             pace: Duration::ZERO,
             first_wait: Duration::from_millis(30),
             longest_wait: Duration::from_millis(120),

@@ -24,6 +24,7 @@ fn quick() -> Timing {
     Timing {
         connect: Duration::from_secs(1),
         answer: Duration::from_millis(300),
+        late: Duration::from_secs(5),
         pace: Duration::ZERO,
         first_wait: Duration::from_millis(30),
         longest_wait: Duration::from_millis(120),
@@ -961,6 +962,40 @@ fn a_level_first_heard_just_after_a_scene_waits_for_the_second_reading() {
         assert!(until(&mut mixer, &mut seen, |mixer| mixer.settled(fader)), "{fader:?}: read again");
         let sent = Action::Level { fader, to: super::LevelTo::Db(db) };
         assert_eq!(mixer.act(down(fader), Origin::Person), Ok(sent), "{fader:?}");
+    }
+}
+
+/// The desk held up just after a scene: its answer to the first reading, from before the scene,
+/// comes only once the level could be settled, after the get was given up on, whether or not the
+/// second reading was asked for by then. It settles nothing: no step counts from it.
+#[test]
+fn an_answer_from_before_a_scene_that_comes_very_late_settles_nothing() {
+    const APART: &[Duration] = &[Duration::from_millis(200), Duration::from_millis(1500)];
+    for held_up in [Duration::from_millis(2000), Duration::from_millis(1400)] {
+        let fake = Fake::start(Mode::Answer);
+        let main = (0x40, 0x00);
+        let (coarse, fine) = level_bytes(-3.0);
+        fake.set(main.0, main.1, coarse, fine);
+        fake.desk().slow_scenes = true;
+        fake.desk().scenes.insert(2, vec![(main, level_bytes(-20.0))]);
+        // Given up on after 400 ms.
+        let mut mixer = Connection::with(None, Timing { answer: Duration::from_millis(100), scene: APART, ..quick() });
+        (mixer.settings.allow.scenes, mixer.settings.allow.levels) = (true, true);
+        let mut seen = Vec::new();
+        mixer.connect(Some(&fake.typed())).expect("connect");
+        assert!(until(&mut mixer, &mut seen, Connection::read_through), "{:?}", mixer.status);
+        let fader = Fader::of(ch(1));
+        let down = Action::Level { fader, to: super::LevelTo::Down };
+        fake.desk().late = vec![(main, held_up)];
+        let read = mixer.desk_word(Param::Level(fader)).0;
+        mixer.act(Action::Scene(3), Origin::Person).expect("the scene");
+        assert!(until(&mut mixer, &mut seen, |mixer| mixer.desk_word(Param::Level(fader)).0 > read), "{held_up:?}");
+        assert_eq!(mixer.level(fader), Some(-3.0), "{held_up:?}: from before the scene");
+        assert_eq!(mixer.act(down, Origin::Person), Err(Refused::AfterScene), "{held_up:?}");
+        assert!(until(&mut mixer, &mut seen, |mixer| mixer.settled(fader)), "{held_up:?}");
+        assert_eq!(mixer.level(fader), Some(-20.0), "{held_up:?}");
+        let sent = Action::Level { fader, to: super::LevelTo::Db(-21.0) };
+        assert_eq!(mixer.act(down, Origin::Person), Ok(sent), "{held_up:?}");
     }
 }
 
