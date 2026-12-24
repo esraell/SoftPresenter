@@ -1,5 +1,5 @@
 {
-  "_note": "Russian; see topbar.json. The notices list (its button, Clear All, Reload and Keep mine, the strip under a song changed outside), and everything put in a notice or a refusal cue: imports, song packs, bundles, presentations, themes and versions, the library's moves and saves, errors shown in the window, the Settings and Screens windows' titles. A file's name usually leads with a colon («{name}: …») so it never has to take a case; «» only where the English quotes a name (the code quotes some names itself). Changed or new on 23 December 2026 and not yet read by a native speaker: notices.capture.refused, notices.media.picture_not_read, notices.images.went_wrong, notices.images.takes_long, notices.images.place_gone, notices.images.being_edited, notices.images.coming, notices.images.quit_before, notices.images.item_gone.",
+  "_note": "Russian; see topbar.json. The notices list (its button, Clear All, Reload and Keep mine, the strip under a song changed outside), and everything put in a notice or a refusal cue: imports, song packs, bundles, presentations, themes and versions, the library's moves and saves, errors shown in the window, the Settings and Screens windows' titles. A file's name usually leads with a colon («{name}: …») so it never has to take a case; «» only where the English quotes a name (the code quotes some names itself). Changed or new on 23 December 2026 and not yet read by a native speaker: notices.capture.refused, notices.media.picture_not_read, notices.images.went_wrong, notices.images.takes_long, notices.images.place_gone, notices.images.being_edited, notices.images.coming, notices.images.quit_before, notices.images.item_gone, notices.import.takes_long, notices.pack.writing_songs.",
   "notices.ask.reload": "Перечитать",
   "notices.ask.keep_mine": "Оставить мою",
   "notices.button.question": "Есть вопрос: нажмите, чтобы ответить",
@@ -380,6 +380,7 @@
   "notices.pack.no_playlist": "Такого списка нет.",
   "notices.pack.no_songs": "Нет песен для набора.",
   "notices.pack.writing": "Записывается {name} вместе с видео ({size}); окно сообщит, когда будет готово.",
+  "notices.pack.writing_songs": "Записывается {name}; окно сообщит, когда будет готово.",
   "notices.export.title": "Экспорт песен",
   "notices.export.ask_videos": "Песни используют {videos} ({size}). Добавить их в набор песен?",
   "notices.export.a_video": "одно видео",
@@ -454,7 +455,7 @@
   "notices.import.to_playlist": "Добавлено в список {name}.",
   "notices.import.to_library": "Добавлено в библиотеку {name}.",
   "notices.import.making_slides": "{names}: создаются слайды…",
-  "notices.import.opening": ["Открывается {names}; окно сообщит, когда песни будут добавлены.", "Открываются {names}; окно сообщит, когда песни будут добавлены.", "Открываются {names}; окно сообщит, когда песни будут добавлены."],
+  "notices.import.takes_long": "{name}: ещё читается. Песни появятся, как только файл будет прочитан.",
   "notices.deck.made": ["{name}: сделан {n} слайд.", "{name}: сделано {n} слайда.", "{name}: сделано {n} слайдов."],
   "notices.deck.not_drawn": ["{name}: не удалось нарисовать {n} картинку.", "{name}: не удалось нарисовать {n} картинки.", "{name}: не удалось нарисовать {n} картинок."],
   "notices.dialog.import_pictures": "Импорт картинок как слайдов",

@@ -124,17 +124,55 @@ pub fn stays_linked(item: &sp_model::MediaItem) -> bool {
     item.ndi.is_some() || crate::media::is_video(&item.path)
 }
 
-/// The names of the copies made that nothing shows yet, so that none of them is taken for a file
-/// kept in the library ([`crate::pack::same_file_in`]): it goes again if what it is for has gone.
-static NOT_KEPT_YET: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// The files made in the library that nothing shows yet, so that none of them is taken for one kept
+/// there ([`crate::pack::same_file_in`]): it goes again if what it is for has gone.
+static NOT_KEPT_YET: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
-fn not_kept_yet() -> std::sync::MutexGuard<'static, Vec<String>> {
+fn not_kept_yet() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
     NOT_KEPT_YET.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Whether a file of the library's is a copy that nothing shows yet, or one still being written.
-pub(crate) fn is_not_kept_yet(file: &str) -> bool {
-    file.ends_with(".tmp") || not_kept_yet().iter().any(|made| made == file)
+pub(crate) fn is_not_kept_yet(file: &Path) -> bool {
+    file.extension().is_some_and(|ending| ending == "tmp") || not_kept_yet().iter().any(|made| made == file)
+}
+
+/// A file made in the library for something that may not come to be: deleted again with the last
+/// that holds it, unless it was kept.
+#[derive(Debug)]
+pub struct Made {
+    path: PathBuf,
+    kept: std::sync::atomic::AtomicBool,
+}
+
+impl Made {
+    /// Called before the file is there to be found.
+    pub fn new(path: PathBuf) -> std::sync::Arc<Made> {
+        not_kept_yet().push(path.clone());
+        std::sync::Arc::new(Made { path, kept: Default::default() })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Something shows it from now on. True the first time.
+    pub fn keep(&self) -> bool {
+        let first = !self.kept.swap(true, std::sync::atomic::Ordering::Relaxed);
+        if first {
+            not_kept_yet().retain(|made| *made != self.path);
+        }
+        first
+    }
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        if !*self.kept.get_mut() {
+            let _ = std::fs::remove_file(&self.path);
+            not_kept_yet().retain(|made| *made != self.path);
+        }
+    }
 }
 
 /// A picture or video brought in, with the copy made of it, if one was: that is deleted again
@@ -142,20 +180,18 @@ pub(crate) fn is_not_kept_yet(file: &str) -> bool {
 #[derive(Debug)]
 pub struct Brought {
     picture: Imported,
-    made: Option<PathBuf>,
+    made: Option<std::sync::Arc<Made>>,
 }
 
 impl Brought {
     /// The picture, for what shows it from now on.
-    pub fn keep(mut self) -> Imported {
-        if self.made.take().is_some() {
-            not_kept_yet().retain(|made| *made != self.picture.file);
+    pub fn keep(self) -> Imported {
+        if let Some(made) = &self.made {
+            made.keep();
         }
-        self.picture.clone()
+        self.picture
     }
-}
 
-impl Brought {
     /// What is brought in, to work out what it becomes; it is kept once that is put.
     pub fn picture(&self) -> &Imported {
         &self.picture
@@ -166,15 +202,6 @@ impl From<Imported> for Brought {
     /// One that is there already.
     fn from(picture: Imported) -> Brought {
         Brought { picture, made: None }
-    }
-}
-
-impl Drop for Brought {
-    fn drop(&mut self) {
-        if let Some(made) = self.made.take() {
-            let _ = std::fs::remove_file(made);
-            not_kept_yet().retain(|made| *made != self.picture.file);
-        }
     }
 }
 
@@ -273,8 +300,7 @@ fn bring_into(
     let ending = path.extension().map_or_else(String::new, |e| format!(".{}", e.to_string_lossy().to_lowercase()));
     let file = format!("{}{ending}", sp_model::Uuid::new_v4());
     // (Noted before it is there to be found, and let go of as this is, when the copy fails.)
-    not_kept_yet().push(file.clone());
-    let made = Some(dir.join(&file));
+    let made = Some(Made::new(dir.join(&file)));
     let picture = Imported { file, name: name("Picture"), file_name, width, height };
     let brought = Brought { picture, made };
     copy_into(path, &dir, &brought.picture.file)?;

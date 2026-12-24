@@ -17,6 +17,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,8 @@ struct Job {
     since: Instant,
     /// The notice that says it takes long.
     told: Option<String>,
+    /// Songs being read, not a picture being copied.
+    songs: bool,
 }
 
 /// A command's reply, held until its work is ready, and until when at the latest.
@@ -60,6 +63,8 @@ pub(crate) struct Bringing {
     done_rx: Receiver<u64>,
     wake: Arc<dyn Fn() + Send + Sync>,
     last: u64,
+    /// Set as the app quits: reading many files ends with the one being read.
+    stop: Arc<AtomicBool>,
     waiting: HashMap<u64, Job>,
     replies: HashMap<u64, Held>,
     /// Videos of the media bin that go where they were asked for once their still has been read.
@@ -94,6 +99,7 @@ impl Bringing {
             done_rx,
             wake: Arc::new(wake),
             last: 0,
+            stop: Arc::default(),
             waiting: HashMap::new(),
             replies: HashMap::new(),
             stills: Vec::new(),
@@ -129,7 +135,7 @@ impl Bringing {
             let result = result_rx.recv().unwrap_or_else(|_| Err(failed()));
             then(app, id, result);
         });
-        self.waiting.insert(id, Job { then, names, since: Instant::now(), told: None });
+        self.waiting.insert(id, Job { then, names, since: Instant::now(), told: None, songs: false });
         if let Err(e) = std::thread::Builder::new().name("bringing a file in".to_owned()).spawn(run) {
             // (The work was let go with its thread: what it was for is told that it failed.)
             crate::applog::event("media", &format!("could not start bringing a file in: {e}"));
@@ -137,6 +143,27 @@ impl Bringing {
             (self.wake)();
         }
         id
+    }
+
+    /// The same for songs being read: when it takes long, that is what is said. `work` is given
+    /// what tells it to stop, as the app quits.
+    pub(crate) fn start_songs<T: Send + 'static>(
+        &mut self,
+        names: Vec<String>,
+        work: impl FnOnce(&AtomicBool) -> T + Send + 'static,
+        then: impl FnOnce(&mut App, u64, Result<T, String>) + 'static,
+    ) -> u64 {
+        let stop = Arc::clone(&self.stop);
+        let id = self.start(names, move || Ok(work(&stop)), then);
+        if let Some(job) = self.waiting.get_mut(&id) {
+            job.songs = true;
+        }
+        id
+    }
+
+    /// Whether a command's reply still waits for this work.
+    pub(crate) fn is_waited_for(&self, id: u64) -> bool {
+        self.replies.contains_key(&id)
     }
 
     /// Holds a command's reply until its work is ready ([`App::answer_brought`]).
@@ -161,11 +188,20 @@ impl Bringing {
                 && !replies.contains_key(id)
         });
         late.map(|(_, job)| {
-            let words = tf(
-                "notices.images.takes_long",
-                "{name} is still being copied. It goes in as soon as it is there.",
-                &[("name", &job.names[0])],
-            );
+            let name = [("name", job.names[0].as_str())];
+            let words = if job.songs {
+                tf(
+                    "notices.import.takes_long",
+                    "{name} is still being read. Its songs come in as soon as it has been.",
+                    &name,
+                )
+            } else {
+                tf(
+                    "notices.images.takes_long",
+                    "{name} is still being copied. It goes in as soon as it is there.",
+                    &name,
+                )
+            };
             job.told.insert(words).clone()
         })
         .collect()
@@ -184,6 +220,7 @@ impl Bringing {
     /// The app quits: nothing under way goes in any more, and a copy made for it is deleted
     /// (`Brought`). Whoever waits is told. Gives what the files are called that don't come.
     pub(crate) fn let_go(&mut self) -> Vec<String> {
+        self.stop.store(true, Relaxed);
         let mut jobs: Vec<(u64, Job)> = self.waiting.drain().collect();
         jobs.sort_by_key(|(id, _)| *id);
         let stills = self.stills.drain(..).map(|waits| waits.name);

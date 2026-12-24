@@ -299,7 +299,7 @@ impl crate::App {
             .collect();
         let to = crate::SongsTo { quiet: true, ..crate::SongsTo::default() };
         let mut imported = crate::Imported::default();
-        self.take_songs(read, &to, &mut imported);
+        self.take_songs(read, &to, None, &mut crate::pack::Brought::default(), &mut imported);
         let new = imported.titles.len();
         let landed = imported.landed.len();
         crate::applog::event(

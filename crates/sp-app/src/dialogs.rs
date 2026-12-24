@@ -752,9 +752,11 @@ impl crate::App {
             }
             For::ExportTo { export } => {
                 if let Some(to) = answer.paths().into_iter().next() {
+                    // (A pack without videos is written at once: only that it is done is said.)
+                    let long = !export.videos.is_empty();
                     let said = self.write_pack(*export, to);
-                    if let Some(running) = self.running.as_mut() {
-                        running.home_state.notices.outcome(said);
+                    if let Some(running) = self.running.as_mut().filter(|_| long) {
+                        running.home_state.notices.outcome(Ok(said));
                     }
                 }
             }
@@ -766,7 +768,7 @@ impl crate::App {
                 };
                 // (Or its copies are being made; the job ends once it is in.)
                 if let crate::pack_keep::Step::Done(result) = self.bring_in_pack(*opened, Some(same), library, job) {
-                    self.pack_finished(job, result, false);
+                    self.pack_finished(job, result);
                 }
             }
             For::ImportPictures(asked) => {
@@ -803,14 +805,14 @@ impl crate::App {
                         deck_theme: asked.theme,
                         ..crate::SongsTo::default()
                     };
-                    self.import_songs_to(&files, &to);
+                    self.import_songs_to(&files, &to, |_, _| {});
                 }
             }
             For::ImportFiles(to) => self.import_files(answer.paths(), to),
             For::ImportFolder => {
                 let paths = answer.paths();
                 if !paths.is_empty() {
-                    self.import_songs(&paths);
+                    self.import_songs_to(&paths, &crate::SongsTo::default(), |_, _| {});
                 }
             }
             For::ImportSongs => {

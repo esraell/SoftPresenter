@@ -23466,6 +23466,99 @@ fn a_picture_slow_to_copy_holds_up_neither_clear_nor_the_window() {
     copy.quit().assert_clean(&run);
 }
 
+/// Songs are read, packs written and opened, and the sample backgrounds copied while the window
+/// goes on: Clear is carried out at once meanwhile, and each command's reply comes when it is done,
+/// however long that takes.
+#[test]
+fn songs_slow_to_import_hold_up_neither_clear_nor_the_window() {
+    let name = "songs_slow_to_import_hold_up_neither_clear_nor_the_window";
+    let Some(run) = Run::new(name) else { return };
+    let red = run.file("Red.png");
+    write_png(&red, [220, 20, 20]);
+    let hymns: Vec<String> = ["Brook", "Harbour", "Lantern", "Meadow", "Morning", "River"]
+        .map(|title| {
+            let file = run.file(&format!("{title}.txt"));
+            std::fs::write(&file, format!("[Verse 1]\n{title} in the evening")).expect("a song's words");
+            file.to_string_lossy().into_owned()
+        })
+        .into();
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_FILES", "2500")]);
+    let usual = copy.ok(&["clear", "all"]).took;
+    let held_up = (usual * 10).clamp(Duration::from_millis(1000), Duration::from_millis(1250));
+    let meanwhile = |words: &[&str]| {
+        std::thread::scope(|scope| {
+            let asked = scope.spawn(|| run.sp(words));
+            let (mut clears, mut longest) = (0, Duration::ZERO);
+            while !asked.is_finished() {
+                longest = longest.max(copy.ok(&["clear", "all"]).took);
+                clears += 1;
+            }
+            assert!(clears > 1 && longest < held_up, "{words:?}: {clears} clears, the slowest in {longest:?}");
+            let reply = asked.join().expect("its reply");
+            assert!(reply.ok, "{words:?}: {}{}", reply.text, run.context());
+            reply
+        })
+    };
+
+    // Six files take longer than a reply is held (12 s): `sp` waits for the job, and says the same.
+    let mut words = vec!["song", "import"];
+    words.extend(hymns.iter().map(String::as_str));
+    let said = meanwhile(&words);
+    assert!(said.took > Duration::from_secs(12), "{:?}", said.took);
+    assert_eq!(said.text, "Imported 6 songs: Brook, Harbour, Lantern, Meadow, Morning, River.");
+    assert_eq!(titles(&copy).len(), 6);
+    // One is waited for by its reply, which names what it made.
+    let more = run.file("Star.txt");
+    std::fs::write(&more, "[Verse 1]\nA star above").expect("a song's words");
+    copy.ok(&["playlist", "new", "Sunday"]);
+    let said = meanwhile(&["song", "import", &more.to_string_lossy(), "--playlist", "Sunday"]);
+    assert!(said.text.contains("Imported Star") && said.text.contains("in Sunday."), "{}", said.text);
+    assert_eq!(said.data["changed"].as_array().map(Vec::len), Some(2), "the song and the playlist: {}", said.data);
+
+    // A pack with a picture: written, and brought in again.
+    meanwhile(&["object", "add", "Star", "1", "media", &red.to_string_lossy()]);
+    let pack = run.file("Star.sppack").to_string_lossy().into_owned();
+    let said = meanwhile(&["song", "export", "Star", "--to", &pack]);
+    assert!(std::fs::metadata(&pack).is_ok_and(|meta| meta.len() > 0), "{}", said.text);
+    meanwhile(&["song", "import", &pack, "--keep-both"]);
+    assert_eq!(titles(&copy).iter().filter(|title| title.starts_with("Star")).count(), 2);
+
+    let said = meanwhile(&["media", "samples"]);
+    assert!(said.text.starts_with("Added "), "{}", said.text);
+    let log = run.log();
+    assert!(!log.contains("file work on the window's thread"), "{log}");
+    copy.quit().assert_clean(&run);
+}
+
+/// A big library comes in without holding up the window: its songs are put in a little at a time.
+#[test]
+fn two_thousand_songs_come_in_and_clear_is_carried_out_meanwhile() {
+    let name = "two_thousand_songs_come_in_and_clear_is_carried_out_meanwhile";
+    let Some(run) = Run::new(name) else { return };
+    let folder = run.file("Hymns");
+    std::fs::create_dir_all(&folder).expect("the folder");
+    for n in 0..2000 {
+        let words = format!("[Verse 1]\nHymn {n} in the morning\nand the evening\n\n[Chorus]\nSing {n} again");
+        std::fs::write(folder.join(format!("Hymn {n:04}.txt")), words).expect("a song's words");
+    }
+    let copy = run.start(&[]);
+    let usual = copy.ok(&["clear", "all"]).took;
+    let folder = folder.to_string_lossy().into_owned();
+    let longest = std::thread::scope(|scope| {
+        let asked = scope.spawn(|| run.sp(&["song", "import", &folder]));
+        let mut longest = Duration::ZERO;
+        while !asked.is_finished() {
+            longest = longest.max(copy.ok(&["clear", "all"]).took);
+        }
+        let reply = asked.join().expect("its reply");
+        assert!(reply.ok && reply.text.starts_with("Imported 2000 songs"), "{}", reply.text);
+        longest
+    });
+    eprintln!("a Clear takes {usual:?}; the slowest during the import {longest:?}\n{}", run.log());
+    assert!(longest < (usual * 10).clamp(Duration::from_millis(1000), Duration::from_secs(3)), "{longest:?}");
+    copy.quit().assert_clean(&run);
+}
+
 /// A copy whose files are slow, and a hand in its editors (SOFTPRESENTER_PUT_WHEN).
 struct SlowFiles<'a> {
     copy: Copy<'a>,

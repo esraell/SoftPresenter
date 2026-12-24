@@ -10,7 +10,6 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use sp_engine::Command;
 use sp_model::Uuid;
@@ -19,7 +18,7 @@ use crate::file_drop::{self, DropTarget, Kind};
 use crate::home::{self, HomeState};
 use crate::i18n::t;
 use crate::service::Item;
-use crate::{App, AppEvent, Imported, PackJob, PlaylistSpot, SongRead, SongsTo, bundle, deck, dialogs, load, media};
+use crate::{App, AppEvent, Imported, PlaylistSpot, SongsTo, bundle, deck, dialogs, import_ahead, load, media};
 
 #[derive(Clone, Default)]
 pub(crate) enum Destination {
@@ -79,17 +78,13 @@ pub(crate) fn presentation_mode(path: &Path, asked: Option<deck::ImportAs>) -> d
     if deck::reads_as_slides(path) { asked.unwrap_or(deck::ImportAs::Slides) } else { deck::ImportAs::Pictures }
 }
 
-/// A song bundle opened on a thread of its own, and its file.
-pub(crate) struct OpenedBundle {
-    opened: bundle::Opened,
-    path: PathBuf,
-}
-
 pub(crate) enum Entry {
+    /// Song files, songbooks and bundles, still to be read.
     Songs(Vec<PathBuf>),
+    /// Those, read.
+    Read(Box<import_ahead::Read>),
     Pending(PathBuf),
     Deck(Box<Result<deck::Finished, String>>),
-    Bundle(Box<Result<OpenedBundle, String>>),
     Video(PathBuf),
     Bible(PathBuf),
     /// A file of no kind the import knows by its ending, looked into as a drop's is
@@ -124,41 +119,6 @@ impl Route {
             Kind::Song => Route::Songs,
             // Never a file: a passage carried in the window is no import.
             Kind::Other | Kind::Passage => Route::Other,
-        }
-    }
-}
-
-/// Hands a bundle opened for an import over to the window once; a thread that ends without
-/// handing it over (a fault in the opening panics part way) hands over that failure, naming the
-/// file, as it goes, so the import waiting for it isn't held until the app is quit.
-struct BundleHandOver {
-    tx: std::sync::mpsc::Sender<PackJob>,
-    key: PathBuf,
-    waker: Option<crate::host::LoopWaker>,
-    /// Where the bundle is opened; it goes when the bundle came to nothing.
-    staging: PathBuf,
-    name: String,
-    handed: bool,
-}
-
-impl BundleHandOver {
-    fn send(&mut self, result: Result<OpenedBundle, String>) {
-        self.handed = true;
-        if result.is_err() {
-            let _ = std::fs::remove_dir_all(&self.staging);
-        }
-        let _ = self.tx.send(PackJob::Import { key: self.key.clone(), result: Box::new(result) });
-        if let Some(waker) = &self.waker {
-            let _ = waker.send_event(AppEvent::PackDone);
-        }
-    }
-}
-
-impl Drop for BundleHandOver {
-    fn drop(&mut self) {
-        if !self.handed {
-            let failed = went_wrong(&self.name);
-            self.send(Err(failed));
         }
     }
 }
@@ -287,13 +247,13 @@ impl App {
                 Route::Slides => self.prepare_import_deck(deck::Source::File(path), &ctx),
                 // Its own playlist, and the question about songs here already (`open_pack`).
                 Route::Pack => {
-                    let said = self.open_pack(path, None, pack_library, false).said();
+                    let said = self.open_pack(path, None, pack_library).said();
                     self.say_file_import(said);
                     continue;
                 }
-                Route::Bundle => self.prepare_import_bundle(path),
                 Route::Other => Entry::Other(path),
-                Route::Songs => {
+                // Read together, on a thread of their own, once all of them are known.
+                Route::Songs | Route::Bundle => {
                     if let Some(Entry::Songs(songs)) = batch.entries.last_mut() {
                         songs.push(path);
                         continue;
@@ -302,6 +262,11 @@ impl App {
                 }
             };
             batch.entries.push(entry);
+        }
+        for entry in &mut batch.entries {
+            if let Entry::Songs(paths) = entry {
+                *entry = self.prepare_import_songs(std::mem::take(paths));
+            }
         }
         self.file_imports.push(batch);
         self.finish_file_imports();
@@ -326,28 +291,17 @@ impl App {
         }
     }
 
-    fn prepare_import_bundle(&self, path: PathBuf) -> Entry {
-        let Some(dir) = crate::bible_store::data_dir() else {
-            return Entry::Bundle(Box::new(Err(
-                t("notices.no_library_folder", "Could not find the library folder.").to_owned()
-            )));
-        };
+    fn prepare_import_songs(&mut self, paths: Vec<PathBuf>) -> Entry {
         let key = PathBuf::from(Uuid::new_v4().to_string());
-        let (tx, waker, answer) = (self.pack_tx.clone(), self.waker.clone(), key.clone());
-        let started = std::thread::Builder::new().name("opening song bundle".to_owned()).spawn(move || {
-            let staging = dir.join(format!(".opening-pack-{}", Uuid::new_v4()));
-            let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            let mut hand_over = BundleHandOver { tx, key: answer, waker, staging, name, handed: false };
-            pretend_import_panic(&hand_over.name);
-            let result = bundle::open(&path, &hand_over.staging)
-                .map(|opened| OpenedBundle { opened, path })
-                .map_err(|refused| refused.said);
-            hand_over.send(result);
+        let answer = key.clone();
+        let (mode, done) = (SongsTo::default().text_mode, Imported::default());
+        self.read_songs_only(paths, mode, done, move |app, _, read| {
+            if let Some(entry) = app.file_imports.iter_mut().find_map(|batch| batch.pending(&answer)) {
+                *entry = Entry::Read(Box::new(read));
+            }
+            app.finish_file_imports();
         });
-        match started {
-            Ok(_) => Entry::Pending(key),
-            Err(error) => Entry::Bundle(Box::new(Err(error.to_string()))),
-        }
+        Entry::Pending(key)
     }
 
     pub(crate) fn finish_file_imports(&mut self) {
@@ -361,7 +315,6 @@ impl App {
         let Some(running) = self.running.as_ref() else { return };
         let destination = batch.destination.still_there(&running.home_state);
         self.keep_removed();
-        self.start_copying();
         let before = self.show.presentations().len();
         // Membership and selection are applied once, after all formats have contributed.
         let to = SongsTo { library: Some(None), quiet: true, ..SongsTo::default() };
@@ -369,8 +322,8 @@ impl App {
         let mut commands = Vec::new();
         for entry in batch.entries {
             match entry {
-                Entry::Songs(paths) => {
-                    let done = self.import_song_documents(&paths, &to, Instant::now(), Imported::default());
+                Entry::Read(read) => {
+                    let done = self.take_read(*read, &to, None);
                     landed.extend(done.landed.into_iter().map(Landed::Song));
                 }
                 Entry::Deck(made) => match *made {
@@ -391,15 +344,6 @@ impl App {
                     }
                     Err(problem) => self.say_file_import(Err(problem)),
                 },
-                Entry::Bundle(bundle) => match *bundle {
-                    Ok(OpenedBundle { opened, path }) => {
-                        let mut done = Imported::default();
-                        self.take_songs(vec![SongRead::Bundle { opened, path, library: None }], &to, &mut done);
-                        self.say_imported(&done);
-                        landed.extend(done.landed.into_iter().map(Landed::Song));
-                    }
-                    Err(problem) => self.say_file_import(Err(problem)),
-                },
                 Entry::Video(path) => {
                     if self.add_media_file_to(&path, None).is_ok()
                         && let Some(media) = self.show.media().iter().find(|item| item.path == path)
@@ -417,7 +361,7 @@ impl App {
                 }
                 Entry::Bible(path) => self.install_bible(&path),
                 Entry::Other(path) => self.add_dropped_file(&path),
-                Entry::Pending(_) => unreachable!("only finished import batches are applied"),
+                Entry::Pending(_) | Entry::Songs(_) => unreachable!("only finished import batches are applied"),
             }
         }
 
@@ -798,7 +742,7 @@ mod tests {
         assert_eq!(names(&batches), ["waiting slides", "waiting bundle"]);
         assert!(take_ready(&mut batches).is_empty(), "nothing more is ready");
         // The bundle opened: its batch comes in, the slides' still waits.
-        *batches[1].pending(Path::new("bundle")).unwrap() = Entry::Bundle(Box::new(Err("not a bundle".to_owned())));
+        *batches[1].pending(Path::new("bundle")).unwrap() = Entry::Songs(vec![PathBuf::from("read")]);
         assert_eq!(take_ready(&mut batches).len(), 1);
         assert_eq!(names(&batches), ["waiting slides"]);
         // The slides came to nothing: the song beside them comes in all the same.

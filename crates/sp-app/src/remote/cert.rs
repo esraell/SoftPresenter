@@ -79,8 +79,26 @@ impl Names {
 
 /// The computer's own name on the local network (`church-mac.local`), as Bonjour has it on a
 /// Mac; on other systems its host name with `.local`. Only letters, figures and dashes are
-/// kept; `None` when there is none.
+/// kept; `None` when there is none. As it was last looked up: it is looked up again on a thread
+/// of its own each time, as a program says it on a Mac, so a change is seen the time after.
 pub fn own_name() -> Option<String> {
+    static KNOWN: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
+    let known = || KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let before = known().clone();
+    if let Some(name) = before {
+        let look = move || {
+            let now = look_up_own_name();
+            *KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(now);
+        };
+        let _ = std::thread::Builder::new().name("computer's name".to_owned()).spawn(look);
+        return name;
+    }
+    let name = look_up_own_name();
+    *known() = Some(name.clone());
+    name
+}
+
+fn look_up_own_name() -> Option<String> {
     let raw = if cfg!(target_os = "macos") {
         std::process::Command::new("/usr/sbin/scutil")
             .args(["--get", "LocalHostName"])

@@ -1,5 +1,5 @@
 {
-  "_note": "Español de España; see topbar.json. The notices list (its button, Clear All, Reload and Keep mine, the strip under a song changed outside), and everything put in a notice or a refusal cue: imports, song packs, bundles, presentations, themes and versions, the library's moves and saves, errors shown in the window, the Settings and Screens windows' titles. Where lang-tables.js of the design has a row (Notices, Clear All, Reload, Keep mine), its Spanish is used. Changed or new on 23 December 2026 and not yet read by a native speaker: notices.capture.refused, notices.media.picture_not_read, notices.images.went_wrong, notices.images.takes_long, notices.images.place_gone, notices.images.being_edited, notices.images.coming, notices.images.quit_before, notices.images.item_gone.",
+  "_note": "Español de España; see topbar.json. The notices list (its button, Clear All, Reload and Keep mine, the strip under a song changed outside), and everything put in a notice or a refusal cue: imports, song packs, bundles, presentations, themes and versions, the library's moves and saves, errors shown in the window, the Settings and Screens windows' titles. Where lang-tables.js of the design has a row (Notices, Clear All, Reload, Keep mine), its Spanish is used. Changed or new on 23 December 2026 and not yet read by a native speaker: notices.capture.refused, notices.media.picture_not_read, notices.images.went_wrong, notices.images.takes_long, notices.images.place_gone, notices.images.being_edited, notices.images.coming, notices.images.quit_before, notices.images.item_gone, notices.import.takes_long, notices.pack.writing_songs.",
   "notices.ask.reload": "Recargar",
   "notices.ask.keep_mine": "Mantener la mía",
   "notices.button.question": "Hay una pregunta esperando: haz clic para responderla",
@@ -380,6 +380,7 @@
   "notices.pack.no_playlist": "No existe esa lista.",
   "notices.pack.no_songs": "No hay canciones que guardar en la colección.",
   "notices.pack.writing": "Escribiendo {name}, con sus vídeos ({size}); la ventana avisará cuando termine.",
+  "notices.pack.writing_songs": "Escribiendo {name}; la ventana avisará cuando termine.",
   "notices.export.title": "Exportar canciones",
   "notices.export.ask_videos": "Las canciones usan {videos} ({size}). ¿Incluir los vídeos en la colección de canciones?",
   "notices.export.a_video": "un vídeo",
@@ -454,7 +455,7 @@
   "notices.import.to_playlist": "Añadido a la lista {name}.",
   "notices.import.to_library": "Puesto en la biblioteca {name}.",
   "notices.import.making_slides": "Haciendo diapositivas de {names}…",
-  "notices.import.opening": ["Abriendo {names}; la ventana avisará cuando sus canciones estén dentro.", "Abriendo {names}; la ventana avisará cuando sus canciones estén dentro."],
+  "notices.import.takes_long": "{name} todavía se está leyendo. Sus canciones entrarán en cuanto termine.",
   "notices.deck.made": ["Se hizo {n} diapositiva de {name}.", "Se hicieron {n} diapositivas de {name}."],
   "notices.deck.not_drawn": ["No se pudo dibujar {n} imagen de {name}.", "No se pudieron dibujar {n} imágenes de {name}."],
   "notices.dialog.import_pictures": "Importar imágenes como diapositivas",
