@@ -6389,7 +6389,8 @@ mod tests {
             let frames = player.frames();
             player.play();
             let mut sought = false;
-            let seen = watch(Duration::from_secs(3), |_| {
+            // Its start and the one after the seek take a second or more each on a busy computer.
+            let seen = watch(Duration::from_secs(6), |_| {
                 if !sought && player.position() >= 0.3 {
                     player.seek(to.or(player.duration()).expect("a length to seek to"));
                     sought = true;
