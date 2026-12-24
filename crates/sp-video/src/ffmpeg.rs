@@ -4508,8 +4508,10 @@ impl Direct {
                     }
                 }
             }
+            // (One that has played to its end stays there, as for looping: its new points are for
+            // when it is played again.)
             Ask::Range(range) => {
-                if self.range.ends_at != range.ends_at {
+                if self.range.ends_at != range.ends_at && !self.ended() {
                     start.get_or_insert_with(|| self.position());
                     let point = |end: Option<f64>| end.map_or("none".to_owned(), |end| format!("{end:.3} s"));
                     self.why.push(format!(
