@@ -14,7 +14,8 @@
 //!   connected, stopped, refused, a line for the log, a problem in plain words;
 //! - its standard output gives pictures only: a 32-byte header ([`Header`]) and as many bytes
 //!   as it says. A thread reads them and hands each to the renderer through the door
-//!   NDI sources use (`sp_render::show_mirror`); nothing is queued, the newest wins.
+//!   NDI sources use (`sp_render::show_mirror`); nothing is queued, the newest wins. The
+//!   planes of a box on the screens go to the graphics as a camera's do (`capture_frames`).
 //!
 //! In the media bin it is one of the video inputs (`ndi_in`, `sp_model::AIRPLAY_SOURCE`): its
 //! tile, the Media layer and the thumbnails take what [`Shared`] has. Adding the tile switches
@@ -78,6 +79,8 @@ const COLOURS: sp_video::Colours = sp_video::Colours { matrix: sp_video::Matrix:
 const SMALL: u32 = 320;
 /// How often the renderer is handed that small picture while the screens show the planes.
 const SMALL_EVERY: Duration = Duration::from_millis(250);
+/// The screens' thread is woken for a picture at most this often.
+const WAKE_LEAST: Duration = Duration::from_millis(4);
 /// How often a connected device's last picture is kept from fading while its screen is still.
 const KEEP_EVERY: Duration = Duration::from_millis(500);
 /// How long the helper is given to leave by itself once its input is closed.
@@ -515,6 +518,40 @@ struct Screen {
     frames: Option<sp_video::LiveFrames>,
     /// When the renderer was last handed a small picture.
     small_at: Option<Instant>,
+    /// When the screens' thread was last woken for a picture.
+    woke_at: Option<Instant>,
+}
+
+impl Screen {
+    /// Whether the screens' thread is woken for a picture that comes now: pictures that come in
+    /// a bunch are one drawing, not one each. What is passed over is found at its own next look.
+    fn wakes(&mut self, now: Instant) -> bool {
+        let due = self.woke_at.is_none_or(|at| now.duration_since(at) >= WAKE_LEAST);
+        if due {
+            self.woke_at = Some(now);
+        }
+        due
+    }
+}
+
+/// Where a device's pictures go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Roads {
+    /// The screens show them: their thread is woken.
+    on_screens: bool,
+    /// Their planes go to the boxes on the screens.
+    boxes: bool,
+    /// They are turned into colours whole.
+    whole: bool,
+}
+
+impl Roads {
+    /// `boxed`: a box is on the audience's or a stage screen; `layer`: the tile is on the media
+    /// layer; `editing`: the Edit view shows a box; `on_planes`: the screens are a display's
+    /// planes, whose slides are painted on the processor.
+    fn of(boxed: bool, layer: bool, editing: bool, on_planes: bool) -> Roads {
+        Roads { on_screens: boxed || layer, boxes: boxed && !on_planes, whole: (boxed && on_planes) || editing }
+    }
 }
 
 /// What the picture thread and the app share, and what the AirPlay input is (`ndi_in`).
@@ -523,9 +560,16 @@ pub struct Shared {
     /// Something shows the pictures (a box of a slide on screen or being edited, or the media
     /// bin's tile): each is shown as it comes.
     wanted: AtomicBool,
-    /// A box does, or the media layer in a window: the renderer paints those, and needs every
-    /// picture whole.
+    /// The Edit view shows a box, whose painter can't draw from the screens' textures, or a
+    /// screen on a display's planes does: every picture is turned into colours here, whole.
+    whole: AtomicBool,
+    /// A box is on the screens elsewhere: they are handed every picture's planes, which the
+    /// graphics turn into colours (`capture_frames`).
     boxes: AtomicBool,
+    /// The screens show them (a box of the slide on screen, or the media layer): their thread is
+    /// woken for each. Left to look by itself, it slept 8 ms after every drawing with the next
+    /// picture already here, and a 2015 iMac showed 32 of 60 a second.
+    on_screens: AtomicBool,
     /// How many pictures have come.
     pictures: AtomicU64,
     /// The next picture is a device's first: the app is woken for it.
@@ -550,6 +594,40 @@ impl Shared {
     fn next_turn(&self) {
         let mut screen = self.screen();
         *screen = Screen { turn: screen.turn + 1, ..Screen::default() };
+    }
+
+    /// The device has gone: none of its pictures is kept for a box that comes up later. One it
+    /// is in now fades out from the last it was drawn with.
+    fn gone(&self) {
+        self.next_turn();
+        crate::capture_frames::forget(sp_model::AIRPLAY_SOURCE);
+    }
+
+    /// Another device is let in: nothing of the one before is shown from now on, though it was
+    /// still fading. (In this order: its pictures are no longer taken, then none it left is
+    /// drawn, and only then does the renderer forget that it was fading.)
+    fn let_in(&self) {
+        self.next_turn();
+        crate::capture_frames::next_device();
+        sp_render::forget_mirror();
+    }
+
+    /// Whether boxes on the screens are handed the planes from now on. The picture here now goes
+    /// to them at once, as a still screen sends no other; what they were handed goes with them.
+    fn boxes_show(&self, show: bool) {
+        if self.boxes.swap(show, Ordering::AcqRel) == show {
+            return;
+        }
+        // (Under the screen's lock, so it is this device's, and no later one is replaced.)
+        let screen = self.screen();
+        if !show {
+            crate::capture_frames::forget(sp_model::AIRPLAY_SOURCE);
+        } else if let Some(frame) =
+            screen.frames.as_ref().and_then(|frames| frames.look(crate::capture_frames::Frame::of_planes)).flatten()
+        {
+            lend(frame);
+            sp_render::note_input_picture(sp_model::AIRPLAY_SOURCE, None);
+        }
     }
 
     /// Whether the device showing its screen has sent a picture.
@@ -582,50 +660,81 @@ impl Shared {
     }
 
     /// Takes a picture of `turn`: kept, and handed to the renderer when something shows it.
-    /// `small` says it is only the small one of a picture whose planes the screens show.
-    fn take(&self, turn: u64, picture: sp_render::Picture, size: (u32, u32), small: bool, wake: &Waker) {
+    /// `small` says it is only the small one of a picture whose planes the screens show; `lent`
+    /// is that picture's planes, for a box.
+    fn take(
+        &self,
+        turn: u64,
+        picture: sp_render::Picture,
+        size: (u32, u32),
+        (small, lent): (bool, Option<crate::capture_frames::Frame>),
+        wake: &Waker,
+    ) {
         let mut screen = self.screen();
         if screen.turn != turn {
             return;
         }
+        // (Asked again under the lock: a box that has gone meanwhile keeps none.)
+        let lent = lent.filter(|_| self.boxes.load(Ordering::Acquire)).map(lend).is_some();
         let now = Instant::now();
         // (A small one only says to the renderer that the screen is there.)
         let due = !small || screen.small_at.is_none_or(|at| now.duration_since(at) >= SMALL_EVERY);
         if due && self.wanted.load(Ordering::Acquire) {
             sp_render::show_mirror(picture.clone());
             screen.small_at = small.then_some(now);
+        } else if lent {
+            sp_render::note_input_picture(sp_model::AIRPLAY_SOURCE, None);
         }
         let number = self.pictures.fetch_add(1, Ordering::AcqRel) + 1;
         screen.newest = Some((number, picture));
         screen.size = Some(size);
+        let wakes = self.on_screens.load(Ordering::Acquire) && screen.wakes(now);
         drop(screen);
+        if wakes {
+            sp_render::input_picture_came();
+        }
         if self.first_due.swap(false, Ordering::AcqRel) {
             self.first_came.store(true, Ordering::Release);
             wake();
         }
     }
 
-    /// Takes a picture that comes as planes: whole for a box, small otherwise.
+    /// Takes a picture that comes as planes: turned into colours whole where that is needed,
+    /// small otherwise, and its planes too for a box on the screens.
     fn take_planes(&self, turn: u64, planes: &sp_video::Planes<'_>, wake: &Waker) {
-        let whole = self.boxes.load(Ordering::Acquire);
+        let whole = self.whole.load(Ordering::Acquire);
+        let boxes = self.boxes.load(Ordering::Acquire);
+        let lent = boxes.then(|| crate::capture_frames::Frame::of_planes(planes)).flatten();
         let picture = if whole { whole_of(planes) } else { small_of(planes) };
         if let Some(picture) = picture {
-            self.take(turn, picture, (planes.width, planes.height), !whole, wake);
+            self.take(turn, picture, (planes.width, planes.height), (!whole, lent), wake);
         }
     }
 
-    /// The turn now, and where its planes go.
-    fn turn_of_planes(&self) -> (u64, sp_video::LiveFrames) {
+    /// The turn now.
+    fn turn(&self) -> u64 {
+        self.screen().turn
+    }
+
+    /// Where the planes of this turn's pictures go; none once it is over.
+    fn frames_of(&self, turn: u64) -> Option<sp_video::LiveFrames> {
         let mut screen = self.screen();
+        if screen.turn != turn {
+            return None;
+        }
         let frames = screen.frames.get_or_insert_with(|| {
             let frames = sp_video::LiveFrames::new();
             // So the screens fade it as they do a picture that is painted.
             frames.set_source(sp_model::AIRPLAY_SOURCE);
             frames
         });
-        let frames = frames.clone();
-        (screen.turn, frames)
+        Some(frames.clone())
     }
+}
+
+/// Hands the screens a picture's planes, for their boxes.
+fn lend(frame: crate::capture_frames::Frame) {
+    crate::capture_frames::publish(sp_model::AIRPLAY_SOURCE.into(), Arc::new(frame));
 }
 
 /// The colours of a picture's planes, as the renderer has them.
@@ -897,14 +1006,20 @@ impl Held {
         self.holding.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn take(&self, coming: &mut Coming, shared: &Arc<Shared>, wake: &Waker) -> bool {
+    /// Hands a picture on, unless its device has gone since it came. False when the computer's own
+    /// decoder has failed on it.
+    fn take(&self, coming: &mut Coming, shared: &Arc<Shared>, door: &Door, wake: &Waker) -> bool {
         let Coming { picture, bytes, at, .. } = coming;
-        self.taker.lock().unwrap_or_else(PoisonError::into_inner).take(*picture, *at, bytes, shared, wake)
+        let mut taker = self.taker.lock().unwrap_or_else(PoisonError::into_inner);
+        // (The turn first: the door is shut to a device before its turn ends, so while it is
+        // still open this is that device's turn, and none let in after it.)
+        let turn = shared.turn();
+        !door.lets_in(picture.session) || taker.take(turn, *picture, *at, bytes, shared, wake)
     }
 
     /// A picture came: handed on now, or held; its buffer is changed for another. False when
     /// nothing is handed on any more.
-    fn came(&self, picture: Header, bytes: &mut Vec<u8>, shared: &Arc<Shared>, wake: &Waker) -> bool {
+    fn came(&self, picture: Header, bytes: &mut Vec<u8>, shared: &Arc<Shared>, door: &Door, wake: &Waker) -> bool {
         let now = Instant::now();
         let (at, until) = shared.sound.picture(picture.session, picture.stamp, now);
         let mut coming = Coming { picture, bytes: std::mem::take(bytes), at, until: until.unwrap_or(now) };
@@ -916,7 +1031,7 @@ impl Held {
         if until.is_none() && holding.waiting.is_empty() && !holding.handing {
             holding.spare.clear();
             drop(holding);
-            let taken = self.take(&mut coming, shared, wake);
+            let taken = self.take(&mut coming, shared, door, wake);
             *bytes = coming.bytes;
             return taken;
         }
@@ -940,8 +1055,7 @@ impl Held {
                 Ok(mut coming) => {
                     holding.handing = true;
                     drop(holding);
-                    // Its device may have gone meanwhile.
-                    let taken = !door.lets_in(coming.picture.session) || self.take(&mut coming, shared, wake);
+                    let taken = self.take(&mut coming, shared, door, wake);
                     holding = self.holding();
                     holding.handing = false;
                     holding.over |= !taken;
@@ -1063,7 +1177,7 @@ fn read_messages(mut pictures: impl Read, shared: &Arc<Shared>, door: &Door, wak
             }
         };
         if let Some(picture) = whole
-            && !held.came(picture, &mut bytes, shared, wake)
+            && !held.came(picture, &mut bytes, shared, door, wake)
         {
             return;
         }
@@ -1085,10 +1199,11 @@ impl Default for Taker {
 }
 
 impl Taker {
-    /// Takes a whole picture, which belongs at `stamped`; false when the computer's own decoder has
-    /// failed on it.
+    /// Takes a whole picture of this turn, which belongs at `stamped`; none is taken once the turn
+    /// is over. False when the computer's own decoder has failed on it.
     fn take(
         &mut self,
+        turn: u64,
         picture: Header,
         stamped: Option<Instant>,
         bytes: &mut Vec<u8>,
@@ -1099,13 +1214,12 @@ impl Taker {
         shared.sound.handed(session, stamp, Instant::now());
         match kind {
             Kind::Rgba => {
-                let turn = shared.screen().turn;
                 if let Some(picture) = sp_render::Picture::from_rgba(width, height, std::mem::take(bytes)) {
-                    shared.take(turn, picture, (width, height), false, wake);
+                    shared.take(turn, picture, (width, height), (false, None), wake);
                 }
             }
             Kind::Planes => {
-                let (turn, frames) = shared.turn_of_planes();
+                let Some(frames) = shared.frames_of(turn) else { return true };
                 let (luma, chroma) = bytes.split_at(width as usize * height as usize);
                 frames.put_planes(width, height, COLOURS, stamped, |to_luma, to_chroma| {
                     to_luma.copy_from_slice(luma);
@@ -1116,7 +1230,7 @@ impl Taker {
                 shared.take_planes(turn, &planes, wake);
             }
             Kind::Coded => {
-                let (turn, frames) = shared.turn_of_planes();
+                let Some(frames) = shared.frames_of(turn) else { return true };
                 if self.decoder.as_ref().is_none_or(|(of, _)| *of != turn) {
                     self.decoder = Some((turn, coded_decoder(turn, frames, shared, wake)));
                     self.colours = COLOURS;
@@ -1149,7 +1263,9 @@ fn coded_decoder(turn: u64, frames: sp_video::LiveFrames, shared: &Arc<Shared>, 
     let (shared, wake) = (Arc::clone(shared), Arc::clone(wake));
     let mut looked: Option<Instant> = None;
     sp_video::LiveDecoder::start(frames, move |planes| {
-        let due = looked.is_none_or(|at| at.elapsed() >= SMALL_EVERY) || shared.boxes.load(Ordering::Acquire);
+        let due = looked.is_none_or(|at| at.elapsed() >= SMALL_EVERY)
+            || shared.whole.load(Ordering::Acquire)
+            || shared.boxes.load(Ordering::Acquire);
         if due {
             looked = Some(Instant::now());
             shared.take_planes(turn, planes, &wake);
@@ -1453,7 +1569,37 @@ impl Mirror {
         self.listening = None;
         self.size = None;
         self.sound = None;
-        self.shared.next_turn();
+        self.shared.gone();
+    }
+
+    /// This device is let in.
+    pub(crate) fn let_in(&mut self, id: u64, name: String) {
+        // (One at a time: the door is shut to one before it, should its going not have been said.)
+        if let Some(before) = self.connected.as_ref().map(|(before, _)| *before).filter(|before| *before != id) {
+            self.left(before);
+        }
+        self.shared.let_in();
+        self.told = None;
+        self.shared.first_due.store(true, Ordering::Release);
+        self.connected = Some((id, name));
+        if let (Some(helper), Ok(session)) = (&self.helper, u32::try_from(id)) {
+            helper.door.open(session);
+        }
+    }
+
+    /// This device has gone, or was never let in. True when it was the one showing its screen.
+    pub(crate) fn left(&mut self, id: u64) -> bool {
+        if let (Some(helper), Ok(session)) = (&self.helper, u32::try_from(id)) {
+            helper.door.over(session);
+        }
+        let showed = self.connected.as_ref().is_some_and(|(connected, _)| *connected == id);
+        if showed {
+            self.connected = None;
+            self.size = None;
+            self.sound = None;
+            self.shared.gone();
+        }
+        showed
     }
 
     fn say(&mut self, line: &serde_json::Value) -> bool {
@@ -1915,13 +2061,18 @@ impl crate::App {
             })
     }
 
-    /// Has the pictures come whole while a box shows them, or the media layer in a window (a
-    /// display's planes take them as they are): otherwise only the tile's small one is made.
-    /// The one here now is shown whole at once, as a still screen sends no other.
+    /// Has the pictures come as what shows them now needs: whole in colours for the Edit view,
+    /// and for a box on a display's planes, where slides are painted on the processor; as their
+    /// planes for a box on the screens elsewhere. The media layer takes the planes by itself, as
+    /// a video's, and the tile its small one. The one here now is shown so at once, as a still
+    /// screen sends no other.
     pub(crate) fn airplay_whole(&mut self) {
-        let layer = !crate::ndi_in::planes_route() && self.live_ndi_media().is_some_and(crate::ndi_in::is_airplay);
-        let whole = layer || self.live_mirror_wanted() || self.editing_mirror();
-        if !self.mirror.shared.boxes.swap(whole, Ordering::AcqRel)
+        let (live, layer) = (self.live_mirror_wanted(), self.live_ndi_media().is_some_and(crate::ndi_in::is_airplay));
+        let Roads { on_screens, boxes, whole } =
+            Roads::of(live, layer, self.editing_mirror(), crate::ndi_in::planes_route());
+        self.mirror.shared.on_screens.store(on_screens, Ordering::Release);
+        self.mirror.shared.boxes_show(boxes);
+        if !self.mirror.shared.whole.swap(whole, Ordering::AcqRel)
             && whole
             && self.mirror.connected.is_some()
             && let Some(picture) = self.mirror.shared.whole()
@@ -2006,15 +2157,7 @@ impl crate::App {
                         &[("name", &said_name(&name))],
                     ));
                 }
-                // The last device's picture is not this one's.
-                sp_render::forget_mirror();
-                self.mirror.shared.next_turn();
-                self.mirror.told = None;
-                self.mirror.shared.first_due.store(true, Ordering::Release);
-                self.mirror.connected = Some((id, name));
-                if let (Some(helper), Ok(session)) = (&self.mirror.helper, u32::try_from(id)) {
-                    helper.door.open(session);
-                }
+                self.mirror.let_in(id, name);
             }
             Event::PictureSize { width, height, codec } => {
                 crate::applog::event("mirror", &format!("pictures of {width} x {height} ({codec})"));
@@ -2039,14 +2182,7 @@ impl crate::App {
                 self.mirror.asking.retain(|(asking, _)| *asking != id);
                 notices.settle(Waiting::Mirror(id));
                 crate::applog::event("mirror", &format!("{name} stopped ({why})"));
-                if let (Some(helper), Ok(session)) = (&self.mirror.helper, u32::try_from(id)) {
-                    helper.door.over(session);
-                }
-                if self.mirror.connected.as_ref().is_some_and(|(connected, _)| *connected == id) {
-                    self.mirror.connected = None;
-                    self.mirror.size = None;
-                    self.mirror.sound = None;
-                    self.mirror.shared.next_turn();
+                if self.mirror.left(id) {
                     notices.info(tf(
                         "mirror.stopped",
                         "{name} stopped showing its screen.",
@@ -2933,7 +3069,7 @@ mod tests {
         assert!(shared.frames().is_some());
         let whole = shared.whole().unwrap();
         assert_eq!((whole.width(), whole.height()), (640, 360));
-        shared.boxes.store(true, Ordering::Release);
+        shared.whole.store(true, Ordering::Release);
         read_pictures(&bytes[..], &shared, &door, &quiet_waker());
         assert_eq!(shared.newest().unwrap().1.width(), 640);
         // Red it is, both ways.
@@ -2945,6 +3081,172 @@ mod tests {
             let picture = picture.unwrap();
             let [red, green, blue, alpha] = picture.pixels()[..4] else { panic!("a pixel") };
             assert!(red > 245 && green < 10 && blue < 10 && alpha == 255, "{red} {green} {blue}");
+        }
+    }
+
+    /// A box on the screens is handed the planes, for the graphics to turn into colours, and only
+    /// the small picture is made here; also of a screen standing still as the box comes up. Gone
+    /// from the screens, or its device gone, none is handed over.
+    #[test]
+    fn a_box_on_the_screens_is_handed_the_planes_and_no_whole_picture_is_made() {
+        let _turn = crate::capture_frames::AIRPLAY_TEST.lock().unwrap_or_else(PoisonError::into_inner);
+        let lent = || {
+            let frame = crate::capture_frames::newest(sp_model::AIRPLAY_SOURCE)?;
+            let crate::capture_frames::FramePixels::Nv12(nv12) = &frame.pixels else { panic!("not its planes") };
+            let planes = nv12.planes();
+            Some((planes.width, planes.height, planes.luma[0], planes.colours == COLOURS))
+        };
+        let (shared, door) = (Arc::new(Shared::default()), Door::default());
+        door.open(1);
+        read_pictures(&planes_message(1, (640, 360), 63)[..], &shared, &door, &quiet_waker());
+        assert_eq!(lent(), None, "only a tile shows it");
+        shared.boxes_show(true);
+        assert_eq!(lent(), Some((640, 360, 63, true)), "the still screen's picture");
+        read_pictures(&planes_message(1, (640, 360), 90)[..], &shared, &door, &quiet_waker());
+        assert_eq!(lent(), Some((640, 360, 90, true)));
+        assert_eq!(shared.newest().unwrap().1.width(), 320, "none is turned into colours whole");
+        shared.boxes_show(false);
+        assert_eq!(lent(), None);
+        // A picture of the device before, late.
+        shared.boxes_show(true);
+        crate::capture_frames::forget(sp_model::AIRPLAY_SOURCE);
+        let (luma, pairs) = (vec![63_u8; 64 * 32], [102_u8, 240].repeat(32 * 16));
+        let chroma = sp_video::Chroma::Interleaved(&pairs);
+        let planes = sp_video::Planes { width: 64, height: 32, luma: &luma, chroma, colours: COLOURS, room: None };
+        let turn = shared.turn();
+        shared.next_turn();
+        shared.take_planes(turn, &planes, &quiet_waker());
+        assert_eq!(lent(), None, "the device before");
+        shared.take_planes(turn + 1, &planes, &quiet_waker());
+        assert_eq!(lent(), Some((64, 32, 63, true)));
+        shared.boxes_show(false);
+    }
+
+    /// The screens' thread is woken for each picture they show, and for none only a tile has: it
+    /// would find it by itself only after its wait, 8 ms after every drawing.
+    #[test]
+    fn a_picture_on_the_screens_wakes_their_thread() {
+        let (here, woken) = (std::thread::current().id(), Arc::new(AtomicU64::new(0)));
+        let count = Arc::clone(&woken);
+        // (Another test's picture may come meanwhile, on a thread of its own.)
+        sp_render::on_taken_picture(move || {
+            if std::thread::current().id() == here {
+                count.fetch_add(1, Ordering::AcqRel);
+            }
+        });
+        let shared = Shared::default();
+        let (luma, pairs) = (vec![63_u8; 64 * 32], [102_u8, 240].repeat(32 * 16));
+        let chroma = sp_video::Chroma::Interleaved(&pairs);
+        let planes = sp_video::Planes { width: 64, height: 32, luma: &luma, chroma, colours: COLOURS, room: None };
+        let three = || {
+            for _ in 0..3 {
+                std::thread::sleep(WAKE_LEAST);
+                shared.take_planes(0, &planes, &quiet_waker());
+            }
+        };
+        three();
+        assert_eq!(woken.load(Ordering::Acquire), 0, "on no screen");
+        shared.on_screens.store(true, Ordering::Release);
+        three();
+        assert_eq!(woken.load(Ordering::Acquire), 3);
+        // Nor for a picture of a device that has gone.
+        shared.next_turn();
+        three();
+        assert_eq!(woken.load(Ordering::Acquire), 3);
+    }
+
+    /// Pictures that come in a bunch wake the screens' thread once, and another device's first at once.
+    #[test]
+    fn the_screens_are_not_woken_twice_within_four_milliseconds() {
+        let (mut screen, start) = (Screen::default(), Instant::now());
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let woken = [0, 1, 3, 4, 7, 8, 25].map(|ms| screen.wakes(at(ms)));
+        assert_eq!(woken, [true, false, false, true, false, true, true]);
+        assert!(Screen::default().wakes(at(25)));
+    }
+
+    /// A box, on the audience's or a stage screen, is handed the planes, or whole pictures where
+    /// slides are painted on the processor; the tile on the media layer only wakes the screens.
+    #[test]
+    fn the_pictures_go_only_where_they_are_shown() {
+        let roads = |on_screens, boxes, whole| Roads { on_screens, boxes, whole };
+        for (shown, want) in [
+            ((false, false, false, false), roads(false, false, false)),
+            ((true, false, false, false), roads(true, true, false)),
+            ((true, false, false, true), roads(true, false, true)),
+            ((false, true, false, false), roads(true, false, false)),
+            ((false, true, false, true), roads(true, false, false)),
+            ((true, true, false, false), roads(true, true, false)),
+            ((false, false, true, false), roads(false, false, true)),
+            ((true, false, true, false), roads(true, true, true)),
+        ] {
+            let (boxed, layer, editing, on_planes) = shown;
+            assert_eq!(Roads::of(boxed, layer, editing, on_planes), want, "{shown:?}");
+        }
+    }
+
+    /// Whichever way a device goes, nothing of its screen is kept for a box that comes up later;
+    /// and one that was never let in takes nothing from the one showing.
+    #[test]
+    fn a_device_that_has_gone_leaves_no_picture_for_a_later_box() {
+        let _turn = crate::capture_frames::AIRPLAY_TEST.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = || crate::capture_frames::newest(sp_model::AIRPLAY_SOURCE).is_some();
+        let (luma, pairs) = (vec![63_u8; 64 * 32], [102_u8, 240].repeat(32 * 16));
+        let chroma = sp_video::Chroma::Interleaved(&pairs);
+        let planes = sp_video::Planes { width: 64, height: 32, luma: &luma, chroma, colours: COLOURS, room: None };
+        let mut mirror = Mirror::for_test();
+        mirror.shared.boxes_show(true);
+        for stopped in [false, true] {
+            mirror.let_in(1, "A phone".to_owned());
+            let turn = mirror.shared.turn();
+            mirror.shared.take_planes(turn, &planes, &quiet_waker());
+            assert!(kept(), "on the box");
+            assert!(!mirror.left(2) && kept(), "another, turned away");
+            if stopped {
+                mirror.stop();
+            } else {
+                assert!(mirror.left(1));
+            }
+            assert!(!kept() && mirror.connected().is_none(), "stopped: {stopped}");
+            mirror.shared.take_planes(turn, &planes, &quiet_waker());
+            assert!(!kept(), "a late one of it");
+        }
+        mirror.shared.boxes_show(false);
+    }
+
+    /// A device that goes, and another let in, while a picture of the first is on its way: it is not
+    /// taken as the second's.
+    #[test]
+    fn a_picture_on_its_way_is_not_taken_as_the_next_devices() {
+        let shared = Arc::new(Shared::default());
+        let picture = |kind, len| {
+            let header = Header::read(&message(b"SPM2", kind, (64, 32), len as u32)).expect("a header");
+            (header, vec![63_u8; len])
+        };
+        for (kind, len) in [(1, 64 * 32 * 4), (2, sp_video::Planes::bytes(64, 32))] {
+            let turn = shared.turn();
+            let mut taker = Taker::default();
+            let (header, mut bytes) = picture(kind, len);
+            assert!(taker.take(turn, header, None, &mut bytes, &shared, &quiet_waker()));
+            assert!(shared.has_picture(), "its own, kind {kind}");
+            shared.next_turn();
+            let (header, mut bytes) = picture(kind, len);
+            assert!(taker.take(turn, header, None, &mut bytes, &shared, &quiet_waker()));
+            assert!(!shared.has_picture() && shared.frames().is_none(), "the next one's, kind {kind}");
+        }
+        // One that waited for its sound: its device has gone meanwhile.
+        let (door, held) = (Door::default(), Held::default());
+        for open in [true, false] {
+            if open {
+                door.open(1);
+            } else {
+                door.over(1);
+            }
+            shared.next_turn();
+            let (header, bytes) = picture(2, sp_video::Planes::bytes(64, 32));
+            let mut coming = Coming { picture: header, bytes, at: None, until: Instant::now() };
+            assert!(held.take(&mut coming, &shared, &door, &quiet_waker()));
+            assert_eq!(shared.has_picture(), open);
         }
     }
 

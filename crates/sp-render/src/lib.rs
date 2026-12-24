@@ -31,9 +31,9 @@ pub use lost::{device_lost, drawing, lost_from_now_on, panic_is_the_loss, set_de
 pub use picture::{Picture, PixelOrder};
 pub use pictures::{MIRROR_SOURCE, forget_mirror, keep_mirror, mirror_quiet, set_mirror_receiving, show_mirror};
 pub use pictures::{
-    NDI_FADE, NDI_HOLD, forget_ndi, ndi_activity, ndi_changes, ndi_quiet, ndi_ready, ndi_taken, ndi_visibility,
-    note_input_picture, on_taken_picture, set_ndi_receiving, show_input_thumbnail, show_ndi, show_taken,
-    with_capture_pictures,
+    NDI_FADE, NDI_HOLD, forget_ndi, input_picture_came, ndi_activity, ndi_changes, ndi_quiet, ndi_ready, ndi_taken,
+    ndi_visibility, note_input_picture, on_taken_picture, set_ndi_receiving, show_input_thumbnail, show_ndi,
+    show_taken, with_capture_pictures,
 };
 pub use pictures::{
     draw_kept_only, forget_picture, is_value_key, is_web_key, keep_pictures_for, keep_value_pictures, lock_waits,
