@@ -48,6 +48,7 @@ mod ffmpeg_fetch;
 mod file_drop;
 mod file_facts;
 mod file_import;
+mod file_window;
 mod find;
 mod find_songs;
 mod find_songs_cli;
@@ -1448,6 +1449,9 @@ enum AppEvent {
     FoldersRead,
     /// The library was tidied on its own thread: what to tell the operator.
     Tidied(String),
+    /// A file asked for from a menu couldn't be shown in the computer's file window: why
+    /// (`file_window`).
+    FileNotShown(String),
     /// A copy just moved to an Applications folder has tidied what the move left (the disk image
     /// ejected, the download in the Trash): what to tell the operator.
     Moved(String),
@@ -1534,6 +1538,7 @@ impl AppEvent {
             AppEvent::SlidePictureRead(_) => "SlidePictureRead",
             AppEvent::FoldersRead => "FoldersRead",
             AppEvent::Tidied(_) => "Tidied",
+            AppEvent::FileNotShown(_) => "FileNotShown",
             AppEvent::Moved(_) => "Moved",
             AppEvent::DeckLink => "DeckLink",
             AppEvent::StreamDeck(_) => "StreamDeck",
@@ -12997,6 +13002,9 @@ impl App {
             && let Some(folder) = &songs_folder
         {
             self.sources[index] = Some(folder.join(format!("{}.{}", song.id, load::SONG_EXTENSION)));
+            if let Some(running) = self.running.as_mut() {
+                running.home_state.song_files_given.push(index);
+            }
         }
         let Some(Some(path)) = self.sources.get(index) else { return };
         let target = load::song_file_for(path);
@@ -13634,11 +13642,10 @@ impl App {
             return;
         }
         if let outside::Waiting::SavedFile(id) = what {
-            self.with_state(|state| {
-                if let Some(Err(why)) = state.notices.saved_file(id).map(unfinished_start::show_file) {
-                    state.notices.trouble(why.to_string());
-                }
-            });
+            let notices = self.running.as_ref().map(|running| &running.home_state.notices);
+            if let Some(file) = notices.and_then(|notices| notices.saved_file(id)) {
+                self.show_file(file_name(file), file.to_path_buf());
+            }
             return;
         }
         if let outside::Waiting::SeeSongs(id) | outside::Waiting::TakeBack(id) = what {
@@ -20339,6 +20346,8 @@ impl App {
                 home::ExportRequest::Playlist(at) => self.export_from_window(&[], Some(at)),
             }
         }
+        // Show in Finder (Show in Folder elsewhere), from a song's, a picture's or a sound's menu.
+        self.handle_show_file();
         self.answer_packs();
         if let Some(range) = self.running.as_mut().and_then(|r| r.home_state.song_report_save.take()) {
             self.save_song_report(range);
@@ -21010,6 +21019,13 @@ impl App {
             }
             // Taken in when the loop next waits (`tick_mirror`, `tick_web`).
             AppEvent::Mirror => return,
+            AppEvent::FileNotShown(said) => {
+                if let Some(running) = self.running.as_mut() {
+                    running.home_state.notices.trouble(said);
+                    running.home_window.request_redraw();
+                }
+                return;
+            }
             AppEvent::Tidied(said) | AppEvent::Moved(said) => {
                 if let Some(running) = self.running.as_mut() {
                     running.home_state.notices.info(said);

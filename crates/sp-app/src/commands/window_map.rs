@@ -40,6 +40,8 @@
 //! - not actions a person asks for: `running::Do` (the show's own steps), `dialogs::Answer` (what a
 //!   file window answered), `video_wait::Change`, `catalog_songs::Then`, and `move_app::Answer`
 //!   (the offer to move the app, once, at its first start);
+//! - `file_window::Place` (Show in Finder, Show in Folder): it opens a window of the computer's own,
+//!   which only the person at it may ask for, so no command is wanted;
 //! - values of a setting or a view, not actions: `home::SlideView` (mapped as its menu items),
 //!   `home::EditBackdrop`, `key_table::SlideClick`, `inspector::InspectorTab`;
 //! - already commands: Settings › Integrations' studio pages (the switcher, the sound desk, the

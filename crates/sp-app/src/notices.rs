@@ -582,12 +582,7 @@ impl Notices {
     /// Says that a song pack was saved, with a key that shows the file.
     pub fn pack_saved(&mut self, text: String, file: std::path::PathBuf) {
         let id = self.next + 1;
-        let label = if cfg!(target_os = "macos") {
-            t("pack.show_in_finder", "Show in Finder")
-        } else {
-            t("pack.show_in_folder", "Show in Folder")
-        };
-        let key = Action { id: SHOW_FILE.to_owned(), label: label.to_owned() };
+        let key = Action { id: SHOW_FILE.to_owned(), label: crate::file_window::label().to_owned() };
         self.push(Kind::Info, text, Some(Waiting::SavedFile(id)), vec![key]);
         self.saved.insert(id, file);
     }

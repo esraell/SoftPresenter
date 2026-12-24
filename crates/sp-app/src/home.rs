@@ -429,6 +429,10 @@ pub struct HomeState {
     pub libraries_changed: bool,
     /// A song whose looping is to be turned on or off, from its menu.
     pub song_loop_request: Option<usize>,
+    /// What a menu asked to have shown picked out in the computer's own file window.
+    pub(crate) show_file_request: Option<crate::file_window::Place>,
+    /// The songs known by their titles that a save has given a file since (by place in the show).
+    pub(crate) song_files_given: Vec<usize>,
     /// Something asked to play on the Announcements layer (`Some(None)` to stop it), and what
     /// plays there, with its name.
     pub announcement_request: Option<Option<crate::announcements::Announce>>,
@@ -3204,6 +3208,8 @@ impl Default for HomeState {
             song_request: None,
             song_theme_request: None,
             song_loop_request: None,
+            show_file_request: None,
+            song_files_given: Vec::new(),
             song_transition_request: None,
             announcement_request: None,
             announcement_live: None,
@@ -9334,6 +9340,7 @@ fn library_search(
     escape_above: bool,
     commands: &mut Vec<Command>,
 ) {
+    use crate::file_window::{Look, Place};
     use crate::studio::FoundKind;
     let hidden = state.hidden_slots();
     // A Bible the search read for the first time stays read.
@@ -9588,6 +9595,8 @@ fn library_search(
     // A result can be dragged onto the left column (a playlist, or a library for a song): the
     // one being carried goes faint in the list, which stays open until it is dropped.
     let mut dragged = None;
+    // Whether a song's right-click menu was open over the list as this frame began.
+    let mut menu_up = false;
     let carried = egui::DragAndDrop::payload::<FoundDrag>(ui.ctx()).map(|drag| drag.from.clone());
     let mut rects = Vec::new();
     // What is found is listed under the find box, where the words are typed (in the middle of
@@ -9672,6 +9681,7 @@ fn library_search(
                     if response.drag_started() {
                         dragged = Some(place);
                     }
+                    response
                 };
                 let faint = |found: Found| carried.as_ref() == Some(&found);
                 for (place, found) in passage.iter().enumerate() {
@@ -9694,7 +9704,15 @@ fn library_search(
                     // One found by its title says its first line, so two of one title read apart.
                     let line = line.as_deref().unwrap_or_else(|| crate::song_search::first_line(song));
                     let line = Some(line).filter(|line| !line.is_empty());
-                    row(ui, passage.len() + place, FoundKind::Song, &song.title, &tag, line, faint);
+                    let found = row(ui, passage.len() + place, FoundKind::Song, &song.title, &tag, line, faint);
+                    let file = Place::of_song(&state.song_keys, &state.song_files_given, *index);
+                    if file.is_some() {
+                        menu_up |= egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&found));
+                        crate::kit::context_menu(&found, |ui| {
+                            let look = Look::Plate { ticks: false };
+                            crate::file_window::row(ui, look, file, false, &mut state.show_file_request);
+                        });
+                    }
                 }
                 // The catalog's songs, a group of their own under a quiet heading that says where
                 // they are from: each with its songbook's language at the right ("SONG ·
@@ -9821,12 +9839,16 @@ fn library_search(
         /// numbering.
         Passage(String, Option<String>, (String, sp_bible::Numbering)),
     }
+    // The menu's clicks take the keyboard from the box; it stays the box's while it is typed in.
+    if menu_up && typing && ui.memory(|memory| memory.focused().is_none()) {
+        ui.memory_mut(|memory| memory.request_focus(crate::studio::find_box_id()));
+    }
     // A press anywhere but in the find box or the list ends the search (and does what it would
-    // have done anyway).
+    // have done anyway); with a song's menu open, only the menu goes.
     let pressed_outside = ui.input(|input| {
         let at = input.pointer.interact_pos().filter(|_| input.pointer.any_pressed())?;
         let inside = |rect: Option<Rect>| rect.is_some_and(|rect| rect.contains(at));
-        Some(!inside(state.find_rect) && !inside(list))
+        Some(!menu_up && !inside(state.find_rect) && !inside(list))
     }) == Some(true);
     if pressed_outside || clicked.is_some() {
         state.find_return = None;
@@ -24851,6 +24873,44 @@ mod tests {
         let alpha = let_go.left("Alpha").center();
         click_holding(&ctx, (&mut show, &mut state), alpha, Modifiers::NONE, &mut time, &mut commands);
         assert!(state.library_search.is_none() && !state.search_resting, "the search has ended");
+        nothing_went_live(&show, &commands);
+    }
+
+    /// A song found, right-clicked: its menu shows its file, and the search stays open as it was.
+    #[test]
+    fn a_song_found_shows_its_file_from_its_right_click_menu_and_the_search_stays() {
+        let (mut show, mut state) = find_drag_setting();
+        let (ctx, mut commands, mut time) = (egui::Context::default(), Vec::new(), 0.0);
+        state.library_search = Some(("gamma".to_owned(), 0));
+        let mut step = |state: &mut HomeState, events: Vec<Event>| {
+            time += 0.1;
+            found_step(&ctx, &mut show, state, events, time, &mut commands)
+        };
+        step(&mut state, vec![]);
+        step(&mut state, vec![]);
+        let press = |at: egui::Pos2, button, pressed| Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let at = state.find_rows.first().expect("Gamma is listed").center();
+        let right = egui::PointerButton::Secondary;
+        for events in [vec![Event::PointerMoved(at)], vec![press(at, right, true)], vec![press(at, right, false)]] {
+            step(&mut state, events);
+        }
+        step(&mut state, vec![]);
+        let menu = step(&mut state, vec![]);
+        let label = crate::file_window::label();
+        let row = menu.texts.iter().find(|(text, _)| text == label).expect("the menu's row").1.center();
+        let left = egui::PointerButton::Primary;
+        for events in [vec![Event::PointerMoved(row)], vec![press(row, left, true)], vec![press(row, left, false)]] {
+            step(&mut state, events);
+        }
+        assert_eq!(state.show_file_request, Some(crate::file_window::Place::Song(2)));
+        assert!(state.library_search.is_some(), "the search stays open");
+        step(&mut state, vec![]);
+        assert!(!egui::Popup::is_any_open(&ctx), "and the menu has gone");
         nothing_went_live(&show, &commands);
     }
 

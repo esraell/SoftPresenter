@@ -1482,7 +1482,7 @@ impl crate::App {
             Some(Some(crate::home::ReadyAsk::SoundSettings)) => self.open_for_ready("sound", sound::open_settings),
             Some(Some(crate::home::ReadyAsk::Folder)) => self.open_for_ready("folder", || {
                 let folder = crate::bible_store::data_dir().ok_or(std::io::ErrorKind::NotFound)?;
-                crate::unfinished_start::open_folder(&folder)
+                crate::file_window::open_folder(&folder)
             }),
             Some(Some(crate::home::ReadyAsk::Stop)) => self.ready_checks.stop_window(),
             Some(None) => {}

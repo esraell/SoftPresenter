@@ -1057,7 +1057,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   with a ⋯ too. An item has **one menu**, the same from
   its row's ⋯, a right-click on the row, and the ⋯ (or a right-click) on its title bar over the
   slides: Add Slide and Presentation ▸ (its own menu) for a song or other presentation; Play on Announcements Layer
-  for a picture, a video or a media playlist; Fill from the Library for a placeholder, Open on the
+  for a picture, a video or a media playlist, then Show in Finder (Show in Folder) for a picture or a video; Fill from the Library for a placeholder, Open on the
   Bible Page for a passage, Rename for a header or a placeholder; the Version section once a
   theme has a version; Move Up, Move Down and Remove from Playlist; and for a song, Delete Song
   from Library… last. Items
@@ -1891,7 +1891,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   restart the list is in its usual order; it shows Command-D on the menu of the one Command-D
   copies, the song open in a library or the playlist's item open), Theme (a
   theme of its own, or
-  the songs theme), Transition (its own, or Usual: the one under the slides, named), Edit Words, and Delete… (a song made in the app goes to the Trash). In a library,
+  the songs theme), Transition (its own, or Usual: the one under the slides, named), Edit Words, and Delete… (a song made in the app goes to the Trash). After Export…, **Show in Finder** (on Windows and Linux Show in Folder)
+  opens the folder of the song's file with the file picked out; changes not written yet are written first. A
+  song that came from a text file and was never changed shows that file. The same row is in the right-click
+  menu of a song in the find box's list, and in the menus of a picture, a video (greyed while its file is
+  missing) and an audio track. For a file that has gone from its folder the folder is shown; with no folder either, a notice says so. It is
+  only in the window at the computer: no command, phone, paired program or assistant can ask for it. In a library,
   Export… and Delete… take the songs picked out with it when it is one of them, and so do Add to
   the playlist in front and Add to Playlist ▸, as dragging them does. Add to Playlist ▸ marks a
   playlist that has the song already ("Sunday · in it already"). From a playlist (an item's
@@ -2016,7 +2021,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the notice says so once however often it comes round. Next and the `sp audio next` command go
   round to the first track after the last whatever Loop says. The track rows are numbered, with
   a green play mark in place of the number for the track playing. The loaded track shows its
-  length when known. A click plays a track, a drag moves it, and its ⋯ has Rename and Remove
+  length when known. A click plays a track, a drag moves it, and its ⋯ has Rename, Show in Finder (Show in Folder) and Remove
   (`sp audio track move|rename|remove`; `sp audio playlist use|rename` for the Playlist row).
   Add tracks… is below the rows. Removing the track that is playing (or deleting its playlist)
   lets it play to its end, its name still shown; then, with Play through on, the playlist goes
