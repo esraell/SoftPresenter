@@ -546,11 +546,7 @@ fn not_a_song() -> String {
 /// the library may already have ([`super::ImportedFile`]). A song with no words in it says so.
 pub fn import(path: &Path, mode: SongTextMode) -> Result<ImportedFile, String> {
     let name = file_name(path);
-    let size = std::fs::metadata(path).map_err(|e| unreadable(&name, &e.to_string()))?.len();
-    if size > LARGEST_SONG_FILE {
-        return Err(too_large(&name));
-    }
-    let bytes = std::fs::read(path).map_err(|e| unreadable(&name, &e.to_string()))?;
+    let bytes = super::read_to_import(path, &name, LARGEST_SONG_FILE)?;
     let text = sp_model::decode_text(&bytes);
     let song = read(&text).map_err(|why| match why {
         Refused::TooLarge => too_large(&name),

@@ -47,6 +47,49 @@ use std::sync::Mutex;
 use crate::i18n::{t, tf};
 use crate::outside::{self, Stamp};
 
+/// The most read of one of the app's own files (a settings file, a list, the media bin, a theme). A file
+/// over it is told of, stays as it is, and isn't saved over ([`leave_unread`]).
+///
+/// At least ten times the largest honest one, as nothing limits what the app writes: a list grown past
+/// it would save well all day, and no start after that would read it or let it be changed. Worked out
+/// from the fields each keeps, with Russian names and long paths (24 Dec 2026): the playlists of three
+/// services a week for 20 years 23 MB, 10,000 media bin items each in three playlists 14 MB, 500 props
+/// 5 MB, 10,000 audio tracks 3 MB, one large theme 2 MB.
+pub const LARGEST_OWN: u64 = 512 * 1024 * 1024;
+
+/// Bytes as whole megabytes, for a notice's number.
+fn megabytes(bytes: u64) -> String {
+    crate::i18n::count(bytes.div_ceil(1024 * 1024))
+}
+
+/// A file's bytes, `most` at the most, however long it says it is: a larger one isn't read, and the
+/// error (`FileTooLarge`) says so in the language set. What is no file (a pipe, a device), which may
+/// never end, isn't opened.
+pub fn read_most(path: &Path, most: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let too_large = || {
+        let said =
+            tf("notices.reason.too_large", "the file is too large: more than {n} MB", &[("n", &megabytes(most))]);
+        std::io::Error::new(std::io::ErrorKind::FileTooLarge, said)
+    };
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() && !meta.is_dir() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    if meta.is_file() && meta.len() > most {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    // (It may grow while it is read.)
+    std::fs::File::open(path)?.take(most.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > most { Err(too_large()) } else { Ok(bytes) }
+}
+
+/// The same of a file of text.
+pub fn read_text_most(path: &Path, most: u64) -> std::io::Result<String> {
+    String::from_utf8(read_most(path, most)?).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 /// Which settings file it is, which says what the operator is told when it can't be read or
 /// saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -132,6 +175,8 @@ pub struct Unread {
     pub what: What,
     /// The copy kept, or why none could be kept (a plain sentence).
     pub kept: Result<PathBuf, String>,
+    /// The file, still where it was, and the most that is read of one, when it is over that.
+    pub too_large: Option<(PathBuf, u64)>,
 }
 
 impl Unread {
@@ -202,12 +247,19 @@ impl Unread {
                 "SoftPresenter couldn't read where it sends what is on screen, so it started with no outputs.",
             ),
         };
+        let shown = |file: &Path| crate::applog::plain_paths(&file.display().to_string()).into_owned();
+        // Starting again alone reads it no better. Renamed there, not moved out: the tidy takes what a
+        // list of the library's names for unused once the list is gone (`sweep.rs`).
+        if let Some((file, most)) = &self.too_large {
+            let then = tf(
+                "notices.unread.too_large",
+                "The file {file} is too large (more than {n} MB). It stays as it is, and changes you make here aren't saved. Rename it in the same folder, keeping .json at its end, then start SoftPresenter again.",
+                &[("file", &shown(file)), ("n", &megabytes(*most))],
+            );
+            return format!("{first} {then}");
+        }
         let then = match &self.kept {
-            Ok(kept) => tf(
-                "notices.unread.kept",
-                "The old file is kept as {file}.",
-                &[("file", &crate::applog::plain_paths(&kept.display().to_string()))],
-            ),
+            Ok(kept) => tf("notices.unread.kept", "The old file is kept as {file}.", &[("file", &shown(kept))]),
             Err(error) => tf(
                 "notices.unread.not_kept",
                 "The old file could not be kept ({error}), so SoftPresenter won't save over that file until you start SoftPresenter again.",
@@ -241,10 +293,19 @@ pub fn tell(notices: &mut crate::notices::Notices, unread: impl IntoIterator<Ite
 /// app isn't allowed to open: `Ok(None)`, said only in the log (see the module's notes). One that is
 /// there and neither read nor kept aside is never saved over this run ([`refuses`]).
 pub fn read<T>(path: &Path, what: What, parse: impl FnOnce(&str) -> Result<T, String>) -> Result<Option<T>, Unread> {
+    read_within(path, what, LARGEST_OWN, parse)
+}
+
+fn read_within<T>(
+    path: &Path,
+    what: What,
+    most: u64,
+    parse: impl FnOnce(&str) -> Result<T, String>,
+) -> Result<Option<T>, Unread> {
     let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
     // From before it is read: a file changed meanwhile isn't taken for the one read.
     let stamp = outside::stamp(path);
-    let bytes = match std::fs::read(path) {
+    let bytes = match read_most(path, most) {
         Ok(bytes) => {
             note_seen(path, stamp.map(|stamp| stamp.holding(&bytes)));
             bytes
@@ -272,7 +333,8 @@ pub fn read<T>(path: &Path, what: What, parse: impl FnOnce(&str) -> Result<T, St
                     if kept.is_err() {
                         leave_unread(path, true);
                     }
-                    Err(Unread { what, kept })
+                    let too_large = e.kind() == std::io::ErrorKind::FileTooLarge;
+                    Err(Unread { what, kept, too_large: too_large.then(|| (path.to_path_buf(), most)) })
                 }
             };
         }
@@ -286,7 +348,7 @@ pub fn read<T>(path: &Path, what: What, parse: impl FnOnce(&str) -> Result<T, St
         if kept.is_err() {
             leave_unread(path, true);
         }
-        Unread { what, kept }
+        Unread { what, kept, too_large: None }
     })
 }
 
@@ -398,7 +460,13 @@ const CHANGED_WHEN: &str = "%Y-%m-%d %H.%M.%S";
 ///
 /// A file whose date changed but not what it holds (a sync program touched it) is left at that, and
 /// so is one that holds what the app is about to write. One this run never read isn't known.
+///
+/// A file over the limit is copied without being held in memory, and always taken as changed.
 pub fn keep_changed_elsewhere(path: &Path, what: What, ours: &[u8]) {
+    keep_changed_within(path, what, ours, LARGEST_OWN);
+}
+
+fn keep_changed_within(path: &Path, what: What, ours: &[u8], most: u64) {
     let now = outside::stamp(path);
     let last = match seen().get(path) {
         Some(seen) => seen.stamp,
@@ -408,7 +476,7 @@ pub fn keep_changed_elsewhere(path: &Path, what: What, ours: &[u8]) {
     if now.is_none() || outside::same(now, last) {
         return;
     }
-    let (theirs, copied) = match std::fs::read(path) {
+    let (theirs, copied) = match read_most(path, most) {
         Ok(theirs) if theirs == ours || last.is_some_and(|last| last.held(&theirs)) => {
             note_seen(path, now.map(|now| now.holding(&theirs)));
             return;
@@ -418,6 +486,10 @@ pub fn keep_changed_elsewhere(path: &Path, what: What, ours: &[u8]) {
             (Some(theirs), copied)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        // (Many network drives and exFAT disks can't give a file a second name, as below.)
+        Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => {
+            (None, keep_beside(path, |kept| copy_new_private(path, kept)))
+        }
         Err(e) => (None, Err(e)),
     };
     // With no room for a copy, or a file that can't be read, the file itself is given the copy's name
@@ -696,21 +768,36 @@ pub fn set_aside(path: &Path, bytes: Option<&[u8]>, why: &str) -> Result<PathBuf
 /// Writes `bytes` to a new file at `path`, flushed to the disk, never over a file there (one that
 /// came meanwhile). A copy that can't be finished is taken away.
 pub fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    write_new_with(path, bytes, std::fs::OpenOptions::new())
+    write_new_with(path, std::fs::OpenOptions::new(), |file| std::io::Write::write_all(file, bytes))
 }
 
 /// [`write_new`], to a file only its user may read (made so, never changed after).
 pub fn write_new_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_new_with(path, for_its_user(), |file| std::io::Write::write_all(file, bytes))
+}
+
+/// The same with what is in the file `from`, copied in pieces, however large it is.
+fn copy_new_private(from: &Path, path: &Path) -> std::io::Result<()> {
+    let mut from = std::fs::File::open(from)?;
+    write_new_with(path, for_its_user(), |file| std::io::copy(&mut from, file).map(|_| ()))
+}
+
+/// How a file only its user may read is made.
+fn for_its_user() -> std::fs::OpenOptions {
     #[cfg_attr(not(unix), expect(unused_mut, reason = "only Unix has a mode to set"))]
     let mut options = std::fs::OpenOptions::new();
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    write_new_with(path, bytes, options)
+    options
 }
 
-fn write_new_with(path: &Path, bytes: &[u8], mut options: std::fs::OpenOptions) -> std::io::Result<()> {
+fn write_new_with(
+    path: &Path,
+    mut options: std::fs::OpenOptions,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let mut file = options.write(true).create_new(true).open(path)?;
-    let written = std::io::Write::write_all(&mut file, bytes).and_then(|()| flush(&file));
+    let written = write(&mut file).and_then(|()| flush(&file));
     if written.is_err() {
         drop(file);
         let _ = std::fs::remove_file(path);
@@ -809,6 +896,47 @@ pub fn flush_folder(folder: &Path) {
 pub mod tests {
     use super::*;
     use crate::notices::{Kind, Notices};
+
+    #[test]
+    fn a_file_over_the_limit_is_not_read() {
+        let dir = TestDir::new("read-most");
+        let path = dir.0.join("Long.txt");
+        std::fs::write(&path, "12345").unwrap();
+        assert_eq!(read_most(&path, 5).unwrap(), b"12345");
+        let refused = read_text_most(&path, 4).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::FileTooLarge);
+        assert_eq!(refused.to_string(), "the file is too large: more than 1 MB");
+        assert_eq!(read_most(&dir.0.join("gone"), 4).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert!(read_most(&dir.0, 4).is_err(), "a folder");
+        // A device that never ends.
+        #[cfg(unix)]
+        assert!(read_most(Path::new("/dev/zero"), 4).is_err());
+    }
+
+    /// A church's own file over the limit is told of, stays where and as it is, and no save goes over it.
+    #[test]
+    fn a_settings_file_over_the_limit_is_told_and_never_saved_over() {
+        let dir = TestDir::new("own-too-large");
+        let path = dir.0.join("media.json");
+        std::fs::write(&path, "[1, 2, 3]").unwrap();
+        let read = |most| read_within(&path, What::MediaList, most, |text| Ok(text.len()));
+        assert_eq!(read(9), Ok(Some(9)));
+        let unread = read(8).unwrap_err();
+        let told = unread.told();
+        let said = format!("The file {} is too large (more than 1 MB). It stays as it is", path.display());
+        assert!(told.contains("media bin") && told.contains(&said), "{told}");
+        assert!(
+            told.ends_with("Rename it in the same folder, keeping .json at its end, then start SoftPresenter again.")
+        );
+        assert!(refuses(&path));
+        let writer = crate::writer::Writer::start(|| {});
+        writer.write(settings_save(path.clone(), What::MediaList, b"[]".to_vec()));
+        writer.drain();
+        assert!(matches!(writer.finished().as_slice(), [crate::writer::Done::NotRead { .. }]));
+        assert_eq!(std::fs::read(&path).unwrap(), b"[1, 2, 3]", "as it was");
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1, "and where it was");
+        read_since(&path);
+    }
 
     /// Writes a save as the library's writer does, and waits for it to be written.
     pub fn written(save: crate::writer::Save) {
@@ -1336,6 +1464,39 @@ pub mod tests {
         let kept = dir.0.join(&copies[0]);
         std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(std::fs::read(&kept).unwrap(), b"the other computer's macros");
+    }
+
+    /// One over the limit is copied too, whole and as a file of its own: a disk that can't give a file
+    /// a second name keeps it as well. Never over a copy there.
+    #[test]
+    fn a_file_changed_elsewhere_and_over_the_limit_is_copied_too() {
+        let dir = TestDir::new("elsewhere-large");
+        let path = dir.0.join("services.json");
+        std::fs::write(&path, "as read").unwrap();
+        assert!(read(&path, What::Playlists, any).unwrap().is_some());
+        let theirs = "Sunday, made on the office computer, ".repeat(5_000);
+        std::fs::write(&path, &theirs).unwrap();
+        keep_changed_within(&path, What::Playlists, b"the app's", 8);
+        // (Written into, not replaced: with a second name on it, the copy would change as well.)
+        std::fs::write(&path, "the app's").unwrap();
+        let copies = changed_copies(&dir.0, "services");
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        let kept = dir.0.join(&copies[0]);
+        assert!(std::fs::read_to_string(&kept).unwrap() == theirs, "whole, and a file of its own");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let said = unsaid_of(&dir.0);
+        assert!(matches!(said.as_slice(), [said] if said.contains(&copies[0])), "{said:?}");
+        let refused = copy_new_private(&path, &kept).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(std::fs::read_to_string(&kept).unwrap() == theirs, "as it was");
+        // One that can't be finished (here a folder, which can't be read) leaves nothing.
+        let half = dir.0.join("half.json");
+        assert!(copy_new_private(&dir.0, &half).is_err());
+        assert!(!half.exists());
     }
 
     /// What the last saves of a quit had to tell is said at the next start, all of it, once.

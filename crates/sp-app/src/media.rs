@@ -856,7 +856,8 @@ pub fn load_list() -> (List, Option<crate::whole_file::Unread>) {
 /// The files the media bin's list names, for a start that needs them before it has the bin. A
 /// list that can't be read names none here, and is left as it is for [`load_list`] to tell of.
 pub fn listed() -> Vec<PathBuf> {
-    let text = list_file().and_then(|path| std::fs::read_to_string(path).ok());
+    let text =
+        list_file().and_then(|path| crate::whole_file::read_text_most(&path, crate::whole_file::LARGEST_OWN).ok());
     let list = text.and_then(|text| List::from_json(&text).ok()).unwrap_or_default();
     list.entries.into_iter().map(|entry| entry.path).collect()
 }

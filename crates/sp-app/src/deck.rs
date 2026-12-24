@@ -525,15 +525,14 @@ fn lay_out_pptx(path: &Path, stop: &AtomicBool) -> Result<Laid, String> {
             &[("name", &name), ("error", &e.to_string())],
         )
     };
-    let size = std::fs::metadata(path).map_err(unreadable)?.len();
-    if size > crate::pptx::LARGEST_FILE {
-        return Err(tf(
+    let bytes = crate::whole_file::read_most(path, crate::pptx::LARGEST_FILE).map_err(|e| match e.kind() {
+        std::io::ErrorKind::FileTooLarge => tf(
             "notices.pptx.too_large",
             "{name} is larger than any presentation, so it wasn't read.",
             &[("name", &name)],
-        ));
-    }
-    let bytes = std::fs::read(path).map_err(unreadable)?;
+        ),
+        _ => unreadable(e),
+    })?;
     let folder = crate::images::folder()
         .ok_or(t("notices.images.no_place", "Could not find where to keep pictures on this computer."))?;
     std::fs::create_dir_all(&folder).map_err(|e| {
