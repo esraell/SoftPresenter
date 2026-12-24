@@ -7683,7 +7683,7 @@ pub fn place_after_deleting(place: usize, deleted: &[usize]) -> usize {
 /// found again by its id (true), or, when it went, the slide now at `instead`, or the last
 /// (false). `None` when the song has no slides left.
 pub fn edited_slide_place(song: &sp_model::Presentation, id: sp_model::Uuid, instead: usize) -> Option<(usize, bool)> {
-    if let Some(found) = song.slides().position(|(_, slide)| slide.id == id) {
+    if let Some(found) = song.place_of_slide(id, instead) {
         return Some((found, true));
     }
     song.slide_count().checked_sub(1).map(|last| (instead.min(last), false))
@@ -18553,7 +18553,7 @@ mod tests {
             let mut song = (*show.presentations()[0]).clone();
             change(&mut song);
             let was = show.presentations()[0].clone();
-            crate::slide_cli::put_following(show, 0, song);
+            show.put_presentation(0, Arc::new(song));
             state.slides_follow_song(&was, show, 0);
         };
         // `slide label SONG 2 x`.
@@ -18625,7 +18625,7 @@ mod tests {
         let mut changed = (*before).clone();
         changed.groups[0].slides[1].label = Some("End".to_owned());
         changed.groups[0].slides[1].objects.push(sp_model::Object::shape(sp_model::Shape::Rectangle));
-        crate::slide_cli::put_following(&mut show, 0, changed);
+        show.put_presentation(0, Arc::new(changed));
         state.slides_follow_song(&before, &show, 0);
         let after = show.presentations()[0].clone();
         type_words(&mut show, &mut state, "Typed after");
@@ -18708,7 +18708,7 @@ mod tests {
         };
         let change = |show: &mut Show, state: &mut HomeState, after: sp_model::Presentation| {
             let was = show.presentations()[0].clone();
-            crate::slide_cli::put_following(show, 0, after);
+            show.put_presentation(0, Arc::new(after));
             state.slides_follow_song(&was, show, 0);
         };
         // `slide delete SONG 1`: it isn't picked any more, and the others are one place higher.
@@ -19775,7 +19775,7 @@ mod tests {
         let was = show.presentations()[0].clone();
         let mut song = (*was).clone();
         song.groups[0].slides.remove(0);
-        crate::slide_cli::put_following(&mut show, 0, song);
+        show.put_presentation(0, Arc::new(song));
         state.slides_follow_song(&was, &show, 0);
         click_slide_words(&ctx, &show, &mut state, "Move Up");
         let asked = state.slide_request.take().map(|(_, request)| request);

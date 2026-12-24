@@ -114,6 +114,7 @@ mod pptx;
 mod private_folder;
 mod pro_media;
 mod props;
+mod put_song;
 mod quick_help;
 mod recent_fonts;
 mod remote;
@@ -11473,37 +11474,24 @@ impl App {
     /// moment later (see `save_unsaved`). The output is left alone unless Live Edit is on, so
     /// editing never changes what the audience sees by surprise.
     fn apply_edit(&mut self, at: sp_engine::SlideRef, slide: Slide) {
-        let Some(song) = self.show.presentations().get(at.presentation).cloned() else {
+        let Some(song) = self.show.presentations().get(at.presentation) else { return };
+        // By its id: its song may have changed since it was drawn.
+        let Some(place) = song.place_of_slide(slide.id, at.slide) else {
+            applog::event("editor", "a change to a slide its song no longer has was let go");
             return;
         };
-        let slide_id = slide.id;
-        let Some(edited) = song.with_slide(at.slide, slide) else {
-            return;
-        };
-        // A change made in the Service view can be undone there. The Edit view keeps its own steps;
-        // the Service view's steps for the song from before it opened are dropped, so they can't
-        // undo its edits. Its own changes of the song's slides (moves, pastes) are kept.
-        if self.running.as_ref().is_some_and(|r| r.home_state.editing.is_none()) {
-            self.remember_for_undo(at.presentation);
-        } else {
-            self.history.forget_before(at.presentation, self.edit_mark);
-        }
-        let live_edit = self.running.as_ref().is_some_and(|running| running.home_state.live_edit);
-        let changes = self.show.edit_presentation(at.presentation, Arc::new(edited), live_edit);
-        if !self.unsaved.contains(&at.presentation) {
-            self.unsaved.push(at.presentation);
-        }
-        self.unsaved_since = Some(Instant::now());
-        if let Some(running) = self.running.as_mut() {
-            running.thumbs.forget(slide_id);
-            running.home_window.request_redraw();
-        }
-        if changes.slides {
-            self.refresh_output();
-        }
+        let Some(edited) = song.with_slide(place, slide) else { return };
         // The song is written once the changes pause for a second (not on every letter typed
         // or every frame of a drag, each a whole file written on this thread), on leaving the
         // Edit view, and on quitting.
+        self.put_own_song(&put_song::Change::new(at.presentation, edited, put_song::Kind::Slide));
+    }
+
+    /// Puts the editor's last change in its song, if it isn't there yet.
+    fn take_pending_edit(&mut self) {
+        if let Some((at, slide)) = self.running.as_mut().and_then(|r| r.home_state.pending_edit.take()) {
+            self.apply_edit(at, slide);
+        }
     }
 
     /// Writes every song and theme changed to its file (by way of the library's writer, which
@@ -19240,9 +19228,7 @@ impl App {
             applog::event("editor", &format!("Testing aid: {said}"));
             running.home_window.request_redraw();
         }
-        if let Some((at, slide)) = self.running.as_mut().and_then(|r| r.home_state.pending_edit.take()) {
-            self.apply_edit(at, slide);
-        }
+        self.take_pending_edit();
         self.run_actions();
         self.tick_advance();
         self.handle_audio();

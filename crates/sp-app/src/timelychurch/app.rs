@@ -29,6 +29,7 @@ use super::view::{Request, RowState, ServiceRow};
 use super::wire::{Id, SongUse};
 use crate::catalog::{self, Verdict};
 use crate::i18n::{tf, tn};
+use crate::put_song::{Change, Kind, Who};
 use crate::service::{Service, ServiceOrigin};
 
 /// How soon what waits to be applied (something was on screen) is looked at again.
@@ -703,10 +704,7 @@ impl crate::App {
         })?;
         let made = super::make_song(&church, &sent, sp_model::MOST_LINES, now());
         let song = catalog::refreshed_song(&old, made.song);
-        if let Some(running) = self.running.as_ref() {
-            running.home_state.leaves_open_slide(at, &old, Some(&song))?;
-        }
-        self.change_song(at, song);
+        self.put_song(&Change::new(at, song, Kind::Slides), Who::Command)?;
         crate::applog::event("timelychurch", &format!("{} took the newer version from TimelyChurch", mark.key));
         Ok(format!("{} now has the newer version from TimelyChurch. Undo brings your version back.", old.title))
     }
