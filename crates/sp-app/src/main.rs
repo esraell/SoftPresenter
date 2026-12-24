@@ -14789,15 +14789,15 @@ impl App {
             state.theme_for_bible = self.bible_theme;
             state.theme_layouts = layouts;
             state.template_names = self.themes.iter().map(template_names).collect();
-            // A version no theme has any more is gone: the screens go back to the usual look,
-            // and so do the playlist items set to it.
+            // A version no theme has any more is gone: the screens go back to the usual look. The
+            // playlist items set to it show in it too, and keep what they are set to
+            // (`versions::Switch::follow`), so that Undo brings their look back with the version.
             let versions = sp_model::all_versions(&self.themes);
             if versions != state.versions {
                 let have = |id: Uuid| versions.iter().any(|version| version.id == id);
                 if self.themes_on_screen.is_empty() && state.version_switch.forget_unless(have) {
                     applog::event("version", "the usual look: the version on is in no theme now");
                 }
-                versions::forget_in_playlists(&mut state.services, have);
                 state.versions = versions;
             }
             state.song_templates = template_names(&self.theme);

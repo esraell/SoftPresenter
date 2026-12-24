@@ -23,7 +23,7 @@ use super::perform::{Outcome, Plan, Refusal, Run, Step};
 use super::props::{as_found, gone_stale};
 use super::resolve::Parsed;
 use crate::control::Reply;
-use crate::control::revs::{playlists_changed, rev_of, themes_changed};
+use crate::control::revs::{rev_of, themes_changed};
 use crate::home::{HomeState, ThemeRequest};
 use crate::i18n::{t, tf, tn};
 use crate::removed::Removed;
@@ -216,25 +216,15 @@ impl Planned {
     }
 
     /// What it would make, change or remove, as the real call's reply names it in
-    /// `data.changed`: each playlist with an item set to a version that goes with its last theme,
-    /// then the themes, with the revisions they would have. A theme's copy gets its id only as it
-    /// is made, and a template or version made its own, so the first is named without its id and
-    /// each without the theme's revision, which only the real call knows.
-    pub(crate) fn changed(&self, state: Option<&HomeState>) -> Vec<Value> {
+    /// `data.changed`: the themes, with the revisions they would have. A theme's copy gets its id
+    /// only as it is made, and a template or version made its own, so the first is named without
+    /// its id and each without the theme's revision, which only the real call knows.
+    pub(crate) fn changed(&self) -> Vec<Value> {
         if let Act::Duplicate { name, .. } = &self.act {
             return vec![json!({"kind": "theme", "name": name})];
         }
         let after = self.after();
         let mut changed = Vec::new();
-        let versions = sp_model::all_versions(&after);
-        let have = |id: Uuid| versions.iter().any(|version| version.id == id);
-        if let Some(state) = state
-            && sp_model::all_versions(&self.among).iter().any(|version| !have(version.id))
-        {
-            let mut services = state.services.clone();
-            crate::versions::forget_in_playlists(&mut services, have);
-            changed.extend(playlists_changed(&state.services.list, &services.list));
-        }
         for mut theme in themes_changed(&self.among, &after) {
             let id = theme["id"].as_str().and_then(|id| Uuid::parse_str(id).ok());
             let named = |themes: &[Theme]| themes.iter().find(|theme| Some(theme.id) == id).cloned();
@@ -1255,7 +1245,7 @@ mod tests {
         ] {
             let planned = bench.planned(line);
             assert_eq!(planned.words(), says, "{line}");
-            assert_eq!(planned.changed(Some(&bench.state)).len(), themes, "{line}: {:?}", planned.data());
+            assert_eq!(planned.changed().len(), themes, "{line}: {:?}", planned.data());
             assert!(moved(&planned, &bench.themes, bench.main, None).is_none(), "{line}: the themes are as found");
             let mut themes = bench.themes.clone();
             themes[1].name = "Dusk".to_owned();
@@ -1333,7 +1323,7 @@ mod tests {
         let off = bench.planned("version off");
         assert!(moved(&off, &[], 0, None).is_none());
         for planned in [used, kept, off] {
-            assert!(planned.among.is_empty() && planned.changed(Some(&bench.state)).is_empty(), "{planned:?}");
+            assert!(planned.among.is_empty() && planned.changed().is_empty(), "{planned:?}");
         }
     }
 

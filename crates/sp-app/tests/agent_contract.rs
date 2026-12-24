@@ -1795,9 +1795,9 @@ fn a_slide_changes_dry_run_names_what_the_real_call_then_names() {
 /// run's `data.changed` is what the real call's reply then names, entry for entry and in order,
 /// but for what only the real call knows: the id of a theme or stage layout made, and the rev of
 /// one given a template, version or object with an id of its own. It is so with a slide of the
-/// theme, a version and a prop on the screens, and for a version that goes from a playlist's
-/// item with its last theme. A dry run changes none of what the lists show, and a row refused is
-/// refused alike by both.
+/// theme, a version and a prop on the screens, and for a version that goes with its last theme
+/// while a playlist's item is set to it: the item keeps it, so Undo brings its look back. A dry
+/// run changes none of what the lists show, and a row refused is refused alike by both.
 #[test]
 fn a_look_changes_dry_run_names_what_the_real_call_then_names() {
     let Some(run) = Run::new("a_look_changes_dry_run_names_what_the_real_call_then_names") else { return };
@@ -1880,12 +1880,21 @@ fn a_look_changes_dry_run_names_what_the_real_call_then_names() {
     let shown = compare(&["theme", "box", "Evening", "One language", "1", "size=70"]);
     assert_eq!(shown.data()["plan"]["on_screen"], "now", "{}", shown.reply);
     copy.ok(&["clear", "all"]);
-    // The version goes with its last theme, and from the playlist's item set to it.
+    // The version goes with its last theme. The playlist's item set to it keeps it: put back by
+    // Undo, the item shows in it again.
     copy.ok(&["playlist", "item", "1", "show-with", "Giving"]);
-    compare(&["version", "remove", "Giving", "from", "Evening"]);
-    let last = compare(&["theme", "delete", "Night", "--yes"]);
+    compare(&["version", "remove", "Giving", "from", "Night"]);
+    copy.ok(&["version", "remove", "Giving", "from", "Evening"]);
+    copy.ok(&["undo"]);
+    copy.ok(&["playlist", "go", "1", "1", "in", "Sunday"]);
+    let status = copy.ok(&["status"]);
+    assert_eq!(status.data()["version"]["name"], "Giving", "{}", status.reply);
+    copy.ok(&["clear", "all"]);
+    copy.ok(&["version", "off"]);
+    let last = compare(&["version", "remove", "Giving", "from", "Evening"]);
     let kinds: Vec<&Value> = last.data()["changed"].as_array().into_iter().flatten().map(|one| &one["kind"]).collect();
-    assert_eq!(kinds, ["playlist", "theme"], "{}", last.reply);
+    assert_eq!(kinds, ["theme"], "{}", last.reply);
+    compare(&["theme", "delete", "Night", "--yes"]);
 
     // Props, one of them on the screens.
     compare(&["prop", "new", "Logo"]);

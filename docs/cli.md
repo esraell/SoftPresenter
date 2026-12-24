@@ -1789,7 +1789,7 @@ and the copyright line keep their look.
 | `version list` (or `version`) | The versions, the themes that have each with their templates, and which is on |
 | `version add NAME to THEME [from TEMPLATE…]` | Gives a theme a version, starting from copies of the templates named (each one word, or quoted), or of its song templates. A name another theme's version has makes it that version, so the screens switch together |
 | `version rename OLD NEW` | Renames a version in every theme that has it (`version rename OLD to NEW` too) |
-| `version remove NAME from THEME` | Takes a version out of a theme, with its templates, at once (`sp undo` puts it back). A version no theme has any more is gone, and playlist items set to it show in the usual look |
+| `version remove NAME from THEME` | Takes a version out of a theme, with its templates, at once (`sp undo` puts it back). A version no theme has any more is gone, and playlist items set to it show in the usual look until it is back |
 | `version use NAME [--keep]`, `version off` | Shows every screen whose theme has it in that version, until the next item goes on screen (with `--keep`, until switched back); `off` is the usual look. With nothing on screen, it waits for the next item |
 | `version keep on\|off` | The version on stays after the next item, or ends with it |
 | `playlist item N show-with NAME\|usual [--keep] [in PLAYLIST]` | A song or passage of a playlist brings that version when it goes on screen (and keeps it after, with `--keep`); it is the playlist's, the song itself doesn't change |

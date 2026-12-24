@@ -2884,7 +2884,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     then it stays until switched back. Switched on with nothing on screen, it waits for the next
     item.
   - Each theme file keeps its versions' names and templates. A version no theme has any more is
-    gone, and items set to it go back to the usual look. An older SoftPresenter opening the file
+    gone, and items set to it show in the usual look, keeping their setting: put back (Undo),
+    the version shows them again. An older SoftPresenter opening the file
     draws the usual look.
 
 ![The theme editor: the Built-in theme's Two languages template with its main box selected, and a second theme, Lower Third, in the list](images/themes.png)
