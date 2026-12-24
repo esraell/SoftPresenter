@@ -24574,9 +24574,9 @@ mod tests {
             zip.write_all(&song(title)).unwrap();
         }
         zip.finish().unwrap();
-        let opened = bundle::open(&bundle, &dir.join("staging")).unwrap();
+        let opened = bundle::open(&bundle, &dir.join("staging"), &|| false).unwrap();
         // The library has Evening Lantern already, from another import (so another id).
-        let earlier = bundle::open(&bundle, &dir.join("staging-2")).unwrap();
+        let earlier = bundle::open(&bundle, &dir.join("staging-2"), &|| false).unwrap();
         let mut songs = vec![Arc::new(earlier.songs[1].song.clone())];
         let mut have: HashMap<(String, String), usize> = HashMap::from([(import_key(&songs[0]), 0)]);
         let mut ids = std::collections::HashSet::from([songs[0].id]);

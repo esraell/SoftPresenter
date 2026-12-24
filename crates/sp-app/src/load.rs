@@ -649,6 +649,14 @@ impl ImportedFile {
     pub fn words(song: Presentation) -> Self {
         Self { song, shown: None, as_written: None, other_keys: Vec::new(), wordless: Vec::new() }
     }
+
+    /// Gives back the memory its songs' lists have and don't use ([`Presentation::shrink_to_fit`]).
+    pub fn shrink_to_fit(&mut self) {
+        self.song.shrink_to_fit();
+        if let Some(written) = &mut self.as_written {
+            written.shrink_to_fit();
+        }
+    }
 }
 
 /// The layout offered by the import notice, tied to the version that was actually saved.

@@ -120,8 +120,9 @@ impl From<String> for Refused {
 }
 
 /// Reads a bundle into `staging` (a new folder of the app's).
-pub fn open(path: &Path, staging: &Path) -> Result<Opened, Refused> {
-    open_with(path, staging, &Limits::NORMAL)
+/// `until`: stop part way, which refuses it.
+pub fn open(path: &Path, staging: &Path, until: &dyn Fn() -> bool) -> Result<Opened, Refused> {
+    open_with(path, staging, &Limits::NORMAL, until)
 }
 
 /// The first song in a bundle, words only, without taking anything else out.
@@ -134,16 +135,36 @@ pub fn read_words(path: &Path) -> Result<Presentation, String> {
     sp_model::read_pro_file(&bytes, &title_of(entry)).map_err(|why| song_problem(&name, &SongProblem::Document(why)))
 }
 
-pub fn open_with(path: &Path, staging: &Path, limits: &Limits) -> Result<Opened, Refused> {
+/// A bundle's reading that was stopped: whoever asked for it has been told, so no one is shown this.
+fn stopped() -> Refused {
+    Refused::from("The import was stopped.".to_owned())
+}
+
+/// A file in a bundle that ends in an error once `until` says to stop.
+struct Stoppable<'a, R> {
+    from: R,
+    until: &'a dyn Fn() -> bool,
+}
+
+impl<R: Read> Read for Stoppable<'_, R> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        if (self.until)() { Err(std::io::Error::other("stopped")) } else { self.from.read(into) }
+    }
+}
+
+pub fn open_with(path: &Path, staging: &Path, limits: &Limits, until: &dyn Fn() -> bool) -> Result<Opened, Refused> {
     let name = file_name(path);
     let mut zip = archive(path).map_err(|why| why.refused(path, &name))?;
     let Entries { songs, labels, mut left_out } = entries(&mut zip, path, &name, limits)?;
     // Each song read and its bytes let go before the next, within its cap and the cap on all of
-    // them: its bytes and the text its slides hold. One that can't be read is left out and named,
+    // them: its bytes and what its song holds. One that can't be read is left out and named,
     // unless it is the bundle's only song.
     let only = songs.len() == 1;
     let (mut documents, mut unread, mut read) = (Vec::new(), Vec::new(), 0u64);
     for (at, entry) in &songs {
+        if until() {
+            return Err(stopped());
+        }
         let cap = limits.song.min(limits.all_songs.saturating_sub(read));
         let document = read_song(&mut zip, *at, cap)
             .map_err(
@@ -155,7 +176,7 @@ pub fn open_with(path: &Path, staging: &Path, limits: &Limits) -> Result<Opened,
                 read += bytes.len() as u64;
                 let document = sp_model::read_pro_document(&bytes, &title_of(entry)).map_err(SongProblem::Document)?;
                 // A small document can make many slides of the same words, each with its own copy.
-                read += document.text as u64;
+                read += document.holds as u64;
                 Ok(document)
             })
             .and_then(|mut document| {
@@ -220,6 +241,9 @@ pub fn open_with(path: &Path, staging: &Path, limits: &Limits) -> Result<Opened,
         }
         let mut song = Song { song: document.song, slides: Vec::new(), missing: Vec::new() };
         for (slide, media) in &document.media {
+            if until() {
+                return Err(stopped());
+            }
             let Some(found) = find(&labels, media) else {
                 let missing = shown(&shown_name(media));
                 if !song.missing.contains(&missing) {
@@ -231,7 +255,8 @@ pub fn open_with(path: &Path, staging: &Path, limits: &Limits) -> Result<Opened,
             let place = match taken.get(&label.at) {
                 Some(place) => *place,
                 None => {
-                    let place = take_out(&mut zip, label, media, staging, limits, room, &mut written, &mut opened);
+                    let place =
+                        take_out(&mut zip, label, media, staging, limits, room, &mut written, &mut opened, until);
                     taken.insert(label.at, place);
                     place
                 }
@@ -241,6 +266,9 @@ pub fn open_with(path: &Path, staging: &Path, limits: &Limits) -> Result<Opened,
             }
         }
         opened.songs.push(song);
+    }
+    if until() {
+        return Err(stopped());
     }
     // What no song shows is named too, so nothing in a bundle goes unsaid.
     for label in labels.iter().filter(|label| !taken.contains_key(&label.at)) {
@@ -354,6 +382,7 @@ fn take_out(
     room: u64,
     written: &mut u64,
     opened: &mut Opened,
+    until: &dyn Fn() -> bool,
 ) -> Option<usize> {
     let file = file_part(&label.name).to_owned();
     let path = Path::new(&file);
@@ -371,14 +400,14 @@ fn take_out(
     let cap = left.min(if video { limits.video } else { limits.picture });
     let ending = path.extension().map_or_else(String::new, |e| format!(".{}", e.to_string_lossy().to_lowercase()));
     let into = staging.join(format!("{}{ending}", Uuid::new_v4()));
-    let mut entry = match zip.by_index(label.at) {
+    let entry = match zip.by_index(label.at) {
         Ok(entry) => entry,
         Err(_) => {
             refuse(opened, t("notices.bundle.damaged", "damaged"));
             return None;
         }
     };
-    match pack::put_file(&mut entry, &into, cap) {
+    match pack::put_file(&mut Stoppable { from: entry, until }, &into, cap) {
         Ok(size) => {
             *written += size;
             let name = shown(&file);
@@ -960,7 +989,7 @@ impl<R: Seek> Seek for Mended<R> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::Write;
 
     use sp_model::pro_example::song_showing;
@@ -998,7 +1027,7 @@ mod tests {
     }
 
     /// Writes a zip file of the entries given, by their names exactly as given.
-    fn zip_of(path: &Path, entries: &[(&str, &[u8])]) {
+    pub(crate) fn zip_of(path: &Path, entries: &[(&str, &[u8])]) {
         let file = std::fs::File::create(path).unwrap();
         let mut zip = zip::ZipWriter::new(file);
         let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -1154,14 +1183,15 @@ mod tests {
         let words = format!(r"{{\rtf1 {}}}", "a".repeat(1000));
         let song =
             [field(12, &group("g", "", &["a"; 200])), field(13, &cue("a", &[words.as_str()], "", true))].concat();
-        let limit = 300_000;
+        let one = song.len() + sp_model::read_pro_document(&song, "x").unwrap().holds;
+        let limit = one + one / 2;
         assert!(song.len() * 4 < limit, "the files alone are within it");
         let bundle = dir.0.join("Many.proBundle");
         let entries: Vec<(&str, &[u8])> =
             ["One.pro", "Two.pro", "Three.pro", "Four.pro"].iter().map(|name| (*name, song.as_slice())).collect();
         zip_of(&bundle, &entries);
         let together = Limits { all_songs: limit as u64, ..Limits::NORMAL };
-        let opened = open_with(&bundle, &dir.0.join("s"), &together).unwrap();
+        let opened = open_with(&bundle, &dir.0.join("s"), &together, &|| false).unwrap();
         assert_eq!(opened.songs.len(), 2);
         assert_eq!(opened.left_out.len(), 2, "{:?}", opened.left_out);
     }
@@ -1179,14 +1209,14 @@ mod tests {
         zip_of(&bundle, &entries);
         // More songs than a bundle brings: the first ones, and how many more were left out.
         let two = Limits { songs: 2, ..Limits::NORMAL };
-        let opened = open_with(&bundle, &dir.0.join("s1"), &two).unwrap();
+        let opened = open_with(&bundle, &dir.0.join("s1"), &two, &|| false).unwrap();
         assert_eq!(opened.songs.len(), 2);
         assert_eq!(opened.left_out, ["2 more songs (a bundle brings in at most 2 songs)"]);
         // Past the cap on all the songs together, the rest are left out and named.
-        let takes = |song: &[u8]| song.len() + sp_model::read_pro_document(song, "x").unwrap().text;
+        let takes = |song: &[u8]| song.len() + sp_model::read_pro_document(song, "x").unwrap().holds;
         let room = (takes(&songs[0]) + takes(&songs[1])) as u64;
         let together = Limits { all_songs: room, ..Limits::NORMAL };
-        let opened = open_with(&bundle, &dir.0.join("s2"), &together).unwrap();
+        let opened = open_with(&bundle, &dir.0.join("s2"), &together, &|| false).unwrap();
         let titles: Vec<&str> = opened.songs.iter().map(|song| song.song.title.as_str()).collect();
         assert_eq!(titles, ["One", "Two"]);
         assert_eq!(
@@ -1208,7 +1238,7 @@ mod tests {
         let small = Limits { song: 10, ..Limits::NORMAL };
         zip_of(&one, &[("One.pro", &songs[0])]);
         assert_eq!(
-            open_with(&one, &dir.0.join("s5"), &small).unwrap_err().said,
+            open_with(&one, &dir.0.join("s5"), &small, &|| false).unwrap_err().said,
             "One.proBundle: its song is too large to be a song."
         );
     }
@@ -1520,7 +1550,7 @@ mod tests {
         );
         let staging = inside.join("staging");
         let limits = Limits { picture: 1000, ..Limits::NORMAL };
-        let opened = open_with(&bundle, &staging, &limits).unwrap();
+        let opened = open_with(&bundle, &staging, &limits, &|| false).unwrap();
         assert_eq!(opened.files.len(), 1, "only the fine picture comes out: {opened:?}");
         assert_eq!(opened.files[0].name, "Fine.png");
         let left: Vec<&str> = opened.left_out.iter().map(String::as_str).collect();
@@ -1540,10 +1570,35 @@ mod tests {
         assert!(!dir.0.parent().unwrap().join("escaped.png").exists());
         // A song itself larger than its cap is refused.
         let small = Limits { song: 10, ..Limits::NORMAL };
-        assert!(open_with(&bundle, &dir.0.join("s2"), &small).unwrap_err().said.contains("too large"));
+        assert!(open_with(&bundle, &dir.0.join("s2"), &small, &|| false).unwrap_err().said.contains("too large"));
         // So is a bundle of more entries than a bundle has.
         let few = Limits { entries: 3, ..Limits::NORMAL };
-        assert!(open_with(&bundle, &dir.0.join("s3"), &few).unwrap_err().said.contains("too many files"));
+        assert!(open_with(&bundle, &dir.0.join("s3"), &few, &|| false).unwrap_err().said.contains("too many files"));
+    }
+
+    /// Stop is heard between a bundle's songs, between its files and in the middle of one.
+    #[test]
+    fn a_bundle_stopped_part_way_brings_nothing_and_leaves_no_file() {
+        let dir = TempDir::new("stopped");
+        let bundle = dir.0.join("Many.proBundle");
+        let song = song_showing(&[("Sky.png", "Sky.png", None)]);
+        zip_of(&bundle, &[("Sky.png", &picture()), ("One.pro", &song), ("Two.pro", &song)]);
+        let mut whole = 0;
+        for after in 0..50 {
+            let asked = std::cell::Cell::new(0);
+            let until = || asked.replace(asked.get() + 1) >= after;
+            let staging = dir.0.join(format!("s{after}"));
+            match open_with(&bundle, &staging, &Limits::NORMAL, &until) {
+                Ok(opened) => {
+                    assert_eq!((opened.songs.len(), opened.files.len()), (2, 1));
+                    whole += 1;
+                }
+                // Asked twice for the songs and once before the file: from there it is in the file.
+                Err(_) if after == 3 => assert!(files_in(&staging).is_empty(), "{:?}", files_in(&staging)),
+                Err(_) => assert!(after < 49, "it is never asked so often"),
+            }
+        }
+        assert!(whole > 0);
     }
 
     #[test]
@@ -1573,7 +1628,7 @@ mod tests {
 
     /// What is said of a bundle that can't be opened, and what the log adds.
     fn refused(path: &Path, staging: &Path) -> (String, String) {
-        let refused = open(path, staging).unwrap_err();
+        let refused = open(path, staging, &|| false).unwrap_err();
         (refused.said, refused.cause.unwrap_or_default())
     }
 

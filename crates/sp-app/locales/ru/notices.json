@@ -115,6 +115,7 @@
   "notices.import.not_song_kind": "{name}: из файлов такого типа песни не импортируются. Песни берутся из текстовых файлов, файлов текстов песен и ChordPro, файлов OpenLyrics (.xml), RTF, файлов Word и OpenDocument, файлов .pro и .proBundle, сборников .sps и .sqlite (в zip-архиве или нет) и песен SoftPresenter; PDF, файлы презентаций (.pptx, .ppsx, .key, .odp, .ppt, .pps) и папки с картинками добавляются как слайды.",
   "notices.import.too_large": "{name}: слишком большой для песни.",
   "notices.import.too_large_together": "{name}: не импортирован, эти файлы вместе слишком большие. Импортируйте его отдельно.",
+  "notices.import.too_large_for_one": "{name}: не импортирован, эти файлы вместе слишком большие. Импортируйте их папками поменьше.",
   "notices.import.not_text": "{name}: не читается как текст (тот ли это файл?).",
   "notices.import.no_words": "{name}: в нём нет слов.",
   "notices.import.no_output": "нет результата",
