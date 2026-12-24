@@ -39,6 +39,8 @@ pub(crate) enum Besides {
 struct Ended {
     refused: Refusals,
     waited: Waited,
+    /// Those not read yet as its time was up.
+    reading: Vec<Uuid>,
     /// The command is done all the same: it did more than show the picture.
     done: bool,
     /// The state now, for a reply that tells it (`data.state`).
@@ -99,14 +101,19 @@ impl Added {
         self.files.iter().any(|(_, reading)| reading.is_some())
     }
 
-    /// The reply, once it is known which couldn't be read. An error when none was added.
-    pub(crate) fn reply(&self, refused: &[(Uuid, String)]) -> Result<Reply, String> {
-        let mut added = Vec::new();
+    /// The reply, once it is known which couldn't be read, or its time is up, with some still being
+    /// read (`reading`). An error when none was added.
+    pub(crate) fn reply(&self, refused: &[(Uuid, String)], reading: &[Uuid]) -> Result<Reply, String> {
+        let (mut added, mut unread) = (Vec::new(), Vec::new());
         let mut problems = self.problems.clone();
-        for (name, reading) in &self.files {
-            match refused.iter().find(|(id, _)| Some(*id) == *reading) {
-                Some((_, problem)) => problems.push(named(name, problem)),
-                None => added.push(name.clone()),
+        for (name, picture) in &self.files {
+            if let Some((_, problem)) = refused.iter().find(|(id, _)| Some(*id) == *picture) {
+                problems.push(named(name, problem));
+                continue;
+            }
+            added.push(name.clone());
+            if picture.is_some_and(|id| reading.contains(&id)) {
+                unread.push(name.clone());
             }
         }
         if added.is_empty() {
@@ -116,10 +123,16 @@ impl Added {
             [one] => format!("Added {one} to the media bin."),
             many => format!("Added {} to the media bin: {}.", many.len(), many.join(", ")),
         };
+        if !unread.is_empty() {
+            text.push_str(&format!(
+                "\nStill being read: {}. One that can't be read leaves the media bin again, and the window says why.",
+                unread.join(", ")
+            ));
+        }
         for problem in &problems {
             text.push_str(&format!("\n{problem}"));
         }
-        Ok(Reply::with(text, serde_json::json!({"added": added, "problems": problems})))
+        Ok(Reply::with(text, serde_json::json!({"added": added, "being_read": unread, "problems": problems})))
     }
 }
 
@@ -194,7 +207,7 @@ fn told(mut reply: Reply, state: Option<serde_json::Value>) -> Reply {
 /// The reply to a command that showed a picture still being read, once it is known what became of
 /// it.
 fn picture_reply(reply: Reply, ended: Ended) -> Reply {
-    let Ended { refused, waited, done, state } = ended;
+    let Ended { refused, waited, done, state, .. } = ended;
     let problem = refused.into_iter().next().map(|(_, problem)| problem);
     let reply = match (problem, waited) {
         (Some(problem), _) if done => beside(reply, &problem, "not_read"),
@@ -220,7 +233,7 @@ impl crate::App {
     ) {
         let waiting = added.files.iter().filter_map(|(_, reading)| *reading).collect();
         let send = move |ended: Ended| {
-            send(match added.reply(&ended.refused) {
+            send(match added.reply(&ended.refused, &ended.reading) {
                 Ok(mut late) => {
                     carry(&mut late, first, &ended.refused);
                     told(late, ended.state)
@@ -285,7 +298,8 @@ impl crate::App {
                     Besides::Plays(id) => self.media_cycle.as_ref().is_some_and(|cycle| cycle.playlist == id),
                 };
                 let state = held.stated.then(|| self.state_now());
-                (held.send)(Ended { refused: held.refused, waited, done, state });
+                let reading = held.waiting.into_iter().filter(|id| self.bin_pictures.reading(*id)).collect();
+                (held.send)(Ended { refused: held.refused, waited, reading, done, state });
             } else {
                 self.held_adding.push(held);
             }
@@ -308,6 +322,7 @@ mod tests {
         let ended = |problem: Option<String>, waited, done, state: Option<i32>| Ended {
             refused: problem.map(|problem| (Uuid::new_v4(), problem)).into_iter().collect(),
             waited,
+            reading: Vec::new(),
             done,
             state: state.map(|state| serde_json::json!(state)),
         };
@@ -327,6 +342,22 @@ mod tests {
         assert_eq!((whole.text.as_str(), &whole.data["media"]), ("Ran the macro Opening.", &serde_json::Value::Null));
     }
 
+    /// One not read yet when the reply's time is up may still leave the bin: it says so.
+    #[test]
+    fn a_reply_whose_time_is_up_names_what_is_still_being_read() {
+        let (quick, slow) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut added = Added::default();
+        added.file("Quick.png".to_owned(), Some(quick));
+        added.file("Slow.png".to_owned(), Some(slow));
+        let mut late = added.reply(&[], &[slow]).unwrap();
+        assert!(late.text.contains("\nStill being read: Slow.png. "), "{}", late.text);
+        assert_eq!(late.data["being_read"], serde_json::json!(["Slow.png"]));
+        // What the first reply said of it is over once it has been read.
+        let first = added.reply(&[], &[quick, slow]).unwrap();
+        carry(&mut late, first, &[]);
+        assert_eq!(late.data["being_read"], serde_json::json!(["Slow.png"]));
+    }
+
     /// Some added and some not: each file not added says why, and a file whose picture couldn't
     /// be read isn't among those added.
     #[test]
@@ -339,9 +370,11 @@ mod tests {
         added.file("Bad.png".to_owned(), Some(bad));
         added.problem("Notes.txt isn't a picture or video (songs come in with song import).".to_owned());
         assert!(added.being_read());
-        let reply = added.reply(&[(bad, "Bad.png: too large to open.".to_owned())]).unwrap();
+        let reply = added.reply(&[(bad, "Bad.png: too large to open.".to_owned())], &[]).unwrap();
         assert_eq!(reply.data["added"], serde_json::json!(["Clip.mp4", "Good.png"]));
         assert_eq!(reply.data["problems"].as_array().unwrap().len(), 2);
+        assert_eq!(reply.data["being_read"], serde_json::json!([]));
+        assert!(!reply.text.contains("Still being read"));
         assert!(reply.text.contains("Bad.png: too large to open.") && !reply.text.contains("Bad.png: Bad.png"));
         // What the command's first reply told beside its words is told too, but for the picture
         // that is gone again, and the state is the one now.
@@ -355,6 +388,6 @@ mod tests {
         assert_eq!(late.data["state"], 2);
         let mut none = Added::default();
         none.file("Bad.png".to_owned(), Some(bad));
-        assert_eq!(none.reply(&[(bad, "it is damaged".to_owned())]).unwrap_err(), "Bad.png: it is damaged");
+        assert_eq!(none.reply(&[(bad, "it is damaged".to_owned())], &[]).unwrap_err(), "Bad.png: it is damaged");
     }
 }

@@ -1052,9 +1052,9 @@ impl ShowHistory {
         self.redo.retain(keep);
     }
 
-    /// Drops every step of songs being deleted for good, and takes their items out of the steps
-    /// that hold others too. `places` are where their items are in each playlist now.
-    fn forget_songs(&mut self, gone: &removed::GoneSongs, places: &[removed::TheirPlaces]) {
+    /// Drops every step of what goes for good (songs deleted, files the media bin turned away), and takes
+    /// their items out of the steps that hold others too. `places` are where their items are in each playlist now.
+    fn forget_gone(&mut self, gone: &impl removed::Gone, places: &[removed::TheirPlaces]) {
         for (steps, redo) in [(&mut self.undo, false), (&mut self.redo, true)] {
             // The newest is taken back (or done again) first.
             let mut places = places.to_vec();
@@ -1063,8 +1063,8 @@ impl ShowHistory {
                 .rev()
                 .filter_map(|(mut step, when, by)| {
                     let keep = match &mut step {
-                        ShowStep::Song(at, _) => !gone.has(*at),
-                        ShowStep::Removed(removed) => removed.forget_songs(gone, &mut places, redo),
+                        ShowStep::Song(at, _) => !gone.has_song(*at),
+                        ShowStep::Removed(removed) => removed.forget_gone(gone, &mut places, redo),
                     };
                     keep.then_some((step, when, by))
                 })
@@ -1072,6 +1072,14 @@ impl ShowHistory {
             kept.reverse();
             *steps = kept;
         }
+    }
+
+    /// Whether a step holds an item that names what goes for good.
+    fn names(&self, gone: &impl removed::Gone) -> bool {
+        self.undo
+            .iter()
+            .chain(&self.redo)
+            .any(|(step, ..)| matches!(step, ShowStep::Removed(removed) if removed.names(gone)))
     }
 
     /// Takes a file whose item is deleted from the media bin for good out of the steps that put files back
@@ -2137,12 +2145,35 @@ fn delete_songs(
     history: &mut ShowHistory,
     gone: &[usize],
 ) -> Option<Command> {
+    use removed::Gone;
     state.take_songs_away(show, gone, |show, state| {
         let songs = removed::GoneSongs::new(show, state, gone);
         let places = songs.places_in(&state.services);
-        history.forget_songs(&songs, &places);
+        history.forget_gone(&songs, &places);
         state.delete_songs(gone, &places);
     })
+}
+
+/// Takes files the media bin turned away out of every playlist of the service, and out of the steps Undo
+/// and Redo hold, so neither brings back an item whose file was never let into the bin.
+fn turn_away(state: &mut home::HomeState, history: &mut ShowHistory, turned_away: &[Uuid]) {
+    use removed::Gone;
+    let gone = removed::GoneMedia(turned_away);
+    let places = gone.places_in(&state.services);
+    // (A step whose playlist can't be told any more can't be taken once it has been through this.)
+    if places.iter().any(|list| !list.at.is_empty()) || history.names(&gone) {
+        history.forget_gone(&gone, &places);
+    }
+    for (at, removed::TheirPlaces { at: places, .. }) in places.iter().enumerate() {
+        if places.is_empty() {
+            continue;
+        }
+        state.services.remove_items(at, places);
+        if at == state.services.current {
+            state.item_picks = home::ItemPicks::default();
+            state.items_moved(|place| service::place_after_taking_out(place, places));
+        }
+    }
 }
 
 /// What was read for an import from `path`, with the library named after its folder (or
@@ -10669,23 +10700,10 @@ impl App {
     /// they were being read: they were never let into the bin. (They leave the media playlists as they
     /// leave the bin: see `delete_from_bin`.)
     fn turn_away_from_playlists(&mut self, turned_away: &[Uuid]) {
+        // What was just deleted goes in the history first, to forget them too.
+        self.keep_removed();
         let Some(running) = self.running.as_mut() else { return };
-        let state = &mut running.home_state;
-        for id in turned_away {
-            for at in 0..state.services.list.len() {
-                let places: Vec<usize> = (state.services.list[at].items.iter().enumerate())
-                    .filter(|(_, item)| matches!(item, service::Item::Media { id: media, .. } if media == id))
-                    .map(|(place, _)| place)
-                    .collect();
-                if !places.is_empty() {
-                    state.services.remove_items(at, &places);
-                    if at == state.services.current {
-                        state.item_picks = home::ItemPicks::default();
-                        state.items_moved(|place| service::place_after_taking_out(place, &places));
-                    }
-                }
-            }
-        }
+        turn_away(&mut running.home_state, &mut self.history, turned_away);
     }
 
     /// Whether an item's video is on the Media or Announcements layer and has given pictures: whatever is
@@ -23458,6 +23476,39 @@ mod tests {
         // Forgetting a song's steps leaves the deletes' steps.
         history.forget(0);
         assert!(history.removed_next(false));
+    }
+
+    /// A picture put in a playlist while it was being read, and taken out again, doesn't come back with
+    /// Undo once it couldn't be read; what was deleted before it was put in still goes where it was.
+    #[test]
+    fn undo_brings_back_no_picture_the_media_bin_turned_away() {
+        let header = |name: &str| service::Item::Header { name: name.to_owned() };
+        let bad = Uuid::new_v4();
+        let picture = service::Item::Media { id: bad, name: "bad.png".to_owned() };
+        let mut state = home::HomeState::default();
+        for item in [header("One"), picture.clone(), header("Two"), picture, header("Three")] {
+            state.services.add(item);
+        }
+        let mut history = ShowHistory::default();
+        // The first copy of the picture is deleted alone, then the second with the heading after it.
+        for places in [&[1][..], &[2, 3]] {
+            state.take_out_items(0, places);
+            for removed in std::mem::take(&mut state.removed) {
+                history.remember_removed(removed);
+            }
+        }
+        // Undone, the picture is in the playlist again as it is turned away.
+        assert!(history.step_removed(false).expect("a step").redo(&mut state, true));
+        let titles = |state: &home::HomeState| {
+            state.services.front().items.iter().map(|item| item.title().to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(titles(&state), ["One", "Two", "bad.png", "Three"]);
+        turn_away(&mut state, &mut history, &[bad]);
+        assert_eq!(titles(&state), ["One", "Two", "Three"]);
+        assert!(!history.removed_next(false), "the picture was all that step held");
+        let redo = history.step_removed(true).expect("the heading's step");
+        assert!(redo.redo(&mut state, false));
+        assert_eq!(titles(&state), ["One", "Two"], "Redo takes the heading out, from where it is now");
     }
 
     #[test]

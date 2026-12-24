@@ -60,9 +60,9 @@ pub struct RemovedItems {
 }
 
 impl RemovedItems {
-    /// As [`Removed::forget_songs`]; `puts_back` is whether taking the step puts its items into
+    /// As [`Removed::forget_gone`]; `puts_back` is whether taking the step puts its items into
     /// the playlist, not out of it.
-    fn forget_songs(&mut self, gone: &GoneSongs, places: &mut [TheirPlaces], puts_back: bool) -> bool {
+    fn forget_gone(&mut self, gone: &impl Gone, places: &mut [TheirPlaces], puts_back: bool) -> bool {
         // Its playlist by its name, the one at its place first: it may have been moved among the
         // playlists since, and moved back before the step is taken. When it can't be told, the
         // step's places can't be put right either: then it names no playlist, so taking it says
@@ -76,7 +76,7 @@ impl RemovedItems {
             self.playlist = usize::MAX;
         }
         let all: Vec<usize> = self.items.iter().map(|(at, _)| *at).collect();
-        // Where the songs' items are while this step's items are in the playlist, its own included.
+        // Where the items that name what is gone are while this step's items are in the playlist, its own included.
         let mut theirs: Vec<usize> =
             self.items.iter().filter(|(_, item)| gone.names(item)).map(|(at, _)| *at).collect();
         let others = found.map(|at| &mut places[at].at);
@@ -103,6 +103,44 @@ impl RemovedItems {
     }
 }
 
+/// What goes for good, so that no step of Undo or Redo is to bring it back: songs being deleted
+/// ([`GoneSongs`]), or files the media bin turned away ([`GoneMedia`]).
+pub trait Gone {
+    /// Whether an item of a playlist names one of them.
+    fn names(&self, item: &Item) -> bool;
+
+    /// Whether the song at this place is one of them.
+    fn has_song(&self, _song: usize) -> bool {
+        false
+    }
+
+    /// Whether this key of a library's list names one of them.
+    fn names_key(&self, _key: &str) -> bool {
+        false
+    }
+
+    /// Where their items are in each playlist, in order.
+    fn places_in(&self, services: &Services) -> Vec<TheirPlaces> {
+        services.list.iter().map(|list| self.places_of(list)).collect()
+    }
+
+    fn places_of(&self, list: &Service) -> TheirPlaces {
+        let at = (0..list.items.len()).filter(|at| self.names(&list.items[*at])).collect();
+        TheirPlaces { name: list.name.clone(), at }
+    }
+}
+
+/// Files added to the media bin by hand that couldn't be read, by their items' ids: they were never let
+/// into it, so what they were put in meanwhile lets go of them. (The media playlists and their steps do
+/// as the items leave the bin: [`Removed::forget_media`].)
+pub struct GoneMedia<'a>(pub &'a [Uuid]);
+
+impl Gone for GoneMedia<'_> {
+    fn names(&self, item: &Item) -> bool {
+        matches!(item, Item::Media { id, .. } if self.0.contains(id))
+    }
+}
+
 /// Songs being deleted for good, while the song list still has them: which items name one of
 /// them, told as opening an item finds its song ([`SongFinder`]). So an item saved under a song's
 /// title goes with it, one that means another song of that title stays, and so does one whose
@@ -126,38 +164,26 @@ impl<'a> GoneSongs<'a> {
         titles.retain(|title| !stay.contains(title));
         GoneSongs { songs, finder, titles }
     }
+}
 
-    /// Whether the song at this place is one of them.
-    pub fn has(&self, song: usize) -> bool {
+impl Gone for GoneSongs<'_> {
+    fn names(&self, item: &Item) -> bool {
+        matches!(item, Item::Song { key, .. } if self.names_key(key))
+    }
+
+    fn has_song(&self, song: usize) -> bool {
         self.songs.contains(&song)
     }
 
-    fn named(&self, key: &str) -> bool {
+    fn names_key(&self, key: &str) -> bool {
         match self.finder.find(key) {
-            Some(at) => self.has(at),
+            Some(at) => self.has_song(at),
             None => key.strip_prefix("title:").is_some_and(|title| self.titles.contains(title)),
         }
     }
-
-    fn names(&self, item: &Item) -> bool {
-        matches!(item, Item::Song { key, .. } if self.named(key))
-    }
-
-    fn places(&self, items: &[Item]) -> Vec<usize> {
-        (0..items.len()).filter(|at| self.names(&items[*at])).collect()
-    }
-
-    /// Where their items are in each playlist, in order.
-    pub fn places_in(&self, services: &Services) -> Vec<TheirPlaces> {
-        services.list.iter().map(|list| self.places_of(list)).collect()
-    }
-
-    fn places_of(&self, list: &Service) -> TheirPlaces {
-        TheirPlaces { name: list.name.clone(), at: self.places(&list.items) }
-    }
 }
 
-/// Where the items of songs being deleted are in a playlist, in order, with the playlist's name,
+/// Where the items of what goes for good are in a playlist, in order, with the playlist's name,
 /// which is how a step knows it again.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TheirPlaces {
@@ -991,15 +1017,27 @@ impl Removed {
         }
     }
 
-    /// Takes the items of songs being deleted for good out of the step, so Undo (or Redo, for a
+    /// Whether an item the step holds names what goes for good.
+    pub fn names(&self, gone: &impl Gone) -> bool {
+        use crate::file_import::Added;
+        let items = |items: &RemovedItems| items.items.iter().any(|(_, item)| gone.names(item));
+        match self {
+            Removed::Items(taken) => items(taken),
+            Removed::Playlist { playlist, .. } => !gone.places_of(playlist).at.is_empty(),
+            Removed::Import(added) => matches!(&**added, Added::Playlist(added) if items(added)),
+            _ => false,
+        }
+    }
+
+    /// Takes the items of what goes for good out of the step, so Undo (or Redo, for a
     /// step to `redo`) brings none of them back, and moves the places of its other items past
     /// them. `places` are where such items are in each playlist as the playlists are before this
     /// step is taken; they are left as they are after it, for the step before it. False when
     /// nothing is left of the step.
-    pub fn forget_songs(&mut self, gone: &GoneSongs, places: &mut Vec<TheirPlaces>, redo: bool) -> bool {
+    pub fn forget_gone(&mut self, gone: &impl Gone, places: &mut Vec<TheirPlaces>, redo: bool) -> bool {
         use crate::file_import::Added;
         match self {
-            Removed::Items(items) => items.forget_songs(gone, places, !redo),
+            Removed::Items(items) => items.forget_gone(gone, places, !redo),
             Removed::Playlist { at, playlist } => {
                 let theirs = gone.places_of(playlist);
                 if !theirs.at.is_empty() {
@@ -1013,18 +1051,18 @@ impl Removed {
                 true
             }
             Removed::Library { library, .. } => {
-                library.songs.retain(|key| !gone.named(key));
+                library.songs.retain(|key| !gone.names_key(key));
                 true
             }
             // Adds: Redo puts the songs in, Undo takes them out.
             Removed::Import(added) => match added.as_mut() {
-                Added::Playlist(items) => items.forget_songs(gone, places, redo),
+                Added::Playlist(items) => items.forget_gone(gone, places, redo),
                 Added::Library { songs, .. } => {
-                    songs.retain(|key| !gone.named(key));
+                    songs.retain(|key| !gone.names_key(key));
                     !songs.is_empty()
                 }
                 Added::AllSongs(songs) => {
-                    songs.retain(|at| !gone.has(*at));
+                    songs.retain(|at| !gone.has_song(*at));
                     !songs.is_empty()
                 }
             },
@@ -1612,11 +1650,11 @@ mod tests {
         // To undo: they are in the playlist now, Beta at 0 and 2; before it, Beta was at 0.
         let list = |at: &[usize]| vec![TheirPlaces { name: "Service".to_owned(), at: at.to_vec() }];
         let (mut step, mut places) = (import(Added::Playlist(added())), list(&[0, 2]));
-        assert!(step.forget_songs(&gone, &mut places, false));
+        assert!(step.forget_gone(&gone, &mut places, false));
         assert_eq!((left(&step), places), ((vec![0, 2], Some(2)), list(&[0])));
         // To redo: they aren't; after it, Beta would be at 0 and 2.
         let (mut step, mut places) = (import(Added::Playlist(added())), list(&[0]));
-        assert!(step.forget_songs(&gone, &mut places, true));
+        assert!(step.forget_gone(&gone, &mut places, true));
         assert_eq!((left(&step), places), ((vec![0, 2], Some(2)), list(&[0, 2])));
         // Into a library, and into All Presentations.
         let id = Uuid::new_v4();
@@ -1628,7 +1666,7 @@ mod tests {
             (Added::AllSongs(vec![1]), false),
         ] {
             let mut step = import(added);
-            assert_eq!(step.forget_songs(&gone, &mut list(&[]), true), others, "{step:?}");
+            assert_eq!(step.forget_gone(&gone, &mut list(&[]), true), others, "{step:?}");
             match step {
                 Removed::Import(added) => match *added {
                     Added::Library { songs, .. } => assert!(!songs.contains(&"b".to_owned())),
@@ -1641,7 +1679,7 @@ mod tests {
         let mut library = crate::libraries::Library::new("Christmas".to_owned());
         library.songs = keys(&["b", "c", "away"]);
         let mut step = Removed::Library { at: 0, library };
-        assert!(step.forget_songs(&gone, &mut list(&[]), false));
+        assert!(step.forget_gone(&gone, &mut list(&[]), false));
         assert!(matches!(&step, Removed::Library { library, .. } if library.songs == ["c", "away"]));
     }
 
