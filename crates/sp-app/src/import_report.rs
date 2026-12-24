@@ -706,8 +706,14 @@ fn read(file: &Path) -> Option<Report> {
 /// The report at this place, 1 the newest; and how many are kept. One that waits to be written counts as
 /// the others do: without it, the import before it would be taken for the newest. Reads the disk.
 pub fn at(folder: &Path, number: usize) -> (Option<Report>, usize) {
-    let mut files = files(folder);
-    files.extend(not_written().iter().map(|(path, _)| path.clone()).filter(|path| path.parent() == Some(folder)));
+    at_by(folder, number, files)
+}
+
+fn at_by(folder: &Path, number: usize, in_files: impl FnOnce(&Path) -> Vec<PathBuf>) -> (Option<Report>, usize) {
+    // Those that wait first: one written meanwhile is in both, and otherwise it would be in neither.
+    let mut files: Vec<PathBuf> =
+        not_written().iter().map(|(path, _)| path.clone()).filter(|path| path.parent() == Some(folder)).collect();
+    files.extend(in_files(folder));
     files.sort_unstable_by(|a, b| b.file_name().cmp(&a.file_name()));
     files.dedup();
     // (Once it is written, the oldest goes.)
@@ -1405,6 +1411,22 @@ pub(crate) mod tests {
         let kept = by_id(&folder, report.id).expect("it is kept");
         assert!(kept.songs[0].print == "print" && kept.back.is_some());
         assert!(save_again(&file).is_none(), "once");
+    }
+
+    /// A report written on the writer's thread just as the folder has been read is found all the same.
+    #[test]
+    fn a_report_written_while_they_are_counted_is_not_missed() {
+        let tree = Tree::new("import-report-meanwhile");
+        let folder = tree.0.join("Imports");
+        let [before, newest] = [1000, 2000].map(|when| Report { id: Uuid::new_v4(), when, ..report() });
+        keep(&folder, &before).unwrap();
+        not_written().push((folder.join(file_name(&newest)), newest.clone()));
+        let (found, kept) = at_by(&folder, 1, |folder| {
+            let listed = files(folder);
+            keep(folder, &newest).unwrap();
+            listed
+        });
+        assert_eq!((found.map(|report| report.id), kept), (Some(newest.id), 2));
     }
 
     #[test]
