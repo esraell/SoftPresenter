@@ -820,9 +820,8 @@ mod tests {
     /// Where there is no graphics card, this isn't tried.
     #[test]
     fn the_window_never_waits_for_a_slides_words() {
-        let mut cx = sp_render::vello::util::RenderContext::new();
-        let Some(id) = pollster::block_on(cx.device(None)) else { return };
-        let gpu = Gpu { device: cx.devices[id].device.clone(), queue: cx.devices[id].queue.clone() };
+        let Some((device, queue)) = crate::test_gpu::gpu() else { return };
+        let gpu = Gpu { device, queue };
         let format = wgpu::TextureFormat::Bgra8Unorm;
         let mut egui_renderer = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
         let mut thumbs = Thumbs::new(&gpu.device, &gpu.queue).expect("thumbs");
@@ -865,9 +864,8 @@ mod tests {
     /// open song's stay as they are. Where there is no graphics card, this isn't tried.
     #[test]
     fn a_song_changed_outside_leaves_the_other_songs_thumbnails() {
-        let mut cx = sp_render::vello::util::RenderContext::new();
-        let Some(id) = pollster::block_on(cx.device(None)) else { return };
-        let gpu = Gpu { device: cx.devices[id].device.clone(), queue: cx.devices[id].queue.clone() };
+        let Some((device, queue)) = crate::test_gpu::gpu() else { return };
+        let gpu = Gpu { device, queue };
         let format = wgpu::TextureFormat::Bgra8Unorm;
         let mut egui_renderer = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
         let mut thumbs = Thumbs::new(&gpu.device, &gpu.queue).expect("thumbs");
@@ -900,9 +898,8 @@ mod tests {
     /// isn't tried.
     #[test]
     fn thumbnails_follow_a_theme_changed_at_every_frame() {
-        let mut cx = sp_render::vello::util::RenderContext::new();
-        let Some(id) = pollster::block_on(cx.device(None)) else { return };
-        let gpu = Gpu { device: cx.devices[id].device.clone(), queue: cx.devices[id].queue.clone() };
+        let Some((device, queue)) = crate::test_gpu::gpu() else { return };
+        let gpu = Gpu { device, queue };
         let format = wgpu::TextureFormat::Bgra8Unorm;
         let mut egui_renderer = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
         let mut thumbs = Thumbs::new(&gpu.device, &gpu.queue).expect("thumbs");

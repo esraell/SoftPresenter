@@ -172,6 +172,8 @@ mod studio_cards;
 mod surface_setup;
 mod sweep;
 mod system_language;
+#[cfg(test)]
+mod test_gpu;
 mod testing_aids;
 mod theme_cli;
 mod theme_preview;

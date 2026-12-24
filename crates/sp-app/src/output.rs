@@ -12842,12 +12842,10 @@ mod tests {
 
     /// The screens' thread's drawing with no screen yet; `None`, said, with no GPU here.
     fn with_no_screens(test: &str) -> Option<(Output, wgpu::Device)> {
-        let mut cx = sp_render::vello::util::RenderContext::new();
-        let Some(id) = pollster::block_on(cx.device(None)) else {
+        let Some((device, queue)) = crate::test_gpu::gpu() else {
             println!("SKIPPED: {test}: no GPU here");
             return None;
         };
-        let (device, queue) = (cx.devices[id].device.clone(), cx.devices[id].queue.clone());
         let painter = Painter::new(&device).expect("a painter");
         let (tell, _told) = std::sync::mpsc::channel();
         let theme = Arc::new(Theme::builtin());
