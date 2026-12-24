@@ -69,6 +69,8 @@ enum Setting {
     /// The days it counts by itself on, or none.
     Days(Days),
     Overrun(bool),
+    /// Whether what shows it leaves the screens after zero.
+    Clear(bool),
     Name(String),
 }
 
@@ -80,6 +82,7 @@ struct Found {
     kind: Kind,
     days: Days,
     allow_overrun: bool,
+    clear_after_zero: bool,
 }
 
 impl Found {
@@ -90,6 +93,7 @@ impl Found {
             kind: timer.kind,
             days: timer.days,
             allow_overrun: timer.allow_overrun,
+            clear_after_zero: timer.clear_after_zero,
         }
     }
 }
@@ -130,6 +134,16 @@ impl Planned {
             Change::Set { timer, setting: Setting::Overrun(false) } => {
                 tf("control.plan.timer.overrun_off", "The timer {timer} stops at its end.", &[("timer", &timer.name)])
             }
+            Change::Set { timer, setting: Setting::Clear(true) } => tf(
+                "control.plan.timer.clear_on",
+                "What shows the timer {timer} leaves the screens after it reaches zero.",
+                &[("timer", &timer.name)],
+            ),
+            Change::Set { timer, setting: Setting::Clear(false) } => tf(
+                "control.plan.timer.clear_off",
+                "What shows the timer {timer} stays on the screens after zero.",
+                &[("timer", &timer.name)],
+            ),
             Change::Set { timer, setting: Setting::Name(name) } | Change::Rename { timer, name } => tf(
                 "control.plan.timer.rename",
                 "Rename the timer {timer} to {name}.",
@@ -164,7 +178,8 @@ impl Planned {
     }
 
     /// The timer (`id`, `name`; a new one's name alone), what is done with it (`does`), and what
-    /// it is given: `counts` (its kind and time), `days`, `overrun`, or its new name (`to`).
+    /// it is given: `counts` (its kind and time), `days`, `overrun`, `clear`, or its new name
+    /// (`to`).
     pub fn data(&self) -> Value {
         let named = |found: &Found| json!({"id": found.id, "name": found.name});
         match &self.change {
@@ -187,6 +202,9 @@ impl Planned {
             }
             Change::Set { timer, setting: Setting::Days(days) } => {
                 json!({"does": "set", "timer": named(timer), "days": days})
+            }
+            Change::Set { timer, setting: Setting::Clear(on) } => {
+                json!({"does": "set", "timer": named(timer), "clear": on})
             }
             Change::Set { timer, setting: Setting::Overrun(on) } => {
                 json!({"does": "set", "timer": named(timer), "overrun": on})
@@ -272,15 +290,19 @@ fn taken(state: &HomeState, name: &str) -> bool {
 }
 
 /// `timer set NAME countdown 5:00 | to 10:30 [on sun] | up | days sun,wed|off | overrun on|off |
-/// name NEW`.
+/// clear on|off | name NEW`.
 fn set(state: &HomeState, words: &[String], form: &TimeForm) -> Result<Change, String> {
-    let usage =
-        "timer set NAME countdown M:SS | to HH:MM [on DAYS] | up [to M:SS] | days DAYS|off | overrun on|off | name NEW";
+    let usage = "timer set NAME countdown M:SS | to HH:MM [on DAYS] | up [to M:SS] | days DAYS|off | overrun on|off | clear on|off | name NEW";
     // As for timer new: the first place the rest reads as a setting.
     let setting = |rest: &[String]| match rest.first().map(|w| w.to_lowercase()).as_deref() {
         Some("overrun") => match rest.get(1).map(|w| w.to_lowercase()).as_deref() {
             Some("on") => Some(Setting::Overrun(true)),
             Some("off") => Some(Setting::Overrun(false)),
+            _ => None,
+        },
+        Some("clear") => match rest.get(1).map(|w| w.to_lowercase()).as_deref() {
+            Some("on") => Some(Setting::Clear(true)),
+            Some("off") => Some(Setting::Clear(false)),
             _ => None,
         },
         Some("days") => match rest.get(1).map(|w| w.to_lowercase()).as_deref() {
@@ -308,6 +330,9 @@ fn set(state: &HomeState, words: &[String], form: &TimeForm) -> Result<Change, S
         return Err(format!(
             "Only a countdown to a time of day has days: say timer set {name} to 10:00 on sunday, with your time."
         ));
+    }
+    if matches!(setting, Setting::Clear(_)) && !state.timers[index].is_countdown() {
+        return Err(format!("Only a countdown clears after zero: the timer {} counts up.", state.timers[index].name));
     }
     if let Setting::Name(name) = &setting {
         if name.trim().is_empty() {
@@ -405,6 +430,10 @@ fn change(state: &mut HomeState, change: Change) -> Outcome {
                     state.timers[at].allow_overrun = on;
                     format!("{} past its end", if on { "keeps counting" } else { "stops" })
                 }
+                Setting::Clear(on) => {
+                    state.timers[at].clear_after_zero = on;
+                    if on { "leaves the screens after zero" } else { "stays on the screens after zero" }.to_owned()
+                }
                 Setting::Days(days) => {
                     state.timers[at].set_days(days, seconds_into_day());
                     if days.is_empty() {
@@ -468,6 +497,11 @@ mod tests {
             "The timer Countdown keeps counting past its end.",
         ),
         (
+            "timer.set",
+            &["timer", "set", "Countdown", "clear", "on"],
+            "What shows the timer Countdown leaves the screens after it reaches zero.",
+        ),
+        (
             "timer.new",
             &["timer", "new", "Sunday", "to", "10:30", "on", "sun,wed"],
             "Make the timer Sunday. It counts down to 10:30. It counts by itself every week on: Sunday, Wednesday.",
@@ -529,6 +563,21 @@ mod tests {
         let reply = said(&mut state, &["timer", "set", "Morning", "days", "off"]).unwrap();
         assert_eq!(reply, "The timer Morning no longer counts by itself on any day.");
         assert!(state.timers[2].days.is_empty());
+    }
+
+    #[test]
+    fn a_countdown_is_set_to_clear_after_zero_and_a_count_up_isnt() {
+        let mut state = a_state();
+        let reply = said(&mut state, &["timer", "set", "Countdown", "clear", "on"]).unwrap();
+        assert_eq!(reply, "The timer Countdown leaves the screens after zero.");
+        assert!(state.timers[0].clear_after_zero);
+        let reply = said(&mut state, &["timer", "set", "Countdown", "clear", "off"]).unwrap();
+        assert_eq!(reply, "The timer Countdown stays on the screens after zero.");
+        assert!(!state.timers[0].clear_after_zero);
+        said(&mut state, &["timer", "set", "Service", "up"]).unwrap();
+        let why = said(&mut state, &["timer", "set", "Service", "clear", "on"]).expect_err("refused");
+        assert_eq!(why, "Only a countdown clears after zero: the timer Service counts up.");
+        assert!(!state.timers[1].clear_after_zero);
     }
 
     #[test]

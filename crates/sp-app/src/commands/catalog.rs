@@ -1566,8 +1566,8 @@ pub const CATALOG: &[Spec] = &[
         .runs(&TIMER_ROWS)
         .room()
         .params(&[TIMER, Param::Words { key: "settings", most: 12 }])
-        .says("A timer's kind and time, the days it counts by itself, whether it runs over, or its name.")
-        .ex(&["timer set Countdown countdown 10:00", "timer set Countdown overrun on", "timer set Service days sun,wed"]).seen(Seen::Always),
+        .says("A timer's kind and time, the days it counts by itself, whether it runs over or clears after zero, or its name.")
+        .ex(&["timer set Countdown countdown 10:00", "timer set Countdown overrun on", "timer set Service days sun,wed", "timer set Countdown clear on"]).seen(Seen::Always),
     row("timer.rename", Timers, &["timer", "rename"], Edit, NotButtons)
         .runs(&TIMER_ROWS)
         .room()

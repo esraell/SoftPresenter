@@ -1412,7 +1412,7 @@ fn pick_running_timer<'a>(
 
 /// The timer a box shown on a screen shows: the one it is linked to, or the first one running
 /// for a box linked to that (a stage's Timer item too).
-fn linked_timer(object: &sp_model::Object, timers: &[Timer]) -> Option<sp_model::Uuid> {
+pub(crate) fn linked_timer(object: &sp_model::Object, timers: &[Timer]) -> Option<sp_model::Uuid> {
     match object.link {
         Some(sp_model::TextLink::Timer { id, .. }) if !object.hidden && object.as_text().is_some() => {
             id.or_else(|| crate::links::timer_for(timers, None).map(|timer| timer.id))
@@ -1472,11 +1472,7 @@ pub(crate) fn timers_up(
 fn timers_in(show: &Show, state: &HomeState, messages: bool, props: bool, slides: bool) -> HashSet<sp_model::Uuid> {
     let mut ids = HashSet::new();
     if messages && let Some((message, _)) = state.message_live.as_ref() {
-        ids.extend(
-            state.timers.iter().filter_map(|timer| {
-                message.text.contains(&crate::messages::timer_token(&timer.name)).then_some(timer.id)
-            }),
-        );
+        ids.extend(timers_said(message, &state.timers));
     }
     if props {
         let objects = state.props_live.iter().map(|(prop, _)| prop);
@@ -1485,9 +1481,23 @@ fn timers_in(show: &Show, state: &HomeState, messages: bool, props: bool, slides
         );
     }
     if slides && let Some((_, slide)) = show.live_slide() {
-        ids.extend(slide.objects.iter().filter_map(|object| linked_timer(object, &state.timers)));
+        // (Not one whose box has left the slide after its zero.)
+        let gone = state.slide_up.as_ref().filter(|up| up.slide == slide.id).map(|up| &up.gone);
+        let on = slide.objects.iter().filter_map(|object| linked_timer(object, &state.timers));
+        ids.extend(on.filter(|id| gone.is_none_or(|gone| !gone.contains(id))));
     }
     ids
+}
+
+/// The timers a message's words show.
+pub(crate) fn timers_said<'a>(
+    message: &'a crate::messages::Message,
+    timers: &'a [Timer],
+) -> impl Iterator<Item = sp_model::Uuid> + 'a {
+    timers
+        .iter()
+        .filter(move |timer| message.text.contains(&crate::messages::timer_token(&timer.name)))
+        .map(|timer| timer.id)
 }
 
 fn timer_name(timer: &Timer) -> String {
@@ -14410,6 +14420,20 @@ pub mod tests {
         state.message_live = Some((message, Instant::now()));
         assert_eq!(timers_up(&show, &state, None), HashSet::from([state.timers[0].id]));
         assert!(drawn(&mut state).0, "on a screen, it is in the bar");
+        // Its box on a slide counts as up until it has left the slide after its zero.
+        let id = state.timers[0].id;
+        state.message_live = None;
+        let mut song = sp_model::parse_song_text("Welcome", "Words\n");
+        let mut slide = song.slide(0).expect("a slide").1.clone();
+        slide.objects[0].link =
+            Some(sp_model::TextLink::Timer { id: Some(id), format: sp_model::TimerFormat::Automatic });
+        song.groups[0].slides[0] = slide.clone();
+        let mut show = Show::new(vec![std::sync::Arc::new(song)]);
+        show.apply(sp_engine::Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
+        assert_eq!(timers_up(&show, &state, None), HashSet::from([id]));
+        let (since, gone) = (Instant::now(), HashSet::from([id]));
+        state.slide_up = Some(crate::timers::SlideUp { slide: slide.id, since, gone });
+        assert!(timers_up(&show, &state, None).is_empty());
     }
 
     #[test]

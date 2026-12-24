@@ -342,6 +342,8 @@
   "control.plan.timer.no_days": "Der Timer {timer} zählt an keinem Tag mehr von selbst.",
   "control.plan.timer.overrun_on": "Der Timer {timer} zählt nach seinem Ende weiter.",
   "control.plan.timer.overrun_off": "Der Timer {timer} hält an seinem Ende an.",
+  "control.plan.timer.clear_on": "Was den Timer {timer} zeigt, verlässt die Bildschirme, nachdem er null erreicht hat.",
+  "control.plan.timer.clear_off": "Was den Timer {timer} zeigt, bleibt nach null auf den Bildschirmen.",
   "control.plan.timer.rename": "Den Timer {timer} in {name} umbenennen.",
   "control.plan.timer.delete": "Den Timer {timer} löschen.",
   "control.plan.timer.counts_down": "Er zählt von {time} herunter.",

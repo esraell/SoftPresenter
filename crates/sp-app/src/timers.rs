@@ -7,7 +7,7 @@
 //! worked out as for any countdown to a time of day, here and on the pages. Nothing is put on a
 //! screen by it, and while it is on none, nobody is woken each second for it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use jiff::civil::{Date, DateTime, Weekday};
@@ -147,6 +147,10 @@ pub struct Timer {
     /// only counts when it is started, and for every other kind.
     #[serde(default, skip_serializing_if = "Days::is_empty")]
     pub days: Days,
+    /// What shows this countdown on the screens is taken off after it reaches zero ([`AtZero`]).
+    /// It does nothing for a count up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_after_zero: bool,
     /// Running or not, and the time counted so far. Not kept between runs.
     #[serde(skip)]
     pub run: Run,
@@ -178,6 +182,7 @@ impl Timer {
             kind: Kind::Countdown { seconds: 5 * 60 },
             allow_overrun: false,
             days: Days::default(),
+            clear_after_zero: false,
             run: Run::default(),
         }
     }
@@ -190,6 +195,15 @@ impl Timer {
     /// only where it is asked for by name, and wakes nobody while it isn't shown.
     pub fn by_clock(&self) -> bool {
         self.running() && self.run.by_clock
+    }
+
+    /// Whether what shows it leaves the screens after it reaches zero.
+    pub fn clears(&self) -> bool {
+        self.clear_after_zero && self.is_countdown()
+    }
+
+    pub fn is_countdown(&self) -> bool {
+        !matches!(self.kind, Kind::Elapsed { .. })
     }
 
     /// The time counted at `now`.
@@ -434,6 +448,58 @@ impl Timer {
             ),
         }
     }
+}
+
+/// How long a countdown that clears after zero stands at 00:00 before what shows it leaves.
+const STANDS_AT_ZERO: Duration = Duration::from_secs(1);
+
+/// The countdowns that clear after zero, as the loop has seen them count: what tells something
+/// shown while one was counting, which leaves once it has reached zero, from what somebody put up
+/// after that, which stays.
+#[derive(Debug, Default)]
+pub struct AtZero(HashMap<Uuid, Count>);
+
+#[derive(Clone, Copy, Debug)]
+struct Count {
+    /// When it was last seen counting, with time left.
+    counting: Instant,
+    /// When it was first seen with none left after that.
+    zero: Option<Instant>,
+}
+
+impl AtZero {
+    /// Looks at the timers, on every pass of the loop. One that starts to count again, or is
+    /// given more time, is on its way to zero anew; one never seen counting reaches no zero.
+    pub fn look(&mut self, timers: &[Timer], now: Instant, seconds_into_day: u32) {
+        self.0.retain(|id, _| timers.iter().any(|timer| timer.id == *id && timer.clears()));
+        for timer in timers.iter().filter(|timer| timer.clears()) {
+            if timer.value(now, seconds_into_day) <= 0 {
+                if let Some(count) = self.0.get_mut(&timer.id) {
+                    count.zero.get_or_insert(now);
+                }
+            } else if timer.running() {
+                self.0.insert(timer.id, Count { counting: now, zero: None });
+            } else {
+                self.0.remove(&timer.id);
+            }
+        }
+    }
+
+    /// When something that shows this timer, up `since` then, leaves the screens; `None` while the
+    /// timer counts, and for what somebody put up after it reached zero.
+    pub fn leaves(&self, timer: Uuid, since: Instant) -> Option<Instant> {
+        let count = self.0.get(&timer).filter(|count| since <= count.counting)?;
+        Some(count.zero? + STANDS_AT_ZERO)
+    }
+}
+
+/// The slide on screen, since when somebody has it up, and the timers whose boxes have left it
+/// after their zero. Another slide, or this one put up again, starts without any.
+#[derive(Clone, Debug)]
+pub struct SlideUp {
+    pub slide: Uuid,
+    pub since: Instant,
+    pub gone: HashSet<Uuid>,
 }
 
 /// Has each countdown with days do what the clock says: on one of its days it counts by itself, if
@@ -979,6 +1045,94 @@ mod tests {
         timer.set_days(days("sunday"), nine);
         timer.set_kind(Kind::Countdown { seconds: 60 }, nine);
         assert!(timer.days.is_empty(), "only a time of day has days");
+    }
+
+    // Clear after zero.
+
+    /// What shows a countdown leaves a second after its zero, if it was up while it counted; what
+    /// is put up later stays, until the countdown has counted to zero once more.
+    #[test]
+    fn what_showed_a_countdown_leaves_a_second_after_zero_and_once_only() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut timer = Timer::new("Break".to_owned());
+        (timer.kind, timer.clear_after_zero) = (Kind::Countdown { seconds: 5 }, true);
+        timer.start(start);
+        let id = timer.id;
+        let (mut timers, mut zero) = ([timer], AtZero::default());
+        zero.look(&timers, at(4900), 0);
+        assert_eq!(zero.leaves(id, start), None, "still counting");
+        zero.look(&timers, at(5000), 0);
+        assert_eq!(zero.leaves(id, start), Some(at(6000)));
+        zero.look(&timers, at(5500), 0);
+        assert_eq!(zero.leaves(id, start), Some(at(6000)), "its zero stays where it was");
+        assert_eq!(zero.leaves(id, at(7000)), None, "shown again after zero");
+        // Started again from the beginning, it takes that off at its next zero.
+        timers[0].reset(0);
+        zero.look(&timers, at(8000), 0);
+        timers[0].start(at(8000));
+        zero.look(&timers, at(8000), 0);
+        assert_eq!(zero.leaves(id, at(7000)), None);
+        zero.look(&timers, at(13_000), 0);
+        assert_eq!(zero.leaves(id, at(7000)), Some(at(14_000)));
+    }
+
+    #[test]
+    fn one_that_wasnt_seen_counting_or_isnt_set_so_takes_nothing_off() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(9);
+        let kind = Kind::Countdown { seconds: 5 };
+        let clears = Timer { kind, clear_after_zero: true, ..Timer::new("Break".to_owned()) };
+        let up = Kind::Elapsed { start: 0, end: Some(5) };
+        for (mut timer, seen, why) in [
+            (Timer { clear_after_zero: false, ..clears.clone() }, true, "off, as at first"),
+            (Timer { kind: up, ..clears.clone() }, true, "a count up"),
+            (clears.clone(), false, "at zero before the setting was put on"),
+        ] {
+            timer.start(start);
+            let mut zero = AtZero::default();
+            if seen {
+                zero.look(std::slice::from_ref(&timer), start, 0);
+            }
+            zero.look(std::slice::from_ref(&timer), later, 0);
+            assert_eq!(zero.leaves(timer.id, start), None, "{why}");
+        }
+        // Stopped with time left, it reaches no zero.
+        let mut timer = clears;
+        timer.start(start);
+        let mut zero = AtZero::default();
+        zero.look(std::slice::from_ref(&timer), start, 0);
+        timer.stop(start + Duration::from_secs(1), 0);
+        zero.look(std::slice::from_ref(&timer), later, 0);
+        assert_eq!(zero.leaves(timer.id, start), None, "stopped");
+    }
+
+    /// A computer that slept past the time of a countdown to a time of day, and one with days that
+    /// slept past its whole day: what showed it leaves at the first look.
+    #[test]
+    fn a_zero_slept_through_counts() {
+        for woke in [at(20, 10, 30, 0), at(21, 9, 0, 0)] {
+            let start = Instant::now();
+            let later = start + Duration::from_secs(60);
+            let mut timers = [Timer { clear_after_zero: true, ..weekly("sunday") }];
+            let mut zero = AtZero::default();
+            for (now, clock) in [(start, at(20, 9, 0, 0)), (later, woke)] {
+                keep_days(&mut timers, now, || clock);
+                zero.look(&timers, now, crate::when::seconds_into_day(clock.time()));
+            }
+            assert_eq!(zero.leaves(timers[0].id, start), Some(later + STANDS_AT_ZERO), "{woke}");
+        }
+    }
+
+    /// Saved only where it is on, and read as off from a file without it.
+    #[test]
+    fn clear_after_zero_is_off_unless_it_is_put_on() {
+        let mut saved = serde_json::to_value(Timer::new("T".to_owned())).unwrap();
+        assert!(saved.get("clear_after_zero").is_none(), "{saved}");
+        assert!(!serde_json::from_value::<Timer>(saved.clone()).unwrap().clear_after_zero);
+        saved["clear_after_zero"] = serde_json::json!(true);
+        let timer: Timer = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&timer).unwrap(), saved);
     }
 
     /// Hours of counting on no screen wake the app once an hour and at midnight, not each second.

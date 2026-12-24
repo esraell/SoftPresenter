@@ -1959,6 +1959,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     layout that names it. A box set to the first timer running doesn't take it, and the bar
     along the top has it only while a screen shows it. Pressing Stop, then Start, makes it one
     that somebody started.
+  - **Clear after zero**, for a countdown, is off at first. With it on, what shows the countdown
+    leaves the screens by itself after it has stood at zero for a second: the message or the
+    prop with its time in it, or, on the slide on screen, the box that shows it, while the rest
+    of the slide stays. Nothing else is taken off, and only what was up while it counted: a
+    message, prop or slide shown after zero stays. The countdown itself isn't stopped or reset.
+    Its boxes in stage layouts, in a theme's own layout and on the Announcements layer stay.
+    (`sp timer set NAME clear on|off`.)
 - **Messages**: type words at the top of the tab and press Show or Return. The screens show
   them in a band over the slides until Take off. With a stage screen set up, choose Stage to
   send a note to the people on stage. Each place keeps its own words and both can show at once.

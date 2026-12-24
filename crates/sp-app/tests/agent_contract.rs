@@ -7339,18 +7339,18 @@ fn the_timer_message_macro_screen_and_bible_commands_answer_as_they_always_did()
         (&["timer", "set", "Countdown", "overrun", "off"], "The timer Countdown stops past its end."),
         (
             &["timer", "set", "Countdown", "overrun", "maybe"],
-            "usage: timer set NAME countdown M:SS | to HH:MM [on DAYS] | up [to M:SS] | days DAYS|off | overrun on|off | name NEW",
+            "usage: timer set NAME countdown M:SS | to HH:MM [on DAYS] | up [to M:SS] | days DAYS|off | overrun on|off | clear on|off | name NEW",
         ),
         (&["timer", "set", "Countdown", "name", "Clock"], "The timer Countdown is now called Clock."),
         (&["timer", "set", "Clock", "name", "Service"], "failed: There is a timer called Service already."),
         (&["timer", "set", "nosuch", "up"], "not_found: No timer called “nosuch”."),
         (
             &["timer", "set", "Clock"],
-            "usage: timer set NAME countdown M:SS | to HH:MM [on DAYS] | up [to M:SS] | days DAYS|off | overrun on|off | name NEW",
+            "usage: timer set NAME countdown M:SS | to HH:MM [on DAYS] | up [to M:SS] | days DAYS|off | overrun on|off | clear on|off | name NEW",
         ),
         (
             &["timer", "set"],
-            "usage: timer set NAME countdown M:SS | to HH:MM [on DAYS] | up [to M:SS] | days DAYS|off | overrun on|off | name NEW",
+            "usage: timer set NAME countdown M:SS | to HH:MM [on DAYS] | up [to M:SS] | days DAYS|off | overrun on|off | clear on|off | name NEW",
         ),
         (&["timer", "rename", "Clock", "to", "Walk-in"], "Renamed the timer Clock to Walk-in."),
         (&["timer", "rename", "Walk-in", "to", "Walk-in"], "Renamed the timer Walk-in to Walk-in."),

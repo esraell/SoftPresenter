@@ -70,6 +70,8 @@
   "dash.timer.pad.up": "Увеличить",
   "dash.timer.runs_over": "Идёт дальше",
   "dash.timer.runs_over.about": "Считает и после конца",
+  "dash.timer.clears": "Убрать после нуля",
+  "dash.timer.clears.about": "На нуле уходит с экранов",
   "dash.translation.from": "из VoxLive",
   "dash.translation.on_screen": "На экране"
 }

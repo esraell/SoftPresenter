@@ -342,6 +342,8 @@
   "control.plan.timer.no_days": "El temporizador {timer} ya no cuenta solo ningún día.",
   "control.plan.timer.overrun_on": "El temporizador {timer} sigue contando después de su final.",
   "control.plan.timer.overrun_off": "El temporizador {timer} se detiene al llegar a su final.",
+  "control.plan.timer.clear_on": "Lo que muestra el temporizador {timer} sale de las pantallas cuando llega a cero.",
+  "control.plan.timer.clear_off": "Lo que muestra el temporizador {timer} sigue en las pantallas después de cero.",
   "control.plan.timer.rename": "Cambiar el nombre del temporizador {timer} a {name}.",
   "control.plan.timer.delete": "Eliminar el temporizador {timer}.",
   "control.plan.timer.counts_down": "Cuenta atrás desde {time}.",

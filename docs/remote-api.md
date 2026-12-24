@@ -1778,7 +1778,7 @@ when it is only taken off, as with `clear`. `ends_at` can be null while the file
 false, the track playing plays again). `audio loop on|off` and `audio seek TIME` are open to
 the page like the rest of `audio`.
 
-**`timers`** — `[{"id", "name", "kind", "words", "description", "days", "overrun", "running",
+**`timers`** — `[{"id", "name", "kind", "words", "description", "days", "overrun", "clear_after_zero", "running",
 "by_itself", "counted_ms", "started_at", "held_seconds", "local_offset_seconds"}]`.
 `kind` is one of `{"type": "countdown", "seconds": 300}`, `{"type": "countdown_to", "hour": 10,
 "minute": 30, "second": 0}` (a time of day, the computer's), `{"type": "elapsed", "start": 0,
@@ -1787,7 +1787,8 @@ A countdown to a time of day also has a localised `description` with the target 
 computer's 12- or 24-hour format. `days` are the days of the week it counts by itself on
 (`["sun", "wed"]`, `[]` for none), and `by_itself` is true while it runs only because it is one
 of them. It runs from the start of the day, stops when the day is over, and its time left is worked
-out like that of any countdown to a time of day.
+out like that of any countdown to a time of day. `clear_after_zero` is true for a countdown whose
+message, prop or slide box leaves the screens after it reaches zero.
 
 **`values`**: the live values set up on the computer, as the `values` field of `sp status
 --json` gives them. The part is the array itself, so a change carrying it is

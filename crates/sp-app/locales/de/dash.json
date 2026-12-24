@@ -70,6 +70,8 @@
   "dash.timer.pad.up": "Erhöhen",
   "dash.timer.runs_over": "Überziehen",
   "dash.timer.runs_over.about": "Zählt nach dem Ende weiter",
+  "dash.timer.clears": "Nach null ausblenden",
+  "dash.timer.clears.about": "Verlässt bei null die Bildschirme",
   "dash.translation.from": "von VoxLive",
   "dash.translation.on_screen": "Live"
 }

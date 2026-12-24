@@ -174,7 +174,7 @@ feature, but no church on Windows can use the app without them.
 - **Adding or taking time off a running timer.** "Five more minutes" for the preacher. (started: start, stop and reset) · S · Medium
 - **Clock formats and timer colours.** 12- or 24-hour and date formats for the clock, and colour changes as time runs out (red at zero on stage). · S–M · Medium
 - **Message requests from a web page.** Someone on the network asks for a message, and the operator approves it. · M · Low
-- **Messages styled by a theme, with their own transition, and taken off when a timer ends.** (started: five built-in styles; taken off by hand or after a number of seconds) · S–M · Low
+- **Messages styled by a theme, with their own transition.** (started: five built-in styles) · S–M · Low
 - **Timers from a playlist header.** Reaching a header starts, stops or resets a timer. (started: headers have a name only) · S · Low
 - **Prop collections and prop transitions.** Collections are S, transitions M. (started: one flat list, with a time for each prop to clear itself) · S–M · Low
 - **A polished, dependable macro editor.** Editing a macro's steps should be clear and quick, and a macro should be able to do and trigger whatever a service needs. · M · High

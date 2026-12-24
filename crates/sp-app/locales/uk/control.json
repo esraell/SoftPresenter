@@ -342,6 +342,8 @@
   "control.plan.timer.no_days": "Таймер «{timer}» більше не рахує сам у жоден день.",
   "control.plan.timer.overrun_on": "Таймер «{timer}» продовжує рахувати після кінця.",
   "control.plan.timer.overrun_off": "Таймер «{timer}» зупиняється в кінці.",
+  "control.plan.timer.clear_on": "Те, що показує таймер «{timer}», зникне з екранів, коли він дійде до нуля.",
+  "control.plan.timer.clear_off": "Те, що показує таймер «{timer}», залишиться на екранах і після нуля.",
   "control.plan.timer.rename": "Перейменувати таймер «{timer}» на «{name}».",
   "control.plan.timer.delete": "Видалити таймер «{timer}».",
   "control.plan.timer.counts_down": "Він рахує вниз від {time}.",

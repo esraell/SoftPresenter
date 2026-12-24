@@ -238,6 +238,7 @@
   "quickhelp.tools.timer.kind": "Wie dieser Timer zählt: Countdown einer Dauer, Countdown bis zu einer Uhrzeit oder Hochzählen.",
   "quickhelp.tools.timer.name": "Der Name dieses Timers, wie Nachrichten und die Bühne ihn verwenden.",
   "quickhelp.tools.timer.overrun": "Nach dem Ende weiterzählen, damit man sieht, um wie viel überzogen wurde.",
+  "quickhelp.tools.timer.clears": "Bei null verschwindet die Nachricht oder die Grafik mit diesem Countdown von den Bildschirmen, auf einer Folie nur sein Feld.",
   "quickhelp.tools.timer.time": "Die Zeit in Minuten und Sekunden oder eine Uhrzeit.",
   "quickhelp.tools.timer.days": "Die Tage, an denen dieser Countdown jede Woche von selbst zählt. Auf einen Bildschirm kommt er nur, wenn ihn jemand zeigt.",
   "quickhelp.tools.timer.period": "Wähle für die Zielzeit AM oder PM.",

@@ -1003,6 +1003,10 @@ pub struct HomeState {
     pub message_name_focus: bool,
     /// The message showing over the slides, and since when.
     pub message_live: Option<(crate::messages::Message, std::time::Instant)>,
+    /// What takes a countdown's message, prop or slide box off after its zero, for the countdowns
+    /// set so.
+    pub at_zero: crate::timers::AtZero,
+    pub slide_up: Option<crate::timers::SlideUp>,
     /// The note for the people on stage, and whether it is showing on the stage screens.
     pub stage_message: String,
     pub stage_message_live: bool,
@@ -3434,6 +3438,8 @@ impl Default for HomeState {
             stage_message_draft: None,
             message_name_focus: false,
             message_live: None,
+            at_zero: Default::default(),
+            slide_up: None,
             stage_message: String::new(),
             stage_message_live: false,
             stage_on: true,

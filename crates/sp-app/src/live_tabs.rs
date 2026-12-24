@@ -524,12 +524,13 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         if let Some(Some(action)) = kit::context_menu(&head, timer_menu) {
             asked = Some((index, action));
         }
-        if let Some(TimerSettings { kind, days, overrun, renamed }) = shown.fold {
+        if let Some(TimerSettings { kind, days, overrun, clears, renamed }) = shown.fold {
             let timer = &mut state.timers[index];
-            if kind != timer.kind || days != timer.days || overrun != timer.allow_overrun {
+            let switches = (overrun, clears) != (timer.allow_overrun, timer.clear_after_zero);
+            if kind != timer.kind || days != timer.days || switches {
                 timer.set_kind(kind, day);
                 timer.set_days(days, day);
-                timer.allow_overrun = overrun;
+                (timer.allow_overrun, timer.clear_after_zero) = (overrun, clears);
                 state.timers_changed = true;
                 ui.ctx().request_repaint();
             }
@@ -564,6 +565,7 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
             copy.kind = source.kind;
             copy.set_days(source.days, day);
             copy.allow_overrun = source.allow_overrun;
+            copy.clear_after_zero = source.clear_after_zero;
             copy.reset(day);
             state.timers.insert(index + 1, copy);
             state.timers_changed = true;
@@ -679,6 +681,7 @@ struct TimerSettings {
     kind: timers::Kind,
     days: timers::Days,
     overrun: bool,
+    clears: bool,
     renamed: Option<String>,
 }
 
@@ -764,7 +767,31 @@ fn timer_settings(ui: &mut egui::Ui, timer: &Timer, form: &crate::clock::TimeFor
     for key in keys {
         key.hint(t("quickhelp.tools.timer.overrun", "Go on counting past the end, so a running-over shows."));
     }
-    TimerSettings { kind, days, overrun: overrun.unwrap_or(timer.allow_overrun), renamed }
+    let clears = if matches!(kind, Kind::Elapsed { .. }) {
+        None
+    } else {
+        let (keys, clears) = kit::fold_switch(
+            ui,
+            id.with("clears"),
+            t("dash.timer.clears", "Clear after zero"),
+            t("dash.timer.clears.about", "Leaves the screens at zero"),
+            timer.clear_after_zero,
+        );
+        for key in keys {
+            key.hint(t(
+                "quickhelp.tools.timer.clears",
+                "At zero, take off the message or prop that shows this countdown, or its box on a slide.",
+            ));
+        }
+        clears
+    };
+    TimerSettings {
+        kind,
+        days,
+        overrun: overrun.unwrap_or(timer.allow_overrun),
+        clears: clears.unwrap_or(timer.clear_after_zero),
+        renamed,
+    }
 }
 
 /// The days of the week a countdown to a time of day counts by itself on: a field that says them
@@ -3928,11 +3955,31 @@ mod tests {
         assert_eq!(state.timers[0].days.in_english(), "Wednesday");
     }
 
+    /// The switch Clear after zero is on a countdown's card, off at first, and not on a count up's.
+    #[test]
+    fn a_countdowns_card_has_clear_after_zero() {
+        let (ctx, show, mut state) = (egui::Context::default(), show(), HomeState::default());
+        let timer = Timer::new("Break".to_owned());
+        let on = egui::Id::unique(("timer settings", timer.id)).with("clears").with("on");
+        state.timer_open = Some(timer.id);
+        state.timers.push(timer);
+        let says = |texts: &[(String, Rect)]| texts.iter().any(|(words, _)| words == "Clear after zero");
+        for _ in 0..20 {
+            frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        }
+        assert!(!state.timers[0].clear_after_zero);
+        click(&ctx, &show, &mut state, on, egui::Vec2::ZERO);
+        assert!(state.timers[0].clear_after_zero && state.timers_changed);
+        assert!(says(&frame(&ctx, &show, &mut state, vec![], next(&ctx))));
+        state.timers[0].kind = timers::Kind::Elapsed { start: 0, end: None };
+        assert!(!says(&frame(&ctx, &show, &mut state, vec![], next(&ctx))));
+    }
+
     #[test]
     fn duplicating_a_timer_places_a_stopped_copy_after_it() {
         let (ctx, show, mut state) = (egui::Context::default(), show(), HomeState::default());
         let mut sermon = Timer::new("Sermon".to_owned());
-        sermon.allow_overrun = true;
+        (sermon.allow_overrun, sermon.clear_after_zero) = (true, true);
         sermon.start(Instant::now() - Duration::from_secs(20));
         let id = sermon.id;
         state.timers = vec![sermon, Timer::new("Walk-in".to_owned())];
@@ -3945,7 +3992,7 @@ mod tests {
         assert!(state.timers[0].running());
         assert_ne!(copy.id, id);
         assert_eq!(copy.kind, state.timers[0].kind);
-        assert!(copy.allow_overrun);
+        assert!(copy.allow_overrun && copy.clear_after_zero);
         assert!(!copy.running());
         assert_eq!(copy.text(Instant::now(), 0), "00:05:00");
         assert!(state.timers_changed);

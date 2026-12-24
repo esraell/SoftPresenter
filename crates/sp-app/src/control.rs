@@ -2822,6 +2822,8 @@ Layers and controls
                                (30 alone is 30 minutes; DAYS as sunday or sun,wed: on them a
                                countdown to a time of day counts by itself, each week)
   timer set NAME countdown …|to …|up … | days DAYS|off | overrun on|off | name NEW
+  timer set NAME clear on|off  on: the message or prop that shows the countdown, or its box on a
+                               slide, leaves the screens after zero
   timer rename OLD to NEW
   timer delete NAME
   values | value list
@@ -4943,6 +4945,7 @@ impl crate::App {
                     "days": timer.days,
                     "running": timer.running(),
                     "by_itself": timer.by_clock(),
+                    "clear_after_zero": timer.clears(),
                     "shows": timer.text(now, day),
                 })
             })

@@ -971,6 +971,7 @@ impl crate::App {
                     "description": countdown_to.then(|| timer.describe(form)),
                     "days": timer.days,
                     "overrun": timer.allow_overrun,
+                    "clear_after_zero": timer.clears(),
                     "running": running,
                     "by_itself": timer.by_clock(),
                     "counted_ms": timer.run.banked.as_millis() as u64,

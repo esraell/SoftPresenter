@@ -238,6 +238,7 @@
   "quickhelp.tools.timer.kind": "Cómo cuenta este temporizador: atrás desde un tiempo, atrás hasta una hora del día o hacia arriba.",
   "quickhelp.tools.timer.name": "El nombre de este temporizador, tal como lo usan los mensajes y el escenario.",
   "quickhelp.tools.timer.overrun": "Seguir contando después del final, para que se vea cuánto se ha pasado del tiempo.",
+  "quickhelp.tools.timer.clears": "Al llegar a cero, quita el mensaje o el gráfico que muestra esta cuenta atrás, o su cuadro en una diapositiva.",
   "quickhelp.tools.timer.time": "El tiempo, en minutos y segundos, o una hora del día.",
   "quickhelp.tools.timer.days": "Los días en que esta cuenta atrás cuenta sola, cada semana. Solo sale en una pantalla cuando alguien la muestra.",
   "quickhelp.tools.timer.period": "Elige si la hora de destino es a. m. o p. m.",

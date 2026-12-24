@@ -1140,7 +1140,7 @@ fn all_filled() -> Vec<(&'static str, Value)> {
     .unwrap();
     let timer: crate::timers::Timer = serde_json::from_value(json!({
         "id": id(9), "name": "Service", "kind": {"type": "countdown_to", "hour": 10, "minute": 0, "second": 0},
-        "days": ["sun", "wed"],
+        "days": ["sun", "wed"], "clear_after_zero": true,
     }))
     .unwrap();
     let read = |text: String| serde_json::from_str(&text).unwrap();
