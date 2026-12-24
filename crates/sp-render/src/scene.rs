@@ -7,7 +7,7 @@ use vello::kurbo::{Affine, BezPath, CircleSegment, Ellipse, Join, Rect, RoundedR
 use vello::peniko::{Color, Fill, Mix};
 use vello::{Glyph, Scene};
 
-use crate::{Fonts, Picture};
+use crate::{Fonts, LoneMedia, Picture};
 
 /// The colour a span gives its words, carried through the text layout as its brush; none where
 /// the words are the box's own colour (or gradient).
@@ -227,7 +227,8 @@ pub struct UnderOf {
     backdrop_picture: Option<(u64, ImageFit)>,
     /// The theme's colour, where it is drawn under the media.
     colour: Option<Rgba>,
-    ndi: Option<String>,
+    /// The live input that is the media, and how it is fitted.
+    ndi: Option<(String, ImageFit)>,
     /// The media's picture, by the name of its pixels (a moving picture keeps one name), and
     /// how it is fitted.
     media: Option<(u64, ImageFit)>,
@@ -267,12 +268,90 @@ impl UnderOf {
         let bare = plain_black(self.backdrop) || self.backdrop.is_some_and(|colour| colour.a == 0);
         (bare || (hides && whole)) && (hides || (self.backdrop_picture.is_none() && plain_black(self.colour)))
     }
+
+    /// Where the media goes and the one colour under and beside it, when the lower part is no
+    /// more than that: a picture of `size` pixels, placed whole, on whole pixels, over one flat
+    /// colour. [`MediaPass`](crate::MediaPass) then draws it with no renderer. `None` for any other
+    /// lower part: media that hangs over the slide's edges and is cut there, two colours that both
+    /// show, a picture under it. A live input's picture and a video may have clear parts, so what is
+    /// under them counts even where they cover everything (unlike for [`UnderOf::media_alone`]).
+    pub fn lone_media(&self, size: (u32, u32)) -> Option<LoneMedia> {
+        if self.theme_picture.is_some() || self.waiting.is_some() || size.0 == 0 || size.1 == 0 {
+            return None;
+        }
+        if self.backdrop_picture.is_some() {
+            return None;
+        }
+        let fit = self.ndi.as_ref().map(|(_, fit)| *fit).or(self.media.map(|(_, fit)| fit))?;
+        let (target_w, target_h) = self.size;
+        let slide = self.placement.slide_area(target_w, target_h);
+        let (area, edges) = match self.placement.background_area(size, fit, target_w, target_h) {
+            Some(area) => (area, self.placement.screen_area(target_w, target_h)),
+            None => (fitted(slide, size, fit), slide),
+        };
+        let place = whole_pixels(area)?;
+        // (Cut nowhere: the place is inside both the target and what the media is cut to.)
+        let (all, inside) = (whole_pixels((0.0, 0.0, f64::from(target_w), f64::from(target_h)))?, whole_pixels(edges));
+        let holds = |out: [u32; 4]| {
+            place[0] >= out[0]
+                && place[1] >= out[1]
+                && place[0] + place[2] <= out[0] + out[2]
+                && place[1] + place[3] <= out[1] + out[3]
+        };
+        if !holds(all) || !(inside.is_some_and(holds) || covers(edges, self.size)) {
+            return None;
+        }
+        let under = self.backdrop.unwrap_or(Rgba::BLACK);
+        let base = match self.colour {
+            // The theme's colour fills the slide: over all of the target, or like what is beside it.
+            Some(colour) if colour == under || (colour.a == 255 && covers(slide, self.size)) => colour,
+            Some(_) => return None,
+            None => under,
+        };
+        (base.a == 255).then_some(LoneMedia { place, base })
+    }
+}
+
+/// Whether an area covers a whole target.
+fn covers((x, y, w, h): Area, size: (u32, u32)) -> bool {
+    x <= NEARLY && y <= NEARLY && x + w >= f64::from(size.0) - NEARLY && y + h >= f64::from(size.1) - NEARLY
+}
+
+/// How far from a whole pixel an edge may be and still be on it: a level's worth of the pixel
+/// beside it is about four thousandths.
+const NEARLY: f64 = 0.002;
+
+/// An area whose edges are all on whole pixels, none of them left of or above the first.
+fn whole_pixels((x, y, w, h): Area) -> Option<[u32; 4]> {
+    let whole = |edge: f64| {
+        let near = edge.round();
+        ((edge - near).abs() <= NEARLY && near >= 0.0 && near <= f64::from(u32::MAX)).then_some(near as u32)
+    };
+    let (left, top, right, bottom) = (whole(x)?, whole(y)?, whole(x + w)?, whole(y + h)?);
+    (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
+}
+
+/// Where a picture goes on the slide, which is at `slide` on the target ([`draw_fitted`]).
+fn fitted(slide: Area, size: (u32, u32), fit: ImageFit) -> Area {
+    let shape = (f64::from(size.0), f64::from(size.1));
+    match fit {
+        ImageFit::Fill => cover(slide, shape, (Keep::Middle, Keep::Middle)),
+        ImageFit::Fit => inside(slide, shape),
+        ImageFit::Stretch => slide,
+    }
+}
+
+/// The newest picture of the live input that is these layers' media, while it is shown at full
+/// strength: one that fades out, or back in, is the renderer's to draw.
+pub fn input_behind(layers: &Layers) -> Option<Picture> {
+    let shown = crate::pictures::ndi_shown(layers.ndi_media?);
+    shown.picture.filter(|_| shown.visible >= 1.0)
 }
 
 /// What [`build_under`] draws these layers' lower part from.
 pub fn under_of(layers: &Layers, theme: &Theme, target_w: u32, target_h: u32) -> UnderOf {
     let themed = themed_slide(layers, theme).is_some();
-    let ndi = layers.ndi_media.map(str::to_owned);
+    let ndi = layers.ndi_media.map(|source| (source.to_owned(), layers.media_fit));
     // (The NDI media takes the place of both pictures.)
     let media = layers.media.filter(|_| ndi.is_none()).map(|picture| (picture.image.data.id(), layers.media_fit));
     let theme_picture = theme.background_picture.clone().filter(|_| themed && ndi.is_none() && layers.media.is_none());
@@ -2895,7 +2974,7 @@ mod tests {
                 assert_eq!(other.alone_under(fit), alone, "{other:?}");
             }
             // An NDI picture as the media is not media alone; a video that starts takes its place.
-            let camera = UnderOf { ndi: Some("camera".to_owned()), ..plain.clone() };
+            let camera = UnderOf { ndi: Some(("camera".to_owned(), fit)), ..plain.clone() };
             assert_eq!(camera.media_alone(), None);
             assert!(camera.alone_under(fit));
             // A see-through screen's clear backdrop is nothing drawn, wider than the slide or not.
@@ -3313,6 +3392,74 @@ mod tests {
         assert_ne!(of(Placing::Fill(Keep::Start), None), of(Placing::Fill(Keep::Middle), None));
         assert_eq!(whole.media_alone(), None, "the screen's grey is beside it");
         assert_eq!(of(Placing::Fill(Keep::Middle), None).media_alone(), Some(ImageFit::Fill));
+    }
+
+    /// A lone picture has a place on whole pixels, inside the target and cut nowhere, over one
+    /// flat colour; anything else under a slide is the renderer's to draw. It may be clear in
+    /// places, so what is under it counts even where it covers everything.
+    #[test]
+    fn media_is_drawn_without_the_renderer_only_where_it_is_one_whole_picture_on_one_colour() {
+        let black = Rgba::BLACK;
+        let red = Rgba { r: 200, ..black };
+        let none = UnderOf {
+            size: (1920, 1080),
+            backdrop: None,
+            backdrop_picture: None,
+            colour: None,
+            ndi: None,
+            media: None,
+            theme_picture: None,
+            waiting: None,
+            placement: Placement::default(),
+        };
+        assert_eq!(none.lone_media((1920, 1080)), None, "no media");
+        let input = |fit| UnderOf { ndi: Some(("camera".to_owned(), fit)), ..none.clone() };
+        let video = |fit| UnderOf { media: Some((7, fit)), ..none.clone() };
+        let all = [0, 0, 1920, 1080];
+        for of in [input(ImageFit::Fill), video(ImageFit::Fill)] {
+            let at = |of: &UnderOf, size| of.lone_media(size).map(|lone| (lone.place, lone.base));
+            assert_eq!(at(&of, (1920, 1080)), Some((all, black)));
+            assert_eq!(at(&of, (1280, 720)), Some((all, black)), "made larger");
+            assert_eq!(at(&of, (3840, 2160)), Some((all, black)), "made smaller");
+            assert_eq!(at(&of, (1440, 1080)), None, "cut at the top and bottom");
+            assert_eq!(at(&of, (0, 0)), None);
+            // A target of another shape: beside the slide it is black, or the Backdrop's colour.
+            let wide = UnderOf { size: (2560, 1080), ..of.clone() };
+            assert_eq!(at(&wide, (1920, 1080)), Some(([320, 0, 1920, 1080], black)));
+            let on_red = UnderOf { backdrop: Some(red), ..wide.clone() };
+            assert_eq!(at(&on_red, (1920, 1080)), Some(([320, 0, 1920, 1080], red)));
+            // The slide's edges between two pixels: the renderer softens them.
+            assert_eq!(at(&UnderOf { size: (1366, 768), ..of.clone() }, (1920, 1080)), None);
+            // The theme's colour fills the slide, which is all of this target and not of a wider one.
+            let themed = UnderOf { colour: Some(red), ..wide.clone() };
+            assert_eq!(at(&themed, (1920, 1080)), None, "two colours, or a colour beside black");
+            assert_eq!(at(&UnderOf { colour: Some(black), ..wide.clone() }, (1920, 1080)).map(|at| at.1), Some(black));
+            let waiting = UnderOf { waiting: Some(1), ..of.clone() };
+            assert_eq!(at(&waiting, (1920, 1080)), None);
+            // A wall the slide fills, a picture of the wall's own shape, and one that is cut there.
+            let fill = Placement { placing: Placing::Fill(Keep::Middle), screen: None };
+            let wall = UnderOf { size: (1920, 384), placement: fill, ..of.clone() };
+            assert_eq!(at(&wall, (1920, 384)), Some(([0, 0, 1920, 384], black)));
+            assert_eq!(at(&wall, (1920, 1080)), None);
+        }
+        for of in [input(ImageFit::Fit), video(ImageFit::Fit)] {
+            let red_slide = UnderOf { colour: Some(red), ..of.clone() };
+            let pillars = LoneMedia { place: [240, 0, 1440, 1080], base: black };
+            assert_eq!(of.lone_media((1440, 1080)), Some(pillars));
+            assert_eq!(red_slide.lone_media((1440, 1080)), Some(LoneMedia { base: red, ..pillars }));
+            let pictured = UnderOf { backdrop_picture: Some((3, ImageFit::Fill)), ..of };
+            assert_eq!(pictured.lone_media((1440, 1080)), None);
+        }
+        for of in [input(ImageFit::Stretch), video(ImageFit::Stretch)] {
+            assert_eq!(of.lone_media((500, 500)).map(|lone| lone.place), Some(all));
+            let pictured = UnderOf { backdrop_picture: Some((3, ImageFit::Fill)), ..of.clone() };
+            assert_eq!(pictured.lone_media((500, 500)), None, "it may show through");
+            let on_red = UnderOf { backdrop: Some(red), ..of };
+            assert_eq!(on_red.lone_media((500, 500)), Some(LoneMedia { place: all, base: red }));
+        }
+        let clear = Rgba { a: 0, ..black };
+        let see_through = UnderOf { backdrop: Some(clear), ..input(ImageFit::Fill) };
+        assert_eq!(see_through.lone_media((1920, 1080)), None, "nothing solid under it");
     }
 
     #[test]

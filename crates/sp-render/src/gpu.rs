@@ -140,6 +140,17 @@ impl MovingTexture {
     }
 }
 
+/// Where the pixels of a picture are, for a pass that draws it without the renderer
+/// ([`Painter::behind`]).
+pub(crate) enum Behind {
+    /// In this texture on the device asked about, as last sent.
+    Texture(wgpu::Texture),
+    /// In the picture itself ([`Picture::pixels`]).
+    Memory,
+    /// Only in another device's texture, or kept on the processor's side and not sent.
+    Elsewhere,
+}
+
 /// The processor's painter of a [`Painter`], and how it has gone.
 struct OnProcessor {
     painter: crate::ProcessorPainter,
@@ -395,6 +406,9 @@ pub struct MovingPicture {
 /// A moving picture's texture kept by the painter, with what says whether it can be let go.
 struct KeptMoving {
     image: ImageData,
+    /// The texture its pixels are sent into, for a pass that draws from it without the renderer
+    /// ([`Painter::behind`]).
+    texture: MovingTexture,
     held: Weak<()>,
     /// True once the GPU renderer has painted it and keeps a copy of `image` too.
     painted: bool,
@@ -782,6 +796,26 @@ impl Painter {
         made_here.chain(frames).collect()
     }
 
+    /// Where a picture's pixels are: a [`MovingPicture`] of this painter's or a video's picture
+    /// shared by the painters ([`Painter::picture_from_planes`]) has them in a texture, and its
+    /// own are clear; any other picture has them itself.
+    pub(crate) fn behind(&self, device: &wgpu::Device, picture: &Picture) -> Behind {
+        let name = picture.image.data.id();
+        if let Some(kept) = self.moving.iter().find(|kept| kept.image.data.id() == name) {
+            return match kept.texture.made() {
+                Some(texture) if kept.pixels.is_none() => Behind::Texture(texture.clone()),
+                _ => Behind::Elsewhere,
+            };
+        }
+        let Some(textures) = FRAME_TEXTURES.get() else { return Behind::Memory };
+        let Ok(textures) = crate::pictures::timed_lock(textures) else { return Behind::Elsewhere };
+        match textures.get(&name) {
+            None => Behind::Memory,
+            Some((owner, texture, _)) if owner == device => Behind::Texture(texture.clone()),
+            Some(_) => Behind::Elsewhere,
+        }
+    }
+
     /// A moving picture's pixels have changed: `pixels` are the new ones as the processor's
     /// painter draws them, if they are kept on its side.
     fn moved(&mut self, image: &ImageData, pixels: Option<Arc<vello_cpu::Pixmap>>) {
@@ -994,6 +1028,7 @@ impl Painter {
         self.changes += 1;
         self.moving.push(KeptMoving {
             image: image.clone(),
+            texture: texture.clone(),
             held: Arc::downgrade(&held),
             painted: false,
             version: self.changes,
@@ -2194,6 +2229,7 @@ mod tests {
                 width: 1,
                 height: 1,
             },
+            texture: MovingTexture::later(1, 1),
             held: Weak::new(),
             painted: false,
             version: 0,
