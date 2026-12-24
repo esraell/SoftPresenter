@@ -21,6 +21,8 @@
 #                                 with the package, and the app adds no sp of its own
 #   /usr/share/                   the menu entry, the icons, the AppStream file, the manual page,
 #                                 and in doc/softpresenter the licences (copyright) and changelog
+#   /usr/lib/udev/rules.d/        the rule that lets the person signed in at the screen open a
+#                                 Stream Deck (packaging/linux/udev), in effect at once
 #   apt's source and its key      /etc/apt/sources.list.d/softpresenter.sources, written as the
 #                                 package installs and removed with it, and
 #                                 /usr/share/keyrings/softpresenter.gpg (scripts/linux-deb-apt.sh):
@@ -256,6 +258,11 @@ MANUAL
 gzip -9n <"$out/softpresenter.1" >"$share/man/man1/softpresenter.1.gz"
 ln -s softpresenter.1.gz "$share/man/man1/sp.1.gz"
 
+# The rule that lets whoever is signed in at the screen open a Stream Deck. Its number has to stay
+# below systemd's 73-seat-late.rules, which acts on the tag it sets.
+mkdir -p "$root/usr/lib/udev/rules.d"
+install -m 0644 packaging/linux/udev/70-softpresenter-streamdeck.rules "$root/usr/lib/udev/rules.d/"
+
 # The licences of everything in the package, in the machine-readable form, and the notices
 # that go with them. Licences Debian keeps in /usr/share/common-licenses are named, not copied.
 ffmpeg_version=$(cat target/ffmpeg-linux/VERSION)
@@ -422,7 +429,7 @@ chmod 0755 "$lib/softpresenter" "$lib/softpresenter-mirror" "$lib/ffmpeg" "$lib/
 
 # The repository's key, and the scripts that add its source as the package installs and take it
 # off as it goes, so that installing this .deb once brings every later version with the system's
-# updates. The address is set in scripts/linux-deb-apt.sh.
+# updates; the first also puts the Stream Deck's rule in effect. The address is set in scripts/linux-deb-apt.sh.
 scripts/linux-deb-apt.sh "$root" "$arch"
 
 # Depends: what the programs are linked against (dpkg-shlibdeps reads that from them; it wants
