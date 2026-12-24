@@ -104,7 +104,6 @@ pub(super) struct ChipRun {
     pub(super) slot: Arc<Mutex<Slot>>,
     pub(super) pace: Arc<crate::pace::Pace>,
     pub(super) first: Arc<OnceLock<Instant>>,
-    pub(super) picture_out: Arc<AtomicBool>,
     pub(super) heard_after: Option<Duration>,
     pub(super) sound_drives: bool,
     pub(super) from: f64,
@@ -358,7 +357,7 @@ impl Pictures {
             // Begun past its last picture, or in it, it is at its end, as if it had played there:
             // what is left of its sound, and its time, go on.
             End::Past if later && !looping => {
-                self.run.picture_out.store(true, Ordering::Release);
+                clock.picture_is_out();
                 if !self.run.sound_drives {
                     clock.start();
                 }
@@ -612,7 +611,7 @@ impl Pictures {
                 feeder.keeps_up.put_out(replaced);
             }
             if shown == 1 {
-                run.picture_out.store(true, Ordering::Release);
+                run.clock.picture_is_out();
             }
             let _ = run.first.set(Instant::now());
         }
@@ -1125,6 +1124,100 @@ mod tests {
         }
         fn ended(&self) -> bool {
             self.finished
+        }
+    }
+
+    /// A decoder that gives a small picture for each unit.
+    #[derive(Default)]
+    struct Gives {
+        times: std::collections::VecDeque<i64>,
+        finished: bool,
+    }
+
+    struct Grey(Vec<u8>);
+
+    impl crate::LentRoom for Grey {
+        fn bytes(&self) -> &[u8] {
+            &self.0
+        }
+        fn bytes_mut(&mut self) -> &mut [u8] {
+            &mut self.0
+        }
+        fn number(&self) -> usize {
+            0
+        }
+    }
+
+    impl crate::ChipDecoder for Gives {
+        fn feed(&mut self, _unit: &[u8], micros: i64) -> std::io::Result<bool> {
+            self.times.push_back(micros);
+            Ok(true)
+        }
+        fn finish(&mut self) -> std::io::Result<()> {
+            self.finished = true;
+            Ok(())
+        }
+        fn wait(&mut self, most: Duration) -> std::io::Result<()> {
+            std::thread::sleep(most);
+            Ok(())
+        }
+        fn picture(&mut self) -> std::io::Result<Option<crate::ChipPicture>> {
+            let Some(micros) = self.times.pop_front() else { return Ok(None) };
+            let room = Box::new(Grey(vec![128; crate::Planes::bytes(64, 36)]));
+            Ok(Some(crate::ChipPicture { room, micros, width: 64, height: 36, chroma_at: 64 * 36, packed: false }))
+        }
+        fn ended(&self) -> bool {
+            self.finished && self.times.is_empty()
+        }
+        fn again(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// While the system opens another sound output nobody takes a video's sound: its pictures go
+    /// on without it after a second here too, begun at its start and past its last picture.
+    #[test]
+    fn a_start_on_the_computers_own_decoder_does_not_wait_for_the_sound_for_ever() {
+        for (from, left) in [(0.0, None), (5.0, Some(0.05))] {
+            let run = ChipRun {
+                hardware_failed: Arc::default(),
+                refused: Arc::default(),
+                stop: Arc::default(),
+                ended: Arc::default(),
+                ran_out: Arc::default(),
+                clock: Arc::default(),
+                slot: Arc::default(),
+                pace: Arc::default(),
+                first: Arc::default(),
+                heard_after: None,
+                sound_drives: true,
+                from,
+                later: from > 0.0,
+                left,
+                start: 0.0,
+                limit: None,
+                looping: false,
+                fps: 30.0,
+                colours: Colours { matrix: crate::Matrix::Bt709, full_range: false },
+                own: Own::H264,
+                kept: Arc::new(Mutex::new(Some(Box::new(Gives::default())))),
+            };
+            let (stop, ended, clock) = (run.stop.clone(), run.ended.clone(), run.clock.clone());
+            let (send, units) = sync_channel(3);
+            for n in 0..3 {
+                let millis = (OFFSET * 1000.0) as i64 + n * 33;
+                send.send(Ok(Unit { millis, ..unit_of(&[SMALL, PICTURE_SET, KEY]) })).unwrap();
+            }
+            drop(send);
+            let began = Instant::now();
+            let pictures = std::thread::spawn(move || Pictures { run }.go(units));
+            while !pictures.is_finished() && began.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            stop.store(true, Ordering::Relaxed);
+            pictures.join().unwrap();
+            assert!(ended.load(Ordering::Relaxed), "begun at {from} s, the pictures stand still for good");
+            assert!(clock.has_picture() && clock.elapsed().is_some());
         }
     }
 
