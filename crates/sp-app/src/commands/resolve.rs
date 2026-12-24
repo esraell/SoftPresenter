@@ -394,6 +394,8 @@ fn tell_apart(group: &[&'static Spec], rest: &[String], typed: &[String]) -> Opt
                 "notices.answer-reports"
             } else if answered("agent:") {
                 "notices.answer-agent"
+            } else if answered("copies:") {
+                "notices.answer-copies"
             } else {
                 "notices.answer"
             })
@@ -637,6 +639,7 @@ pub(crate) mod tests {
             ("notices answer 3 Reports:off", "notices.answer-reports"),
             ("notices answer 3 AGENT:allow", "notices.answer-agent"),
             ("notices answer 3 CAMERA:settings", "notices.answer-camera"),
+            ("notices answer 3 copies:leave", "notices.answer-copies"),
             ("settings set continuous=on LANGUAGE=en", "settings.set-language"),
             ("settings set language=en START_AT_LOGIN=on", "settings.set-start-at-login"),
             ("settings set live_edit=on", "settings.set"),

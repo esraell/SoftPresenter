@@ -469,6 +469,7 @@ its number but not its name, say, or, for a phone away from a Room box, a transi
 | `notices answer` | `notices answer 1 camera:settings` | Open the computer's camera settings, or restart SoftPresenter, as the notice's keys do. | Computer | The app or the computer |
 | `notices answer` | `notices answer 1 reports:on` | Send anonymous reports, or not, as the question's button does. | Computer | A setting |
 | `notices answer` | `notices answer 1 agent:allow` | Allow an AI assistant's command that waits on a yes in the window, or not, as the question's button does. | Computer | A setting |
+| `notices answer` | `notices answer 1 copies:copy` | Copy the many pictures and videos added from a drive into the library, or leave them there. | Computer, Control | Something kept |
 | `notices seen` | `notices seen` | Mark every notice seen, as closing the list does. | Computer, Control, Room | What is on screen or playing |
 | `notices clear` | `notices clear` | Clear the notices; a question stays until it is answered. | Computer, Control, Room | What is on screen or playing |
 | `reports` | `reports` | Whether anonymous reports are on, and how many have gone this run. | Computer | Nothing |

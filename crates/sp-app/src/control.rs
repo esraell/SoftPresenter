@@ -3298,7 +3298,8 @@ Notices (the list under the status button)
                                number, time and, for a question, the answers it takes
   notices answer N ANSWER      answer question N with one of its answers (outside:reload,
                                outside:keep, mirror:allow, mirror:deny, drop:add,
-                               drop:library), as its button does; keychain:try-again is the
+                               drop:library, copies:copy, copies:leave), as its button does;
+                               keychain:try-again is the
                                Try Again on the entry about saved sign-ins, camera:settings
                                Open Camera Settings, and agent:allow or agent:deny an AI
                                assistant's question (at the computer)
@@ -6195,14 +6196,17 @@ impl crate::App {
                         format!("{name} is in the library already."),
                         serde_json::json!({ "in_library": true }),
                     )),
-                    crate::library_copies::Asked::ToCome => {
+                    crate::library_copies::Asked::ToCome { held } => {
                         // (The reply is given the job's number as every other is.)
                         let number = self.start_job();
                         self.library_copies.tell(id, number);
-                        Ok(Reply::with(
-                            format!("Copying {name} into the library; it can be shown meanwhile."),
-                            serde_json::json!({ "in_library": false, "wait": true }),
-                        ))
+                        // (`sp` doesn't wait for a video to end.)
+                        let said = if held {
+                            format!("{name} is copied into the library once no video or live input is on the screens.")
+                        } else {
+                            format!("Copying {name} into the library; it can be shown meanwhile.")
+                        };
+                        Ok(Reply::with(said, serde_json::json!({ "in_library": false, "wait": !held })))
                     }
                 }
             }
@@ -6230,7 +6234,7 @@ impl crate::App {
                         if item.ndi.is_none() {
                             let there = library.as_deref().is_some_and(|l| crate::library_copies::is_in(&item.path, l));
                             said["in_library"] = there.into();
-                            said["being_copied"] = self.library_copies.is_to_come(item.id).into();
+                            said["being_copied"] = self.library_copies.to_come(item.id).is_some().into();
                         }
                         said
                     })

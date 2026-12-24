@@ -92,10 +92,18 @@ pub struct Entry {
     /// written before the samples.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample: Option<String>,
-    /// Its file is still to be copied into the library (`library_copies`): a quit, or a drive taken out,
-    /// came first.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub to_library: bool,
+    /// Its name, where that isn't its file's: a copy in the library may need another ("Sky 2.mp4").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Its file is still to be copied into the library, and why (`library_copies`): a quit, or a drive
+    /// taken out, came first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_library: Option<crate::library_copies::Wish>,
+}
+
+/// What an item is called by its file.
+pub fn name_of(path: &Path) -> String {
+    path.file_name().map_or_else(|| "Picture".to_owned(), |name| name.to_string_lossy().into_owned())
 }
 
 fn filled() -> sp_model::ImageFit {
@@ -847,8 +855,9 @@ impl List {
                     video: item.video,
                     followed: followed.contains(&item.id),
                     sample: item.sample.clone(),
+                    name: (item.name != name_of(&item.path)).then(|| item.name.clone()),
                     // (Kept by the app: `App::media_list`.)
-                    to_library: false,
+                    to_library: None,
                 });
             }
         }
@@ -870,7 +879,8 @@ impl List {
                     video: Default::default(),
                     followed: false,
                     sample: None,
-                    to_library: false,
+                    name: None,
+                    to_library: None,
                 })
                 .collect();
             return Ok(List { entries, ..List::default() });
@@ -2091,7 +2101,8 @@ mod tests {
             video: Default::default(),
             followed: false,
             sample: None,
-            to_library: false,
+            name: None,
+            to_library: None,
         });
         list.playlists.push(Playlist::new("Loop".to_owned()));
         let good = serde_json::to_string_pretty(&list).unwrap();
@@ -2227,7 +2238,8 @@ mod tests {
                     video: Default::default(),
                     followed: false,
                     sample: None,
-                    to_library: true,
+                    name: Some("Sky.png".to_owned()),
+                    to_library: Some(crate::library_copies::Wish::OnceAllowed(7)),
                 },
                 Entry {
                     id: sp_model::Uuid::new_v4(),
@@ -2238,7 +2250,8 @@ mod tests {
                     video: Default::default(),
                     followed: true,
                     sample: None,
-                    to_library: false,
+                    name: None,
+                    to_library: None,
                 },
             ],
             playlists: vec![backgrounds],
@@ -2330,7 +2343,8 @@ mod tests {
             video: Default::default(),
             followed: false,
             sample: Some("Olive.jpg".to_owned()),
-            to_library: false,
+            name: None,
+            to_library: None,
         };
         let other = Entry { sample: None, path: "/media/Sky.png".into(), ..sample.clone() };
         let list = List {

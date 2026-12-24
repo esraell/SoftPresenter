@@ -643,29 +643,63 @@ fn under_a_free_name(
     None
 }
 
-/// How far a watched copy has come ([`copy_watched`]), and what stops it.
+/// What a copy under way ([`copy_watched`]) is told, and whether its drive answers it.
 #[derive(Debug, Default)]
 pub(crate) struct Watch {
-    size: AtomicU64,
-    copied: AtomicU64,
-    stop: AtomicBool,
+    told: std::sync::Mutex<Told>,
+    changed: std::sync::Condvar,
+    /// Odd while the drive is asked for something, one more with each question and each answer.
+    asked: AtomicU64,
+    /// Some of the file has been read.
+    begun: AtomicBool,
+}
+
+#[derive(Debug, Default)]
+struct Told {
+    hold: bool,
+    stop: bool,
 }
 
 impl Watch {
+    fn tell(&self, tell: impl FnOnce(&mut Told)) {
+        tell(&mut self.told.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        self.changed.notify_all();
+    }
+
     /// Stops the copy at its next piece; what is written of it goes.
     pub(crate) fn stop(&self) {
-        self.stop.store(true, Relaxed);
+        self.tell(|told| told.stop = true);
     }
 
-    /// Whether any of the file has been copied.
+    /// Has the copy wait at its next piece, or go on.
+    pub(crate) fn hold(&self, hold: bool) {
+        self.tell(|told| told.hold = hold);
+    }
+
+    /// Between two pieces: waits while the copy is held.
+    fn pass(&self) -> Result<(), NotCopied> {
+        let told = self.told.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let held = |told: &mut Told| told.hold && !told.stop;
+        let told = self.changed.wait_while(told, held).unwrap_or_else(std::sync::PoisonError::into_inner);
+        if told.stop { Err(NotCopied::Stopped) } else { Ok(()) }
+    }
+
+    /// Asks the drive for something. A share that has gone may never answer.
+    pub(crate) fn ask<T>(&self, ask: impl FnOnce() -> T) -> T {
+        self.asked.fetch_add(1, Relaxed);
+        let answer = ask();
+        self.asked.fetch_add(1, Relaxed);
+        answer
+    }
+
+    /// The question the drive hasn't answered yet, by its number.
+    pub(crate) fn unanswered(&self) -> Option<u64> {
+        Some(self.asked.load(Relaxed)).filter(|asked| asked % 2 == 1)
+    }
+
+    /// Whether any of the file has been read.
     pub(crate) fn has_begun(&self) -> bool {
-        self.copied.load(Relaxed) > 0
-    }
-
-    /// How much of the file is copied, from 0 to 100.
-    pub(crate) fn percent(&self) -> u8 {
-        let (copied, size) = (self.copied.load(Relaxed), self.size.load(Relaxed));
-        if size == 0 { 0 } else { u8::try_from(copied.saturating_mul(100) / size).unwrap_or(100).min(100) }
+        self.begun.load(Relaxed)
     }
 }
 
@@ -676,8 +710,8 @@ pub(crate) enum NotCopied {
     Gone,
     /// The file changed while it was read: it is being written itself.
     Changed,
-    /// The disk would have less left than is kept free: what the file needs, and what is free.
-    NoRoom { needed: u64, free: u64 },
+    /// The disk would have less left than is `kept` free: what the file needs, and what is free.
+    NoRoom { needed: u64, free: u64, kept: u64 },
     /// It is a link or no plain file, which is never followed.
     NoPlainFile,
     /// It was told to stop.
@@ -691,75 +725,102 @@ const PIECE: usize = 1024 * 1024;
 const ROOM_EVERY: u64 = 64;
 
 /// Copies a person's own file into `dir` as [`Placing::Copy`] does, for one that may be large and may
-/// go away meanwhile: `watch` says how far it is and can stop it, and the disk always keeps
-/// `keep_free` bytes (`free` says what it has). The file there with the same contents is taken if
-/// there is one. The person's file is only read. Whatever goes wrong, nothing is left of the copy.
+/// go away meanwhile: `watch` holds and stops it, and the disk always keeps `keep_free` bytes (`free`
+/// says what it has). A file there with the same contents is taken instead, unless it is one of `taken`.
+/// The person's file is only read. Whatever goes wrong, nothing is left of the copy.
 pub(crate) fn copy_watched(
     from: &Path,
     dir: &Path,
+    taken: &[PathBuf],
     watch: &Watch,
     keep_free: u64,
     free: &dyn Fn(&Path) -> Option<u64>,
 ) -> Result<pack::Placed, NotCopied> {
     crate::bringing::window_reads("a file copied into the library");
-    let before = match std::fs::symlink_metadata(from) {
+    watch.pass()?;
+    let look = || watch.ask(|| std::fs::symlink_metadata(from));
+    let before = match look() {
         Ok(meta) if meta.is_file() => meta,
         Ok(_) => return Err(NotCopied::NoPlainFile),
-        Err(_) => return Err(not_read(from)),
+        Err(_) => return Err(not_read(from, watch)),
     };
-    if let Some(same) = pack::same_file_in(dir, from) {
-        return Ok(pack::Placed::There(dir.join(same)));
+    if let Some(same) = same_in(dir, from, before.len(), taken, watch)? {
+        return Ok(pack::Placed::There(same));
     }
     std::fs::create_dir_all(dir).map_err(|e| NotCopied::Failed(crate::notices::write_problem(&e)))?;
-    let (mut source, size) = open_plain(from).ok_or_else(|| not_read(from))?;
+    let (mut source, size) = watch.ask(|| open_plain(from)).ok_or_else(|| not_read(from, watch))?;
     if let Some(free) = free(dir).filter(|free| *free < size.saturating_add(keep_free)) {
-        return Err(NotCopied::NoRoom { needed: size, free });
+        return Err(NotCopied::NoRoom { needed: size, free, kept: keep_free });
     }
-    watch.size.store(size, Relaxed);
-    let short = || free(dir).filter(|free| *free < keep_free);
+    let short = || match free(dir).filter(|free| *free < keep_free) {
+        Some(free) => Err(NotCopied::NoRoom { needed: size, free, kept: keep_free }),
+        None => Ok(()),
+    };
     let writing = write_watched(&mut source, size, from, dir, watch, &short)?;
     let give_up = |why: NotCopied| {
         let _ = std::fs::remove_file(&writing);
         why
     };
+    crate::bringing::window_reads("a copy put in its place");
     // (Gone by now, it was read whole all the same.)
-    let changed = std::fs::symlink_metadata(from)
-        .is_ok_and(|now| now.len() != before.len() || now.modified().ok() != before.modified().ok());
+    let changed = look().is_ok_and(|now| now.len() != before.len() || now.modified().ok() != before.modified().ok());
     if changed {
         return Err(give_up(NotCopied::Changed));
     }
     let ending = from.extension().map_or_else(String::new, |e| e.to_string_lossy().to_lowercase());
+    let not_written = || t("notices.copies.not_written", "it could not be written to this computer's disk").to_owned();
     under_a_free_name(&file_name(from), &ending, dir, |to| std::fs::rename(&writing, to))
         .map(pack::Placed::Made)
-        .ok_or_else(|| give_up(NotCopied::Failed(could_not_be_read_or_written())))
+        .ok_or_else(|| give_up(NotCopied::Failed(not_written())))
 }
 
-fn could_not_be_read_or_written() -> String {
-    t("notices.copies.not_written", "it could not be written to this computer's disk").to_owned()
+/// The file directly in `dir` with the same contents as `from`, `size` bytes, if there is one that isn't
+/// `taken` (nor a copy that nothing shows yet, which may be deleted again). Read a piece at a time.
+fn same_in(dir: &Path, from: &Path, size: u64, taken: &[PathBuf], watch: &Watch) -> Result<Option<PathBuf>, NotCopied> {
+    let (mut one, mut other) = (vec![0u8; PIECE], vec![0u8; PIECE]);
+    for path in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()) {
+        let alike = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() == size);
+        if !alike || taken.contains(&path) || crate::images::is_not_kept_yet(&path) {
+            continue;
+        }
+        let Ok(mut there) = std::fs::File::open(&path) else { continue };
+        let (mut source, _) = watch.ask(|| open_plain(from)).ok_or_else(|| not_read(from, watch))?;
+        loop {
+            watch.pass()?;
+            let read = watch.ask(|| pack::fill(&mut source, &mut one)).ok_or_else(|| not_read(from, watch))?;
+            if pack::fill(&mut there, &mut other) != Some(read) || one[..read] != other[..read] {
+                break;
+            }
+            if read < PIECE {
+                return Ok(Some(path));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Why this file couldn't be read: it is gone, or it is there and can't be.
-fn not_read(from: &Path) -> NotCopied {
-    match std::fs::symlink_metadata(from) {
+fn not_read(from: &Path, watch: &Watch) -> NotCopied {
+    match watch.ask(|| std::fs::symlink_metadata(from)) {
         Err(e) if e.kind() != std::io::ErrorKind::PermissionDenied => NotCopied::Gone,
         _ => NotCopied::Failed(t("notices.copies.not_read", "the file could not be read").to_owned()),
     }
 }
 
 /// Writes all of `source`, `size` bytes read from the file `from`, under a name of its own in `dir`
-/// (`.<id>.copying`), and gives that name once it is on the disk. `short` says how little is free
-/// when that is too little. On any failure what was written goes.
+/// (`.<id>.copying`), and gives that name once it is on the disk. `short` is the error when too little is
+/// free. On any failure what was written goes.
 fn write_watched(
     source: &mut dyn Read,
     size: u64,
     from: &Path,
     dir: &Path,
     watch: &Watch,
-    short: &dyn Fn() -> Option<u64>,
+    short: &dyn Fn() -> Result<(), NotCopied>,
 ) -> Result<PathBuf, NotCopied> {
     let writing = dir.join(format!(".{}{COPYING}", Uuid::new_v4()));
-    let not_written = |e: std::io::Error| match e.kind() {
-        std::io::ErrorKind::StorageFull => NotCopied::NoRoom { needed: size, free: short().unwrap_or(0) },
+    let not_written = |e: std::io::Error| match short() {
+        Err(short) if e.kind() == std::io::ErrorKind::StorageFull => short,
         _ => NotCopied::Failed(crate::notices::write_problem(&e)),
     };
     let mut write = || -> Result<(), NotCopied> {
@@ -767,24 +828,20 @@ fn write_watched(
         let mut piece = vec![0u8; PIECE];
         let (mut written, mut pieces) = (0u64, 0u64);
         loop {
-            if watch.stop.load(Relaxed) {
-                return Err(NotCopied::Stopped);
-            }
-            if pieces.is_multiple_of(ROOM_EVERY)
-                && let Some(free) = short()
-            {
-                return Err(NotCopied::NoRoom { needed: size, free });
+            watch.pass()?;
+            if pieces.is_multiple_of(ROOM_EVERY) {
+                short()?;
             }
             pieces += 1;
-            let read = match source.read(&mut piece) {
+            let read = match watch.ask(|| source.read(&mut piece)) {
                 Ok(0) => break,
                 Ok(read) => read,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => return Err(not_read(from)),
+                Err(_) => return Err(not_read(from, watch)),
             };
+            watch.begun.store(true, Relaxed);
             copy.write_all(&piece[..read]).map_err(not_written)?;
             written += read as u64;
-            watch.copied.store(written, Relaxed);
         }
         if written != size {
             return Err(NotCopied::Changed);
@@ -1695,8 +1752,8 @@ pub(crate) mod tests {
         let (from, media) = (dir.0.join("Sky.PNG"), dir.0.join("Media"));
         std::fs::write(&from, picture()).unwrap();
         let watch = Watch::default();
-        assert!(!watch.has_begun() && watch.percent() == 0);
-        let copied = copy_watched(&from, &media, &watch, 100, &free(1_000_000)).unwrap();
+        assert!(!watch.has_begun());
+        let copied = copy_watched(&from, &media, &[], &watch, 100, &free(1_000_000)).unwrap();
         let pack::Placed::Made(made) = copied else { panic!("{copied:?}") };
         assert_eq!(made.path(), media.join("Sky.png"));
         assert!(made.keep());
@@ -1704,17 +1761,25 @@ pub(crate) mod tests {
         assert_eq!(files_in(&media), vec![media.join("Sky.png")], "kept, and nothing part written beside it");
         assert_eq!(std::fs::read(media.join("Sky.png")).unwrap(), picture());
         assert_eq!(std::fs::read(&from).unwrap(), picture(), "the original is where it was, as it was");
-        assert_eq!(watch.percent(), 100);
+        assert!(watch.has_begun() && watch.unanswered().is_none());
         // The same picture again, under another name: the one there is it.
         let again = dir.0.join("Again.png");
         std::fs::write(&again, picture()).unwrap();
-        let copied = copy_watched(&again, &media, &Watch::default(), 100, &free(1_000_000)).unwrap();
+        let copied = copy_watched(&again, &media, &[], &Watch::default(), 100, &free(1_000_000)).unwrap();
         assert!(matches!(&copied, pack::Placed::There(path) if *path == media.join("Sky.png")), "{copied:?}");
+        // When another tile has that one already, a second is made: a tile has a file of its own.
+        let taken = [media.join("Sky.png")];
+        let twin = dir.0.join("Twin").join("Sky.png");
+        std::fs::create_dir_all(twin.parent().unwrap()).unwrap();
+        std::fs::write(&twin, picture()).unwrap();
+        let copied = copy_watched(&twin, &media, &taken, &Watch::default(), 100, &free(1_000_000)).unwrap();
+        assert!(matches!(&copied, pack::Placed::Made(made) if made.path() == media.join("Sky 2.png")), "{copied:?}");
+        drop(copied);
         // Another picture of the same name: beside it, numbered.
         let other = dir.0.join("Other").join("Sky.png");
         std::fs::create_dir_all(other.parent().unwrap()).unwrap();
         std::fs::write(&other, b"another picture").unwrap();
-        let copied = copy_watched(&other, &media, &Watch::default(), 100, &free(1_000_000)).unwrap();
+        let copied = copy_watched(&other, &media, &[], &Watch::default(), 100, &free(1_000_000)).unwrap();
         assert!(matches!(&copied, pack::Placed::Made(made) if made.path() == media.join("Sky 2.png")), "{copied:?}");
         // One nothing came to show goes again.
         drop(copied);
@@ -1727,9 +1792,9 @@ pub(crate) mod tests {
         let (from, media) = (dir.0.join("Sky.png"), dir.0.join("Media"));
         std::fs::write(&from, vec![7u8; 1000]).unwrap();
         let copy = |from: &Path, free: &dyn Fn(&Path) -> Option<u64>| {
-            copy_watched(from, &media, &Watch::default(), 500, free).map(|_| ())
+            copy_watched(from, &media, &[], &Watch::default(), 500, free).map(|_| ())
         };
-        assert_eq!(copy(&from, &free(1499)), Err(NotCopied::NoRoom { needed: 1000, free: 1499 }));
+        assert_eq!(copy(&from, &free(1499)), Err(NotCopied::NoRoom { needed: 1000, free: 1499, kept: 500 }));
         assert!(files_in(&media).is_empty());
         // Enough as it began, and something else has filled the disk since.
         let looks = std::cell::Cell::new(0);
@@ -1737,7 +1802,7 @@ pub(crate) mod tests {
             looks.set(looks.get() + 1);
             Some(if looks.get() == 1 { 1_000_000 } else { 499 })
         };
-        assert_eq!(copy(&from, &filling), Err(NotCopied::NoRoom { needed: 1000, free: 499 }));
+        assert_eq!(copy(&from, &filling), Err(NotCopied::NoRoom { needed: 1000, free: 499, kept: 500 }));
         assert!(files_in(&media).is_empty(), "nothing part written is left");
         assert_eq!(copy(&dir.0.join("Nowhere.png"), &free(1_000_000)), Err(NotCopied::Gone));
         assert_eq!(copy(&dir.0, &free(1_000_000)), Err(NotCopied::NoPlainFile));
@@ -1747,6 +1812,55 @@ pub(crate) mod tests {
             std::os::unix::fs::symlink(&from, &link).unwrap();
             assert_eq!(copy(&link, &free(1_000_000)), Err(NotCopied::NoPlainFile));
             assert!(files_in(&media).is_empty(), "nothing copied through a link");
+        }
+    }
+
+    /// A copy held (a video plays) reads nothing more until it is let go, and is whole then; a held one
+    /// told to stop stops.
+    #[test]
+    fn a_held_copy_reads_nothing_until_it_is_let_go() {
+        /// Four pieces; has the copy held once two are read, and says so.
+        struct Holds<'a>(&'a Watch, usize, std::sync::mpsc::Sender<()>);
+        impl Read for Holds<'_> {
+            fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+                assert!(!self.0.told.lock().unwrap().hold, "read while held");
+                self.1 += 1;
+                if self.1 > 4 {
+                    return Ok(0);
+                }
+                into.fill(1);
+                if self.1 == 2 {
+                    self.0.hold(true);
+                    self.2.send(()).unwrap();
+                }
+                Ok(into.len())
+            }
+        }
+        let dir = TempDir::new("held");
+        let (from, size) = (dir.0.join("Loop.mp4"), 4 * PIECE as u64);
+        for stop in [false, true] {
+            let (watch, (held, is_held)) = (Watch::default(), std::sync::mpsc::channel());
+            let copied = std::thread::scope(|scope| {
+                let (watch, from, dir) = (&watch, &from, dir.0.as_path());
+                let copy =
+                    scope.spawn(move || write_watched(&mut Holds(watch, 0, held), size, from, dir, watch, &|| Ok(())));
+                is_held.recv().unwrap();
+                assert_eq!(files_in(dir).len(), 1, "what is written stays while it is held");
+                if stop {
+                    watch.stop()
+                } else {
+                    watch.hold(false)
+                }
+                copy.join().unwrap()
+            });
+            if stop {
+                assert_eq!(copied, Err(NotCopied::Stopped));
+                assert!(files_in(&dir.0).is_empty());
+            } else {
+                let written = copied.unwrap();
+                assert_eq!(std::fs::metadata(&written).unwrap().len(), size);
+                std::fs::remove_file(written).unwrap();
+            }
         }
     }
 
@@ -1768,15 +1882,15 @@ pub(crate) mod tests {
         let gone = dir.0.join("Gone.mp4");
         let watch = Watch::default();
         let size = 4 * PIECE as u64;
-        let copied = write_watched(&mut Pulled(2), size, &gone, &dir.0, &watch, &|| None);
+        let copied = write_watched(&mut Pulled(2), size, &gone, &dir.0, &watch, &|| Ok(()));
         assert_eq!(copied, Err(NotCopied::Gone));
         assert!(files_in(&dir.0).is_empty(), "{:?}", files_in(&dir.0));
         // Cut shorter than it said it was: it is being written, or was cut.
-        let copied = write_watched(&mut &b"short"[..], 100, &gone, &dir.0, &Watch::default(), &|| None);
+        let copied = write_watched(&mut &b"short"[..], 100, &gone, &dir.0, &Watch::default(), &|| Ok(()));
         assert_eq!(copied, Err(NotCopied::Changed));
         // Told to stop.
         watch.stop();
-        let copied = write_watched(&mut Pulled(9), size, &gone, &dir.0, &watch, &|| None);
+        let copied = write_watched(&mut Pulled(9), size, &gone, &dir.0, &watch, &|| Ok(()));
         assert_eq!(copied, Err(NotCopied::Stopped));
         assert!(files_in(&dir.0).is_empty(), "{:?}", files_in(&dir.0));
     }

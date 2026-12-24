@@ -293,6 +293,8 @@ pub enum Waiting {
     Theme(usize),
     Mirror(u64),
     Reports,
+    /// Whether many pictures and videos added from a drive are copied into the library (`library_copies`).
+    Copies,
     Drop(u64),
     /// The notice offering the original layout of a two-language import.
     AsWritten(u64),

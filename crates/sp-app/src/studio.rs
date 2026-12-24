@@ -8865,11 +8865,11 @@ fn check_tag(ui: &egui::Ui, picture: Rect, item: &sp_model::MediaItem, marks: &c
     ui.interact(plate, ui.scope_id().with(("check tag", item.id)), Sense::hover()).hint(marks.said(&item.name));
 }
 
-/// How far a tile's file is copied into the library, at the top left of its picture, across from its ⋯.
-/// Under the pointer it says what that means for its drive.
+/// That a tile's file is being copied into the library, or waits to be, at the top left of its picture, across
+/// from its ⋯, on more lines than one if it needs them. Under the pointer it says what that means for its drive.
 fn copy_tag(ui: &egui::Ui, picture: Rect, item: sp_model::Uuid, words: &str, hint: &'static str) {
     let room = picture.width() - 22.0 - MORE_BUTTON - 5.0;
-    let galley = spaced_within(ui, words, fixed_semibold(10.0), Color32::WHITE, 0.0, room);
+    let galley = ui.painter().layout(words.to_owned(), fixed_semibold(10.0), Color32::WHITE, room);
     let plate = Rect::from_min_size(picture.min + vec2(6.0, 6.0), galley.size() + vec2(10.0, 4.0));
     ui.painter().rect_filled(plate, 4.0, Color32::from_black_alpha(199));
     ui.painter().galley(plate.min + vec2(5.0, 2.0), galley, Color32::WHITE);
@@ -9272,7 +9272,7 @@ pub fn media_strip(
                             if unavailable.is_none()
                                 && let Some((words, hint)) = state.library_copies.on_tile(item.id)
                             {
-                                copy_tag(ui, image, item.id, &words, hint);
+                                copy_tag(ui, image, item.id, words, hint);
                             }
                             if let Some((seconds, due)) = countdown {
                                 let words = crate::audio::clock(Duration::from_secs(seconds));

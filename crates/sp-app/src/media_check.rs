@@ -1572,16 +1572,22 @@ impl crate::App {
         all
     }
 
+    /// Whether a video is on the Media layer, the Announcements layer or in a box on a slide, or a live input
+    /// is on the Media layer.
+    pub(crate) fn a_video_plays(&self) -> bool {
+        let live = self.show.live_media().and_then(|at| self.show.media().get(at));
+        self.video.is_some()
+            || self.video_leaving.is_some()
+            || !self.slide_videos.is_empty()
+            || self.announcing.as_ref().is_some_and(|on| on.video.is_some())
+            || live.is_some_and(|item| item.ndi.is_some())
+    }
+
     /// Keeps the checks going: has videos new to the library looked at, takes in what was found,
     /// and tells it. Says when to come back, if there is something to come back for.
     pub(crate) fn tick_media_check(&mut self) -> Option<Instant> {
         self.running.as_ref()?;
-        let live = self.show.live_media().and_then(|at| self.show.media().get(at));
-        let plays = self.video.is_some()
-            || self.video_leaving.is_some()
-            || !self.slide_videos.is_empty()
-            || self.announcing.as_ref().is_some_and(|on| on.video.is_some())
-            || live.is_some_and(|item| item.ndi.is_some());
+        let plays = self.a_video_plays();
         self.media_check.set_busy(busy(plays, self.screens_in_use(), self.room_following()), plays);
         self.take_checked();
         if let Some(path) = self.running.as_mut().and_then(|running| running.home_state.look_again.take()) {

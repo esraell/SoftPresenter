@@ -1138,15 +1138,19 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **Media from a stick is copied into the library.** A picture or video added from a USB stick, an outside
   disk, a memory card or a share on the network is copied into the library's Media folder by itself, so it
   still shows when the drive is gone. It can be shown at once from the drive; when the copy is whole the item
-  takes it, and a video that is playing goes over to it at the end of its pass. Its tile says how far the copy is ("Copying
-  40%"), or "Not copied yet" while others go first (one at a time), and when the last is done an entry in
-  the notices says so. A file on a disk built into the computer stays where it is, unless you choose
-  **Copy into the Library** in the item's menu (`sp media copy ITEM`). The original is never changed. The same
-  file added twice is copied once. SoftPresenter leaves 2 GB of the disk free: with less, a notice says so
-  and the file is shown from its drive. If the drive is taken out part way, the notices say it, nothing half
-  copied is left, and the copying goes on once the drive is back; so it does at the next start after a
-  quit. Files of a folder that a media playlist follows stay in that folder. A video in a box of its own on a
-  slide goes on naming the file it was put there from. (`library_copies.rs`; which drives count: `drives.rs`.)
+  takes it, with its name and settings as they were. Nothing is copied while a video or a live input is on a
+  layer or screen; it goes on by itself afterwards. The tile says "Copying to the library", or "Not copied
+  yet" until its turn comes (one at a time), and when no more is to be copied the notices say so. A song,
+  theme, prop or stage layout with the video in a box of its own goes on naming the file on the drive: the
+  notices name it. A file on a disk built into the computer stays where it is, unless you choose
+  **Copy into the Library** in the item's menu (`sp media copy ITEM`); on Windows only the disk Windows is on
+  and the library's count as built in. The original is never changed, and no item leaves the bin: two with
+  the same file have a copy each. Copies made by themselves leave 10 GB of the disk free, or a tenth of it if
+  that is less (never under 2 GB); with less, a notice says so and the file is shown from its drive. More than 20
+  GB at once is asked about first, in the notices: Copy or Leave Them There. If the drive is taken out part way,
+  or stops answering, the notices say it, nothing half copied is left, and the copying goes on once the drive is
+  back, also after a restart. Files of a folder that a media playlist follows stay in that folder.
+  (`library_copies.rs`; which drives count: `drives.rs`.)
 - **Media whose file isn't there.** An item the media bin had when SoftPresenter last closed
   whose file can't be read at the start is never taken out of the bin (nor out of its file, at
   the next save): its tile shows, in place of its picture and in amber, **Missing** (the file isn't there:

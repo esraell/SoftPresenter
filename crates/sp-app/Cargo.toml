@@ -107,6 +107,8 @@ nix = { version = "0.32", features = ["fs", "net", "user"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda.workspace = true
+# Where the disk a file is on is mounted (drives.rs). In Cargo.lock already, with this part, for fs4.
+rustix = { version = "1", features = ["fs"] }
 # The Keychain, where keys and sign-ins are kept on a Mac (secrets.rs).
 security-framework = "3"
 # The byte buffer used by its add-only Keychain API. Already linked by security-framework.

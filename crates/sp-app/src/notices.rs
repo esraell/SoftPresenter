@@ -62,6 +62,10 @@ pub const AGENT_DENY: &str = "agent:deny";
 pub const KEEP_REPORTS: &str = "reports:keep";
 pub const REPORTS_OFF: &str = "reports:off";
 
+/// The answers the question whether much is to be copied into the library offers (`library_copies`).
+pub const COPY_THEM: &str = "copies:copy";
+pub const LEAVE_THEM: &str = "copies:leave";
+
 /// The answers a question about songs dropped on a playlist, held back, offers.
 pub const ADD_DROPPED: &str = "drop:add";
 pub const LIBRARY_ONLY: &str = "drop:library";
@@ -722,6 +726,15 @@ impl Notices {
         self.push(Kind::Question, text.into(), Some(about), actions);
     }
 
+    /// Asks whether the many pictures and videos added from a drive are copied into the library.
+    pub fn ask_to_copy(&mut self, text: String) {
+        let actions = vec![
+            Action { id: COPY_THEM.to_owned(), label: t("notices.ask.copy", "Copy").to_owned() },
+            Action { id: LEAVE_THEM.to_owned(), label: t("notices.ask.leave_there", "Leave Them There").to_owned() },
+        ];
+        self.push(Kind::Question, text, Some(Waiting::Copies), actions);
+    }
+
     /// Asks whether songs dropped on a playlist, held back (`drop`, the drop's number), go into
     /// it (Add) or stay in the library only (Library Only). It waits at the head of the list
     /// until answered; asked again for the same drop (more of its songs came), it says the new
@@ -800,6 +813,7 @@ impl Notices {
                 || action == ALLOW
                 || action == KEEP_REPORTS
                 || action == ADD_DROPPED
+                || action == COPY_THEM
                 || action == AS_WRITTEN
                 || action == BRING_IN
                 || action == GO_TO

@@ -4164,6 +4164,15 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Allow an AI assistant's command that waits on a yes in the window, or not, as the question's button does.")
         .ex(&["notices answer 1 agent:allow", "notices answer 1 agent:deny"]),
+    // As `media copy`, for many at once: not a room phone's.
+    row("notices.answer-copies", Settings, &["notices", "answer"], Edit, NotButtons)
+        .params(&[
+            Param::Name { key: "notice", of: Kind::Notice },
+            Param::Choice { key: "answer", values: &["copies:copy", "copies:leave"] },
+        ])
+        .since(UNRELEASED)
+        .says("Copy the many pictures and videos added from a drive into the library, or leave them there.")
+        .ex(&["notices answer 1 copies:copy", "notices answer 1 copies:leave"]).seen(Seen::Never),
     row("notices.seen", Settings, &["notices", "seen"], Live, NotButtons)
         .runs(&SETTINGS_ROWS)
         .room()

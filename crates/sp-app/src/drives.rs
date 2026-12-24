@@ -11,21 +11,18 @@ use std::path::{Path, PathBuf};
 
 use sp_model::Uuid;
 
-/// Those of `files` that go away with their drive. Each folder is asked about once.
-pub(crate) fn that_go(files: Vec<(Uuid, PathBuf)>) -> Vec<(Uuid, PathBuf)> {
+/// Those of `files` that go away with their drive, each with its size. Each folder is asked about once.
+pub(crate) fn that_go(files: Vec<(Uuid, PathBuf)>) -> Vec<(Uuid, PathBuf, u64)> {
     let mut folders: HashMap<PathBuf, bool> = HashMap::new();
-    files
-        .into_iter()
-        .filter(|(_, file)| {
-            let Some(folder) = file.parent() else { return false };
-            match folders.get(folder) {
-                Some(goes) => *goes,
-                None => {
-                    let goes = goes_with_its_drive(folder);
-                    folders.insert(folder.to_owned(), goes);
-                    goes
-                }
-            }
+    let mut goes = |file: &Path| {
+        let Some(folder) = file.parent() else { return false };
+        *folders.entry(folder.to_owned()).or_insert_with(|| goes_with_its_drive(folder))
+    };
+    let going = files.into_iter().filter(|(_, file)| goes(file));
+    going
+        .map(|(id, file)| {
+            let size = std::fs::metadata(&file).map_or(0, |meta| meta.len());
+            (id, file, size)
         })
         .collect()
 }
@@ -47,18 +44,45 @@ fn goes_with_its_drive(folder: &Path) -> bool {
 /// Whether the disk holding `folder` is built into the computer, as the system says.
 #[cfg(target_os = "macos")]
 fn built_in(folder: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let disk = |path: &Path| std::fs::metadata(path).ok().map(|meta| meta.dev());
-    let here = disk(folder);
-    // The disk's own folder: the highest one still on it.
-    let Some(top) = folder.ancestors().take_while(|above| disk(above) == here).last() else { return false };
-    let asked = std::process::Command::new("/usr/sbin/diskutil")
-        .args(["info", "-plist"])
-        .arg(top)
-        .stdin(std::process::Stdio::null())
-        .output();
-    // (A share is no disk it knows: it fails.)
-    asked.is_ok_and(|said| said.status.success() && built_in_by_diskutil(&String::from_utf8_lossy(&said.stdout)))
+    // MNT_LOCAL: no share on the network.
+    const LOCAL: u32 = 0x1000;
+    let Ok(disk) = rustix::fs::statfs(folder) else { return false };
+    if disk.f_flags & LOCAL == 0 {
+        return false;
+    }
+    // Asked about by the folder it is mounted at: `diskutil` knows no other ("/Users" is on
+    // /System/Volumes/Data).
+    let at: Vec<u8> = disk.f_mntonname.iter().take_while(|letter| **letter != 0).map(|letter| *letter as u8).collect();
+    let at = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&at);
+    let mut ask = std::process::Command::new("/usr/sbin/diskutil");
+    ask.args(["info", "-plist"]).arg(at);
+    said_within(ask, ANSWERS_WITHIN).is_some_and(|said| built_in_by_diskutil(&said))
+}
+
+/// How long the system may take to say what a disk is: one it can't say it of by then counts as one that goes.
+#[cfg(target_os = "macos")]
+const ANSWERS_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What a program says (a few KB at most), when it ends well within `limit`; one that doesn't is ended.
+#[cfg(any(target_os = "macos", all(unix, test)))]
+fn said_within(mut program: std::process::Command, limit: std::time::Duration) -> Option<String> {
+    use std::process::Stdio;
+    let mut child = program.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let began = std::time::Instant::now();
+    let ended = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if began.elapsed() < limit => std::thread::sleep(std::time::Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    let mut said = Vec::new();
+    std::io::Read::read_to_end(&mut child.stdout.take().filter(|_| ended)?, &mut said).ok()?;
+    Some(String::from_utf8_lossy(&said).into_owned())
 }
 
 #[cfg(target_os = "linux")]
@@ -78,18 +102,22 @@ fn built_in(folder: &Path) -> bool {
     mount.built_in(device.as_deref(), removable)
 }
 
+// (Windows calls a disk on USB "fixed" as it does one inside. So only the disk Windows is on counts as built
+// in, beside the library's own, which isn't asked about.)
 #[cfg(windows)]
 fn built_in(folder: &Path) -> bool {
     use std::path::{Component, Prefix};
     // A drive letter that stands for a share is the share's own name once it is looked up.
-    let Ok(folder) = folder.canonicalize() else { return false };
-    let Some(Component::Prefix(prefix)) = folder.components().next() else { return false };
-    let (Prefix::VerbatimDisk(letter) | Prefix::Disk(letter)) = prefix.kind() else { return false };
-    const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
-        [Console]::Out.Write((Get-Partition -DriveLetter $env:SP_DRIVE | Get-Disk).BusType)";
-    let Ok(mut command) = sp_video::powershell(SCRIPT) else { return false };
-    command.env("SP_DRIVE", char::from(letter).to_string());
-    command.output().is_ok_and(|said| said.status.success() && built_in_bus(&String::from_utf8_lossy(&said.stdout)))
+    let letter = |path: &Path| match path.components().next()? {
+        Component::Prefix(prefix) => match prefix.kind() {
+            Prefix::VerbatimDisk(letter) | Prefix::Disk(letter) => Some(letter.to_ascii_uppercase()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let system = std::env::var_os("SystemDrive").and_then(|drive| letter(Path::new(&drive)));
+    let here = folder.canonicalize().ok().and_then(|folder| letter(&folder));
+    here.is_some() && here == system
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
@@ -106,13 +134,6 @@ fn built_in_by_diskutil(said: &str) -> bool {
         after.map(|after| after.starts_with("<true/>"))
     };
     is("Internal") == Some(true) && is("RemovableMedia") != Some(true)
-}
-
-/// How Windows names what connects a disk built into the computer. (A stick says USB, a card SD or MMC, a
-/// disc ATAPI, an image File Backed Virtual.)
-#[cfg(any(windows, test))]
-fn built_in_bus(said: &str) -> bool {
-    matches!(said.trim(), "NVMe" | "SATA" | "ATA" | "RAID" | "SAS" | "SCSI" | "Spaces" | "Storage Spaces")
 }
 
 /// One file system as `/proc/self/mountinfo` lists it.
@@ -182,12 +203,20 @@ mod tests {
         assert!(!built_in_by_diskutil("Could not find disk"));
     }
 
+    #[cfg(unix)]
     #[test]
-    fn a_windows_disk_is_built_in_by_what_connects_it() {
-        assert!(built_in_bus("NVMe\r\n") && built_in_bus("SATA"));
-        for goes in ["USB", "SD", "MMC", "1394", "File Backed Virtual", "iSCSI", ""] {
-            assert!(!built_in_bus(goes), "{goes}");
-        }
+    fn a_program_that_says_nothing_in_time_is_ended_and_counts_as_no_answer() {
+        use std::time::{Duration, Instant};
+        let shell = |script: &str| {
+            let mut shell = std::process::Command::new("/bin/sh");
+            shell.args(["-c", script]);
+            shell
+        };
+        assert_eq!(said_within(shell("echo here"), Duration::from_secs(60)).as_deref(), Some("here\n"));
+        assert_eq!(said_within(shell("echo here; exit 1"), Duration::from_secs(60)), None);
+        let began = Instant::now();
+        assert_eq!(said_within(shell("exec sleep 600"), Duration::ZERO), None);
+        assert!(began.elapsed() < Duration::from_secs(300), "ended, not waited for");
     }
 
     #[test]
