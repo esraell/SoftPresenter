@@ -134,8 +134,8 @@ pub(crate) struct AwaitsStill {
     stand_in: Uuid,
     /// Since when it is known to play without a still, while that is read once more.
     plays_since: Option<Instant>,
-    /// Until when it is waited for though it can't be played: its copying may only stand still.
-    whole_until: Option<Instant>,
+    /// It is waited for though it can't be played: its copying may only stand still.
+    may_come_whole: bool,
     /// Its check was asked for, for this.
     check_asked: bool,
     /// The notice that says that it waits for its check.
@@ -143,14 +143,9 @@ pub(crate) struct AwaitsStill {
 }
 
 impl AwaitsStill {
-    /// When what it waits for now is over.
-    pub(crate) fn until(&self) -> Option<Instant> {
-        self.whole_until.or_else(|| self.still_until())
-    }
-
     /// Until when it waits for its still to be read once more: a file that doesn't answer (its drive
     /// has gone) isn't waited for any longer than a reader waits for one.
-    fn still_until(&self) -> Option<Instant> {
+    pub(crate) fn until(&self) -> Option<Instant> {
         self.plays_since.map(|since| since + crate::video_wait::limit())
     }
 
@@ -160,9 +155,9 @@ impl AwaitsStill {
         self.plays_since = so.then(|| self.plays_since.unwrap_or(now));
     }
 
-    /// Whether the wait for its still is over.
+    /// Whether that is over.
     fn is_over(&self, now: Instant) -> bool {
-        self.still_until().is_some_and(|until| until <= now)
+        self.until().is_some_and(|until| until <= now)
     }
 }
 
@@ -327,7 +322,7 @@ impl App {
             picked,
             stand_in,
             plays_since: None,
-            whole_until: None,
+            may_come_whole: false,
             check_asked: false,
             told: None,
         });
@@ -460,14 +455,15 @@ impl App {
             let Some(running) = self.running.as_mut() else { continue };
             let state = &mut running.home_state;
             let unchecked = state.files.unchecked(&item.path);
-            // Its copying may only have stood still when it was found damaged.
-            let whole_until = state.files.may_come_whole_until(&item.path).filter(|until| *until > now);
+            // Its copying may only have stood still when it was found damaged. Its check looks again, and says
+            // when that is over: it can't look while a video plays, and no time may run out meanwhile.
+            let may_come_whole = state.files.may_come_whole(&item.path);
             let problem = match video {
                 // (Its check may still say that it plays without a still.)
-                None => match state.media_refusal(&item).filter(|_| !unchecked && whole_until.is_none()) {
+                None => match state.media_refusal(&item).filter(|_| !unchecked && !may_come_whole) {
                     None => {
-                        waits.whole_until = whole_until;
-                        let once_more = !unchecked && whole_until.is_none() && state.files.picture_refused(&item.path);
+                        waits.may_come_whole = may_come_whole;
+                        let once_more = !unchecked && !may_come_whole && state.files.picture_refused(&item.path);
                         if !unchecked && let Some(told) = waits.told.take() {
                             state.notices.withdraw_warning(&told);
                         }
@@ -489,7 +485,7 @@ impl App {
                         self.bringing.stills.push(waits);
                         continue;
                     }
-                    Some(_) if waits.whole_until.is_some() && state.files.picture_refused(&item.path) => {
+                    Some(_) if waits.may_come_whole && state.files.picture_refused(&item.path) => {
                         Some(never_came_whole(&waits.name))
                     }
                     Some(why) => Some(why),
@@ -1013,7 +1009,7 @@ mod tests {
             picked: None,
             stand_in: Uuid::new_v4(),
             plays_since: None,
-            whole_until: None,
+            may_come_whole: false,
             check_asked: false,
             told: None,
         };
@@ -1026,9 +1022,6 @@ mod tests {
         // Another file was located for it: one that is over but can't go in would wake the window for ever.
         waits.reads_once_more(false, until);
         assert!(waits.until().is_none() && !waits.is_over(until));
-        // Nor does the end of the wait for the rest of its file put it in without its shape.
-        waits.whole_until = Some(now);
-        assert!(waits.until() == Some(now) && !waits.is_over(until));
     }
 
     #[test]

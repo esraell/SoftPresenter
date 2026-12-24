@@ -56,6 +56,11 @@ const TRIES: u32 = 12;
 /// How many of the looks at a file that is being copied are [`SETTLE`] apart; those after are [`AGAIN`]
 /// apart, for as long as it goes on changing.
 const SETTLES: u32 = 4;
+
+/// At which look after a file was found damaged, unchanged since, it is no longer taken for one that is
+/// still being copied: the third, some 70 s after. Looks are counted and not time, as they wait while a
+/// video plays.
+const WHOLE_BY: u32 = 3;
 /// How long after the start the library's own videos wait to be checked.
 const AFTER_START: Duration = Duration::from_secs(5);
 /// How often the window compares the library with what was asked about, at most.
@@ -800,6 +805,7 @@ impl Worker {
             && !matches!(kept.cant, Some(Cant::NotAllowed { .. }))
         {
             kept.used = true;
+            kept.not_whole &= job.tries < WHOLE_BY;
             let kept = kept.clone();
             self.found_of(&kept, job.library);
             self.watch(&kept, job);
@@ -839,7 +845,8 @@ impl Worker {
             Err(why) if !why.is_sure() => {
                 // There, and not to be opened for now (another program has it to itself, say): the
                 // window doesn't wait for an answer past the second look.
-                if job.tries == 1 && same {
+                let waited = self.kept.get(&job.path).is_some_and(|kept| kept.not_whole);
+                if (job.tries == 1 || waited) && same {
                     self.say(Found::Unknown(job.path.clone()));
                 }
                 return self.look_again(job, None);
@@ -1049,6 +1056,21 @@ impl Worker {
     }
 }
 
+/// A notice that says what is wrong with one file, or with several of a kind.
+struct Said {
+    kind: usize,
+    words: String,
+    of: Vec<(PathBuf, What)>,
+}
+
+/// What is said of these, all of a kind: one by its name, several as how many.
+fn words_for(kind: usize, of: &[(PathBuf, What)]) -> String {
+    match of {
+        [(path, what)] => what.said(&name_of(path)),
+        many => What::said_of(kind, many.len() as u64),
+    }
+}
+
 /// A song as it was when it was looked through, and the videos in its boxes.
 type SongVideos = (Weak<sp_model::Presentation>, Vec<PathBuf>);
 
@@ -1070,8 +1092,8 @@ pub struct Checks {
     /// were last looked for, and what was found in each. A song is looked through again only when
     /// it is another than the one kept here, which holds nothing of it.
     songs: (u64, HashMap<Uuid, SongVideos>),
-    /// The notices that say one video can't play, to take back if it can after all.
-    said: HashMap<PathBuf, String>,
+    /// The notices that say that files can't be played, or are cut short, to take back what is no longer so.
+    said: Vec<Said>,
     /// The videos whose tiles' pictures were read again because they turned out to play.
     read_again: HashSet<PathBuf>,
     /// The videos whose tiles had no picture at the last look, and wait for their check.
@@ -1210,19 +1232,49 @@ impl Checks {
     /// many.
     fn tell(&mut self, telling: &[(PathBuf, What)], notices: &mut crate::notices::Notices) {
         for kind in 0..3 {
-            let of_kind: Vec<&(PathBuf, What)> = telling.iter().filter(|(_, what)| what.kind() == kind).collect();
-            let said = match of_kind.as_slice() {
-                [] => continue,
-                [(path, what)] => {
-                    let said = what.said(&name_of(path));
-                    if kind != 1 {
-                        self.said.insert(path.clone(), said.clone());
-                    }
-                    said
+            let mut of: Vec<(PathBuf, What)> =
+                telling.iter().filter(|(_, what)| what.kind() == kind).cloned().collect();
+            if of.is_empty() {
+                continue;
+            }
+            if kind == 1 {
+                notices.warning(words_for(kind, &of));
+                continue;
+            }
+            // Never in two notices.
+            for (path, _) in &of {
+                self.take_back(path, notices);
+            }
+            // As many as another notice counts would be the same words, and not be said: it is one of them all.
+            let words = words_for(kind, &of);
+            let same = self.said.iter().position(|said| said.words == words).map(|at| self.said.remove(at));
+            if let Some(before) = same.filter(|_| notices.lists_trouble(&words)) {
+                notices.withdraw(&words);
+                of.extend(before.of);
+            }
+            let words = words_for(kind, &of);
+            notices.trouble(words.clone());
+            self.said.push(Said { kind, words, of });
+        }
+    }
+
+    /// What was said to be wrong with a file no longer is: the notice goes, or says it of the others it
+    /// was said of.
+    fn take_back(&mut self, path: &Path, notices: &mut crate::notices::Notices) {
+        for mut said in std::mem::take(&mut self.said) {
+            let before = said.of.len();
+            said.of.retain(|(of, _)| of != path);
+            if said.of.len() != before {
+                let now = (!said.of.is_empty()).then(|| words_for(said.kind, &said.of));
+                let old = std::mem::replace(&mut said.words, now.clone().unwrap_or_default());
+                match now {
+                    Some(now) => notices.reword(&old, &now),
+                    None => notices.withdraw(&old),
                 }
-                many => What::said_of(kind, many.len() as u64),
-            };
-            if kind == 1 { notices.warning(said) } else { notices.trouble(said) }
+            }
+            if !said.of.is_empty() {
+                self.said.push(said);
+            }
         }
     }
 }
@@ -1418,9 +1470,7 @@ impl crate::App {
                     if marks.cant.is_none() && !marks.cut {
                         // It plays: a notice that said it can't goes, and a tile that couldn't
                         // show its picture (the file was still being copied) tries again.
-                        if let Some(said) = self.media_check.said.remove(&path) {
-                            state.notices.withdraw(&said);
-                        }
+                        self.media_check.take_back(&path, &mut state.notices);
                         let unread = crate::media::is_video(&path) && state.files.picture_refused(&path);
                         let unread = self.show.media().iter().find(|item| unread && item.path == path);
                         // Once: read and refused again, it is let be.
@@ -1435,15 +1485,11 @@ impl crate::App {
                     state.files.checked(&path, marks);
                 }
                 Found::Unknown(path) => {
-                    if let Some(said) = self.media_check.said.remove(&path) {
-                        state.notices.withdraw(&said);
-                    }
+                    self.media_check.take_back(&path, &mut state.notices);
                     state.files.check_gave_up(&path);
                 }
                 Found::Anew(path) => {
-                    if let Some(said) = self.media_check.said.remove(&path) {
-                        state.notices.withdraw(&said);
-                    }
+                    self.media_check.take_back(&path, &mut state.notices);
                     state.files.check_anew(&path);
                 }
                 Found::Quiet(path, now) => {
@@ -1897,6 +1943,96 @@ mod tests {
         let found = run.all(SETTLE + QUIET);
         assert_eq!(told(&found).len(), 4, "{found:?}");
         assert_eq!(found.iter().filter(|found| matches!(found, Found::Tell(_))).count(), 1, "{found:?}");
+        run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Four told of together, and one of them comes whole: the notice says it of the three others, and then
+    /// of those left, by its name once it is one. One that is damaged again is told of once more, alone.
+    #[test]
+    fn a_video_that_comes_whole_is_no_longer_counted_with_the_bad_ones() {
+        let dir = folder("one-of-many");
+        let videos: Vec<PathBuf> = (0..4).map(|n| old_file(&dir, &format!("{n}.mp4"))).collect();
+        let check = |path: &Path, _: &AtomicBool| {
+            let whole = std::fs::read(path).is_ok_and(|bytes| bytes.ends_with(b"end"));
+            if whole { plays() } else { cant(Why::Unreadable) }
+        };
+        let run = Run::new(tools(check, 9.0), None);
+        run.asks.send(Ask::Library(videos.clone())).expect("asked");
+        let (mut checks, mut notices) = (Checks::default(), crate::notices::Notices::default());
+        // As the window does (`take_checked`).
+        let take = |found: Vec<Found>, checks: &mut Checks, notices: &mut crate::notices::Notices| {
+            for found in found {
+                match found {
+                    Found::Tell(told) => checks.tell(&told, notices),
+                    Found::Anew(path) => checks.take_back(&path, notices),
+                    Found::Video { path, marks } if marks.cant.is_none() => checks.take_back(&path, notices),
+                    _ => {}
+                }
+            }
+        };
+        let said = |notices: &crate::notices::Notices| -> Vec<String> {
+            notices.entries().map(|notice| notice.text.clone()).collect()
+        };
+        let many = |n| {
+            format!("{n} videos can't be played on this computer. Point at their tiles in the media bin to see why.")
+        };
+        with_language(Language::English, || {
+            take(run.all(SETTLE + QUIET), &mut checks, &mut notices);
+            assert_eq!(said(&notices), [many(4)]);
+            std::fs::write(&videos[0], "all of it, and the end").expect("all of it");
+            take(run.all(AGAIN + QUIET), &mut checks, &mut notices);
+            assert_eq!(said(&notices), [many(3)]);
+            let damaged = What::Cant(Cant::Unreadable);
+            checks.take_back(&videos[1], &mut notices);
+            checks.tell(&[(videos[1].clone(), damaged.clone())], &mut notices);
+            assert_eq!(said(&notices), [damaged.said("1.mp4"), many(2)]);
+            checks.take_back(&videos[2], &mut notices);
+            assert_eq!(said(&notices), [damaged.said("1.mp4"), damaged.said("3.mp4")]);
+            checks.take_back(&videos[1], &mut notices);
+            // One cleared from the list isn't said again.
+            checks.tell(&[(videos[0].clone(), damaged.clone()), (videos[1].clone(), damaged.clone())], &mut notices);
+            notices.withdraw(&many(2));
+            checks.take_back(&videos[0], &mut notices);
+            assert_eq!(said(&notices), [damaged.said("3.mp4")]);
+            checks.take_back(&videos[3], &mut notices);
+            assert!(said(&notices).is_empty());
+            // As many again are counted with those before.
+            let two = |from: usize| [0, 1].map(|n| (PathBuf::from(format!("/{}.mp4", from + n)), damaged.clone()));
+            checks.tell(&two(10), &mut notices);
+            checks.tell(&two(20), &mut notices);
+            assert_eq!(said(&notices), [many(4)]);
+        });
+        run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One put on a slide isn't looked at beside a video that plays. It may still come whole for as long as
+    /// that lasts, and is found to be when the video is over.
+    #[test]
+    fn a_video_that_may_come_whole_isnt_given_up_while_another_plays() {
+        let dir = folder("held-up");
+        let video = dir.join("copied.mp4");
+        std::fs::write(&video, "some").expect("the start of it");
+        let looks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = Arc::clone(&looks);
+        let check = move |path: &Path, _: &AtomicBool| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let whole = std::fs::read(path).is_ok_and(|bytes| bytes.ends_with(b"end"));
+            if whole { plays() } else { cant(Why::Unreadable) }
+        };
+        let run = Run::new(tools(check, 9.0), None);
+        run.asks.send(Ask::Placed(video.clone())).expect("asked");
+        assert!(last_marks(&run.all(SETTLE + QUIET)).not_whole);
+        run.flags.plays.store(true, Ordering::SeqCst);
+        std::fs::write(&video, "some, and the end").expect("all of it");
+        let before = looks.load(Ordering::SeqCst);
+        assert!(run.all(AGAIN + QUIET).is_empty(), "nothing is said of it");
+        assert_eq!(looks.load(Ordering::SeqCst), before, "nor is it opened beside the one that plays");
+        run.flags.plays.store(false, Ordering::SeqCst);
+        run.asks.send(Ask::Free).expect("asked");
+        let found = run.all(SETTLE + QUIET);
+        assert!(matches!(found.first(), Some(Found::Video { marks, .. }) if marks.cant.is_none()), "{found:?}");
         run.end();
         let _ = std::fs::remove_dir_all(dir);
     }
