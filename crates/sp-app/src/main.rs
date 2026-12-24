@@ -189,6 +189,7 @@ mod video_inputs;
 mod video_sound;
 mod video_wait;
 mod voxlive;
+mod wall_test;
 mod web_notices;
 mod went_back;
 mod whats_new;
@@ -4267,8 +4268,10 @@ struct Running {
     identify_sent: Option<Vec<(Uuid, String, sp_model::Rgba)>>,
     /// The line a screen for the stream is being tried with, as the screens' thread was told it.
     test_line_sent: Option<(Uuid, Instant)>,
+    wall_test_sent: Vec<wall_test::Tested>,
     /// The screen looks last sent to the output.
     looks_sent: Vec<(Uuid, screens::Look)>,
+    placings_sent: output::Placings,
     /// The stage screens the output was last told of, and whether they were on.
     stage_sent: Option<(Vec<(Uuid, sp_model::ThemeTemplate)>, bool)>,
     /// The audience screens' own themes last sent to the output.
@@ -4389,7 +4392,7 @@ fn capture_visibility(
     screen_active: impl Fn(Uuid) -> bool,
     layer_shown: impl Fn(&screens::Look) -> bool,
 ) -> CaptureVisibility {
-    if !output_enabled || state.test_pattern.is_some() {
+    if !output_enabled || state.test_covers_all() {
         return CaptureVisibility::Hidden;
     }
     let shows_layer = |screen: &screens::Screen| screen.look.key_of.is_none() && layer_shown(&screen.look);
@@ -5668,7 +5671,9 @@ impl App {
             decklink_notice_states: HashMap::new(),
             identify_sent: None,
             test_line_sent: None,
+            wall_test_sent: Vec::new(),
             looks_sent: Vec::new(),
+            placings_sent: output::Placings::default(),
             stage_sent: None,
             themes_sent: Vec::new(),
             overlay_sent: None,
@@ -10586,6 +10591,7 @@ impl App {
             ndi_media: self.ndi_media_on_screens.as_deref().filter(|_| self.show.output_enabled()),
             announcement: announcement.as_ref().map(|shown| (&*shown.slide, &*shown.theme)),
             waiting: None,
+            placement: sp_render::Placement::default(),
         };
         running.stage_preview_at = Instant::now();
         running.preview_shows_stage = state.preview_stage;
@@ -10617,6 +10623,7 @@ impl App {
                 ndi_media: None,
                 announcement: None,
                 waiting: None,
+                placement: sp_render::Placement::default(),
             };
             // A picture of an audience screen in the layout shows what the audience preview
             // shows, as the stage screens show that screen's own picture.
@@ -16187,8 +16194,10 @@ impl App {
             dark_sent,
             identify_sent,
             test_line_sent,
+            wall_test_sent,
             home_state,
             looks_sent,
+            placings_sent,
             themes_sent,
             decklink_sent,
             decklink_notice_states,
@@ -16231,6 +16240,19 @@ impl App {
             output.send(OutputMsg::Looks(looks.clone()));
             output.send(OutputMsg::Redraw);
             *looks_sent = looks;
+        }
+
+        // The screens the slide fills, and the one the Program preview stands for. (With none
+        // filled there is nothing to say of the room's.)
+        let placings = output::Placings {
+            screens: list.iter().filter(|s| !s.picture.is_whole()).map(|s| (s.id, s.picture)).collect(),
+            room: screens::room_screen(&list).filter(|screen| !screen.picture.is_whole()).map(|screen| screen.id),
+            parts: list.iter().filter_map(|screen| Some((screen.id, screen.used_part()?))).collect(),
+        };
+        if placings != *placings_sent {
+            output.send(OutputMsg::Placings(placings.clone()));
+            output.send(OutputMsg::Redraw);
+            *placings_sent = placings;
         }
 
         // NDI: start, rename and stop sources. A source that found no NDI starts again once
@@ -16362,6 +16384,31 @@ impl App {
             repaints::wake_at(&mut running.next_repaint, until, repaints::Timer::Readout);
         }
 
+        // The wall test picture, on the screens asked for, each with its display's refresh or
+        // the rate it is sent at; and in the preview, where that stands for one of them.
+        let tested: Vec<wall_test::Tested> = home_state.wall_test.map_or_else(Vec::new, |asked| {
+            let room = screens::room_screen(&list).map(|screen| screen.id);
+            let of = |screen: &screens::Screen| {
+                let window = running.screen_windows.iter().find(|have| have.screen == screen.id);
+                let refresh = window
+                    .and_then(|have| have.window.current_monitor()?.refresh_rate_millihertz())
+                    .map(|rate| format!("{} Hz", (f64::from(rate) / 10.0).round() / 100.0));
+                let rate = match &screen.output {
+                    screens::Output::Ndi(_) => format!("NDI {}", screen.rate.name()),
+                    screens::Output::DeckLink(out) => out.mode.clone(),
+                    _ => refresh.unwrap_or_default(),
+                };
+                wall_test::Tested { id: screen.id, of: screen.id, name: screen.name.clone(), rate }
+            };
+            let screens: Vec<_> = list.iter().filter(|screen| asked.covers(screen.id)).map(of).collect();
+            let preview = screens.iter().find(|tested| Some(tested.id) == room).cloned();
+            screens.into_iter().chain(preview.map(|room| wall_test::Tested { id: Uuid::nil(), ..room })).collect()
+        });
+        if tested != *wall_test_sent {
+            output.send(OutputMsg::WallTest(tested.clone()));
+            *wall_test_sent = tested;
+        }
+
         // What each screen is doing, for Settings › Screens.
         let mut starting = false;
         let notices_before = home_state.notices.mark();
@@ -16430,6 +16477,22 @@ impl App {
             .iter()
             .filter(|screen| screen.is_stream())
             .map(|screen| (screen.id, output.ndi_status(screen.id)))
+            .collect();
+        // How large each one's picture is: its window's pixels (a display's own, filled), or the
+        // size it is sent out at.
+        home_state.screen_sizes = list
+            .iter()
+            .zip(&placed)
+            .map(|(screen, place)| match place {
+                Placed::Ndi(_) | Placed::DeckLink(_) => Some(output::NDI_SIZE),
+                Placed::Fullscreen(_) | Placed::Window => running
+                    .screen_windows
+                    .iter()
+                    .find(|have| have.screen == screen.id)
+                    .map(|have| have.window.inner_size())
+                    .map(|size| (size.width, size.height)),
+                Placed::Nothing(_) => None,
+            })
             .collect();
         // A screen switched off on NDI or a DeckLink output sends black: it isn't going out.
         for (screen, (doing, shown)) in list.iter().zip(home_state.screen_status.iter_mut()) {
@@ -18622,6 +18685,7 @@ impl App {
                     _ => props::TestPattern::White,
                 };
                 state.test_pattern = if state.test_pattern == Some(pattern) { None } else { Some(pattern) };
+                state.wall_test = None;
             }
             A::IdentifyScreens => state.identify = !state.identify,
             A::KeysOnButtons => state.keys_on_buttons = !state.keys_on_buttons,
@@ -20535,6 +20599,14 @@ impl App {
                 WindowEvent::Resized(size) => {
                     if let Some(output) = &running.output {
                         output.send(OutputMsg::Resized(screen, size.width, size.height));
+                    }
+                    let state = &mut running.home_state;
+                    if let Some(at) = state.screens.iter().position(|have| have.id == screen)
+                        && let Some(known) = state.screen_sizes.get_mut(at)
+                        && size.width > 0
+                        && size.height > 0
+                    {
+                        *known = Some((size.width, size.height));
                     }
                     running.displays_seen = None;
                     check_displays = true;

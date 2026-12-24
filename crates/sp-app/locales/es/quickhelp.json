@@ -183,6 +183,7 @@
   "quickhelp.screens.row": "Elegir esta pantalla para configurarla.",
   "quickhelp.screens.switch": "Encender o apagar esta pantalla.",
   "quickhelp.screens.test": "Poner un patrón de prueba en las pantallas, para alinearlas.",
+  "quickhelp.screens.test_wall": "Poner la imagen de prueba para paredes en todas las pantallas, también las de escenario: el borde real, el centro, el tamaño y la frecuencia de cada una. Para una sola, usa Imagen de prueba en los ajustes de esa pantalla.",
   "quickhelp.screens.test_off": "Quitar el patrón de prueba de las pantallas.",
   "quickhelp.settings.page": "Abrir esta página de Ajustes.",
   "quickhelp.setup.back": "Volver un paso atrás.",

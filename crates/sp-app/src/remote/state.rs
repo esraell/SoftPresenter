@@ -476,6 +476,7 @@ impl crate::App {
             ndi_media: None,
             announcement: None,
             waiting: None,
+            placement: sp_render::Placement::default(),
         };
         let Some(texture) = running.thumbs.draw_alone(&running.gpu, &layers, &theme)? else { return Ok(None) };
         let (device, queue) = (running.gpu.device.clone(), running.gpu.queue.clone());
@@ -737,6 +738,11 @@ impl crate::App {
                 "announcements": self.announcing.is_some(),
             },
             "test_pattern": state.and_then(|s| s.test_pattern).map(|pattern| format!("{pattern:?}")),
+            // The wall test picture, on every screen (`screen` null) or one; null while it is off.
+            "wall_test": state.and_then(|s| s.wall_test).map(|test| match test {
+                crate::wall_test::WallTest::All => json!({"screen": null}),
+                crate::wall_test::WallTest::One(screen) => json!({"screen": screen}),
+            }),
             "stage_message": state.map(|s| json!({"text": s.stage_message, "on": s.stage_message_live})),
             "captions": on_screen.is_some_and(|at| at.presentation == self.voxlive_slot),
             "version_id": version_on,

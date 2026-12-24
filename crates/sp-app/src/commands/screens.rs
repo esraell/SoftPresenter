@@ -17,7 +17,7 @@
 //! (`App::ctl_screen`, `App::ctl_test`), so there is one way of reading them.
 
 use serde_json::{Value, json};
-use sp_model::Uuid;
+use sp_model::{Keep, Placing, Uuid};
 
 use super::codes::Code;
 use super::ids::find as find_by_id;
@@ -45,6 +45,8 @@ pub struct Planned(Change);
 enum Change {
     /// A test pattern on the audience screens, or none.
     Test(Option<TestPattern>),
+    /// The wall test picture on every screen, or on the one named.
+    Wall(Option<(Uuid, String)>),
     Identify(bool),
     /// A new screen; it gets its id as it is made. `said`: where it goes, in the reply's words;
     /// `waits`: that is a display not connected as it was planned.
@@ -82,6 +84,8 @@ enum Change {
 /// What a screen's words are read against.
 pub(crate) struct Look<'a> {
     screens: &'a [Screen],
+    /// How large each one's display is, where it is known.
+    sizes: &'a [Option<(u32, u32)>],
     themes: Vec<(Uuid, String)>,
     layouts: Vec<(Uuid, String)>,
     /// The displays connected now, listed only for a screen that goes to one.
@@ -99,6 +103,7 @@ impl<'a> Look<'a> {
         let state = &app.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         Ok(Look {
             screens: &state.screens,
+            sizes: &state.screen_sizes,
             themes: app.themes.iter().map(|theme| (theme.id, theme.name.clone())).collect(),
             layouts: state.stage_layouts.iter().map(|layout| (layout.id, layout.name.clone())).collect(),
             connected: Box::new(|| app.connected_displays()),
@@ -140,6 +145,14 @@ impl Planned {
             Change::Test(None) => {
                 t("control.plan.screen.test_off", "Take the test pattern off the audience screens.").to_owned()
             }
+            Change::Wall(None) => {
+                t("control.plan.screen.test_wall", "Show the wall test picture on every screen.").to_owned()
+            }
+            Change::Wall(Some((_, name))) => tf(
+                "control.plan.screen.test_wall_one",
+                "Show the wall test picture on the screen {screen}.",
+                &[("screen", name)],
+            ),
             Change::Identify(true) => t("control.plan.screen.identify_on", "Show each screen's name on it.").to_owned(),
             Change::Identify(false) => {
                 t("control.plan.screen.identify_off", "Stop showing each screen's name on it.").to_owned()
@@ -183,6 +196,11 @@ impl Planned {
     pub fn data(&self) -> Value {
         match &self.0 {
             Change::Test(pattern) => json!({"does": "test", "pattern": pattern.map(pattern_word)}),
+            Change::Wall(one) => json!({
+                "does": "test",
+                "pattern": "wall",
+                "screen": one.as_ref().map(|(id, name)| json!({"id": id, "name": name})),
+            }),
             Change::Identify(on) => json!({"does": "identify", "on": on}),
             Change::Add { kind, name, output, said, .. } => json!({
                 "does": "add",
@@ -207,7 +225,7 @@ impl Planned {
     /// as the real call names it.
     pub fn changed(&self) -> Vec<Value> {
         match &self.0 {
-            Change::Test(_) | Change::Identify(_) => Vec::new(),
+            Change::Test(_) | Change::Wall(_) | Change::Identify(_) => Vec::new(),
             Change::Add { name, .. } => vec![json!({"kind": "screen", "name": name})],
             Change::AddStream { name, theme, .. } => {
                 let screen = json!({"kind": "screen", "name": name});
@@ -232,6 +250,8 @@ fn named(screen: &Screen) -> Value {
     json!({"id": screen.id, "name": screen.name})
 }
 
+const TEST_USAGE: &str = "test bars | grid | white | wall [SCREEN] | off";
+
 fn pattern_word(pattern: TestPattern) -> &'static str {
     match pattern {
         TestPattern::ColorBars => "bars",
@@ -241,18 +261,30 @@ fn pattern_word(pattern: TestPattern) -> &'static str {
 }
 
 /// `test bars|grid|white|off` (a test pattern on the audience screens, for lining up a
-/// projector) and `identify on|off`: read from their words alone.
-pub(crate) fn read_live(args: &[String]) -> Result<Planned, String> {
+/// projector), `test wall [SCREEN]` (the wall test picture, on every screen or one, which `find`
+/// looks up) and `identify on|off`.
+pub(crate) fn read_live(
+    args: &[String],
+    find: impl Fn(&str) -> Result<(Uuid, String), String>,
+) -> Result<Planned, String> {
     let word = args.get(1);
     if args.first().is_some_and(|first| first.eq_ignore_ascii_case("identify")) {
         return crate::control::on_off(word).map(|on| Planned(Change::Identify(on)));
+    }
+    let screen = args.get(2..).unwrap_or_default().join(" ");
+    if word.is_some_and(|word| word.eq_ignore_ascii_case("wall")) {
+        let one = if screen.is_empty() { None } else { Some(find(&screen)?) };
+        return Ok(Planned(Change::Wall(one)));
+    }
+    if !screen.is_empty() {
+        return Err(TEST_USAGE.to_owned());
     }
     Ok(Planned(Change::Test(match word.map(|word| word.to_lowercase()).as_deref() {
         Some("bars" | "colorbars" | "colourbars") => Some(TestPattern::ColorBars),
         Some("grid") => Some(TestPattern::Grid),
         Some("white") => Some(TestPattern::White),
         Some("off") => None,
-        _ => return Err("test bars | grid | white | off".to_owned()),
+        _ => return Err(TEST_USAGE.to_owned()),
     })))
 }
 
@@ -332,11 +364,12 @@ fn taken(screens: &[Screen], name: &str) -> bool {
     screens.iter().any(|screen| screen.name.eq_ignore_ascii_case(name))
 }
 
-/// `screen set SCREEN key=value…`: name, output, kind, layers, voxlive, color, edges, theme,
+/// `screen set SCREEN key=value…`: name, output, kind, layers, voxlive, color, edges, part,
+/// picture, keep, theme,
 /// layout, background, alpha, key.
 fn set(look: &Look<'_>, words: &[String]) -> Result<Planned, String> {
     let usage = "screen set SCREEN name=… output=display:NAME|window|ndi:NAME|decklink:NAME|automatic|off mode=FORMAT keyer=off|external|internal kind=audience|stage \
-                 layers=slides,media,props,messages,announcements voxlive=on|off color=#RRGGBB edges=LEFT,TOP,RIGHT,BOTTOM theme=THEME|main layout=STAGE-LAYOUT \
+                 layers=slides,media,props,messages,announcements voxlive=on|off color=#RRGGBB edges=LEFT,TOP,RIGHT,BOTTOM part=WIDE,HIGH,LEFT,TOP|on|off picture=whole|fill keep=top|middle|bottom|left|right theme=THEME|main layout=STAGE-LAYOUT \
                  background=solid|see-through alpha=straight|premultiplied key=SCREEN|none sound=on|off rate=29.97|30|59.94|60|25|50 \
                  on=on|off";
     let at = words.iter().position(|w| w.contains('=')).filter(|at| *at > 0).ok_or(usage)?;
@@ -349,6 +382,7 @@ fn set(look: &Look<'_>, words: &[String]) -> Result<Planned, String> {
     let (mut background, mut alpha): (Option<bool>, Option<crate::screens::Alpha>) = (None, None);
     let mut keyer_given = None;
     let mut voxlive_given = false;
+    let mut kept = None;
     let mut switched = None;
     for setting in &words[at..] {
         let (key, value) = setting.split_once('=').ok_or(usage)?;
@@ -574,6 +608,51 @@ fn set(look: &Look<'_>, words: &[String]) -> Result<Planned, String> {
                 screen.look.mask = [*left, *top, *right, *bottom];
                 said.push(format!("edges covered {left},{top},{right},{bottom}"));
             }
+            // The part of its display it uses, in the display's pixels; its numbers are kept
+            // while it is off.
+            "part" => {
+                let asked = match (value.to_lowercase().as_str(), screen.part) {
+                    ("off" | "whole", part) => part.map(|part| crate::screens::Part { used: false, ..part }),
+                    ("on", Some(part)) => Some(crate::screens::Part { used: true, ..part }),
+                    ("on", None) => {
+                        return Err(format!(
+                            "{} was never given a part of its display: say part=WIDE,HIGH,LEFT,TOP.",
+                            screen.name
+                        ));
+                    }
+                    (numbers, _) => Some(crate::screens::Part::parse(numbers)?),
+                };
+                screen.part = asked;
+                said.push(match screen.used_part() {
+                    Some(part) => format!(
+                        "uses only {} x {} of its display, {} from the left and {} from the top",
+                        part.wide, part.high, part.left, part.top
+                    ),
+                    None => "uses the whole of its display".to_owned(),
+                });
+            }
+            // For a screen of another shape than the slides: the whole slide, or the screen
+            // filled, and which part of the slide is then kept.
+            "picture" => {
+                screen.picture = match value.to_lowercase().as_str() {
+                    "whole" => Placing::Whole,
+                    "fill" => Placing::Fill(match screen.picture {
+                        Placing::Fill(keep) => keep,
+                        Placing::Whole => Keep::default(),
+                    }),
+                    _ => return Err(format!("picture is whole or fill, not {value}.")),
+                };
+                said.push(match screen.picture {
+                    Placing::Whole => "shows the whole slide".to_owned(),
+                    Placing::Fill(_) => "the slide fills it".to_owned(),
+                });
+            }
+            "keep" => {
+                kept = Some(crate::screens::parse_keep(value).ok_or_else(|| {
+                    format!("keep is top, middle or bottom (left, middle or right for a tall screen), not {value}.")
+                })?);
+                said.push(format!("keeping the {}", value.trim().to_lowercase()));
+            }
             "theme" => {
                 screen.theme = if value.eq_ignore_ascii_case("main") || value.eq_ignore_ascii_case("none") {
                     None
@@ -592,6 +671,29 @@ fn set(look: &Look<'_>, words: &[String]) -> Result<Planned, String> {
             }
             other => return Err(format!("{other} isn't a screen setting. {usage}")),
         }
+    }
+    if let Some(keep) = kept {
+        if screen.picture.is_whole() {
+            return Err(format!(
+                "{} shows the whole slide, so nothing is cut off: say picture=fill with keep=.",
+                screen.name
+            ));
+        }
+        screen.picture = Placing::Fill(keep);
+    }
+    // A part its display has no room for is moved or made smaller: said, with where it is then.
+    // (Not on an output given in the same words, whose size isn't known yet.)
+    if screen.part != screens[index].part
+        && screen.output == screens[index].output
+        && let Some(part) = screen.used_part()
+        && let Some(size) = look.sizes.get(index).copied().flatten()
+        && !part.fits(size)
+    {
+        let [left, top, wide, high] = part.on(size);
+        said.push(format!(
+            "but that doesn't fit on its display ({} x {}), so it is {wide} x {high}, {left} from the left and {top} from the top",
+            size.0, size.1
+        ));
     }
     said.extend(weigh_background(&mut screen, keyer_given, background, alpha)?);
     if (background == Some(true) || screen.look.key_of.is_some()) && screen.kind != Kind::Audience {
@@ -632,11 +734,18 @@ fn set(look: &Look<'_>, words: &[String]) -> Result<Planned, String> {
 fn plan(app: &crate::App, parsed: &Parsed) -> Result<Plan, Refusal> {
     let word = parsed.spec.words.first().copied().unwrap_or_default();
     let planned = match word {
-        "test" | "identify" => read_live(&parsed.words),
+        "test" | "identify" => read_live(&parsed.words, |name| screen_named(app, name)),
         _ => Look::of(app).and_then(|look| read(&look, &parsed.words)),
     };
     let planned = planned.map_err(|text| Refusal::of(text, word))?;
     Ok(Plan { id: parsed.spec.id, step: Step::Screen(planned) })
+}
+
+/// A screen by its name or number, as every screen command finds one.
+pub(crate) fn screen_named(app: &crate::App, name: &str) -> Result<(Uuid, String), String> {
+    let look = Look::of(app)?;
+    let at = look.screen(name)?;
+    Ok((look.screens[at].id, look.screens[at].name.clone()))
 }
 
 fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
@@ -650,13 +759,28 @@ fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
 pub(crate) fn carry_out(app: &mut crate::App, planned: Planned) -> Outcome {
     match planned.0 {
         Change::Test(pattern) => {
-            app.with_state(|state| state.test_pattern = pattern);
+            app.with_state(|state| {
+                state.test_pattern = pattern;
+                state.wall_test = None;
+            });
             app.sync_overlay();
             Ok(Reply::done(match pattern {
                 Some(TestPattern::ColorBars) => "Colour bars on the audience screens.",
                 Some(TestPattern::Grid) => "A grid on the audience screens.",
                 Some(TestPattern::White) => "White on the audience screens.",
                 None => "The test pattern is off.",
+            }))
+        }
+        Change::Wall(one) => {
+            use crate::wall_test::WallTest;
+            app.with_state(|state| {
+                state.test_pattern = None;
+                state.wall_test = Some(one.as_ref().map_or(WallTest::All, |(id, _)| WallTest::One(*id)));
+            });
+            app.sync_overlay();
+            Ok(Reply::done(match one {
+                None => "The wall test picture is on every screen.".to_owned(),
+                Some((_, name)) => format!("The wall test picture is on the screen {name}."),
             }))
         }
         Change::Identify(on) => {
@@ -717,7 +841,9 @@ fn bring_stream_theme(app: &mut crate::App) {
 fn change(state: &mut HomeState, change: Change) -> Outcome {
     let moved = |name: &str| Refusal::moved("screens", name);
     match change {
-        Change::Test(_) | Change::Identify(_) => Err(Refusal(Reply::failed("The app shows that itself."))),
+        Change::Test(_) | Change::Wall(_) | Change::Identify(_) => {
+            Err(Refusal(Reply::failed("The app shows that itself.")))
+        }
         Change::Add { kind, name, output, said, .. } => {
             if taken(&state.screens, &name) {
                 return Err(moved(&name));
@@ -791,6 +917,7 @@ mod tests {
     fn look<'a>(state: &'a HomeState, ndi_elsewhere: Option<&str>) -> Look<'a> {
         Look {
             screens: &state.screens,
+            sizes: &state.screen_sizes,
             themes: vec![(sp_model::STREAM_THEME.0, "Ours".to_owned())],
             layouts: Vec::new(),
             connected: Box::new(Vec::new),
@@ -962,6 +1089,46 @@ mod tests {
         assert_eq!(add(&["window"]).words(), "Add the audience screen Foyer. It is assigned to the output named.");
     }
 
+    /// How a screen shows the slide: whole or filled, and the part kept, whichever order they
+    /// are given in; a part to keep of a slide shown whole is refused, and says what to add.
+    #[test]
+    fn a_screens_picture_is_set_by_its_words() {
+        let state = a_state();
+        let set = |words: &[&str]| {
+            let words = [&["screen", "set", "Main"], words].concat();
+            read(&look(&state, None), &resolved(&words).words).map(|planned| match planned.0 {
+                Change::Set { after, .. } => after.picture,
+                other => panic!("{other:?}"),
+            })
+        };
+        assert_eq!(set(&["picture=fill"]), Ok(Placing::Fill(Keep::Middle)));
+        assert_eq!(set(&["picture=fill", "keep=top"]), Ok(Placing::Fill(Keep::Start)));
+        assert_eq!(set(&["keep=right", "picture=fill"]), Ok(Placing::Fill(Keep::End)));
+        assert_eq!(set(&["picture=whole"]), Ok(Placing::Whole));
+        assert_eq!(set(&["part=1920,384,0,348"]), Ok(Placing::Whole));
+        assert!(set(&["part=1920,384"]).unwrap_err().contains("wide,high,left,top"));
+        assert!(set(&["part=on"]).unwrap_err().contains("part=WIDE,HIGH,LEFT,TOP"));
+        assert_eq!(set(&["part=off"]), Ok(Placing::Whole));
+        // One its display has no room for is taken, and the reply says where it is then.
+        let mut state = a_state();
+        state.screen_sizes = vec![Some((1920, 1080))];
+        let said = |part: &str| {
+            let words = ["screen", "set", "Main", part];
+            match read(&look(&state, None), &resolved(&words).words).expect("planned").0 {
+                Change::Set { said, .. } => said.join(", "),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(!said("part=1920,384,0,348").contains("fit"));
+        assert!(
+            said("part=2432,640,0,800")
+                .ends_with("(1920 x 1080), so it is 1920 x 640, 0 from the left and 440 from the top")
+        );
+        assert!(set(&["keep=top"]).unwrap_err().contains("picture=fill"));
+        assert!(set(&["picture=wide"]).unwrap_err().contains("whole or fill"));
+        assert!(set(&["picture=fill", "keep=up"]).unwrap_err().contains("top, middle or bottom"));
+    }
+
     /// `test` and `identify` are read from their words alone: nothing else is looked at.
     #[test]
     fn the_test_pattern_and_identify_are_planned_from_their_words() {
@@ -973,9 +1140,28 @@ mod tests {
         ] {
             let parsed = resolved(&words);
             assert_eq!(parsed.spec.id, id);
-            let planned = read_live(&parsed.words).expect("planned");
+            let planned = read_live(&parsed.words, |_| panic!("no screen is named")).expect("planned");
             assert_eq!(planned.words(), says);
             assert!(planned.changed().is_empty());
         }
+    }
+
+    /// `test wall` is every screen's, `test wall SCREEN` the one named; a screen that isn't there
+    /// is refused, and so is one after any other pattern.
+    #[test]
+    fn the_wall_test_picture_is_planned_for_every_screen_or_one() {
+        let wall = Uuid::from_u128(7);
+        let find = |name: &str| {
+            if name == "Main Wall" { Ok((wall, name.to_owned())) } else { Err(format!("no screen {name}")) }
+        };
+        let read = |words: &[&str]| read_live(&resolved(words).words, find).map(|planned| planned.words());
+        assert_eq!(read(&["test", "wall"]).as_deref(), Ok("Show the wall test picture on every screen."));
+        assert_eq!(
+            read(&["test", "wall", "Main", "Wall"]).as_deref(),
+            Ok("Show the wall test picture on the screen Main Wall.")
+        );
+        assert_eq!(read(&["test", "wall", "Lobby"]).unwrap_err(), "no screen Lobby");
+        let after = ["test", "grid", "Main"].map(str::to_owned);
+        assert_eq!(read_live(&after, find).unwrap_err(), TEST_USAGE);
     }
 }

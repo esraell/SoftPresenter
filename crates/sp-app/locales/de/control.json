@@ -367,6 +367,8 @@
   "control.plan.screen.test_grid": "Ein Gitter auf den Bildschirmen im Saal zeigen.",
   "control.plan.screen.test_white": "Weiß auf den Bildschirmen im Saal zeigen.",
   "control.plan.screen.test_off": "Das Testbild von den Bildschirmen im Saal nehmen.",
+  "control.plan.screen.test_wall": "Das Wand-Testbild auf allen Bildschirmen zeigen.",
+  "control.plan.screen.test_wall_one": "Das Wand-Testbild auf dem Bildschirm {screen} zeigen.",
   "control.plan.screen.identify_on": "Auf jedem Bildschirm seinen Namen zeigen.",
   "control.plan.screen.identify_off": "Den Namen von jedem Bildschirm nehmen.",
   "control.plan.screen.add_stage": "Den Bildschirm für die Bühne {screen} hinzufügen.",

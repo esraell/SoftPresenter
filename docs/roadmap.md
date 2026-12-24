@@ -143,16 +143,16 @@ feature, but no church on Windows can use the app without them.
 ## Screens and outputs
 
 - **Corner pin (keystone).** Pull each output's four corners to square up a projector that is off-axis. · M · Medium
-- **Screen sizes, and NDI size and frame rate.** LED walls, a wide lyric banner, 720p or 4K NDI, 1080p at 60 frames a second. (started: everything at 1920 × 1080, and NDI at 30 frames a second) · L · Medium
+- **Screen sizes, and NDI size and frame rate.** A wide lyric banner of its own shape, 720p or 4K NDI, 1080p at 60 frames a second. (started: a screen of any shape is filled by the slide or shows it whole; NDI at 1920 × 1080 and 30 frames a second) · L · Medium
 - **Colour correction per output.** Red, green, blue, gamma and black level, to match projectors and TVs. · M · Low
 - **Video delay per output.** · S–M · Low
-- **Part of a display per screen.** Send half or a quarter of a display (2×1, 2×2, 3×1 or your own split) for splitters. · S–M · Low
+- **Several screens on one display.** Two or more screens each on a part of the same display (2×1, 2×2, 3×1 or your own split), for splitters and side strips. (started: a screen can use only a part of its display) · S–M · Low
 - **Grouped screens and edge blending.** One picture across a video wall, or projectors blended into one. · L · Low
 - **Syphon output (Mac).** · M · Low
 - **Placeholder screen with a resolution.** Comes after other screen sizes. (started: a screen whose output is off stays in the list) · S · Low
 - **Windowed output of a chosen screen.** (started: New Windowed Output makes a new audience screen) · S · Low
-- **Richer Identify.** Each layer named on the screens, and each output's device, resolution and frame rate shown. (started: Identify Screens shows the name, a border and a colour) · S · Low
-- **Test pattern window.** About ten patterns with options, a logo, and a choice of screen. (started: colour bars, a grid and white in the Screens menu) · S–M · Low
+- **Richer Identify.** Each layer named on the screens, and each output's device, resolution and frame rate shown. (started: Identify Screens shows the name, a border and a colour, and the wall test picture the size and rate) · S · Low
+- **Test pattern window.** About ten patterns with options, a logo, and a choice of screen. (started: colour bars, a grid and white in the Screens menu, and a wall test picture on every screen or one) · S–M · Low
 - **Screens settings.** A performance overlay, the timing source, 10-bit colour and HDR. · S–L · Low
 - **Recording or streaming a screen.** Capture to disk, or stream over RTMP or to Resi, with a Live menu in the toolbar and capture actions. · L · Low
 - **Blackmagic SDI and HDMI outputs.** Dissolves on a DeckLink output, a video's sound over SDI, and DeckLink on Windows. (started: any screen played out of a DeckLink output on the card's own clock, in the format chosen, with the card's keyer sending fill and key or keying over its input; checked here with pretend devices, a real card to be checked) · M · Low

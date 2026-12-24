@@ -288,7 +288,7 @@ its number but not its name, say, or a transition with no direction.
 | Command | For example | What it does | Who may send it | What it changes |
 |---|---|---|---|---|
 | `screens` | `screens` | Each screen and what it is doing. | Computer, Control, Buttons, Read, Assistants | Nothing |
-| `test` | `test bars` | A test pattern on the audience screens, or none. | Computer, Control, Buttons, Room | What is on screen or playing |
+| `test` | `test bars` | A test pattern on the audience screens, the wall test picture on every screen or one, or none. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `identify` | `identify on` | Show each screen's name on it, or stop. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `displays` | `displays` | The displays connected now. | Computer, Control, Buttons | Nothing |
 | `decklink` | `decklink` | The DeckLink outputs, their formats and keying. | Computer, Control, Buttons | Nothing |

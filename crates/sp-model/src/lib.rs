@@ -89,9 +89,9 @@ pub use tidy::{
 };
 pub use transition::{Direction, Transition, TransitionKind};
 pub use types::{
-    Arrangement, CaptureInput, CatalogOrigin, Copyright, Group, ImageFit, ImageMask, MOST_TIMES, MediaItem, NdiMedia,
-    NdiQuality, Object, ObjectKind, Pass, Presentation, Rgba, Role, Run, Shape, Slide, StageShows, StageWords,
-    StrokeLook, Sung, VideoEnd, VideoSettings, capture_input, capture_source, ndi_computer, ndi_short_name,
+    Arrangement, CaptureInput, CatalogOrigin, Copyright, Group, ImageFit, ImageMask, Keep, MOST_TIMES, MediaItem,
+    NdiMedia, NdiQuality, Object, ObjectKind, Pass, Placing, Presentation, Rgba, Role, Run, Shape, Slide, StageShows,
+    StageWords, StrokeLook, Sung, VideoEnd, VideoSettings, capture_input, capture_source, ndi_computer, ndi_short_name,
 };
 pub use uuid::Uuid;
 

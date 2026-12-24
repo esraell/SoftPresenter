@@ -306,6 +306,14 @@ pub const SECTIONS: &[Section] = &[
                 &[],
             ),
             line("test bars|grid|white|off", &["test"], &["a test pattern on the audience screens"]),
+            line(
+                "test wall [SCREEN]",
+                &["test"],
+                &[
+                    "the wall test picture on every screen or one: its true edge,",
+                    "middle, size and rate, for lining up an LED wall",
+                ],
+            ),
             line("go SONG [SLIDE]", &["go"], &["put a slide on screen (SONG by name or number; SLIDE from 1)"]),
             line("select SONG", &["select"], &["show a song's slides without putting anything on screen"]),
             line("clear [all|slide|media|props|messages|audio|announcements]", &["clear"], &[]),
@@ -1538,6 +1546,10 @@ pub const SECTIONS: &[Section] = &[
                     "see-through and premultiplied unless alpha= says; off, solid)",
                     "kind=audience|stage layers=slides,media,… color=#RRGGBB",
                     "edges=L,T,R,B theme=THEME|main layout=STAGE-LAYOUT",
+                    "part=WIDE,HIGH,LEFT,TOP|on|off (only that part of its display,",
+                    "in the display's pixels; the rest is black)",
+                    "picture=whole|fill keep=top|middle|bottom|left|right (a screen",
+                    "of another shape: the whole slide, or filled, and what is kept)",
                     "background=solid|see-through alpha=straight|premultiplied",
                     "key=SCREEN|none (shows that screen's key: white where solid)",
                     "sound=on|off (an NDI screen sends what the app plays; on)",
@@ -2310,10 +2322,10 @@ mod tests {
         // `atem audio`), and 5 for the assistants' own controls (`agents`, `agents
         // hold|live-lock|stop|undo`), and 3 for a room let go, taken again and its box's main
         // computer (`room release|take|main`), and 2 for an import of songs found (`songs find
-        // --report|--undo`), and 1 for a screen for the stream, and 1 for `ready`, less the one
-        // that gives the general names (`presentation …`), which names words, not a shape of its
-        // own.
-        assert_eq!(commands, 357, "the help's command lines");
+        // --report|--undo`), and 1 for a screen for the stream, and 1 for `ready`, and 1 for the
+        // wall test picture, less the one that gives the general names (`presentation …`), which
+        // names words, not a shape of its own.
+        assert_eq!(commands, 358, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

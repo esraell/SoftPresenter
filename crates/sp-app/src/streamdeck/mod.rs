@@ -1121,6 +1121,7 @@ impl App {
             ndi_media: None,
             announcement: None,
             waiting: None,
+            placement: sp_render::Placement::default(),
         };
         let texture = match running.thumbs.draw_alone(&running.gpu, &layers, theme) {
             Ok(texture) => texture?,

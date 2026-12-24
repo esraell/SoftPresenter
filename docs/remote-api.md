@@ -1195,7 +1195,8 @@ whether or not the thing is there, with nothing of the thing in its reply.
 
 With `"preview": true` in the hello (or `{"type": "preview", "on": true}` later; `false` stops
 it), the page is sent what the audience sees as **binary messages**: one byte saying what it is,
-then the picture. Byte `1` is the live preview: a 640 × 360 JPEG. It is the picture the
+then the picture. Byte `1` is the live preview: a 640 × 360 JPEG (a screen of another shape
+keeps its own, with black beside it). It is the picture the
 operator's own Program preview shows of the audience screens, read back on the server's own
 thread, so it costs the screens nothing. It stays the audience's while the operator's preview
 looks at the stage, and while the audience screens are switched off it is what they would
@@ -1559,8 +1560,11 @@ ticks (`timers`, `audio`, `token`), plus:
      "live_item": 3, "last_item": 3, "next_item": 3, "advance_at": 1795370004000,
      "next": {"kind": "slide", "title": "River Song", "group": "Chorus", "words": "…"},
      "layers": {"slides": true, "media": true, "props": true, "messages": true, "audio": false, "announcements": false},
-     "test_pattern": "ColorBars", "stage_message": {"text": "…", "on": false}, "captions": false,
+     "test_pattern": "ColorBars", "wall_test": null, "stage_message": {"text": "…", "on": false}, "captions": false,
      "version_id": "<uuid>"}
+
+`wall_test` is null while the wall test picture is off, `{"screen": null}` while it is on every
+screen, and `{"screen": "<uuid>"}` while it is on one.
 
 `live.item`/`live.playlist` say which item of the playlist in front it was opened from (as the
 window would), `live_item` which item the slide on screen is from (also when a page started it

@@ -286,6 +286,7 @@ impl Thumbs {
                 ndi_media: None,
                 announcement: None,
                 waiting: None,
+                placement: sp_render::Placement::default(),
             },
             theme,
             false,
@@ -320,6 +321,7 @@ impl Thumbs {
                 ndi_media: None,
                 announcement: None,
                 waiting: None,
+                placement: sp_render::Placement::default(),
             },
             theme,
             false,
@@ -364,6 +366,7 @@ impl Thumbs {
                 ndi_media: None,
                 announcement: None,
                 waiting: None,
+                placement: sp_render::Placement::default(),
             },
             theme,
             live,
@@ -636,6 +639,7 @@ impl Thumbs {
             ndi_media: None,
             announcement: None,
             waiting: None,
+            placement: sp_render::Placement::default(),
         };
         // Only the editor's picture goes over a backdrop: the screens and the small pictures
         // are drawn as ever.

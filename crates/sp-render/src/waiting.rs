@@ -1510,6 +1510,7 @@ mod tests {
                 ndi_media: None,
                 announcement: None,
                 waiting: waiting.map(crate::WaitingShown::Whole),
+                placement: crate::Placement::default(),
             }
         }
         let mut painted = |waiting: Option<&Waiting>| {

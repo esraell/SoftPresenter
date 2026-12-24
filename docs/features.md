@@ -3681,6 +3681,48 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - Each audience screen has a look: which layers it shows (slides, media, props, messages; a
   lobby screen might show only the media), its colour where nothing is drawn, and how much of
   each edge to cover for a screen that cuts them off.
+- **Screens of another shape, such as an LED wall.** Each screen, audience or stage, has a
+  Picture: **Show the whole slide** (as usual: nothing is cut off, and what the slide doesn't
+  cover shows only the screen's colour) or **Fill the screen** (the slide covers all of it, and
+  what doesn't fit is cut off), with **Keep** Top, Middle or Bottom for the part that stays on a
+  wide screen, and Left, Middle or Right on a tall one. The slide is drawn at the screen's own
+  size, never stretched. On a filled screen a background that covers its slide (the media layer's
+  picture or video, an NDI source, a theme's or a slide's own background picture, the backdrop)
+  covers the screen's own shape instead, so one made as wide as the wall shows whole; the words
+  and everything else placed on the slide stay where the slide has them. The covered edges are
+  counted from the slide's edges. The preview is that screen's own picture, with black beside it.
+  A line says what the choice does on that very screen, and the little picture there has the
+  screen's shape and shows where the slide sits. A screen of the slides' own shape looks the same
+  either way. NDI and DeckLink outputs are sent in the slides' own shape, and a key follows the
+  screen it is the key of, so there the choice is greyed and says so.
+  `sp screen set SCREEN picture=whole|fill keep=top|middle|bottom|left|right`, and `sp screens`
+  says it.
+- **Only a part of a display.** Many LED walls are sent an ordinary picture and show a part of
+  it, at a place their installer set. Each screen, audience or stage, has, under **LED wall or
+  other shape**, **Use: The whole display** (as usual) or **Only a part of it**, with four
+  numbers in the display's own pixels: Wide, High, From the left and From the top. The picture
+  is drawn at the part's own size and copied there pixel for pixel; the rest of the display is
+  black. Picture (above) then goes by the part's shape, and the previews and the stage screens
+  show the part. The numbers start as the whole display, so nothing changes until one does; a
+  typed number is taken when it is finished; they are kept while the whole display is used.
+  Numbers that don't fit are kept as typed, and the picture is moved in or made smaller so that
+  the audience always has one, with a line saying so. An NDI or DeckLink output takes a part of
+  its 1920 × 1080 picture the same way (one played at 720p is made smaller by its card). A key
+  follows the screen it is the key of. On a display driven with no window system, a video is
+  then painted with the slide, not shown on a plane of its own. `sp screen set SCREEN
+  part=1920,384,0,348` (`off`, `on`).
+- **A test picture for walls.** Any screen, audience or stage, can show a picture made for
+  lining up an LED wall, drawn at the screen's own size and never as a slide: its outermost
+  pixels as a white line, a cross through the exact middle, numbered squares counted from the top
+  left, a circle that must look round, eleven steps of grey, lines one pixel wide (they blur if
+  anything on the way scales the picture), a bar that moves eight pixels at each refresh of a
+  60 Hz display, and the screen's name, size and refresh (with a part of a display, the
+  display's size too). **Test picture: On this screen** in the screen's own settings puts it on
+  that one; **Wall** beside the test patterns in Settings › Screens puts it on every screen. It
+  shows only when somebody asks for it, says so under the preview with **Off**, and goes at once.
+  A screen switched off shows none, and one test takes the place of another. The preview shows
+  it as the screen does, smaller. `sp test wall [SCREEN]`, `sp test off`; the commands count as
+  changing what people see, so Hold and the live lock apply to them.
 - **VoxLive captions, per screen.** While VoxLive is connected and has screens, each audience
   screen's look has a line of its own under the layers in the screen editor in Settings › Screens: VoxLive captions,
   On or Off, with a sentence saying what it does ("On: this screen shows the captions while
@@ -4757,7 +4799,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `continuous on|off`, `video play|pause|restart|seek|loop|mute`, `media next|previous`, `media
   set ITEM scaling=… loop=…`, `stage message TEXT|clear`, `stage layout SCREEN LAYOUT`, `stage
   objects LAYOUT`, `stage picture LAYOUT main|SCREEN|off` (a picture of an audience screen on a
-  stage layout), `stage frame LAYOUT OBJECT x= y= w= h=`, and `test bars|grid|white|off`. `sp status` also says what is on the Announcements layer, the media
+  stage layout), `stage frame LAYOUT OBJECT x= y= w= h=`, and `test bars|grid|white|wall|off`. `sp status` also says what is on the Announcements layer, the media
   playlist playing, the stage message while it is up, the timers running, the audio, the playlist
   and item open, the continuous playlist, Identify and the main theme; `timers`, `messages`, `props` and `macros` list each
   with its state, and `slide SONG N` and `slides` show what a slide sets for itself (off, label,

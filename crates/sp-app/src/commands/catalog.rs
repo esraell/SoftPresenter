@@ -864,6 +864,10 @@ const SCREEN_KEYS: &[Key] = &[
     Key { key: "layers", value: ANY_WORD },
     Key { key: "color", value: COLOUR },
     Key { key: "edges", value: ANY_WORD },
+    // For a screen that uses a part of its display, or is of another shape than the slides.
+    Key { key: "part", value: ANY_WORD },
+    Key { key: "picture", value: Param::Choice { key: "picture", values: &["whole", "fill"] } },
+    Key { key: "keep", value: Param::Choice { key: "keep", values: &["top", "middle", "bottom", "left", "right"] } },
     Key { key: "theme", value: ANY_WORD },
     Key { key: "layout", value: ANY_WORD },
     Key { key: "background", value: Param::Choice { key: "background", values: &["solid", "see-through"] } },
@@ -1314,12 +1318,15 @@ pub const CATALOG: &[Spec] = &[
     row("test", Screens, &["test"], Live, Everyone).beside()
         .runs(&SCREEN_ROWS)
         .room()
-        .params(&[Param::Choice {
-            key: "pattern",
-            values: &["bars", "grid", "white", "off", "colorbars", "colourbars"],
-        }])
-        .says("A test pattern on the audience screens, or none.")
-        .ex(&["test bars", "test off"]),
+        .params(&[
+            Param::Choice {
+                key: "pattern",
+                values: &["bars", "grid", "white", "wall", "off", "colorbars", "colourbars"],
+            },
+            Param::Optional(&SCREEN),
+        ])
+        .says("A test pattern on the audience screens, the wall test picture on every screen or one, or none.")
+        .ex(&["test bars", "test wall", "test wall Main", "test off"]),
     row("go", Show, &["go"], Live, Everyone).shows()
         .runs(&SHOW)
         .room()
