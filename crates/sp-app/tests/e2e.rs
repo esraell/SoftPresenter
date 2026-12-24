@@ -14724,11 +14724,12 @@ fn songs_a_pack_replaces_are_copied_first() {
     copy.ok(&["song", "import", &pack, "--replace"]);
     assert_eq!(backups().len(), 2);
     assert_eq!(copied(&made[0]), kept);
+    // Read again while there is one song of that name.
+    copy.ok(&["song", "reload", "Lantern", "--now"]);
     // Skipped or kept beside, nothing is gone over, and no copy is made.
     copy.ok(&["song", "import", &pack]);
     copy.ok(&["song", "import", &pack, "--keep-both"]);
     assert_eq!(backups().len(), 2);
-    copy.ok(&["song", "reload", "Lantern", "--now"]);
     // The copies are never taken for songs: not when the songs are read again, nor at a start.
     let listed = |copy: &Copy<'_>| {
         let mut all = titles(copy);
@@ -14840,7 +14841,7 @@ fn songs_changed_outside_are_copied_as_the_app_has_them_before_a_pack_replaces_t
         copy.ok(&["song", "words", title, &format!("[Verse 1]\n{title} at church")]);
     }
     let file_of = |words: &str| {
-        let files = std::fs::read_dir(run.data.join("Songs")).expect("the songs").flatten();
+        let files = std::fs::read_dir(run.data.join("Songs")).into_iter().flatten().flatten();
         files.map(|entry| entry.path()).find(|path| std::fs::read_to_string(path).is_ok_and(|t| t.contains(words)))
     };
     for title in songs {
@@ -14976,7 +14977,7 @@ fn a_song_changed_after_it_was_copied_is_not_gone_over_by_a_pack() {
         copy.ok(&["song", "words", title, &format!("[Verse 1]\n{title} at church")]);
     }
     let file_of = |words: &str| {
-        let files = std::fs::read_dir(run.data.join("Songs")).expect("the songs").flatten();
+        let files = std::fs::read_dir(run.data.join("Songs")).into_iter().flatten().flatten();
         files.map(|entry| entry.path()).find(|path| std::fs::read_to_string(path).is_ok_and(|t| t.contains(words)))
     };
     for title in songs {
@@ -26146,8 +26147,8 @@ fn a_song_read_again_keeps_a_change_not_saved_yet() {
     copy.ok(&["menu", "SelectAll"]);
     copy.ok(&["menu", "Duplicate"]);
     wait_for(&run, "no second change", &|| objects() > changed);
-    // Not while the slide whose words it changes is open in the editor.
-    copy.refused(&["song", "reload", "Own Song", "--now"], "Slide 1 of Own Song is open in the editor");
+    // Not while a box the file doesn't have is picked in the editor.
+    copy.refused(&["song", "reload", "Own Song", "--now"], "is being edited at the computer, so nothing was changed");
     assert!(objects() > changed && !song_says(&copy, "Own Song", "Written outside"), "{}", run.context());
     copy.ok(&["view", "service"]);
     let said = copy.ok(&["song", "reload", "Own Song", "--now"]).text;
@@ -26610,6 +26611,12 @@ fn a_song_in_use_is_asked_about_when_its_file_changes() {
             copy.assert_live("Alpha", 1);
         }
         assert_eq!(asked_about_files(&copy), 1, "once");
+        if editing {
+            // Not under the hands of the one who has the slide open.
+            copy.refused(&["song", "reload", "Alpha", "--now"], "Slide 1 of Alpha is open in the editor");
+            assert_eq!(asked_about_files(&copy), 1, "still asked");
+            copy.ok(&["view", "service"]);
+        }
         copy.ok(&["song", "reload", "Alpha", "--now"]);
         assert!(has_song(&copy, "Alpha changed") && asked_about_files(&copy) == 0, "editing {editing}");
         copy.quit().assert_clean(&run);
