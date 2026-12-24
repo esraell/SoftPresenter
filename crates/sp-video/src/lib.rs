@@ -255,32 +255,39 @@ pub fn video_summary(path: &Path) -> Option<(u32, u32, f64)> {
 /// broken one all the same (as it plays them: H.264 in 10 bits on an Intel Mac comes out green).
 pub fn still(path: &Path, max_side: u32) -> Result<Frame, String> {
     let _under_way = check::UnderWay::begins();
-    let by_system = system_plays(path) != Some(false);
+    #[cfg(target_os = "macos")]
+    let system = |at| mac::still(path, max_side, at);
+    #[cfg(not(target_os = "macos"))]
+    let system = |_| Err(String::new());
+    still_by(system_plays(path), system_first(path), system, |at| ffmpeg::still(path, max_side, at))
+}
+
+/// [`still`], from the picture each of the two gives at a time. `plays` is what the system says of the
+/// video ([`system_plays`]), `first` whether its player is the one meant to play it.
+fn still_by(
+    plays: Option<bool>,
+    first: bool,
+    system: impl Fn(f64) -> Result<Frame, String>,
+    ffmpeg: impl Fn(f64) -> Result<Frame, String>,
+) -> Result<Frame, String> {
+    let one = |at| {
+        let system = if plays == Some(false) { Err(String::new()) } else { system(at) };
+        system.or_else(|system_error| {
+            ffmpeg(at).map_err(|ffmpeg_error| {
+                // A video the system read fine but FFmpeg can't is still the system's problem to report.
+                if first && !system_error.is_empty() { system_error } else { ffmpeg_error }
+            })
+        })
+    };
     let mut last = None;
     for at in [0.5, 2.0, 5.0] {
-        match still_at(path, max_side, at, by_system) {
+        match one(at) {
             Ok(frame) if !dark(&frame) => return Ok(frame),
             Ok(frame) => last = Some(frame),
             Err(problem) => return last.ok_or(problem),
         }
     }
     last.ok_or_else(|| "The video has no picture.".to_owned())
-}
-
-fn still_at(path: &Path, max_side: u32, at: f64, by_system: bool) -> Result<Frame, String> {
-    // Nothing but a Mac's own player is asked first.
-    let _ = by_system;
-    #[cfg(target_os = "macos")]
-    let system = if by_system { mac::still(path, max_side, at) } else { Err(String::new()) };
-    #[cfg(not(target_os = "macos"))]
-    let system: Result<Frame, String> = Err(String::new());
-    match system {
-        Ok(frame) => Ok(frame),
-        Err(system_error) => ffmpeg::still(path, max_side, at).map_err(|ffmpeg_error| {
-            // A video the system read fine but FFmpeg can't is still the system's problem to report.
-            if system_first(path) && !system_error.is_empty() { system_error } else { ffmpeg_error }
-        }),
-    }
 }
 
 /// How long a video is, in seconds: as the system's player reads it if it can, otherwise as
@@ -1918,6 +1925,27 @@ pub(crate) fn skipped_in_part(what: &str) {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    /// The bin's still of a video the system says it can't play is FFmpeg's, though the system would
+    /// give one: an Intel Mac's of H.264 in 10 bits is mostly green. Any other is the system's, and
+    /// FFmpeg's only where the system has none.
+    #[test]
+    fn a_still_of_a_video_the_system_cannot_play_comes_from_ffmpeg() {
+        let frame = |green: u8| Frame { width: 1, height: 1, rgba: vec![200, green, 200, 255] };
+        let (by_system, by_ffmpeg) = (1, 2);
+        let green = |frame: Result<Frame, String>| frame.map(|frame| frame.rgba[1]);
+        let from = |plays| green(still_by(plays, true, |_| Ok(frame(by_system)), |_| Ok(frame(by_ffmpeg))));
+        assert_eq!(from(Some(false)), Ok(by_ffmpeg));
+        assert_eq!(from(Some(true)), Ok(by_system));
+        assert_eq!(from(None), Ok(by_system), "the system doesn't say");
+        let no = |why: &str| Err::<Frame, String>(why.to_owned());
+        let failing = green(still_by(Some(true), true, |_| no("system"), |_| Ok(frame(by_ffmpeg))));
+        assert_eq!(failing, Ok(by_ffmpeg));
+        // Neither has one: the system's reason, where it was asked.
+        let neither = |plays| green(still_by(plays, true, |_| no("system"), |_| no("ffmpeg")));
+        assert_eq!(neither(Some(true)), Err("system".to_owned()));
+        assert_eq!(neither(Some(false)), Err("ffmpeg".to_owned()));
+    }
 
     /// Stands in for the system's player on a Mac, without one: FFmpeg plays its pictures, and
     /// asked to play, it decides with the same [`gate::Gate`] whether to wait for the sound's
