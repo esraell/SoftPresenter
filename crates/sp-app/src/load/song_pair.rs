@@ -127,14 +127,12 @@ fn look(path: &Path) -> Result<Look, Why> {
     Ok((meta.len(), meta.modified().ok()))
 }
 
+/// The bytes of the two files, the songs' first.
+type Both = (Vec<u8>, Vec<u8>);
+
 /// Both files as they are at one moment, or nothing once `until` says to stop. `between`: called
 /// when both are read (tests change them there).
-fn read_both(
-    songs: &Path,
-    words: &Path,
-    until: &dyn Fn() -> bool,
-    between: &dyn Fn(),
-) -> Result<Option<(Vec<u8>, Vec<u8>)>, Why> {
+fn read_both(songs: &Path, words: &Path, until: &dyn Fn() -> bool, between: &dyn Fn()) -> Result<Option<Both>, Why> {
     for _ in 0..TRIES {
         if has_changes_waiting(songs) || has_changes_waiting(words) {
             return Err(Why::OpenElsewhere);

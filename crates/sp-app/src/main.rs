@@ -2211,7 +2211,7 @@ fn turn_away(state: &mut home::HomeState, history: &mut ShowHistory, turned_away
 /// it), or a song bundle's songs (whose pictures and videos are brought in with them).
 enum SongRead {
     Song { song: Result<sp_model::Presentation, String>, path: PathBuf, library: Option<String> },
-    Document { read: load::ImportedFile, path: PathBuf, library: Option<String> },
+    Document { read: Box<load::ImportedFile>, path: PathBuf, library: Option<String> },
     Bundle { opened: bundle::Opened, path: PathBuf, library: Option<String> },
 }
 

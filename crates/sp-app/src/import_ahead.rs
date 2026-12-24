@@ -269,7 +269,7 @@ fn read_file(
         load::import_document_with(path, mode)
     };
     songs.push(match song {
-        Ok(read) => SongRead::Document { read, path: from, library },
+        Ok(read) => SongRead::Document { read: Box::new(read), path: from, library },
         Err(refused) => {
             done.refuse(&refused.said, path);
             done.empty += usize::from(refused.empty);

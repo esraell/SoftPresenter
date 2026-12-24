@@ -335,6 +335,7 @@ impl App {
                 }
                 Some(SongRead::Song { song: Err(problem), .. }) => done.problems.push(problem),
                 Some(SongRead::Document { read, path, library }) => {
+                    let read = *read;
                     let from = read_import_layout(read.shown.as_ref(), read.as_written);
                     self.take_song(read.song, &path, &library, from, &read.other_keys, into, known, brought, done);
                 }
