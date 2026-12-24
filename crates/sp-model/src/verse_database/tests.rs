@@ -111,7 +111,7 @@ fn verses_inside_each_other_are_one_verse_and_too_many_are_too_long() {
 #[test]
 fn stop_is_asked_for_at_each_table_that_is_not_known() {
     let asked = |unknown: &[&'static str]| {
-        let table = |name: &&'static str| Table { name: *name, sql: "CREATE TABLE a (b)", rows: Vec::new() };
+        let table = |&name: &&'static str| Table { name, sql: "CREATE TABLE a (b)", rows: Vec::new() };
         let row = song(1, &[("title", text("Harbour")), ("lyrics", lyrics(&[("v", "1", "", "Boats")]))]);
         let file = library(vec![row], unknown.iter().map(table).collect());
         let asked = std::cell::Cell::new(0);
