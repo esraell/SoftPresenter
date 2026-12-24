@@ -3414,17 +3414,33 @@ fn nothing_open(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
             t("slides.empty.no_song_open.about", "Pick a presentation on the left to see its slides."),
         )
     };
+    // The keys' names, in the order the keys stand.
+    let import = t("slides.empty.import", "Import\u{2026}");
+    let keys: Vec<&str> = if playlist {
+        vec![t("slides.empty.add_bible", "Add a Bible passage"), t("slides.empty.add_header", "Add a header"), import]
+    } else {
+        vec![t("left.new_presentation", "New presentation"), import]
+    };
     ui.vertical_centered(|ui| {
+        // Nothing here is wider than the column: the words wrap, and the keys stand in a row as
+        // wide as they are (longer names in some languages), in the middle, or in two rows
+        // where the column is narrower than that.
+        let room = ui.available_width();
         ui.add_space((ui.available_height() * 0.3).max(40.0));
         ui.label(egui::RichText::new(title).font(semibold(20.0)).color(TEXT));
         ui.add_space(6.0);
         ui.scope(|ui| {
-            ui.set_max_width(420.0);
+            ui.set_max_width(room.min(420.0));
             ui.label(egui::RichText::new(words).size(13.0).color(TEXT_DIM));
         });
         ui.add_space(12.0);
-        let wide = if playlist { 300.0 } else { 190.0 };
-        ui.allocate_ui_with_layout(vec2(wide, 30.0), Layout::left_to_right(Align::Center), |ui| {
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let (pad, apart) = (ui.spacing().button_padding.x, ui.spacing().item_spacing.x);
+        let key_wide =
+            |name: &&str| ui.painter().layout_no_wrap((*name).to_owned(), font.clone(), TEXT).size().x + 2.0 * pad;
+        let wide = keys.iter().map(key_wide).sum::<f32>() + apart * (keys.len() - 1) as f32 + 2.0;
+        let row = Layout::left_to_right(Align::Center).with_main_wrap(true);
+        ui.allocate_ui_with_layout(vec2(wide.min(room), 30.0), row, |ui| {
             if playlist {
                 if ui
                     .button(t("slides.empty.add_bible", "Add a Bible passage"))
@@ -3455,20 +3471,23 @@ fn nothing_open(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
             {
                 state.new_song = true;
             }
-            if ui.button(t("slides.empty.import", "Import\u{2026}")).hint(t("left.import", "Import files")).clicked() {
+            if ui.button(import).hint(t("left.import", "Import files")).clicked() {
                 state.menu_asked = Some(Action::Import);
             }
         });
         if playlist {
             ui.add_space(8.0);
-            ui.label(
-                egui::RichText::new(t(
-                    "slides.empty.add_hint",
-                    "Presentations are added with Add to playlist, at the foot of the left column.",
-                ))
-                .size(12.0)
-                .color(TEXT_FAINT),
-            );
+            ui.scope(|ui| {
+                ui.set_max_width(room);
+                ui.label(
+                    egui::RichText::new(t(
+                        "slides.empty.add_hint",
+                        "Presentations are added with Add to playlist, at the foot of the left column.",
+                    ))
+                    .size(12.0)
+                    .color(TEXT_FAINT),
+                );
+            });
         }
     });
 }

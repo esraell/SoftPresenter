@@ -16582,7 +16582,8 @@ mod tests {
         let problems = std::cell::RefCell::new(Vec::<String>::new());
         macro_rules! check {
             ($holds:expr, $($said:tt)*) => {
-                if !$holds {
+                let holds: bool = $holds;
+                if !holds {
                     problems.borrow_mut().push(format!($($said)*));
                 }
             };
@@ -16653,7 +16654,11 @@ mod tests {
                                 egui::Shape::Rect(rect) if rect.fill == crate::studio::PANEL => Some(rect.rect),
                                 _ => None,
                             })
-                            .filter(|rect| rect.height() > laid_out.y * 0.6)
+                            // A column begins under the top bar; the slides' one ends where the
+                            // media section begins.
+                            .filter(|rect| {
+                                rect.min.y <= crate::studio::TOP_BAR + 1.0 && rect.height() > laid_out.y * 0.25
+                            })
                             .collect();
                         texts.clear();
                         output.shapes.iter().for_each(|clipped| sized_texts_in(&clipped.shape, &mut texts));
@@ -16662,7 +16667,7 @@ mod tests {
                     // The three columns stand side by side inside the window, none over another,
                     // and the middle one, the slides, is the widest of the three in a window of
                     // the least size or more, with three tenths of it or more.
-                    panels.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+                    panels.sort_by(|a, b| a.min.x.total_cmp(&b.min.x).then(b.height().total_cmp(&a.height())));
                     panels.dedup_by(|a, b| (a.min.x - b.min.x).abs() < 1.0);
                     if panels.len() != 3 {
                         problems.borrow_mut().push(format!("{at}: three columns: {panels:?}"));
