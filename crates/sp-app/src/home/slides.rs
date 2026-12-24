@@ -1879,12 +1879,21 @@ fn draw_slides(
                     pos2(centre + crate::kit::SLIDE_LAMP / 2.0 + crate::kit::SLIDE_LAMP_ROOM + 7.0, rect.max.y - STRIP),
                     pos2(right, rect.max.y),
                 );
-                let galley = crate::studio::spaced(ui, &name.to_uppercase(), font, ink, 0.5);
+                // A name wider than its place ends in "…" before the tags and the pencil, never
+                // cut through a letter beside them; the whole of it is then in the hover text.
+                let galley =
+                    crate::studio::spaced_within(ui, &name.to_uppercase(), font, ink, 0.5, label.width().max(0.0));
+                let short = galley.elided;
                 ui.painter().with_clip_rect(label).galley(
                     pos2(label.min.x, middle - galley.size().y / 2.0),
                     galley,
                     ink,
                 );
+                if short && label.is_positive() {
+                    // Only hovering: a click on the name is still a click on the slide.
+                    let id = ui.scope_id().with(("slide name", deck.item, slide.id, entry.step));
+                    ui.interact(label, id, Sense::hover()).full_name(name.clone());
+                }
             }
             SlideView::Easy | SlideView::Table => {
                 let fill = if is_live {
@@ -4178,6 +4187,50 @@ mod tests {
         assert!(asked > 0 && asked < 40, "{asked} pictures asked for, of 2000 slides");
         // The second song's slides are under the first's: the playlist is one scroll.
         assert!(rect_of(&state, 1, 0).min.y > rect_of(&state, 0, 49).max.y);
+    }
+
+    /// A slide's name that is wider than its place under the picture ends before the pencil,
+    /// whole letters only: nothing of it is drawn under the pencil or cut through beside it.
+    #[test]
+    fn a_long_slide_name_ends_before_the_pencil() {
+        fn texts(shape: &egui::Shape, into: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => into.push((text.galley.text().to_owned(), text.visual_bounding_rect())),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, into)),
+                _ => {}
+            }
+        }
+        let long = "The refrain that everyone sings together at the very end";
+        let words = format!("[{long}]\nOne line\n\nAnother line\n\n[Verse]\nA third line\n");
+        let show = Show::new(vec![Arc::new(parse_song_text("Alpha", &words))]);
+        let mut state = HomeState { playlist_open: true, ..HomeState::default() };
+        state.services.add(Item::song("title:Alpha".to_owned(), "Alpha".to_owned()));
+        state.services.chosen = Some(0);
+        let ctx = crate::studio::tests::styled();
+        let mut drawn = Vec::new();
+        // Twice: the first frame only measures.
+        for _ in 0..2 {
+            let output = crate::studio::tests::drawn(&ctx, Vec::new(), |ui| {
+                home_ui(ui, &show, &mut state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+            });
+            drawn.clear();
+            output.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut drawn));
+            output.drop_without_applying_deltas();
+        }
+        let mut seen = 0;
+        for slide in 0..3 {
+            let tile = rect_of(&state, 0, slide);
+            let strip = Rect::from_min_max(pos2(tile.min.x, tile.max.y - STRIP), tile.max);
+            let pencil = tile.max.x - 3.0 - 2.0 * MORE_BUTTON;
+            for (said, at) in drawn.iter().filter(|(_, at)| strip.contains(at.center()) && at.is_positive()) {
+                seen += 1;
+                assert!(at.max.x <= pencil + 0.5, "{said:?} at {at:?} reaches the pencil at {pencil} (slide {slide})");
+                assert!(at.min.x >= tile.min.x - 0.5, "{said:?} at {at:?} begins before its slide");
+            }
+        }
+        // Each slide has its number at least, and the two long names are drawn.
+        assert!(seen >= 5, "only {seen} pieces of text under the three slides");
+        assert!(drawn.iter().any(|(said, _)| said == &long.to_uppercase()), "the long name is one of them");
     }
 
     #[test]
