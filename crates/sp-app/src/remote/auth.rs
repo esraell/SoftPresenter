@@ -418,9 +418,8 @@ impl Store {
             again: now,
         });
         unsaved.ids.extend(ids);
-        match switched {
-            Some(on) => (unsaved.on, unsaved.off) = (on, !on),
-            None => {}
+        if let Some(on) = switched {
+            (unsaved.on, unsaved.off) = (on, !on);
         }
         unsaved.problem.clone_from(&problem);
         unsaved.tries += 1;
