@@ -119,9 +119,8 @@ pub(crate) enum Verdict {
     },
 }
 
-/// Pictures less late than this are not behind: nobody sees it. Sound ahead of its picture is
-/// noticed from about 45 ms on (ITU-R BT.1359). One picture's time was the limit, 17 ms at 60 a
-/// second: a lag no one saw halved the pictures decoded.
+/// Pictures less late than this are not behind: so small a lag isn't noticed. One picture's time
+/// was the limit, 17 ms at 60 a second, and such a lag halved the pictures decoded.
 const SEEN_LATE: f64 = 0.040;
 
 /// While the pictures are behind, one is still shown this often: five a second.
@@ -533,7 +532,7 @@ mod tests {
         // Behind for good, half the speed: late ones are skipped from about a second on, and one
         // is still shown every 0.2 s.
         let first = said.iter().find(|(_, _, verdict)| *verdict == Verdict::Skip).expect("some are skipped").0;
-        assert!(first >= WATCH && first < WATCH + 0.5, "{first}");
+        assert!((WATCH..WATCH + 0.5).contains(&first), "{first}");
         let shown: Vec<f64> =
             said.iter().filter(|(_, _, verdict)| *verdict == Verdict::Show).map(|(at, _, _)| *at).collect();
         assert!(shown.windows(2).all(|pair| pair[1] - pair[0] < 0.3), "the screens never stood");
