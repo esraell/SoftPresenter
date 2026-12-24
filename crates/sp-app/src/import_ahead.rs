@@ -626,7 +626,8 @@ mod tests {
             .collect()
     }
 
-    /// Song documents of these titles, in files called A.pro, B.pro and so on.
+    /// Song documents that keep these names inside, in files called A.pro, B.pro and so on: a document
+    /// is named by its file, so they come in as A, B and so on.
     fn folder(name: &str, titles: &[&str]) -> (Tree, Vec<PathBuf>) {
         let tree = Tree::new(name);
         let files = titles
@@ -642,7 +643,7 @@ mod tests {
         let (tree, files) = folder("room-many", &["One", "Two", "Three", "Four", "Five"]);
         let most = files[..3].iter().map(|file| size(file)).sum();
         let read = read_within(asked(&tree.0.join("Hymns")), &|| false, Room::of(most));
-        assert_eq!((titles(&read), read.files), (vec!["One", "Two", "Three"], 5));
+        assert_eq!((titles(&read), read.files), (vec!["A", "B", "C"], 5));
         let said = ["D.pro", "E.pro"].map(|name| {
             format!("{name} was not imported: these files are too large together. Import them in smaller folders.")
         });
@@ -660,7 +661,7 @@ mod tests {
         let most = size(&files[0]) + size(&files[2]);
         assert!(size(&files[1]) > most);
         let read = read_within(asked(&tree.0.join("Hymns")), &|| false, Room::of(most));
-        assert_eq!(titles(&read), ["One", "Three"]);
+        assert_eq!(titles(&read), ["A", "C"]);
         assert_eq!(read.done.problems, [too_large_together("B.pro", 1)]);
         // By itself it comes in, as the words say.
         let read = read_within(asked(&files[1]), &|| false, Room::of(most));
@@ -673,7 +674,7 @@ mod tests {
         let times = Cell::new(0);
         let until = || times.replace(times.get() + 1) >= 2;
         let read = read_within(asked(&tree.0.join("Hymns")), &until, Room::here());
-        assert_eq!((titles(&read), read.done.problems.len()), (vec!["One", "Two"], 0));
+        assert_eq!((titles(&read), read.done.problems.len()), (vec!["A", "B"], 0));
     }
 
     /// A song of this many slides of one box each, as a lyric file holds it.
@@ -755,7 +756,7 @@ mod tests {
         assert!(book > size(&last), "{book}");
         // Room for the last alone: the two before it are named, and it comes in.
         let read = read_within(asked(), &|| false, Room::of(bundle.min(book) - 1));
-        assert_eq!(titles(&read), ["Four"]);
+        assert_eq!(titles(&read), ["D"]);
         assert_eq!(read.done.problems, ["B.proBundle", "C.sps"].map(|name| too_large_together(name, 2)));
         let left: Vec<PathBuf> =
             std::fs::read_dir(&data).unwrap().filter_map(|entry| Some(entry.ok()?.path())).collect();
@@ -772,7 +773,7 @@ mod tests {
         std::fs::create_dir_all(&data).unwrap();
         let asked = Asked { data: Some(data), ..asked(&tree.0.join("Hymns")) };
         let read = read_within(asked, &|| false, Room::of(size(&files[0])));
-        assert_eq!(titles(&read), ["One"]);
+        assert_eq!(titles(&read), ["A"]);
         let [first, second] = read.done.problems.as_slice() else { panic!("{:?}", read.done.problems) };
         assert_eq!(*first, too_large_together("B.pro", 1));
         assert!(second.contains("A Broken.proBundle"), "{second}");
