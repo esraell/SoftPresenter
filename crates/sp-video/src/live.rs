@@ -368,9 +368,51 @@ struct Unit {
     stamped: Option<Instant>,
 }
 
-/// When the pictures now in the decoder were stamped, by their numbers.
+/// When the pictures now in the decoder were stamped, by their numbers, and which of those that
+/// come out are left out.
 #[derive(Default)]
-struct Stamps(std::collections::VecDeque<(i64, Option<Instant>)>);
+struct Stamps(std::collections::VecDeque<(i64, Option<Instant>)>, Lateness);
+
+/// How late pictures come out of the decoder, against the soonest any did. After a stall it must
+/// still have every one that waited, each being made from the one before; but the room is not
+/// shown them all, seconds late, one after another. (The helper does the same with FFmpeg's.)
+#[derive(Default)]
+struct Lateness {
+    /// The soonest after its stamp that one came, in seconds, and when.
+    soonest: Option<(f64, Instant)>,
+    /// When one was last shown.
+    shown: Option<Instant>,
+}
+
+impl Lateness {
+    /// This much later than the soonest, in seconds, is late.
+    const LATE: f64 = 0.150;
+    /// How fast two clocks may drift apart, for each second.
+    const DRIFT: f64 = 0.0002;
+    /// Late or not, one is shown this often: a decoder that never catches up still shows them.
+    const AT_LEAST: Duration = Duration::from_millis(250);
+
+    /// Whether this one is left out: it is late, and a newer one is on its way (`newer`).
+    fn pass_over(&mut self, stamped: Option<Instant>, now: Instant, newer: bool) -> bool {
+        let after = stamped.map(|stamped| match now.checked_duration_since(stamped) {
+            Some(after) => after.as_secs_f64(),
+            None => -stamped.duration_since(now).as_secs_f64(),
+        });
+        let late = after.is_some_and(|after| {
+            let usual = self.soonest.map(|(soonest, at)| soonest + now.duration_since(at).as_secs_f64() * Self::DRIFT);
+            let usual = usual.filter(|usual| *usual < after);
+            if usual.is_none() {
+                self.soonest = Some((after, now));
+            }
+            usual.is_some_and(|usual| after - usual >= Self::LATE)
+        });
+        if late && newer && self.shown.is_some_and(|at| now.duration_since(at) < Self::AT_LEAST) {
+            return true;
+        }
+        self.shown = Some(now);
+        false
+    }
+}
 
 impl Stamps {
     /// The stamp of the picture that came out as `number`; those before it never will.
@@ -529,7 +571,7 @@ fn decode_live(
     }
 }
 
-/// Puts in every picture the decoder has ready; true if there was one.
+/// Puts in every picture the decoder has ready but the late ones left out; true if there was one.
 fn take_pictures(
     chip: &mut dyn crate::ChipDecoder,
     colours: Colours,
@@ -545,6 +587,11 @@ fn take_pictures(
         }
         any = true;
         *last = Instant::now();
+        let stamped = stamps.of(picture.micros);
+        // (Dropped, it goes back to the decoder.)
+        if stamps.1.pass_over(stamped, *last, !stamps.0.is_empty()) {
+            continue;
+        }
         let (width, height, at) = (picture.width, picture.height, picture.chroma_at);
         let bright = width as usize * height as usize;
         let bytes = picture.room.bytes();
@@ -554,7 +601,6 @@ fn take_pictures(
             let chroma = Chroma::Interleaved(chroma);
             look(&Planes { width, height, luma, chroma, colours, room: Some(picture.room.number()) })
         });
-        let stamped = stamps.of(picture.micros);
         frames.put_decoded(picture, colours, stamped);
     }
     Ok(any)
@@ -635,6 +681,33 @@ mod tests {
         stamps.0.extend((0..5).map(|number| (number, at(number as u64))));
         assert_eq!((stamps.of(0), stamps.of(3), stamps.of(3)), (at(0), at(3), None));
         assert_eq!((stamps.of(4), stamps.0.len()), (at(4), 0));
+    }
+
+    /// After three seconds of nothing, what waited comes out of the decoder fast: one is shown at
+    /// once, and then only the newest. One that never catches up still shows four a second.
+    #[test]
+    fn late_pictures_with_a_newer_one_behind_them_are_left_out() {
+        let ms = Duration::from_millis;
+        let (mut late, start) = (Lateness::default(), Instant::now());
+        for n in 0..90 {
+            assert!(!late.pass_over(Some(start + ms(n * 33)), start + ms(n * 33 + 30), true), "{n}");
+        }
+        let after = start + ms(6000);
+        let shown: Vec<u64> =
+            (0..90).filter(|n| !late.pass_over(Some(start + ms(2970 + n * 33)), after + ms(n * 2), *n < 89)).collect();
+        assert_eq!(shown, [0, 89]);
+
+        let mut late = Lateness::default();
+        let shown = (0..300).filter(|n| !late.pass_over(Some(start + ms(n * 33)), start + ms(n * 66), true)).count();
+        assert!((60..110).contains(&shown), "{shown} in 20 seconds");
+        // With no stamp nothing is known of it, and an hour of drift is not lateness.
+        assert!(!late.pass_over(None, start + ms(300 * 66), true));
+        let mut late = Lateness::default();
+        for second in 0..3600 {
+            let now = start + Duration::from_micros(second * 1_000_100);
+            assert!(!late.pass_over(Some(start + ms(second * 1000)), now, true), "{second}");
+        }
+        assert!(late.soonest.is_some_and(|(_, at)| at > start + ms(3_500_000)), "the drift was followed");
     }
 
     /// The pictures of a decoder of the computer's own are shown from where they were decoded,
