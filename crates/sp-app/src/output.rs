@@ -10905,10 +10905,12 @@ impl Output {
     }
 
     /// Whether the time is to be drawn now, for itself. Not while a video gives pictures: the one
-    /// that comes as a second begins draws the time with it (`draw_video`). Nor while a drawing is
-    /// put off: what it leaves owed is drawn after it.
+    /// that comes as a second begins draws the time with it (`draw_video`). (One taken off gives
+    /// none, however lately its last came.) Nor while a drawing is put off: what it leaves owed is
+    /// drawn after it.
     fn clock_due(&self) -> bool {
-        let video_draws_it = self.video_came_at.is_some_and(|came| came.elapsed() < Duration::from_secs(1));
+        let video_draws_it =
+            self.plays_video() && self.video_came_at.is_some_and(|came| came.elapsed() < Duration::from_secs(1));
         !video_draws_it && self.owed.is_none() && self.clock_owed().any()
     }
 
@@ -15025,6 +15027,25 @@ mod tests {
             assert!(drawn.windows >= before && drawn.preview >= before);
             assert_eq!(drawn.audience >= before, message);
         }
+    }
+
+    /// A video taken off just before a second begins: the stage's clock is drawn at that second. It
+    /// was left to the next picture of the video, which never came, and stood still for two.
+    #[test]
+    fn a_video_taken_off_draws_no_second_of_the_clock() {
+        let test = "a_video_taken_off_draws_no_second_of_the_clock";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        output.targets = vec![screen_that_refuses(&device, "Stage", [])];
+        output.stage = vec![(output.targets[0].id, Arc::new(Theme::builtin()))];
+        output.stage_on = true;
+        output.frame.video = Some(sp_video::Frames::Live(sp_video::LiveFrames::new()));
+        // Its last picture came now, and a second has begun since.
+        output.video_came_at = Some(Instant::now());
+        output.seconds = SecondsDrawn::default();
+        assert!(!output.clock_due(), "the video's next picture draws the time");
+        output.frame.video = None;
+        output.video_came_at = Some(Instant::now());
+        assert!(output.clock_due(), "no picture comes to draw it");
     }
 
     /// Where slides are painted on the processor on a thread of their own, a fade's step holds the
