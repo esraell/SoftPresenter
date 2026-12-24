@@ -27545,6 +27545,162 @@ fn a_picture_slow_to_copy_holds_up_neither_clear_nor_the_window() {
     copy.quit().assert_clean(&run);
 }
 
+/// The media bin's item at this place, as `media --ids` has it.
+fn bin_item(copy: &Copy<'_>, at: usize) -> Value {
+    copy.ok(&["media", "--ids"]).data["media"][at].clone()
+}
+
+/// How many files in the library's Media folder are part written.
+fn part_written(run: &Run) -> usize {
+    let files = std::fs::read_dir(run.data.join("Media")).into_iter().flatten().flatten();
+    files.filter(|entry| entry.file_name().to_string_lossy().ends_with(".copying")).count()
+}
+
+/// A picture added from a stick is copied into the library by itself, and shows with the stick gone; one
+/// on the computer's own disk stays where it is until `media copy` asks. Neither original is changed.
+#[test]
+fn a_picture_from_a_stick_is_copied_into_the_library_and_shows_without_it() {
+    let name = "a_picture_from_a_stick_is_copied_into_the_library_and_shows_without_it";
+    let Some(run) = Run::new(name) else { return };
+    let stick = run.file("Stick");
+    std::fs::create_dir_all(&stick).expect("the stick");
+    let (red, blue) = (stick.join("Red.png"), run.file("Blue.png"));
+    write_png(&red, [220, 20, 20]);
+    write_png(&blue, [20, 20, 220]);
+    let was = std::fs::read(&red).expect("the picture");
+    let (drive, media) = (stick.to_string_lossy().into_owned(), run.data.join("Media"));
+    // Testing aid: SOFTPRESENTER_OTHER_DRIVE makes that folder count as a stick.
+    let copy = run.start(&[("SOFTPRESENTER_OTHER_DRIVE", &drive)]);
+    copy.ok(&["media", "add", &red.to_string_lossy(), &blue.to_string_lossy()]);
+    wait_for(&run, "the picture copied into the library", &|| bin_item(&copy, 0)["in_library"] == true);
+    assert_eq!(bin_item(&copy, 1)["in_library"], false, "one on the computer's own disk stays there");
+    assert_eq!(std::fs::read(&red).expect("the original"), was, "the original is as it was");
+    assert_eq!(std::fs::read(media.join("Red.png")).expect("the copy"), was);
+    std::fs::remove_dir_all(&stick).expect("the stick taken out");
+    copy.ok(&["media", "show", "Red.png"]);
+
+    let copied = copy.ok(&["media", "copy", "Blue.png"]);
+    assert_eq!(copied.text, "Blue.png is in the library now.");
+    assert!(bin_item(&copy, 1)["in_library"] == true && blue.is_file() && media.join("Blue.png").is_file());
+    assert_eq!(copy.ok(&["media", "copy", "Blue.png"]).text, "Blue.png is in the library already.");
+    assert_eq!(part_written(&run), 0);
+    let log = run.log();
+    assert!(!log.contains("file work on the window's thread"), "{log}");
+    copy.quit().assert_clean(&run);
+}
+
+/// Two items with the same video, each with a start of its own: each gets a copy of its own and keeps its
+/// name and its start, also over a restart. Nothing is copied while a video is on; it goes on by itself.
+#[test]
+fn two_items_with_the_same_video_both_stay_and_wait_while_a_video_is_on() {
+    let name = "two_items_with_the_same_video_both_stay_and_wait_while_a_video_is_on";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Made.mkv", 24) else { return };
+    let paths = ["One", "Two"].map(|folder| {
+        std::fs::create_dir_all(run.file(folder)).expect("its folder");
+        let path = run.file(folder).join("Loop.mkv");
+        std::fs::copy(&video, &path).expect("the video");
+        path.to_string_lossy().into_owned()
+    });
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &paths[0], &paths[1]]);
+    for (at, starts) in [("1", "4"), ("2", "8")] {
+        copy.ok(&["media", "show", at]);
+        copy.ok(&["video", "pause"]);
+        wait_for(&run, "the video's length", &|| copy.ok(&["video", "status"]).data["ends_at"].as_f64() == Some(24.0));
+        copy.ok(&["video", "starts-at", starts]);
+    }
+    for at in ["1", "2"] {
+        let said = copy.ok(&["media", "copy", at]).text;
+        assert!(said.starts_with("Loop.mkv is copied into the library once no video"), "{said}");
+    }
+    assert!(!run.data.join("Media").join("Loop.mkv").exists(), "a video is on");
+    copy.ok(&["clear", "media"]);
+    let both = |copy: &Copy<'_>| (0..2).all(|at| bin_item(copy, at)["in_library"] == true);
+    wait_for(&run, "both copied", &|| both(&copy));
+    assert!(["Loop.mkv", "Loop 2.mkv"].iter().all(|file| run.data.join("Media").join(file).is_file()));
+    copy.quit().assert_clean(&run);
+
+    let copy = run.start(&[]);
+    assert!(both(&copy), "{}", copy.ok(&["media", "--ids"]).data);
+    for (at, (item, starts)) in [("1", 4.0), ("2", 8.0)].into_iter().enumerate() {
+        assert_eq!(bin_item(&copy, at)["name"], "Loop.mkv");
+        copy.ok(&["media", "show", item]);
+        assert_eq!(copy.ok(&["video", "status"]).data["starts_at"], starts);
+    }
+    copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
+}
+
+/// A stick taken out before its picture is copied: that is said, nothing part written is left, and after a
+/// restart the copying goes on by itself once the stick is back.
+#[test]
+fn a_stick_taken_out_part_way_is_copied_from_once_it_is_back() {
+    let name = "a_stick_taken_out_part_way_is_copied_from_once_it_is_back";
+    let Some(run) = Run::new(name) else { return };
+    let (stick, away) = (run.file("Stick"), run.file("Away"));
+    std::fs::create_dir_all(&stick).expect("the stick");
+    write_png(&stick.join("Red.png"), [220, 20, 20]);
+    let (red, drive) = (stick.join("Red.png").to_string_lossy().into_owned(), stick.to_string_lossy().into_owned());
+    // Testing aid: SOFTPRESENTER_SLOW_FILES holds the copy up as it begins, long enough to take the stick out.
+    let copy = run.start(&[("SOFTPRESENTER_OTHER_DRIVE", &drive), ("SOFTPRESENTER_SLOW_FILES", "3000")]);
+    copy.ok(&["media", "add", &red]);
+    wait_for_log(&run, 0, "Red.png into the library", Duration::from_secs(60));
+    std::fs::rename(&stick, &away).expect("the stick taken out");
+    wait_for(&run, "that its drive is gone is said", &|| {
+        notices_said(&copy).iter().any(|text| text.starts_with("Red.png isn't in the library yet"))
+    });
+    let item = bin_item(&copy, 0);
+    assert!(item["in_library"] == false && item["being_copied"] == true, "{item}");
+    assert_eq!(part_written(&run), 0);
+    copy.quit().assert_clean(&run);
+
+    let copy = run.start(&[("SOFTPRESENTER_OTHER_DRIVE", &drive)]);
+    assert_eq!(bin_item(&copy, 0)["being_copied"], true, "it is still to come");
+    std::fs::rename(&away, &stick).expect("the stick back in");
+    wait_for(&run, "the picture copied once the stick is back", &|| bin_item(&copy, 0)["in_library"] == true);
+    assert_eq!(part_written(&run), 0);
+    copy.quit().assert_clean(&run);
+}
+
+/// A video put on just as its copy is whole plays on without a break, from the file it has; the copy takes
+/// over at the end of the pass.
+#[test]
+fn a_video_plays_on_as_its_copy_takes_over() {
+    let name = "a_video_plays_on_as_its_copy_takes_over";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Loop.mkv", 8) else { return };
+    let size = std::fs::metadata(&video).expect("the video").len();
+    // Testing aid: SOFTPRESENTER_SLOW_FILES waits between the copy's last piece and its new name.
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_FILES", "5000")]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["media", "set", "1", "loop=on"]);
+    std::thread::scope(|scope| {
+        scope.spawn(|| run.sp(&["media", "copy", "1"]));
+        wait_for(&run, "all of it written", &|| {
+            let files = std::fs::read_dir(run.data.join("Media")).into_iter().flatten().flatten();
+            files.map(|entry| entry.path()).any(|path| {
+                path.extension().is_some_and(|ending| ending == "copying")
+                    && std::fs::metadata(&path).is_ok_and(|meta| meta.len() == size)
+            })
+        });
+        copy.ok(&["media", "show", "1"]);
+        // (Its length is known once it plays.)
+        wait_for(&run, "the video on", &|| copy.sp(&["video", "status"]).data["ends_at"].is_number());
+        if bin_item(&copy, 0)["in_library"] == true {
+            say_skipped(name, "the copy took over before the video was on");
+        } else {
+            wait_for_log(&run, 0, "Loop.mkv takes over at the end of the pass", Duration::from_secs(60));
+            assert_eq!(copy.status()["media"], "Loop.mkv", "it is on all the while");
+            wait_for_log(&run, 0, "Loop.mkv took over at the end of the pass", Duration::from_secs(60));
+            assert_eq!(copy.status()["media"], "Loop.mkv");
+        }
+    });
+    assert_eq!(bin_item(&copy, 0)["in_library"], true);
+    copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// A picture that takes longer to copy than a reply is held (12 s) becomes a job then, and `sp`
 /// waits for it: until it is in, or until a quit cuts it short.
 #[test]

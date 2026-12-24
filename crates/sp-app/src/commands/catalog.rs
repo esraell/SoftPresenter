@@ -1441,6 +1441,13 @@ pub const CATALOG: &[Spec] = &[
         .undo(Irreversible)
         .says("Delete pictures or videos from the media bin: one, or several (1,3,5, 2-4, #IDs) found first.")
         .ex(&["media delete 2 --yes", "media delete 1,3 --yes"]),
+    // The same picture from another place: nothing on the screens changes.
+    row("media.copy", Media, &["media", "copy"], Edit, NotButtons)
+        .params(&[MEDIA])
+        .finishes(Job)
+        .since(UNRELEASED)
+        .says("Copy a picture's or video's file into the library, so that it shows without its drive.")
+        .ex(&["media copy 2"]).seen(Seen::Never),
     row("media.move", Media, &["media", "move"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .room()
         .params(&[MEDIA, Param::Choice { key: "move", values: &["earlier", "later"] }])
@@ -4157,6 +4164,15 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Allow an AI assistant's command that waits on a yes in the window, or not, as the question's button does.")
         .ex(&["notices answer 1 agent:allow", "notices answer 1 agent:deny"]),
+    // As `media copy`, for many at once: not a room phone's.
+    row("notices.answer-copies", Settings, &["notices", "answer"], Edit, NotButtons)
+        .params(&[
+            Param::Name { key: "notice", of: Kind::Notice },
+            Param::Choice { key: "answer", values: &["copies:copy", "copies:leave"] },
+        ])
+        .since(UNRELEASED)
+        .says("Copy the many pictures and videos added from a drive into the library, or leave them there.")
+        .ex(&["notices answer 1 copies:copy", "notices answer 1 copies:leave"]).seen(Seen::Never),
     row("notices.seen", Settings, &["notices", "seen"], Live, NotButtons)
         .runs(&SETTINGS_ROWS)
         .room()

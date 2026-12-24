@@ -777,7 +777,7 @@ fn holds_4_gb_at_most(folder: &Path) -> bool {
 }
 
 /// Whether `folder` is on another disk than SoftPresenter's own data: a stick, likely.
-fn on_another_disk(folder: &Path) -> bool {
+pub(crate) fn on_another_disk(folder: &Path) -> bool {
     let Some(own) = crate::bible_store::data_dir() else { return false };
     #[cfg(unix)]
     {

@@ -341,6 +341,7 @@ pub const SECTIONS: &[Section] = &[
             ),
             line("media --ids | themes --ids | media-playlist --ids", &["media", "themes"], &["each with its id"])
                 .at(54),
+            line("media copy ITEM", &["media.copy"], &["its file copied into the library, so it needs no drive"]),
             line("media move ITEM earlier|later | media move ITEM to N", &["media.move", "media.move-to"], &[]),
             line("inputs", &["inputs"], &["the video inputs to add: NDI sources, cameras, capture cards"]),
             line(
@@ -1726,11 +1727,13 @@ pub const SECTIONS: &[Section] = &[
                     "notices.answer-camera",
                     "notices.answer-reports",
                     "notices.answer-agent",
+                    "notices.answer-copies",
                 ],
                 &[
                     "answer question N with one of its answers (outside:reload,",
                     "outside:keep, mirror:allow, mirror:deny, drop:add,",
-                    "drop:library), as its button does; keychain:try-again is the",
+                    "drop:library, copies:copy, copies:leave), as its button does;",
+                    "keychain:try-again is the",
                     "Try Again on the entry about saved sign-ins, camera:settings",
                     "Open Camera Settings, and agent:allow or agent:deny an AI",
                     "assistant's question (at the computer)",
@@ -2357,9 +2360,10 @@ mod tests {
         // --report|--undo`), and 1 for `ready`, and 1 for the
         // wall test picture, and 3 for the safety copies (`update copies|put-back|go-back`), and 1
         // for a passage shown only as it was looked up (`bible … --expect`), and 1 for a step that
-        // only goes on in what is on screen (`next --going-on`), less the one that
+        // only goes on in what is on screen (`next --going-on`), and 1 for a file copied into the
+        // library (`media copy`), less the one that
         // gives the general names (`presentation …`), which names words, not a shape of its own.
-        assert_eq!(commands, 362, "the help's command lines");
+        assert_eq!(commands, 363, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

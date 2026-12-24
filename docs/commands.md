@@ -211,6 +211,7 @@ its number but not its name, say, or, for a phone away from a Room box, a transi
 | `media add` | `media add sunrise.jpg` | Add pictures and videos to the media bin. | Computer | Adds something new |
 | `media samples` | `media samples` | Add the sample backgrounds to the media bin. | Computer | Adds something new |
 | `media delete` | `media delete 2 --yes` | Delete pictures or videos from the media bin: one, or several (1,3,5, 2-4, #IDs) found first. | Computer, Control, Room (at a Room box) | Deletes, or takes out of a list; nothing takes it back |
+| `media copy` | `media copy 2` | Copy a picture's or video's file into the library, so that it shows without its drive. | Computer, Control | Something kept |
 | `media move` | `media move 2 earlier` | Move a picture or video earlier or later in the media bin. | Computer, Control, Room | Something kept |
 | `media move` | `media move 2 to 1` | Move a picture or video to a place in the media bin. | Computer, Control, Room | Something kept |
 | `inputs` | `inputs` | The video inputs to add: NDI sources on the network, this computer's cameras and capture cards, and AirPlay. | Computer, Control, Buttons, Room | Nothing |
@@ -468,6 +469,7 @@ its number but not its name, say, or, for a phone away from a Room box, a transi
 | `notices answer` | `notices answer 1 camera:settings` | Open the computer's camera settings, or restart SoftPresenter, as the notice's keys do. | Computer | The app or the computer |
 | `notices answer` | `notices answer 1 reports:on` | Send anonymous reports, or not, as the question's button does. | Computer | A setting |
 | `notices answer` | `notices answer 1 agent:allow` | Allow an AI assistant's command that waits on a yes in the window, or not, as the question's button does. | Computer | A setting |
+| `notices answer` | `notices answer 1 copies:copy` | Copy the many pictures and videos added from a drive into the library, or leave them there. | Computer, Control | Something kept |
 | `notices seen` | `notices seen` | Mark every notice seen, as closing the list does. | Computer, Control, Room | What is on screen or playing |
 | `notices clear` | `notices clear` | Clear the notices; a question stays until it is answered. | Computer, Control, Room | What is on screen or playing |
 | `reports` | `reports` | Whether anonymous reports are on, and how many have gone this run. | Computer | Nothing |

@@ -638,9 +638,10 @@ mod tests {
         // input opens as it is shown, and its reply waits on it. `media-playlist play`: a
         // followed folder is read again as it starts (`check_folders`, `&mut`), so what it starts
         // with is known only then. `media add`, `audio add`, `backdrop set`: the files are read
-        // as they are added. `media samples`: it writes the sample pictures first. `media input
+        // as they are added. `media samples`: it writes the sample pictures first. `media copy`: its
+        // file is read and copied after the reply, and a followed folder's is refused. `media input
         // add|set`: the inputs are looked for as they are named (`input_typed`, `&mut`).
-        (Area::Media, 11),
+        (Area::Media, 12),
         (Area::Themes, 0),
         (Area::Screens, 0),
         (Area::Timers, 0),
@@ -659,7 +660,7 @@ mod tests {
         // `settings set start_at_login=`: its refusal and its answer are the system's, known only
         // by asking it. `agents hold`, `live-lock`, `stop` and `undo`: the person's own safety
         // controls, which must act on the instant and never be refused as a plan gone stale (and
-        // `undo` first keeps what was deleted, `&mut`). `notices answer` (all five): the answer
+        // `undo` first keeps what was deleted, `&mut`). `notices answer` (all six): the answer
         // is what the notices say after it. `menu`, `front` and `mcp`: answered by the window's
         // own menu, or by `sp` without the app. `mixer mute` … `scene`: the rate a sender may
         // send at is counted as each is looked at (`&mut`), by who sends it. The rows that hold
@@ -668,7 +669,7 @@ mod tests {
         // tried (`canva sync`, `import` and `presentation`, `mirror on|off`, `allow` and `deny`,
         // `reports on|off`). `timelychurch use-newer`, `catalog` and `songbook`: made from what
         // is read from disk or fetched. `deck`: its layout is read as it is first wanted.
-        (Area::Settings, 50),
+        (Area::Settings, 51),
         (Area::Stage, 0),
         // `output test`: it sends to where the output sends, and says what came of it.
         (Area::Values, 1),

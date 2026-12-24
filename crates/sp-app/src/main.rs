@@ -41,6 +41,7 @@ mod deck;
 mod decklink_notices;
 mod dialogs;
 mod displays;
+mod drives;
 mod editor;
 mod end_look;
 mod end_mark;
@@ -75,6 +76,7 @@ mod keys;
 mod kit;
 mod left_out;
 mod libraries;
+mod library_copies;
 mod library_folder;
 mod links;
 mod live_feed;
@@ -5169,6 +5171,8 @@ struct App {
     /// Videos added to the bin by hand this run whose picture is still being read by a reader
     /// (see `add_media_file`): one that can't be read says so as it leaves the bin.
     added_by_hand: std::collections::HashSet<Uuid>,
+    /// The bin's pictures and videos being copied into the library, off the drives they came from.
+    library_copies: library_copies::LibraryCopies,
     /// Songs changed in the Edit view and not yet written to their files, and when the last
     /// change was made.
     unsaved: Vec<usize>,
@@ -7010,14 +7014,24 @@ impl App {
             return;
         }
         let old = self.show.media()[index].path.clone();
-        let name = path.file_name().map_or_else(|| "Picture".to_owned(), |n| n.to_string_lossy().into_owned());
         applog::event("media", &format!("{} located at {}", old.display(), path.display()));
-        self.show.set_media_file(index, name, path.clone());
-        media::relocated_in_playlists(&mut running.home_state.media_playlists, &old, &path);
         running.home_state.media_lengths.remove(&id);
-        running.home_state.files.has_picture(&old);
-        running.home_window.request_redraw();
-        self.bin_pictures.read(id, &path);
+        // (Located on a stick, it is copied as one added from it is.)
+        self.library_copies.added(id);
+        self.media_file_is(index, &path, media::name_of(&path));
+    }
+
+    /// The file of the bin's item at this place is `path` from now on, and it is called `name`: the item
+    /// keeps its id, the media playlists that named its old file name this one, and its picture is read anew.
+    pub(crate) fn media_file_is(&mut self, index: usize, path: &std::path::Path, name: String) {
+        let Some((id, old)) = self.show.media().get(index).map(|item| (item.id, item.path.clone())) else { return };
+        self.show.set_media_file(index, name, path.to_owned());
+        if let Some(running) = self.running.as_mut() {
+            media::relocated_in_playlists(&mut running.home_state.media_playlists, &old, path);
+            running.home_state.files.has_picture(&old);
+            running.home_window.request_redraw();
+        }
+        self.bin_pictures.read(id, path);
         self.save_media_list();
         self.remote_bin_changed();
     }
@@ -11419,6 +11433,8 @@ impl App {
             }
             self.show.add_media(item);
             self.added_by_hand.insert(id);
+            // From a stick or a share it is copied into the library, while the tile is used already.
+            self.library_copies.added(id);
             // A file sent from a page that is new to the bin is in no playlist yet: one that names it means
             // a deleted file of the same name, left there by an earlier build. (One a followed folder lists
             // was only waiting to come back.)
@@ -12132,6 +12148,7 @@ impl App {
             if entry.fit_by_shape == Some(true) && self.fits_before.contains(&entry.id) {
                 entry.fit_by_shape = None;
             }
+            entry.to_library = self.library_copies.to_come(entry.id);
         }
         list
     }
@@ -12764,6 +12781,13 @@ impl App {
                     running.home_state.notices.refuse(problem);
                 }
             }
+            MediaRequest::CopyIn(id) => {
+                if let Err(why) = self.copy_into_library(id)
+                    && let Some(running) = self.running.as_mut()
+                {
+                    running.home_state.notices.refuse(why);
+                }
+            }
             MediaRequest::AddAsSlide(index) => {
                 let Some(item) = self.show.media().get(index).cloned() else { return };
                 let song = self.show.selected();
@@ -13340,6 +13364,7 @@ impl App {
             // on a playlist, held back, as they land.
             outside::Waiting::Mirror(_)
             | outside::Waiting::Reports
+            | outside::Waiting::Copies
             | outside::Waiting::Drop(_)
             | outside::Waiting::AsWritten(_)
             | outside::Waiting::Import(_)
@@ -13739,6 +13764,11 @@ impl App {
             }
             return;
         }
+        // Many pictures and videos on a drive: Copy or Leave Them There.
+        if what == outside::Waiting::Copies {
+            self.answer_copies(reload);
+            return;
+        }
         // Songs dropped on a playlist, held back: Add or Library Only.
         if let outside::Waiting::Drop(drop) = what {
             if let Some(running) = self.running.as_mut() {
@@ -13817,6 +13847,7 @@ impl App {
             (
                 outside::Waiting::Mirror(_)
                 | outside::Waiting::Reports
+                | outside::Waiting::Copies
                 | outside::Waiting::Drop(_)
                 | outside::Waiting::AsWritten(_)
                 | outside::Waiting::Import(_)
@@ -19568,6 +19599,8 @@ impl App {
                     video: Default::default(),
                     followed: false,
                     sample: None,
+                    name: None,
+                    to_library: None,
                 });
             }
         }
@@ -19581,7 +19614,7 @@ impl App {
             if !seen.insert(path.clone()) || self.show.media().iter().any(|item| item.id == entry.id) {
                 continue;
             }
-            let name = path.file_name().map_or_else(|| "Picture".to_owned(), |n| n.to_string_lossy().into_owned());
+            let name = entry.name.clone().unwrap_or_else(|| media::name_of(path));
             // Its id is kept between runs, so a slide's action that shows it still finds it.
             self.show.add_media(MediaItem {
                 id: entry.id,
@@ -19595,6 +19628,9 @@ impl App {
             self.bin_pictures.read(entry.id, path);
             if entry.followed {
                 self.followed_items.insert(entry.id);
+            }
+            if let Some(to_come) = entry.to_library {
+                self.library_copies.go_on_with(entry.id, path.clone(), to_come);
             }
         }
         let loaded_files = self.show.media().len();
@@ -21926,6 +21962,8 @@ impl App {
         let missing_at = self.tick_missing_media();
         // The pictures there was no memory for, tried again now and then.
         let short_at = self.tick_short_pictures();
+        // What was added from a stick or a share, copied into the library one after another.
+        let copies_at = self.tick_library_copies();
         let sent_at = self.tick_sent_files();
         // Videos new to the library, looked at whether they can be played here.
         let checked_at = self.tick_media_check();
@@ -22080,6 +22118,7 @@ impl App {
             (keep_awake_at, "keeping the display awake"),
             (missing_at, "the media bin's missing files"),
             (short_at, "the pictures there was no memory for"),
+            (copies_at, "a file being copied into the library"),
             (sent_at, "a file sent from a page to be deleted"),
             (checked_at, "videos to check"),
             (outside_at, "changes made outside"),
@@ -23201,6 +23240,7 @@ fn main() -> ExitCode {
         bin_started: None,
         media_check: media_check::Checks::default(),
         added_by_hand: std::collections::HashSet::new(),
+        library_copies: library_copies::LibraryCopies::default(),
         unsaved: Vec::new(),
         history: ShowHistory::default(),
         edit_song: None,
