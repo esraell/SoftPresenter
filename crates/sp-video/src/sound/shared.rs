@@ -730,7 +730,7 @@ mod tests {
         there.store(true, Ordering::Relaxed);
         until("the card is taken", || gone_for(&gone).is_none());
         let (starts, plays) = card.recv().unwrap();
-        let frames: Vec<[f32; 2]> = plays.chunks_exact(2).map(|frame| [frame[0], frame[1]]).collect();
+        let frames: Vec<[f32; 2]> = plays.as_chunks::<2>().0.to_vec();
         let first = frames.iter().position(|frame| frame[1] > 0.0).expect("something is heard");
         // Past the fade in both are heard as they are. The left is how many frames of the video came
         // before, and how many of the track, which goes on from its beginning with the first heard.
@@ -800,7 +800,7 @@ mod tests {
                                 std::thread::sleep(due.saturating_duration_since(Instant::now()));
                                 in_time &= due.elapsed() < STOPPED / 4;
                                 let samples: Vec<f32> = what.by_ref().take(PART as usize * 2).collect();
-                                let frames = samples.chunks_exact(2).map(|frame| [frame[0], frame[1]]).collect();
+                                let frames = samples.as_chunks::<2>().0.to_vec();
                                 parts.push((due, stopped, frames));
                                 due += lasts;
                             }
