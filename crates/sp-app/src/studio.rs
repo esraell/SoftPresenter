@@ -7608,7 +7608,7 @@ fn in_box<R>(
     let groove = Rect::from_min_max(pos2(panel.max.x - 6.0, panel.min.y + 4.0), panel.max - vec2(3.0, 4.0));
     if groove.is_positive() {
         let long = (groove.height() * panel.height() / tall).max(12.0).min(groove.height());
-        let down = (shown.state.offset.y / (tall - panel.height())).clamp(0.0, 1.0);
+        let down = (shown.state.offset().y / (tall - panel.height())).clamp(0.0, 1.0);
         let top = groove.min.y + (groove.height() - long) * down;
         let mark = Rect::from_min_size(pos2(groove.min.x, top), vec2(groove.width(), long));
         ui.painter().rect_filled(mark, 1.5, SCREEN_DIM);
