@@ -1706,6 +1706,15 @@ struct LoginBody {
     password: String,
 }
 
+/// Why nobody can sign in while no password is set, and where to set one: a room box (`room`) has
+/// no Settings window.
+fn no_password(room: bool) -> &'static str {
+    match room {
+        true => t("remote.signin.no_password_room", "No password is set: set one at the box with sp remote password."),
+        false => t("remote.signin.no_password", "No password is set: set one in Settings › Phone remote."),
+    }
+}
+
 /// POST /api/login `{"password": "…"}`: a right password remembers the device and gives it its
 /// token as a cookie; a wrong one is counted against the address.
 async fn login(State(shared): State<Arc<Shared>>, request: Request) -> Response<Body> {
@@ -1731,7 +1740,7 @@ async fn login(State(shared): State<Arc<Shared>>, request: Request) -> Response<
         return json(
             StatusCode::CONFLICT,
             host,
-            serde_json::json!({"ok": false, "text": shared.said(|| t("remote.signin.no_password", "No password is set: set one in Settings › Phone remote."))}),
+            serde_json::json!({"ok": false, "text": shared.said(|| no_password(crate::screens_only::on()))}),
         );
     };
     let refuse_wait = |wait: Duration| {
@@ -2409,7 +2418,8 @@ fn is_form(parts: &Parts) -> bool {
 /// [`close::TAKEN_OVER`]). Only while nothing is on the audience screens, asked of the app now,
 /// unless on a box the room phone before has let its hold lapse
 /// ([`Shared::room_free_over_content`]). On a box while its phone holds the room, any code is
-/// told so, untried and uncounted. No password is asked (Remote Control is on, so one is set).
+/// told so, untried and uncounted. No password is asked: the code is the proof (at a room box
+/// none may be set yet).
 /// `Origin` must be this server's. A wrong, spent or missing code is counted by the guard that
 /// counts wrong passwords. A device signed in already spends nothing and keeps its cookie. JSON
 /// answers JSON; a form is sent on to `/`, or answered with the join page saying why not.

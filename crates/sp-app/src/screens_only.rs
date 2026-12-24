@@ -9,7 +9,12 @@
 //!   the screens' windows open.
 //! - **The box's displays are the screens.** No display is kept for an operator: the only
 //!   display and the main one are filled too, and a screen left to choose for itself (a fresh
-//!   copy's) fills the first display (`displays::NO_OPERATOR`).
+//!   copy's) fills the first display (`displays::NO_OPERATOR`). A TV swapped for another is
+//!   filled by the screen of the one that went, and each further TV gets a screen of its own with
+//!   the same picture (`screens::fill_a_room`), so nobody sets anything up.
+//! - **Remote Control is on from the first start**, with no password, so the waiting screen has the
+//!   code to join by (`remote::Remote::wanted_on`); switched off, it stays off.
+//! - **The computer is kept awake** while it runs, its TV on or off (`keep_awake::wanted`).
 //! - **Nothing is painted for the window:** no Program preview, slide or theme thumbnails or
 //!   media strip (a slide's picture a phone page asks for still is). The phone pages' live
 //!   preview is the audience window's own picture, copied small as each is painted

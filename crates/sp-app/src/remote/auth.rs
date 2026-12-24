@@ -299,6 +299,13 @@ impl Store {
         store
     }
 
+    /// Whether nothing was ever kept here: no password set, and Remote Control never switched on
+    /// or off. A file there that can't be read, or asked after, counts as kept.
+    pub fn never_kept(&self) -> bool {
+        std::fs::symlink_metadata(self.folder.join("settings.json"))
+            .is_err_and(|problem| problem.kind() == std::io::ErrorKind::NotFound)
+    }
+
     /// Forgets the devices not seen for [`FORGET_UNUSED_AFTER`] (a room phone for
     /// [`ROOM_FORGET_UNUSED_AFTER`]); the ids of those that were (their pages are for the
     /// caller to close).
@@ -411,10 +418,8 @@ impl Store {
             again: now,
         });
         unsaved.ids.extend(ids);
-        match switched {
-            Some(true) => unsaved.on = true,
-            Some(false) => unsaved.off = true,
-            None => {}
+        if let Some(on) = switched {
+            (unsaved.on, unsaved.off) = (on, !on);
         }
         unsaved.problem.clone_from(&problem);
         unsaved.tries += 1;
@@ -447,7 +452,9 @@ impl Store {
     /// Notes that Remote Control is switched off, for the next start too. An error when that
     /// couldn't be saved, until it is: asked again, it is saved again.
     pub fn switched_off(&mut self) -> Result<(), String> {
-        if (!self.saved.on && self.unsaved_off().is_none()) || self.switched_back(false) {
+        // Kept though it is off already where nothing is kept yet: a room box switches itself on
+        // until somebody has chosen (`Remote::wanted_on`).
+        if !self.never_kept() && ((!self.saved.on && self.unsaved_off().is_none()) || self.switched_back(false)) {
             return Ok(());
         }
         self.saved.on = false;
@@ -457,7 +464,7 @@ impl Store {
     /// Notes that Remote Control is on, for the next start too. When that can't be saved it is tried
     /// again ([`Store::unsaved_on`]).
     pub fn switched_on(&mut self) {
-        if self.saved.on || self.switched_back(true) {
+        if self.saved.on || (!self.never_kept() && self.switched_back(true)) {
             return;
         }
         self.saved.on = true;
@@ -2330,6 +2337,32 @@ mod tests {
             assert_eq!(again.device_of(&program).is_none(), all);
             let _ = std::fs::remove_dir_all(&folder);
         }
+    }
+
+    /// Switched off where nothing was ever kept, off already or on with that not saved: kept, so
+    /// that a room box doesn't switch itself on at the next start.
+    #[test]
+    fn switched_off_is_kept_where_nothing_was_kept_before() {
+        let folder = folder("off-first");
+        let mut store = Store::open(&folder);
+        assert!(store.never_kept());
+        assert_eq!(store.switched_off(), Ok(()));
+        assert!(!store.never_kept() && !Store::open(&folder).saved.on);
+        let _ = std::fs::remove_dir_all(&folder);
+        let mut store = Store::open(&folder);
+        let in_the_way = folder.join(".settings.json.partial");
+        std::fs::create_dir_all(&in_the_way).expect("made");
+        store.switched_on();
+        assert!(store.unsaved_on().is_some());
+        assert!(store.switched_off().is_err(), "not said");
+        assert!(store.unsaved_off().is_some() && store.unsaved_on().is_none());
+        store.switched_on();
+        assert!(store.unsaved_on().is_some() && store.unsaved_off().is_none(), "the file has neither");
+        assert!(store.switched_off().is_err());
+        std::fs::remove_dir(&in_the_way).expect("removed");
+        store.save_again();
+        assert!(!store.never_kept() && !Store::open(&folder).saved.on);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// Switched off while the file can't be written: a start listens again until it can be, so it

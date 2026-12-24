@@ -4517,6 +4517,8 @@ struct Running {
     ndi_unsure: bool,
     /// The displays as last asked of the system (see `sync_screens`).
     displays_seen: Option<DisplaysSeen>,
+    /// The display that is each screen's own in a copy that runs its screens only.
+    room_had: screens::RoomHad,
     /// The times the system said the displays changed, as the log was told of them.
     displays_said: applog::Sparing,
     /// Each display's id, frame and scale when the displays were last read, to tell whether
@@ -5935,6 +5937,7 @@ impl App {
             ndi_checked: None,
             ndi_unsure: false,
             displays_seen: None,
+            room_had: screens::RoomHad::default(),
             displays_said: applog::Sparing::new(displays::CHANGES_SAID_EVERY),
             display_facts: Vec::new(),
             away: std::collections::BTreeMap::new(),
@@ -16313,6 +16316,16 @@ impl App {
             running.home_state.screens_changed = true;
             differs = true;
         }
+        // A box that runs its screens only fills every TV plugged into it: one with no screen gets
+        // one. (Never in a quiet run, whose computer's displays are somebody's.)
+        if screens_only::on() && !quiet {
+            let added = screens::fill_a_room(&mut running.home_state.screens, &displays, &running.room_had);
+            if added > 0 {
+                applog::event("screens", &format!("displays no screen filled: {added} more, added for them"));
+                running.home_state.screens_changed = true;
+                differs = true;
+            }
+        }
         if running.home_state.operator_displays != operator {
             running.home_state.operator_displays.clone_from(&operator);
             differs = true;
@@ -16334,7 +16347,10 @@ impl App {
             save_setting(&mut self.paced, &self.writer, &mut running.home_state.notices, save);
         }
         let list = running.home_state.screens.clone();
-        let mut placed = screens::place_all(&list, &displays, &operator);
+        let mut placed = match operator == displays::NO_OPERATOR {
+            true => screens::place_in_a_room(&list, &displays, &mut running.room_had),
+            false => screens::place_all(&list, &displays, &operator),
+        };
         // Which screens show or send, as a person's copy places them (worked out before a quiet
         // run moves them into windows), for keeping the display awake while one is on.
         let decklink_ready = matches!(running.home_state.decklink.driver, sp_decklink::Driver::Ready(_));
@@ -16396,7 +16412,8 @@ impl App {
         // The display is kept awake while a screen is on: asked of the system only when that
         // changes (the call is quick, and never made on the screens' thread). Never again once
         // the quit has begun, though the screens are still brought in line while it waits.
-        let screens_on = !quitting && running.output.is_some() && keep_awake::any_on(&would_show, &on_flags);
+        let screens_on =
+            !quitting && running.output.is_some() && keep_awake::wanted(screens_only::on(), &would_show, &on_flags);
         if self.keep_awake.set(screens_on, Instant::now()).is_some() {
             running.home_state.notices.trouble(keep_awake::notice_words());
         }
@@ -16410,8 +16427,11 @@ impl App {
             }
         }
         running.retired.retain(|(_, since)| since.elapsed() < Duration::from_secs(2));
-        // Which screens' displays are away (said once, and taken back when they return).
-        let now_away = window_plan::away(&list, &on_flags, &displays);
+        // Which screens' displays are away (said once, and taken back when they return). Not one
+        // that has another display meanwhile, as at a box that runs its screens only.
+        let nowhere: Vec<bool> =
+            on_flags.iter().zip(&placed).map(|(on, place)| *on && matches!(place, Placed::Nothing(_))).collect();
+        let now_away = window_plan::away(&list, &nowhere, &displays);
         let (said, over) = window_plan::notice_changes(&running.away, &now_away);
         for text in said {
             applog::event("screens", &text);

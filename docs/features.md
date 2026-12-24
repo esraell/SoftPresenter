@@ -3837,6 +3837,19 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - A screen keeps the display it was set to, by name. If that display isn't connected, the
   screen editor in Settings › Screens shows it as disconnected and the screen shows nothing anywhere (it never
   jumps to another display); it goes back to its display as soon as it is connected again.
+- A box that runs its screens only (`--screens-only`, SoftPresenter Room) has no operator, and
+  nobody sets its screens up. Its picture fills every display plugged into it, the only one and
+  the main one too, at the display's own size, whenever one comes: a second TV gets a screen of
+  its own with the same picture (saved with the others). A TV in place of the one a screen was
+  set to is filled by that screen, until its own is back. A stage screen keeps the TV it was set
+  to, except that an audience screen left to choose for itself never goes without one for it. A
+  screen switched off stays dark, and moves no other; only when the room would see no picture at
+  all does another screen take its TV. A TV that goes or comes moves no other TV's picture (but of
+  two TVs of one model on a Mac, which gives both one name), and all of them off and on again
+  changes nothing. An audience screen left with no TV of its own has the stage screen's until its
+  own is back. A TV mirroring another, of the same size or not, is one display. The
+  computer is kept awake while SoftPresenter runs, its TVs on or off. With displays shown
+  straight through the graphics card it is the same.
 - A screen never strays onto the operator's display. When a projector is switched off or its
   cable drops, the system moves that screen's window onto the main display; SoftPresenter
   hides the window within a second (at once on a Mac, which says so, and on Windows when the
