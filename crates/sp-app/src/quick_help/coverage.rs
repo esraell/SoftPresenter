@@ -143,6 +143,15 @@ fn cases() -> Vec<(String, Drawn)> {
     until.kind = crate::timers::Kind::CountdownTo { hour: 10, minute: 30, second: 0 };
     state.timers.push(until);
     case("Show view, timers running, folded away", home(&show, &mut state));
+    // One that counts to a time of day, on days of the week, its settings folded out.
+    let mut state = one_of_each(0);
+    state.timers[0] = serde_json::from_value(serde_json::json!({
+        "id": sp_model::Uuid::from_u128(1), "name": "Service", "days": ["sun"],
+        "kind": {"type": "countdown_to", "hour": 10, "minute": 0, "second": 0},
+    }))
+    .expect("a timer");
+    state.timer_open = Some(state.timers[0].id);
+    case("Show view, a countdown to a time of day, folded out", home(&show, &mut state));
     let mut state = one_of_each(1);
     state.message_live = state.messages.first().map(|message| (message.clone(), std::time::Instant::now()));
     case("Show view, a message on screen", home(&show, &mut state));

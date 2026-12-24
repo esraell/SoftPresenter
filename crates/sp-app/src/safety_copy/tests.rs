@@ -1088,6 +1088,7 @@ fn every_field_added_since_1_0_2_is_on_the_list() {
                 Holder::Preferences => "Prefs".to_owned(),
                 Holder::Screen => "Screen".to_owned(),
                 Holder::Object => "Object".to_owned(),
+                Holder::Timer => "Timer".to_owned(),
                 Holder::ObjectOf(kind) => kind_named(kind),
             };
             format!("{name} {}", added.field)
@@ -1137,6 +1138,11 @@ fn all_filled() -> Vec<(&'static str, Value)> {
         "packs_part_in": [{"pack": id(7), "new": [id(8)]}], "pack_folder": "/sticks/church",
     }))
     .unwrap();
+    let timer: crate::timers::Timer = serde_json::from_value(json!({
+        "id": id(9), "name": "Service", "kind": {"type": "countdown_to", "hour": 10, "minute": 0, "second": 0},
+        "days": ["sun", "wed"],
+    }))
+    .unwrap();
     let read = |text: String| serde_json::from_str(&text).unwrap();
     vec![
         (SONG, read(sp_model::to_library_json(&song))),
@@ -1145,6 +1151,7 @@ fn all_filled() -> Vec<(&'static str, Value)> {
         ("stage-layouts.json", read(serde_json::to_string(&layouts).unwrap())),
         (SCREENS, read(crate::screens::to_json(&[screen]))),
         (PREFERENCES, read(serde_json::to_string(&prefs).unwrap())),
+        (TIMERS, read(serde_json::to_string(&[timer]).unwrap())),
     ]
 }
 
@@ -1156,6 +1163,7 @@ fn saved_by_1_0_2(file: &str, list: &str, value: &mut Value, lost: &mut BTreeSet
             let keep = match (file, list) {
                 (PREFERENCES, "") => Some(known("Prefs")),
                 (SCREENS, "screens") => Some(known("Screen")),
+                (TIMERS, "") => Some(known("Timer")),
                 (_, "objects") => {
                     let kind = known(&kind_named(fields["kind"].as_str().unwrap()));
                     Some(known("Object").into_iter().chain(kind).collect())
@@ -1221,7 +1229,7 @@ fn what_1_0_2_drops_comes_back_with_the_newer_version() {
         .iter()
         .map(|added| {
             let list = match added.of {
-                Holder::Preferences => "",
+                Holder::Preferences | Holder::Timer => "",
                 Holder::Screen => "screens",
                 Holder::Object | Holder::ObjectOf(_) => "objects",
             };

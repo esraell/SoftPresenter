@@ -338,6 +338,8 @@
   "control.plan.timer.reset": "Den Timer {timer} auf seinen Anfang zurücksetzen.",
   "control.plan.timer.new": "Den Timer {timer} anlegen.",
   "control.plan.timer.set": "Den Timer {timer} einstellen.",
+  "control.plan.timer.days": "Er zählt jede Woche von selbst an diesen Tagen: {days}.",
+  "control.plan.timer.no_days": "Der Timer {timer} zählt an keinem Tag mehr von selbst.",
   "control.plan.timer.overrun_on": "Der Timer {timer} zählt nach seinem Ende weiter.",
   "control.plan.timer.overrun_off": "Der Timer {timer} hält an seinem Ende an.",
   "control.plan.timer.rename": "Den Timer {timer} in {name} umbenennen.",

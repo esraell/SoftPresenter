@@ -372,12 +372,18 @@ pub const SECTIONS: &[Section] = &[
             line("prop show NAME | prop hide NAME", &["prop.show", "prop.hide"], &[]),
             line("timer start|stop|reset NAME", &["timer.start", "timer.stop", "timer.reset"], &[]),
             line(
-                "timer new NAME countdown M:SS | to HH:MM | up [to M:SS]",
+                "timer new NAME countdown M:SS | to HH:MM [on DAYS] | up [to M:SS]",
                 &["timer.new"],
-                &["(30 alone is 30 minutes)"],
-            )
-            .at(62),
-            line("timer set NAME countdown …|to …|up … | overrun on|off | name NEW", &["timer.set"], &[]),
+                &[
+                    "(30 alone is 30 minutes; DAYS as sunday or sun,wed: on them a",
+                    "countdown to a time of day counts by itself, each week)",
+                ],
+            ),
+            line(
+                "timer set NAME countdown …|to …|up … | days DAYS|off | overrun on|off | name NEW",
+                &["timer.set"],
+                &[],
+            ),
             line("timer rename OLD to NEW", &["timer.rename"], &[]),
             line("timer delete NAME", &["timer.delete"], &[]),
             line("values | value list", &["values", "value.list"], &[]),

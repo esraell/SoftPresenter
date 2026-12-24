@@ -84,6 +84,25 @@ pub(crate) fn parse_kind(words: &[String], form: &TimeForm) -> Result<crate::tim
     }
 }
 
+/// The same with the days of the week a countdown to a time of day may have: `to 10:00 on sun,wed`.
+/// `None` for the days when none are said.
+pub(crate) fn parse_counts(
+    words: &[String],
+    form: &TimeForm,
+) -> Result<(crate::timers::Kind, Option<crate::timers::Days>), String> {
+    let to = words.first().is_some_and(|word| ["to", "until"].contains(&word.to_lowercase().as_str()));
+    match words.iter().position(|word| word.eq_ignore_ascii_case("on")).filter(|_| to) {
+        Some(on) => Ok((parse_kind(&words[..on], form)?, Some(crate::timers::Days::read(&words[on + 1..])?))),
+        None => Ok((parse_kind(words, form)?, None)),
+    }
+}
+
+/// What a timer counts, in English: "counts down to 10:30 on Sunday, Wednesday".
+pub(crate) fn counts_words(kind: &crate::timers::Kind, days: crate::timers::Days, form: &TimeForm) -> String {
+    let said = kind_words(kind, form);
+    if days.is_empty() { said } else { format!("{said} on {}", days.in_english()) }
+}
+
 pub(crate) fn kind_words(kind: &crate::timers::Kind, form: &TimeForm) -> String {
     use crate::timers::Kind;
     match kind {
@@ -831,6 +850,13 @@ mod tests {
         assert_eq!(kind, crate::timers::Kind::CountdownTo { hour: 23, minute: 0, second: 0 });
         assert_eq!(kind_words(&kind, &twelve), "counts down to 11:00 PM");
         assert_eq!(kind_words(&kind, &TimeForm::default()), "counts down to 23:00");
+        // With days, which only a time of day has.
+        let words = |text: &str| text.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let (kind, days) = parse_counts(&words("to 11:00 pm on Sat sunday"), &twelve).unwrap();
+        assert_eq!(counts_words(&kind, days.unwrap(), &twelve), "counts down to 11:00 PM on Sunday, Saturday");
+        assert_eq!(parse_counts(&words("to 11:00"), &twelve).unwrap().1, None);
+        assert!(parse_counts(&words("to 11:00 on"), &twelve).is_err());
+        assert!(parse_counts(&words("countdown 5:00 on sun"), &twelve).unwrap().1.is_none(), "as before");
         assert!(parse_time_of_day("25:00", &TimeForm::default()).is_err());
         assert!(parse_time_of_day("13pm", &TimeForm::default()).is_err());
     }

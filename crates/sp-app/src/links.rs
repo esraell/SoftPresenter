@@ -28,11 +28,11 @@ pub struct Values<'a> {
 }
 
 /// The timer a link to a timer shows: the one it names, running or not, or (`None`) the first
-/// one that is running.
+/// one that is running: one somebody started, not one that counts because it is its day.
 pub fn timer_for(timers: &[Timer], id: Option<Uuid>) -> Option<&Timer> {
     match id {
         Some(id) => timers.iter().find(|timer| timer.id == id),
-        None => timers.iter().find(|timer| timer.running()),
+        None => timers.iter().find(|timer| timer.running() && !timer.by_clock()),
     }
 }
 
@@ -606,6 +606,27 @@ mod tests {
         let read: Slide = serde_json::from_str(&serde_json::to_string(&slide).unwrap()).unwrap();
         assert_eq!(read, slide);
         assert_eq!(fill(&read, &values).objects[0].as_text(), Some("3:04"));
+    }
+
+    /// A box set to the first timer running never takes one that counts only because it is its
+    /// day; one that names it shows it.
+    #[test]
+    fn the_first_timer_running_is_one_somebody_started() {
+        let mut timer: Timer = serde_json::from_value(serde_json::json!({
+            "id": Uuid::from_u128(1), "name": "Service", "days": ["sun"],
+            "kind": {"type": "countdown_to", "hour": 10, "minute": 0, "second": 0},
+        }))
+        .unwrap();
+        let now = Instant::now();
+        let sunday = jiff::civil::date(2026, 12, 20).at(9, 0, 0, 0);
+        timers::keep_days(std::slice::from_mut(&mut timer), now, || sunday);
+        let mut timers = [timer, Timer::new("Sermon".to_owned())];
+        assert!(timers[0].running() && timer_for(&timers, None).is_none());
+        assert!(timer_for(&timers, Some(timers[0].id)).is_some());
+        timers[1].start(now);
+        assert_eq!(timer_for(&timers, None).map(|timer| timer.name.as_str()), Some("Sermon"));
+        timers[0].start(now);
+        assert_eq!(timer_for(&timers, None).map(|timer| timer.name.as_str()), Some("Service"), "started by hand");
     }
 
     #[test]

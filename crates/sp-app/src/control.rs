@@ -2818,8 +2818,10 @@ Layers and controls
   message show NAME | message hide [NAME]
   prop show NAME | prop hide NAME
   timer start|stop|reset NAME
-  timer new NAME countdown M:SS | to HH:MM | up [to M:SS]     (30 alone is 30 minutes)
-  timer set NAME countdown …|to …|up … | overrun on|off | name NEW
+  timer new NAME countdown M:SS | to HH:MM [on DAYS] | up [to M:SS]
+                               (30 alone is 30 minutes; DAYS as sunday or sun,wed: on them a
+                               countdown to a time of day counts by itself, each week)
+  timer set NAME countdown …|to …|up … | days DAYS|off | overrun on|off | name NEW
   timer rename OLD to NEW
   timer delete NAME
   values | value list
@@ -4933,12 +4935,14 @@ impl crate::App {
             .timers
             .iter()
             .map(|timer| {
-                let kind = crate::make_cli::kind_words(&timer.kind, state.clock.known());
+                let kind = crate::make_cli::counts_words(&timer.kind, timer.days, state.clock.known());
                 serde_json::json!({
                     "id": timer.id,
                     "name": timer.name,
                     "kind": kind,
+                    "days": timer.days,
                     "running": timer.running(),
+                    "by_itself": timer.by_clock(),
                     "shows": timer.text(now, day),
                 })
             })

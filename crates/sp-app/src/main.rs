@@ -18950,6 +18950,8 @@ impl App {
         };
         let state = &mut running.home_state;
         let now = Instant::now();
+        // Countdowns with days of the week count by themselves on them.
+        timers::keep_days(&mut state.timers, now, || when::now().datetime());
         let overlay = overlay_update(state, running.overlay_sent.as_ref(), copyright_line, now);
         // Draw when the displayed count changes or a timed overlay comes off.
         let message_end = state.message_live.as_ref().and_then(|(message, since)| {
@@ -18959,13 +18961,19 @@ impl App {
             .props_live
             .iter()
             .filter_map(|(prop, since)| prop.auto_clear.map(|after| *since + Duration::from_secs(u64::from(after))));
-        let timer_tick = state
+        let up = state
             .timers
             .iter()
-            .any(timers::Timer::running)
-            .then(|| timers::next_change(&state.timers, now, when::into_day(when::now().time())))
+            .any(timers::Timer::by_clock)
+            .then(|| studio::timers_up(&self.show, state, self.announcing.as_ref().map(|on| &*on.shown.slide)))
+            .unwrap_or_default();
+        let timer_wake = state
+            .timers
+            .iter()
+            .any(|timer| timer.running() || !timer.days.is_empty())
+            .then(|| timers::next_wake(&state.timers, &up, now, when::into_day(when::now().time())))
             .flatten();
-        if let Some(at) = timer_tick.into_iter().chain(message_end).chain(props_end).min() {
+        if let Some(at) = timer_wake.into_iter().chain(message_end).chain(props_end).min() {
             repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Readout);
         }
         // The screen the output thread draws the preview for, as that screen draws it: the

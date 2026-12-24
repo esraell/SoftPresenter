@@ -1946,6 +1946,19 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   step by an hour or to the next or previous five-minute mark. Stop holds the time left on
   the card and the screens. Reset holds the time left as of now, and Start updates it to the
   time left until the target.
+  - **Days** sets the days of the week a countdown to a time of day counts by itself: "Sunday
+    10:00" is set once. On such a day it counts from midnight, or from when the app is opened,
+    and stands at zero from its time until the day is over (or runs over, with Runs over on). On
+    other days, and when the app is opened after its time, it is stopped at zero. Start on
+    another day counts to its time that day, as for any countdown to a time of day. Stop or Reset
+    on its day holds until somebody starts it, or until its next day. A new time or new days let
+    it count by itself again. It counts within the day: one set to 00:10 counts from midnight,
+    and one to 00:00 has nothing to count. (`sp timer new Service to 10:00 on sunday`,
+    `sp timer set Service days sun,wed`.)
+  - It goes on a screen only when somebody shows it, in a message, a prop, a slide or a stage
+    layout that names it. A box set to the first timer running doesn't take it, and the bar
+    along the top has it only while a screen shows it. Pressing Stop, then Start, makes it one
+    that somebody started.
 - **Messages**: type words at the top of the tab and press Show or Return. The screens show
   them in a band over the slides until Take off. With a stage screen set up, choose Stage to
   send a note to the people on stage. Each place keeps its own words and both can show at once.
@@ -3773,7 +3786,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   (720p, a 4K mode) in about a third.
 - **The operator's window is drawn only when what it shows changes.** With nothing moving it is
   drawn once a minute, as the clock in the top bar turns, and once a second while a timer
-  runs; the displays are looked at every second (on a Mac, which says itself when they change,
+  runs (one that counts by itself on its day only while it is shown, on a screen or in the open
+  Timers tab; with such a countdown the app looks at the date once an hour and at midnight); the displays are looked at every second (on a Mac, which says itself when they change,
   every five) without drawing it, and it is drawn then only if they changed. A playing
   video's new pictures draw it for the Program preview, but not in the Edit view, which has no
   preview.
@@ -5050,7 +5064,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   passage's slide on screen. `playlist NAME --json` gives each item's kind, title, and the
   song's id and number (and its `uid`, which `playlist go` and `playlist remove` take); `status --json` names the song on screen by id and number, and the
   playlist item it came from. A song can be named by its id wherever a song is named.
-- Making things from the command line: timers (`timer new NAME countdown 5:00 | to 10:30 | up
+- Making things from the command line: timers (`timer new NAME countdown 5:00 | to 10:30 [on DAYS] | up
   [to M:SS]`, `timer set`, `timer rename OLD to NEW`, `timer delete`), messages (`message new`, `message set NAME text=…
   leaves=… look=…`, `message delete`, and `message show --text WORDS` for words shown once), props
   (`prop new NAME [PICTURE]`, `prop delete`, `prop rename|duplicate|move`, `prop set NAME

@@ -338,6 +338,8 @@
   "control.plan.timer.reset": "Вернуть таймер «{timer}» к началу.",
   "control.plan.timer.new": "Создать таймер «{timer}».",
   "control.plan.timer.set": "Настроить таймер «{timer}».",
+  "control.plan.timer.days": "Каждую неделю он считает сам в эти дни: {days}.",
+  "control.plan.timer.no_days": "Таймер «{timer}» больше не считает сам ни в один день.",
   "control.plan.timer.overrun_on": "Таймер «{timer}» продолжает считать после конца.",
   "control.plan.timer.overrun_off": "Таймер «{timer}» останавливается в конце.",
   "control.plan.timer.rename": "Переименовать таймер «{timer}» в «{name}».",

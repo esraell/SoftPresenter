@@ -1430,6 +1430,7 @@ fn timers_on_screen(show: &Show, state: &HomeState) -> HashSet<sp_model::Uuid> {
     if state.output_stopped {
         return ids;
     }
+    // The layers some screen shows.
     let (mut messages, mut props, mut slides) = (false, false, false);
     let captions = show.live().is_some_and(|at| Some(at.presentation) == state.voxlive_slot);
     for (screen, (_, shown)) in state.screens.iter().zip(&state.screen_status) {
@@ -1449,6 +1450,27 @@ fn timers_on_screen(show: &Show, state: &HomeState) -> HashSet<sp_model::Uuid> {
             _ => {}
         }
     }
+    ids.extend(timers_in(show, state, messages, props, slides && !show.words_hidden()));
+    ids
+}
+
+/// The timers in what is up, on whatever screens: the message, the props, the slide and the
+/// Announcements layer's (`announced`), and what the stage screens show.
+pub(crate) fn timers_up(
+    show: &Show,
+    state: &HomeState,
+    announced: Option<&sp_model::Slide>,
+) -> HashSet<sp_model::Uuid> {
+    let mut ids = timers_on_screen(show, state);
+    ids.extend(timers_in(show, state, true, true, true));
+    let objects = announced.into_iter().flat_map(|slide| &slide.objects);
+    ids.extend(objects.filter_map(|object| linked_timer(object, &state.timers)));
+    ids
+}
+
+/// The timers in the message up, in the props up and on the slide on screen, of those asked for.
+fn timers_in(show: &Show, state: &HomeState, messages: bool, props: bool, slides: bool) -> HashSet<sp_model::Uuid> {
+    let mut ids = HashSet::new();
     if messages && let Some((message, _)) = state.message_live.as_ref() {
         ids.extend(
             state.timers.iter().filter_map(|timer| {
@@ -1462,10 +1484,7 @@ fn timers_on_screen(show: &Show, state: &HomeState) -> HashSet<sp_model::Uuid> {
             objects.flat_map(|prop| &prop.slide.objects).filter_map(|object| linked_timer(object, &state.timers)),
         );
     }
-    if slides
-        && !show.words_hidden()
-        && let Some((_, slide)) = show.live_slide()
-    {
+    if slides && let Some((_, slide)) = show.live_slide() {
         ids.extend(slide.objects.iter().filter_map(|object| linked_timer(object, &state.timers)));
     }
     ids
@@ -1860,29 +1879,37 @@ fn toolbar_at(
         // several run, which of them it is goes before it, small ("2/3"), and a click moves to
         // the next one running, round to the first again; the one clicked to stays while it
         // runs (`top_bar_timer`).
-        let mut running = state.timers.iter().filter(|timer| timer.running());
+        // One that counts because it is its day is here only while a screen shows it: nobody
+        // started it, and the bar would be drawn each second for hours.
+        let timers = if state.timers.iter().any(Timer::by_clock) {
+            let shown = timers_on_screen(show, state);
+            let here = |timer: &&Timer| !timer.by_clock() || shown.contains(&timer.id);
+            std::borrow::Cow::Owned(state.timers.iter().filter(here).cloned().collect::<Vec<_>>())
+        } else {
+            std::borrow::Cow::Borrowed(state.timers.as_slice())
+        };
+        let mut running = timers.iter().filter(|timer| timer.running());
         if let Some(first) = running.next() {
             let several = running.next().is_some();
             let right = clock.min.x - 10.0;
             let timer_now = Instant::now();
             let seconds_into_day = crate::when::seconds_into_day(now);
             let into_day = crate::when::into_day(now);
-            crate::timers::draw_again(ui.ctx(), &state.timers, timer_now, into_day);
-            let (shown, kept) = top_bar_timer(&state.timers, state.top_timer, || {
+            crate::timers::draw_again(ui.ctx(), &timers, timer_now, into_day);
+            let (shown, kept) = top_bar_timer(&timers, state.top_timer, || {
                 if !several {
                     return Some(first.id);
                 }
-                pick_running_timer(&state.timers, &timers_on_screen(show, state), timer_now, into_day)
-                    .map(|timer| timer.id)
+                pick_running_timer(&timers, &timers_on_screen(show, state), timer_now, into_day).map(|timer| timer.id)
             });
             state.top_timer = kept;
-            let timer = shown.and_then(|id| state.timers.iter().find(|timer| timer.id == id)).unwrap_or(first);
+            let timer = shown.and_then(|id| timers.iter().find(|timer| timer.id == id)).unwrap_or(first);
             // The place among them takes room of its own, left of the name, and only room the
             // time doesn't need: as the room runs out the name is cut short first, then the
             // place goes, and the time is the last to be cut.
             let time = timer.text(timer_now, seconds_into_day);
             let time_wide = spaced(ui, &time, fixed(12.0), READY, 0.6).size().x.max(RUNNING_TIMER_MIN_WIDTH);
-            let place = running_timer_place(&state.timers, timer.id)
+            let place = running_timer_place(&timers, timer.id)
                 .map(|place| spaced(ui, &place, fixed(11.0), TEXT_FAINT, 0.6))
                 .filter(|place| right - free_from >= time_wide + place.size().x + RUNNING_TIMER_PLACE_APART);
             let place_wide = place.as_ref().map_or(0.0, |place| place.size().x + RUNNING_TIMER_PLACE_APART);
@@ -1901,11 +1928,10 @@ fn toolbar_at(
                     let name = format!("{} {time}", timer_name(timer));
                     shown.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
                 }
-                let said =
-                    running_timer_hint(&state.timers, timer_now, seconds_into_day, &crate::keys::with_modifier("1"));
+                let said = running_timer_hint(&timers, timer_now, seconds_into_day, &crate::keys::with_modifier("1"));
                 let shown = if cut { shown.full_name(said) } else { shown.hint(said) };
                 if several && shown.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    let next = next_running_timer(&state.timers, timer.id);
+                    let next = next_running_timer(&timers, timer.id);
                     state.top_timer = next.or(state.top_timer);
                 }
             }
@@ -14346,6 +14372,44 @@ pub mod tests {
             let again = (0..30).fold(None, |_, n| toolbar_in(&ctx, &show, &mut state, f64::from(n) * 0.1, 1280.0));
             assert!(again.is_some_and(|wait| wait <= second + crate::clock::LATE), "{kind:?}: {again:?}");
         }
+    }
+
+    /// One that counts because it is its day is in the bar only while a screen shows it, and on no
+    /// screen it doesn't have the bar drawn each second.
+    #[test]
+    fn a_timer_counting_on_its_day_is_in_the_bar_only_while_a_screen_shows_it() {
+        let show = Show::new(Vec::new());
+        let mut timer: Timer = serde_json::from_value(serde_json::json!({
+            "id": sp_model::Uuid::from_u128(1), "name": "Doors", "days": ["sun"],
+            "kind": {"type": "countdown_to", "hour": 12, "minute": 30, "second": 0},
+        }))
+        .unwrap();
+        let sunday = jiff::civil::date(2026, 12, 20).at(12, 0, 0, 0);
+        crate::timers::keep_days(std::slice::from_mut(&mut timer), Instant::now(), || sunday);
+        assert!(timer.by_clock());
+        let mut message = crate::messages::Message::new("Notice".to_owned());
+        message.text = crate::messages::timer_token(&timer.name);
+        let mut state = HomeState {
+            screens: vec![crate::screens::Screen::new("Room".to_owned(), crate::screens::Output::Window)],
+            screen_status: vec![(String::new(), true)],
+            timers: vec![timer],
+            ..HomeState::default()
+        };
+        let drawn = |state: &mut HomeState| {
+            let ctx = styled();
+            let mut last = (None, Vec::new());
+            for n in 0..30 {
+                last = toolbar_when(&ctx, &show, state, f64::from(n) * 0.1, 1280.0, sunday.time());
+            }
+            (last.1.iter().any(|words| words.contains("Doors")), last.0)
+        };
+        let (there, again) = drawn(&mut state);
+        assert!(!there);
+        assert!(again.is_none_or(|wait| wait > Duration::from_secs(2)), "{again:?}");
+        assert!(timers_up(&show, &state, None).is_empty());
+        state.message_live = Some((message, Instant::now()));
+        assert_eq!(timers_up(&show, &state, None), HashSet::from([state.timers[0].id]));
+        assert!(drawn(&mut state).0, "on a screen, it is in the bar");
     }
 
     #[test]

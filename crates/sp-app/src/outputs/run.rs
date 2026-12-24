@@ -49,11 +49,15 @@ pub fn timer_times(timer: &Value, at_ms: u64) -> TimerTimes {
     }
 }
 
-/// Whether a timer in `now` is running, so its times change without a new `now`.
+/// Whether a timer in `now` is running, so its times change without a new `now`. One that counts
+/// because it is its day (`by_itself`) isn't followed: nothing is woken for hours for it.
 pub fn timers_running(now: &Value) -> bool {
-    now.get("timers")
-        .and_then(Value::as_object)
-        .is_some_and(|timers| timers.values().any(|timer| timer.get("started_at").is_some_and(|at| !at.is_null())))
+    now.get("timers").and_then(Value::as_object).is_some_and(|timers| {
+        timers.values().any(|timer| {
+            timer.get("started_at").is_some_and(|at| !at.is_null())
+                && timer.get("by_itself").and_then(Value::as_bool) != Some(true)
+        })
+    })
 }
 
 /// What an output's thread takes from its mailbox at once.
@@ -463,6 +467,9 @@ mod tests {
         assert_eq!(timer_times(&over, at).left_ms, Some(-10_000), "past the end");
         assert!(timers_running(&json!({"timers": {"a": stopped, "b": running}})));
         assert!(!timers_running(&json!({"timers": {"a": stopped}})));
+        let mut weekly = running.clone();
+        weekly["by_itself"] = json!(true);
+        assert!(!timers_running(&json!({"timers": {"a": weekly}})), "one that counts because it is its day");
         assert!(!timers_running(&json!({"song": "x"})));
     }
 

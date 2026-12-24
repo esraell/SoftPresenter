@@ -562,8 +562,8 @@ impl crate::App {
     /// `media`, `media_started_at`, `media_duration_ms`; `audio`, `audio_started_at`; `message`,
     /// `message_text` (its words, tokens as written), `props`, `stage_message`; `audience_on`,
     /// `stage_on`; `timers` (by id: `name`, `started_at`, `counted_ms`, `total_ms`, and `kind`,
-    /// `overrun`, `held_seconds`, `local_offset_seconds` as the `timers` part has them), `values`
-    /// (by name: the words the screens show), `value_numbers` (by name: a number's own value)
+    /// `overrun`, `by_itself`, `held_seconds`, `local_offset_seconds` as the `timers` part has
+    /// them), `values` (by name: the words the screens show), `value_numbers` (by name: a number's own value)
     /// and `value_data` (by name: what it holds as JSON, a record's fields or a list's item).
     fn now_part(&self, parts: &[(&'static str, Value)]) -> Value {
         let part = |name: &str| parts.iter().find(|(have, _)| *have == name).map_or(&Value::Null, |(_, value)| value);
@@ -623,6 +623,7 @@ impl crate::App {
                     "total_ms": total_ms,
                     "kind": kind,
                     "overrun": timer["overrun"],
+                    "by_itself": timer["by_itself"],
                     "held_seconds": timer["held_seconds"],
                     "local_offset_seconds": timer["local_offset_seconds"],
                 });
@@ -966,10 +967,12 @@ impl crate::App {
                     "id": timer.id,
                     "name": timer.name,
                     "kind": timer.kind,
-                    "words": crate::make_cli::kind_words(&timer.kind, form),
+                    "words": crate::make_cli::counts_words(&timer.kind, timer.days, form),
                     "description": countdown_to.then(|| timer.describe(form)),
+                    "days": timer.days,
                     "overrun": timer.allow_overrun,
                     "running": running,
+                    "by_itself": timer.by_clock(),
                     "counted_ms": timer.run.banked.as_millis() as u64,
                     "started_at": timer.run.started.map(|at| clock.ms(at)),
                     "held_seconds": (countdown_to && !running).then(|| timer.value(now, day)),

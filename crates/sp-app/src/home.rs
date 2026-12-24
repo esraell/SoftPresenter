@@ -13219,7 +13219,7 @@ pub(crate) fn history_when(at: &str, today: jiff::civil::Date) -> String {
 }
 
 /// A day of the week in short, as the history writes it ("Tue").
-fn weekday_short(day: jiff::civil::Weekday) -> &'static str {
+pub(crate) fn weekday_short(day: jiff::civil::Weekday) -> &'static str {
     match day {
         jiff::civil::Weekday::Monday => t("bible.day.mon", "Mon"),
         jiff::civil::Weekday::Tuesday => t("bible.day.tue", "Tue"),

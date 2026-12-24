@@ -20,8 +20,8 @@ use crate::clock::TimeForm;
 use crate::control::Reply;
 use crate::home::HomeState;
 use crate::i18n::tf;
-use crate::make_cli::{kind_words, parse_kind, split_at_word, wants_yes};
-use crate::timers::{Kind, Timer, seconds_into_day};
+use crate::make_cli::{counts_words, parse_counts, split_at_word, wants_yes};
+use crate::timers::{Days, Kind, Timer, day_name, seconds_into_day};
 
 /// The timer rows' two halves.
 pub const RUN: Run = Run { plan, apply };
@@ -45,6 +45,7 @@ enum Change {
     New {
         name: String,
         kind: Kind,
+        days: Days,
     },
     /// `timer set`: the timer as it was found, and what is set.
     Set {
@@ -63,7 +64,10 @@ enum Change {
 
 #[derive(Clone, Debug)]
 enum Setting {
-    Kind(Kind),
+    /// What it counts, and its days where they are said (else it keeps those it has).
+    Kind(Kind, Option<Days>),
+    /// The days it counts by itself on, or none.
+    Days(Days),
     Overrun(bool),
     Name(String),
 }
@@ -74,12 +78,19 @@ struct Found {
     id: Uuid,
     name: String,
     kind: Kind,
+    days: Days,
     allow_overrun: bool,
 }
 
 impl Found {
     fn of(timer: &Timer) -> Found {
-        Found { id: timer.id, name: timer.name.clone(), kind: timer.kind, allow_overrun: timer.allow_overrun }
+        Found {
+            id: timer.id,
+            name: timer.name.clone(),
+            kind: timer.kind,
+            days: timer.days,
+            allow_overrun: timer.allow_overrun,
+        }
     }
 }
 
@@ -94,13 +105,22 @@ impl Planned {
                     TimerDo::Reset => tf("control.plan.timer.reset", "Set the timer {timer} back to its start.", &with),
                 }
             }
-            Change::New { name, kind } => {
+            Change::New { name, kind, days } => {
                 let made = tf("control.plan.timer.new", "Make the timer {timer}.", &[("timer", name)]);
-                format!("{made} {}", self.counts(kind))
+                format!("{made} {}", self.counts(kind, *days))
             }
-            Change::Set { timer, setting: Setting::Kind(kind) } => {
+            Change::Set { timer, setting: Setting::Kind(kind, days) } => {
                 let set = tf("control.plan.timer.set", "Set the timer {timer}.", &[("timer", &timer.name)]);
-                format!("{set} {}", self.counts(kind))
+                format!("{set} {}", self.counts(kind, days.unwrap_or_default()))
+            }
+            Change::Set { timer, setting: Setting::Days(days) } if days.is_empty() => tf(
+                "control.plan.timer.no_days",
+                "The timer {timer} no longer counts by itself on any day.",
+                &[("timer", &timer.name)],
+            ),
+            Change::Set { timer, setting: Setting::Days(days) } => {
+                let set = tf("control.plan.timer.set", "Set the timer {timer}.", &[("timer", &timer.name)]);
+                format!("{set} {}", on_days(*days))
             }
             Change::Set { timer, setting: Setting::Overrun(true) } => tf(
                 "control.plan.timer.overrun_on",
@@ -121,10 +141,10 @@ impl Planned {
         }
     }
 
-    /// What a timer of this kind counts, as a sentence.
-    fn counts(&self, kind: &Kind) -> String {
+    /// What a timer of this kind counts, as a sentence, and one more for its days.
+    fn counts(&self, kind: &Kind, days: Days) -> String {
         let length = |seconds: u32| format!("{}:{:02}", seconds / 60, seconds % 60);
-        match kind {
+        let counts = match kind {
             Kind::Countdown { seconds } => {
                 tf("control.plan.timer.counts_down", "It counts down from {time}.", &[("time", &length(*seconds))])
             }
@@ -139,11 +159,12 @@ impl Planned {
             Kind::Elapsed { end: None, .. } => {
                 crate::i18n::t("control.plan.timer.counts_up", "It counts up.").to_owned()
             }
-        }
+        };
+        if days.is_empty() { counts } else { format!("{counts} {}", on_days(days)) }
     }
 
     /// The timer (`id`, `name`; a new one's name alone), what is done with it (`does`), and what
-    /// it is given: `counts` (its kind and time), `overrun`, or its new name (`to`).
+    /// it is given: `counts` (its kind and time), `days`, `overrun`, or its new name (`to`).
     pub fn data(&self) -> Value {
         let named = |found: &Found| json!({"id": found.id, "name": found.name});
         match &self.change {
@@ -155,9 +176,17 @@ impl Planned {
                 };
                 json!({"does": does, "timer": {"id": id, "name": name}})
             }
-            Change::New { name, kind } => json!({"does": "new", "timer": {"name": name}, "counts": kind}),
-            Change::Set { timer, setting: Setting::Kind(kind) } => {
+            Change::New { name, kind, days } => {
+                json!({"does": "new", "timer": {"name": name}, "counts": kind, "days": days})
+            }
+            Change::Set { timer, setting: Setting::Kind(kind, None) } => {
                 json!({"does": "set", "timer": named(timer), "counts": kind})
+            }
+            Change::Set { timer, setting: Setting::Kind(kind, Some(days)) } => {
+                json!({"does": "set", "timer": named(timer), "counts": kind, "days": days})
+            }
+            Change::Set { timer, setting: Setting::Days(days) } => {
+                json!({"does": "set", "timer": named(timer), "days": days})
             }
             Change::Set { timer, setting: Setting::Overrun(on) } => {
                 json!({"does": "set", "timer": named(timer), "overrun": on})
@@ -168,6 +197,11 @@ impl Planned {
             Change::Delete { timer } => json!({"does": "delete", "timer": named(timer)}),
         }
     }
+}
+
+/// The days a countdown counts by itself on, as a sentence.
+fn on_days(days: Days) -> String {
+    tf("control.plan.timer.days", "It counts by itself every week on: {days}.", &[("days", &days.listed(day_name))])
 }
 
 /// What a `timer` command would do, from its words (`timer` first) and the timers as they are;
@@ -214,32 +248,34 @@ fn done_with(state: &HomeState, words: &[String], act: TimerDo) -> Result<Change
     Ok(Change::Do { id: timer.id, name: timer.name.clone(), act })
 }
 
-/// `timer new NAME countdown 5:00 | to 10:30 | up [to M:SS]`.
+/// `timer new NAME countdown 5:00 | to 10:30 [on sun,wed] | up [to M:SS]`.
 fn new(state: &HomeState, words: &[String], form: &TimeForm) -> Result<Change, String> {
     // The name is the words before the first place the rest reads as a kind, so a timer may have
     // "to" or "up" in its name ("Walk to Church countdown 5:00").
-    let usage = "timer new NAME countdown M:SS | to HH:MM | up [to M:SS]";
-    let read = (1..words.len()).find_map(|at| parse_kind(&words[at..], form).ok().map(|kind| (at, kind)));
-    let Some((at, kind)) = read else {
+    let usage = "timer new NAME countdown M:SS | to HH:MM [on DAYS] | up [to M:SS]";
+    let read = (1..words.len()).find_map(|at| parse_counts(&words[at..], form).ok().map(|counts| (at, counts)));
+    let Some((at, (kind, days))) = read else {
         // Say what was wrong with the last kind typed, if there was one.
         let keywords = ["countdown", "down", "to", "until", "up", "elapsed"];
         let last = words.iter().rposition(|w| keywords.contains(&w.to_lowercase().as_str())).filter(|at| *at > 0);
-        return Err(last.and_then(|at| parse_kind(&words[at..], form).err()).unwrap_or_else(|| usage.to_owned()));
+        return Err(last.and_then(|at| parse_counts(&words[at..], form).err()).unwrap_or_else(|| usage.to_owned()));
     };
     let name = words[..at].join(" ");
     if taken(state, &name) {
         return Err(format!("There is a timer called {name} already."));
     }
-    Ok(Change::New { name, kind })
+    Ok(Change::New { name, kind, days: days.unwrap_or_default() })
 }
 
 fn taken(state: &HomeState, name: &str) -> bool {
     state.timers.iter().any(|timer| timer.name.eq_ignore_ascii_case(name))
 }
 
-/// `timer set NAME countdown 5:00 | to 10:30 | up | overrun on|off | name NEW`.
+/// `timer set NAME countdown 5:00 | to 10:30 [on sun] | up | days sun,wed|off | overrun on|off |
+/// name NEW`.
 fn set(state: &HomeState, words: &[String], form: &TimeForm) -> Result<Change, String> {
-    let usage = "timer set NAME countdown M:SS | to HH:MM | up [to M:SS] | overrun on|off | name NEW";
+    let usage =
+        "timer set NAME countdown M:SS | to HH:MM [on DAYS] | up [to M:SS] | days DAYS|off | overrun on|off | name NEW";
     // As for timer new: the first place the rest reads as a setting.
     let setting = |rest: &[String]| match rest.first().map(|w| w.to_lowercase()).as_deref() {
         Some("overrun") => match rest.get(1).map(|w| w.to_lowercase()).as_deref() {
@@ -247,11 +283,32 @@ fn set(state: &HomeState, words: &[String], form: &TimeForm) -> Result<Change, S
             Some("off") => Some(Setting::Overrun(false)),
             _ => None,
         },
+        Some("days") => match rest.get(1).map(|w| w.to_lowercase()).as_deref() {
+            Some("off" | "none") if rest.len() == 2 => Some(Setting::Days(Days::default())),
+            _ => Days::read(&rest[1..]).ok().map(Setting::Days),
+        },
         Some("name") => (rest.len() > 1).then(|| Setting::Name(rest[1..].join(" "))),
-        _ => parse_kind(rest, form).ok().map(Setting::Kind),
+        _ => parse_counts(rest, form).ok().map(|(kind, days)| Setting::Kind(kind, days)),
     };
-    let (at, setting) = (1..words.len()).find_map(|at| setting(&words[at..]).map(|set| (at, set))).ok_or(usage)?;
+    // Said of a day that isn't one, where a day was to come.
+    let wrong_day = || {
+        let last = |word: &str| words.iter().rposition(|w| w.eq_ignore_ascii_case(word)).filter(|at| *at > 0);
+        if let Some(days) = last("days") {
+            return Days::read(&words[days + 1..]).err();
+        }
+        let to = last("to").or(last("until")).filter(|to| last("on").is_some_and(|on| on > *to))?;
+        parse_counts(&words[to..], form).err()
+    };
+    let (at, setting) = (1..words.len())
+        .find_map(|at| setting(&words[at..]).map(|set| (at, set)))
+        .ok_or_else(|| wrong_day().unwrap_or_else(|| usage.to_owned()))?;
     let index = found(state, &words[..at].join(" "))?;
+    if matches!(setting, Setting::Days(_)) && !matches!(state.timers[index].kind, Kind::CountdownTo { .. }) {
+        let name = &state.timers[index].name;
+        return Err(format!(
+            "Only a countdown to a time of day has days: say timer set {name} to 10:00 on sunday, with your time."
+        ));
+    }
     if let Setting::Name(name) = &setting {
         if name.trim().is_empty() {
             return Err(usage.to_owned());
@@ -317,16 +374,18 @@ fn change(state: &mut HomeState, change: Change) -> Outcome {
     };
     match change {
         Change::Do { name, .. } => Err(Refusal(Reply::failed(format!("{name} is started by the app.")))),
-        Change::New { name, kind } => {
+        Change::New { name, kind, days } => {
             if taken(state, &name) {
                 return Err(Refusal::moved("timer", &name));
             }
             let mut timer = Timer::new(name.clone());
             timer.kind = kind;
+            timer.set_days(days, 0);
             timer.reset(seconds_into_day());
             state.timers.push(timer);
             state.timers_changed = true;
-            Ok(Reply::done(format!("Made the timer {name}: it {}.", kind_words(&kind, state.clock.known()))))
+            let counts = counts_words(&kind, days, state.clock.known());
+            Ok(Reply::done(format!("Made the timer {name}: it {counts}.")))
         }
         Change::Rename { timer, name } => {
             let at = place(state, &timer)?;
@@ -346,17 +405,29 @@ fn change(state: &mut HomeState, change: Change) -> Outcome {
                     state.timers[at].allow_overrun = on;
                     format!("{} past its end", if on { "keeps counting" } else { "stops" })
                 }
+                Setting::Days(days) => {
+                    state.timers[at].set_days(days, seconds_into_day());
+                    if days.is_empty() {
+                        "no longer counts by itself on any day".to_owned()
+                    } else {
+                        format!("counts by itself every week on {}", days.in_english())
+                    }
+                }
                 // Renamed with the messages that show it, as in the window.
                 Setting::Name(name) => {
                     rename(state, at, &timer, &name)?;
                     format!("is now called {}", name.trim())
                 }
                 // As the timer's settings in the window: a new length keeps it running.
-                Setting::Kind(kind) => {
-                    let said = kind_words(&kind, state.clock.known());
+                Setting::Kind(kind, days) => {
                     let timer = &mut state.timers[at];
                     let was_running = timer.running();
-                    match (was_running, timer.set_kind(kind, seconds_into_day())) {
+                    let again = timer.set_kind(kind, seconds_into_day());
+                    if let Some(days) = days {
+                        timer.set_days(days, seconds_into_day());
+                    }
+                    let said = counts_words(&kind, timer.days, state.clock.known());
+                    match (was_running, again) {
                         (true, false) => format!("{said}, and keeps running"),
                         (true, true) => format!("{said}, stopped at its start"),
                         (false, _) => said,
@@ -375,8 +446,10 @@ mod tests {
     use crate::commands::perform::tests_of::{area_on_plan, resolved};
 
     fn a_state() -> HomeState {
-        let timers = vec![Timer::new("Countdown".to_owned()), Timer::new("Service".to_owned())];
-        HomeState { timers, ..HomeState::default() }
+        let kind = Kind::CountdownTo { hour: 9, minute: 0, second: 0 };
+        let morning = Timer { kind, ..Timer::new("Morning".to_owned()) };
+        let timers = vec![Timer::new("Countdown".to_owned()), Timer::new("Service".to_owned()), morning];
+        HomeState { timers, clock: crate::clock::SystemClock::answered(TimeForm::default()), ..HomeState::default() }
     }
 
     const ROWS: &[(&str, &[&str], &str)] = &[
@@ -393,6 +466,16 @@ mod tests {
             "timer.set",
             &["timer", "set", "Countdown", "overrun", "on"],
             "The timer Countdown keeps counting past its end.",
+        ),
+        (
+            "timer.new",
+            &["timer", "new", "Sunday", "to", "10:30", "on", "sun,wed"],
+            "Make the timer Sunday. It counts down to 10:30. It counts by itself every week on: Sunday, Wednesday.",
+        ),
+        (
+            "timer.set",
+            &["timer", "set", "Morning", "days", "sunday"],
+            "Set the timer Morning. It counts by itself every week on: Sunday.",
         ),
         ("timer.set", &["timer", "set", "Countdown", "name", "Clock"], "Rename the timer Countdown to Clock."),
         ("timer.rename", &["timer", "rename", "Service", "to", "Clock"], "Rename the timer Service to Clock."),
@@ -427,6 +510,49 @@ mod tests {
         assert_eq!(tried, area_on_plan("timer."), "each timer row on plan and apply is tried here");
     }
 
+    fn said(state: &mut HomeState, words: &[&str]) -> Result<String, String> {
+        let planned = read(state, &resolved(words).words)?;
+        change(state, planned.change).map(|reply| reply.text).map_err(|refused| refused.0.text)
+    }
+
+    /// The days are set with the time or alone, and stay when only the time is set.
+    #[test]
+    fn a_countdown_takes_days_with_its_time_or_alone() {
+        let mut state = a_state();
+        let days = |words: &str| Days::read(&[words.to_owned()]).unwrap();
+        let reply = said(&mut state, &["timer", "set", "Morning", "to", "10:30", "on", "sunday", "wed"]).unwrap();
+        assert_eq!(reply, "The timer Morning counts down to 10:30 on Sunday, Wednesday.");
+        assert_eq!(state.timers[2].days, days("sun,wed"));
+        let reply = said(&mut state, &["timer", "set", "Morning", "to", "11:00"]).unwrap();
+        assert_eq!(reply, "The timer Morning counts down to 11:00 on Sunday, Wednesday.");
+        assert_eq!(state.timers[2].days, days("wed,sun"), "a new time keeps them");
+        let reply = said(&mut state, &["timer", "set", "Morning", "days", "off"]).unwrap();
+        assert_eq!(reply, "The timer Morning no longer counts by itself on any day.");
+        assert!(state.timers[2].days.is_empty());
+    }
+
+    #[test]
+    fn a_day_that_isnt_one_is_named_in_the_refusal() {
+        let mut state = a_state();
+        for words in [
+            &["timer", "set", "Morning", "days", "someday"][..],
+            &["timer", "set", "Morning", "to", "10:30", "on", "someday"],
+            &["timer", "new", "Evening", "to", "18:30", "on", "someday"],
+        ] {
+            let why = said(&mut state, words).expect_err("refused");
+            assert!(why.starts_with("someday isn't a day of the week"), "{words:?}: {why}");
+        }
+        assert_eq!(state.timers.len(), 3, "nothing made");
+    }
+
+    #[test]
+    fn only_a_countdown_to_a_time_of_day_takes_days() {
+        let mut state = a_state();
+        let why = said(&mut state, &["timer", "set", "Service", "days", "sun"]).expect_err("refused");
+        assert!(why.starts_with("Only a countdown to a time of day has days"), "{why}");
+        assert!(state.timers[1].days.is_empty());
+    }
+
     /// A timer whose name or time is being typed isn't deleted by a command; another is.
     #[test]
     fn a_timer_being_named_is_not_deleted_by_a_command() {
@@ -440,7 +566,7 @@ mod tests {
         assert_eq!((refused.text, refused.code.as_deref()), (why, Some("editing_at_computer")));
         let other = planned(&state, "Service").expect("planned").change;
         assert!(change(&mut state, other).is_ok());
-        assert_eq!(state.timers.len(), 1);
+        assert_eq!(state.timers.len(), 2);
     }
 
     /// A plan for a timer renamed or gone since, or for a name taken since, does nothing.
@@ -452,7 +578,8 @@ mod tests {
             }
             let mut state = a_state();
             let planned = read(&state, &resolved(words).words).unwrap_or_else(|refused| panic!("{refused}"));
-            state.timers = vec![Timer::new("Walk-in".to_owned()), Timer::new("Clock".to_owned())];
+            let taken = ["Walk-in", "Clock", "Sunday"];
+            state.timers = taken.map(|name| Timer::new(name.to_owned())).to_vec();
             let now = format!("{:?}", state.timers);
             let Err(Refusal(reply)) = change(&mut state, planned.change) else { panic!("{words:?}: done") };
             assert_eq!(reply.code.as_deref(), Some("changed"), "{words:?}: {}", reply.text);
@@ -467,6 +594,10 @@ mod tests {
         for (id, words, _) in ROWS.iter().filter(|(id, ..)| *id != "timer.new") {
             let mut state = a_state();
             let start = std::time::Instant::now();
+            // (Days are for the one that counts to a time of day, which never finishes.)
+            if words.contains(&"Morning") {
+                continue;
+            }
             for timer in &mut state.timers {
                 timer.set_kind(Kind::Countdown { seconds: 1 }, 0);
                 timer.start(start);

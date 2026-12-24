@@ -1388,7 +1388,7 @@ that is lost keeps the last picture for 4 seconds, then the page shows nothing, 
 every 6 seconds.
 
 `now` carries for them, beside what it had: `song_credits`, `message_text`, `value_numbers`,
-`value_data`, and each timer's `kind`, `overrun`, `held_seconds` and `local_offset_seconds`.
+`value_data`, and each timer's `kind`, `overrun`, `by_itself`, `held_seconds` and `local_offset_seconds`.
 
 ### On this computer: the listener
 
@@ -1778,13 +1778,16 @@ when it is only taken off, as with `clear`. `ends_at` can be null while the file
 false, the track playing plays again). `audio loop on|off` and `audio seek TIME` are open to
 the page like the rest of `audio`.
 
-**`timers`** — `[{"id", "name", "kind", "words", "description", "overrun", "running",
-"counted_ms", "started_at", "held_seconds", "local_offset_seconds"}]`.
+**`timers`** — `[{"id", "name", "kind", "words", "description", "days", "overrun", "running",
+"by_itself", "counted_ms", "started_at", "held_seconds", "local_offset_seconds"}]`.
 `kind` is one of `{"type": "countdown", "seconds": 300}`, `{"type": "countdown_to", "hour": 10,
 "minute": 30, "second": 0}` (a time of day, the computer's), `{"type": "elapsed", "start": 0,
 "end": 600}` (`end` null for none); `words` is how `sp timers` says it ("counts down from 5:00").
 A countdown to a time of day also has a localised `description` with the target in the
-computer's 12- or 24-hour format.
+computer's 12- or 24-hour format. `days` are the days of the week it counts by itself on
+(`["sun", "wed"]`, `[]` for none), and `by_itself` is true while it runs only because it is one
+of them. It runs from the start of the day, stops when the day is over, and its time left is worked
+out like that of any countdown to a time of day.
 
 **`values`**: the live values set up on the computer, as the `values` field of `sp status
 --json` gives them. The part is the array itself, so a change carrying it is
@@ -1933,7 +1936,7 @@ other than they do, and like them it never ticks: a time running says when it st
              "message": null, "message_text": null, "props": [], "stage_message": null,
              "audience_on": true, "stage_on": true,
              "timers": {"…": {"name": "Sermon", "started_at": 1795370000123, "counted_ms": 0, "total_ms": 1800000,
-                              "kind": {"type": "countdown", "seconds": 1800}, "overrun": false,
+                              "kind": {"type": "countdown", "seconds": 1800}, "overrun": false, "by_itself": false,
                               "held_seconds": null, "local_offset_seconds": null}},
              "values": {"speaker": "Pastor Lee", "offering": "$1,250"}, "value_numbers": {"offering": 1250}}}
 
@@ -1951,7 +1954,7 @@ other than they do, and like them it never ticks: a time running says when it st
   while it is up.
 - `audience_on`, `stage_on`: whether those screens show anything.
 - `timers`, by id: `name`, `started_at` (`null` while stopped), `counted_ms` before that, and
-  `total_ms` for one with an end, and its `kind`, `overrun`, `held_seconds` and
+  `total_ms` for one with an end, and its `kind`, `overrun`, `by_itself`, `held_seconds` and
   `local_offset_seconds` as the `timers` part has them. `values`, by name: the words the screens
   show for it; `value_numbers`, by name: the number itself, for a value that is one;
   `value_data`, by name: what it holds as JSON (a record's fields, a list's current item).
