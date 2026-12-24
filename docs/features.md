@@ -4545,8 +4545,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   changed).
 - **Mics follow the camera.** With both connected, a cut to a camera can open its mics and close
   the others. Connecting, or switching the rule on, sends nothing until the next cut, and a mute
-  changed on the desk in the last ten seconds is left alone. If the camera on program mutes that mic,
-  it is muted once those ten seconds are over, unless somebody moved it again or cut away.
+  changed on the desk in the last ten seconds is left alone, also afterwards, until the next cut
+  that names it.
 - Both are off until given an address. On another computer with the same library they stay off
   until somebody connects there. See
   [the command line guide](cli.md#a-sound-desk-and-a-video-switcher).

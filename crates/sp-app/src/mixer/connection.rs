@@ -83,8 +83,8 @@ pub struct Connection {
     words: HashMap<Param, (u64, Value)>,
     /// The connection steps are sent on (counted by the worker).
     epoch: u64,
-    /// The mutes of the camera last followed that were refused because of a hand on the desk, each
-    /// with when that was ([`Connection::follow_put_off`]).
+    /// The mutes of the camera last followed that were refused because of what may have been no hand
+    /// on the desk, each with when that was ([`Connection::follow_put_off`]).
     put_off: Vec<(Strip, Instant)>,
     limiter: Limiter,
     /// Makes the steps' bytes; the worker has its own, which reads.
@@ -94,6 +94,11 @@ pub struct Connection {
     /// tests make it small).
     bytes_most: usize,
     worker: Option<Worker>,
+}
+
+/// The log's line for a mute put off that isn't made up for.
+fn log_not_shut(strip: Strip, why: &str) {
+    crate::applog::event("mixer", &format!("{} isn't shut by the camera's row after all: {why}", strip.key()));
 }
 
 impl Connection {
@@ -272,7 +277,7 @@ impl Connection {
                 }
                 Heard::Scene(_) => {
                     self.state.scene(0);
-                    self.put_off.clear();
+                    self.forget_put_off("a scene was recalled");
                 }
                 Heard::SceneSent => self.state.scene(0),
                 Heard::Settled(param) => self.state.settled(*param),
@@ -379,11 +384,17 @@ impl Connection {
                 return Err(Refused::NotConnected(Status::Lost));
             }
             // Moved from here since: a mute put off no longer stands.
-            match *action {
-                Action::Scene(_) | Action::SoftKey { .. } => self.put_off.clear(),
-                Action::Mute { strip, .. } => self.put_off.retain(|(put_off, _)| *put_off != strip),
-                _ => {}
-            }
+            self.put_off.retain(|(strip, _)| {
+                let moved = match *action {
+                    Action::Scene(_) | Action::SoftKey { .. } => true,
+                    Action::Mute { strip: moved, .. } => moved == *strip,
+                    _ => false,
+                };
+                if moved {
+                    log_not_shut(*strip, "it was moved from SoftPresenter since");
+                }
+                !moved
+            });
             match (*action, check) {
                 (Action::Scene(_) | Action::SoftKey { .. }, _) => self.state.scene(step),
                 (action, Some((param, raw))) => {
@@ -471,63 +482,89 @@ impl Connection {
     /// `None` when the rate limit has no room for them all yet, so that no cut opens its mics
     /// and leaves the others open too.
     pub fn follow(&mut self, program: u16) -> Option<Vec<(Action, Result<Action, Refused>)>> {
-        self.put_off.clear();
+        self.forget_put_off("another camera is on program");
         let steps = self.by_rule(&follow::on_program(program, &self.settings.follow), Instant::now())?;
-        self.put_off = steps
-            .iter()
-            .filter_map(|(asked, step)| match (asked, step) {
-                (Action::Mute { strip, on: true }, Err(Refused::DeskWins { .. })) => {
-                    let shut = self.state.sure().muted(*strip) == Ok(true);
-                    self.state.changed(Param::Mute(*strip)).filter(|_| !shut).map(|at| (*strip, at))
+        for (asked, step) in &steps {
+            let (Action::Mute { strip, on: true }, Err(Refused::DeskWins { seconds })) = (asked, step) else {
+                continue;
+            };
+            let param = Param::Mute(*strip);
+            // (Shut already: nothing to do, now or later.)
+            let Some(at) = self.state.changed(param).filter(|_| self.state.sure().muted(*strip) != Ok(true)) else {
+                continue;
+            };
+            let key = strip.key();
+            let why = match self.state.perhaps_no_hand(param) {
+                true => {
+                    self.put_off.push((*strip, at));
+                    format!(
+                        "{key} isn't shut yet: the mixer had never answered for it, so somebody moved it a moment ago or it was a late answer. It is shut in {seconds} s if nobody moves it"
+                    )
                 }
-                _ => None,
-            })
-            .collect();
+                false => format!("{key} stays open: somebody moved it on the mixer a moment ago"),
+            };
+            crate::applog::event("mixer", &format!("input {program} on program: {why}"));
+        }
         Some(steps)
     }
 
-    /// A mic the camera on program shuts, left open because of a hand on the desk just before the
-    /// cut (or of what may have been one: the desk's very late first answer looks the same), is shut
-    /// once the desk no longer wins: tried once, and only if nobody has moved it since. With the desk
-    /// away then it is tried as it is back, `at_most` later. An unmute is never put off: a mic
-    /// that opens late may take somebody by surprise. For every look while
-    /// `program`, the camera last followed, is still the one; else [`Connection::forget_put_off`].
+    /// A mic the camera on program shuts, left open because the desk's very late first answer for it
+    /// looks like a hand on it, is shut once the desk no longer wins: tried once, and only if nobody
+    /// has moved it since. After what can only be a hand it stays open: the engineer wins. An
+    /// unmute is never put off: a mic that opens late may take somebody by surprise. With the desk
+    /// away then it is tried as it is back, `at_most` later. For every look while `program`, the
+    /// camera last followed, is still the one; else [`Connection::forget_put_off`].
     pub fn follow_put_off(&mut self, program: u16, at_most: Duration) -> Vec<(Action, Result<Action, Refused>)> {
         if self.put_off.is_empty() {
             return Vec::new();
         }
         let now = Instant::now();
         let wins = Duration::from_secs(self.settings.desk_wins_seconds);
-        let since = |at: Instant| now.saturating_duration_since(at);
-        let row = follow::on_program(program, &self.settings.follow);
-        let mut put_off = std::mem::take(&mut self.put_off);
-        put_off.retain(|(strip, at)| {
-            let asked = |action: &Action| matches!(action, Action::Mute { strip: named, on: true } if self.controlling(*named) == *strip);
-            since(*at) <= wins + at_most
-                && self.state.changed(Param::Mute(*strip)) == Some(*at)
-                && row.iter().any(asked)
-        });
-        let (due, later): (Vec<_>, Vec<_>) =
-            put_off.into_iter().partition(|(_, at)| self.holds() && since(*at) >= wins);
-        self.put_off = later;
+        let shuts: Vec<Strip> = follow::on_program(program, &self.settings.follow)
+            .iter()
+            .filter_map(|action| match action {
+                Action::Mute { strip, on: true } => Some(self.controlling(*strip)),
+                _ => None,
+            })
+            .collect();
+        let mut due = Vec::new();
+        for (strip, at) in std::mem::take(&mut self.put_off) {
+            let ago = now.saturating_duration_since(at);
+            if self.state.changed(Param::Mute(strip)) != Some(at) {
+                log_not_shut(strip, "somebody moved it on the mixer since");
+            } else if !shuts.contains(&strip) {
+                log_not_shut(strip, "the camera's row doesn't shut it any more");
+            } else if ago > wins + at_most {
+                log_not_shut(strip, "the mixer was away too long");
+            } else if ago >= wins && self.holds() {
+                due.push((strip, at));
+            } else {
+                self.put_off.push((strip, at));
+            }
+        }
         if due.is_empty() {
             return Vec::new();
         }
         let mutes: Vec<Action> = due.iter().map(|(strip, _)| Action::Mute { strip: *strip, on: true }).collect();
-        match self.by_rule(&mutes, now) {
-            Some(steps) => steps,
+        let Some(steps) = self.by_rule(&mutes, now) else {
             // No room yet: at the next look.
-            None => {
-                self.put_off.extend(due);
-                Vec::new()
-            }
+            self.put_off.extend(due);
+            return Vec::new();
+        };
+        for (strip, _) in due.iter().zip(&steps).filter(|(_, (_, step))| step.is_ok()).map(|(due, _)| due) {
+            crate::applog::event(
+                "mixer",
+                &format!("{} is shut now: nobody moved it since input {program} came on program", strip.key()),
+            );
         }
+        steps
     }
 
-    /// The camera followed last isn't on program any more, or the rule is off: its mutes put off
-    /// are not made up for.
-    pub fn forget_put_off(&mut self) {
-        self.put_off.clear();
+    /// The mutes put off aren't made up for, and `why`, for the log.
+    pub fn forget_put_off(&mut self, why: &str) {
+        for (strip, _) in self.put_off.drain(..) {
+            log_not_shut(strip, why);
+        }
     }
 
     /// Steps of the rule's, through the guards as automation, each with what became of it, or `None`

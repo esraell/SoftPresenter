@@ -29,9 +29,11 @@
 //!     on program as it comes back is only noted. If its row would have moved a mic, the notices
 //!     say so ([`Gear::cut_missed`]).
 //!   - While automations are off the cuts are only watched, and none is made up for later.
-//!   - A mic a hand has just moved on the desk is left alone for a while ([`mixer::guard`]). If the
-//!     camera cut to meanwhile shuts it, it is shut once that while is over, when that camera is
-//!     still on program and nobody has moved the mic since. One the camera opens stays as it is.
+//!   - A mic a hand has just moved on the desk is left alone for a while ([`mixer::guard`]), and a
+//!     camera cut to meanwhile isn't made up for afterwards: the engineer wins. Only where that may
+//!     have been no hand (the desk had never answered for the mic, so it may have been its answer,
+//!     come very late) does the camera shut it once that while is over, when it is still on program
+//!     and nobody has moved the mic since.
 //! - **One built-in rule, kept apart.** There is no general triggers table yet; when there is,
 //!   [`Gear::follow_program`] is what moves into it.
 
@@ -185,7 +187,7 @@ impl Gear {
         if !self.mixer.open_or_trying() && self.atem.known().is_none() {
             self.told = None;
             (self.followed, self.cut, self.left_for) = (None, None, None);
-            self.mixer.forget_put_off();
+            self.mixer.forget_put_off("the mixer and the ATEM are off");
             return Tick::default();
         }
         self.mixer.tick();
@@ -277,14 +279,17 @@ impl Gear {
         log_steps(program, steps);
     }
 
-    /// What the row of the camera still on program shuts and couldn't yet, because of a hand on the
-    /// desk ([`Connection::follow_put_off`]).
+    /// What the row of the camera still on program shuts and couldn't yet
+    /// ([`Connection::follow_put_off`]).
     fn follow_put_off(&mut self) {
-        let watching = self.cut.is_none() && self.mixer.armed && self.mixer.open_or_trying();
-        match self.followed.filter(|_| watching) {
-            Some(program) => log_steps(program, self.mixer.follow_put_off(program, self.make_up_for)),
-            None => self.mixer.forget_put_off(),
-        }
+        let why = match self.followed {
+            _ if !self.mixer.armed => "Mixer automations are off",
+            _ if !self.mixer.open_or_trying() => "the mixer was disconnected",
+            _ if self.cut.is_some() => "another camera is on program",
+            None => "the ATEM is away",
+            Some(program) => return log_steps(program, self.mixer.follow_put_off(program, self.make_up_for)),
+        };
+        self.mixer.forget_put_off(why);
     }
 
     /// The `mixer` part pages and paired devices are sent.
@@ -794,12 +799,47 @@ mod tests {
         }
     }
 
+    fn past_two_seconds(gear: &mut Gear) {
+        let end = Instant::now() + Duration::from_millis(2600);
+        while Instant::now() < end {
+            a_while(gear);
+        }
+    }
+
+    /// The engineer opens a mic, and a camera that shuts it is cut to just then: the mic stays open,
+    /// also when the desk no longer wins.
+    #[test]
+    fn a_mic_the_engineer_opened_is_never_shut_afterwards() {
+        let desk = idle_desk();
+        let atem = switcher::Fake::start(switcher::studio(3));
+        let mut gear = gear(Duration::from_millis(300));
+        gear.mixer.settings.desk_wins_seconds = 2;
+        three_cameras(&mut gear);
+        gear.mixer_command_here(&words("mixer allow mutes on")).expect("allow");
+        gear.mixer_command_here(&words("mixer automation on")).expect("on");
+        gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
+        gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
+        assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(3)));
+        let muted = |gear: &Gear| gear.mixer.muted(mixer::Strip::Input(1));
+        assert_eq!(muted(&gear), Some(true), "the desk answers for it");
+        desk.change(0x00, 0x00, 0x00, 0x00);
+        assert!(until(&mut gear, |gear| muted(gear) == Some(false)), "opened by hand");
+        atem.push(&[switcher::program(0, 2)]);
+        assert!(until(&mut gear, |_| desk.changes().len() == 2), "{:?}", desk.changes());
+        past_two_seconds(&mut gear);
+        assert_eq!(desk.changes(), vec![mute(2, false), mute(3, true)], "nothing shuts mic 1");
+        assert_eq!(muted(&gear), Some(false));
+        // The next cut that names it does.
+        atem.push(&[switcher::program(0, 3)]);
+        assert!(until(&mut gear, |_| desk.changes().contains(&mute(1, true))), "{:?}", desk.changes());
+    }
+
     /// The desk never answered for mic 1's mute, and says very late that it is open, which looks like
     /// a hand on it. A camera cut to just then shuts mic 1: not yet, but once the desk no longer
     /// wins. Not if anybody moves the mic meanwhile, at the desk or here, or cuts to another camera,
     /// or turns the rule off; and a mic to be opened is never opened late.
     #[test]
-    fn a_mic_a_hand_kept_open_is_shut_once_the_desk_no_longer_wins() {
+    fn a_mic_that_perhaps_no_hand_opened_is_shut_once_the_desk_no_longer_wins() {
         for meanwhile in ["nothing", "at the desk", "here", "another camera", "rule off", "to be opened"] {
             let desk = idle_desk();
             desk.desk().never_answers = vec![(0x00, 0x00)];
@@ -834,13 +874,9 @@ mod tests {
                 "rule off" => drop(gear.mixer_command_here(&words("mixer automation off")).expect("off")),
                 _ => {}
             }
-            // Past the end of it.
-            let end = Instant::now() + Duration::from_millis(2600);
-            while Instant::now() < end {
-                a_while(&mut gear);
-            }
+            past_two_seconds(&mut gear);
             let sent = match meanwhile {
-                // Once.
+                // Once, never twice.
                 "nothing" => vec![mute(1, true)],
                 "here" => vec![mute(1, false)],
                 _ => vec![],
