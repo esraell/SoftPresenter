@@ -279,6 +279,8 @@ status` instead of `sp status`.
 
 ## Using it
 
+Step by step, one task a page: **[How to…](docs/help/README.md)**
+
 ### Keys
 
 | Key | Does |
@@ -368,8 +370,8 @@ the command line (`sp status`, `sp next`, `sp clear all`, and slides, media, mes
 macros, the Bible and every command); the app puts it where a terminal finds it as it starts,
 and Settings › Command line installs or removes it.
 Remote Control sends the same commands from a page, and `sp mcp` is an MCP server through which
-Claude and other AI assistants prepare services and, when the operator allows it and says yes
-each time, run the screens.
+Claude and other AI assistants prepare services and, when the operator allows it, run the
+screens, with a yes each time or with [full control](docs/help/ai-full-control.md).
 
 - [docs/app-map.md](docs/app-map.md) maps every view, panel and window, what each part does, the
   command-line command that does the same, where the files are, and how to try the app safely.
