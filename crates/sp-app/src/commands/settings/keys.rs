@@ -12,7 +12,7 @@ use crate::control::show_keys::{USAGE, action_of, click_words, entry, key_of, la
 use crate::home::HomeState;
 use crate::home::settings::keys_card;
 use crate::i18n::{Language, t, tf, with_language};
-use crate::key_table::{KeyAction, KeyStyle, KeyTable, Refusal, ShowKey, SlideClick};
+use crate::key_table::{KeyAction, KeyStyle, KeyTable, Names, Refusal, ShowKey, SlideClick};
 
 /// A change to the table, found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,7 +44,7 @@ fn found_in_english(state: &HomeState, args: &[String]) -> Result<Change, String
     match (word(1).as_deref(), args.len()) {
         (Some("set"), 4..) => {
             let key = key_of(&args[2], mac)?;
-            let action = action_of(&rest(3))?;
+            let action = action_of(&rest(3), &Names::of(state))?;
             // Settings › Keys has a chooser for the rows it lists only.
             if !state.keys.is_listed(key, f_keys) {
                 return Err(format!(
@@ -96,12 +96,13 @@ pub(crate) fn carry_out(state: &mut HomeState, change: Change) -> Reply {
 fn carry_out_in_english(state: &mut HomeState, change: Change) -> Reply {
     let f_keys = state.keys_card.f_keys();
     let mac = !f_keys;
+    let names = Names::of(state);
     match change {
         Change::Does(key, action) => {
             let said = key.said_for(mac);
-            let data = |table: &KeyTable| entry(table, key, mac);
+            let data = |table: &KeyTable| entry(table, key, mac, &names);
             if state.keys.action(key) == action {
-                return Reply::with(format!("{said} does {} already.", action.words()), data(&state.keys));
+                return Reply::with(format!("{said} does {} already.", names.says(action)), data(&state.keys));
             }
             state.keys.set(key, action);
             let default = KeyTable::default_action(state.keys.style, key);
@@ -110,7 +111,7 @@ fn carry_out_in_english(state: &mut HomeState, change: Change) -> Reply {
             } else {
                 String::new()
             };
-            Reply::with(format!("{said} does {} now{note}.", action.words()), data(&state.keys))
+            Reply::with(format!("{said} does {} now{note}.", names.says(action)), data(&state.keys))
         }
         Change::Add(key) => {
             // Found not to be in the list: it can't be refused now.
@@ -119,10 +120,10 @@ fn carry_out_in_english(state: &mut HomeState, change: Change) -> Reply {
                 format!(
                     "Added {} at the top of the list, doing {}: keys set {} ACTION says what it does.",
                     key.said_for(mac),
-                    state.keys.action(key).words(),
+                    names.says(state.keys.action(key)),
                     key.name()
                 ),
-                entry(&state.keys, key, mac),
+                entry(&state.keys, key, mac, &names),
             )
         }
         Change::Remove(key) => {
@@ -130,7 +131,7 @@ fn carry_out_in_english(state: &mut HomeState, change: Change) -> Reply {
             state.keys.remove(key);
             state.keys_card.say.clear();
             Reply::with(
-                format!("Took {} out of the list (it did {}).", key.said_for(mac), did.words()),
+                format!("Took {} out of the list (it did {}).", key.said_for(mac), names.says(did)),
                 json!({"key": key.name(), "removed": true}),
             )
         }
@@ -206,6 +207,8 @@ fn layout_name(style: KeyStyle) -> &'static str {
 pub struct Planned {
     change: Change,
     table: KeyTable,
+    /// What the stage layouts and the macros were called.
+    names: Names,
     click: SlideClick,
     chosen: bool,
     f_keys: bool,
@@ -215,16 +218,17 @@ impl Planned {
     pub(super) fn words(&self) -> String {
         let said = |key: ShowKey| key.said_for(!self.f_keys);
         let layout = layout_name(self.table.style);
+        let does = |action: KeyAction| self.names.says(action);
         match self.change {
             Change::Does(key, action) if self.table.action(key) == action => tf(
                 "control.plan.keys.does_already",
                 "{key} does {action} already: change nothing.",
-                &[("key", &said(key)), ("action", &action.words())],
+                &[("key", &said(key)), ("action", &does(action))],
             ),
             Change::Does(key, action) => tf(
                 "control.plan.keys.does",
                 "Set {key} to do {action} (now {now}).",
-                &[("key", &said(key)), ("action", &action.words()), ("now", &self.table.action(key).words())],
+                &[("key", &said(key)), ("action", &does(action)), ("now", &does(self.table.action(key)))],
             ),
             Change::Add(key) => {
                 tf("control.plan.keys.add", "Add {key} to the keys that run the show.", &[("key", &said(key))])
@@ -232,7 +236,7 @@ impl Planned {
             Change::Remove(key) => tf(
                 "control.plan.keys.remove",
                 "Take {key} out of the keys that run the show (it does {action}).",
-                &[("key", &said(key)), ("action", &self.table.action(key).words())],
+                &[("key", &said(key)), ("action", &does(self.table.action(key)))],
             ),
             Change::Reset if !keys_card::differs(&self.table, self.f_keys) => tf(
                 "control.plan.keys.reset_already",
@@ -280,11 +284,11 @@ impl Planned {
         let layout = layout_word(self.table.style);
         match self.change {
             Change::Does(key, action) => {
-                json!({"key": key.name(), "action": action.name(), "now": self.table.action(key).name()})
+                json!({"key": key.name(), "action": action.saved(), "now": self.table.action(key).saved()})
             }
             Change::Add(key) => json!({"key": key.name(), "add": true}),
             Change::Remove(key) => {
-                json!({"key": key.name(), "remove": true, "now": self.table.action(key).name()})
+                json!({"key": key.name(), "remove": true, "now": self.table.action(key).saved()})
             }
             Change::Reset => json!({"layout": layout, "reset": keys_card::differs(&self.table, self.f_keys)}),
             Change::Layout(style) => json!({"layout": layout_word(style), "now": layout}),
@@ -299,6 +303,7 @@ pub(crate) fn plan_on(state: &HomeState, args: &[String]) -> Result<Planned, Str
     Ok(Planned {
         change,
         table: state.keys.clone(),
+        names: Names::of(state),
         click: state.slide_click(),
         chosen: state.slide_click_chosen.is_some(),
         f_keys: state.keys_card.f_keys(),
@@ -311,6 +316,12 @@ pub(crate) fn apply_on(state: &mut HomeState, planned: Planned) -> Outcome {
     let click = (state.slide_click(), state.slide_click_chosen.is_some());
     if state.keys != planned.table || click != (planned.click, planned.chosen) {
         return Err(crate::commands::perform::Refusal::moved("keys", t("control.plan.keys.table", "What the keys do")));
+    }
+    // The stage layout or macro it gives the key has been deleted or renamed since.
+    if let Change::Does(_, action) = planned.change
+        && Names::of(state).says(action) != planned.names.says(action)
+    {
+        return Err(crate::commands::perform::Refusal::moved("keys", &planned.names.says(action)));
     }
     Ok(carry_out(state, planned.change))
 }
@@ -437,6 +448,22 @@ mod tests {
             assert!(perform::planned(&words(line)).is_none(), "{line}");
             assert_eq!(found(&state, &words(line)), Err(said.to_owned()), "{line}");
         }
+    }
+
+    /// A key given a macro says it by name; a macro deleted between the plan and the change is
+    /// refused, and nothing changes.
+    #[test]
+    fn a_key_is_given_a_macro_that_is_still_there() {
+        let mut state = a_window();
+        state.macros.push(crate::macros::Macro::new("Opening".to_owned()));
+        let set = plan(&state, "keys set f7 run_macro Opening").unwrap();
+        assert_eq!(set.words(), "Set F7 to do Run Macro: Opening (now Nothing).");
+        let said = apply_on(&mut state, set.clone()).unwrap().text;
+        assert_eq!(said, "F7 does Run Macro: Opening now (the layout's: Nothing).");
+        state.keys.reset();
+        state.delete_macro(0);
+        assert!(apply_on(&mut state, set).is_err());
+        assert_eq!(state.keys, KeyTable::default());
     }
 
     #[test]

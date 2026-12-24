@@ -2697,6 +2697,8 @@ fn action_command(action: KeyAction) -> Option<Command> {
         | KeyAction::RemoveFromPlaylist
         | KeyAction::GoToBible
         | KeyAction::GoToService
+        | KeyAction::StageLayout(_)
+        | KeyAction::RunMacro(_)
         | KeyAction::Nothing => return None,
     })
 }
@@ -2728,14 +2730,17 @@ fn show_key_press(key: &Pressed, table: &KeyTable, show: &Show, f_keys: bool) ->
 /// for Show Selected, Add to Playlist and Remove from Playlist, whose repeats do nothing, as a
 /// held Enter's do. Each first press changes what the next would act on: Show Selected took the
 /// pick, so a repeat would put the open item up from its first slide; Add and Remove would go on
-/// to the next song open or item picked.
+/// to the next song open or item picked. A macro runs and a stage layout is switched to once,
+/// however long the key is held.
 fn held_down(press: KeyPress, repeat: bool) -> KeyPress {
     match press {
-        KeyPress::Action(KeyAction::ShowSelected | KeyAction::AddToPlaylist | KeyAction::RemoveFromPlaylist)
-            if repeat =>
-        {
-            KeyPress::Action(KeyAction::Nothing)
-        }
+        KeyPress::Action(
+            KeyAction::ShowSelected
+            | KeyAction::AddToPlaylist
+            | KeyAction::RemoveFromPlaylist
+            | KeyAction::StageLayout(_)
+            | KeyAction::RunMacro(_),
+        ) if repeat => KeyPress::Action(KeyAction::Nothing),
         press => press,
     }
 }
@@ -2800,14 +2805,15 @@ fn typing_with_f_rows(state: &home::HomeState, ctx: &egui::Context) -> bool {
 }
 
 /// What an F row set to `action` does while the find box or Scripture Lookup has the keyboard
-/// (`typing_with_f_rows`). Nothing leaves the typing alone: the field keeps the keyboard and its
-/// words. Show Selected and Add to Playlist act on what is typed, as the field's own Return does,
-/// which the field carries out as it next draws (`HomeState::typed_key`). For any other action
-/// the field gives up the keyboard (the find box closes), and the action is returned, to be done
-/// as anywhere: so in SoftPresenter's style F2 to F6 clear while typing too.
+/// (`typing_with_f_rows`). Nothing leaves the typing alone, and so do a macro and a stage layout,
+/// which no key does while words are typed: the field keeps the keyboard and its words. Show
+/// Selected and Add to Playlist act on what is typed, as the field's own Return does, which the
+/// field carries out as it next draws (`HomeState::typed_key`). For any other action the field
+/// gives up the keyboard (the find box closes), and the action is returned, to be done as
+/// anywhere: so in SoftPresenter's style F2 to F6 clear while typing too.
 fn typed_key(state: &mut home::HomeState, ctx: &egui::Context, action: KeyAction) -> Option<KeyAction> {
     match action {
-        KeyAction::Nothing => None,
+        KeyAction::Nothing | KeyAction::StageLayout(_) | KeyAction::RunMacro(_) => None,
         KeyAction::ShowSelected | KeyAction::AddToPlaylist => {
             state.typed_key = Some(action);
             None
@@ -2831,8 +2837,11 @@ fn typed_key(state: &mut home::HomeState, ctx: &egui::Context, action: KeyAction
 /// screens changes. Anything else (a single pick left behind, none, the playlist not listed: the
 /// Bible view, a library or the chooser in its place) takes nothing out, and a refusal's cue says
 /// why. Go to Bible and Go to Service as Command-2 (Scripture Lookup ready for a reference) and
-/// Command-1. Show Selected is Enter's (`App::enter_key`), and the show's own actions are the
-/// show's (`action_command`).
+/// Command-1. A stage layout goes on every stage screen, as its tile puts it there with All stage
+/// screens chosen, and a macro's steps are run as its Run runs them (`App::run_actions`, whose
+/// chains stop after a few slides, so a macro that comes back to itself ends); one deleted, or no
+/// stage screen to switch, is said in a refusal's cue. Show Selected is Enter's
+/// (`App::enter_key`), and the show's own actions are the show's (`action_command`).
 fn window_key_action(show: &Show, state: &mut home::HomeState, action: KeyAction) {
     match action {
         KeyAction::AddToPlaylist => add_key(show, state),
@@ -2853,7 +2862,28 @@ fn window_key_action(show: &Show, state: &mut home::HomeState, action: KeyAction
             state.bible.focus_lookup = true;
         }
         KeyAction::GoToService => state.view_request = Some(0),
-        _ => {}
+        KeyAction::StageLayout(layout) if state.stage_layouts.iter().any(|have| have.id == layout) => {
+            let mut stages = state.screens.iter_mut().filter(|have| have.kind == screens::Kind::Stage).peekable();
+            if stages.peek().is_none() {
+                state.notices.refuse(crate::i18n::t(
+                    "keys.stage.none",
+                    "There is no stage screen to switch. Add one in Settings \u{203a} Screens.",
+                ));
+                return;
+            }
+            stages.for_each(|stage| stage.stage_layout = Some(layout));
+            state.screens_changed = true;
+        }
+        KeyAction::RunMacro(id) if state.macros.iter().any(|made| made.id == id) => {
+            let steps = state.macros.iter().find(|made| made.id == id).map(|made| made.actions.clone());
+            state.run_later(steps.into_iter().flatten(), false);
+        }
+        // One whose stage layout or macro was deleted.
+        _ => {
+            if let Some(gone) = action.gone_words() {
+                state.notices.refuse(gone);
+            }
+        }
     }
 }
 
@@ -19450,7 +19480,9 @@ impl App {
             KeyAction::AddToPlaylist
             | KeyAction::RemoveFromPlaylist
             | KeyAction::GoToBible
-            | KeyAction::GoToService => {
+            | KeyAction::GoToService
+            | KeyAction::StageLayout(_)
+            | KeyAction::RunMacro(_) => {
                 if let Some(running) = self.running.as_mut() {
                     window_key_action(&self.show, &mut running.home_state, action);
                     running.home_window.request_redraw();
@@ -21447,6 +21479,9 @@ impl App {
                         )
                     {
                         self.key_press(&pressed, press);
+                        // A stage layout reaches the stage now, not at the home window's next
+                        // drawing, which a covered one may not have for a while.
+                        check_displays = matches!(press, KeyPress::Action(KeyAction::StageLayout(_)));
                     }
                 }
                 // The pointer over a window that fills a display shows its X (see
@@ -28629,6 +28664,111 @@ mod tests {
             KeyPress::Action(KeyAction::ShowSelected)
         );
         assert_eq!(held_down(KeyPress::Action(KeyAction::Next), true), KeyPress::Action(KeyAction::Next));
+    }
+
+    /// The window with a macro and two stage screens, the macro on F7 and a stage layout on F8, on
+    /// a computer with the F rows; the two actions.
+    fn with_a_macros_and_a_layouts_keys(mut state: home::HomeState) -> (Keyboard, KeyAction, KeyAction) {
+        use screens::{Output, Screen};
+        let mut made = macros::Macro::new("Opening".to_owned());
+        // It goes to a song, as one that comes back to itself does.
+        made.actions = vec![sp_model::ShowAction::Song { key: "title:Alpha".to_owned() }];
+        state.macros = vec![made];
+        state.screens = vec![
+            Screen::new("Room".to_owned(), Output::Window),
+            Screen::stage("Band".to_owned(), Output::Window),
+            Screen::stage("Pulpit".to_owned(), Output::Window),
+        ];
+        let (run, switch) =
+            (KeyAction::RunMacro(state.macros[0].id), KeyAction::StageLayout(state.stage_layouts[1].id));
+        state.keys.set(ShowKey::F7, run);
+        state.keys.set(ShowKey::F8, switch);
+        let mut keyboard = Keyboard::new(state);
+        keyboard.f_keys = true;
+        (keyboard, run, switch)
+    }
+
+    #[test]
+    fn a_key_runs_a_macro_and_switches_every_stage_screen_once_however_long_it_is_held() {
+        let (f7, f8) = (Key::Named(NamedKey::F7), Key::Named(NamedKey::F8));
+        let (mut keyboard, run, switch) = with_a_macros_and_a_layouts_keys(home::HomeState::default());
+        // Renamed, it keeps its key.
+        keyboard.state.macros[0].name = "Welcome".to_owned();
+        keyboard.press(f7.clone());
+        // Its steps wait their turn, as the window's own and at the start of a chain: what goes
+        // round is stopped where every chain is (`run_actions`).
+        let waiting: Vec<bool> = keyboard.state.actions_to_run.iter().map(|step| step.by_command).collect();
+        assert_eq!((waiting, keyboard.state.actions_depth), (vec![false], 0));
+        keyboard.press_as(f7.clone(), true);
+        keyboard.press_as(f7.clone(), true);
+        assert_eq!(keyboard.state.actions_to_run.len(), 1, "held down, it runs once");
+        for action in [run, switch] {
+            assert_eq!(held_down(KeyPress::Action(action), true), KeyPress::Action(KeyAction::Nothing));
+        }
+        keyboard.press(f8);
+        let layout = Some(keyboard.state.stage_layouts[1].id);
+        let shown: Vec<_> = keyboard.state.screens.iter().map(|screen| screen.stage_layout).collect();
+        assert_eq!(shown, [None, layout, layout], "every stage screen, and no audience screen");
+        assert!(keyboard.state.screens_changed, "kept");
+        assert_eq!(keyboard.live(), Some((0, 0)), "nothing on the screens moved");
+    }
+
+    #[test]
+    fn a_key_whose_macro_or_layout_is_gone_does_nothing_and_says_so() {
+        let (f7, f8) = (Key::Named(NamedKey::F7), Key::Named(NamedKey::F8));
+        let (mut keyboard, ..) = with_a_macros_and_a_layouts_keys(home::HomeState::default());
+        let made = keyboard.state.delete_macro(0).expect("there");
+        keyboard.press(f7.clone());
+        assert!(keyboard.state.actions_to_run.is_empty());
+        assert_eq!(keyboard.state.notices.refused(), Some("This key\u{2019}s macro was deleted, so it does nothing."));
+        stage_editor::take_out(&mut keyboard.state, 1).expect("not the last");
+        keyboard.press(f8.clone());
+        assert!(keyboard.state.screens.iter().all(|screen| screen.stage_layout.is_none()));
+        assert_eq!(
+            keyboard.state.notices.refused(),
+            Some("This key\u{2019}s stage layout was deleted, so it does nothing.")
+        );
+        // Put back, the key runs it again.
+        keyboard.state.macros.push(made);
+        keyboard.press(f7);
+        assert_eq!(keyboard.state.actions_to_run.len(), 1);
+        // A layout still there with no stage screen to show it.
+        let first = keyboard.state.stage_layouts[0].id;
+        keyboard.state.keys.set(ShowKey::F8, KeyAction::StageLayout(first));
+        keyboard.state.screens.truncate(1);
+        keyboard.press(f8);
+        assert_eq!(
+            keyboard.state.notices.refused(),
+            Some("There is no stage screen to switch. Add one in Settings \u{203a} Screens.")
+        );
+    }
+
+    #[test]
+    fn typing_never_runs_a_macro_or_switches_the_stage_and_a_show_key_given_one_does_only_that() {
+        let find = home::HomeState { library_search: Some(("beta".to_owned(), 0)), ..home::HomeState::default() };
+        let (mut keyboard, run, _) = with_a_macros_and_a_layouts_keys(find);
+        let letter = Key::Character("m".into());
+        keyboard.state.keys.add(&us(&letter), true).expect("added");
+        keyboard.state.keys.set(ShowKey::Other(winit::keyboard::KeyCode::KeyM), run);
+        keyboard.draw();
+        assert!(keyboard.ctx.text_edit_focused(), "the find box has the keyboard");
+        for key in [Key::Named(NamedKey::F7), Key::Named(NamedKey::F8), letter.clone()] {
+            keyboard.press(key);
+            keyboard.draw();
+        }
+        assert!(keyboard.state.actions_to_run.is_empty(), "nothing ran");
+        assert!(keyboard.state.screens.iter().all(|screen| screen.stage_layout.is_none()));
+        assert!(find_words(&keyboard).is_some(), "the find box stays open");
+        // Out of the find box the letter runs it.
+        let (mut keyboard, run, _) = with_a_macros_and_a_layouts_keys(home::HomeState::default());
+        keyboard.state.keys.add(&us(&letter), true).expect("added");
+        keyboard.state.keys.set(ShowKey::Other(winit::keyboard::KeyCode::KeyM), run);
+        keyboard.press(letter);
+        assert_eq!(keyboard.state.actions_to_run.len(), 1);
+        // Space given the macro runs it, and no longer goes to the next slide.
+        keyboard.state.keys.set(ShowKey::Space, run);
+        keyboard.press(Key::Named(NamedKey::Space));
+        assert_eq!((keyboard.state.actions_to_run.len(), keyboard.live()), (2, Some((0, 0))));
     }
 
     #[test]

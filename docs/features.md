@@ -1977,6 +1977,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   media bin, play a media playlist, a picture, a video or a song on the Announcements layer, and
   fetch a fresh video from Canva. Each card shows a lamp in the macro's own colour, its name,
   how many steps it has and a Run key. Click Run or use the card's number to run it from this tab.
+  A key given the macro in Settings › Keys runs it too, and stands in a small tag beside its name.
   Clicking the card folds out the name field, the key for choosing a colour by name and the
   numbered steps. The + above the list makes a macro and selects its name for typing. Return
   or leaving the name field saves the name, and Escape drops the edit. Each step has a field
@@ -2058,6 +2059,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   it says what a stage screen can show.
 - A slide can carry the same actions as a macro, done when it goes on screen (its menu's
   Actions › Add Action offers them in the same groups as a macro's + Add a step).
+  A key given a layout in Settings › Keys switches every stage screen to it, and stands in a
+  small tag on the layout's tile.
 - **A slide can run a macro, and start a timer, when it goes on screen.** Drag a macro's card
   from the Macros tab onto a slide in the Service view (its tile, or its row in the words and
   table views): the slide runs that macro each time it goes on screen, after its own actions,
@@ -2203,8 +2206,15 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     system's), Space, → and ←, Page Down and Page Up (a clicker's forward and back), Home, End
     and "." (the blank-screen button most clickers send). Each row has the key's cap and a
     chooser of one width listing the actions in three groups (Clear, Slides, Playlist and
-    views), then Nothing. A changed row says what it did at first ("Default: Clear All");
-    choosing that again puts it back. Two keys may do the same thing. When no key is left
+    views), then the church's own under Stage ("Switch to Stage Layout: Words Only") and Macros
+    ("Run Macro: Opening"), then Nothing. A key given a stage layout switches every stage
+    screen to it, and one given a macro runs it: once however long it is held, and never while
+    words are typed in a field. Such a key stands in a small tag on the layout's tile and the
+    macro's card, and in the list of keys. It goes with the layout or the macro, whatever that is
+    renamed to; when it is deleted the key does nothing and its row says so ("This key's macro
+    was deleted, so it does nothing."), and Undo brings both back. Version 1.1 and earlier open
+    the same settings: there such a key does what the layout gives it. A changed row says what
+    it did at first ("Default: Clear All"); choosing that again puts it back. Two keys may do the same thing. When no key is left
     doing Next Slide, Previous Slide, First Slide or Last Slide, a line under the table says
     so.
   - **Key layout** is a switch of two halves, Standard and Like SoftProjector, on the card's

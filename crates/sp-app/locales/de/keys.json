@@ -85,6 +85,7 @@
   "keys.list.layer.messages": "Nachrichten",
   "keys.list.layer.announcements": "Ankündigungen",
   "keys.nothing": "Im Gottesdienst ohne Funktion, so eingestellt unter Einstellungen › Tasten",
+  "keys.stage.none": "Es gibt keinen Bildschirm für die Bühne zum Umschalten. Füge einen hinzu unter Einstellungen › Bildschirme.",
   "keys.list.go_service": "Ablauf",
   "keys.list.go_bible": "Bibel",
   "keys.list.add_to_playlist": "Die geöffnete Präsentation oder die Bibelstelle zum Ablauf hinzufügen",

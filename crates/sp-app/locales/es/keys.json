@@ -85,6 +85,7 @@
   "keys.list.layer.messages": "los mensajes",
   "keys.list.layer.announcements": "los anuncios",
   "keys.nothing": "No hacen nada durante el culto, según Ajustes › Teclas",
+  "keys.stage.none": "No hay ninguna pantalla del escenario que cambiar. Añade una en Ajustes › Pantallas.",
   "keys.list.go_service": "Culto",
   "keys.list.go_bible": "Biblia",
   "keys.list.add_to_playlist": "Añadir a la lista la presentación abierta, o el pasaje",
