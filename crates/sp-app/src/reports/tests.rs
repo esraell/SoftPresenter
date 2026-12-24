@@ -2011,3 +2011,16 @@ fn screens_on_are_counted_by_where_their_windows_are() {
     }
     assert_eq!(on, facts::WindowsOn { full: 2, window: 1 });
 }
+
+/// Turn off on the notice says that reports are off and no more: with a report sent already, or on
+/// its way, that nothing was sent would be untrue.
+#[test]
+fn turning_reports_off_never_says_that_nothing_was_sent() {
+    use crate::i18n::{Language, with_language};
+    for language in Language::ALL {
+        let said = with_language(language, super::ui::turned_off_words);
+        assert_eq!(said.matches('.').count(), 1, "{language:?}: {said}");
+        assert!(said.ends_with('.'), "{language:?}: {said}");
+    }
+    assert_eq!(with_language(Language::English, super::ui::turned_off_words), "Anonymous reports are off.");
+}

@@ -11093,10 +11093,7 @@ impl App {
             if let Some(running) = self.running.as_mut() {
                 running.home_state.notices.settle(what);
                 if !reload {
-                    running
-                        .home_state
-                        .notices
-                        .info(crate::i18n::t("reports.turned_off", "Anonymous reports are off. Nothing was sent."));
+                    running.home_state.notices.info(reports::ui::turned_off_words());
                 }
                 running.home_window.request_redraw();
             }
