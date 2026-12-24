@@ -16,7 +16,7 @@ Kurze Seiten, jede für eine Aufgabe.
 
 **Studiotechnik**
 
-- [Einen ATEM-Mischer verbinden](atem.md)
+- [Einen ATEM-Bildmischer verbinden](atem.md)
 - [Ein CQ-Mischpult von Allen & Heath verbinden](mixer.md)
 - [Die Präsentation mit einem Stream Deck XL steuern (Linux)](stream-deck.md)
 

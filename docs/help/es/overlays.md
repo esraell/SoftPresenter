@@ -6,7 +6,7 @@ SoftPresenter puede ofrecer páginas web con fondo transparente. Tu programa de 
 
 1. Abre **Ajustes › Mando del móvil** y busca **Superposiciones**.
 2. Activa **En este ordenador**.
-3. Copia la dirección que hay junto a **Abrir** y ábrela en un navegador. Ahí están las páginas: **Letra**, **Canción**, **Siguiente**, **Mensaje**, **Marca de esquina** y más, cada una con su dirección.
+3. Copia la dirección que hay junto a **Abre** y ábrela en un navegador. Ahí están las páginas: **Letra**, **Canción**, **Siguiente**, **Mensaje**, **Marca de esquina** y más, cada una con su dirección.
 4. Pulsa **Copiar** junto a la página que quieras.
 5. En tu programa de emisión, añade una fuente de navegador, pega la dirección y pon el tamaño en 1920 × 1080.
 
@@ -21,6 +21,6 @@ Para colocar una superposición antes del culto, pulsa **Muestra** a su lado. Es
 3. En SoftPresenter, pulsa **Emparejar una superposición**. Aparece un código.
 4. Escribe el código en la ventana de la fuente de navegador. Solo se hace una vez.
 
-Si la fuente sigue vacía, puede que el programa de emisión rechace el certificado propio del ordenador. En ese caso, muestra la superposición en el ordenador donde está SoftPresenter.
+Si la fuente sigue vacía y nunca pide el código, puede que el programa de emisión rechace el certificado del ordenador de SoftPresenter. En ese caso, las superposiciones solo funcionan con un programa de emisión en el mismo ordenador que SoftPresenter.
 
 Para elegir el lugar, el tamaño y los colores, mira **Opciones** al final de la lista de páginas.

@@ -6,7 +6,7 @@ SoftPresenter kann Webseiten mit durchsichtigem Hintergrund bereitstellen. Dein 
 
 1. Öffne **Einstellungen › Fernbedienung** und suche **Overlays**.
 2. Schalte **Auf diesem Computer** ein.
-3. Kopiere die Adresse neben **Öffnen** und öffne sie in einem Browser. Dort stehen die Seiten: **Text**, **Lied**, **Als Nächstes**, **Nachricht**, **Eckmarke** und mehr, jede mit eigener Adresse.
+3. Kopiere die Adresse neben **Öffne** und öffne sie in einem Browser. Dort stehen die Seiten: **Text**, **Lied**, **Als Nächstes**, **Nachricht**, **Eckmarke** und mehr, jede mit eigener Adresse.
 4. Klicke neben der gewünschten Seite auf **Kopieren**.
 5. Füge in deinem Streaming-Programm eine Browserquelle hinzu, setze die Adresse ein und stelle die Größe auf 1920 × 1080.
 
@@ -21,6 +21,6 @@ Um ein Overlay vor dem Gottesdienst zu platzieren, klicke daneben auf **Beispiel
 3. Klicke in SoftPresenter auf **Overlay koppeln**. Es erscheint ein Code.
 4. Tippe den Code im Fenster der Browserquelle ein. Das machst du nur einmal.
 
-Bleibt die Quelle leer, lehnt das Streaming-Programm vielleicht das eigene Zertifikat des Computers ab. Zeige das Overlay dann auf dem Computer, auf dem SoftPresenter läuft.
+Bleibt die Quelle leer und fragt nie nach dem Code, lehnt das Streaming-Programm vielleicht das Zertifikat des Computers mit SoftPresenter ab. Dann gehen Overlays nur mit einem Streaming-Programm auf demselben Computer wie SoftPresenter.
 
 Wie du Platz, Größe und Farben wählst, steht unter **Optionen** am Ende der Seitenliste.

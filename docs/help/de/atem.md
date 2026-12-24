@@ -1,9 +1,9 @@
-# Einen ATEM-Mischer verbinden
+# Einen ATEM-Bildmischer verbinden
 
 SoftPresenter kann prüfen, ob ein ATEM von Blackmagic richtig für deine Grafiken eingestellt ist, und zeigen, ob sie auf Sendung sind.
 
 1. Öffne **Einstellungen › Integrationen › ATEM**.
-2. Gib die IP-Adresse des Mischers ein, wie ATEM Setup sie zeigt, und klicke auf **Verbinden**.
+2. Gib die IP-Adresse des Bildmischers ein, wie ATEM Setup sie zeigt, und klicke auf **Verbinden**.
 3. Sieh unter **Am ATEM** nach. Dort stehen der Videostandard, ob deine Grafiken auf Sendung sind und ob **Keyer**, **Füll-Eingang**, **Key-Eingang** und **Pre Multiplied Key** so eingestellt sind, wie SoftPresenter sie braucht.
 
 Zuerst liest SoftPresenter den ATEM nur. Unter **Was SoftPresenter tun darf** kannst du jede Art von Aktion erlauben, etwa **Schnitt (Cut)** oder **Makros**.

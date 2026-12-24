@@ -21,6 +21,6 @@ To place an overlay before the service, press **Sample** beside it. That page sh
 3. In SoftPresenter, press **Pair an Overlay**. It shows a code.
 4. Type the code in the browser source's own window. You do this once.
 
-If the source stays empty, the streaming program may be refusing the computer's own certificate. Run the overlay on the computer SoftPresenter is on instead.
+If the source stays empty and never asks for the code, the streaming program may be refusing the certificate of SoftPresenter's computer. Overlays then work only for a streaming program on the same computer as SoftPresenter.
 
 To choose the place, size and colours, see **Choices** at the foot of the list of pages.

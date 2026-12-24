@@ -16,7 +16,7 @@ Páginas cortas, cada una para una sola tarea.
 
 **Equipo de estudio**
 
-- [Conectar un mezclador ATEM](atem.md)
+- [Conectar un mezclador de vídeo ATEM](atem.md)
 - [Conectar una mesa de mezclas CQ de Allen & Heath](mixer.md)
 - [Llevar la presentación con un Stream Deck XL (Linux)](stream-deck.md)
 

@@ -1,4 +1,4 @@
-# Conectar un mezclador ATEM
+# Conectar un mezclador de vídeo ATEM
 
 SoftPresenter puede comprobar que un ATEM de Blackmagic está preparado para tus gráficos y mostrar si están al aire.
 

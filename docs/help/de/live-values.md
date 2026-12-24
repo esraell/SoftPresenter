@@ -8,7 +8,7 @@ Dieses Beispiel zeigt eine Summe auf Folie 1 einer Präsentation namens Fundrais
 
 1. Lege den Wert an:
 
-       sp value add raised kind=number 'prefix=€'
+       sp value add raised kind=number 'suffix= €'
 
 2. Schreibe in ein Textfeld der Folie den Text und den Namen des Werts in geschweiften Klammern: `Bisher gesammelt: {raised:money}`
 3. Lass das Textfeld den Live-Werten folgen:
