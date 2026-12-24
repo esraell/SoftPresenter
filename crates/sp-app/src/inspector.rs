@@ -49,6 +49,9 @@ pub struct InspectorState {
     pub tab: InspectorTab,
     /// The look taken by Copy Style, for Paste Style.
     pub copied_style: Option<TextStyle>,
+    /// The words' settings chosen in the frame being drawn, also those the box shown had already
+    /// (see [`crate::editor::Chosen`]).
+    pub chosen_look: TextStyle,
     /// Keep the shape of the box when its width or height is typed.
     pub lock_shape: bool,
     /// True while the slide's notes are open under the inspector.
@@ -429,6 +432,18 @@ fn tick(ui: &mut egui::Ui, on: &mut bool, title: &str) -> egui::Response {
     ui.checkbox(on, egui::RichText::new(title).size(13.0).strong().color(INK))
 }
 
+/// Where the controls used in the frame being drawn are kept until the panel is drawn.
+fn controls_used_id() -> egui::Id {
+    egui::Id::unique("inspector controls used")
+}
+
+/// Notes that a value was chosen in the control `salt`, also the one it showed: the control itself
+/// says nothing then, and with several boxes picked the others may have another
+/// ([`crate::editor::EditDraft::share_change`]).
+fn note_used(ui: &egui::Ui, salt: &str) {
+    ui.data_mut(|data| data.get_temp_mut_or_default::<Vec<String>>(controls_used_id()).push(salt.to_owned()));
+}
+
 /// A pop-up list showing its current choice.
 fn choice<T: PartialEq + Copy>(
     ui: &mut egui::Ui,
@@ -438,12 +453,16 @@ fn choice<T: PartialEq + Copy>(
     options: &[(T, &str)],
 ) {
     let shown = options.iter().find(|(v, _)| v == value).map_or("", |(_, name)| name);
+    let mut picked = false;
     dropdown(ui, width, egui::ComboBox::from_id_salt(salt).selected_text(shown), |ui| {
         for (option, name) in options {
-            ui.selectable_value(value, *option, *name);
+            picked |= ui.selectable_value(value, *option, *name).clicked();
         }
     })
     .hint(hint);
+    if picked {
+        note_used(ui, salt);
+    }
 }
 
 /// The colours in the grid at the top of every colour pop-up: greys,
@@ -909,6 +928,9 @@ fn swatch_row_picked(ui: &mut egui::Ui, row: &Swatches, colour: &mut Option<Rgba
     if picked != start {
         *colour = Some(picked);
         picked_one = true;
+    }
+    if picked_one {
+        note_used(ui, row.salt);
     }
     (*colour != before, picked_one)
 }
@@ -1447,8 +1469,10 @@ pub fn inspector(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme, media:
                             InspectorTab::Box => box_tab(ui, state, theme),
                             InspectorTab::Animation => build_tab(ui, state),
                         }
+                        let controls = ui.data_mut(|data| data.remove_temp(controls_used_id())).unwrap_or_default();
+                        let look = std::mem::take(&mut state.inspector.chosen_look);
                         if let (Some(before), Some(draft)) = (before, state.editing.as_mut()) {
-                            draft.share_change(theme, &before);
+                            draft.share_change(theme, &before, &crate::editor::Chosen { look, controls });
                         }
                     }
                 }
@@ -2387,7 +2411,9 @@ fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme, media: &[Me
                 |ui| {
                     for shape in sp_model::Shape::ALL {
                         let named = (crate::icons::shape_atom(shape), crate::editor::shape_name(shape));
-                        ui.selectable_value(&mut chosen, shape, named);
+                        if ui.selectable_value(&mut chosen, shape, named).clicked() {
+                            note_used(ui, "which shape");
+                        }
                     }
                 },
             )
@@ -3218,6 +3244,11 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
     let mut wanted = shown.clone();
     let lists = FontLists { installed: &fonts, recent };
     let recoloured = text_look(ui, column, &mut wanted, &base, lists, inspector, (mix, picked.is_some()));
+    // (What is chosen for a few words is theirs, and goes to no other box.)
+    if picked.is_none() {
+        let used: Vec<String> = ui.data(|data| data.get_temp(controls_used_id())).unwrap_or_default();
+        inspector.chosen_look = crate::editor::Chosen::look_of(&used, &wanted);
+    }
     if wanted != shown || recoloured {
         let length = text.chars().count();
         match picked {
@@ -3684,6 +3715,7 @@ fn text_look(
         if let Some(font) = picked {
             recent_fonts::chosen(recent, &font);
             wanted.font_family = font;
+            note_used(ui, "font family");
         }
         let key = font_menu.id;
         font_menu.hint(t("quickhelp.inspector.font", "Choose the font. Type in its list to find one."));
@@ -3701,7 +3733,9 @@ fn text_look(
             egui::ComboBox::from_id_salt("font weight").selected_text(weight_name(wanted.weight)),
             |ui| {
                 for (weight, (key, english)) in WEIGHTS {
-                    ui.selectable_value(&mut wanted.weight, weight, t(key, english));
+                    if ui.selectable_value(&mut wanted.weight, weight, t(key, english)).clicked() {
+                        note_used(ui, "font weight");
+                    }
                 }
             },
         )
@@ -3821,6 +3855,7 @@ fn text_look(
                 .clicked()
             {
                 wanted.align = align;
+                note_used(ui, "align");
             }
         }
         let (line, _) = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
@@ -3848,6 +3883,7 @@ fn text_look(
                 .clicked()
             {
                 wanted.valign = align;
+                note_used(ui, "align down");
             }
         }
     });
@@ -5989,7 +6025,7 @@ mod tests {
             object.kind = ObjectKind::Shape { shape: sp_model::Shape::Triangle, corner: None };
             object.build_in = Some(sp_model::Build::of(sp_model::BuildEffect::Zoom));
         }
-        draft.share_change(&theme, &before);
+        draft.share_change(&theme, &before, &crate::editor::Chosen::default());
         for object in draft.slide.objects.iter().filter(|object| [first, second].contains(&object.id)) {
             assert!(
                 matches!(object.kind, ObjectKind::Shape { shape: sp_model::Shape::Triangle, .. }),
@@ -6118,6 +6154,54 @@ mod tests {
         for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)], vec![]] {
             frame_with((ctx, time), state, theme, events, "");
         }
+    }
+
+    /// With several boxes picked, the panel shows the first one's settings: a click on the key
+    /// that is lit, or on the choice a list shows, still sets the others.
+    #[test]
+    fn a_click_on_what_the_first_box_has_already_sets_the_others() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let theme = Theme::builtin();
+            let mut state = editing_text(InspectorTab::Own, false, false);
+            let draft = state.editing.as_mut().expect("editing");
+            let first = draft.selected.expect("the song's words");
+            draft.add_text();
+            let second = draft.selected.expect("added");
+            if let Some(ObjectKind::Text { style, .. }) = draft.selected_object_mut().map(|object| &mut object.kind) {
+                (style.align, style.valign) = (Some(TextAlign::Left), Some(VAlign::Top));
+                style.scaling = Some(Scaling::None);
+            }
+            draft.select_only(Some(first));
+            draft.toggle_selected(second);
+            let look = |state: &HomeState, id: sp_model::Uuid| {
+                let slide = &state.editing.as_ref().expect("editing").slide;
+                let object = slide.objects.iter().find(|object| object.id == id).expect("there");
+                let look = theme.text_style_on(slide, object.role.as_ref(), object.text_style().expect("words"));
+                let look = look.expect("a look");
+                (look.align, look.valign, look.scaling)
+            };
+            let had = (TextAlign::Center, VAlign::Middle, Scaling::TextDown);
+            assert_eq!(look(&state, first), had);
+            assert_eq!(look(&state, second), (TextAlign::Left, VAlign::Top, Scaling::None));
+            // The seven keys of the Align row, from the left: four across, three down.
+            let (ctx, mut time) = (crate::studio::tests::styled(), 0.0);
+            frame_with((&ctx, &mut time), &mut state, &theme, vec![], "ALIGN");
+            let row = frame_with((&ctx, &mut time), &mut state, &theme, vec![], "ALIGN").expect("the Align row");
+            let mut keys = keys_drawn(&mut state, &theme);
+            keys.retain(|key| (key.height() - KEY).abs() < 0.01 && key.y_range().contains(row.y));
+            keys.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+            assert_eq!(keys.len(), 7, "{keys:?}");
+            click_point(&ctx, &mut time, &mut state, &theme, keys[1].center());
+            assert_eq!(look(&state, second), (TextAlign::Center, VAlign::Top, Scaling::None));
+            click_point(&ctx, &mut time, &mut state, &theme, keys[5].center());
+            assert_eq!(look(&state, second), (TextAlign::Center, VAlign::Middle, Scaling::None));
+            // The list opens, and the choice it shows is chosen again.
+            click_in(&ctx, &mut time, &mut state, &theme, "Text down");
+            assert_eq!(look(&state, second).2, Scaling::None, "opening the list chooses nothing");
+            click_in(&ctx, &mut time, &mut state, &theme, "Text down");
+            assert_eq!(look(&state, second), had);
+            assert_eq!(look(&state, first), had, "the first is as it was");
+        });
     }
 
     #[test]

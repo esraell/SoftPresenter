@@ -682,6 +682,49 @@ pub fn clear_spans_for_changes(
     }
 }
 
+/// What was chosen in the inspector in one frame, also where the box it shows had it already: with
+/// several boxes picked, the others take it all the same ([`EditDraft::share_change`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Chosen {
+    /// The settings of the words.
+    pub look: TextStyle,
+    /// The controls used, by the names the inspector's controls have (their salts).
+    pub controls: Vec<String>,
+}
+
+impl Chosen {
+    /// The settings of the words that these controls set, as `wanted` has them.
+    pub fn look_of(controls: &[String], wanted: &sp_model::BoxStyle) -> TextStyle {
+        let all = TextStyle::all(wanted);
+        let mut look = TextStyle::default();
+        for control in controls {
+            match control.as_str() {
+                "font family" => look.font_family.clone_from(&all.font_family),
+                "font weight" => look.weight = all.weight,
+                "text colour" => look.fill = all.fill,
+                "text gradient" => look.gradient = all.gradient,
+                "align" => look.align = all.align,
+                "align down" => look.valign = all.valign,
+                "text outline" => look.outline_color = all.outline_color,
+                "text shadow" => look.shadow_look = all.shadow_look,
+                "scaling" => look.scaling = all.scaling,
+                "caps" => look.caps = all.caps,
+                "line transform" => look.line_transform = all.line_transform,
+                "list" => look.list = all.list,
+                "scroll" => look.scroll = all.scroll,
+                "band" | "line fill" => look.line_fill = all.line_fill,
+                _ => {}
+            }
+        }
+        look
+    }
+
+    /// Whether one of these controls was used.
+    fn used(&self, controls: &[&str]) -> bool {
+        self.controls.iter().any(|control| controls.contains(&control.as_str()))
+    }
+}
+
 /// Puts a picture or a video on a slide, just above its background and under everything else
 /// ([`Slide::over_the_background`]). Returns its id.
 pub fn put_picture(slide: &mut Slide, picture: &crate::images::Imported) -> Uuid {
@@ -1201,9 +1244,10 @@ impl EditDraft {
     /// Makes the change just made to the first selected object to every other selected one:
     /// the same change of look, of opacity, turn and fill, and the same move and change of
     /// size. `before` is the first selected object as it was. Words and names are not shared.
-    pub fn share_change(&mut self, theme: &Theme, before: &Object) {
+    /// What was `chosen` in the inspector goes to them all, also when the first had it already.
+    pub fn share_change(&mut self, theme: &Theme, before: &Object, chosen: &Chosen) {
         let Some(after) = self.selected_object().cloned() else { return };
-        if self.also.is_empty() || after == *before {
+        if self.also.is_empty() || (after == *before && *chosen == Chosen::default()) {
             return;
         }
         let template = theme.template_for(&self.slide);
@@ -1220,22 +1264,23 @@ impl EditDraft {
             if before.rotation != after.rotation {
                 object.rotation = after.rotation;
             }
-            if before.fill != after.fill {
+            if before.fill != after.fill || chosen.used(&["fill"]) {
                 object.fill = after.fill;
             }
-            if before.stroke != after.stroke {
+            // (With no outline there is none to give: a colour chosen for it is not kept.)
+            if before.stroke != after.stroke || (after.stroke.is_some() && chosen.used(&["box outline"])) {
                 object.stroke = after.stroke;
             }
-            if before.shadow != after.shadow {
+            if before.shadow != after.shadow || chosen.used(&["box shadow"]) {
                 object.shadow = after.shadow;
             }
-            if before.gradient != after.gradient {
+            if before.gradient != after.gradient || chosen.used(&["fill gradient"]) {
                 object.gradient = after.gradient;
             }
-            if before.build_in != after.build_in {
+            if before.build_in != after.build_in || chosen.used(&["build in", "build in side", "build in start"]) {
                 object.build_in = after.build_in;
             }
-            if before.build_out != after.build_out {
+            if before.build_out != after.build_out || chosen.used(&["build out", "build out side"]) {
                 object.build_out = after.build_out;
             }
             // What makes each the kind it is, where they are of one kind: which shape, how a
@@ -1245,7 +1290,7 @@ impl EditDraft {
                     ObjectKind::Shape { shape: was, corner: was_corner },
                     ObjectKind::Shape { shape: now, corner: now_corner },
                     ObjectKind::Shape { shape, corner },
-                ) if was != now || was_corner != now_corner => {
+                ) if was != now || was_corner != now_corner || chosen.used(&["which shape"]) => {
                     // Another shape chosen from the list goes to every shape picked. A
                     // rectangle's corner goes to the other rectangles only, so a star picked
                     // with them stays a star: between the two rectangles, only the rounded one
@@ -1253,8 +1298,9 @@ impl EditDraft {
                     // plain rectangle whether the list or the corner made it so).
                     use sp_model::Shape::{Rectangle, RoundedRect};
                     let between_rectangles = was.is_rectangle() && now.is_rectangle();
-                    let listed =
-                        !between_rectangles || (*was == Rectangle && *now == RoundedRect && now_corner.is_none());
+                    let listed = chosen.used(&["which shape"])
+                        || !between_rectangles
+                        || (*was == Rectangle && *now == RoundedRect && now_corner.is_none());
                     if listed || shape.is_rectangle() {
                         (*shape, *corner) = (*now, *now_corner);
                     }
@@ -1263,7 +1309,7 @@ impl EditDraft {
                     ObjectKind::Image { fit: was, .. },
                     ObjectKind::Image { fit: now, .. },
                     ObjectKind::Image { fit, .. },
-                ) if was != now => {
+                ) if was != now || chosen.used(&["picture fit"]) => {
                     *fit = *now;
                 }
                 (
@@ -1271,10 +1317,10 @@ impl EditDraft {
                     ObjectKind::Mirror { scaling: now, sound: now_sound },
                     ObjectKind::Mirror { scaling, sound },
                 ) => {
-                    if was != now {
+                    if was != now || chosen.used(&["mirror fits"]) {
                         *scaling = *now;
                     }
-                    if was_sound != now_sound {
+                    if was_sound != now_sound || chosen.used(&["mirror sound"]) {
                         *sound = *now_sound;
                     }
                 }
@@ -1283,13 +1329,13 @@ impl EditDraft {
                     ObjectKind::Ndi { scaling: now_fit, quality: now_quality, sound: now_sound, .. },
                     ObjectKind::Ndi { scaling, quality, sound, .. },
                 ) => {
-                    if was_fit != now_fit {
+                    if was_fit != now_fit || chosen.used(&["ndi fits"]) {
                         *scaling = *now_fit;
                     }
-                    if was_quality != now_quality {
+                    if was_quality != now_quality || chosen.used(&["ndi quality"]) {
                         *quality = *now_quality;
                     }
-                    if was_sound != now_sound {
+                    if was_sound != now_sound || chosen.used(&["ndi sound"]) {
                         *sound = *now_sound;
                     }
                 }
@@ -1312,7 +1358,7 @@ impl EditDraft {
                 });
             }
             if let (Some(look_before), Some(look_after)) = (&look_before, &look_after)
-                && look_before != look_after
+                && (look_before != look_after || !chosen.look.is_default())
             {
                 let role = object.role.clone();
                 if let ObjectKind::Text { style, .. } = &mut object.kind
@@ -1321,7 +1367,7 @@ impl EditDraft {
                 {
                     let mut look = style.over(&base);
                     look.follow_change(look_before, look_after);
-                    *style = TextStyle::between(&base, &look);
+                    *style = TextStyle::between(&base, &chosen.look.over(&look));
                 }
             }
         }
@@ -2563,13 +2609,35 @@ mod tests {
         let ObjectKind::Text { style, .. } = &mut first.kind else { panic!("a text object") };
         style.italic = Some(true);
         let other_before = object_frame(&d.slide, &d.slide.objects[1], &theme);
-        d.share_change(&theme, &before);
+        d.share_change(&theme, &before, &super::Chosen::default());
         let other = &d.slide.objects[1];
         let ObjectKind::Text { style, .. } = &other.kind else { panic!("a text object") };
         assert_eq!((style.italic, other.opacity), (Some(true), 0.5));
         assert_eq!(other.frame.unwrap().y, other_before.y + 30.0);
         // Its own colour and size were not touched.
         assert_eq!((style.fill, style.size), (None, None));
+    }
+
+    /// A colour chosen that the first object picked has already goes to the others all the same;
+    /// one nobody chose goes nowhere.
+    #[test]
+    fn what_was_chosen_reaches_the_others_though_the_first_had_it() {
+        let theme = Theme::builtin();
+        let mut d = draft();
+        d.add_shape(sp_model::Shape::Ellipse);
+        let first = d.selected.expect("added");
+        d.add_shape(sp_model::Shape::Star);
+        let second = d.selected.expect("added");
+        d.select_only(Some(first));
+        d.toggle_selected(second);
+        let red = Some(sp_model::Rgba::rgb(200, 0, 0));
+        d.selected_object_mut().expect("picked").fill = red;
+        let before = d.selected_object().cloned().expect("picked");
+        let fill = |d: &EditDraft| d.slide.objects.iter().find(|o| o.id == second).expect("there").fill;
+        d.share_change(&theme, &before, &super::Chosen::default());
+        assert_ne!(fill(&d), red);
+        d.share_change(&theme, &before, &super::Chosen { controls: vec!["fill".to_owned()], ..Default::default() });
+        assert_eq!(fill(&d), red);
     }
 
     #[test]
@@ -2671,7 +2739,7 @@ mod tests {
             let before = d.selected_object().cloned().expect("picked");
             d.record();
             change(&mut d.selected_object_mut().expect("picked").kind);
-            d.share_change(&theme, &before);
+            d.share_change(&theme, &before, &super::Chosen::default());
         };
         // Rounder: every rectangle, the plain one too.
         change(&mut d, &|kind| kind.set_corner(0.4));
