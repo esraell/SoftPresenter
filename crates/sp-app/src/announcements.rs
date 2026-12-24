@@ -552,9 +552,9 @@ impl crate::App {
             Ok((at, first)) => {
                 // Asked for, it is tried anew, though playing it had failed.
                 if !matches!(what, Announce::Song(_))
-                    && let (Some(item), Some(running)) = (self.show.media().get(first), self.running.as_mut())
+                    && let Some(path) = self.show.media().get(first).map(|item| item.path.clone())
                 {
-                    running.home_state.files.forget_failure(&item.path);
+                    self.let_failure_go(&path);
                 }
                 // A fresh start, so it is over the slides again.
                 self.announcing = None;
@@ -1162,10 +1162,9 @@ impl crate::App {
     /// Files of the layer's playlist have changed: those that had failed to play are tried again, at
     /// once where one is up. True when there were any.
     fn failed_files_changed(&mut self, changed: &[std::path::PathBuf]) -> bool {
-        let Some(running) = self.running.as_mut() else { return false };
         let mut any = false;
         for path in changed {
-            any |= running.home_state.files.forget_failure(path);
+            any |= self.let_failure_go(path);
         }
         if any {
             self.refresh_output();

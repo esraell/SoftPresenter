@@ -4330,6 +4330,10 @@ fn a_box_video_mended(name: &'static str, on_stage: bool) {
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(failures(), 1, "told once, not at each look{}", run.context());
 
+    // Asked for while it is still broken, it is tried once more, and its check marks it.
+    copy.refused(&["media", "show", "grey"], "Grey.mkv");
+    wait_until(&run, "the box's video failing again", Duration::from_secs(15), || failures() == 2);
+    wait_for_log(&run, 0, "Grey.mkv can't be played here", Duration::from_secs(30));
     replace_file(&run, &video, &whole_video);
     let whole = run.log().len();
     let _ = copy.sp(&["media", "show", "grey"]);
@@ -4338,9 +4342,10 @@ fn a_box_video_mended(name: &'static str, on_stage: bool) {
         log[whole..].lines().any(|line| line.contains("playing ") && line.contains("Grey.mkv in a box on the slide"))
     });
     std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(failures(), 1, "it plays{}", run.context());
-    let listed = copy.ok(&["media"]).text;
-    assert!(!listed.contains("Grey.mkv ("), "nothing is wrong with it now: {listed}{}", run.context());
+    assert_eq!(failures(), 2, "it plays{}", run.context());
+    wait_until(&run, "nothing being wrong with it", Duration::from_secs(15), || {
+        !copy.ok(&["media"]).text.contains("Grey.mkv (")
+    });
     copy.quit().assert_clean(&run);
 }
 
@@ -4503,7 +4508,8 @@ fn a_video_that_fails_on_the_announcements_is_refused_until_it_is_put_right() {
         wait_until(&run, "it playing", Duration::from_secs(40), || {
             copy.sp(&["video", "status", "--layer", "announcements"]).data["position"].as_f64() > Some(0.0)
         });
-        assert!(!marked(), "nothing is wrong with it now{}", run.context());
+        // (Checked anew as it is tried anew: the check may answer after its first picture.)
+        wait_until(&run, "nothing being wrong with it", Duration::from_secs(15), || !marked());
         copy.ok(&["clear", "announcements"]);
     }
     copy.quit().assert_clean(&run);

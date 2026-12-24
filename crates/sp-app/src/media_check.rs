@@ -1300,23 +1300,32 @@ impl crate::App {
         self.media_check.at_start.as_ref().map(|(at, _)| (*at).max(now + LOOK_EVERY))
     }
 
+    /// Lets go of a video's failure to play, to have it tried anew where it is up. It is checked anew
+    /// too: it may be another file by now, and its check may have marked the one that failed. True when
+    /// there was a failure.
+    pub(crate) fn let_failure_go(&mut self, path: &Path) -> bool {
+        let failed = self.running.as_mut().is_some_and(|running| running.home_state.files.forget_failure(path));
+        if failed {
+            self.media_check.now(path);
+        }
+        failed
+    }
+
     /// Someone asked for a file that is refused: whatever was wrong with it, it is looked at again, as
     /// it may be another by now under the same name. Its tile, and what `media show` says, follow once
     /// that is done; one that failed as it played, and is still up, is opened again at once.
     fn look_at_refused_again(&mut self, path: &Path) {
-        let Some(running) = self.running.as_mut() else { return };
-        let files = &mut running.home_state.files;
-        let unreadable = files.unavailable(path) == Some(crate::media::Unavailable::Unreadable);
-        let failed = files.forget_failure(path);
-        if crate::media::is_video(path) {
-            // Also one that only failed as it played: its check may have marked it, though its tile has
-            // the picture of before.
-            self.media_check.now(path);
-        } else if unreadable
-            && let Some(item) = self.show.media().iter().find(|item| item.path == path)
-            && !self.bin_pictures.reading(item.id)
-        {
-            self.bin_pictures.read(item.id, path);
+        let Some(running) = self.running.as_ref() else { return };
+        let unreadable = running.home_state.files.unavailable(path) == Some(crate::media::Unavailable::Unreadable);
+        let failed = self.let_failure_go(path);
+        if unreadable {
+            if crate::media::is_video(path) {
+                self.media_check.now(path);
+            } else if let Some(item) = self.show.media().iter().find(|item| item.path == path)
+                && !self.bin_pictures.reading(item.id)
+            {
+                self.bin_pictures.read(item.id, path);
+            }
         }
         if failed {
             self.refresh_output();
