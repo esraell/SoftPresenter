@@ -4751,12 +4751,12 @@ fn without_zeros_in_front(digits: &str) -> &str {
 }
 
 /// A song number typed to find a song by: only digits, with a "." or ")" after them allowed
-/// ("105", "105."). Every place songs are searched (the find box, the library's filter, the
-/// song picker of Fill from the Library, `sp search` and so the assistants' `search_songs`)
-/// lists first the songs whose number is the one typed, then those whose number begins with
-/// it, in number order (typed "10": 10, then 100, 101 … 109, then 1000 …), each number's song
-/// in the library in front before the same number's in other libraries; then the other
-/// matches, as for any words.
+/// ("105", "105."). Every place songs are searched (the find box, the library's filter and the
+/// song pickers, which share `song_search`, and `sp search`, with it the assistants'
+/// `search_songs`, which looks for itself) lists first the songs whose number is the one typed,
+/// then those whose number begins with it, in number order (typed "10": 10, then 100, 101 …
+/// 109, then 1000 …). Of the same number, the find box and `sp search` put the song of the
+/// library in front first. The other matches come after, in each search's own order.
 pub struct NumberTyped {
     digits: String,
 }
