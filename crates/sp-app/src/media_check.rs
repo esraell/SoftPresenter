@@ -593,8 +593,30 @@ impl Worker {
                 self.no_picture.insert(path);
             }
             Ask::Played(path, behind) => {
-                let kept = self.kept.get(&path).filter(|kept| kept.behind != Some(behind) || kept.cant.is_some());
-                if let Some(mut kept) = kept.filter(|kept| Stamp::of(&path) == Some(kept.stamp)).cloned() {
+                let Some(stamp) = Stamp::of(&path) else { return };
+                if self.kept.get(&path).is_none_or(|kept| kept.stamp != stamp) {
+                    // Shown before it was looked at, which its own playing put off. Its tile says how it
+                    // went now, and the look, still to come, keeps that.
+                    let played = Kept {
+                        path,
+                        stamp,
+                        cant: None,
+                        silent: false,
+                        speed: None,
+                        measured: false,
+                        behind: Some(behind),
+                        told: Vec::new(),
+                        anew: true,
+                        holds: false,
+                        ffmpeg: String::new(),
+                        used: true,
+                    };
+                    self.found_of(&played, false);
+                    return;
+                }
+                // Said though it is what was known already: the window may not have been told that since
+                // the start.
+                if let Some(mut kept) = self.kept.get(&path).cloned() {
                     // It played, whatever the check made of it.
                     kept.cant = None;
                     kept.told.retain(|what| !matches!(what, What::Cant(_)));
@@ -1751,6 +1773,36 @@ mod tests {
         run.asks.send(Ask::Free).expect("asked");
         assert_eq!(told(&run.all(QUIET)).len(), 2);
         assert_eq!(looks(), ["a.mp4", "c.mp4", "a.mp4", "b.mp4"]);
+        run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A video shown as soon as it is added is looked at only after it, as it plays itself. That it fell
+    /// behind is on its tile at once, and stays there with what the look finds; at the next start too,
+    /// though the app was quit before the look.
+    #[test]
+    fn a_video_that_fell_behind_before_it_was_looked_at_is_marked() {
+        let dir = folder("behind-first");
+        let video = old_file(&dir, "video.mp4");
+        let kept = dir.join("kept.json");
+        let silent = |_: &Path, _: &AtomicBool| Check { sound: Sound::CantDecode, ..plays() };
+        let run = Run::new(tools(silent, 9.0), Some(kept.clone()));
+        run.flags.busy.store(true, Ordering::SeqCst);
+        run.flags.plays.store(true, Ordering::SeqCst);
+        run.new_file(&video);
+        run.asks.send(Ask::Played(video.clone(), true)).expect("asked");
+        let marks = last_marks(&run.all(QUIET));
+        assert!(marks.slow && !marks.silent, "before the look: {marks:?}");
+        run.end();
+        // It falls behind again at the next start, before it is looked at: the same answer is said again.
+        let run = Run::new(tools(silent, 9.0), Some(kept.clone()));
+        run.asks.send(Ask::Played(video.clone(), true)).expect("asked");
+        assert!(last_marks(&run.all(QUIET)).slow, "the same answer as in the run before");
+        run.end();
+        let run = Run::new(tools(silent, 9.0), Some(kept));
+        run.asks.send(Ask::Library(vec![video])).expect("asked");
+        let marks = last_marks(&run.all(QUIET));
+        assert!(marks.slow && marks.silent, "and with what the look finds: {marks:?}");
         run.end();
         let _ = std::fs::remove_dir_all(dir);
     }
