@@ -8339,8 +8339,9 @@ impl Output {
 
     /// The test line the screen `of` shows now, if it is that screen's and still in its time. As
     /// any words, not while the screens are off, the screen itself is, or its slides are left out;
-    /// nor under a test pattern or Identify, which cover every screen. Only on a see-through
-    /// audience screen that is no key, as a screen for the stream is.
+    /// nor under a test pattern or Identify, which cover every screen, or the wall test picture
+    /// on this one. Only on a see-through audience screen that is no key, as a screen for the
+    /// stream is.
     fn test_line_for(&self, of: Uuid, frame: &Frame) -> Option<Arc<Slide>> {
         let line = self.test_line.as_ref().filter(|line| line.screen == of && line.until > Instant::now())?;
         let shown = frame.enabled
@@ -8348,15 +8349,17 @@ impl Output {
             && self.look_of(of).slides
             && !self.dark.contains(&of)
             && self.overlay.test_pattern.is_none()
-            && !self.identify.iter().any(|(have, ..)| *have == of);
+            && !self.identify.iter().any(|(have, ..)| *have == of)
+            && self.tested(of).is_none();
         shown.then(|| line.slide.clone())
     }
 
     /// The test line as the screen's own theme lays its words out, on clear.
     fn test_line_scene(&mut self, of: Uuid, line: &Slide, frame: &Frame, (w, h): (u32, u32)) -> vello::Scene {
         let theme = screen_theme(&self.themes, of, &frame.theme);
-        let scene = sp_render::build_overlay(&mut self.fonts, line, &theme, w, h);
-        cut_covered_edges(scene, self.look_of(of).mask, w, h)
+        let placement = self.placement_of(of);
+        let scene = sp_render::build_overlay_placed(&mut self.fonts, line, &theme, placement, w, h);
+        cut_covered_edges(scene, self.look_of(of).mask, placement, w, h)
     }
 
     /// Lets go of a test line whose time is up by `now`, and gives the screen that had it.
@@ -12835,6 +12838,10 @@ mod tests {
         output.overlay.test_pattern = Some(crate::props::TestPattern::Grid);
         assert!(output.test_line_for(id, &frame).is_none(), "a test pattern is on every screen");
         output.overlay.test_pattern = None;
+        let tested = crate::wall_test::Tested { id, of: id, name: "Stream".to_owned(), rate: String::new() };
+        output.wall_test = vec![tested];
+        assert!(output.test_line_for(id, &frame).is_none(), "the wall test picture is on this screen");
+        output.wall_test.clear();
         output.looks = vec![(id, crate::screens::Look { see_through: None, ..stream.look })];
         assert!(output.test_line_for(id, &frame).is_none(), "it is no screen for a stream any more");
         output.looks = vec![(id, stream.look)];
