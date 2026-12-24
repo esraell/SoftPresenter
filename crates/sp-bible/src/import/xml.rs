@@ -7,6 +7,8 @@
 //! character references (`&#1040;`) are read; any other entity is left out, never expanded,
 //! and a document type declaration is never read.
 
+use std::collections::HashSet;
+
 use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::{BytesStart, Event};
 
@@ -533,11 +535,22 @@ pub(super) fn read(format: Format, text: &str, out: &mut Collector) -> Result<Ab
     Ok(reader.about)
 }
 
+/// 1 and 2 Samuel, 1 and 2 Kings, by their places in [`crate::BOOKS`].
+const KINGDOMS: std::ops::Range<usize> = 8..12;
+/// As many names in other books' places still say nothing of the order of a file's books. (The
+/// Russian order has 21, and a book added early in a Testament moves all after it.)
+const ODD_NAMES: usize = 2;
+
 /// The books of a `<b>`-tag Bible in order, each found by its name; when some are not found
 /// and there are sixty-six (or a Testament's worth), by their order instead, as in a language the
-/// app doesn't know. But not where a name that is found says the file has another order (the
-/// Russian one, or books of its own among them): then only the names count, and a book not found
-/// is left out, named. A name that seems to be a book found in its own place too says nothing.
+/// app doesn't know, and so when one book is found twice. But not where the names found say the file
+/// has another order (the Russian one, or books of its own among them): then only the names count,
+/// and a book not found is left out, named.
+///
+/// It takes more than [`ODD_NAMES`] in other books' places to say so: the names of a language the app
+/// doesn't know may seem to be another book ("Jn" is Jonah in Portuguese, "Jc" James in French).
+/// Not counted are one that seems to be a book found in its own place too, and Samuel and Kings
+/// under each other's names, which many Bibles count as 1 to 4 Kings.
 fn tag_books(text: &str) -> Result<Vec<Option<usize>>, String> {
     let mut names: Vec<String> = Vec::new();
     walk(text, |step| {
@@ -548,16 +561,35 @@ fn tag_books(text: &str) -> Result<Vec<Option<usize>>, String> {
         }
         true
     })?;
-    let by_name: Vec<Option<usize>> = names.iter().map(|name| book_by_written_name(name)).collect();
+    let mut by_name: Vec<Option<usize>> = names.iter().map(|name| book_by_written_name(name)).collect();
+    // "1 Цар" is 1 Samuel in Russian and 1 Kings in Ukrainian: beside "1 Сам" it is Kings.
+    for samuel in [KINGDOMS.start, KINGDOMS.start + 1] {
+        let found: Vec<usize> = (0..names.len()).filter(|at| by_name[*at] == Some(samuel)).collect();
+        if let [first, second] = found[..]
+            && names[first] != names[second]
+            && !by_name.contains(&Some(samuel + 2))
+        {
+            by_name[second] = Some(samuel + 2);
+        }
+    }
     let first = match names.len() {
         66 | 39 => 0,
         27 => 39,
         _ => return Ok(by_name),
     };
     let in_place = |book: usize| book.checked_sub(first).and_then(|at| by_name.get(at)) == Some(&Some(book));
-    let another_order =
-        by_name.iter().enumerate().any(|(at, found)| found.is_some_and(|book| book != first + at && !in_place(book)));
-    if another_order || by_name.iter().all(Option::is_some) {
+    let kingdoms = |book: usize, place: usize| KINGDOMS.contains(&book) && KINGDOMS.contains(&place);
+    let misplaced = (first..)
+        .zip(&by_name)
+        .filter(|(place, found)| found.is_some_and(|book| book != *place && !in_place(book) && !kingdoms(book, *place)))
+        .count();
+    if misplaced > ODD_NAMES {
+        // A name that seems to be a book found in its own place is another's: left out too.
+        let own = |(place, found): (usize, &Option<usize>)| found.filter(|book| *book == place || !in_place(*book));
+        return Ok((first..).zip(&by_name).map(own).collect());
+    }
+    let different: HashSet<usize> = by_name.iter().flatten().copied().collect();
+    if different.len() == names.len() {
         return Ok(by_name);
     }
     Ok((0..names.len()).map(|at| Some(first + at)).collect())

@@ -215,6 +215,59 @@ fn unknown_names_in_the_usual_order_are_placed_by_it_and_added_books_move_none()
     }
 }
 
+/// Short names of another language that seem to be other books, and Samuel and Kings counted as 1 to
+/// 4 Kings, don't make a Bible in the usual order one of another.
+#[test]
+fn a_few_names_taken_for_other_books_move_none_in_the_usual_order() {
+    let kings = [("1SA", "1 Kings"), ("2SA", "2 Kings"), ("1KI", "3 Kings"), ("2KI", "4 Kings")];
+    let jonah = [("JON", "Jn"), ("JOH", "João")];
+    let james = [("JAM", "Jc"), ("JDG", "Juízes")];
+    assert_eq!(crate::book_by_written_name("Jn"), book_by_code("JOH"));
+    assert_eq!(crate::book_by_written_name("Jc"), book_by_code("JDG"));
+    for changed in [&jonah[..], &james[..], &kings[..], &[&jonah[..], &james[..], &kings[..]].concat()[..]] {
+        let mut names: Vec<&str> = crate::BOOKS.iter().map(|book| book.english).collect();
+        for (code, name) in changed {
+            names[book_by_code(code).unwrap()] = *name;
+        }
+        let imported = tagged(&names);
+        assert!(imported.left_out.is_empty(), "{changed:?}: {:?}", imported.left_out);
+        for (book, name) in names.iter().enumerate() {
+            let place = VerseRef { book, chapter: 1, verse: 1 };
+            assert_eq!(imported.verse(place), Some(format!("The words of {name}.").as_str()), "{changed:?}");
+        }
+    }
+}
+
+/// "1 Цар" is 1 Samuel in a Russian Bible, and 1 Kings in a Ukrainian one, which has "1 Сам" too:
+/// two books, not one, in the usual order, the Ukrainian one (James after Acts) and among more books.
+#[test]
+fn a_ukrainian_bibles_samuel_and_kings_are_not_put_together() {
+    let place = |code: &str| book_by_code(code).unwrap();
+    let mut names: Vec<&str> = crate::BOOKS.iter().map(|book| book.ukrainian).collect();
+    for (code, name) in [("1SA", "1 Сам"), ("2SA", "2 Сам"), ("1KI", "1 Цар"), ("2KI", "2 Цар")] {
+        names[place(code)] = name;
+    }
+    let usual = names.clone();
+    names[place("ROM")..=place("JUD")].rotate_left(place("JAM") - place("ROM"));
+    let own_order = names.clone();
+    names.splice(place("PSA")..place("PSA"), ["Tobit", "Judith"]);
+    for names in [&usual, &own_order, &names] {
+        let imported = tagged(names);
+        assert_eq!(imported.verse_count(), 66);
+        assert_eq!(imported.verse(at("1SA", 1, 1)), Some("The words of 1 Сам."));
+        assert_eq!(imported.verse(at("2SA", 1, 1)), Some("The words of 2 Сам."));
+        assert_eq!(imported.verse(at("1KI", 1, 1)), Some("The words of 1 Цар."));
+        assert_eq!(imported.verse(at("2KI", 1, 1)), Some("The words of 2 Цар."));
+        let james = format!("The words of {}.", crate::BOOKS[place("JAM")].ukrainian);
+        assert_eq!(imported.verse(at("JAM", 1, 1)), Some(james.as_str()));
+    }
+    // Any other book found twice: by the order.
+    let mut names: Vec<&str> = crate::BOOKS.iter().map(|book| book.english).collect();
+    names[place("LAM")] = "Jeremiah Lament";
+    let imported = tagged(&names);
+    assert_eq!((imported.verse_count(), imported.verse(at("LAM", 1, 1))), (66, Some("The words of Jeremiah Lament.")));
+}
+
 #[test]
 fn a_file_that_does_not_say_what_it_is_asks_with_the_file_name_offered() {
     let tags = r#"<bible><b n="Genesis"><c n="1"><v n="1">The first words of a test.</v><v n="2">And the second, of the test.</v></c></b></bible>"#;
