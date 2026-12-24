@@ -64,12 +64,12 @@ impl Progress {
         Progress { left: (0..opened.songs.len()).collect(), ..Progress::default() }
     }
 
-    /// Keep both: works out what the ids of its songs' copies are made from, which is what each song
-    /// holds. The same pack brought in again after a quit cut it short finds its copies by them. On a
-    /// thread: a pack has thousands of songs.
+    /// Keep both: works out what the ids of its songs' copies are made from. The same pack brought in
+    /// again after a quit cut it short finds its copies by them. On a thread: a pack has thousands of
+    /// songs.
     pub(crate) fn look_for_copies(&mut self, opened: &pack::Opened, same: Option<pack::Same>) {
         if same == Some(pack::Same::KeepBoth) {
-            self.copies = opened.songs.iter().map(|song| (song.id, made_from(song))).collect();
+            self.copies = copies_of(&opened.songs);
         }
     }
 
@@ -111,12 +111,19 @@ impl Progress {
     }
 }
 
-/// What the ids of a pack's song's copies are made from: the song as the pack has it.
-fn made_from(song: &sp_model::Presentation) -> u128 {
+/// What the ids of a pack's songs' copies are made from, by the songs' ids: each song as the pack has
+/// it, and the whole pack, so another pack with the same song never takes this one's copy, which may
+/// have been changed since, for its own.
+fn copies_of(songs: &[sp_model::Presentation]) -> HashMap<Uuid, u128> {
     use sha2::{Digest, Sha256};
-    let holds = format!("{} {}", song.id, crate::catalog::fingerprint(song));
-    let digest = Sha256::digest(holds.as_bytes());
-    digest.iter().take(16).fold(0, |all, byte| (all << 8) | u128::from(*byte))
+    let holds = |song: &sp_model::Presentation| format!("{} {}\n", song.id, crate::catalog::fingerprint(song));
+    let each: Vec<String> = songs.iter().map(holds).collect();
+    let pack = Sha256::digest(each.concat().as_bytes());
+    let from = |song: &String| {
+        let digest = Sha256::digest([pack.as_slice(), song.as_bytes()].concat());
+        digest.iter().take(16).fold(0u128, |all, byte| (all << 8) | u128::from(*byte))
+    };
+    songs.iter().zip(&each).map(|(song, holds)| (song.id, from(holds))).collect()
 }
 
 /// What a command is told of a pack a quit cut short.
@@ -777,8 +784,7 @@ mod tests {
     fn a_pack_kept_beside_is_known_again() {
         let songs = ["Dawn", "Noon", "Dusk"].map(|title| sp_model::parse_song_text(title, "Light"));
         let ids = songs.each_ref().map(|song| song.id);
-        let copies = songs.iter().map(|song| (song.id, made_from(song))).collect();
-        let going = Progress { copies, ..Progress::default() };
+        let going = Progress { copies: copies_of(&songs), ..Progress::default() };
         let mut here = HashMap::new();
         let first = going.copy_ids(&ids, &here);
         assert_eq!(first.values().collect::<HashSet<_>>().len(), 3);
@@ -788,8 +794,14 @@ mod tests {
         let second = going.copy_ids(&ids, &here);
         assert!(second.values().all(|id| !here.contains_key(id)), "whole: once more");
         assert!(going.copy_ids(&[], &here).is_empty());
-        let mut other = songs[0].clone();
-        other.title.push('s');
-        assert_ne!(made_from(&other), made_from(&songs[0]), "another version of it is another song");
+        let mut other = songs.clone();
+        other[0].title.push('s');
+        assert_ne!(copies_of(&other)[&ids[0]], going.copies[&ids[0]], "another version of it is another song");
+        // Another pack with one of its songs, and one that has no copy yet: both come in, as the copy
+        // here is the first pack's, and may have been changed since.
+        let next = [songs[0].clone(), sp_model::parse_song_text("Night", "Light")];
+        let going = Progress { copies: copies_of(&next), ..Progress::default() };
+        let next = going.copy_ids(&next.each_ref().map(|song| song.id), &here);
+        assert!(next.values().all(|id| !here.contains_key(id)), "{next:?}");
     }
 }
