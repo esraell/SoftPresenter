@@ -12,6 +12,6 @@ Las teclas son **Anterior**, **Siguiente** y **Borrar**, y después tus gráfico
 
 **Si otro programa está usando el Stream Deck,** SoftPresenter dice cuál es y toma el aparato cuando ese programa se cierra. Desactívalo aquí para dejárselo al otro programa.
 
-**Si dice que no se pudo abrir** y ningún otro programa lo tiene, puede que tu cuenta no tenga permiso para usarlo. Quien se encarga del ordenador puede instalar [esta regla](../../../packaging/linux/udev/70-softpresenter-streamdeck.rules). El archivo explica cómo (en inglés).
+**Si dice que esta cuenta no tiene permiso para usarlo,** desconecta el Stream Deck y vuelve a conectarlo con tu sesión iniciada en el ordenador. Si compilaste SoftPresenter desde el código fuente, instala antes [esta regla](../../../packaging/linux/udev/70-softpresenter-streamdeck.rules). El archivo explica cómo (en inglés).
 
 Para crear tus propias teclas, mira [A Stream Deck](../../cli.md#a-stream-deck) en la guía de la línea de comandos (en inglés).

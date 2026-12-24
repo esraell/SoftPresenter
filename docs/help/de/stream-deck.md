@@ -12,6 +12,6 @@ Die Tasten sind **Zurück**, **Weiter** und **Ausblenden**, danach kommen deine 
 
 **Benutzt ein anderes Programm das Stream Deck,** nennt SoftPresenter es und übernimmt das Gerät, sobald das Programm geschlossen ist. Schalte das Gerät hier aus, um es dem anderen Programm zu lassen.
 
-**Steht dort, dass es sich nicht öffnen ließ,** und kein anderes Programm hat es, dann darf dein Benutzerkonto es vielleicht nicht benutzen. Wer sich um den Computer kümmert, kann [diese Regel](../../../packaging/linux/udev/70-softpresenter-streamdeck.rules) installieren. Wie, steht in der Datei (auf Englisch).
+**Steht dort, dass dieses Benutzerkonto es nicht benutzen darf,** zieh das Stream Deck ab und steck es wieder an, während du am Computer angemeldet bist. Hast du SoftPresenter selbst aus dem Quellcode gebaut, installiere zuerst [diese Regel](../../../packaging/linux/udev/70-softpresenter-streamdeck.rules). Wie, steht in der Datei (auf Englisch).
 
 Wie du eigene Tasten machst, steht unter [A Stream Deck](../../cli.md#a-stream-deck) in der Anleitung zur Befehlszeile (auf Englisch).
