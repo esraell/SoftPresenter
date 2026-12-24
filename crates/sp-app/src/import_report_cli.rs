@@ -17,7 +17,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use sp_model::{Presentation, Uuid};
 
 use crate::find_songs::{Brought, Source};
-use crate::i18n::{Language, t, tf, with_language};
+use crate::i18n::{Language, t, with_language};
 use crate::import_report::{self, Came, Report, Stayed, Went, Whole, WholeSong};
 use crate::playlists_in::{self, CameList, Found};
 use crate::removed::Gone;
@@ -209,7 +209,7 @@ impl crate::App {
         }
         let used: HashSet<Uuid> = came.iter().filter_map(|song| song.library).collect();
         let libraries = self.running.iter().flat_map(|running| &running.home_state.libraries);
-        let mut report = Report {
+        let report = Report {
             id,
             when: crate::when::unix_now(),
             from: brought.from.clone(),
@@ -248,18 +248,23 @@ impl crate::App {
             running.home_state.find_songs.last.set(Some(report.clone()));
         }
         let Some(folder) = import_report::folder() else { return };
-        self.writer.then(Vec::new(), move || {
+        let save = import_report::to_save(&folder, report, move |report| {
             let mut prints: HashMap<Uuid, String> = prints.try_iter().collect();
             for song in &mut report.songs {
                 song.print = prints.remove(&song.id).unwrap_or_default();
             }
-            import_report::keep(&folder, &report).map_err(|error| {
-                tf(
-                    "settings.import_report.not_kept",
-                    "The report of the import could not be saved: {error}",
-                    &[("error", &error.to_string())],
-                )
-            })
+        });
+        self.write_import_report(save);
+    }
+
+    /// Hands an import's report to the library's writer; one that can't be written is tried again
+    /// (`App::save_again`).
+    pub(crate) fn write_import_report(&self, save: crate::writer::Save) {
+        let file = save.path.clone();
+        self.writer.write(save);
+        self.writer.then(Vec::new(), move || {
+            import_report::after_save(&file);
+            Ok(())
         });
     }
 
@@ -552,6 +557,30 @@ impl crate::App {
 mod tests {
     use super::*;
     use crate::find_songs::tests::Tree;
+
+    /// The newest import is taken back also while its report waits to be written, never the one before it.
+    #[test]
+    fn the_newest_import_is_the_one_taken_back_while_its_report_waits_to_be_written() {
+        let tree = Tree::new("report-waits");
+        let folder = tree.0.join("Imports");
+        let report = |when: i64| Report { id: Uuid::new_v4(), when, ..Report::default() };
+        let before: Vec<Report> = (1..=import_report::KEPT as i64).map(report).collect();
+        before.iter().for_each(|report| import_report::keep(&folder, report).unwrap());
+        let newest = report(1000);
+        // (Its save is made, and doesn't reach the disk.)
+        let save = import_report::to_save(&folder, newest.clone(), |_| {});
+        let bytes = (save.content)();
+        let chosen = |which: Which| look(&folder, which, InLibrary::new()).ok().map(|looked| looked.report.id);
+        let choices = || [Which::Number(1), Which::Number(2), Which::Id(newest.id)].map(chosen);
+        let last = before.last().map(|report| report.id);
+        assert_eq!(choices(), [Some(newest.id), last, Some(newest.id)]);
+        assert_eq!(import_report::at(&folder, 1).1, import_report::KEPT, "as many as are kept once it is written");
+        // Written: the same, and counted once.
+        std::fs::write(&save.path, bytes).unwrap();
+        assert_eq!(choices(), [Some(newest.id), last, Some(newest.id)]);
+        import_report::after_save(&save.path);
+        assert_eq!(choices(), [Some(newest.id), last, Some(newest.id)]);
+    }
 
     #[test]
     fn a_song_deleted_while_its_import_went_on_isnt_there_for_a_playlist() {

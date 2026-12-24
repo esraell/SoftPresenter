@@ -392,6 +392,7 @@
   "settings.import_report.none": "Нет импорта, который можно отменить.",
   "settings.import_report.went_wrong": "Что-то пошло не так, и импорт не отменён.",
   "settings.import_report.not_kept": "Не удалось сохранить отчёт об импорте: {error}",
+  "settings.import_report.its_name": "Отчёт об импорте",
   "settings.import_report.busy": "Импорт уже отменяется.",
   "settings.import_report.show": "Показать отчёт",
   "settings.import_report.hide": "Скрыть отчёт",

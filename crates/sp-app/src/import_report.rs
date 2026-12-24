@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -24,6 +24,7 @@ use crate::i18n::{Language, count, t, tf, tn};
 use crate::libraries::Library;
 use crate::playlists_in::{self, CameList};
 use crate::service::{Item, Service};
+use crate::writer::{Guard, Kind, Save};
 
 /// How many reports are kept: the newest ones.
 pub const KEPT: usize = 5;
@@ -702,37 +703,138 @@ fn read(file: &Path) -> Option<Report> {
     (report.format == FORMAT).then_some(report)
 }
 
-/// The report at this place, 1 the newest; and how many are kept. Reads the disk.
+/// The report at this place, 1 the newest; and how many are kept. One that waits to be written counts as
+/// the others do: without it, the import before it would be taken for the newest. Reads the disk.
 pub fn at(folder: &Path, number: usize) -> (Option<Report>, usize) {
-    let files = files(folder);
-    (number.checked_sub(1).and_then(|at| files.get(at)).and_then(|file| read(file)), files.len())
+    at_by(folder, number, files)
 }
 
-/// The report of this id. Reads the disk.
+fn at_by(folder: &Path, number: usize, in_files: impl FnOnce(&Path) -> Vec<PathBuf>) -> (Option<Report>, usize) {
+    // Those that wait first: one written meanwhile is in both, and otherwise it would be in neither.
+    let mut files: Vec<PathBuf> =
+        not_written().iter().map(|(path, _)| path.clone()).filter(|path| path.parent() == Some(folder)).collect();
+    files.extend(in_files(folder));
+    files.sort_unstable_by(|a, b| b.file_name().cmp(&a.file_name()));
+    files.dedup();
+    // (Once it is written, the oldest goes.)
+    files.truncate(KEPT);
+    let report =
+        number.checked_sub(1).and_then(|at| files.get(at)).and_then(|file| waiting(file).or_else(|| read(file)));
+    (report, files.len())
+}
+
+/// The report of this id, one that waits to be written too. Reads the disk.
 pub fn by_id(folder: &Path, id: Uuid) -> Option<Report> {
+    let waits = |(path, report): &&(PathBuf, Report)| report.id == id && path.parent() == Some(folder);
+    let waiting = not_written().iter().find(waits).map(|(_, report)| report.clone());
+    waiting.or_else(|| in_its_file(folder, id))
+}
+
+fn in_its_file(folder: &Path, id: Uuid) -> Option<Report> {
     let is_it = |file: &PathBuf| file.file_name().and_then(|name| name.to_str()).and_then(id_in) == Some(id);
     files(folder).iter().find(|file| is_it(file)).and_then(|file| read(file))
 }
 
 /// Writes a new report, and takes away the oldest past [`KEPT`]. Writes to the disk.
+#[cfg(test)]
 pub fn keep(folder: &Path, report: &Report) -> std::io::Result<()> {
     std::fs::create_dir_all(folder)?;
     write(folder, report)?;
-    for old in files(folder).iter().skip(KEPT) {
-        let _ = std::fs::remove_file(old);
-    }
+    after_save(&folder.join(file_name(report)));
     Ok(())
 }
 
-fn write(folder: &Path, report: &Report) -> std::io::Result<()> {
-    let report = Report { format: FORMAT, ..report.clone() };
-    let bytes = serde_json::to_vec(&report).map_err(std::io::Error::other)?;
-    crate::whole_file::replace_note(&folder.join(file_name(&report)), &bytes)
+fn bytes(report: &Report) -> serde_json::Result<Vec<u8>> {
+    serde_json::to_vec(&Report { format: FORMAT, ..report.clone() })
 }
 
-/// Changes the report of this id as it is kept. One no longer kept stays gone. Writes to the disk.
+fn write(folder: &Path, report: &Report) -> std::io::Result<()> {
+    let bytes = bytes(report).map_err(std::io::Error::other)?;
+    crate::whole_file::replace_note(&folder.join(file_name(report)), &bytes)
+}
+
+/// The reports not in their files yet, by these: one is written again from here when its save failed,
+/// with what was changed in it meanwhile ([`change`]).
+static NOT_WRITTEN: Mutex<Vec<(PathBuf, Report)>> = Mutex::new(Vec::new());
+
+fn not_written() -> std::sync::MutexGuard<'static, Vec<(PathBuf, Report)>> {
+    NOT_WRITTEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The report that waits to be written to this file.
+fn waiting(file: &Path) -> Option<Report> {
+    not_written().iter().find(|(path, _)| path == file).map(|(_, report)| report.clone())
+}
+
+/// A new report's save, for the library's writer; `finish` puts in what is known only once the songs
+/// are written, on its thread. [`after_save`] comes after it.
+pub fn to_save(folder: &Path, report: Report, finish: impl FnOnce(&mut Report) + Send + 'static) -> Save {
+    let file = folder.join(file_name(&report));
+    let path = file.clone();
+    save(file, move || {
+        let mut report = report;
+        finish(&mut report);
+        // A report has no value that JSON cannot hold, so this cannot fail.
+        let bytes = bytes(&report).unwrap_or_default();
+        not_written().push((path, report));
+        bytes
+    })
+}
+
+/// The save of a report whose last one failed, as the report is when it is written. `None`: it is in its
+/// file.
+pub fn save_again(file: &Path) -> Option<Save> {
+    let (path, now) = (file.to_path_buf(), waiting(file)?);
+    Some(save(path.clone(), move || bytes(&waiting(&path).unwrap_or(now)).unwrap_or_default()))
+}
+
+fn save(file: PathBuf, content: impl FnOnce() -> Vec<u8> + Send + 'static) -> Save {
+    let mut save = Save::new(file, Kind::ImportReport, Guard::Any, content);
+    save.make_folder = true;
+    // Not a change of the user's own.
+    save.import = true;
+    save
+}
+
+/// After a report's save, on the same thread: once it is in its `file`, the oldest past [`KEPT`] go.
+pub fn after_save(file: &Path) {
+    if !file.is_file() {
+        return;
+    }
+    not_written().retain(|(path, _)| path != file);
+    for old in file.parent().map(files).unwrap_or_default().iter().skip(KEPT) {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
+/// Whether this is a report's file, by its name.
+pub fn is_a_report(file: &Path) -> bool {
+    file.file_name().and_then(|name| name.to_str()).and_then(id_in).is_some()
+}
+
+/// What a report's file is called in the notices.
+pub fn its_name() -> &'static str {
+    t("settings.import_report.its_name", "The report of the import")
+}
+
+/// What the window says when a report couldn't be written.
+pub fn not_saved(error: &std::io::Error) -> String {
+    tf(
+        "settings.import_report.not_kept",
+        "The report of the import could not be saved: {error}",
+        &[("error", &crate::notices::write_problem(error))],
+    )
+}
+
+/// Changes the report of this id as it is kept, or as it waits to be. One no longer kept stays gone.
+/// Writes to the disk.
 pub fn change(folder: &Path, id: Uuid, change: impl FnOnce(&mut Report)) -> std::io::Result<()> {
-    let Some(mut report) = by_id(folder, id) else { return Ok(()) };
+    let waits = |(path, report): &&mut (PathBuf, Report)| report.id == id && path.parent() == Some(folder);
+    if let Some((_, report)) = not_written().iter_mut().find(waits) {
+        change(report);
+        return Ok(());
+    }
+    let Some(mut report) = in_its_file(folder, id) else { return Ok(()) };
     change(&mut report);
     write(folder, &report)
 }
@@ -1276,6 +1378,55 @@ pub(crate) mod tests {
             report.put_back(&ids);
             assert!(report.back.is_none() && report.can_go_back());
         });
+    }
+
+    /// A report that couldn't be written is written on a later try, with its prints and with what was
+    /// taken back meanwhile.
+    #[test]
+    fn a_report_that_couldnt_be_written_is_written_later_as_it_is_by_then() {
+        let tree = Tree::new("import-report-again");
+        let folder = tree.0.join("Imports");
+        // (A file is in the folder's way.)
+        std::fs::write(&folder, b"").unwrap();
+        let report = Report { id: Uuid::new_v4(), when: 1000, ..report() };
+        let save = to_save(&folder, report.clone(), |report| report.songs[0].print = "print".to_owned());
+        let file = save.path.clone();
+        assert!(is_a_report(&file) && save.kind == Kind::ImportReport);
+        let writer = crate::writer::Writer::start(|| {});
+        let write = |save: Save| {
+            let file = save.path.clone();
+            writer.write(save);
+            writer.then(Vec::new(), move || {
+                after_save(&file);
+                Ok(())
+            });
+            writer.drain();
+            writer.finished()
+        };
+        assert!(matches!(write(save).as_slice(), [crate::writer::Done::Failed { import: true, .. }]));
+        change(&folder, report.id, |report| report.taken_back(5, &[], Vec::new())).unwrap();
+        let again = save_again(&file).expect("it waits");
+        std::fs::remove_file(&folder).unwrap();
+        assert!(matches!(write(again).as_slice(), [crate::writer::Done::Written { .. }]));
+        let kept = by_id(&folder, report.id).expect("it is kept");
+        assert!(kept.songs[0].print == "print" && kept.back.is_some());
+        assert!(save_again(&file).is_none(), "once");
+    }
+
+    /// A report written on the writer's thread just as the folder has been read is found all the same.
+    #[test]
+    fn a_report_written_while_they_are_counted_is_not_missed() {
+        let tree = Tree::new("import-report-meanwhile");
+        let folder = tree.0.join("Imports");
+        let [before, newest] = [1000, 2000].map(|when| Report { id: Uuid::new_v4(), when, ..report() });
+        keep(&folder, &before).unwrap();
+        not_written().push((folder.join(file_name(&newest)), newest.clone()));
+        let (found, kept) = at_by(&folder, 1, |folder| {
+            let listed = files(folder);
+            keep(folder, &newest).unwrap();
+            listed
+        });
+        assert_eq!((found.map(|report| report.id), kept), (Some(newest.id), 2));
     }
 
     #[test]

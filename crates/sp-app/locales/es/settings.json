@@ -404,6 +404,7 @@
   "settings.import_report.none": "No hay ninguna importación que deshacer.",
   "settings.import_report.went_wrong": "Algo salió mal, así que la importación no se deshizo.",
   "settings.import_report.not_kept": "No se pudo guardar el informe de la importación: {error}",
+  "settings.import_report.its_name": "El informe de la importación",
   "settings.import_report.busy": "La importación ya se está deshaciendo.",
   "settings.import_report.show": "Ver informe",
   "settings.import_report.hide": "Ocultar informe",

@@ -447,7 +447,7 @@ impl crate::App {
             }
             made_backup |= had_a_file;
             self.unsaved.retain(|have| *have != at);
-            self.save_song_file(at, Some(backup.clone()));
+            self.save_song_file(at, Some(backup.clone()), false);
         }
         // Once for all: one of them may be on the screens, or come next on the stage's.
         self.refresh_output();

@@ -12621,7 +12621,7 @@ impl App {
         self.kept_aside.0.retain(|index| !self.unsaved.contains(index));
         self.kept_aside.1.retain(|index| !self.themes_unsaved.contains(index));
         for index in std::mem::take(&mut self.unsaved) {
-            self.save_song_file(index, None);
+            self.save_song_file(index, None, false);
         }
         for index in std::mem::take(&mut self.themes_unsaved) {
             let Some(theme) = self.themes.get(index) else { continue };
@@ -12704,6 +12704,9 @@ impl App {
     /// What a song or theme is called in a notice, by its file; any other file (settings, the
     /// playlists…) by its name.
     fn saved_name(&self, path: &std::path::Path) -> Option<String> {
+        if import_report::is_a_report(path) {
+            return Some(import_report::its_name().to_owned());
+        }
         let Some(saved) = self.whose_file(path) else {
             return Some(crate::i18n::quoted(&file_name(path)));
         };
@@ -12721,6 +12724,9 @@ impl App {
 
     /// What the next start calls what is saved in this file, as [`App::keep_failed_aside`] names it.
     fn plain_name(&self, path: &std::path::Path) -> String {
+        if import_report::is_a_report(path) {
+            return import_report::its_name().to_owned();
+        }
         let title = match self.whose_file(path) {
             Some(Saved::Song(index)) => self.show.presentations().get(index).map(|song| song.title.clone()),
             Some(Saved::Theme(index)) => self.themes.get(index).map(|theme| theme.name.clone()),
@@ -12738,7 +12744,7 @@ impl App {
     /// media bin's or the note of the theme in use. A song or theme deleted since, or whose file
     /// changed outside meanwhile (held for Reload or Keep mine), is no longer tried.
     fn save_again(&mut self, due: writer::Due) {
-        let writer::Due { path, kind, keep_old_in } = due;
+        let writer::Due { path, kind, keep_old_in, import } = due;
         let path = path.as_path();
         // A pending or in-flight playlist save already covers this retry.
         if kind == writer::Kind::Playlists
@@ -12751,6 +12757,15 @@ impl App {
             && let Some(running) = self.running.as_mut()
         {
             running.home_state.live_values.retry_save();
+            return;
+        }
+        if kind == writer::Kind::ImportReport {
+            match import_report::save_again(path) {
+                Some(save) => self.write_import_report(save),
+                None => {
+                    self.retries.done(path);
+                }
+            }
             return;
         }
         if !matches!(kind, writer::Kind::Song | writer::Kind::Theme) {
@@ -12779,7 +12794,7 @@ impl App {
         }
         match self.whose_file(path) {
             Some(Saved::Song(index)) => {
-                self.save_song_file(index, keep_old_in);
+                self.save_song_file(index, keep_old_in, import);
                 if self.held_songs.contains(&index) {
                     self.retries.done(path);
                 }
@@ -12798,14 +12813,14 @@ impl App {
     }
 
     /// The save of a settings file, the playlists, the libraries, the media bin, which videos' scaling
-    /// was decided or the note of the theme in use, made from what the app has now (`None` for a song or theme, or with no
-    /// window yet): for one tried again after a failed save, or kept in "Not saved" at quit.
+    /// was decided or the note of the theme in use, made from what the app has now (`None` for a song, a theme or
+    /// an import's report, or with no window yet): for one tried again after a failed save, or kept in "Not saved" at quit.
     fn current_save(&self, kind: writer::Kind) -> Option<Result<writer::Save, String>> {
         use whole_file::What;
         use writer::Kind;
         let state = &self.running.as_ref()?.home_state;
         Some(match kind {
-            Kind::Song | Kind::Theme => return None,
+            Kind::Song | Kind::Theme | Kind::ImportReport => return None,
             // (Each written by the thread that has it, never by the writer: `whole_file::save_now`.)
             Kind::Settings(What::Mixer | What::Atem | What::Sources | What::Outputs) => return None,
             Kind::Playlists | Kind::Settings(What::Playlists) => service::to_save(&state.services),
@@ -12836,7 +12851,7 @@ impl App {
     /// is kept: a song or theme named by its title and the time, any other (a settings file, the
     /// playlists…) by its own name and the time, as the app has it now. The log says where, or why
     /// it couldn't be.
-    fn keep_failed_aside(&mut self, path: &std::path::Path, kind: writer::Kind, seq: u64) {
+    fn keep_failed_aside(&mut self, path: &std::path::Path, kind: writer::Kind, seq: u64, import: bool) {
         let (title, ending, bytes) = match self.whose_file(path) {
             Some(Saved::Song(index)) => {
                 let Some(song) = self.show.presentations().get(index) else { return };
@@ -12868,7 +12883,7 @@ impl App {
                 );
             }
             Err(e) => {
-                self.slow_saves.lost(path, &title);
+                self.slow_saves.lost(path, &title, import);
                 applog::problem("saving", &format!("{title}: changes not saved ({e})"));
             }
         }
@@ -12878,8 +12893,9 @@ impl App {
     /// (the sample) is given one in the app's Songs folder, so a change to it is kept like any
     /// other. Bible passages are never saved as songs. A file changed outside the app since it
     /// was read is never saved over: the song waits on Reload or Keep mine, holding its changes.
-    /// With `keep_old_in`, the file as it was is copied into that folder first.
-    fn save_song_file(&mut self, index: usize, keep_old_in: Option<PathBuf>) {
+    /// With `keep_old_in`, the file as it was is copied into that folder first. `import`: tried again
+    /// after an import's save of it failed.
+    fn save_song_file(&mut self, index: usize, keep_old_in: Option<PathBuf>, import: bool) {
         let songs_folder = bible_store::data_dir().map(|dir| dir.join("Songs"));
         if !self.app_made(index)
             && let (Some(None), Some(song)) = (self.sources.get(index), self.show.presentations().get(index))
@@ -12895,13 +12911,20 @@ impl App {
             return;
         }
         let in_songs_folder = songs_folder.is_some_and(|folder| target.parent() == Some(folder.as_path()));
-        self.write_song(index, target, in_songs_folder, keep_old_in);
+        self.write_song(index, target, in_songs_folder, keep_old_in, import);
     }
 
     /// Hands a song to the library's writer to be written to `file` (its folder made first if
     /// `make_folder`), from now on the file it lives in. Saved only over the file as the app last
     /// saw it (see `outside`).
-    fn write_song(&mut self, index: usize, file: PathBuf, make_folder: bool, keep_old_in: Option<PathBuf>) {
+    fn write_song(
+        &mut self,
+        index: usize,
+        file: PathBuf,
+        make_folder: bool,
+        keep_old_in: Option<PathBuf>,
+        import: bool,
+    ) {
         let Some(song) = self.show.presentations().get(index).cloned() else { return };
         // Never a song deleted: its file went to the Trash, or is one the app leaves alone.
         if self.running.as_ref().is_some_and(|running| running.home_state.removed_songs.contains(&index)) {
@@ -12926,7 +12949,7 @@ impl App {
         });
         save.make_folder = make_folder;
         save.keep_old_in = keep_old_in;
-        save.import = self.importing;
+        save.import = import || self.importing;
         let seq = self.writer.write(save);
         self.stamps.writing(&file, seq);
         if let Some(source) = self.sources.get_mut(index) {
@@ -13008,7 +13031,7 @@ impl App {
                     }
                     continue;
                 }
-                writer::Done::Failed { path, seq, kind, error, keep_old_in } => {
+                writer::Done::Failed { path, seq, kind, error, keep_old_in, import } => {
                     self.stamps.written(&path, seq, None);
                     if self.playlists_handed.as_ref().is_some_and(|(handed, _)| *handed == seq) {
                         self.playlists_handed = None;
@@ -13017,15 +13040,17 @@ impl App {
                         // Quitting: never tried again (the quit would wait for ever), but kept
                         // in the library's "Not saved" folder, so the change isn't lost.
                         self.retries.done(&path);
-                        self.keep_failed_aside(&path, kind, seq);
+                        self.keep_failed_aside(&path, kind, seq, import);
                         kind.problem(&path, &error)
                     } else {
                         // Tried again after a wait (another program may have held the file for
                         // a moment); said the first time, logged each time.
-                        if !self.retries.failed(&path, Instant::now(), kind, keep_old_in) {
+                        if !self.retries.failed(&path, Instant::now(), kind, keep_old_in, import) {
                             continue;
                         }
-                        whole_file::trying_again(&kind.problem(&path, &error))
+                        let problem = kind.problem(&path, &error);
+                        // (An import's report never goes in "Not saved", which this says.)
+                        if kind == writer::Kind::ImportReport { problem } else { whole_file::trying_again(&problem) }
                     }
                 }
                 // A settings file the start could neither read nor keep aside: said the first
@@ -13623,7 +13648,7 @@ impl App {
                     );
                 }
                 Err(e) => {
-                    self.slow_saves.lost(&its_file, &song.title);
+                    self.slow_saves.lost(&its_file, &song.title, false);
                     applog::problem("outside", &format!("{}: changes not saved ({e})", song.title));
                 }
             }
@@ -13648,7 +13673,7 @@ impl App {
                     );
                 }
                 Err(e) => {
-                    self.slow_saves.lost(&its_file, &theme.name);
+                    self.slow_saves.lost(&its_file, &theme.name, false);
                     applog::problem("outside", &format!("the theme {}: changes not saved ({e})", theme.name));
                 }
             }
@@ -15343,7 +15368,7 @@ impl App {
         let index = self.show.add_presentation(Arc::new(song));
         self.sources.push(path.clone());
         if let Some(path) = path {
-            self.write_song(index, path, true, None);
+            self.write_song(index, path, true, None, false);
         }
         let key = song_ids::library_key(id, &title);
         if let Some(running) = self.running.as_mut() {
@@ -19826,7 +19851,7 @@ impl App {
             || !self.held_songs.is_empty()
             || !self.held_themes.is_empty()
             || !self.writer.is_idle()
-            || self.retries.any()
+            || self.retries.any_change()
             || self.savers().any(gear::here::Saver::unsaved)
             || self.running.as_ref().is_some_and(|running| {
                 let state = &running.home_state;
@@ -19894,11 +19919,13 @@ impl App {
                 ));
                 running.home_window.request_redraw();
             }
-            // Once some take long, which: nothing is lost while the app waits.
+            // Once some take long, which: nothing is lost while the app waits. The library's files only
+            // while its writer stands still: behind a long import they wait their turn, on any disk.
             static SLOW_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             let files = self.savers().filter_map(gear::here::Saver::slow).map(|file| crate::i18n::quoted(&file));
-            let slow: Vec<String> =
-                files.chain(self.slow_saves.files().filter_map(|path| self.saved_name(path))).collect();
+            let still = self.slow_saves.stands_still();
+            let waiting = self.slow_saves.files().filter(|_| still).filter_map(|path| self.saved_name(path));
+            let slow: Vec<String> = files.chain(waiting).collect();
             if !slow.is_empty()
                 && let Some(running) = self.running.as_mut()
                 && !SLOW_SAID.swap(true, std::sync::atomic::Ordering::Relaxed)
@@ -22949,7 +22976,7 @@ fn main() -> ExitCode {
     if !app.options.list_displays && !repaired_lyrics.is_empty() {
         let count = repaired_lyrics.len();
         for (at, _) in repaired_lyrics {
-            app.save_song_file(at, None);
+            app.save_song_file(at, None, false);
         }
         let noun = if count == 1 { "song" } else { "songs" };
         applog::event("songs", &format!("Repaired HTML references in {count} library {noun}"));

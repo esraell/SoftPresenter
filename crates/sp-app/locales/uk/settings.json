@@ -392,6 +392,7 @@
   "settings.import_report.none": "Немає імпорту, який можна скасувати.",
   "settings.import_report.went_wrong": "Щось пішло не так, і імпорт не скасовано.",
   "settings.import_report.not_kept": "Не вдалося зберегти звіт про імпорт: {error}",
+  "settings.import_report.its_name": "Звіт про імпорт",
   "settings.import_report.busy": "Імпорт уже скасовується.",
   "settings.import_report.show": "Показати звіт",
   "settings.import_report.hide": "Сховати звіт",
