@@ -26,7 +26,8 @@ pub fn now_ms() -> u64 {
 
 /// A timer's times at `at_ms`, worked out from its entry in `now.timers`: `counted_ms` is the time
 /// banked, `started_at` when it last started (while it runs), and `total_ms` what a countdown
-/// counts down from (when it is one).
+/// counts down from (when it is one). A countdown to a time of day has none: what is left of it goes
+/// by the computer's time of day.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimerTimes {
     pub name: String,
@@ -44,9 +45,26 @@ pub fn timer_times(timer: &Value, at_ms: u64) -> TimerTimes {
     TimerTimes {
         name: timer.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(),
         elapsed_ms,
-        left_ms: timer.get("total_ms").and_then(Value::as_i64).map(|total| total.saturating_sub(elapsed_ms)),
+        left_ms: to_time_of_day(timer, at_ms)
+            .or_else(|| timer.get("total_ms").and_then(Value::as_i64).map(|total| total.saturating_sub(elapsed_ms))),
         running: started.is_some(),
     }
+}
+
+/// What is left of a countdown to a time of day, as the window works it out: until that time today
+/// while it runs (`local_offset_seconds` is the computer's clock less UTC), standing at zero after
+/// it unless it may run over; and what it was stopped at. `None` for any other timer.
+fn to_time_of_day(timer: &Value, at_ms: u64) -> Option<i64> {
+    const DAY: i64 = 24 * 3600 * 1000;
+    let kind = timer.get("kind").filter(|kind| kind.get("type").and_then(Value::as_str) == Some("countdown_to"))?;
+    let part = |name: &str| kind.get(name).and_then(Value::as_i64).unwrap_or(0);
+    let Some(offset) = timer.get("local_offset_seconds").and_then(Value::as_i64) else {
+        return timer.get("held_seconds").and_then(Value::as_i64).map(|held| held * 1000);
+    };
+    let into_day = i64::try_from(at_ms).ok()?.saturating_add(offset * 1000).rem_euclid(DAY);
+    let left = (part("hour") * 3600 + part("minute") * 60 + part("second")) * 1000 - into_day;
+    let over = timer.get("overrun").and_then(Value::as_bool) == Some(true);
+    Some(if over { left } else { left.max(0) })
 }
 
 /// Whether a timer in `now` is running, so its times change without a new `now`. One that counts
@@ -475,6 +493,29 @@ mod tests {
         weekly["on_screen"] = json!(true);
         assert!(timers_running(&json!({"timers": {"a": weekly}})), "a screen shows it");
         assert!(!timers_running(&json!({"song": "x"})));
+    }
+
+    /// What is left until 10:00, an hour behind UTC; not the time since it was started.
+    #[test]
+    fn a_countdown_to_a_time_of_day_gives_what_is_left() {
+        let day = 1_700_006_400_000; // Midnight UTC.
+        let at = |hour: u64, minute: u64| day + ((hour + 1) * 60 + minute) * 60_000;
+        let mut timer = json!({
+            "name": "Service", "started_at": at(8, 0), "counted_ms": 0, "total_ms": null, "overrun": false,
+            "kind": {"type": "countdown_to", "hour": 10, "minute": 0, "second": 0},
+            "held_seconds": null, "local_offset_seconds": -3600,
+        });
+        assert_eq!(timer_times(&timer, at(9, 30)).left_ms, Some(30 * 60_000));
+        assert_eq!(timer_times(&timer, at(9, 30)).elapsed_ms, 90 * 60_000);
+        assert_eq!(timer_times(&timer, at(10, 5)).left_ms, Some(0));
+        timer["overrun"] = json!(true);
+        assert_eq!(timer_times(&timer, at(10, 5)).left_ms, Some(-5 * 60_000));
+        for (key, value) in
+            [("started_at", json!(null)), ("local_offset_seconds", json!(null)), ("held_seconds", json!(90))]
+        {
+            timer[key] = value;
+        }
+        assert_eq!(timer_times(&timer, at(11, 0)).left_ms, Some(90_000), "stopped");
     }
 
     #[test]

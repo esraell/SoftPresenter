@@ -1028,7 +1028,7 @@ outputs `failed`.
 `/softpresenter/now/KEY`: a string as `s`, a whole number as `i` (one too big for 32 bits, such
 as a time in milliseconds since 1970, as `s` of its digits), a fraction as `f`, true or false as
 `i` 1 or 0, nothing as `s` "", and a list (`lines`, `props`) as one argument for each entry. Each
-timer as `/softpresenter/timer/ID/name` (`s`), `…/elapsed_ms` and `…/left_ms` (a countdown) as
+timer as `/softpresenter/timer/ID/name` (`s`), `…/elapsed_ms` and `…/left_ms` (a countdown, one to a time of day too) as
 `i`, and `…/running` (`i` 1 or 0); while one runs, its times are sent `--rate` times a second.
 Each live value as `/softpresenter/value/NAME`, `f` for a number and `s` for anything else. Each
 event as `/softpresenter/event/NAME`, with the event's JSON as `s`. A part of an address that
