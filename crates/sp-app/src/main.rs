@@ -5512,6 +5512,7 @@ impl App {
             }
         }
         let commands: Vec<Command> = commands.into_iter().flat_map(|command| self.continue_playlist(command)).collect();
+        let given_up = self.video_given_up;
         let commands = self.without_unavailable_media(commands);
         let live_before = self.show.live();
         let audience_before = self.show.output_enabled();
@@ -5520,7 +5521,8 @@ impl App {
             return;
         };
         let mut any = false;
-        let mut output_changed = false;
+        // A video given up and asked for again is live already: only this has it opened.
+        let mut output_changed = given_up != self.video_given_up;
         let mut reselected = false;
         if !commands.is_empty() {
             applog::event("command", &format!("{commands:?}"));

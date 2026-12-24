@@ -19858,7 +19858,11 @@ fn a_media_playlist_stopped_while_its_video_is_late_never_starts_it() {
     std::thread::sleep(Duration::from_secs(8));
     assert!(!came(), "it started all the same{}", run.context());
     assert_eq!(copy.status()["media"], "Grey.mkv", "what is on the screens stays up{}", run.context());
+    let opened = || run.log().matches("Grey.mkv with FFmpeg").count();
+    let before = opened();
     copy.ok(&["media", "show", "Grey.mkv"]);
+    // By the command itself, not by whatever next has the screens told something.
+    wait_until(&run, "the video to be opened again", Duration::from_secs(2), || opened() > before);
     wait_until(&run, "the video to start", Duration::from_secs(40), came);
     copy.quit().assert_clean(&run);
 }
