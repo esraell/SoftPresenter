@@ -6490,7 +6490,8 @@ pub fn right_column(
             // go, and its lamp with it (at once with a cut, never slower than two seconds).
             let with_slides = kit::Pace::screens(crate::slide_transition(show, state.transition).duration());
             let with_media = kit::Pace::screens(state.media_transition.duration());
-            preview_block(ui, show, state, preview, block, form.rows_less, on_screen, with_slides);
+            let room = PreviewRoom { block, rows_less: form.rows_less };
+            preview_block(ui, show, state, preview, room, on_screen, with_slides);
 
             // The six layer keys: each is lit while its layer shows, and clears that layer alone. They
             // stand in the order the screens stack the layers, from the back: the media, the slide,
@@ -6684,7 +6685,22 @@ fn next_line(ui: &egui::Ui, state: &mut HomeState, room: Rect, rect: Rect, words
     }
 }
 
-/// The preview block, in `block` (`anything_shows` says whether any layer the screens show has
+/// Where the preview block stands, and how much of the room for a video's two rows it is given
+/// without (none but in a low window).
+#[derive(Clone, Copy)]
+struct PreviewRoom {
+    block: Rect,
+    rows_less: f32,
+}
+
+impl PreviewRoom {
+    /// The block with all its room, as in any window high enough.
+    fn whole(block: Rect) -> Self {
+        Self { block, rows_less: 0.0 }
+    }
+}
+
+/// The preview block, in `room.block` (`anything_shows` says whether any layer the screens show has
 /// something on it): black, with a head (the on-screen light, the switch between
 /// the audience's picture and the stage's, and ON SCREEN or CLEAR), the picture, the readout
 /// (the slide's number large, and beside it its group and song, or the announcements playing,
@@ -6701,11 +6717,11 @@ fn preview_block(
     show: &Show,
     state: &mut HomeState,
     preview: crate::home::Preview,
-    block: Rect,
-    rows_less: f32,
+    room: PreviewRoom,
     anything_shows: bool,
     pace: kit::Pace,
 ) {
+    let PreviewRoom { block, rows_less } = room;
     let on = show.output_enabled();
     let on_screen = anything_shows && on;
     let fold = video_fold_room(state);
@@ -11071,7 +11087,7 @@ pub mod tests {
             let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
             let output = ctx.run_ui(input, |ui| {
                 crate::quick_help::set_on(ui.ctx(), state.quick_help);
-                preview_block(ui, show, state, preview, block, 0.0, true, kit::Pace::Lamp)
+                preview_block(ui, show, state, preview, PreviewRoom::whole(block), true, kit::Pace::Lamp)
             });
             drawn.clear();
             output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut drawn));
@@ -11100,7 +11116,9 @@ pub mod tests {
             ..RawInput::default()
         };
         let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
-        let output = ctx.run_ui(input, |ui| preview_block(ui, show, state, preview, block, 0.0, true, kit::Pace::Lamp));
+        let output = ctx.run_ui(input, |ui| {
+            preview_block(ui, show, state, preview, PreviewRoom::whole(block), true, kit::Pace::Lamp)
+        });
         let mut drawn = Vec::new();
         output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut drawn));
         output.drop_without_applying_deltas();
@@ -13598,7 +13616,15 @@ pub mod tests {
         };
         let block = Rect::from_min_size(pos2(10.0, 10.0), vec2(320.0, 316.0 + NEXT_LINE));
         let output = ctx.run_ui(RawInput::default(), |ui| {
-            preview_block(ui, &show, &mut state, crate::home::Preview::default(), block, 0.0, false, kit::Pace::Lamp);
+            preview_block(
+                ui,
+                &show,
+                &mut state,
+                crate::home::Preview::default(),
+                PreviewRoom::whole(block),
+                false,
+                kit::Pace::Lamp,
+            );
             let arrow = ctx.read_response(ui.scope_id().with("look at one screen")).expect("preview arrow");
             assert_eq!(arrow.rect.size() - vec2(0.0, kit::Key::small().depth), vec2(26.0, 24.0));
             assert_eq!(arrow.rect.min.y, block.min.y + 24.0 - 13.0);
