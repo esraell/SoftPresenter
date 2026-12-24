@@ -261,9 +261,10 @@ impl Connection {
                 }
                 Heard::Done(step) => self.state.done(*step),
                 Heard::Value { param, raw, value, by } => {
-                    self.state.heard(*param, *raw, *value, *by, now);
-                    // (`By::Us` is said as a step goes out, before the desk has said anything.)
-                    if *by != By::Us {
+                    let since = self.state.heard(*param, *raw, *value, *by, now);
+                    // (`By::Us` is said as a step goes out, before the desk has said anything; and
+                    // what it said before a step is no word on that step.)
+                    if *by != By::Us && since {
                         let (count, last) = self.words.entry(*param).or_insert((0, *value));
                         (*count, *last) = (*count + 1, *value);
                     }
@@ -288,6 +289,12 @@ impl Connection {
     #[cfg(test)]
     pub(super) fn settled(&self, fader: Fader) -> bool {
         matches!(self.state.sure().level(fader), Ok(Some(_)))
+    }
+
+    /// Connected, and read until every value is sure (for the tests).
+    #[cfg(test)]
+    pub(crate) fn read_through(&self) -> bool {
+        self.holds() && self.state.all_sure()
     }
 
     /// How many times the desk itself has said a value, and what it said last.

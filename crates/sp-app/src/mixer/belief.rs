@@ -6,9 +6,10 @@
 //! one is ever counted from: the guards are handed [`Sure`], which gives nothing else, so that a
 //! toggle or a step up or down can't be worked out from a memory by forgetting to ask.
 //!
-//! **When a value is sure after a scene** (or a soft key, which may recall one). A mute as soon as
-//! it is read again: a toggle made from the one before the scene sends what the window shows, at
-//! worst what the desk has already. A level only when it was asked for after the desk's settling
+//! **When a value is sure after a scene** (or a soft key, which may recall one; or a connection
+//! opened, as one may have been recalled just before it). A mute as soon as it is read again: a
+//! toggle made from the one before the scene sends what the window shows, at worst what the desk
+//! has already. A level only when it was asked for after the desk's settling
 //! time, the last of `Timing::scene` (6 s): on 18 Dec the studio's desk answered a get sent at once
 //! with the value from before, and one sent six seconds later with the new one. Two readings that
 //! agree would not do: both may be from before the scene, and "down" from the old level throws the
@@ -120,25 +121,27 @@ impl Beliefs {
         }
     }
 
-    /// The worker heard a value.
-    pub(super) fn heard(&mut self, param: Param, raw: u16, value: Value, by: By, now: Instant) {
+    /// The worker heard a value. Whether it says anything of the last step on it: not when it was
+    /// heard before that step was sent.
+    pub(super) fn heard(&mut self, param: Param, raw: u16, value: Value, by: By, now: Instant) -> bool {
         let belief = self.held.entry(param).or_insert(Belief::NONE);
+        let since = self.done >= belief.step;
         if by == By::Desk {
             belief.changed = Some(now);
-        } else if self.done < belief.step {
-            // From before a step that changes it.
-            return;
+        } else if !since {
+            return false;
         }
         if !kept(param) {
-            return;
+            return since;
         }
         (belief.value, belief.raw, belief.said) = (Some(value), raw, true);
         let scene = belief.source == Source::Doubtful(Doubt::Scene);
         belief.source = match by {
-            _ if scene && (matches!(param, Param::Level(_)) || self.done < belief.step) => belief.source,
+            _ if scene && (matches!(param, Param::Level(_)) || !since) => belief.source,
             By::Us => Source::Sent,
             By::Answer | By::Desk => Source::Desk,
         };
+        since
     }
 
     /// What was heard last of a level was asked for once a scene had settled.
@@ -187,6 +190,12 @@ impl Beliefs {
     /// When a value was last changed on the desk itself.
     pub(super) fn changed(&self, param: Param) -> Option<Instant> {
         self.held.get(&param)?.changed
+    }
+
+    /// Whether every value shown is sure (for the tests).
+    #[cfg(test)]
+    pub(super) fn all_sure(&self) -> bool {
+        self.held.values().filter(|belief| belief.said).all(|belief| !matches!(belief.source, Source::Doubtful(_)))
     }
 
     /// The values a step may count from.
@@ -309,6 +318,21 @@ mod tests {
 
     const NEITHER: (Result<bool, Refused>, Result<Option<f32>, Refused>) =
         (Err(Refused::AfterScene), Err(Refused::AfterScene));
+
+    /// What was heard before a step was sent is no word on it, so a mute isn't said to be refused
+    /// by an answer that was on its way.
+    #[test]
+    fn what_was_heard_before_a_step_says_nothing_of_it() {
+        let mut desk = read();
+        let step = desk.next_step();
+        desk.sent(Param::Mute(CH1), 0, Value::Mute(false), step);
+        let heard = |desk: &mut Beliefs, on, by| {
+            desk.heard(Param::Mute(CH1), u16::from(on), Value::Mute(on), by, Instant::now())
+        };
+        assert!(!heard(&mut desk, true, By::Answer) && !heard(&mut desk, true, By::Desk));
+        desk.done(step);
+        assert!(heard(&mut desk, false, By::Answer));
+    }
 
     #[test]
     fn after_a_scene_a_mute_is_sure_once_read_and_a_level_once_settled() {

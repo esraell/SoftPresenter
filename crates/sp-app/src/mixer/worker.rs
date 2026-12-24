@@ -28,8 +28,11 @@
 //!   for again, as on connecting but beside the steps, twice ([`Timing::scene`]): the desk may
 //!   still be taking the scene the first time, so a level is said to be settled
 //!   ([`Heard::Settled`]) only by an answer to the second. A soft key sent is taken for a scene,
-//!   as it may recall one, or move or mute anything, and the desk doesn't say so. A connection that
-//!   ends meanwhile changes nothing of it: what is read on the next is asked for again too.
+//!   as it may recall one, or move or mute anything, and the desk doesn't say so.
+//! - **A connection opened counts as a scene.** One may have been recalled just before: at the desk
+//!   while nobody was connected, or here before the line dropped, the desk was let go or the app
+//!   was started again. So what is read on connecting is shown, and asked for again the same way
+//!   before a toggle or a step up or down counts from it.
 //! - **Each step is numbered,** and once it is written or dropped that is said ([`Heard::Done`]), so
 //!   the window knows what was found before a step from what was found after it. What a step
 //!   dropped would have set is asked for.
@@ -188,9 +191,8 @@ pub enum Heard {
     /// it finds from then on.
     Done(u64),
     Scene(u16),
-    /// A scene, or a soft key, was sent (or, on connecting, had been a moment before the last
-    /// connection ended). After either, no value said before is known to be the
-    /// desk's, until it is said again.
+    /// A scene, or a soft key, was sent, or a connection was opened and read, which counts as one.
+    /// No value said before is known to be the desk's, until it is said again.
     SceneSent,
     /// The level said just before this was asked for the last time after a scene: it is the
     /// scene's by now, not from before it.
@@ -488,8 +490,6 @@ pub(super) fn run(target: Target, mut mixer: Box<dyn Mixer>, timing: Timing, wir
     let say = |status: Status, epoch: u64| wires.heard.say(Heard::Status { status, epoch });
     let mut epoch = 0;
     let mut wait = timing.first_wait;
-    // When a scene was last recalled, on whichever connection.
-    let mut recalled = None;
     while !wires.stop.load(Ordering::SeqCst) {
         say(Status::Connecting, epoch);
         let status = match open(&target, timing.connect) {
@@ -510,7 +510,7 @@ pub(super) fn run(target: Target, mut mixer: Box<dyn Mixer>, timing: Timing, wir
                     trace,
                     opened,
                     known: HashSet::new(),
-                    recalled: &mut recalled,
+                    recalled: opened,
                 };
                 let ended = session.run();
                 if opened.elapsed() >= timing.stable {
@@ -593,9 +593,9 @@ struct Session<'a> {
     opened: Instant,
     /// The values the desk has said on this connection.
     known: HashSet<Param>,
-    /// When a scene, or a soft key, was last sent or heard of: the desk may still be taking one
-    /// from just before this connection.
-    recalled: &'a mut Option<Instant>,
+    /// When the desk may last have begun to take a scene, as far as is known once it is read: as
+    /// this connection opened, or as it said one while it was read.
+    recalled: Instant,
 }
 
 /// A get sent and not yet answered.
@@ -705,7 +705,7 @@ impl Session<'_> {
                 Reading::Value { param, .. } => {
                     self.known.insert(*param);
                 }
-                Reading::Scene(_) => *self.recalled = Some(Instant::now()),
+                Reading::Scene(_) => self.recalled = Instant::now(),
             }
         }
         readings
@@ -757,13 +757,10 @@ impl Session<'_> {
         }
         crate::applog::event("mixer", &format!("connected; read {answered} of {} values", asked.len()));
         self.say(Heard::Snapshot(self.mixer.state().clone()));
-        // Read while a scene may still have been being taken: read again, as after one here.
-        let recalled = (*self.recalled).filter(|at| self.opened < *at + self.settling_time());
-        if recalled.is_some() {
-            self.say(Heard::SceneSent);
-        }
+        // A scene may still have been being taken meanwhile: read again, as after one here.
+        self.say(Heard::SceneSent);
         self.say(Heard::Status { status: Status::Connected, epoch: self.epoch });
-        self.live(recalled)
+        self.live()
     }
 
     /// Every value the desk is asked for on connecting, and when to ask for each again after a
@@ -794,8 +791,7 @@ impl Session<'_> {
     }
 
     /// Sends what it is handed, and passes on what the desk says, until the connection ends.
-    /// `recalled`: when a scene was, if the desk may still have been taking it while it was read.
-    fn live(&mut self, recalled: Option<Instant>) -> Ended {
+    fn live(&mut self) -> Ended {
         let confirm = self.timing.confirm;
         // Gets sent and not yet answered, oldest first (the desk answers in turn).
         let mut asked: HashMap<Param, VecDeque<Ask>> = HashMap::new();
@@ -804,14 +800,10 @@ impl Session<'_> {
         // Steps sent in the last second, to know the desk saying one back (a desk that does).
         let mut sent: Vec<(Param, u16, Instant)> = Vec::new();
         // What is asked for again after a scene, and when, the soonest first.
-        let mut again: VecDeque<(Instant, Param)> = VecDeque::new();
+        let mut again = self.everything_after_a_scene(self.recalled);
         // The levels a scene may still be changing, and from when on what the desk says of one is
         // the scene's.
-        let (mut settles, mut settling) = (Instant::now(), HashSet::new());
-        if let Some(at) = recalled {
-            again = self.everything_after_a_scene(at);
-            (settles, settling) = self.settling_after_a_scene(at);
-        }
+        let (mut settles, mut settling) = self.settling_after_a_scene(self.recalled);
         let mut last_heard = Instant::now();
         let mut last_sent = Instant::now();
         loop {
@@ -917,9 +909,6 @@ impl Session<'_> {
                         if dropped {
                             late += 1;
                         } else {
-                            if job.scene {
-                                *self.recalled = Some(now);
-                            }
                             // One step's bytes in one write, never split or mixed with another's.
                             if self.write(&job.bytes).is_err() {
                                 return Ended::As(Status::Lost);

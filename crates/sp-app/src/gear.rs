@@ -605,7 +605,7 @@ mod tests {
         gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
         gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
         assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(1)));
-        a_while(&mut gear);
+        assert!(until(&mut gear, |gear| gear.mixer.read_through()));
         let wakes = gear.mixer.wakes();
         let end = Instant::now() + Duration::from_secs(1);
         let mut changed = 0;
@@ -821,7 +821,7 @@ mod tests {
         gear.mixer_command_here(&words("mixer allow masters on")).expect("allow");
         gear.mixer_command_here(&words("mixer name main House")).expect("name");
         gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
-        assert!(until(&mut gear, |gear| gear.mixer.holds()));
+        assert!(until(&mut gear, |gear| gear.mixer.read_through()));
         for switch in ["levels", "pan", "softkeys", "scenes"] {
             gear.mixer_command_here(&words(&format!("mixer allow {switch} on"))).expect("allow");
         }
