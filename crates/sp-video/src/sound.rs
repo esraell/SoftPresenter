@@ -920,6 +920,10 @@ const SAID_APART: Duration = Duration::from_secs(60);
 /// (a computer that slept) the rest is let go of the next time, a few milliseconds on.
 const CATCH_UP_MOST: Duration = Duration::from_secs(60);
 
+/// The most of what was missed that is let go of at all: of a computer that slept for hours the
+/// rest is forgotten, as reading hours of sound would keep it busy, and silent, long after it woke.
+const MISSED_MOST: Duration = Duration::from_secs(600);
+
 /// A video's sound doesn't begin in a stretch longer than this that is let go at once: its first
 /// sample, and its clock, would be that far from the present.
 const BEGINS_WITHIN: Duration = Duration::from_millis(30);
@@ -1717,7 +1721,9 @@ impl Kept {
     }
 
     fn catch_up(&self, played: &mut Played, to: Instant) -> Duration {
-        let missed = to.saturating_duration_since(played.taken_to(self.channels, self.rate));
+        let stopped = to.saturating_duration_since(played.taken_to(self.channels, self.rate));
+        let missed = stopped.min(MISSED_MOST);
+        played.at += stopped - missed;
         // To the end of the frame a stream stopped in, so no channel takes another's place.
         let rest = u64::from((self.channels - played.channel) % self.channels);
         let samples = missed_samples(missed, self.rate, self.channels) + rest;
@@ -1738,7 +1744,7 @@ impl Kept {
             played.since += samples;
         }
         UNHEARD.set(false);
-        missed
+        stopped
     }
 }
 
@@ -2551,6 +2557,28 @@ pub(crate) mod tests {
         let due = (stopped + began.elapsed()).as_secs_f64();
         let let_go = frame.load(Ordering::Relaxed) as f64 / f64::from(RATE);
         assert!((let_go - due).abs() < 1.0, "{let_go} s let go of {due}");
+    }
+
+    /// Eight hours, as a computer that slept: only the last ten minutes are read through, a minute
+    /// at a time, and then what comes next is due now.
+    #[test]
+    fn of_a_night_asleep_only_the_last_minutes_are_let_go_one_by_one() {
+        let _plays = plays_into_the_mix();
+        let (mixer, mixed) = rodio::mixer::mixer(2, RATE);
+        let video = Counted::new(true);
+        let frame = video.frame.clone();
+        mixer.add(video);
+        let kept = Kept::new(Tap::new(mixed, 2, RATE, false), 2, RATE);
+        kept.next_reader().take(960).for_each(drop);
+        let woke = Instant::now() + Duration::from_secs(8 * 3600);
+        let mut played = kept.lock();
+        for _ in 0..=MISSED_MOST.as_secs() / CATCH_UP_MOST.as_secs() {
+            kept.catch_up(&mut played, woke);
+        }
+        let short = woke.saturating_duration_since(played.taken_to(2, RATE));
+        assert!(short < Duration::from_millis(1), "{short:?} is still to be let go of");
+        let let_go = frame.load(Ordering::Relaxed) as f64 / f64::from(RATE);
+        assert!((let_go - MISSED_MOST.as_secs_f64()).abs() < 1.0, "{let_go} s were read");
     }
 
     /// An output that takes its sound a large part at a time asks for nothing in between, and
