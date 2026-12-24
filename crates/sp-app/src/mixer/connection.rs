@@ -44,26 +44,16 @@ struct Worker {
     thread: Option<JoinHandle<()>>,
 }
 
-/// How long the window waits for a worker to end. One that holds the desk's connection, or waits
-/// to try again, ends in a moment, and the desk is let go of before anything else connects to it.
-const ENDS_WITHIN: Duration = Duration::from_millis(50);
-
 impl Drop for Worker {
     fn drop(&mut self) {
         // Set first, then said: the worker sleeps until something comes.
         self.stop.store(true, Ordering::SeqCst);
         let _ = self.jobs.send(Input::Stop);
-        let Some(thread) = self.thread.take() else { return };
-        // One still looking for the desk may take seconds: it is left to end by itself, sends
-        // nothing more, and what it says goes nowhere.
-        let until = Instant::now() + ENDS_WITHIN;
-        while !thread.is_finished() {
-            if Instant::now() >= until {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(1));
+        // One still looking for the desk may take seconds: it sends nothing more, and what it says
+        // goes nowhere.
+        if let Some(thread) = self.thread.take() {
+            crate::gear::let_end(thread);
         }
-        let _ = thread.join();
     }
 }
 

@@ -53,6 +53,24 @@ const MIX_EFFECT: u8 = 0;
 /// desk takes to be read (about five seconds).
 const MAKE_UP_FOR: Duration = Duration::from_secs(8);
 
+/// How long the window waits for a connection's thread to end.
+const ENDS_WITHIN: Duration = Duration::from_millis(50);
+
+/// Waits for the thread of a connection let go of, which has been told to end: a moment, in which
+/// it lets go of the desk or says goodbye to the switcher before anything else connects. One that
+/// takes longer (looking for a desk that isn't there) is left to end by itself, so that
+/// disconnecting and quitting never hold the window up.
+pub(crate) fn let_end(thread: std::thread::JoinHandle<()>) {
+    let until = Instant::now() + ENDS_WITHIN;
+    while !thread.is_finished() {
+        if Instant::now() >= until {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let _ = thread.join();
+}
+
 /// What a tick found.
 #[derive(Debug, Default, PartialEq)]
 pub struct Tick {
