@@ -76,7 +76,7 @@ impl Progress {
     /// The ids of the copies of the songs here already (`clash`): those of the first copy of the pack
     /// that isn't here whole, so what is missing of one cut short comes in, and a pack here whole
     /// beside the church's comes in once more.
-    fn copy_ids(&self, clash: &[Uuid], here: &HashMap<Uuid, usize>) -> HashMap<Uuid, Uuid> {
+    fn copy_ids(&self, clash: &[Uuid], here: &HashSet<Uuid>) -> HashMap<Uuid, Uuid> {
         if clash.is_empty() {
             return HashMap::new();
         }
@@ -85,7 +85,7 @@ impl Progress {
             // Marked as an id made at random is (version 4), like every other song's.
             Uuid::from_u128((from & !(0xf << 76) & !(0x3 << 62)) | (0x4 << 76) | (0x2 << 62))
         };
-        let whole = |nth: &u128| clash.iter().all(|id| here.contains_key(&copy(id, *nth)));
+        let whole = |nth: &u128| clash.iter().all(|id| here.contains(&copy(id, *nth)));
         let nth = (1..).find(|nth| !whole(nth)).unwrap_or(1);
         clash.iter().map(|id| (*id, copy(id, nth))).collect()
     }
@@ -137,9 +137,11 @@ impl App {
     pub(crate) fn pack_comes_in(&mut self, mut waiting: Waiting) -> Step {
         if !std::mem::replace(&mut waiting.going.started, true) && waiting.same == Some(pack::Same::KeepBoth) {
             let (places, unreadable) = (self.places_by_id(), self.unreadable_song_ids());
-            let here = waiting.opened.songs.iter().map(|song| song.id);
-            let here: Vec<Uuid> = here.filter(|id| places.contains_key(id) && !unreadable.contains(id)).collect();
-            waiting.going.renamed = waiting.going.copy_ids(&here, &places);
+            let clash = waiting.opened.songs.iter().map(|song| song.id);
+            let clash: Vec<Uuid> = clash.filter(|id| places.contains_key(id) && !unreadable.contains(id)).collect();
+            // A copy whose file can't be read is here too.
+            let here: HashSet<Uuid> = places.into_keys().chain(unreadable).collect();
+            waiting.going.renamed = waiting.going.copy_ids(&clash, &here);
         }
         if self.running.is_some() {
             self.coming_in.push_back(Coming::Pack(Box::new(waiting)));
@@ -263,7 +265,8 @@ impl App {
         let song = &opened.songs[n];
         // A song whose file can't be read is skipped as here already: never a second copy, and
         // never written over that file.
-        if self.unreadable_song_ids().contains(&song.id) {
+        let unreadable = self.unreadable_song_ids();
+        if unreadable.contains(&song.id) {
             skipped.push(song.title.clone());
             return more;
         }
@@ -276,8 +279,22 @@ impl App {
                     return more;
                 }
                 pack::Same::KeepBoth => {
-                    // Its copy came before a quit cut the pack short.
-                    if places.contains_key(renamed.entry(song.id).or_insert_with(Uuid::new_v4)) {
+                    let copy = *renamed.entry(song.id).or_insert_with(Uuid::new_v4);
+                    // Its copy came before a quit cut the pack short, perhaps before the libraries
+                    // were saved with it: it goes into the one asked for, as a song here already
+                    // does (`take_song`).
+                    let copy_at = places.get(&copy).copied();
+                    if let (Some(at), Some(id), Some(running)) = (copy_at, *library, self.running.as_mut()) {
+                        let state = &mut running.home_state;
+                        if let Some(key) = state.song_keys.get(at)
+                            && let Some(into) = state.libraries.iter_mut().find(|l| l.id == id && !l.has(key))
+                        {
+                            into.songs.push(key.clone());
+                            state.libraries_changed = true;
+                        }
+                    }
+                    // (One whose file can't be read is skipped as the song itself is, above.)
+                    if copy_at.is_some() || unreadable.contains(&copy) {
                         skipped.push(song.title.clone());
                         return more;
                     }
@@ -785,14 +802,14 @@ mod tests {
         let songs = ["Dawn", "Noon", "Dusk"].map(|title| sp_model::parse_song_text(title, "Light"));
         let ids = songs.each_ref().map(|song| song.id);
         let going = Progress { copies: copies_of(&songs), ..Progress::default() };
-        let mut here = HashMap::new();
+        let mut here = HashSet::new();
         let first = going.copy_ids(&ids, &here);
         assert_eq!(first.values().collect::<HashSet<_>>().len(), 3);
-        here.insert(first[&ids[0]], 0);
+        here.insert(first[&ids[0]]);
         assert_eq!(going.copy_ids(&ids, &here), first, "one is in, two to come");
-        here.extend(first.values().map(|id| (*id, 0)));
+        here.extend(first.values().copied());
         let second = going.copy_ids(&ids, &here);
-        assert!(second.values().all(|id| !here.contains_key(id)), "whole: once more");
+        assert!(second.values().all(|id| !here.contains(id)), "whole: once more");
         assert!(going.copy_ids(&[], &here).is_empty());
         let mut other = songs.clone();
         other[0].title.push('s');
@@ -802,6 +819,6 @@ mod tests {
         let next = [songs[0].clone(), sp_model::parse_song_text("Night", "Light")];
         let going = Progress { copies: copies_of(&next), ..Progress::default() };
         let next = going.copy_ids(&next.each_ref().map(|song| song.id), &here);
-        assert!(next.values().all(|id| !here.contains_key(id)), "{next:?}");
+        assert!(next.values().all(|id| !here.contains(id)), "{next:?}");
     }
 }

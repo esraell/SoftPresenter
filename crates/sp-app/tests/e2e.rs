@@ -25371,6 +25371,58 @@ fn a_song_and_a_theme_deleted_and_brought_back_by_a_pack_are_saved() {
     copy.quit().assert_clean(&run);
 }
 
+/// A copy Keep both made before is skipped as here already, and goes into the library that is open, as
+/// a song here already does; one whose file can't be read is here too, and never made a second time.
+#[test]
+fn a_pack_kept_beside_again_finds_its_copies_and_puts_them_in_the_library() {
+    let Some(run) = Run::new("a_pack_kept_beside_again_finds_its_copies_and_puts_them_in_the_library") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "Lamp", "--words", "A lamp in the window"]);
+    copy.ok(&["song", "new", "Wick", "--words", "A wick in the oil"]);
+    let pack = run.file("Lamps.sppack").to_string_lossy().into_owned();
+    copy.ok(&["song", "export", "Lamp", "Wick", "--to", &pack]);
+    let ids = |copy: &Copy<'_>, title: &str| -> Vec<String> {
+        let songs = copy.ok(&["songs"]).data;
+        let named = songs.as_array().expect("the songs").iter().filter(|song| song["title"] == title);
+        named.map(|song| song["id"].as_str().expect("its id").to_owned()).collect()
+    };
+    let (lamp, wick) = (ids(&copy, "Lamp"), ids(&copy, "Wick"));
+    let made = |copy: &Copy<'_>, title: &str, first: &[String]| {
+        ids(copy, title).into_iter().find(|id| !first.contains(id)).expect("the copy's id")
+    };
+    copy.ok(&["song", "import", &pack, "--keep-both"]);
+    // One of the two copies is there, and one isn't: as after a crash.
+    copy.ok(&["song", "delete", &made(&copy, "Wick", &wick), "--yes"]);
+    copy.ok(&["library", "new", "Evening"]);
+    copy.ok(&["library", "open", "Evening"]);
+    copy.ok(&["song", "import", &pack, "--keep-both"]);
+    let copies = [made(&copy, "Lamp", &lamp), made(&copy, "Wick", &wick)];
+    let evening = copy.ok(&["library", "Evening"]).data;
+    let evening: Vec<&str> =
+        evening.as_array().expect("its songs").iter().filter_map(|song| song["id"].as_str()).collect();
+    assert_eq!(evening.len(), 2, "{evening:?}{}", run.context());
+    assert!(copies.iter().all(|id| evening.contains(&id.as_str())), "{evening:?}, not {copies:?}");
+    copy.ok(&["song", "delete", &copies[1], "--yes"]);
+    copy.quit().assert_clean(&run);
+
+    // The other's file is one a newer version wrote.
+    let file = std::fs::read_dir(run.data.join("Songs"))
+        .expect("the songs")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains(&copies[0])))
+        .expect("the copy's file");
+    let mut newer: Value = serde_json::from_slice(&std::fs::read(&file).expect("its file")).expect("a song file");
+    newer["version"] = Value::from(999);
+    std::fs::write(&file, newer.to_string()).expect("the newer file");
+    let copy = run.start(&[]);
+    assert_eq!((ids(&copy, "Lamp").len(), ids(&copy, "Wick").len()), (1, 1));
+    copy.ok(&["song", "import", &pack, "--keep-both"]);
+    assert_eq!((ids(&copy, "Lamp").len(), ids(&copy, "Wick").len()), (1, 2), "{}", run.context());
+    assert_eq!(std::fs::read_to_string(&file).ok(), Some(newer.to_string()), "its file is as it was");
+    copy.quit().assert_clean(&run);
+}
+
 /// How many of the library's songs have titles that start so.
 fn titles_like(copy: &Copy<'_>, start: &str) -> usize {
     titles(copy).iter().filter(|title| title.starts_with(start)).count()

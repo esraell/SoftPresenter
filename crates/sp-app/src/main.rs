@@ -25984,8 +25984,6 @@ mod tests {
         assert_eq!((keyboard.state.services.chosen, keyboard.show.selected()), (Some(2), second));
     }
 
-    /// A copy of a song played in an arrangement is played in the same order: its arrangements
-    /// name its own groups, which have new ids.
     #[test]
     fn a_copy_of_a_songbooks_song_is_the_churchs_own() {
         let book = free_songbooks::by_id("laudate").expect("offered");
@@ -26000,6 +25998,8 @@ mod tests {
         assert_eq!((copied(0), copied(1)), (false, true));
     }
 
+    /// A copy of a song played in an arrangement is played in the same order: its arrangements
+    /// name its own groups, which have new ids.
     #[test]
     fn a_copy_of_an_arranged_song_is_sung_in_the_same_order() {
         let mut song = parse_song_text("Arranged", "[Verse 1]\nFirst\n\n[Chorus]\nAgain\n\n[Verse 2]\nSecond\n");

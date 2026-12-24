@@ -5882,7 +5882,9 @@ impl crate::App {
                 })?;
                 let late =
                     Reply::done("The sample backgrounds are still being copied. They go in as soon as they have been.");
-                self.bringing.reply_due = Some(crate::bringing::Due { job, page_waits: true, late: late.clone() });
+                let at_quit = Reply::failed("SoftPresenter is quitting, so the sample backgrounds didn't go in.");
+                self.bringing.reply_due =
+                    Some(crate::bringing::Due { job, page_waits: true, late: late.clone(), at_quit });
                 Ok(late)
             }
             // `media --ids`: each with its id too (`#ID` names it) and whether it is a picture,
@@ -6527,7 +6529,8 @@ impl crate::App {
             late
         };
         self.last_job = None;
-        self.bringing.reply_due = Some(crate::bringing::Due { job, page_waits: true, late: late.clone() });
+        let at_quit = Reply::failed(crate::bringing::SONGS_AT_QUIT);
+        self.bringing.reply_due = Some(crate::bringing::Due { job, page_waits: true, late: late.clone(), at_quit });
         Ok(late)
     }
 
