@@ -703,6 +703,93 @@ fn removing_or_adding_a_slide_before_the_live_one_keeps_it_live() {
     assert_eq!(s.live(), None);
 }
 
+/// The slide on screen, or last on it before a clear, deleted: Next puts on the one after it,
+/// never the song's first again.
+#[test]
+fn next_goes_on_past_a_slide_deleted_while_it_was_on_screen() {
+    let words = |s: &Show| s.live_slide().and_then(|(_, slide)| slide.objects[0].as_text().map(str::to_owned));
+    let song = || Show::new(vec![Arc::new(parse_song_text("One", "A\n\nB\n\nC\n\nD\n"))]);
+    for cleared in [false, true] {
+        for (gone, next) in [(0, "B"), (1, "C"), (2, "D")] {
+            let mut s = song();
+            s.apply(Command::GoTo(SlideRef { presentation: 0, slide: gone }));
+            if cleared {
+                s.apply(Command::ClearAll);
+            }
+            delete(&mut s, 0, gone);
+            assert_eq!(s.live(), None);
+            assert_eq!(s.apply(Command::ShowAgain), Changes::default(), "it is gone");
+            s.apply(Command::Next);
+            assert_eq!(words(&s).as_deref(), Some(next), "slide {gone} deleted, cleared {cleared}");
+        }
+    }
+    // The last: the song is at its end.
+    let mut s = song();
+    s.apply(Command::Last);
+    delete(&mut s, 0, 3);
+    assert_eq!((s.live(), s.upcoming()), (None, None));
+    // It and the one before it, at once.
+    let mut s = song();
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 2 }));
+    let fewer = s.presentations()[0].without_slide(2).and_then(|song| song.without_slide(1)).unwrap();
+    s.put_presentation(0, Arc::new(fewer));
+    s.apply(Command::Next);
+    assert_eq!(words(&s).as_deref(), Some("D"));
+    // Another version, none of its slides the same: nothing to go on from.
+    let mut s = song();
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 2 }));
+    s.replace_presentation_following(0, Arc::new(parse_song_text("One", "E\n\nF\n\nG\n\nH\n")));
+    assert_eq!((s.live(), s.cursor()), (None, None));
+}
+
+/// Previous after that puts on the slide before the one deleted, as it did while that one was up,
+/// not the slide before that; the two read-outs of Previous say the same.
+#[test]
+fn previous_goes_back_to_the_slide_before_one_deleted() {
+    for cleared in [false, true] {
+        let mut s = Show::new(vec![Arc::new(parse_song_text("One", "A\n\nB\n\nC\n\nD\n"))]);
+        s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 2 }));
+        if cleared {
+            s.apply(Command::ClearAll);
+        }
+        delete(&mut s, 0, 2);
+        assert_eq!((s.preceding(), s.previous_on_screen()), (at(0, 1), at(0, 1)), "cleared {cleared}");
+        // Another slide deleted meanwhile leaves it so.
+        delete(&mut s, 0, 0);
+        s.apply(Command::Previous);
+        assert_eq!(s.live(), at(0, 0), "B, cleared {cleared}");
+        // A clear after that is as ever: back from B is A, and B is the first now.
+        s.apply(Command::ClearAll);
+        assert_eq!(s.preceding(), None);
+    }
+    // The slide before is switched off: the one before that.
+    let mut song = parse_song_text("One", "A\n\nB\n\nC\n\nD\n");
+    song.groups[0].slides[1].enabled = false;
+    let mut s = Show::new(vec![Arc::new(song)]);
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 2 }));
+    delete(&mut s, 0, 2);
+    s.apply(Command::Previous);
+    assert_eq!(s.live(), at(0, 0));
+}
+
+/// The same in an arrangement: what was sung before the slide says where Next goes on.
+#[test]
+fn next_goes_on_in_the_order_sung_past_a_slide_deleted() {
+    let mut song = parse_song_text("One", "[Verse 1]\nOne\n\n[Chorus]\nSing\n\n[Verse 2]\nTwo\n\n[Verse 3]\nThree\n");
+    let [one, chorus, two, three] = [0, 1, 2, 3].map(|at| song.groups[at].id);
+    let mut sung = song.new_arrangement(|n| format!("Arrangement {n}"));
+    sung.groups = vec![one, chorus, two, chorus, three, chorus];
+    song.arrangement = Some(sung.id);
+    song.arrangements.push(sung);
+    let mut s = Show::new(vec![Arc::new(song)]);
+    s.apply(Command::GoToStep { presentation: 0, step: 4 });
+    delete(&mut s, 0, 3);
+    // From the second chorus on, not the first: the last chorus, and not Verse 2.
+    assert_eq!(s.position(), Some((3, 5)));
+    s.apply(Command::Next);
+    assert_eq!((s.live(), s.position()), (at(0, 1), Some((4, 5))));
+}
+
 #[test]
 fn media_put_in_another_order_keeps_the_one_on_screen() {
     let mut s = show();

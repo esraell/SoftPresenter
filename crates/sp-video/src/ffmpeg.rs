@@ -36,7 +36,7 @@ pub use linux_decoder::{DrawingGpu, set_drawing_gpu};
 pub(crate) const MAX_W: u32 = 1920;
 pub(crate) const MAX_H: u32 = 1080;
 /// SHA-256 of ffmpeg.exe built with the Direct3D 11 scaler fixes.
-const PATCHED_FFMPEG_SHA256: Option<&str> = Some("245eb11f8177ed91f95c835a66ba72d22bcfab656cc98571ed286655e9239d6b");
+const PATCHED_FFMPEG_SHA256: Option<&str> = Some("e338ea3226a1f4701ae9e21f210cbc1444bc1e1df81b0fe28af19fc38b6ef7ce");
 /// The sound is asked for as stereo at the output's rate, as 32-bit floats.
 const CHANNELS: u16 = 2;
 /// At most half a second of sound waits to be played; FFmpeg is held back beyond that.

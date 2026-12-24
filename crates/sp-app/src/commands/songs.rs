@@ -806,6 +806,30 @@ pub(crate) fn read_again_named(shelf: &mut impl Shelf, parsed: &Parsed, found: &
 
 pub(crate) const ARRANGEMENT_USAGE: &str = "song arrangement SONG use NAME|none | song arrangement SONG set NAME GROUP… | song arrangement SONG delete NAME | song arrangement SONG chorus-after";
 
+/// What to say when words changed as text put slides of the song together: what the later ones had
+/// that went (`Presentation::reflowed_saying`), and that Undo brings it back. `None` when nothing
+/// did. Said alike of what is planned and of what is done.
+pub(crate) fn left_out_said(title: &str, what: impl IntoIterator<Item = sp_model::LeftOut>) -> Option<String> {
+    use sp_model::LeftOut;
+    let named = |what: LeftOut| match what {
+        LeftOut::Picture => t("notices.words.left_out.picture", "picture"),
+        LeftOut::Boxes => t("notices.words.left_out.boxes", "text boxes and shapes"),
+        LeftOut::Look => t("notices.words.left_out.look", "look"),
+        LeftOut::Transition => t("notices.words.left_out.transition", "transition"),
+        LeftOut::Timing => t("notices.words.left_out.timing", "timing"),
+        LeftOut::Label => t("notices.words.left_out.label", "label"),
+        LeftOut::HotKey => t("notices.words.left_out.hot_key", "hot key"),
+    };
+    let things: Vec<&str> = what.into_iter().map(named).collect();
+    (!things.is_empty()).then(|| {
+        tf(
+            "notices.words.left_out",
+            "Slides of {name} are put together as one. Left out from the later one: {things}. Undo brings it back.",
+            &[("name", &crate::i18n::quoted(title)), ("things", &things.join(", "))],
+        )
+    })
+}
+
 /// An edit worked out from the song as it is (`song`, at `at`), as its handler worked it out:
 /// what the window's change would make of it, the words for a person, and the reply. The
 /// handler's refusals for what it found in the song.
@@ -925,13 +949,16 @@ fn build(shelf: &impl Shelf, at: usize, song: &Arc<Presentation>, edit: &Edit) -
             made(&words, json!({"loops": on}), after, changes.then_some(Put::Loop), text)
         }
         Edit::Words { text } | Edit::File { text, .. } => {
-            let mut changed = song.reflowed(&sp_model::decode_html_references(text));
+            let given = sp_model::decode_html_references(text);
+            // The slides without words stay whatever the words given, so those are counted alone.
+            let none = sp_model::parse_song_text(&title, &given).slide_count() == 0;
+            let (mut changed, left_out) = song.reflowed_saying(&given);
             // Words replaced as text: the chorus is sung after each verse, as Edit Words does.
             changed.follow_parts_as_text(&crate::home::chorus_after_name());
             let count = changed.slide_count();
             let (words, reply) = match edit {
                 Edit::File { shown, .. } => {
-                    if count == 0 {
+                    if none {
                         return Err(format!("{shown} has no words in it; {title} is unchanged."));
                     }
                     (
@@ -946,7 +973,7 @@ fn build(shelf: &impl Shelf, at: usize, song: &Arc<Presentation>, edit: &Edit) -
                     )
                 }
                 _ => {
-                    if count == 0 {
+                    if none {
                         return Err(format!("Those words have no slides in them; {title} is unchanged."));
                     }
                     (
@@ -966,6 +993,10 @@ fn build(shelf: &impl Shelf, at: usize, song: &Arc<Presentation>, edit: &Edit) -
             let words = match screens {
                 Some(screens) => format!("{words} {}", screens.said()),
                 None => words,
+            };
+            let (words, reply) = match left_out_said(&title, left_out) {
+                Some(said) => (format!("{words} {said}"), format!("{reply} {said}")),
+                None => (words, reply),
             };
             let after = Arc::new(changed);
             Built {
@@ -1724,17 +1755,81 @@ mod tests {
     }
 
     const VERSE_IN_FRONT: &str = "[Intro]\nZero\n\n[Verse 1]\nOne\n\n[Chorus]\nTwo\n\n[Verse 2]\nThree";
+    const FIRST_CHANGED: &str = "[Verse 1]\nOther\n\n[Chorus]\nTwo\n\n[Verse 2]\nThree";
     const LAST_CHANGED: &str = "[Verse 1]\nOne\n\n[Chorus]\nTwo\n\n[Verse 2]\nThree again";
 
-    /// `song words` and `song text` keep slides by place, so a verse put in at the front gives the
-    /// first slide other words: refused while it is open in the editor, before anything changes.
+    /// A verse put in at the front leaves the first slide its words: it goes in while that slide is
+    /// open in the editor, which stays on it, at its new place.
     #[test]
-    fn a_verse_put_in_front_is_refused_with_the_first_slide_open_in_the_editor() {
+    fn a_verse_put_in_front_goes_in_with_the_first_slide_open_in_the_editor() {
+        let mut bench = a_bench();
+        bench.state.editing =
+            crate::editor::EditDraft::of(&bench.show, sp_engine::SlideRef { presentation: RIVER, slide: 0 });
+        let open = song(&bench, RIVER).slide(0).map(|(_, slide)| slide.clone());
+        let planned = plan_on(&bench, &parsed(&["song", "words", "River", VERSE_IN_FRONT])).expect("planned");
+        assert!(apply_on(&mut bench, planned, "song").is_ok());
+        let draft = bench.state.editing.as_ref().map(|draft| (draft.at.slide, draft.slide.clone()));
+        assert_eq!(draft, open.map(|slide| (1, slide)));
+    }
+
+    /// Two verses put together as one slide: the plan and the reply name what the second had that
+    /// goes, and Undo; nothing is said when it had nothing of its own.
+    #[test]
+    fn verses_put_together_say_what_is_left_out() {
+        for own in [false, true] {
+            let mut bench = a_bench();
+            if own {
+                let mut river = song(&bench, RIVER).clone();
+                let second = &mut river.groups[1].slides[0];
+                (second.advance, second.label) = (Some(8.0), Some("Loud".to_owned()));
+                bench.show.put_presentation(RIVER, Arc::new(river));
+            }
+            let together = "[Verse 1]\nOne\nTwo\n\n[Verse 2]\nThree";
+            let planned = plan_on(&bench, &parsed(&["song", "words", "River", together])).expect("planned");
+            let words = planned.words();
+            let Ok(reply) = apply_on(&mut bench, planned, "song") else { panic!("refused") };
+            let left = "Left out from the later one: timing, label. Undo brings it back.";
+            assert_eq!((words.contains(left), reply.text.contains(left)), (own, own), "{words:?} {:?}", reply.text);
+            assert_eq!(song(&bench, RIVER).slide_count(), 2);
+        }
+    }
+
+    /// The slide on screen stays through a verse put in before it, and Next goes on from it; taken
+    /// out of the words, it comes off, though its place has another slide. The plan says both.
+    #[test]
+    fn new_words_leave_the_slide_on_screen_up_wherever_it_now_is() {
+        let words_up = |bench: &Bench| bench.show.live_slide().map(|(_, slide)| slide.texts()[0].1.clone());
+        let on_two = || {
+            let mut bench = a_bench();
+            bench.show.apply(sp_engine::Command::GoTo(sp_engine::SlideRef { presentation: RIVER, slide: 1 }));
+            bench
+        };
+        for (words, next) in [(VERSE_IN_FRONT, "Three"), ("[Chorus]\nTwo\n\n[Verse 2]\nThree", "Three")] {
+            let mut bench = on_two();
+            let planned = plan_on(&bench, &parsed(&["song", "words", "River", words])).expect("planned");
+            assert_eq!(planned.data()["on_screen"], "when_shown", "{words:?}");
+            assert!(apply_on(&mut bench, planned, "song").is_ok());
+            assert_eq!(words_up(&bench).as_deref(), Some("Two"), "{words:?}");
+            bench.show.apply(sp_engine::Command::Next);
+            assert_eq!(words_up(&bench).as_deref(), Some(next), "{words:?}");
+        }
+        let mut bench = on_two();
+        let without = "[Verse 1]\nOne\n\n[Verse 2]\nThree";
+        let planned = plan_on(&bench, &parsed(&["song", "words", "River", without])).expect("planned");
+        assert_eq!(planned.data()["on_screen"], "taken_off");
+        assert!(apply_on(&mut bench, planned, "song").is_ok());
+        assert_eq!(words_up(&bench), None);
+    }
+
+    /// `song words` and `song text` that give the first slide other words are refused while it is
+    /// open in the editor, before anything changes.
+    #[test]
+    fn other_words_for_the_first_slide_are_refused_while_it_is_open_in_the_editor() {
         let why = "Slide 1 of River is open in the editor at the computer, so nothing was changed. Close it there, then try again.";
-        let path = crate::test_folder::folder().join(format!("sp-song-verse-in-front-{}.txt", std::process::id()));
-        std::fs::write(&path, VERSE_IN_FRONT).expect("the file");
+        let path = crate::test_folder::folder().join(format!("sp-song-first-changed-{}.txt", std::process::id()));
+        std::fs::write(&path, FIRST_CHANGED).expect("the file");
         let file = path.to_string_lossy().into_owned();
-        for words in [["song", "words", "River", VERSE_IN_FRONT], ["song", "text", "River", file.as_str()]] {
+        for words in [["song", "words", "River", FIRST_CHANGED], ["song", "text", "River", file.as_str()]] {
             let mut bench = a_bench();
             let early = plan_on(&bench, &parsed(&words)).expect("nothing is open yet");
             bench.state.editing =
@@ -1774,7 +1869,9 @@ mod tests {
             assert!(apply_on(&mut bench, planned, "song").is_ok());
             (bench.state.picked_slides, bench.state.selected_slide)
         };
-        assert_eq!(after(VERSE_IN_FRONT), (vec![at(MORNING, 0)], None));
+        let on = vec![at(RIVER, 1), at(RIVER, 3), at(MORNING, 0)];
+        assert_eq!(after(VERSE_IN_FRONT), (on, Some(at(RIVER, 3))), "the same slides, one further on");
+        assert_eq!(after(FIRST_CHANGED), (vec![at(RIVER, 2), at(MORNING, 0)], Some(at(RIVER, 2))));
         assert_eq!(after(LAST_CHANGED), (vec![at(RIVER, 0), at(MORNING, 0)], None));
     }
 

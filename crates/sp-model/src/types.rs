@@ -1638,57 +1638,6 @@ impl Presentation {
         None
     }
 
-    /// The song rebuilt from its words as text (the song text format: `[Group]` lines, a blank
-    /// line between slides, `--` before a translation), as the Reflow editor makes it. A slide
-    /// at a place the song already had keeps everything but its words: its looks, label,
-    /// notes, template and shapes. A group named as before keeps its colour. The automatic
-    /// arrangement follows the new groups (see [`Presentation::follow_parts_as_text`] for the
-    /// one a song edited as text is given).
-    pub fn reflowed(&self, text: &str) -> Presentation {
-        let parsed = crate::parse_song_text(&self.title, text);
-        let before: Vec<&Slide> = self.slides().map(|(_, slide)| slide).collect();
-        let mut index = 0;
-        let mut groups = parsed.groups;
-        // Each group takes the id of the first group before it of the same name not yet taken,
-        // so arrangements keep their groups when one is added, removed or moved.
-        let mut taken = vec![false; self.groups.len()];
-        for group in &mut groups {
-            if let Some(same) = self.groups.iter().find(|old| old.name == group.name) {
-                group.color = same.color;
-            }
-            if let Some(at) = self.groups.iter().zip(&taken).position(|(old, used)| !used && old.name == group.name) {
-                taken[at] = true;
-                group.id = self.groups[at].id;
-            }
-            for slide in &mut group.slides {
-                if let Some(old) = before.get(index) {
-                    let words = |role: Role| slide.text_for(&role).unwrap_or("").to_owned();
-                    let (primary, translation) = (words(Role::primary()), words(Role::translation()));
-                    let mut kept = (*old).clone();
-                    kept.set_words(&primary, &translation);
-                    if !kept.objects.is_empty() {
-                        *slide = kept;
-                    }
-                }
-                index += 1;
-            }
-        }
-        let mut rebuilt = Presentation {
-            id: self.id,
-            title: self.title.clone(),
-            groups,
-            copyright: self.copyright.clone(),
-            theme: self.theme,
-            arrangements: self.arrangements.clone(),
-            arrangement: self.arrangement,
-            loops: self.loops,
-            transition: self.transition,
-            catalog: self.catalog.clone(),
-        };
-        rebuilt.follow_parts_from(self);
-        rebuilt
-    }
-
     /// A copy with one slide replaced by an edited version of it. Returns `None` if there is no
     /// slide at that position.
     pub fn with_slide(&self, index: usize, slide: Slide) -> Option<Presentation> {
