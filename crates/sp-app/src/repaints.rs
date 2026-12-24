@@ -79,6 +79,9 @@ pub enum Timer {
     Refresh,
     /// The Bible template was changed, and passages are split by it once it rests.
     Template,
+    /// Its last picture came after a rest and is to be followed by one more
+    /// (`surface_setup::Paired`).
+    Second,
 }
 
 impl Timer {
@@ -93,6 +96,7 @@ impl Timer {
             Timer::NotShown => "a window not shown asking for a picture again",
             Timer::Refresh => "the display's next refresh",
             Timer::Template => "a changed Bible template at rest",
+            Timer::Second => "the second picture after a rest",
         }
     }
 }

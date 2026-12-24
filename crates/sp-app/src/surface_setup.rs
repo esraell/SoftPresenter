@@ -1213,6 +1213,87 @@ impl Paced {
     }
 }
 
+/// How long nothing was shown in the window for its next picture to come after a rest.
+const RESTED: Duration = Duration::from_millis(100);
+/// How long after a picture that came after a rest the window is drawn once more.
+const SECOND_AFTER: Duration = Duration::from_millis(33);
+
+/// Has a picture of the operator's window that came after a rest followed by one more, on an Intel
+/// Mac.
+///
+/// There a picture shown by itself each second (a clock, a countdown) could leave the graphics
+/// queue the window shares with the screens standing, so that a slide shown just after it came up
+/// to a second late: on a 2015 iMac 12 of 30 slides, and none of 51 with each such picture shown
+/// twice, 33 ms apart. Why macOS does that isn't known. A key pressed between the two, or within
+/// some 50 ms of the second, wasn't measured, and may still meet it.
+#[derive(Default)]
+pub(crate) struct Paired {
+    /// When a picture was last shown.
+    shown: Option<Instant>,
+    /// When the second one is due, while it is owed.
+    second: Option<Instant>,
+}
+
+impl Paired {
+    /// [`Paired::drawn`], for a drawing whose picture may still be on its way (`waiting`, see
+    /// [`Pictures::waiting`]), as one is that its window's own thread waits for: whether anything
+    /// was shown is known only at the drawing its coming asks for.
+    ///
+    /// Until then all stays as it was. The second is still owed, and still known as the second
+    /// however late it comes; and once it is due no clock asks for it, as each drawing would only
+    /// find that the picture hasn't come and ask for the next at once.
+    pub(crate) fn drawing_done(
+        &mut self,
+        here: bool,
+        shown: bool,
+        waiting: bool,
+        began: Instant,
+        now: Instant,
+    ) -> Option<Instant> {
+        if waiting && !shown {
+            return self.second.filter(|due| *due > now);
+        }
+        self.drawn(here, shown, began, now)
+    }
+
+    /// A drawing of the window that began at `began` is done, and `shown` says whether its picture
+    /// was handed to the window system. Says when the window is to be drawn once more, while that
+    /// is owed. `here` is [`pairs_here`].
+    ///
+    /// The second is known by being owed, not by the time since the first: where a drawing takes
+    /// longer than [`RESTED`], each would else ask for another without end. It is tried once, so a
+    /// window that was covered meanwhile isn't drawn again and again.
+    pub(crate) fn drawn(&mut self, here: bool, shown: bool, began: Instant, now: Instant) -> Option<Instant> {
+        if !here {
+            return None;
+        }
+        match self.second {
+            Some(due) if began >= due || (shown && now >= due) => self.second = None,
+            Some(_) => {}
+            None => {
+                let rested = self.shown.is_none_or(|last| now.saturating_duration_since(last) > RESTED);
+                self.second = (shown && rested).then(|| now + SECOND_AFTER);
+            }
+        }
+        if shown {
+            self.shown = Some(now);
+        }
+        self.second
+    }
+}
+
+/// Whether the operator's window's pictures are [`Paired`]: on an Intel Mac.
+///
+/// Testing aid: SOFTPRESENTER_LONE_PICTURE=1 leaves a picture after a rest alone there too.
+pub(crate) fn pairs_here() -> bool {
+    static HERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HERE.get_or_init(|| pairs_on(INTEL_MAC, crate::testing_aids::var("SOFTPRESENTER_LONE_PICTURE").as_deref()))
+}
+
+fn pairs_on(intel_mac: bool, lone_picture: Option<&str>) -> bool {
+    intel_mac && lone_picture.is_none_or(|asked| asked.trim() != "1")
+}
+
 fn present_mode_on(wayland: bool, offered: &[wgpu::PresentMode]) -> wgpu::PresentMode {
     if wayland && offered.contains(&wgpu::PresentMode::Mailbox) {
         wgpu::PresentMode::Mailbox
@@ -2108,6 +2189,120 @@ mod tests {
         assert_eq!(paced.wait(ms(501), || None), Some(ms(520)));
         assert_eq!(paced.wait(ms(3000), || Some(100_000)), None);
         assert_eq!(paced.wait(ms(3001), || None), Some(ms(3010)), "on another display now");
+    }
+
+    /// A picture after a rest is followed by one more 33 ms later, and that one by none, each time;
+    /// pictures that come without a rest by none.
+    #[test]
+    fn a_picture_after_a_rest_is_followed_by_one_more_and_no_third() {
+        let start = Instant::now();
+        let ms = |ms: u64| start + Duration::from_millis(ms);
+        let mut paired = Paired::default();
+        for second in [0, 1000, 2000] {
+            assert_eq!(paired.drawn(true, true, ms(second), ms(second + 3)), Some(ms(second + 36)));
+            assert_eq!(paired.drawn(true, true, ms(second + 36), ms(second + 39)), None, "no third");
+        }
+        // A video in the preview, 30 pictures a second: only its first came after a rest.
+        assert_eq!(paired.drawn(true, true, ms(3000), ms(3000)), Some(ms(3033)));
+        for picture in 1..30 {
+            assert_eq!(paired.drawn(true, true, ms(3000 + 34 * picture), ms(3000 + 34 * picture)), None);
+        }
+    }
+
+    /// The second is kept through a drawing in between, whether that shows a picture or not.
+    #[test]
+    fn a_drawing_in_between_leaves_the_second_picture_owed() {
+        let start = Instant::now();
+        let ms = |ms: u64| start + Duration::from_millis(ms);
+        for shown in [true, false] {
+            let mut paired = Paired::default();
+            assert_eq!(paired.drawn(true, true, ms(0), ms(0)), Some(ms(33)));
+            assert_eq!(paired.drawn(true, shown, ms(16), ms(17)), Some(ms(33)));
+            assert_eq!(paired.drawn(true, true, ms(33), ms(35)), None);
+        }
+        // One that showed nothing, begun before the second was due and done after.
+        let mut paired = Paired::default();
+        paired.drawn(true, true, ms(0), ms(0));
+        assert_eq!(paired.drawn(true, false, ms(30), ms(40)), Some(ms(33)));
+    }
+
+    /// Only a picture really shown is followed by another, and a second that can't be shown (the
+    /// window was covered) isn't tried time after time.
+    #[test]
+    fn a_drawing_that_shows_nothing_owes_nothing() {
+        let start = Instant::now();
+        let ms = |ms: u64| start + Duration::from_millis(ms);
+        let mut paired = Paired::default();
+        assert_eq!(paired.drawn(true, false, ms(0), ms(1)), None);
+        assert_eq!(paired.drawn(true, true, ms(1000), ms(1001)), Some(ms(1034)));
+        assert_eq!(paired.drawn(true, false, ms(1034), ms(1035)), None);
+        assert_eq!(paired.drawn(true, false, ms(2000), ms(2001)), None);
+    }
+
+    /// Where each drawing takes longer than a rest, the second still asks for no third.
+    #[test]
+    fn a_slow_computers_second_picture_is_not_taken_for_a_first() {
+        let start = Instant::now();
+        let ms = |ms: u64| start + Duration::from_millis(ms);
+        let mut paired = Paired::default();
+        let due = paired.drawn(true, true, ms(0), ms(250));
+        assert_eq!(due, Some(ms(283)));
+        assert_eq!(paired.drawn(true, true, ms(283), ms(533)), None);
+    }
+
+    /// A picture that comes late from the window's own thread, first or second, is one of the two
+    /// all the same: the 33 ms count from when the first was shown, the second is the second
+    /// however late it is, and no clock asks for it while it is on its way.
+    #[test]
+    fn a_picture_that_comes_late_from_the_windows_thread_is_still_the_first_or_the_second() {
+        let start = Instant::now();
+        let ms = |ms: u64| start + Duration::from_millis(ms);
+        let (mut pictures, let_come, told) = on_a_thread();
+        let come = || {
+            let_come.send(()).unwrap();
+            told.recv_timeout(TOLD_WITHIN).expect("told that the picture has come");
+        };
+        let mut paired = Paired::default();
+        // A drawing begun and done then: whether it showed a picture, and when the next is due.
+        let mut draw = |began: u64, done: u64| {
+            let shown = matches!(pictures.take(Instant::now()), Next::Came(_));
+            (shown, paired.drawing_done(true, shown, pictures.waiting(), ms(began), ms(done)))
+        };
+        let_come.send(()).unwrap();
+        assert_eq!(draw(0, 3), (true, Some(ms(36))), "the window's very first");
+        // The second hasn't come: it is asked for by no clock, whatever else has the window drawn.
+        assert_eq!(draw(36, 86), (false, None));
+        assert_eq!(draw(120, 121), (false, None));
+        come();
+        assert_eq!(draw(400, 401), (true, None), "no third, though it came after more than a rest");
+        // The first after a rest is late: nothing is owed until it is shown.
+        assert_eq!(draw(1000, 1050), (false, None));
+        come();
+        assert_eq!(draw(1200, 1203), (true, Some(ms(1236))));
+        // A drawing in between finds none: the second stays owed, until its time by the clock.
+        assert_eq!(draw(1210, 1220), (false, Some(ms(1236))));
+        assert_eq!(draw(1230, 1240), (false, None));
+        come();
+        assert_eq!(draw(1250, 1252), (true, None), "the second");
+        // The next rest has its two again.
+        assert_eq!(draw(2000, 2050), (false, None));
+        come();
+        assert_eq!(draw(2060, 2063), (true, Some(ms(2096))));
+    }
+
+    /// No other computer's window is drawn once more, nor an Intel Mac's with the testing aid.
+    #[test]
+    fn only_an_intel_macs_window_is_drawn_once_more() {
+        assert!(pairs_on(true, None) && pairs_on(true, Some("0")));
+        assert!(!pairs_on(true, Some("1")));
+        assert!(!pairs_on(false, None) && !pairs_on(false, Some("0")));
+        assert_eq!(pairs_here(), INTEL_MAC);
+        let start = Instant::now();
+        let mut paired = Paired::default();
+        for second in 0..5 {
+            let now = start + Duration::from_secs(second);
+            assert_eq!(paired.drawn(false, true, now, now), None);
+        }
     }
 
     fn listed<'a>(name: &'a str, backend: wgpu::Backend, kind: wgpu::DeviceType, draws: bool) -> Listed<'a> {
