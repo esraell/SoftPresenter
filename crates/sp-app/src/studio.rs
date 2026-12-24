@@ -5349,9 +5349,10 @@ fn rename_in_row(
     }
 }
 
-/// A search field and the songs whose titles have what is typed in them, to choose one (to
-/// fill a placeholder). Returns the song clicked, by its place among the songs.
-pub fn song_picker(ui: &mut egui::Ui, show: &Show, state: &HomeState) -> Option<usize> {
+/// A search field and the songs it finds, as the find box does (`song_search`), to choose one
+/// (to fill a placeholder); with nothing typed, the first songs there are. Returns the song
+/// clicked, by its place among the songs.
+pub fn song_picker(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) -> Option<usize> {
     let id = ui.make_persistent_id("song picker");
     let mut typed = ui.data_mut(|data| data.get_temp::<String>(id)).unwrap_or_default();
     let field = ui.add(
@@ -5362,55 +5363,68 @@ pub fn song_picker(ui: &mut egui::Ui, show: &Show, state: &HomeState) -> Option<
     if typed.is_empty() && !field.has_focus() {
         field.request_focus();
     }
-    let wanted = typed.trim().to_lowercase();
-    ui.data_mut(|data| data.insert_temp(id, typed));
-    let hidden = state.hidden_slots();
-    let mut picked = None;
-    let filter = crate::home::TitleFilter::new(&wanted);
-    // A number typed finds the songs of that number first, as every song search does.
-    let number = crate::home::NumberTyped::new(&wanted);
-    let titles = show.presentations();
-    let candidates = (0..titles.len())
-        .filter(|index| {
-            !hidden.contains(index) && !state.removed_songs.contains(index) && state.song_keys.get(*index).is_some()
-        })
-        .filter(|index| {
-            let title = &titles[*index].title;
-            wanted.is_empty()
-                || filter.matches(title)
-                || number.as_ref().is_some_and(|number| number.place(title, false).is_some())
-        });
-    // At most 40 are listed: without a number, the first 40 found are enough.
-    let found: Vec<usize> = match &number {
-        Some(number) => {
-            let mut found: Vec<usize> = candidates.collect();
-            crate::home::NumberTyped::order(&mut found, |index| number.place(&titles[*index].title, false));
-            found
+    let (epoch, hidden) = (state.lists.songs.epoch(), state.hidden_slots());
+    let picker = &mut state.song_picker;
+    let picking = picker.waiting && crate::song_search::picking(ui.ctx(), picker.place);
+    let removed = &state.removed_songs;
+    let wanted = typed.trim();
+    let found = picker.finder.rows(wanted, epoch, show, hidden, removed, None, &state.song_keys, ui.ctx());
+    let failed = found.is_err();
+    picker.waiting = false;
+    match found {
+        Ok(_) if wanted.is_empty() => {
+            let songs = 0..show.presentations().len().min(state.song_keys.len());
+            let offered = songs.filter(|at| !hidden.contains(at) && !removed.contains(at));
+            picker.found = offered.take(crate::home::SongPicker::LISTED).map(|at| (at, 0, None)).collect();
         }
-        None => candidates.take(40).collect(),
-    };
-    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-        let mut shown = 0;
-        for index in found {
-            let song = &titles[index];
+        Ok(Some(rows)) if !picking => picker.found = rows.to_vec(),
+        // The songs there were stay until the newest are there, and under a press.
+        Ok(_) => {
+            picker.waiting = true;
+            if picking && !ui.input(|input| input.pointer.primary_down()) {
+                ui.ctx().request_repaint();
+            }
+        }
+        Err(_) => picker.found.clear(),
+    }
+    let waiting = picker.waiting;
+    ui.data_mut(|data| data.insert_temp(id, typed));
+    let mut picked = None;
+    let list = egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+        for (index, _, line) in &state.song_picker.found {
+            let Some(song) = show.presentations().get(*index).filter(|_| !state.removed_songs.contains(index)) else {
+                continue;
+            };
             // A song the playlist in front has already says so, at its right.
             let mut button = egui::Button::new(song.title.as_str()).frame(false);
-            let key = state.song_keys.get(index).cloned().unwrap_or_default();
+            let key = state.song_keys.get(*index).cloned().unwrap_or_default();
             if state.services.place_of(state.services.front_at(), &crate::service::Item::song(key, "")).is_some() {
                 button = button.shortcut_text(t("left.song_picker.in_playlist", "In this playlist"));
             }
-            if ui.add(button).clicked() {
-                picked = Some(index);
+            let mut clicked = ui.add(button).clicked();
+            // The line of its words found, or its first: a click on it is one on the song.
+            let line = line.as_deref().unwrap_or_else(|| crate::song_search::first_line(song)).trim();
+            if !line.is_empty() {
+                let line = egui::RichText::new(line).size(11.5).color(TEXT_DIM);
+                let line = egui::Label::new(line).truncate().selectable(false).sense(Sense::click());
+                clicked |= ui.add(line).no_hint().clicked();
             }
-            shown += 1;
-            if shown == 40 {
-                break;
+            if clicked {
+                picked = Some(*index);
             }
         }
-        if shown == 0 {
-            ui.label(egui::RichText::new(t("left.song_picker.none", "Nothing has that in its title.")).color(TEXT_DIM));
+        if state.song_picker.found.is_empty() {
+            let nothing = if failed {
+                t("find.failed.library", "Couldn't search the library")
+            } else if waiting {
+                t("find.looking.library", "Looking in the library\u{2026}")
+            } else {
+                t("find.nothing", "Nothing found")
+            };
+            ui.label(egui::RichText::new(nothing).color(TEXT_DIM));
         }
     });
+    state.song_picker.place = Some(list.inner_rect);
     if picked.is_some() {
         ui.data_mut(|data| data.remove::<String>(id));
     }
@@ -5601,11 +5615,9 @@ fn no_slide_on() -> &'static str {
 
 /// The part of a playlist item's menu that is about its place in the playlist: filling a
 /// placeholder, renaming a header or a placeholder, moving it up or down, taking it out.
-fn item_moves(ui: &mut egui::Ui, show: &Show, state: &HomeState, index: usize, ask: &mut Option<ItemAsk>) {
+fn item_moves(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, index: usize, ask: &mut Option<ItemAsk>) {
     use crate::service::Item;
-    let items = &state.services.front().items;
-    let item = items.get(index);
-    if matches!(item, Some(Item::Placeholder { .. })) {
+    if matches!(state.services.front().items.get(index), Some(Item::Placeholder { .. })) {
         ui.menu_button(t("left.item.fill", "Fill from the Library"), |ui| {
             if let Some(song) = song_picker(ui, show, state) {
                 *ask = Some(ItemAsk::Fill(index, song));
@@ -5613,6 +5625,8 @@ fn item_moves(ui: &mut egui::Ui, show: &Show, state: &HomeState, index: usize, a
             }
         });
     }
+    let items = &state.services.front().items;
+    let item = items.get(index);
     if matches!(item, Some(Item::Passage(_))) {
         if ui
             .button(t("left.item.open_bible", "Open on the Bible Page"))
@@ -10413,7 +10427,7 @@ pub mod tests {
         // The picker (A Presentation, Fill from the Library) marks Two, which the playlist has.
         let ctx = styled();
         let output = drawn(&ctx, vec![], |ui| {
-            song_picker(ui, &show, &state);
+            song_picker(ui, &show, &mut state);
         });
         let mut said = Vec::new();
         fn words(shape: &egui::Shape, into: &mut Vec<String>) {
@@ -10443,6 +10457,47 @@ pub mod tests {
         assert_eq!(state.services.front().items[2], Item::song("three", "Three"));
         assert_eq!((state.services.chosen, commands), (Some(2), vec![Command::Select(2)]));
         assert!(state.notices.newest().is_none());
+    }
+
+    /// The picker searches as the find box does, on a thread of its own: the songs there were stay
+    /// until the newest come, and a press takes the song it was made on.
+    #[test]
+    fn the_song_picker_finds_songs_by_their_words_and_keeps_its_rows_under_a_press() {
+        let songs = [("One", "Alpha\n"), ("Two", "The river of\nthe morning\n"), ("Morning river", "Omega\n")];
+        let show =
+            Show::new(songs.iter().map(|(title, words)| Arc::new(sp_model::parse_song_text(title, words))).collect());
+        let mut state =
+            HomeState { song_keys: ["one", "two", "three"].map(str::to_owned).to_vec(), ..HomeState::default() };
+        let ctx = styled();
+        let mut picked = None;
+        let mut frame = |state: &mut HomeState, typed: &str, events: Vec<Event>| {
+            let output = drawn(&ctx, events, |ui| {
+                let id = ui.make_persistent_id("song picker");
+                ui.data_mut(|data| data.insert_temp(id, typed.to_owned()));
+                picked = song_picker(ui, &show, state);
+            });
+            output.drop_without_applying_deltas();
+            picked
+        };
+        frame(&mut state, "", vec![]);
+        assert_eq!(state.song_picker.found, [(0, 0, None), (1, 0, None), (2, 0, None)]);
+        // Typed: looked for on the picker's thread, the songs there were still listed.
+        let mut answer = state.song_picker.finder.hold_worker();
+        frame(&mut state, "river morning", vec![]);
+        assert!(state.song_picker.waiting && state.song_picker.found.len() == 3);
+        // Pressed on the first song; the answer comes before the button is let go.
+        let at = state.song_picker.place.expect("drawn").left_top() + vec2(8.0, 8.0);
+        let [moved, down, up, _] = click_frames(at, PointerButton::Primary);
+        frame(&mut state, "river morning", moved);
+        frame(&mut state, "river morning", down);
+        answer();
+        frame(&mut state, "river morning", vec![]);
+        assert_eq!(state.song_picker.found.len(), 3, "the songs stay under the press");
+        assert_eq!(frame(&mut state, "river morning", up), Some(0), "the song pressed");
+        // Then the best first, each once, the other with the line that was found.
+        frame(&mut state, "river morning", vec![]);
+        assert_eq!(state.song_picker.found, [(2, 0, None), (1, 0, Some("The river of".to_owned()))]);
+        assert!(!state.song_picker.waiting);
     }
 
     #[test]

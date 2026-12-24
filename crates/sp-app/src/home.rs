@@ -621,6 +621,8 @@ pub struct HomeState {
     /// picked out with the arrow keys.
     pub library_search: Option<(String, usize)>,
     pub song_finder: SongFinder,
+    /// The picker of one song (Add to playlist, Fill from the Library, Real song).
+    pub song_picker: SongPicker,
     /// The song list in the left column, through its Filter.
     pub song_lists: ListFinder,
     pub find_results: FindResults,
@@ -2829,7 +2831,8 @@ impl Default for HomeState {
             backdrop_small: None,
             backdrop_texture: None,
             library_search: None,
-            song_finder: SongFinder { words: Arc::clone(&song_words), ..SongFinder::default() },
+            song_finder: SongFinder::new("find library songs", SONGS_LISTED, Arc::clone(&song_words)),
+            song_picker: SongPicker::new(Arc::clone(&song_words)),
             song_lists: ListFinder::new(song_words),
             find_results: FindResults::default(),
             find_return: None,
@@ -8295,8 +8298,8 @@ struct Snapshot {
     library: Arc<SearchLibrary>,
 }
 
-/// The library's part of the find box, with a snapshot shared by searches in the same epoch
-/// with the same library in front.
+/// The find box's search of the library, and the song picker's, with a snapshot shared by
+/// searches in the same epoch with the same library in front.
 pub struct SongFinder {
     /// Searches by the snapshot they look in, and the words.
     asker: crate::find::Asker<(u64, String), SongMatches>,
@@ -8305,22 +8308,40 @@ pub struct SongFinder {
     snapshots: u64,
     /// The songs' words, kept ready from one search to the next.
     words: Arc<SongWords>,
+    /// The most songs one search lists.
+    limit: usize,
 }
 
-impl Default for SongFinder {
-    fn default() -> Self {
-        Self {
-            asker: crate::find::Asker::new("find library songs"),
-            library: None,
-            snapshots: 0,
-            words: Arc::default(),
-        }
+impl SongFinder {
+    /// One whose thread is named `name`.
+    fn new(name: &'static str, limit: usize, words: Arc<SongWords>) -> Self {
+        Self { asker: crate::find::Asker::new(name), library: None, snapshots: 0, words, limit }
+    }
+}
+
+/// The song picker: its search, and the songs it lists, which stay until the next ones come.
+pub struct SongPicker {
+    pub finder: SongFinder,
+    pub found: SongMatches,
+    /// The songs for what is typed now are still looked for.
+    pub waiting: bool,
+    /// Where its songs were drawn last.
+    pub place: Option<Rect>,
+}
+
+impl SongPicker {
+    /// The most songs it lists.
+    pub const LISTED: usize = 40;
+
+    fn new(words: Arc<SongWords>) -> SongPicker {
+        let finder = SongFinder::new("pick library songs", Self::LISTED, words);
+        SongPicker { finder, found: Vec::new(), waiting: false, place: None }
     }
 }
 
 impl SongFinder {
     #[allow(clippy::too_many_arguments)]
-    fn rows(
+    pub fn rows(
         &mut self,
         typed: &str,
         epoch: u64,
@@ -8361,15 +8382,22 @@ impl SongFinder {
         let current = |asked: &(u64, String)| asked.0 == *number && asked.1 == typed;
         let ask = || {
             let (library, words) = (Arc::clone(library), Arc::clone(&self.words));
-            let query = typed.to_owned();
+            let (query, limit) = (typed.to_owned(), self.limit);
             let work = move || {
                 let listed = |index| !library.excluded.contains(&index);
                 let in_front = |index| library.front.contains(&index);
-                words.search(&library.songs, listed, in_front, &query, SONGS_LISTED)
+                words.search(&library.songs, listed, in_front, &query, limit)
             };
             ((*number, typed.to_owned()), Box::new(work) as crate::find::Work<SongMatches>)
         };
         self.asker.answer(current, ask, wake).map(|rows| rows.map(|rows| rows.as_slice()))
+    }
+
+    /// Its searches wait until the test has them made.
+    #[cfg(test)]
+    pub fn hold_worker(&mut self) -> impl FnMut() + use<> {
+        let mut reply = self.asker.hold_worker();
+        move || reply(None)
     }
 }
 
@@ -25673,7 +25701,7 @@ mod tests {
         };
         let ctx = egui::Context::default();
         let hidden = [usize::MAX; 7];
-        let mut finder = SongFinder::default();
+        let mut finder = SongFinder::new("find library songs", SONGS_LISTED, Arc::default());
         let mut rows = |front: Option<&crate::libraries::Library>| {
             let rows = finder.rows("105", 1, &show, hidden, &[], front, &keys, &ctx).unwrap().unwrap();
             rows.iter().map(|(at, _, _)| *at).collect::<Vec<_>>()
@@ -25704,7 +25732,7 @@ mod tests {
             .to_vec(),
         );
         let ctx = egui::Context::default();
-        let mut finder = SongFinder::default();
+        let mut finder = SongFinder::new("find library songs", SONGS_LISTED, Arc::default());
         let hidden = [4; 7];
         let mut rows = |query| finder.rows(query, 1, &show, hidden, &[5], None, &[], &ctx).unwrap().unwrap().to_vec();
         assert_eq!(rows("LIGHT"), [(1, 0, None), (0, 0, Some("First light at dawn".to_owned()))]);
@@ -25725,7 +25753,7 @@ mod tests {
         assert_eq!(show.presentations()[0].slide_count(), 4);
         let ctx = egui::Context::default();
         let hidden = [usize::MAX; 7];
-        let mut finder = SongFinder::default();
+        let mut finder = SongFinder::new("find library songs", SONGS_LISTED, Arc::default());
         finder.asker.use_worker();
         SONGS_EXAMINED.with(|examined| examined.set(0));
         assert!(search_songs(show.presentations(), |_| true, |_| false, "q").is_empty());
