@@ -3349,6 +3349,44 @@ pub(crate) fn numbered(names: &[String]) -> String {
     names.iter().enumerate().map(|(at, name)| format!("{:>3}. {name}", at + 1)).collect::<Vec<_>>().join("\n")
 }
 
+/// What `songs` says of the songs `listed` (each one's place in the show, and its title).
+/// `waiting` says whether one is changed outside the app: it asks the disk, so it is asked once
+/// for each song.
+fn songs_reply(
+    listed: &[(usize, String)],
+    songs: &[Arc<sp_model::Presentation>],
+    waiting: impl FnMut(usize) -> bool,
+) -> Reply {
+    let waiting: Vec<bool> = listed.iter().map(|(at, _)| *at).map(waiting).collect();
+    let names: Vec<String> = listed
+        .iter()
+        .zip(&waiting)
+        .map(
+            |((_, title), waiting)| {
+                if *waiting { format!("{title} (changed outside SoftPresenter)") } else { title.clone() }
+            },
+        )
+        .collect();
+    // As data, each song has its place in this list and its stable id: what `go`, `slides` and
+    // `slide` take in place of the title, and what a playlist item's `id` is.
+    let data: Vec<serde_json::Value> = listed
+        .iter()
+        .zip(&waiting)
+        .enumerate()
+        .map(|(place, ((at, title), waiting))| {
+            let song = songs.get(*at);
+            serde_json::json!({
+                "number": place + 1,
+                "title": title,
+                "id": song.map(|song| song.id),
+                "rev": song.map(revs::song_rev),
+                "changed_outside": waiting,
+            })
+        })
+        .collect();
+    Reply::with(numbered(&names), serde_json::json!(data))
+}
+
 /// Words joined back up, for names with spaces typed without quotes.
 fn rest(args: &[String], from: usize) -> String {
     args.get(from..).map(|words| words.join(" ")).unwrap_or_default()
@@ -4768,32 +4806,7 @@ impl crate::App {
                     .as_ref()
                     .is_some_and(|r| r.home_state.notices.asks_about(crate::outside::Waiting::Song(at)))
         };
-        let listed = self.listed_songs();
-        let names: Vec<String> = listed
-            .iter()
-            .map(
-                |(at, title)| {
-                    if waiting(*at) { format!("{title} (changed outside SoftPresenter)") } else { title.clone() }
-                },
-            )
-            .collect();
-        // As data, each song has its place in this list and its stable id: what `go`, `slides` and
-        // `slide` take in place of the title, and what a playlist item's `id` is.
-        let data: Vec<serde_json::Value> = listed
-            .iter()
-            .enumerate()
-            .map(|(place, (at, title))| {
-                let song = self.show.presentations().get(*at);
-                serde_json::json!({
-                    "number": place + 1,
-                    "title": title,
-                    "id": song.map(|song| song.id),
-                    "rev": song.map(revs::song_rev),
-                    "changed_outside": waiting(*at),
-                })
-            })
-            .collect();
-        Reply::with(numbered(&names), serde_json::json!(data))
+        songs_reply(&self.listed_songs(), self.show.presentations(), waiting)
     }
 
     /// `themes --ids` and `themes --rev`: the names, and each theme's number, id and revision
@@ -6705,6 +6718,38 @@ pub(crate) fn setting_value(field: &serde_json::Value, key: &str, typed: &str) -
 
 #[cfg(test)]
 mod tests {
+    /// `songs` asks the disk about each song's file once, and marks the one that changed in its
+    /// words and in its data.
+    #[test]
+    fn songs_looks_at_each_songs_file_once() {
+        use std::sync::Arc;
+
+        let songs: Vec<Arc<sp_model::Presentation>> = ["River", "A passage", "Harbour"]
+            .into_iter()
+            .map(|title| Arc::new(sp_model::parse_song_text(title, "[Verse 1]\nWords")))
+            .collect();
+        // The second place holds a passage, which isn't listed.
+        let listed = [(0, "River".to_owned()), (2, "Harbour".to_owned())];
+        let mut asked = Vec::new();
+        let reply = super::songs_reply(&listed, &songs, |at| {
+            asked.push(at);
+            at == 2
+        });
+        assert_eq!(asked, [0, 2]);
+        assert!(reply.ok);
+        assert_eq!(reply.text, "  1. River\n  2. Harbour (changed outside SoftPresenter)");
+        let song = |number: usize, at: usize, changed: bool| {
+            serde_json::json!({
+                "number": number,
+                "title": songs[at].title,
+                "id": songs[at].id,
+                "rev": super::song_rev(&songs[at]),
+                "changed_outside": changed,
+            })
+        };
+        assert_eq!(reply.data, serde_json::json!([song(1, 0, false), song(2, 2, true)]));
+    }
+
     #[test]
     fn media_show_reports_a_camera_open_failure() {
         use super::{Reply, capture_show_reply};
