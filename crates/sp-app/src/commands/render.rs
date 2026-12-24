@@ -1596,7 +1596,10 @@ pub const SECTIONS: &[Section] = &[
             line(
                 "keys set KEY ACTION",
                 &["keys.set"],
-                &["what a key does: keys set esc clear_slide (keys lists the keys", "and the actions)"],
+                &[
+                    "what a key does: keys set esc clear_slide, stage_layout NAME",
+                    "or run_macro NAME (keys lists the keys and the actions)",
+                ],
             ),
             line(
                 "keys add KEY | keys remove KEY",

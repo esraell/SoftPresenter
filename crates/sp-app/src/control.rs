@@ -3252,8 +3252,8 @@ Screens and settings
                                start_at_login=on|off (the computer opens SoftPresenter when
                                someone signs in; at the computer only)
   keys                         every show key and what it does, the key layout and the click
-  keys set KEY ACTION          what a key does: keys set esc clear_slide (keys lists the keys
-                               and the actions)
+  keys set KEY ACTION          what a key does: keys set esc clear_slide, stage_layout NAME
+                               or run_macro NAME (keys lists the keys and the actions)
   keys add KEY | keys remove KEY    a key into the list, doing nothing until set | a key added,
                                out of it
   keys reset                   every key back to the layout's, and the keys added out
