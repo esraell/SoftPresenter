@@ -213,6 +213,15 @@ fn fits(spec: &Spec, rest: &[String]) -> bool {
     }
 }
 
+/// Where, among the words after `bible`, the option is that makes it more than looking a passage up
+/// or showing it. Of the options `--show` alone, and `--expect MARK` with it (it can only refuse),
+/// leave the passage out of every playlist. The word after `--expect` is weighed as any other, so no
+/// option hides there.
+pub(super) fn bible_keeps(rest: &[String]) -> Option<usize> {
+    let shows = rest.iter().any(|w| w == "--show");
+    rest.iter().position(|w| w.starts_with("--") && w != "--show" && !(shows && w == "--expect"))
+}
+
 /// Which of the rows that share their words these are, read as the handler reads them; `None`
 /// for a shape none of them is. `rest` is the words after the shared ones in lower case, `typed`
 /// the same as typed.
@@ -280,8 +289,7 @@ fn tell_apart(group: &[&'static Spec], rest: &[String], typed: &[String]) -> Opt
         // A key's picture is a file on the computer, wherever in the words it is named.
         "deck set" => either(rest.iter().any(|w| w.starts_with("--picture")), "deck.set-picture", "deck.set"),
         "deck clear" => either(rest.is_empty(), "deck.clear-all", "deck.clear"),
-        // Of the options, `--show` alone leaves the passage out of every playlist.
-        "bible" => either(rest.iter().any(|w| w.starts_with("--") && w != "--show"), "bible.add", "bible"),
+        "bible" => either(bible_keeps(rest).is_some(), "bible.add", "bible"),
         "bible rows" => either(rest.is_empty(), "bible.rows", "bible.rows-set"),
         "bible options" => either(rest.is_empty(), "bible.options", "bible.options-set"),
         "bible view" => either(rest.is_empty(), "bible.view", "bible.view-set"),
@@ -616,6 +624,10 @@ pub(crate) mod tests {
             ("song reload all the", "song.reload"),
             ("bible install ASV --name x", "bible.install-file"),
             ("bible John 3:16 --show", "bible"),
+            ("bible John 3:16 --show --expect PSA.22.1-22.6/syn:synodal/verse", "bible"),
+            ("bible John 3:16 --expect PSA.22.1-22.6/syn:synodal/verse", "bible.add"),
+            ("bible John 3:16 --show --expect --add", "bible.add"),
+            ("bible John 3:16 --show --expect PSA.22.1-22.6/syn:synodal/verse --add", "bible.add"),
             ("bible John 3:16 --foo", "bible.add"),
             ("media-playlist follow Loop /Users", "media-playlist.follow"),
             ("slide web Amazing 2 NONE", "slide.web-off"),

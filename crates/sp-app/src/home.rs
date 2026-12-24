@@ -1962,6 +1962,41 @@ impl BiblePage {
         Ok(Typed { range, title, saved, name, rows })
     }
 
+    /// What a reference typed is read as now, in one word: the verses (book, chapters and verses,
+    /// numbered as the first translation numbers them), each translation with its numbering
+    /// (`:-` after one whose words go in no box), and the options that change what a slide says.
+    /// `bible text` gives it, and `bible REFERENCE --show --expect MARK` puts the passage up only
+    /// while it is still the same: the same words typed are read as another psalm once the
+    /// language last typed at the computer or the translations have changed. It is only ever
+    /// compared, never read back, and holds no `=` and no `--` a command could take for its own.
+    pub fn mark(&mut self, typed: &str) -> Result<String, String> {
+        // Its title, not `range`, whose last verse may only say "to the end".
+        let Typed { title, saved, rows, .. } = self.typed(typed)?;
+        let sp_bible::Range { start, end } = sp_bible::parse_reference_in(&title, &rows[0].bible.info.language)?;
+        let bibles: Vec<String> = rows
+            .iter()
+            .map(|row| {
+                let info = &row.bible.info;
+                let shown = if row.verse.is_some() { "" } else { ":-" };
+                format!("{}:{}{shown}", info.id, info.numbering.name())
+            })
+            .collect();
+        let on = |on: bool, word: &'static str| if on { word } else { "" };
+        Ok(format!(
+            "{}.{}.{}-{}.{}/{}/{}{}{}{}",
+            sp_bible::BOOKS[start.book].code,
+            start.chapter,
+            start.verse,
+            end.chapter,
+            end.verse,
+            bibles.join(","),
+            on(saved.show_verse_numbers, "numbers,"),
+            on(saved.break_on_new_verse, "breaks,"),
+            on(saved.display_translation, "names,"),
+            saved.reference_style,
+        ))
+    }
+
     /// The passage a command puts on screen, made as the page makes one looked up (with a slide a
     /// verse, its whole chapter), leaving the page as it is: its first verse, in one of the
     /// commands' two places, never one in use (`in_use`: on screen, or open in the editor), and
@@ -2589,27 +2624,18 @@ impl BiblePage {
             && let Some(reference) = reference
         {
             let book = sp_bible::book_name(reference.range.start.book, &languages[reader]);
-            let count = |n| crate::i18n::count(u64::from(n));
             match crate::bible::hold_reference(reference.range, from, &in_use) {
                 HeldReference::Valid(_) => None,
                 HeldReference::Shortened { range, chapter, verses } => {
                     if !quiet {
-                        message = Some(tf(
-                            "biblepage.lookup.verse_limit",
-                            "{book} {chapter} has {verses} verses.",
-                            &[("book", book), ("chapter", &count(chapter)), ("verses", &count(verses))],
-                        ));
+                        message = Some(crate::bible::verse_limit(book, chapter, verses));
                     }
                     Some(range)
                 }
                 HeldReference::MissingChapter { chapters } => {
                     if !quiet {
                         self.pending = None;
-                        self.message = Some(tf(
-                            "biblepage.lookup.chapter_limit",
-                            "{book} has {chapters} chapters.",
-                            &[("book", book), ("chapters", &count(chapters))],
-                        ));
+                        self.message = Some(crate::bible::chapter_limit(book, chapters));
                     }
                     return;
                 }
@@ -2850,6 +2876,19 @@ pub fn a_bible_slide_is_open(remote: bool) -> String {
         t(
             "remote.refused.passage_editing",
             "A Bible slide is open in the Edit view at the computer; try again once the Edit view is closed.",
+        )
+        .to_owned()
+    })
+}
+
+/// Why a passage looked up isn't put on screen any more (`bible … --show --expect MARK`), in words
+/// for a page (in the app's language) or for the command line.
+pub fn the_passage_reads_otherwise(remote: bool) -> String {
+    use crate::i18n::{Language, current, with_language};
+    with_language(if remote { current() } else { Language::English }, || {
+        t(
+            "remote.refused.passage_changed",
+            "The Bible page at the computer has changed, so nothing was put on screen. Check the passage, then show it again.",
         )
         .to_owned()
     })
@@ -14330,6 +14369,82 @@ mod tests {
         let at = page.shelf.position(&format!("test{language}")).unwrap();
         page.rows = vec![BibleRow { bible: Some(at), verse: Some(sp_model::Role::primary()), reference: None }];
         page
+    }
+
+    /// "Псалом 22" is Russian and Ukrainian alike, so what it names goes by the language last
+    /// typed at the computer: the mark of what was found then tells the two psalms apart, and
+    /// changes with nothing that leaves the passage as it was.
+    #[test]
+    fn a_passages_mark_changes_with_what_the_words_are_read_as_and_with_nothing_else() {
+        crate::i18n::with_language(crate::i18n::Language::Russian, || {
+            let mut page = page_with_one_bible_in("uk");
+            let syn = page.shelf.position("syn").expect("shipped");
+            page.rows[0].verse = Some(sp_model::Role::translation());
+            page.rows.insert(0, BibleRow { bible: Some(syn), verse: Some(sp_model::Role::primary()), reference: None });
+            let title = |page: &mut BiblePage| page.passage_typed("Псалом 22").expect("made").0.title;
+            assert!(title(&mut page).contains(" 22:1-"), "the Synodal's 22nd: {}", title(&mut page));
+            let found = page.mark("Псалом 22").expect("a mark");
+            assert!(found.starts_with("PSA.22.1-22.6/syn:synodal,testuk:english/"), "{found}");
+            assert!(!found.contains(['=', ' ']) && !found.contains("--"), "{found}");
+            // The same verses, however they are named; and something else looked up in Russian.
+            assert_eq!(page.mark("Псалом 22:1-6").as_ref(), Ok(&found));
+            assert_eq!(page.mark("Psalm 23").as_ref(), Ok(&found), "the English 23rd is the same psalm");
+            assert_eq!(typed(&mut page, "Быт 1:1").1, "ru");
+            assert_eq!(page.mark("Псалом 22").as_ref(), Ok(&found));
+            // Ukrainian typed at the computer: the same words are another psalm. Its first verse is
+            // the Synodal's second, which counts the psalm's title as a verse.
+            assert_eq!(typed(&mut page, "Івана 3:16").1, "uk");
+            assert!(title(&mut page).ends_with(" 21:2-32"), "the Synodal's 21st: {}", title(&mut page));
+            let other = page.mark("Псалом 22").expect("a mark");
+            assert!(other.starts_with("PSA.21.2-21.32/"), "{other}");
+            typed(&mut page, "Быт 1:1");
+            assert_eq!(page.mark("Псалом 22").as_ref(), Ok(&found), "Russian again");
+            // An option, the translations' order, and one taken away.
+            page.options.break_on_new_verse = !page.options.break_on_new_verse;
+            assert_ne!(page.mark("Псалом 22").as_ref(), Ok(&found));
+            page.options.break_on_new_verse = !page.options.break_on_new_verse;
+            let genesis = page.mark("Быт 1:1").expect("a mark");
+            page.rows.swap(0, 1);
+            assert_ne!(page.mark("Быт 1:1").as_ref(), Ok(&genesis));
+            page.rows.swap(0, 1);
+            page.rows.truncate(1);
+            assert_ne!(page.mark("Псалом 22").as_ref(), Ok(&found));
+        });
+    }
+
+    /// The mark is made without the passage's slides: it names the verses the slides have, with a
+    /// whole chapter's last verse as its number, whatever the options.
+    #[test]
+    fn a_passages_mark_names_the_verses_its_slides_have() {
+        let mut page = bible_page();
+        let syn = page.shelf.position("syn").expect("shipped");
+        page.rows = vec![BibleRow { bible: Some(syn), verse: Some(sp_model::Role::primary()), reference: None }];
+        for (one_a_verse, names) in [(true, false), (true, true), (false, false), (false, true)] {
+            page.options.break_on_new_verse = one_a_verse;
+            page.options.display_translation = names;
+            for (reference, verses) in [
+                ("Psalm 23", "PSA.22.1-22.6/"),
+                ("Пс 22:4", "PSA.22.4-22.4/"),
+                ("John 3:16-18", "JOH.3.16-3.18/"),
+                ("John 3:35-4:2", "JOH.3.35-4.2/"),
+                ("John 3", "JOH.3.1-3.36/"),
+            ] {
+                let mark = page.mark(reference).expect(reference);
+                assert!(mark.starts_with(verses), "{reference}: {mark}");
+                let title = page.passage_typed(reference).expect(reference).0.title;
+                let slides = sp_bible::parse_reference_in(&title, "ru").expect("read back");
+                let (from, to) = (slides.start, slides.end);
+                let named = format!(
+                    "{}.{}.{}-{}.{}/",
+                    sp_bible::BOOKS[from.book].code,
+                    from.chapter,
+                    from.verse,
+                    to.chapter,
+                    to.verse
+                );
+                assert_eq!(named, verses, "{reference}: its slides, {title}");
+            }
+        }
     }
 
     #[test]

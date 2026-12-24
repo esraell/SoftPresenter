@@ -109,7 +109,7 @@
     ok('nothing here changed the page’s copy: the app’s answer does that', state.audience === true && state.message === DOC.messages[0].id && DOC.messages[0].name === 'Parking');
   });
   await run('The phone: Clear All waits on the Screen tab, away from Prev and Next', async () => {
-    if (!(document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches)) return;      // the phone view only
+    if (!(document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches)) return;      // the phone view only
     const seen = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
     const bar = q('#mobilebar');
     ok('the bar under the tabs holds Prev and Next, and no Clear All a thumb could hit instead', !!bar.querySelector('[data-a="step:-1"]') && !!bar.querySelector('[data-a="step:1"]') && !bar.querySelector('[data-a="clear:all"]'));
@@ -214,7 +214,7 @@
     ok('as often as the app does, every 15 seconds', was === 15000);
   });
   await run('The phone: a picture in Service says Tap, not Click', async () => {
-    if (!(document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches && matchMedia('(hover: none)').matches)) return;      // a phone, touched
+    if (!(document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches && matchMedia('(hover: none)').matches)) return;      // a phone, touched
     click('phTab:playlist'); await wait();
     const pic = [...document.querySelectorAll('#left [data-a^="openItem:"]')].find(e => (deckByKey(e.dataset.a.split(':')[1]) || {}).media);
     if (!pic) return ok('the sample has a picture in Service', false);
@@ -229,7 +229,7 @@
     click('phTab:remote'); await wait();
   });
   await run('The phone: Audience and Stage ask before they switch the screens off', async () => {
-    if (!(document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches)) return;      // the phone view only
+    if (!(document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches)) return;      // the phone view only
     const sent = i => sentSince(i).filter(x => /^(audience|stage) /.test(x)), open = () => !q('#sheet').hidden;
     const keys = () => [...q('#sheet').querySelectorAll('[data-a^="sheetBtn:"]')], key = w => keys().find(b => b.textContent.trim() === w);
     const was = { audience: state.audience, stage: state.stage }; state.audience = true; state.stage = true; render(); await wait();
@@ -246,6 +246,244 @@
     ok('switching them on again is one tap, with no question', sent(i).join('|') === 'audience on' && !open());
     state.audience = was.audience; state.stage = was.stage; render(); await wait();
   });
+  // The checks run upright. This puts the sideways rules into force while `f` measures (the page's own sheet, so the policy
+  // allows it); `low` adds those for very little height. Widths stay the upright phone's.
+  const sideways = async (low, f) => {
+    const isSide = r => r.media && r.media.mediaText.includes('orientation: landscape') && !/720px|640px/.test(r.media.mediaText) && (low || !r.media.mediaText.includes('340px'));
+    const sheet = [...document.styleSheets].find(sh => { try { return [...sh.cssRules].some(isSide); } catch { return false; } });
+    const inner = [...sheet.cssRules].filter(isSide).flatMap(r => [...r.cssRules].map(x => x.cssText)), at = sheet.cssRules.length; inner.forEach((t, k) => sheet.insertRule(t, at + k));
+    try { await wait(); await f(); } finally { for (let k = inner.length - 1; k >= 0; k--) sheet.deleteRule(at + k); await wait(); }
+  };
+  const box = n => (n = typeof n === 'string' ? q(n) : n) && n.getBoundingClientRect();
+  await run('The phone view holds for a phone held sideways, and lays out for it', async () => {
+    // A touch phone held sideways (landscape, at most 500 px high) gets every phone rule, the page's own test for the phone view
+    // says so too, and the sideways layout keeps Prev and Next on screen.
+    const SIDE = '(pointer: coarse) and (orientation: landscape) and (max-height: 500px)', SHORT = ['(max-device-width: 500px)', '(max-device-height: 500px)'];
+    const media = [...document.styleSheets].flatMap(sh => { try { return [...sh.cssRules]; } catch { return []; } }).filter(r => r.media).map(r => r.media.mediaText);
+    const phone = media.filter(m => m.includes('max-width: 720px'));
+    ok('every phone rule holds for a phone held sideways too', phone.length > 50 && phone.every(m => m.includes(SIDE) && SHORT.every(x => m.includes(x))));
+    { const pick = document.createElement('select'); $('sheet').append(pick); const im = getComputedStyle(pick).backgroundImage; pick.remove();
+      ok('a choice in a sheet has its arrow, and no picture the page’s policy refuses', !(document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches) || (/gradient/.test(im) && !/data:/.test(im))); }
+    ok('no style asks for a picture the page’s policy refuses', [...document.styleSheets].every(sh => [...sh.cssRules].every(r => !/url\(["']?data:/.test(r.cssText))));
+    ok('the page’s own phone test says so too', typeof PH_QUERY === 'string' && PH_QUERY.includes('(max-width: 720px)') && PH_QUERY.includes(SIDE) && SHORT.every(x => PH_QUERY.includes(x)));
+    ok('a tablet never counts: only a screen whose short side is at most 500 px', phone.every(m => m.split(',').filter(q => q.includes(SIDE)).every(q => SHORT.some(x => q.includes(x)))));
+    ok('a phone that says it can hover counts as well: no rule asks for hover', [PH_QUERY, ...media.filter(m => m.includes('orientation: landscape'))].every(m => !m.includes('hover')));
+    ok('a phone held upright whose keyboard makes the page low doesn’t: its width is at most 500 px', PH_QUERY.split(',').filter(x => x.includes('max-device-width')).every(x => x.includes('(min-width: 501px)')));
+    if (!(document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches)) return;
+    const was = document.body.dataset.ph; if (q('[data-a="phTab:remote"]')) click('phTab:remote'); await wait();
+    await sideways(true, async () => {
+      const nav = box('.mobilebar > .ph-nav'), prev = box('.mobilebar [data-a="step:-1"]'), next = box('.mobilebar [data-a="step:1"]');
+      const now = box('#phRemote > .phr-now'), pad = box('#phRemote > .phr-next'), words = box('#phRemote > .phr-now .phr-words');
+      ok('sideways, the tabs, Prev and Next share one row along the bottom', nav && prev && next && Math.abs((nav.top + nav.bottom) / 2 - (prev.top + prev.bottom) / 2) < 8 && nav.right <= prev.left && prev.right <= next.left);
+      ok('sideways, what is on screen and the Next pad sit side by side, as tall as each other', now && pad && Math.abs(now.top - pad.top) < 1 && now.right <= pad.left && Math.abs(now.height - pad.height) < 1);
+      ok('and the words on screen show', words && words.height >= 40);
+      const small = [...document.querySelectorAll('.mobilebar button, #phRemote > .phr-item, #phRemote > .phr-next')].filter(x => x.getClientRects().length).filter(x => { const r = x.getBoundingClientRect(); return r.height < 44; });      // their width comes from the phone's width, which the checks can't make sideways
+      ok('and every key there is at least 44 px high', small.length === 0);
+      const bar = box('.mobilebar');
+      ok('and they fill the room down to the bottom row', now && bar && bar.top - now.bottom >= 0 && bar.top - now.bottom < 24);
+    });
+    if (was && was !== 'remote' && q(`[data-a="phTab:${was}"]`)) click(`phTab:${was}`); await wait();
+  });
+  await run('The phone sideways: a video, the notice and a menu keep their place over the bar', async () => {
+    if (!(document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches)) return;
+    const vid = 'aaaaaaaa-0000-4000-8000-000000000003', kept = { bin: REMOTE.parts.bin, media: REMOTE.parts.media, live: REMOTE.parts.live }, over = (a, b) => a && b && b.top - a.bottom >= 0 && b.top - a.bottom < 24;
+    click('phTab:remote'); await wait();
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...kept.live, message: DOC.messages[0].name }, bin: { ...kept.bin, items: [...kept.bin.items, { id: vid, kind: 'video', name: 'Morning light.mp4', number: 2, fit: 'fill', loop: false }] },
+      media: { announcements: null, media_playlist: null, showing: { id: vid }, video: { playing: false, position_ms: 20000, duration_ms: 120000, starts_at: 0, ends_at: 120, end_action: 'stop', loop: false, mute: false, volume: 80 } } } });
+    try {
+      ok('a video’s keys are in the row over the bar', await until(() => !!q('#pgFoot > .pg-ctx .lv-vid')));
+      for (const low of [false, true]) await sideways(low, async () => { const say = low ? 'with little height: ' : '';
+        const bar = box('.mobilebar'), row = box('#pgFoot > .pg-ctx'), key = box('#pgFoot > .vd-handle'), now = box('#phRemote > .phr-now'), pad = box('#phRemote > .phr-next');
+        ok(say + 'the video’s row sits right over the bar', over(row, bar));
+        ok(say + 'and its key is in it', key && key.top >= row.top && key.bottom <= row.bottom && key.right <= row.right);
+        ok(say + 'what is on screen ends above it, and shows', over(now, row) && now.height >= 40);
+        { const none = s => { const e = q('#phRemote > .phr-now > ' + s); return !!e && getComputedStyle(e).display === 'none'; };      // upright there is height enough, so what gives way is read, not measured
+          ok(say + 'with a slide on, “Also on screen” gives way to its words' + (low ? ', and the label too' : ''), none('.phr-also') && none('.cap') === low); }
+        ok(say + 'the Next pad keeps its height, clear of the row', over(pad, bar) && row.right <= pad.left);
+        const away = q('#rmAway'), hid = away.hidden; away.hidden = false;
+        ok(say + 'the notice that the app is gone sits right over the bar', over(box(away), bar)); away.hidden = hid; });
+      ok('upright it lies over the bar as before, under both', over(box('#pgFoot > .pg-ctx'), box('.mobilebar')) && over(box('#phRemote > .phr-next'), box('#pgFoot > .pg-ctx')));
+    } finally { remoteTake({ type: 'change', version: REMOTE.version + 1, parts: kept }); await wait(); }
+    click('phTab:live'); await wait(); click('menu:link'); await wait();
+    try { await sideways(false, async () => { const menu = q('#menu');
+      ok('a menu sits right over the bar, and may use the height over it', over(box(menu), box('.mobilebar')) && parseFloat(getComputedStyle(menu).maxHeight) > innerHeight - 110); });
+    } finally { closeMenu(); click('phTab:remote'); await wait(); }
+  });
+  // The Bible page's look-ups, answered here as the app answers bible text (docs/cli.md): `answer` gives a reply, or a promise of one.
+  const B_VERSE = (v, group) => ({ group: group || `John 3:${v}`, slide: 1, words: `Also ${v} / For ${v} / Johannes 3:${v} / John 3:${v}` });
+  const B_FOUND = (passage, slides) => ({ ok: true, text: '', data: { bibles: ['lut1912', 'kjv'], passage, slides: slides || [B_VERSE(16), B_VERSE(17)], mark: `mark:${passage}` } });
+  const phoneBible = async f => {
+    if (!(document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches)) return;      // the phone view only
+    const orig = window.remoteSend, live = REMOTE.parts.live, p = { answer: args => B_FOUND(args[2]) };
+    // `shown` answers Show in the same way, in place of the stand-in; a refusal is said as remoteSend says one
+    window.remoteSend = (args, quiet, at) => args[0] === 'bible' && args[1] === 'text' ? (REMOTE.sent.push(args), Promise.resolve(p.answer(args)))
+      : p.shown && args[0] === 'bible' && args.includes('--show') ? (REMOTE.sent.push(args), Promise.resolve(p.shown(args)).then(r => { if (!r.ok) refuse(r.text); return r; })) : orig(args, quiet, at);
+    p.type = async t => { const el = q('#phBRef'); el.value = t; el.dispatchEvent(new Event('input', { bubbles: true })); await wait(); };
+    p.look = async t => { await p.type(t); click('#phBible [data-a="phBLook"]'); await wait(60); };
+    p.show = () => q('#phBible [data-a="phBShow"]');
+    p.live = async (on, more) => { remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...live, live_item: null, next_item: null, next: null, ...more, live: on } } }); await wait(60); };
+    p.up = more => p.live({ ...live.live, id: null, item: null, number: null, kind: 'passage', song: 'John 3:1-36', slide: 16, slides: 36, words: B_VERSE(16).words }, more);
+    state.openItem = HK(); remoteOpen('opened');      // the song on screen is the open item, so nothing is lined up
+    try { click('phTab:playlist'); await wait(); click('.ph-svc [data-a="phBible"]'); await wait(); if (state.phBR) state.phBR.found = null; await f(p); }
+    finally { window.remoteSend = orig; remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live } }); click('phTab:remote'); await wait(); }
+  };
+  await run('The phone: the Bible looks up with bible text, and only Show puts it on screen', () => phoneBible(async p => {
+    const shows = i => sentSince(i).filter(x => /--show/.test(x)), i = REMOTE.sent.length;
+    click('phTab:playlist'); await wait();
+    ok('Service has a key with the word Bible', !!q('.ph-svc [data-a="phBible"]') && q('.ph-svc [data-a="phBible"]').offsetParent !== null && /Bible/.test(q('.ph-svc [data-a="phBible"]').textContent));
+    click('.ph-svc [data-a="phBible"]'); await wait();
+    ok('opening it sends nothing', sentSince(i).length === 0 && !!q('#phBRef'));
+    await p.type('Johannes 3,16-17');
+    ok('typing sends nothing', sentSince(i).length === 0);
+    click('#phBible [data-a="phBLook"]'); await wait(60);
+    ok('Look Up sends bible text, and only that', sentSince(i).join('|') === 'bible text Johannes 3,16-17');
+    ok('its verses are listed, in both translations', q('#phBible').querySelectorAll('.ph-b-v').length === 2 && /Also 16/.test(q('#phBible').textContent) && /For 16/.test(q('#phBible').textContent));
+    q('#phBible').scrollTop = 200; q('#phBible').dispatchEvent(new Event('scroll')); click('#phBible .ph-b-v'); await wait();
+    ok('scrolling and tapping a verse send no --show', shows(i).length === 0);
+    const j = REMOTE.sent.length; click('#phBible [data-a="phBShow"]'); await wait();
+    ok('Show sends the passage with --show and the mark it came with, once', sentSince(j).join('|') === 'bible Johannes 3,16-17 --show --expect mark:Johannes 3,16-17');
+    // the app says the passage is on (as it would after Show): Next and Prev go on through it, aimed at no song of the playlist
+    const verseOn = n => p.live({ ...REMOTE.parts.live.live, id: null, item: null, song: 'Johannes 3,16-17', kind: 'passage', number: null, slide: n, slides: 2, words: 'Also hat Gott die Welt geliebt' });
+    await verseOn(1);
+    const k = REMOTE.sent.length; click('step:1'); await wait(20); await verseOn(2); await wait(600); click('step:-1'); await wait(20); await verseOn(1); await wait(600);
+    ok('Next and Prev after it send next and previous, never a song or an item', sentSince(k).join('|') === 'next|previous');
+    click('#phBible [data-a="phBBack"]'); await wait();
+    ok('the passage is kept under Looked up', /Johannes 3,16-17/.test(q('#phBible .ph-b-recent').textContent) && shows(k).length === 0);
+  }));
+  await run('The phone’s Bible: Show is there only for the passage the field names', () => phoneBible(async p => {
+    p.answer = () => B_FOUND('John 3:16-17'); await p.look('jn 3 16-17');
+    ok('a passage found puts its name in the field', q('#phBRef').value === 'John 3:16-17' && !!p.show() && /John 3:16-17/.test(p.show().textContent));
+    await p.type('Psalm 23');
+    ok('another reference typed takes Show away, and the verses stay', !p.show() && all('#phBible .ph-b-v').length === 2);
+    { const i = REMOTE.sent.length; A.phBShow([]); ok('and nothing else can show it', sentSince(i).length === 0); }
+    if (q('[data-a="phBAgain"]')) click('phBAgain'); await wait();
+    { const back = () => (q('#phBible [data-a="phBBack"] .ph-b-back') || { textContent: '' }).textContent; const en = back(); await UI.set('de'); await wait(60); const de = back(); await UI.set('en'); await wait(60);
+      ok('Back has its word, in the page’s language', en === 'Back' && de === 'Zurück' && back() === 'Back'); }
+    ok('Open Again puts its name back, and Show with it', q('#phBRef').value === 'John 3:16-17' && !!p.show());
+    let give; p.answer = () => new Promise(r => { give = r; }); await p.look('Psalm 23');
+    ok('while another passage is looked up there is no Show', !p.show() && /Looking/.test(q('#phBible [data-a="phBLook"]').textContent));
+    { const i = REMOTE.sent.length; A.phBShow([]); ok('nor does a late tap show anything', sentSince(i).length === 0); }
+    give(B_FOUND('Psalm 23:1-2')); await wait(60);
+    ok('its answer brings Show for it', !!p.show() && /Psalm 23:1-2/.test(p.show().textContent) && q('#phBRef').value === 'Psalm 23:1-2');
+    click('#phBible [data-a="phBBack"]'); await wait(); p.answer = args => B_FOUND(args[2]); await p.type('Mark'); click('#phBible .ph-b-recent [data-a^="phBLook:"]'); await wait(60);
+    ok('opened from Looked up, the field names it too', !!p.show() && p.show().textContent.includes(q('#phBRef').value) && q('#phBRef').value !== 'Mark');
+    p.answer = () => ({ ok: false, text: 'There is no book like that.' }); await p.look('Jhn 99');
+    ok('a look-up that fails says why and leaves the passage open', /There is no book like that/.test(q('#phBible').textContent) && all('#phBible .ph-b-v').length === 2 && !p.show() && !!q('[data-a="phBAgain"]'));
+    p.answer = args => B_FOUND(args[2]); await p.look('John 3:16-17');
+    const show = p.show(), field = q('#phBRef'); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...REMOTE.parts.live, message: 'Parking' } } }); await wait(80); await p.up({ next: { kind: 'slide', title: 'John 3:1-36', group: 'John 3:17', words: 'For' } });
+    ok('a change from the app, or in what Next brings, doesn’t replace Show or the field under a finger', !!show && p.show() === show && q('#phBRef') === field);
+    const refs = all('#phBible .ph-b-up b, #phBible .ph-b-v i, #phBible .ph-b-show span'); ok('every reference is the app’s words, never put in another language here', refs.length >= 4 && refs.every(e => e.closest('.rm-content')));
+    document.body.classList.add('rm-away'); const grey = getComputedStyle(q('#phBible')).filter; document.body.classList.remove('rm-away');
+    ok('without the app the page goes grey', grey.includes('grayscale'));
+  }));
+  await run('The phone’s Bible: Show never puts up another passage than the one read here', () => phoneBible(async p => {
+    // Псалом 22 is Russian and Ukrainian alike: Ukrainian typed at the computer since makes it another psalm (docs/remote-api.md)
+    const psalm = n => { const f = B_FOUND(`Псалтирь ${n}:1-2`, [B_VERSE(1, `Псалтирь ${n}:1`), B_VERSE(2, `Псалтирь ${n}:2`)]); f.data.mark = `PSA.${n}`; return f; }, WHY = 'The Bible page at the computer has changed.';
+    p.answer = () => psalm(22); await p.look('Псалом 22');
+    p.shown = () => ({ ok: false, text: WHY, code: 'changed' }); p.answer = () => psalm(21);
+    const i = REMOTE.sent.length; click(p.show()); await wait(80);
+    ok('refused, it is looked up again, and nothing else is sent', sentSince(i).join('|') === 'bible Псалом 22 --show --expect PSA.22|bible text Псалом 22');
+    ok('the page says why, and shows what the words now name', q('#phBible .ph-b-why') && q('#phBible .ph-b-why').textContent === WHY && q('#phBRef').value === 'Псалтирь 21:1-2' && /Псалтирь 21:1-2/.test(q('#phBible .ph-b-up b').textContent));
+    ok('and says it once, not over the tabs as well', !q('#hint.on'));
+    { const k = REMOTE.sent.length; A.phBShow([]); ok('the second tap of a double tap doesn’t put that up', !p.show() && sentSince(k).length === 0); }
+    ok('Show comes back a moment later', await until(() => !!p.show()) && /Псалтирь 21:1-2/.test(p.show().textContent));
+    p.shown = () => ({ ok: true, text: '' }); const j = REMOTE.sent.length; click(p.show()); await wait();
+    ok('and sends the new mark', sentSince(j).join('|') === 'bible Псалом 22 --show --expect PSA.21' && !q('#phBible .ph-b-why'));
+    click('#phBible [data-a="phBBack"]'); await wait();
+    ok('Looked up has the words once, by what they name now', all('#phBible .ph-b-recent button').filter(b => /Псалтирь/.test(b.textContent)).map(b => b.textContent.trim()).join('|') === 'Псалтирь 21:1-2');
+    // the field changed before the refusal came: what is typed there stays
+    p.answer = () => psalm(22); await p.look('Псалом 22'); let give; p.shown = () => new Promise(r => { give = r; }); click(p.show()); await wait(); await p.type('Joh'); const k = REMOTE.sent.length;
+    give({ ok: false, text: WHY, code: 'changed' }); await wait(60);
+    ok('nothing is looked up over a reference being typed', sentSince(k).length === 0 && q('#phBRef').value === 'Joh');
+  }));
+  await run('The phone’s Bible: a Show the app refuses changes nothing here', () => phoneBible(async p => {
+    await p.look('John 3:16-17'); const was = [state.openItem, REMOTE.lined, REMOTE.away];
+    p.shown = () => ({ ok: false, text: 'A Bible slide is open in the Edit view at the computer.' }); const i = REMOTE.sent.length, r0 = refusals; click(p.show()); await wait(60);
+    ok('it says why, and isn’t looked up again', refusals === r0 + 1 && sentSince(i).length === 1);
+    ok('no verse is marked as on screen, and nothing is said of Next', !all('#phBible .ph-b-v.live').length && !q('#phBible .ph-b-next'));
+    ok('the passage and Show stay, to try again', !!p.show() && all('#phBible .ph-b-v').length === 2);
+    ok('and Next is aimed as before', [state.openItem, REMOTE.lined, REMOTE.away].join() === was.join() && !REMOTE.away);
+  }));
+  await run('The phone’s Bible: Next right after Show is the passage’s', () => phoneBible(async p => {
+    await p.look('John 3:16-17'); let give; const press = async () => { await stepped(); REMOTE.lastStep = 0; const i = REMOTE.sent.length; click('step:1'); await wait(); return sentSince(i).join('|'); };
+    p.shown = () => new Promise(r => { give = r; }); click(p.show()); await wait();
+    ok('before the app answers, Next is sent with no aim at the song before', await press() === 'next');
+    await stepped(); give({ ok: false, text: 'Not now.' }); await wait(60);
+    ok('refused, Next is aimed at the open item again', /^next --aim /.test(await press())); await stepped();
+  }));
+  await run('The phone’s Bible keeps no room for a video’s row it doesn’t show', () => phoneBible(async p => {
+    const vid = 'aaaaaaaa-0000-4000-8000-000000000003', kept = { bin: REMOTE.parts.bin, media: REMOTE.parts.media }, over = (a, b) => a && b && b.top - a.bottom >= 0 && b.top - a.bottom < 24;
+    await p.look('John 3:16-17');
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { bin: { ...kept.bin, items: [...kept.bin.items, { id: vid, kind: 'video', name: 'Morning light.mp4', number: 2, fit: 'fill', loop: false }] },
+      media: { announcements: null, media_playlist: null, showing: { id: vid }, video: { playing: false, position_ms: 20000, duration_ms: 120000, starts_at: 0, ends_at: 120, end_action: 'stop', loop: false, mute: false, volume: 80 } } } });
+    try {
+      ok('a video is on', await until(() => !!q('#pgFoot > .pg-ctx .lv-vid')));
+      const fits = say => { ok(say + 'its row isn’t drawn', !q('#pgFoot > .pg-ctx').getClientRects().length); ok(say + 'the page goes down to the bar', over(box('#phBible'), box('.mobilebar'))); ok(say + 'and Show is on it', !!p.show() && box(p.show()).bottom <= box('.mobilebar').top); };
+      fits('upright: ');
+      for (const low of [false, true]) await sideways(low, async () => fits(low ? 'sideways with little height: ' : 'sideways: '));
+    } finally { remoteTake({ type: 'change', version: REMOTE.version + 1, parts: kept }); await wait(); }
+  }));
+  await run('The phone sideways: the menus and the room’s notice keep clear of the notch', async () => {
+    const side = [...document.styleSheets].flatMap(sh => { try { return [...sh.cssRules]; } catch { return []; } }).filter(r => r.media && r.media.mediaText.includes('orientation: landscape') && !/720px|640px|340px/.test(r.media.mediaText)).flatMap(r => [...r.cssRules]);      // no screen here has a notch, so what is written is read
+    for (const [what, sel] of [['a menu', '#menu'], ['the room’s notice', '.ph-roomband']]) ok(what, side.some(r => r.selectorText && r.selectorText.endsWith(sel) && /safe-area-inset-left/.test(r.style.left) && /safe-area-inset-right/.test(r.style.right)));
+  });
+  await run('The phone’s Bible: a look-up without an answer ends', () => phoneBible(async p => {
+    const wasTimeout = window.setTimeout; let late = null, give; p.answer = () => new Promise(r => { give = r; });
+    window.setTimeout = (f, ms, ...x) => ms === NO_ANSWER ? (late = f, 0) : wasTimeout(f, ms, ...x);
+    try {
+      await p.look('John 3:16'); if (late) late(); late = null; await wait();
+      const key = q('#phBible [data-a="phBLook"]');
+      ok('after six seconds it says so, and can be tried again', q('#phBible').textContent.includes(NO_ANSWER_SAID) && !key.disabled && /Look Up/.test(key.textContent));
+      const i = REMOTE.sent.length; await p.look('Psalm 23');
+      ok('another waits its turn, so look-ups never take the places Next needs', sentSince(i).length === 0);
+      const old = give; old(B_FOUND('John 3:16')); await wait(60);
+      ok('it is sent when the old answer comes, which opens nothing', sentSince(i).join('|') === 'bible text Psalm 23' && !all('#phBible .ph-b-v').length);
+      give(B_FOUND('Psalm 23:1-2')); await wait(60); ok('and is found', !!p.show() && /Psalm 23:1-2/.test(p.show().textContent));
+    } finally { window.setTimeout = wasTimeout; }
+  }));
+  await run('The phone’s Bible: verse numbers and references', () => phoneBible(async p => {
+    p.answer = () => B_FOUND('John 3:16-18', [{ group: 'John 3:16-18 (KJV)', slide: 1, words: 'For God so loved / John 3:16-18 (KJV)' }, { group: 'John 3:36-4:2', slide: 2, words: 'He that believeth / John 3:36-4:2' }]); await p.look('John 3:16-18');
+    const nums = all('#phBible .ph-b-v i');
+    ok('a passage on one slide is numbered by its whole range, without the translation', nums.map(e => e.textContent).join('|') === '16-18|36-4:2');
+    ok('and the number fits beside the words', nums.every(e => e.scrollWidth <= e.clientWidth + 1 && box(e).right <= box(e.nextElementSibling).left));
+    const lines = all('#phBible .ph-b-v .ph-b-line'), size = e => parseFloat(getComputedStyle(e).fontSize);
+    ok('a slide’s own reference is smaller than its words', lines.length === 4 && size(lines[1]) < size(lines[0]));
+  }));
+  await run('The phone’s Bible says what Next does after Show', () => phoneBible(async p => {
+    await p.look('John 3:16-17'); const says = () => (q('#phBible .ph-b-next') || { textContent: '' }).textContent;
+    ok('with a song on screen it says nothing of Next', !says());
+    const next = (group, title, words) => ({ next: { kind: 'slide', title: title || 'John 3:1-36', group, words: words || 'For God sent not his Son' } });
+    await p.up(next('John 3:17'));
+    ok('it says that Next goes on through the chapter, and what it brings', /Next goes on through the chapter:/.test(says()) && /John 3:17/.test(says()) && /For God sent not/.test(says()));
+    ok('and marks the verse on screen', all('#phBible .ph-b-v.live').length === 1 && /16/.test(q('#phBible .ph-b-v.live i').textContent));
+    await UI.set('de'); await wait(60); ok('in the page’s language, with the app’s reference as it is', /Kapitel/.test(says()) && /John 3:17/.test(says()) && !/Next/.test(says())); await UI.set('en'); await wait(60);
+    await p.live({ ...REMOTE.parts.live.live, slide: 36 }, { next: { kind: 'end', of: 'item' } });
+    ok('at the chapter’s end it says that Next changes nothing', /This is the end: Next changes nothing\./.test(says()) && !/chapter/.test(says()));
+    await p.live({ ...REMOTE.parts.live.live, song: 'John 3:16-18', slide: 1, slides: 2 }, next('John 3:17-18', 'John 3:16-18'));
+    ok('a passage on slides of its own is not called the chapter', /^Next: John 3:17-18/.test(says()) && !/chapter/.test(says()));
+    await p.live({ ...REMOTE.parts.live.live, song: 'John 3:16-18', slide: 1, slides: 1 }, { next: { kind: 'end', of: 'item' } });
+    ok('nor is one on a single slide, whose end it is at once', /changes nothing/.test(says()) && !/chapter/.test(says()));
+    const hills = playlist().items.find(x => x.song && byId(DOC.songs, x.song).title === 'Morning Hills'), open = state.openItem; state.openItem = hills.id; remoteOpen('opened');
+    await p.up(next('John 3:17')); ok('with an item lined up, Next still goes on through the chapter first', /through the chapter: John 3:17/.test(says()));
+    await p.live({ ...REMOTE.parts.live.live, slide: 36 }, { next: { kind: 'end', of: 'item' } }); ok('and at its end brings that item', /^Next: Morning Hills/.test(says()));
+    state.openItem = open; REMOTE.lined = false; remoteOpen('');
+    await p.up({ next: null }); ok('and what the app doesn’t know isn’t said', !says());
+  }));
+  await run('The phone’s search box finds a reference', () => phoneBible(async p => {
+    click('phTab:remote'); await wait(); const find = q('#find'), i = REMOTE.sent.length;
+    const type = async t => { find.focus(); find.value = t; find.dispatchEvent(new Event('input', { bubbles: true })); await wait(60); }, row = () => q('#found [data-a="phBFind"]');
+    await type('Romans 8:28');      // a book the page's sample doesn't have: the app judges it
+    ok('a reference has a row of its own, first, with the text typed', !!row() && row() === q('#found [data-a]') && /Romans 8:28/.test(row().textContent) && sentSince(i).length === 0);
+    if (row()) click(row()); await wait(80);
+    ok('it opens the Bible page and looks it up, and shows nothing', document.body.dataset.ph === 'bible' && sentSince(i).join('|') === 'bible text Romans 8:28' && find.value === '' && all('#phBible .ph-b-v').length === 2);
+    const enter = async t => { click('phTab:remote'); await wait(); await type(t); const n = REMOTE.sent.length; find.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await wait(80); return sentSince(n).join('|'); };
+    ok('Enter does the same', await enter('John 3:16') === 'bible text John 3:16' && document.body.dataset.ph === 'bible');
+    ok('in the app’s other languages too', await enter('1. Korinther 13,4-7') === 'bible text 1. Korinther 13,4-7' && await enter('От Иоанна 3:16') === 'bible text От Иоанна 3:16');
+    await type('Psalm 23'); ok('a chapter alone has the row as well', !!row());
+    await type('245'); ok('a number is a song’s, not a passage', !row());
+    await type('harbour'); ok('nor are plain words', !row() && !!q('#found [data-a^="findSong:"]'));
+    find.value = ''; renderFind(); find.blur(); await wait();
+  }));
   await run('The app’s values are checked where they come in', async () => {
     const v = REMOTE.version;
     remoteTake({ type: 'change', version: v + 1, parts: { timers: [{ id: 'a,b', name: 'Bad', kind: { type: 'countdown', seconds: 60 }, running: false, counted_ms: 0, started_at: null }, ...REMOTE.parts.timers],
@@ -602,7 +840,7 @@
     state.on = on; render();
   });
   await run('The phone: long words fit their keys in every language', async () => {
-    if (!(document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches)) return;      // the phone view only
+    if (!(document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches)) return;      // the phone view only
     // a name is cut when its words run past the key it is on (German, Spanish, Russian and Ukrainian are longer than English)
     const cut = () => all('#phLive .layer .nm, #phLive .ph-open .nm, .ph-nav button').filter(e => e.getClientRects().length).filter(e => {
       const b = (e.closest('button') || e).getBoundingClientRect(), r = document.createRange(); r.selectNodeContents(e); const t = r.getBoundingClientRect();
@@ -612,7 +850,7 @@
     UI.set('en'); await wait(30); click('phTab:remote'); await wait(30);
   });
   await run('The phone: Slide, Media and Announcements are rows with a Clear key, like Messages', async () => {
-    if (!(document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches)) return;      // the phone view only
+    if (!(document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches)) return;      // the phone view only
     const i = REMOTE.sent.length; click('phTab:live'); await wait(60);
     ok('opening the Screen tab sends nothing', REMOTE.sent.length === i);
     const shown = () => all('#phLive .ph-layers .layer').filter(e => e.getClientRects().length), box = q('#phLive .ph-layers'); let rows = shown();

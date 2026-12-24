@@ -264,6 +264,7 @@
   "remote.overlays.index.options.about": "Додаються до адреси після ?, через &: {example}",
   "remote.overlays.index.custom": "Власні",
   "remote.overlays.index.custom.about": "Сторінки, зроблені вами: кожна — папка з index.html у папці overlays у папці даних SoftPresenter. Вони отримують ті самі живі дані й віддаються лише на цьому комп’ютері. Команда sp remote overlays custom показує, де ця папка.",
+  "remote.refused.passage_changed": "Сторінка Біблії на компʼютері змінилася, тому на екран нічого не виведено. Перевірте уривок і покажіть його ще раз.",
   "remote.refused.passage_editing": "За компʼютером у редакторі відкрито слайд Біблії. Спробуйте ще раз після закриття редактора.",
   "remote.refused.passage_splitting": "Слайди «{title}» ще готуються. Спробуйте ще раз за мить.",
   "remote.refused.view_unfinished": "Вигляд не змінено: за компʼютером є незавершена робота. Закрийте її там і спробуйте ще раз.",

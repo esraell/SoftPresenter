@@ -360,7 +360,8 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
 (Control's refusal is asked first).
 
 - **Open:** what is going on (`status`, `help`, the lists, `slides`, a playlist's or a library's
-  items by number, a song's info, arrangements and text, a Bible passage looked up, `search`,
+  items by number, a song's info, arrangements and text, a Bible passage looked up or put on
+  screen (`bible REFERENCE`, with `--show` and then `--expect MARK`, which can only refuse), `search`,
   `catalog search`); running the show (`next`, `previous`, `first`, `last`, `go`, `select`, the
   words hidden and shown again (`words hide|show`), the slide picked for Enter and Enter itself
   (`pick`, `pick N`, `pick next|previous`, `show-picked`), the
@@ -982,6 +983,20 @@ number, as [cli.md](cli.md#replies-as-json) says.)
 A change's reply also names what it made, changed or removed of the songs, playlists, themes,
 screens and stage layouts in `data.changed`, each with its revision
 ([cli.md](cli.md#revisions-and-if-rev)).
+
+**Show the passage that was looked up.** A page that lets somebody read a passage before it goes on
+screen looks it up with `bible text`, and sends the reply's `mark` back with Show:
+
+    {"type": "command", "id": 11, "args": ["bible", "text", "Псалом 22"]}
+    {"type": "reply", "id": 11, "reply": {"ok": true, "text": "…", "data": {"passage": "Псалтирь 22:1-6", "bibles": ["syn", "ukr"], "slides": […], "mark": "PSA.22.1-22.6/syn:synodal,ukr:english/breaks,verse"}}}
+    {"type": "command", "id": 12, "args": ["bible", "Псалом 22", "--show", "--expect", "PSA.22.1-22.6/syn:synodal,ukr:english/breaks,verse"], "sent": 1795584702287}
+
+The app reads the words again at the Show, by the language last typed at the computer and the
+translations and options chosen there, so without the mark it may show another psalm than the
+page lists. With it, when the words are read any other way by then, nothing goes on screen, and the reply is
+`ok: false` with the `code` `changed`: look the passage up again, and let the person see
+what it now is before they show it. Tell it by the code, not by the words. The mark is only for sending back as it
+came; what is in it may change with any version.
 
 `["undo"]` and `["redo"]` use the same history as the computer. A successful reply says what
 happened and who made the original change. For example:

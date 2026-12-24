@@ -180,7 +180,7 @@ impl crate::App {
     /// `bible text REFERENCE`: a passage's verses, made with the Bible page's translations and
     /// options as looking it up would make them, but leaving the page as it is (what it shows,
     /// what is typed, the view the window is in). Each slide's words, the translations' parted
-    /// by " / " as `slides` parts them.
+    /// by " / " as `slides` parts them, and the `mark` a `--show --expect` sends back.
     fn bible_text(&mut self, typed: &str) -> Result<Reply, String> {
         let typed = typed.trim();
         if typed.is_empty() {
@@ -191,6 +191,7 @@ impl crate::App {
         }
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
         let (passage, saved, _) = state.bible.passage_typed(typed)?;
+        let mark = state.bible.mark(typed)?;
         let mut lines = vec![saved.lookup.clone()];
         let mut slides = Vec::new();
         for (index, (group, slide)) in passage.slides().enumerate() {
@@ -201,7 +202,7 @@ impl crate::App {
             slides.push(serde_json::json!({"slide": index + 1, "group": group.name, "words": words}));
         }
         let bibles: Vec<String> = saved.rows.iter().map(|row| row.bible.clone()).collect();
-        let data = serde_json::json!({"passage": saved.lookup, "bibles": bibles, "slides": slides});
+        let data = serde_json::json!({"passage": saved.lookup, "bibles": bibles, "slides": slides, "mark": mark});
         Ok(Reply::with(lines.join("\n"), data))
     }
 

@@ -914,6 +914,14 @@ mod tests {
             made("bible", json!({"reference": "John 3:16", "--show": true})).unwrap(),
             ["bible", "John 3:16", "--show"]
         );
+        assert_eq!(
+            made(
+                "bible",
+                json!({"reference": "John 3:16", "--show": true, "--expect": "JOH.3.16-3.16/kjv:english/verse"})
+            )
+            .unwrap(),
+            ["bible", "John 3:16", "--show", "--expect", "JOH.3.16-3.16/kjv:english/verse"]
+        );
         // An option is typed only when given: one the row needs is missing, and `--yes` is left
         // out, so the command asks for it as typed words without it do. A word of the row's
         // shape that isn't an option is one of its words.
@@ -977,6 +985,9 @@ mod tests {
             said(&refused("screen.set", json!({"screen": "Main", "settings": {"keyer": "sideways"}}))),
             (Code::Usage, Some("keyer".to_owned()))
         );
+        // The mark goes only with --show.
+        let alone = refused("bible", json!({"reference": "John 3:16", "--expect": "JOH.3.16-3.16/kjv:english/verse"}));
+        assert_eq!(said(&alone), (Code::Usage, None));
         // Params that make another shape's words: that shape is named, as its own id.
         let other = refused("screen.set", json!({"screen": "Main", "settings": {"output": "ndi:Band"}}));
         assert_eq!(said(&other), (Code::Usage, None));

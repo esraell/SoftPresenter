@@ -5,10 +5,15 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 ## Unreleased
 
-If the graphics chip drops out during a service, SoftPresenter goes on by itself.
+If the graphics chip drops out during a service, SoftPresenter goes on by itself. The Remote Control page on a phone can look up a Bible passage and show it, and it keeps the phone view when the phone is held sideways.
+
+### New
+
+- **The Bible on a phone.** On the Remote Control page on a phone, Service has a Bible key: type a passage in any of the app's languages (John 3:16, Johannes 3,16, Иоанна 3:16), read its verses in the translations chosen at the computer, and tap Show to put it on screen. Nothing reaches the screens before Show, and the Bible page at the computer is left as it is while you look. After Show, Next goes on through the rest of the chapter, verse by verse when the Bible page gives each verse a slide of its own, and the phone says what Next brings.
 
 ### Better
 
+- **A phone held sideways.** On the Remote Control page, a phone turned sideways keeps the phone view, also when it is wider than 720 px (most phones are), instead of getting the computer layout with Prev and Next below the edge of the screen. Sideways, the tabs, Prev and Next share one row along the bottom, so they are always on the screen, and on Remote what is on screen sits beside the big Next pad, with a playing video's keys under it. Turning the phone keeps the tab and sends nothing. Tablets are unchanged.
 - **Video in a box on a slide.** On Windows and Linux SoftPresenter uses the same graphics memory again for each picture of the video, instead of making new memory for every one.
 - **Notices in the window.** A notice, a finished download and an answered question show in the window the moment they come, not up to a second later.
 - **Pictures on slides.** Computers with 1 or 2 GB of memory keep fewer pictures ready, which leaves more memory free. After about 60 large pictures, the one on the screens is no longer the first to be let go.

@@ -348,6 +348,23 @@ pub enum HeldReference {
     MissingChapter { chapters: u16 },
 }
 
+/// A chapter the book doesn't have: "John has 21 chapters.", on the Bible page and to whoever
+/// asked with a command (a remote page in the window's language, `sp` in English again).
+pub fn chapter_limit(book: &str, chapters: u16) -> String {
+    let chapters = crate::i18n::count(u64::from(chapters));
+    tf("biblepage.lookup.chapter_limit", "{book} has {chapters} chapters.", &[("book", book), ("chapters", &chapters)])
+}
+
+/// A verse the chapter doesn't have: "John 3 has 36 verses.", said where [`chapter_limit`] is.
+pub fn verse_limit(book: &str, chapter: u16, verses: u16) -> String {
+    let (chapter, verses) = (crate::i18n::count(u64::from(chapter)), crate::i18n::count(u64::from(verses)));
+    tf(
+        "biblepage.lookup.verse_limit",
+        "{book} {chapter} has {verses} verses.",
+        &[("book", book), ("chapter", &chapter), ("verses", &verses)],
+    )
+}
+
 /// Hold each numbered endpoint to the last verse of its chapter. A chapter outside the book
 /// cannot be looked up. Chapter lengths come from the first Bible in use of that numbering,
 /// or from the table when that Bible is absent or lacks the chapter.

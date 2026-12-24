@@ -582,6 +582,7 @@ mod tests {
         "prop new Banner",
         "bible install ASV",
         "bible John 3:16 --show",
+        "bible John 3:16 --show --expect PSA.22.1-22.6/syn:synodal,kjv:english/breaks,verse",
         "media-playlist follow Loop off",
         "slide web Amazing 2 off",
         "screen add audience Front on display Projector",
@@ -1353,6 +1354,7 @@ mod tests {
         "clear all",
         "clear media",
         "bible John 3:16 --show",
+        "bible John 3:16 --show --expect PSA.22.1-22.6/syn:synodal,kjv:english/breaks,verse",
         "media show 2",
         "media next",
         "video pause",
@@ -1464,6 +1466,10 @@ mod tests {
         "song --library Hymns delete X --yes",
         "bible John 3:16 --add",
         "bible John 3:16 --show --add to Sunday",
+        "bible John 3:16 --expect PSA.22.1-22.6/syn:synodal,kjv:english/breaks,verse",
+        "bible John 3:16 --show --expect PSA.22.1-22.6/syn:synodal,kjv:english/breaks,verse --add",
+        "bible John 3:16 --show --expect --add",
+        "bible John 3:16 --show --expect --add to Sunday",
         "bible John 3:16 --ADD",
         "bible view slides",
         "bible language en",
@@ -1545,6 +1551,9 @@ mod tests {
                  editing allowed."
             )
         );
+        // Named up to the option that keeps something, not up to the mark, which only refuses.
+        let kept = english("bible John --show --expect M --add").unwrap_or_default();
+        assert!(kept.contains("\u{201c}bible John --show --expect M --add\u{201d}"), "{kept}");
         assert_eq!(
             english("Video LOOP off").as_deref(),
             Some(
@@ -1881,6 +1890,7 @@ mod tests {
         "playlist go 3 2",
         "playlist open 2 --rev r",
         "bible John 3:16 --show",
+        "bible John 3:16 --show --expect PSA.22.1-22.6/syn:synodal,kjv:english/breaks,verse",
         "bible text John 3:16",
         "bible search grace",
         "bible search grace",
