@@ -1883,7 +1883,7 @@ mod tests {
     fn the_passages_slides_have_a_part_of_their_own_beside_the_playlist() {
         let source = include_str!("state.rs");
         let parts = body_of(source, "fn remote_parts(");
-        let slow = parts.find("if slow").expect("the slow parts");
+        let slow = parts.find("for name in slow").expect("the slow parts");
         assert!(parts.find("(\"passages\", ").is_some_and(|at| at < slow));
         assert!(!body_of(source, "fn remote_playlist(").contains("bible"));
     }
