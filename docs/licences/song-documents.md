@@ -11,10 +11,12 @@ The documents are Protocol Buffers. SoftPresenter's reader
 (`crates/sp-model/src/pro_file.rs`) uses the field numbers from the unofficial `.proto`
 definitions published by greyshirtguy at
 [github.com/greyshirtguy/ProPresenter7-Proto](https://github.com/greyshirtguy/ProPresenter7-Proto),
-which their author worked out as a user of the program. Nothing in SoftPresenter comes from
-decompiling ProPresenter or from its own files. The definitions themselves are not copied into
-this repository: the reader is SoftPresenter's own code and reads only the few fields a song
-needs.
+under the MIT licence. Their author says that he reverse-engineered them as a user of the program,
+speaks of extracting them, and says that a tool run on the program's own files now does it more
+easily. So the numbers were, at least in part, taken out of the program, by others. SoftPresenter
+uses only the published numbers and names: no code was taken, the definitions themselves are not
+copied into this repository, and we never opened the program or took it apart ourselves. The reader
+is SoftPresenter's own code and reads only the fields it needs.
 
 The reader also reads which picture or video each slide shows and where its file is (the media
 action, its media element, what that element says it is, and its address), and the boxes on its
@@ -61,9 +63,11 @@ out, and puts the one wrong number right as it reads.
 ones it keeps its lists of pictures and videos and of sounds in, for a church bringing its whole
 library across (the owner's decision, 23 December 2026). The field numbers are from the same
 definitions, looked up that day in the files `playlist`, `propresenter`, `planningCenter`, `cue` and
-`url` of the folder `Proto 19beta` on the project's main branch, whose last commit was 0307b58; for
+`url` of the folder `Proto 19beta` on the project's branch `master`, whose last commit was 0307b58; for
 playlists `Proto 7.16` has the same numbers and lacks only the name of the order an item asks for.
-They were read through a tool that sums a page up, not yet compared with the files letter by letter.
+They were compared with the files as published the same day, and agree. Two other projects have the
+same numbers, propresenter7-php-lib and pro-crud, but both say they took them from this one, so they
+are no second proof of them.
 That the three files hold the same outer message is from pro-crud's notes (MIT); that an exported
 playlist's list was seen without that message, and that its songs give the order's name, from
 propresenter7-php-lib's (MIT). The two differ on the first, so both forms are read. Facts only: no

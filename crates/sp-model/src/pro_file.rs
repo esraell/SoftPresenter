@@ -3,8 +3,8 @@
 //!
 //! The documents are Protocol Buffers. The field numbers used here come from the unofficial,
 //! MIT-licensed definitions published by greyshirtguy (github.com/greyshirtguy/ProPresenter7-Proto,
-//! see docs/licences/), which their author worked out as a user of the program; nothing here
-//! comes from the program itself. Only what a song needs is read: its name, its groups and
+//! see docs/licences/), whose author says he reverse-engineered them as a user of the program.
+//! We use only their numbers and names. Only what a song needs is read: its name, its groups and
 //! their slides' words, slide labels, notes and which slides are switched off, its
 //! arrangements, and its copyright details; the picture or video each slide shows behind it
 //! (where the document says its file is); and the pictures, videos and web pages in boxes on its
