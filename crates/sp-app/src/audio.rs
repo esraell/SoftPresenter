@@ -385,7 +385,7 @@ impl Out {
         let controls = Arc::new(deck::Controls::default());
         controls.set_volume(volume);
         controls.set_paused(paused);
-        let deck = deck::Deck::new(rate, orders_in, returned_out, controls.clone());
+        let deck = deck::Deck::new(rate, deck::Keeps::Place, orders_in, returned_out, controls.clone());
         let out = Out {
             output: None,
             #[cfg(test)]
