@@ -805,7 +805,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   screens, in a playlist or another library, or played by a macro or a slide stays, and the report
   names it with why; nothing on the screens changes, and Redo puts the others back. While songs
   come in (another import, a song pack) it waits: they pass over the songs that are here already. Its pictures and videos stay in the media
-  bin. Files dropped on the window, File › Import and song packs leave no report. `sp songs find
+  bin. Its notice has See Songs (the list of what came in, with the words) and Undo, as a song pack's
+  has, whose report is kept with these. Files dropped on the window and File › Import leave no report:
+  they go where they were put, and Undo takes them out of there. `sp songs find
   --report` and `--undo` do the same (`import_report.rs`, `import_report_cli.rs`).
   Songs in an older ProPresenter library say so when a newer one is on the computer, since an upgrade
   to version 22 leaves the old folder where it was; when it isn't certain which of two is in use,

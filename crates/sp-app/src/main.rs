@@ -13504,7 +13504,7 @@ impl App {
             }
             let begun = self.start_taking_back(import_report_cli::Which::Id(report), None);
             self.with_state(|state| match begun {
-                Ok(()) => state.notices.settle(outside::Waiting::Playlist(id)),
+                Ok(()) => state.notices.going_back(id),
                 Err(problem) => state.notices.info(problem),
             });
             return;
@@ -15024,7 +15024,7 @@ impl App {
             } else {
                 notices::Kind::Info
             };
-            running.home_state.notices.imported(kind, text.clone(), &done.as_written, None);
+            running.home_state.notices.imported(kind, text.clone(), &done.as_written, None, None);
             running.home_window.request_redraw();
         }
         text

@@ -377,18 +377,23 @@ impl Notices {
         }
     }
 
-    /// Says how an import went, with the original layout available if songs were paired. `logged`:
-    /// what the log says in place of words that name songs.
+    /// Says how an import went, with See Songs and Undo where it has a report, and the original layout
+    /// available if songs were paired. `logged`: what the log says in place of words that name songs.
     pub fn imported(
         &mut self,
         kind: Kind,
         text: String,
         versions: &[crate::load::WrittenVersion],
+        report: Option<Uuid>,
         logged: Option<&str>,
     ) {
         let paired = match versions {
             [] => {
-                self.push_entry(kind, text, None, Vec::new(), true, logged);
+                let id = self.next + 1;
+                let (about, keys) =
+                    report.map_or((None, Vec::new()), |_| (Some(Waiting::Playlist(id)), about_an_import()));
+                self.push_entry(kind, text, about, keys, true, logged);
+                self.keep_report(id, report);
                 return;
             }
             [one] => {
@@ -400,7 +405,7 @@ impl Notices {
                 &[("count", &crate::i18n::count(many.len() as u64))],
             ),
         };
-        self.offer_as_written(kind, format!("{text}\n{paired}"), versions.to_vec(), logged);
+        self.offer_as_written(kind, format!("{text}\n{paired}"), versions.to_vec(), report, logged);
     }
 
     pub fn retry_as_written(&mut self, version: crate::load::WrittenVersion) {
@@ -409,7 +414,7 @@ impl Notices {
             "{title} is on screen. Take it off, then press Import as written again.",
             &[("title", &version.imported.title)],
         );
-        self.offer_as_written(Kind::Trouble, text, vec![version], None);
+        self.offer_as_written(Kind::Trouble, text, vec![version], None, None);
     }
 
     fn offer_as_written(
@@ -417,21 +422,28 @@ impl Notices {
         kind: Kind,
         text: String,
         versions: Vec<crate::load::WrittenVersion>,
+        report: Option<Uuid>,
         logged: Option<&str>,
     ) {
         let id = self.next + 1;
         let action =
             Action { id: AS_WRITTEN.to_owned(), label: t("notices.import.as_written", "Import as written").to_owned() };
-        self.push_entry(kind, text, Some(Waiting::AsWritten(id)), vec![action], true, logged);
+        let mut keys = report.map_or_else(Vec::new, |_| about_an_import());
+        keys.push(action);
+        self.push_entry(kind, text, Some(Waiting::AsWritten(id)), keys, true, logged);
         self.written_versions.insert(id, versions);
+        self.keep_report(id, report);
+    }
+
+    fn keep_report(&mut self, id: u64, report: Option<Uuid>) {
+        if report.is_some() {
+            self.came.insert(id, CameIn { playlist: None, report });
+        }
     }
 
     pub fn take_written_versions(&mut self, id: u64) -> Vec<crate::load::WrittenVersion> {
-        // Keep the import's outcome in the list and remove its used button.
-        if let Some(notice) = self.list.iter_mut().find(|notice| notice.id == id) {
-            notice.actions.clear();
-            notice.about = None;
-        }
+        // Keep the import's outcome in the list, with its other keys, and remove its used button.
+        self.key_used(id, AS_WRITTEN);
         self.written_versions.remove(&id).unwrap_or_default()
     }
 
@@ -481,8 +493,7 @@ impl Notices {
             keys.push(Action { id: GO_TO.to_owned(), label: t("pack.go_to", "Go to It").to_owned() });
         }
         if report.is_some() {
-            keys.push(see_songs());
-            keys.push(Action { id: TAKE_BACK.to_owned(), label: t("inspector.undo", "Undo").to_owned() });
+            keys.extend(about_an_import());
         }
         self.about_songs_in(text, CameIn { playlist, report }, keys);
     }
@@ -525,13 +536,24 @@ impl Notices {
     /// The playlist a notice's Go to It opens. What the notice says stays, and its other keys; that one
     /// goes.
     pub fn take_playlist_in(&mut self, id: u64) -> Option<String> {
+        self.key_used(id, GO_TO);
+        self.came.get_mut(&id)?.playlist.take()
+    }
+
+    /// Takes a key that was pressed off its notice.
+    fn key_used(&mut self, id: u64, key: &str) {
         if let Some(notice) = self.list.iter_mut().find(|notice| notice.id == id) {
-            notice.actions.retain(|action| action.id != GO_TO);
+            notice.actions.retain(|action| action.id != key);
             if notice.actions.is_empty() {
                 notice.about = None;
             }
         }
-        self.came.get_mut(&id)?.playlist.take()
+    }
+
+    /// The import a notice is about is being taken back: the notice goes.
+    pub fn going_back(&mut self, id: u64) {
+        self.settle(Waiting::Playlist(id));
+        self.settle(Waiting::AsWritten(id));
     }
 
     /// A song pack waits for an answer: it can be given here, or in its window, which Choose
@@ -689,8 +711,8 @@ impl Notices {
         let notice = self.list.iter().find(|notice| notice.id == id)?;
         let about = match notice.about? {
             Waiting::Pack(job) if action == LOOK => Waiting::LookInPack(job),
-            Waiting::Playlist(id) if action == SEE_SONGS => Waiting::SeeSongs(id),
-            Waiting::Playlist(id) if action == TAKE_BACK => Waiting::TakeBack(id),
+            Waiting::Playlist(id) | Waiting::AsWritten(id) if action == SEE_SONGS => Waiting::SeeSongs(id),
+            Waiting::Playlist(id) | Waiting::AsWritten(id) if action == TAKE_BACK => Waiting::TakeBack(id),
             about => about,
         };
         notice.actions.iter().any(|offered| offered.id == action).then_some((
@@ -1253,6 +1275,11 @@ fn list(ui: &mut egui::Ui, state: &mut crate::home::HomeState, form: &crate::clo
 /// list, which stays for the next.
 fn leads_away(action: &str) -> bool {
     action == LOOK || action == GO_TO || action == SEE_SONGS
+}
+
+/// The keys of an import that is in: its songs, and all of it taken back.
+fn about_an_import() -> Vec<Action> {
+    vec![see_songs(), Action { id: TAKE_BACK.to_owned(), label: t("inspector.undo", "Undo").to_owned() }]
 }
 
 fn see_songs() -> Action {

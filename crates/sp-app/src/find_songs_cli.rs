@@ -868,13 +868,14 @@ impl crate::App {
         let job = self.finding.import_job.take();
         self.finish_job(job, Ok(english));
         let media = (importing.done.pictures, importing.done.videos);
-        self.end_gathering(importing.gathered, &brought, &importing.problems, media);
+        let something = brought.came > 0 || brought.lists > 0;
+        let report = self.end_gathering(importing.gathered, &brought, &importing.problems, media).filter(|_| something);
         if let Some(running) = self.running.as_mut() {
             let state = &mut running.home_state;
             if importing.pace.unsaved {
                 state.libraries_changed = true;
             }
-            state.notices.imported(crate::notices::Kind::Info, said, &importing.done.as_written, Some(&logged));
+            state.notices.imported(crate::notices::Kind::Info, said, &importing.done.as_written, report, Some(&logged));
             let trouble = find_songs::problems_words(&importing.problems);
             if let Some(trouble) = &trouble {
                 state.notices.trouble_logged_as(trouble.clone(), &unread);
