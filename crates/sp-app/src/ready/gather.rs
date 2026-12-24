@@ -576,9 +576,10 @@ impl Gather<'_> {
         let mut only_windows = Vec::new();
         // One the congregation surely has before it, and those switched off or sent nowhere.
         let (mut in_the_room, mut put_off) = (false, Vec::new());
-        // The room's own screen: the first for the audience that isn't a key, as everywhere in the app.
-        let room = state.screens.iter().find(|one| one.kind == Kind::Audience && one.look.key_of.is_none());
-        let room = room.map(|one| one.id);
+        // The room's own screen: the first for the audience that isn't a key, as everywhere in the app; and
+        // not the app's own screen for the stream while there is another.
+        let mut rooms = state.screens.iter().filter(|one| one.kind == Kind::Audience && one.look.key_of.is_none());
+        let room = rooms.clone().find(|one| !one.is_stream()).or_else(|| rooms.next()).map(|one| one.id);
         for (at, screen) in state.screens.iter().enumerate() {
             let name = screen.name.clone();
             let audience = screen.kind == Kind::Audience;

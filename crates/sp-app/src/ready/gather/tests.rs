@@ -362,6 +362,17 @@ fn the_rooms_own_screen_switched_off_is_never_good() {
         let ticked = facts.report.checked.iter().any(|(_, words)| words.contains("switched off"));
         assert!(!ticked, "{off} is never ticked");
     }
+    // The app's own screen for the stream isn't the room's while there is another, wherever it is in the list.
+    let made = Screen::stream("Stream".to_owned(), "Stream".to_owned());
+    let hall = Screen::new("Hall".to_owned(), Output::Ndi("Hall".to_owned()));
+    assert!(made.is_stream() && !hall.is_stream());
+    for screens in [[(&made, true), (&hall, false)], [(&hall, false), (&made, true)]] {
+        let facts = said_of(&screens);
+        assert_eq!(codes(&facts), ["screen"], "a dark hall");
+        never_good(&facts, Area::Screens, "a dark hall");
+        assert_eq!(facts.report.findings[0].goto, Goto::Settings(Pane::Screens), "where it can be removed");
+    }
+    assert_eq!(codes(&said_of(&[(&made, true)])), [""; 0], "a church that only streams");
     // Two streams, the first of them going out: no display is dark.
     assert_eq!(codes(&said_of(&[(&stream, true), (&second, false)])), [""; 0]);
     // A key is the other half of its fill, wherever it is in the list: never the room's own screen.

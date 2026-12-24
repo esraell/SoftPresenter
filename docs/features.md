@@ -63,9 +63,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     somebody receives each NDI screen, the audience and stage screens on, nothing left on them, and
     the boxes in other rooms. A test picture on one screen is named with that screen. A screen
     switched off while another in the room shows is only named. The first audience screen in the list
-    is the room's own: switched off it is always something to look at, and so is any display while
-    only an NDI stream goes out. A screen that uses a part of its display is only named too, unless
-    the part doesn't fit there;
+    is the room's own (the app's own screen for the stream only when there is no other): switched
+    off it is always something to look at, and so is any display while only an NDI stream goes out.
+    A screen that uses a part of its display is only named too, unless the part doesn't fit there;
   - the sound: that the computer has an output (named) that isn't muted or turned down, and
     SoftPresenter's own music and video levels. An output that never tells its level, as over HDMI,
     is named with the words to listen. On Windows it can't see whether SoftPresenter alone is turned
