@@ -306,6 +306,16 @@ impl Stamp {
         let changed = meta.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         Some(Stamp { len: meta.len(), changed: u64::try_from(changed.as_nanos()).unwrap_or(u64::MAX) })
     }
+
+    /// Whether this is the same file, or a copy of it that kept its time. A disk may keep times less exactly
+    /// than the other (Windows to 100 ns, exFAT to a hundredth of a second, some to a second, FAT to two): then
+    /// one of the two is on such a step, and the other less than a step away.
+    pub(crate) fn same_file(self, other: Stamp) -> bool {
+        const STEPS: [u64; 4] = [100, 10_000_000, 1_000_000_000, 2_000_000_000];
+        let apart = self.changed.abs_diff(other.changed);
+        let on = |step: u64| self.changed.is_multiple_of(step) || other.changed.is_multiple_of(step);
+        self.len == other.len && (apart == 0 || STEPS.into_iter().any(|step| apart < step && on(step)))
+    }
 }
 
 /// Whether the file was changed, or put where it is, a moment ago. A copy may carry the time of

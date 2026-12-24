@@ -629,7 +629,7 @@ remoteWrap('runKeyAction', (orig, does, e) => { const word = WORDS_KEYS[does]; i
 // bin: with tiles dragged to new places a number can be a second stale, and a tap would show a different picture (the app's
 // media-updates review, 28 November). An older app, which knows only numbers and names, gets those.
 remoteWrap('showMedia', (orig, id) => { const m = mediaById(id); if (m) remoteSend(['media', 'show', REMOTE.mediaById ? m.id : m.num || m.name]); });
-remoteWrap('playMediaPlaylist', (orig, id) => { const mp = byId(DOC.mediaPlaylists, id); if (mp) remoteSend(mp.announce ? ['announce', 'media-playlist', mp.id] : ['media-playlist', 'play', mp.name]); });
+remoteWrap('playMediaPlaylist', (orig, id) => { const mp = byId(DOC.mediaPlaylists, id); if (mp) remoteSend(['media-playlist', 'play', mp.id]); });      // by its id: two may have one name; the app picks the layer by its tick
 // The announcements layer: a presentation, or a picture or video, by its own id
 remoteWrap('playAnnSong', (orig, id) => { const s = songById(id), n = s && (s.appId || s.num); if (n) remoteSend(['announce', n]); });
 remoteWrap('playAnnMedia', (orig, id) => { const m = mediaById(id); if (m) remoteSend(['announce', 'media', REMOTE.mediaById ? m.id : m.num || m.name]); });

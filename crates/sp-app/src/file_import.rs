@@ -393,6 +393,9 @@ impl App {
         let mut commands = Vec::new();
         // The notice that says its songs are in.
         let mut notice = None;
+        let video = |entry: &Entry| if let Entry::Video(path) = entry { Some(path.clone()) } else { None };
+        let videos: Vec<PathBuf> = batch.entries.iter().filter_map(video).collect();
+        let originals = self.originals_among(&videos);
         for entry in batch.entries {
             match entry {
                 Entry::In(done) => {
@@ -420,8 +423,8 @@ impl App {
                     Err(problem) => self.say_file_import(Err(problem)),
                 },
                 Entry::Video(path) => {
-                    if self.add_media_file_to(&path, None).is_ok()
-                        && let Some(media) = self.show.media().iter().find(|item| item.path == path)
+                    if self.add_media_file_to(&path, None, &originals).is_ok()
+                        && let Some(media) = self.item_of_file(&path, &originals)
                     {
                         if matches!(destination, Destination::Playlist { .. }) {
                             landed.push(Landed::PlaylistItem(Item::Media { id: media.id, name: media.name.clone() }));

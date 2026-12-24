@@ -5,6 +5,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod add_bar;
+mod added_again;
 mod agents_cli;
 mod announcements;
 mod applog;
@@ -11361,8 +11362,9 @@ impl App {
                 self.bring_to_the_editor(route.media.clone(), None);
             }
         } else {
+            let originals = self.originals_among(&route.media);
             for path in &route.media {
-                self.add_dropped_media(path, &mut media_to);
+                self.add_dropped_media(path, &originals, &mut media_to);
             }
         }
         for path in &route.bibles {
@@ -11409,12 +11411,17 @@ impl App {
     /// was dropped on (`to`: the playlist, and the item it goes after, moved on past it for the
     /// next). In the editor (a song's or a theme's) it goes onto the slide or the layout instead,
     /// as Media… puts it there ([`App::bring_to_the_editor`]).
-    fn add_dropped_media(&mut self, path: &std::path::Path, to: &mut Option<(usize, Option<usize>)>) {
-        if self.add_media_file(path).is_err() {
+    fn add_dropped_media(
+        &mut self,
+        path: &std::path::Path,
+        originals: &added_again::Originals,
+        to: &mut Option<(usize, Option<usize>)>,
+    ) {
+        if self.add_media_file(path, originals).is_err() {
             return;
         }
         let Some((index, after)) = *to else { return };
-        let Some(item) = self.show.media().iter().find(|item| item.path == path) else { return };
+        let Some(item) = self.item_of_file(path, originals).cloned() else { return };
         let media = service::Item::Media { id: item.id, name: item.name.clone() };
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
@@ -11449,15 +11456,15 @@ impl App {
     /// take it.
     fn add_dropped_file(&mut self, path: &std::path::Path) {
         let shown = self.running.as_ref().and_then(|running| running.home_state.media_playlist_shown);
-        let _ = self.add_media_file_to(path, shown);
+        let _ = self.add_media_file_to(path, shown, &Default::default());
     }
 
     /// A file chosen with the media bin's Add, into the media playlist `playlist` (by its id) if it
     /// is still there: the one shown when Add was clicked. A Bible is installed instead: one whose
     /// name is no picture's or video's is looked into for that, on a thread.
-    fn add_chosen_file_to(&mut self, path: PathBuf, playlist: Option<Uuid>) {
+    fn add_chosen_file_to(&mut self, path: PathBuf, playlist: Option<Uuid>, originals: &added_again::Originals) {
         if media::is_media(&path) {
-            let _ = self.add_media_file_to(&path, playlist);
+            let _ = self.add_media_file_to(&path, playlist, originals);
             return;
         }
         let at = path.clone();
@@ -11466,7 +11473,7 @@ impl App {
             if kind == Ok(file_drop::Kind::Bible) {
                 app.install_bible(&path);
             } else {
-                let _ = app.add_media_file_to(&path, playlist);
+                let _ = app.add_media_file_to(&path, playlist, &Default::default());
             }
         });
     }
@@ -11601,24 +11608,33 @@ impl App {
 
     /// Puts a picture or video in the media bin (and in the media playlist shown, if any).
     /// Ok(true) when it was added, Ok(false) when it was in the bin already; the error says
-    /// why it couldn't be.
-    fn add_media_file(&mut self, path: &std::path::Path) -> Result<bool, String> {
+    /// why it couldn't be. `originals` is what was found of all the files added with it
+    /// ([`App::originals_among`]).
+    fn add_media_file(&mut self, path: &std::path::Path, originals: &added_again::Originals) -> Result<bool, String> {
         let shown = self.running.as_ref().and_then(|running| running.home_state.media_playlist_shown);
-        self.add_media_file_to(path, shown)
+        self.add_media_file_to(path, shown, originals)
     }
 
     /// Puts a picture or video in the media bin, and in the media playlist `playlist` (by its
     /// id), if it is still there. As [`App::add_media_file`] says.
-    fn add_media_file_to(&mut self, path: &std::path::Path, playlist: Option<Uuid>) -> Result<bool, String> {
+    fn add_media_file_to(
+        &mut self,
+        path: &std::path::Path,
+        playlist: Option<Uuid>,
+        originals: &added_again::Originals,
+    ) -> Result<bool, String> {
         let _stall = stall::inside(stall::Doing::Media);
-        // A file already in the bin isn't added twice; it joins the playlist shown, if any. One a
-        // followed folder brought in counts from now on as added by hand, so it stays in the bin
-        // when it leaves the folder.
-        let already = self.show.media().iter().find(|item| item.path == path).map(|item| item.id);
-        if let Some(id) = already {
-            self.followed_items.remove(&id);
+        let brought_back = self.bring_back_from(path, originals);
+        // A file already in the bin isn't added twice, nor is one the bin shows by its copy in the
+        // library; it joins the playlist shown, if any. One a followed folder brought in counts from
+        // now on as added by hand, so it stays in the bin when it leaves the folder.
+        let have = self.item_of_file(path, originals).map(|item| (item.id, item.path.clone()));
+        if let Some((id, _)) = &have {
+            self.followed_items.remove(id);
         }
-        let already = already.is_some();
+        let already = have.is_some();
+        // (A playlist names a file as the bin does.)
+        let path = have.as_ref().map_or(path, |(_, file)| file.as_path());
         // A video that can't play here says so at once, in words for this system. The reply
         // carries no file name (the caller has it); the notice below names it.
         let no_ffmpeg = !already && media::needs_missing_ffmpeg(path);
@@ -11675,10 +11691,13 @@ impl App {
         };
         running.home_state.drop_hover = false;
         let outcome = if already {
-            running
-                .home_state
-                .notices
-                .refuse(crate::i18n::t("notices.media.already_in_bin", "That file is already in the media bin."));
+            // (One that shows again was of use.)
+            if !brought_back {
+                running
+                    .home_state
+                    .notices
+                    .refuse(crate::i18n::t("notices.media.already_in_bin", "That file is already in the media bin."));
+            }
             // Added while a media playlist is shown, it goes into that playlist, so it shows.
             let state = &mut running.home_state;
             if let Some(playlist) = playlist.and_then(|id| state.media_playlists.iter_mut().find(|p| p.id == id))
@@ -11687,7 +11706,7 @@ impl App {
                 playlist.toggle(path);
             }
             self.save_media_list();
-            Ok(false)
+            Ok(brought_back)
         } else if no_ffmpeg {
             let advice = if kept { media::ffmpeg_advice_kept() } else { media::ffmpeg_advice() };
             let message = crate::i18n::tf(
@@ -12391,6 +12410,7 @@ impl App {
                 entry.fit_by_shape = None;
             }
             entry.to_library = self.library_copies.to_come(entry.id);
+            entry.copied_from = self.library_copies.copied_from(entry.id, &entry.path).cloned();
         }
         list
     }
@@ -19842,21 +19862,40 @@ impl App {
         self.unread.extend(unread);
         self.media_playlists = saved.playlists;
         let mut pictures_to_load = saved.entries;
-        for path in std::mem::take(&mut self.media_named) {
-            if !pictures_to_load.iter().any(|entry| entry.path == path) {
-                pictures_to_load.push(media::Entry {
-                    id: Uuid::new_v4(),
-                    path,
-                    fit: sp_model::ImageFit::Fill,
-                    fit_by_shape: Some(true),
-                    looping: true,
-                    video: Default::default(),
-                    followed: false,
-                    sample: None,
-                    name: None,
-                    to_library: None,
-                });
+        let named = std::mem::take(&mut self.media_named);
+        let mut made = added_again::MadeOf::default();
+        for entry in &pictures_to_load {
+            if let Some(from) = &entry.copied_from {
+                made.note(entry.id, &entry.path, from);
             }
+        }
+        let originals = self.library_copies.drives.originals(&named, made);
+        for path in named {
+            if pictures_to_load.iter().any(|entry| entry.path == path) {
+                continue;
+            }
+            // (One of a file the bin has a copy of, as when it is added again: `add_media_file_to`.)
+            let original = originals.of(&path);
+            let have = pictures_to_load.iter_mut().find(|entry| original.is_some_and(|of| of.id == entry.id));
+            if let (Some(original), Some(entry)) = (original, have) {
+                if original.copy_gone {
+                    entry.shows_again(&path, &mut self.media_playlists);
+                }
+                continue;
+            }
+            pictures_to_load.push(media::Entry {
+                id: Uuid::new_v4(),
+                path,
+                fit: sp_model::ImageFit::Fill,
+                fit_by_shape: Some(true),
+                looping: true,
+                video: Default::default(),
+                followed: false,
+                sample: None,
+                name: None,
+                to_library: None,
+                copied_from: None,
+            });
         }
         self.fits_settled = media::load_settled();
         let before = pictures_to_load.iter().filter(|entry| media::from_before(entry, &self.fits_settled));
@@ -19885,6 +19924,9 @@ impl App {
             }
             if let Some(to_come) = entry.to_library {
                 self.library_copies.go_on_with(entry.id, path.clone(), to_come);
+            }
+            if let Some(from) = entry.copied_from.clone() {
+                self.library_copies.was_copied(entry.id, path.clone(), from);
             }
         }
         let loaded_files = self.show.media().len();

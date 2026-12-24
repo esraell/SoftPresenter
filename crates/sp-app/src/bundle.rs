@@ -771,7 +771,8 @@ const ROOM_EVERY: u64 = 64;
 /// Copies a person's own file into `dir`, for one that may be large and may go away meanwhile: `watch` holds
 /// and stops it, and the disk always keeps `keep_free` bytes (`free` says what it has). A file there that
 /// isn't as `known` is not begun with. The person's file is only read. Whatever goes wrong, nothing is left
-/// of the copy.
+/// of the copy. The copy keeps the file's time of change: by it the bin knows that it is the same picture, and
+/// one that is up stays sharp.
 pub(crate) fn copy_watched(
     from: &Path,
     dir: &Path,
@@ -782,11 +783,12 @@ pub(crate) fn copy_watched(
 ) -> Result<std::sync::Arc<crate::images::Made>, NotCopied> {
     crate::bringing::window_reads("a file copied into the library");
     let look = || watch.ask(|| std::fs::symlink_metadata(from));
-    let before = match look() {
-        Ok(meta) if meta.is_file() => FileMark::of(&meta),
+    let found = match look() {
+        Ok(meta) if meta.is_file() => meta,
         Ok(_) => return Err(NotCopied::NoPlainFile),
         Err(_) => return Err(not_read(from, watch)),
     };
+    let before = FileMark::of(&found);
     if known.is_some_and(|known| !known.same(before)) {
         return Err(NotCopied::Another(before));
     }
@@ -813,8 +815,14 @@ pub(crate) fn copy_watched(
     }
     let ending = from.extension().map_or_else(String::new, |e| e.to_string_lossy().to_lowercase());
     let not_written = || t("notices.copies.not_written", "it could not be written to this computer's disk").to_owned();
-    under_a_free_name(&file_name(from), &ending, dir, |to| std::fs::rename(&writing, to))
-        .ok_or_else(|| give_up(NotCopied::Failed(not_written())))
+    let made = under_a_free_name(&file_name(from), &ending, dir, |to| std::fs::rename(&writing, to))
+        .ok_or_else(|| give_up(NotCopied::Failed(not_written())))?;
+    // (Only now: with an old time under its first name, `tidy_copying` would take it for a leftover. A disk
+    // that won't have it keeps the copy all the same.)
+    if let Ok(changed) = found.modified() {
+        let _ = std::fs::File::options().write(true).open(made.path()).and_then(|copy| copy.set_modified(changed));
+    }
+    Ok(made)
 }
 
 /// Why this file couldn't be read: it is gone, or it is there and can't be.
@@ -1791,6 +1799,20 @@ pub(crate) mod tests {
         let (one, hour) = (FileMark { size: 7, changed: 8_000_000 }, 60 * 60 * 1000);
         assert!(one.same(FileMark { changed: one.changed - hour, ..one }));
         assert!(!one.same(FileMark { changed: one.changed + 2000, ..one }) && !one.same(FileMark { size: 8, ..one }));
+    }
+
+    /// The copy of a file from last year is as old as the file, so that the bin takes it for the same one.
+    #[test]
+    fn a_watched_copy_keeps_the_time_its_file_was_changed() {
+        use crate::media_check::Stamp;
+        let dir = TempDir::new("dated");
+        let (from, media) = (dir.0.join("Sky.png"), dir.0.join("Media"));
+        std::fs::write(&from, picture()).unwrap();
+        let last_year = std::time::SystemTime::now() - Duration::from_secs(365 * 24 * 60 * 60);
+        std::fs::File::options().write(true).open(&from).unwrap().set_modified(last_year).unwrap();
+        let made = copy_watched(&from, &media, None, &Watch::default(), 100, &free(1_000_000)).unwrap();
+        let (original, copy) = (Stamp::of(&from).unwrap(), Stamp::of(made.path()).unwrap());
+        assert!(copy.same_file(original), "{copy:?} for {original:?}");
     }
 
     /// One that grows while it is held (still being written) has changed: it isn't taken for gone.

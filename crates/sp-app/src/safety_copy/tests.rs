@@ -1150,6 +1150,7 @@ fn all_filled() -> Vec<(&'static str, Value)> {
     let entry: crate::media::Entry = serde_json::from_value(json!({
         "id": id(10), "path": "/stick/Sky.mp4", "name": "Sky.mp4 (evening)",
         "to_library": {"wish": "asked", "file": {"size": 7, "changed": 8}},
+        "copied_from": {"path": "/stick/Sky.mp4", "file": {"size": 7, "changed": 8}},
     }))
     .unwrap();
     let media = crate::media::List { entries: vec![entry], playlists: vec![playlist], ..Default::default() };

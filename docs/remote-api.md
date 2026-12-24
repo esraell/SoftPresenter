@@ -1722,10 +1722,10 @@ the playlist goes on at the video's end if that comes first; a video not in `tim
 end) (`sp media-playlist items|off|on|seconds|item-seconds` read and change them).
 `announce` is true when it always plays on the Announcements layer. While a page shows that
 playlist, a tap on a picture or video in it is then `["announce", "media-playlist", "<playlist id>",
-"--from", "<item id>"]` (it starts there; what plays there already is left as it is), and its Play
-the same without `--from`. A video input goes behind the words as ever, and so does anything tapped
-outside that playlist. An app without `announce` (an older one) doesn't know `--from` and refuses
-it; it takes `media show` and `media-playlist play`.
+"--from", "<item id>"]` (it starts there; what plays there already is left as it is). Its Play
+is `media-playlist play` with its id, as for every other one: the app chooses the layer. A video input
+goes behind the words as ever, and so does anything tapped outside that playlist. An app without
+`announce` (an older one) doesn't know `--from` and refuses it; it takes `media show` and `media-playlist play`.
 `by_id` says that the commands which name a bin item (`media show`, `media delete`, `media move`,
 `media set` and the others) take the item's `id` in place of its number or name. A page should
 send the `id` when `by_id` is there: an item's `number` changes whenever the bin is put in

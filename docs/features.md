@@ -1146,12 +1146,15 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   notices name it. A file on a disk built into the computer stays where it is, unless you choose
   **Copy into the Library** in the item's menu (`sp media copy ITEM`); on Windows only the disk Windows is on
   and the library's count as built in. The original is never changed, and no item leaves the bin: two with
-  the same file have a copy each. Copies made by themselves leave 10 GB of the disk free, or a tenth of it if
+  the same file have a copy each. A file added again from the same place is in the bin already, by its copy (or
+  gives the item its picture back, if the copy is gone); one saved again there since comes in as a new item. Copies made by themselves leave 10 GB of the disk free, or a tenth of it if
   that is less (never under 2 GB); with less, a notice says so and the file is shown from its drive. More than 20
   GB at once is asked about first, in the notices: Copy or Leave Them There. If the drive is taken out part way,
   or stops answering, the notices say it, nothing half copied is left, and the copying goes on once the drive is
   back, also after a restart. Another drive of the same name with another file of that name isn't taken for it
-  (by the file's size and time); choose Copy into the Library to have that one. Files of a folder that a media playlist follows stay in that folder.
+  (by the file's size and time), nor is a file saved again while SoftPresenter was closed; the notices say so,
+  and Copy into the Library takes the one there now. Files of a folder that a media playlist follows stay in
+  that folder.
   (`library_copies.rs`; which drives count: `drives.rs`.)
 - **Media whose file isn't there.** An item the media bin had when SoftPresenter last closed
   whose file can't be read at the start is never taken out of the bin (nor out of its file, at
