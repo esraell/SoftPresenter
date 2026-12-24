@@ -155,6 +155,12 @@ the changes add none.
 
 ## Checked
 
+That a wait that ran out is no lost device has a test, `a_late_picture_is_not_a_lost_device`.
+The workspace's own test run leaves it out, as this crate is no member. From the repository's
+folder, with a build folder of its own (it writes a `Cargo.lock` here, which is not kept):
+
+    cargo test --manifest-path third_party/wgpu-hal/Cargo.toml --target-dir target/wgpu-hal --lib --features vulkan a_late_picture
+
 On the Mac mini of 2014 (Intel Iris 5100, macOS 11.6, build 20G165): the device is made, every compute
 pipeline the app builds is accepted (wgpu's own, Vello's last stage with a workgroup of 64,
 SoftPresenter's two with 64), and no crash report of the compiler is left. `CHANGELOG.md` and
