@@ -1244,7 +1244,7 @@ mod tests {
             }
             opened.sort();
             // The measuring alone, however long.
-            let rows = rows(&["syn", "kjv"]);
+            let rows = rows(&["kjv", "syn"]);
             let mut fonts = Fonts::new();
             let options = BibleOptions::default();
             build_passage("John 1", &rows, &options, Some(BIBLE_TEMPLATE), &mut Asking::measuring(&mut fonts, &theme))
