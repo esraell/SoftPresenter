@@ -10218,7 +10218,7 @@ function brDraw() {
   phBMind(m); brRead();
   const f = m.found, looking = !!m.want, ready = phBReady(), pl = frontPl(), nx = phBNext(), other = !!f && phBTyped() !== f.passage;
   phBPart('brKeys', [looking && phBTyped() === m.want.ref, looking, B().lists, B().view, ready, pl && pl.id], () => html`<button class="btn" data-a="phBLook" ${{ disabled: looking && phBTyped() === m.want.ref }}>${looking ? 'Looking…' : 'Look Up'}</button>
-      ${B().lists ? '' : html`<button class="btn" data-a="bibleLists">Books</button>`}${seg([['page', 'Page'], ['slides', 'Slides']], B().view, 'bibleView')}<span class="sp"></span>
+      ${B().lists ? '' : html`<button class="btn" data-a="bibleLists">Books</button>`}${seg([['page', 'Page'], ['slides', 'Slides']], B().view, 'bibleView')}
       <button class="btn bn-addb" data-a="brAdd" data-m="brAdd" title="Right-click for another playlist" ${{ disabled: !ready }}>${I.plus} <span>Add to Playlist</span></button>`);
   brHead(m, f, other, ready);
   phBPart('brSays', [m.why, nx], () => [m.why ? html`<p class="br-say" role="status">${m.why}</p>` : '', nx ? html`<p class="br-say br-next">${phBNextSays(nx)}</p>` : '']);

@@ -2176,7 +2176,7 @@ body.login { display: grid; grid-template: 1fr / 1fr; place-items: center; heigh
 .bn-moreb.btn { gap: 6px; } .bn-addb { white-space: nowrap; }
 /* The same page with the app behind it (bible-remote.js): Look Up and Show beside the prototype's own keys; on a narrow window they take a second line */
 .br-head { flex-wrap: wrap; } .br-keys { display: contents; } .br-keys > .btn, .br-keys > .seg { flex: none; white-space: nowrap; }
-.br-head .field::placeholder { text-overflow: ellipsis; } .br-head .field:placeholder-shown { text-overflow: ellipsis; }
+.br-head .bi-look { flex-grow: 100; } .br-keys > .bn-addb { margin-left: auto; } .br-head .field::placeholder { font-weight: 400; text-overflow: ellipsis; } .br-head .field:placeholder-shown { text-overflow: ellipsis; }
 .br-keys > .btn[disabled], .bi-title > .btn[disabled] { opacity: .4; cursor: default; pointer-events: none; }
 .bn-top .bi-title { position: static; flex-wrap: wrap; row-gap: 6px; } .bi-title > .btn { letter-spacing: 0; white-space: nowrap; }
 .br-show { max-width: 260px; } .br-show > span { overflow: hidden; text-overflow: ellipsis; }
