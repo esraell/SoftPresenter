@@ -4635,6 +4635,40 @@ fn videos_added_while_one_plays_are_checked_after_it_but_for_the_one_asked_for()
     copy.quit().assert_clean(&run);
 }
 
+/// A video the app may not open says that, on its tile and once in the notices, in place of "Checking…"
+/// for good. Once it may, trying to show it has it looked at again, and it plays.
+#[cfg(unix)]
+#[test]
+fn a_video_the_app_may_not_open_says_so_and_plays_once_it_may() {
+    use std::os::unix::fs::PermissionsExt;
+    let name = "a_video_the_app_may_not_open_says_so_and_plays_once_it_may";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = small_video(&run, name, "Closed.mp4") else { return };
+    let mode = |mode| std::fs::set_permissions(&video, std::fs::Permissions::from_mode(mode)).expect("its mode");
+    mode(0o000);
+    if std::fs::File::open(&video).is_ok() {
+        println!("SKIPPED: {name}: this user may open any file");
+        return;
+    }
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    let told = || notices_said(&copy).iter().filter(|text| text.contains("Closed.mp4 couldn't be opened")).count();
+    wait_until(&run, "the notice", Duration::from_secs(20), || told() == 1);
+    let bin = copy.ok(&["media"]).text;
+    assert!(bin.contains("Closed.mp4 (Not allowed)"), "{bin}{}", run.context());
+    copy.refused(&["media", "show", "closed"], "couldn't be opened");
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(told(), 1, "{:?}{}", notices_said(&copy), run.context());
+    mode(0o644);
+    wait_until(&run, "it to be shown", Duration::from_secs(15), || {
+        let _ = copy.sp(&["media", "show", "closed"]);
+        copy.status()["media"] == "Closed.mp4"
+    });
+    assert_eq!(told(), 0, "taken back: {:?}{}", notices_said(&copy), run.context());
+    copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// A video added while it is still being copied (its first half there) isn't told of as one that
 /// can't play, and shows its picture and plays once all of it has come.
 #[test]

@@ -67,15 +67,23 @@ pub enum Cant {
     NoFfmpeg,
     /// Nothing here decodes this format.
     NoDecoder(String),
+    /// The app may not open the file: it is in another program's own folder, or its permissions or
+    /// the system's say no.
+    NotAllowed {
+        other_app: bool,
+    },
     Protected,
     OnlySound,
     Unreadable,
 }
 
 impl Cant {
-    /// From what the check says; nothing for "can't tell".
-    pub(crate) fn from(why: &Why) -> Option<Cant> {
+    /// From what the check says of the file at `path`; nothing for "can't tell".
+    pub(crate) fn of(why: &Why, path: &Path) -> Option<Cant> {
         Some(match why {
+            Why::NotAllowed => Cant::NotAllowed {
+                other_app: cfg!(target_os = "macos") && crate::cant_open::other_apps_folder_here(path).is_some(),
+            },
             Why::Away | Why::Unfinished => return None,
             Why::NoFfmpeg => Cant::NoFfmpeg,
             Why::NoDecoder(format) => Cant::NoDecoder(format.clone()),
@@ -99,6 +107,9 @@ impl Cant {
                 "{name}: this computer can't play {format} video. Save it as H.264 (.mp4) and add it again.",
                 &[name[0], ("format", format)],
             ),
+            // In the words the app has for any file the system won't let it open.
+            Cant::NotAllowed { other_app: true } => crate::cant_open::in_another_apps_folder(name[0].1),
+            Cant::NotAllowed { other_app: false } => crate::cant_open::not_permitted(name[0].1),
             Cant::Protected => tf(
                 "notices.video.protected",
                 "{name}: it can't be played here, as it is locked to the shop it came from.",
@@ -135,6 +146,7 @@ impl Marks {
         match &self.cant {
             Some(Cant::NoFfmpeg) => t("media.check.needs_ffmpeg", "Needs FFmpeg"),
             Some(Cant::OnlySound) => t("media.check.no_picture", "No picture in it"),
+            Some(Cant::NotAllowed { .. }) => t("inputs.badge.refused", "Not allowed"),
             Some(_) => t("media.check.cant", "Can't play here"),
             None if self.slow => t("media.check.slow", "May stutter"),
             None => t("media.check.silent", "No sound here"),
@@ -656,6 +668,8 @@ impl Worker {
             && kept.holds
             && kept.stamp == stamp
             && (kept.cant.is_none() || kept.ffmpeg == (self.tools.ffmpeg)())
+            // The app may be let in with nothing about the file changed.
+            && !matches!(kept.cant, Some(Cant::NotAllowed { .. }))
         {
             kept.used = true;
             let kept = kept.clone();
@@ -691,13 +705,20 @@ impl Worker {
             Err(Why::Unfinished) => return self.look_again(Job { unsure: true, ..job }, None),
             // The app is fetching FFmpeg: it may play in a moment.
             Err(Why::NoFfmpeg) if (self.tools.fetching)() => return self.look_again(job, None),
-            Err(why) if !why.is_sure() => return self.look_again(job, None),
+            Err(why) if !why.is_sure() => {
+                // There, and not to be opened for now (another program has it to itself, say): the
+                // window doesn't wait for an answer past the second look.
+                if job.tries == 1 && same {
+                    self.say(Found::Unknown(job.path.clone()));
+                }
+                return self.look_again(job, None);
+            }
             // A file still being copied looks damaged. It counts only once the file is as it was
             // at the look before.
             Err(why) if why.may_be_half_copied() && job.was != Some(stamp) && (!same || fresh(&job.path)) => {
                 return self.look_again(job, Some(stamp));
             }
-            Err(why) => Cant::from(why),
+            Err(why) => Cant::of(why, &job.path),
             Ok(_) => None,
         };
         let silent = check.sound == Sound::CantDecode;
@@ -763,10 +784,10 @@ impl Worker {
         ));
     }
 
-    /// Goes on looking whether a file that seemed damaged has changed: a copy over a network can
-    /// stand still for longer than it was waited for.
+    /// Goes on looking whether a file that seemed damaged has changed (a copy over a network can
+    /// stand still for longer than it was waited for), or the app is let open one it wasn't.
     fn watch(&mut self, kept: &Kept, job: Job) {
-        if matches!(kept.cant, Some(Cant::Unreadable | Cant::OnlySound)) {
+        if matches!(kept.cant, Some(Cant::Unreadable | Cant::OnlySound | Cant::NotAllowed { .. })) {
             self.look_again(Job { asked: false, ..job }, None);
         }
     }
@@ -1585,6 +1606,50 @@ mod tests {
             assert!(!found.is_empty() && told(&found).is_empty(), "answered, with nothing told: {found:?}");
             run.end();
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A video the app may not open is said to be that, on its tile and once in the notices; asked for
+    /// again, it is looked at again, though nothing about the file has changed.
+    #[test]
+    fn a_video_the_app_may_not_open_says_so_and_is_looked_at_again_when_asked_for() {
+        let dir = folder("not-allowed");
+        let video = old_file(&dir, "video.mp4");
+        let allowed = Arc::new(AtomicBool::new(false));
+        let by = Arc::clone(&allowed);
+        let check = move |_: &Path, _: &AtomicBool| {
+            if by.load(Ordering::SeqCst) { plays() } else { cant(Why::NotAllowed) }
+        };
+        let run = Run::new(tools(check, 9.0), None);
+        run.new_file(&video);
+        let found = run.all(SETTLE + QUIET);
+        let why = Cant::NotAllowed { other_app: false };
+        assert_eq!(told(&found), [What::Cant(why.clone())]);
+        with_language(Language::English, || {
+            assert_eq!(last_marks(&found).word(), "Not allowed");
+            assert_eq!(why.said("video.mp4"), "video.mp4 couldn't be opened: permission denied");
+        });
+        run.asks.send(Ask::Now(video.clone())).expect("asked");
+        assert!(told(&run.all(SETTLE + QUIET)).is_empty(), "not told of again");
+        allowed.store(true, Ordering::SeqCst);
+        run.asks.send(Ask::Now(video)).expect("asked");
+        assert_eq!(last_marks(&run.all(QUIET)), Marks::default());
+        run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file that is there and can't be opened for another reason: nothing is told, and its tile doesn't
+    /// wait for an answer for ever.
+    #[test]
+    fn a_file_that_is_there_and_cant_be_opened_has_an_answer_at_the_second_look() {
+        let dir = folder("busy");
+        let video = old_file(&dir, "video.mp4");
+        let run = Run::new(tools(|_, _| cant(Why::Away), 9.0), None);
+        run.new_file(&video);
+        assert!(run.all(QUIET).is_empty());
+        let found = run.all(AGAIN + QUIET);
+        assert_eq!(found, [Found::Unknown(video)]);
+        run.end();
         let _ = std::fs::remove_dir_all(dir);
     }
 

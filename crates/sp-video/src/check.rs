@@ -25,6 +25,8 @@ pub enum Why {
     /// The file isn't there, or can't be opened now (its drive is away, another program is
     /// writing it). It says nothing about the video.
     Away,
+    /// The file is there and the app may not open it: the system's or the file's own permissions.
+    NotAllowed,
     /// The check was told to stop, or gave up waiting for the computer. It says nothing about the
     /// video either.
     Unfinished,
@@ -51,7 +53,7 @@ impl Why {
     /// Whether a file still being copied can look so: its answer counts only once the file has
     /// stopped changing.
     pub fn may_be_half_copied(&self) -> bool {
-        matches!(self, Why::Unreadable | Why::OnlySound)
+        matches!(self, Why::Unreadable | Why::OnlySound | Why::NotAllowed)
     }
 }
 
@@ -99,13 +101,22 @@ pub(crate) fn under_way_since(then: Instant) -> bool {
     now > 0 || ended.is_some_and(|ended| ended >= then)
 }
 
+/// Why a file can't be opened now; `None` when it can.
+fn refused(path: &Path) -> Option<Why> {
+    match std::fs::File::open(path) {
+        Ok(_) => None,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Some(Why::NotAllowed),
+        Err(_) => Some(Why::Away),
+    }
+}
+
 /// Decodes the file's first picture and the start of its sound, as playing it would, and says
 /// what came. `stop` ends it early, with [`Why::Unfinished`].
 pub fn check(path: &Path, stop: &AtomicBool) -> Check {
     let _under_way = UnderWay::begins();
     let nothing = |why| Check { picture: Err(why), sound: Sound::None };
-    if std::fs::File::open(path).is_err() {
-        return nothing(Why::Away);
+    if let Some(why) = refused(path) {
+        return nothing(why);
     }
     if stop.load(Ordering::Relaxed) {
         return nothing(Why::Unfinished);
@@ -121,9 +132,8 @@ pub fn check(path: &Path, stop: &AtomicBool) -> Check {
     }
     match measuring::first_picture(path, stop) {
         Ok(()) => Check { picture: Ok(Player::Ffmpeg), sound: measuring::sound(path, stop) },
-        // The file went, or its drive did, while it was read.
-        Err(_) if std::fs::File::open(path).is_err() => nothing(Why::Away),
-        Err(why) => nothing(why),
+        // The file may have gone, or its drive, while it was read.
+        Err(why) => nothing(refused(path).unwrap_or(why)),
     }
 }
 
@@ -280,6 +290,17 @@ mod tests {
         std::fs::write(&half, &bytes[..bytes.len() / 2]).expect("half");
         let answer = check_now(&half).picture;
         assert!(answer.as_ref().is_err_and(Why::may_be_half_copied), "{answer:?}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let closed = |mode| std::fs::set_permissions(&whole, std::fs::Permissions::from_mode(mode)).expect("set");
+            closed(0o000);
+            // (Not for the system's own user, who may open anything.)
+            if std::fs::File::open(&whole).is_err() {
+                assert_eq!(check_now(&whole).picture, Err(Why::NotAllowed));
+            }
+            closed(0o644);
+        }
         let sound = dir.join("sound.mp4");
         if made(what, &sound, &[&TONE[..], &["-c:a", "aac"]].concat()) {
             assert_eq!(check_now(&sound).picture, Err(Why::OnlySound));

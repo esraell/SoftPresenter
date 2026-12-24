@@ -2928,12 +2928,13 @@ impl HomeState {
     }
 
     /// Whether trying to show this video is to have it looked at again: its picture couldn't be read
-    /// and its check hasn't said why.
+    /// and its check hasn't said why, or the app wasn't allowed to open its file and may be by now.
     pub fn video_to_look_at(&self, item: &sp_model::MediaItem) -> bool {
+        use crate::media_check::Cant;
         let cant = self.video_checks.get(&item.path).and_then(|marks| marks.cant.as_ref());
         self.media_unavailable.get(&item.id) == Some(&crate::media::Unavailable::Unreadable)
             && crate::media::is_video(&item.path)
-            && cant.is_none()
+            && matches!(cant, None | Some(Cant::NotAllowed { .. }))
     }
 
     /// Why a picture or video of the media bin can't be shown now, in words: missing, or it can't
