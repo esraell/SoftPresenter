@@ -5,12 +5,31 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 ## Unreleased
 
-On a Mac, some MP4 and MOV videos that stayed black now play.
+SoftPresenter now checks a video as you add it, and tells you at once when this computer can't play it, with the reason. On a Mac, some MP4 and MOV videos that stayed black now play. Very large pictures are refused with a size that works.
+
+### Better
+
+- **Videos are checked as you add them.** One this computer can't play is named in a notice, with why and what to do, and its tile in the media bin says "Can't play here". The file and its place in your playlists are kept, as another computer may play it. A video that may be too much for the computer says "May stutter", and one whose sound can't be played says "No sound here". Both can still be shown.
+- **A video the computer can't keep up with.** When a video on the screens stutters because the computer is too slow for it, a notice names it and says what to do, such as saving it in 1080p.
+- **Adding many pictures at once.** They are read in the background, so the window and Next no longer wait for them.
+- **No sound output.** When the computer has none, for example because the TV or the mixer is off, a notice says so. Audio waits where it is and goes on once there is one.
 
 ### Fixed
 
 - **Videos that stayed black on a Mac.** The Mac's own player can't decode some MP4 and MOV videos. The screens stayed black, and nothing said why. SoftPresenter now plays these videos with the FFmpeg it comes with. On an Intel iMac with macOS 12, they were VP9 and 4:2:2 H.264 in an MP4, HEVC in an MP4 marked "hev1", and DNxHR and FFV1 in a MOV.
 - **Green 10-bit H.264 on an Intel Mac.** On the same iMac, which has an AMD graphics chip, 10-bit H.264 videos came out mostly green. They now show in their right colours.
+- **Videos on a Mac that played without sound.** MP4 videos with MP3, MP2 or DTS sound, and MP4 and MOV videos with Vorbis sound, now play with their sound.
+- **Upright videos.** A video filmed upright on a phone, or whose pixels aren't square, is no longer stretched when FFmpeg plays it, as on Windows and Linux.
+- **Videos stay with their sound.** When a computer is a little too slow for a video that FFmpeg plays, the pictures no longer fall further and further behind the sound. They can still stutter.
+- **Videos on Intel Macs.** A 1080p video at 60 pictures a second loses far fewer pictures while SoftPresenter's window shows its preview. On a 2015 iMac, about half were lost before and about 1 in 100 now, in one minute of each.
+- **Sound follows the computer's output.** Music, NDI sound and videos played through FFmpeg move to the new sound output when you change it or switch it on after starting SoftPresenter. With no output, these videos keep playing, silently.
+- **Very large pictures.** A picture too large for this computer is refused, and a notice says why and what size works.
+- **A picture shown right after it was added.** The screens keep what they show until the picture has been read. If it can't be read, or isn't there after 10 seconds, a notice says so. Next and Previous go past it meanwhile.
+- **Broken pictures in a song pack.** A notice names the pictures that came with the songs and can't be read. They stay in the media bin, marked, with Locate… to choose another file.
+- **Changes made outside SoftPresenter.** A song or theme changed by another program right after SoftPresenter saved it, and just as long as before, is now noticed. Before, SoftPresenter could save over it.
+- **Long notices.** The open list of notices grows for a longer notice instead of cutting it off.
+- **`sp reports off` and `sp reports on`.** They no longer answer "try again" when the choice was saved. Turning reports off no longer claims that nothing was sent, as one could already have gone.
+- **What a background job says.** A remote page or an AI assistant that didn't start a job is told only whether it is done and whether it went well. `job N` no longer gives it names of files or folders.
 
 ## 1.0.1 — 23 December 2026
 
