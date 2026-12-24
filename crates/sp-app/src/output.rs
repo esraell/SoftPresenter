@@ -3629,6 +3629,9 @@ struct Output {
     /// shut down, and then drops the sources and this with them.)
     from_ndi: Sender<OutputMsg>,
     ndi_target: Option<wgpu::Texture>,
+    /// The black picture, and the clear one, sent for every screen that is switched off, while one
+    /// is (`Output::send_black`): made once.
+    ndi_black: [Option<Arc<Vec<u8>>>; 2],
     /// NDI pictures on their way back from the GPU, buffers kept to copy the next ones into,
     /// and whether a newer picture is waiting for the round under way to finish: if one is,
     /// how it may differ from the last (see `send_ndi`).
@@ -3976,6 +3979,24 @@ impl ScreenMotion<'_> {
             || self.identify.iter().any(|(have, ..)| *have == id)
             || self.looks.iter().any(|(have, _)| *have == id)
             || self.themes.iter().any(|(have, _)| *have == id)
+    }
+
+    /// Whether the screen is switched off with nothing to see but black (clear, where it is
+    /// see-through): all but one with a colour of its own, which it shows then.
+    fn is_plain_black(&self, id: Uuid) -> bool {
+        let look = screen_look(self.looks, id);
+        let stage = self.stage.iter().any(|(have, _)| *have == id);
+        let plain = look.see_through.is_some() || look.key_of.is_some() || look.color == sp_model::Rgba::BLACK;
+        self.dark.contains(&id) && (stage || plain)
+    }
+
+    /// Whether a new picture is sent out by the screen at once, never fading in.
+    fn changes_at_once(&self, id: Uuid) -> bool {
+        // The people on stage need the words now; a key with no fill to follow is black, and so
+        // is a screen switched off.
+        self.dark.contains(&id)
+            || self.stage.iter().any(|(have, _)| *have == id)
+            || screen_look(self.looks, id).key_of.is_some()
     }
 
     /// Whether a stage screen's layout shows a picture of a screen whose window is fading.
@@ -4487,8 +4508,7 @@ impl Kept {
     /// were given one.
     fn send_black(&self) -> (usize, usize) {
         let (w, h) = NDI_SIZE;
-        let filled = |pixel: [u8; 4]| Arc::new(pixel.repeat(w as usize * h as usize));
-        let (black, clear) = (filled([0, 0, 0, 255]), filled([0; 4]));
+        let (black, clear) = (black_pixels(false), black_pixels(true));
         let shown_as = |id: Uuid| {
             let sent = self.black_for(id)?;
             Some((if sent == sp_ndi::Sent::Opaque { &black } else { &clear }, sent))
@@ -5204,6 +5224,7 @@ impl Output {
             ndi_sound: Vec::new(),
             from_ndi,
             ndi_target: None,
+            ndi_black: [None, None],
             ndi_pending: Vec::new(),
             ndi_buffers: Vec::new(),
             ndi_dirty: None,
@@ -6805,6 +6826,7 @@ impl Output {
         self.ndi_debt = Debt::default();
         self.ndi_trouble = crate::applog::Lasting::default();
         self.ndi_target = None;
+        self.ndi_black = [None, None];
         self.ndi_pending.clear();
         self.ndi_buffers.clear();
         self.ndi_dirty = None;
@@ -7540,7 +7562,25 @@ impl Output {
         }
         let (w, h) = NDI_SIZE;
         let mut all_painted = true;
-        let mut groups = groups.into_iter().enumerate().filter(|(_, group)| match which {
+        // Screens switched off are sent the one black picture kept for them: nothing is painted
+        // for them or read back, and the others don't wait for it. (No picture is on its way back
+        // here, so none of theirs can come after it.)
+        let (off, groups): (Vec<_>, Vec<_>) =
+            groups.into_iter().enumerate().partition(|(_, group)| self.screen_motion().is_plain_black(group.of));
+        for (_, group) in &off {
+            if which.takes_screen(group.of, false, self.is_stage(group.of)) {
+                self.send_black(group);
+            }
+        }
+        if off.is_empty() {
+            self.ndi_black = [None, None];
+        }
+        if groups.is_empty() {
+            // Nothing comes back to say that all is well after a picture was lost.
+            self.ndi_lost = Lost::default();
+            self.ndi_lost_trouble = crate::applog::Lasting::default();
+        }
+        let mut groups = groups.into_iter().filter(|(_, group)| match which {
             Which::Only { screens, .. } => screens.contains(&group.of),
             _ => true,
         });
@@ -7678,6 +7718,37 @@ impl Output {
         self.ndi_debt = Debt::default();
         if let Some(more) = self.ndi_trouble.over() {
             crate::applog::event("output", &format!("The NDI picture is drawn again, after {more} more not drawn"));
+        }
+    }
+
+    /// Hands the sources and outputs of a screen switched off the black picture kept for all of
+    /// them, or the clear one for a see-through screen.
+    fn send_black(&mut self, group: &NdiGroup) {
+        let see_through = self.see_through(group.of);
+        let clear = see_through.is_some();
+        let pixels = self.ndi_black[usize::from(clear)].get_or_insert_with(|| black_pixels(clear)).clone();
+        let (w, h) = NDI_SIZE;
+        let sent = ndi_sent(see_through);
+        self.say_sample(&group.fills, &pixels);
+        for (_, ndi) in self.ndi.iter().filter(|(id, _)| group.fills.contains(id)) {
+            ndi.show_shared_last(w, h, pixels.clone(), sent);
+        }
+        for (card, alpha) in self.decklink_for(&group.fills, &group.keys, sent) {
+            card.show_shared(w, h, pixels.clone(), alpha);
+        }
+    }
+
+    /// Testing aid: SOFTPRESENTER_NDI_SAMPLE (see `NdiSample`).
+    fn say_sample(&self, ids: &[Uuid], pixels: &[u8]) {
+        let Some(sample) = &self.ndi_sample else { return };
+        let means: Vec<String> =
+            sample.means(pixels, NDI_SIZE.0 as usize).iter().map(|mean| format!("{mean:.3}")).collect();
+        for id in ids {
+            let whose = if self.is_stage(*id) { "stage screen" } else { "audience screen" };
+            crate::applog::event(
+                "output",
+                &format!("Testing aid: the NDI picture of the {whose} {id} is {}", means.join(" ")),
+            );
         }
     }
 
@@ -7871,18 +7942,7 @@ impl Output {
                             }
                             Arc::new(pixels)
                         };
-                        // Testing aid: SOFTPRESENTER_NDI_SAMPLE (see `NdiSample`).
-                        if let Some(sample) = &self.ndi_sample {
-                            let means: Vec<String> =
-                                sample.means(&pixels, w as usize).iter().map(|mean| format!("{mean:.3}")).collect();
-                            for id in &readback.ids {
-                                let whose = if self.is_stage(*id) { "stage screen" } else { "audience screen" };
-                                crate::applog::event(
-                                    "output",
-                                    &format!("Testing aid: the NDI picture of the {whose} {id} is {}", means.join(" ")),
-                                );
-                            }
-                        }
+                        self.say_sample(&readback.ids, &pixels);
                         let handing = Instant::now();
                         rows = handing - copying;
                         for (ndi, sent, moves) in sources {
@@ -9897,9 +9957,7 @@ impl Output {
         let (w, h) = NDI_SIZE;
         for group in ndi_groups(&self.ndi_seen()) {
             let of = group.of;
-            // The people on stage need the words now; a key with no fill to follow is black, and
-            // so is a screen switched off, at once: nothing fades in it.
-            if self.is_stage(of) || self.key_of(of).is_some() || self.dark.contains(&of) {
+            if self.screen_motion().changes_at_once(of) {
                 continue;
             }
             let Some(at) = self.ndi_shown.iter().position(|(have, _)| *have == of) else { continue };
@@ -11263,6 +11321,13 @@ fn solid_fill(alpha: crate::screens::Alpha) -> Solid {
         crate::screens::Alpha::Straight => Solid::Straight,
         crate::screens::Alpha::Premultiplied => Solid::Premultiplied,
     }
+}
+
+/// A black picture at NDI's size, or a clear one.
+fn black_pixels(clear: bool) -> Arc<Vec<u8>> {
+    let (w, h) = NDI_SIZE;
+    let pixel = if clear { [0; 4] } else { [0, 0, 0, 255] };
+    Arc::new(pixel.repeat(w as usize * h as usize))
 }
 
 /// How a picture of a screen this see-through (or solid) is sent over NDI.
@@ -15280,6 +15345,27 @@ mod tests {
         let looks = [(second, crate::screens::Look { key_of: Some(first), ..Default::default() })];
         let keyed = ScreenMotion { looks: &looks, ..first_off };
         assert_eq!(pictures(&keyed), vec![vec![first], vec![second], vec![third]]);
+
+        // A screen that is off never fades, nor does a key: `begin_ndi_fades` passes them over.
+        assert!(![first, second, third].iter().any(|id| on.changes_at_once(*id)));
+        assert_eq!([first, second, third].map(|id| first_off.changes_at_once(id)), [true, false, false]);
+        assert_eq!([first, second, third].map(|id| keyed.changes_at_once(id)), [true, true, false]);
+
+        // Only one that is off is sent the black kept for all of them; not one with a colour of its
+        // own, which it shows while it is off, unless it is see-through.
+        assert!(![first, second, third].iter().any(|id| on.is_plain_black(*id)));
+        assert_eq!([first, second, third].map(|id| two_off.is_plain_black(id)), [true, true, false]);
+        let green = sp_model::Rgba { r: 0, g: 255, b: 0, a: 255 };
+        let see_through = Some(crate::screens::Alpha::Straight);
+        let coloured = [
+            (first, crate::screens::Look { color: green, ..Default::default() }),
+            (second, crate::screens::Look { color: green, see_through, ..Default::default() }),
+        ];
+        let coloured = ScreenMotion { looks: &coloured, ..two_off };
+        assert_eq!([first, second, third].map(|id| coloured.is_plain_black(id)), [false, true, false]);
+        let (black, clear) = (black_pixels(false), black_pixels(true));
+        assert_eq!((black.len(), clear.len()), (1920 * 1080 * 4, 1920 * 1080 * 4));
+        assert_eq!((&black[..4], &clear[..4]), (&[0, 0, 0, 255][..], &[0; 4][..]));
     }
 
     #[test]
