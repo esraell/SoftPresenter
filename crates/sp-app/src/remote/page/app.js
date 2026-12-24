@@ -4,8 +4,8 @@ window.SP_REMOTE = true;
 
 /* ═════════ dom.js ═════════ */
 'use strict';
-// The phone view: a narrow window, or a touch phone held sideways (22 December). The page's styles use the same query.
-const PH_QUERY = '(max-width: 720px), (hover: none) and (orientation: landscape) and (max-height: 500px) and (max-device-width: 500px), (hover: none) and (orientation: landscape) and (max-height: 500px) and (max-device-height: 500px)';
+// The phone view: a narrow window, or a touch phone held sideways. It is said once, at the top of styles.css; bundle.py puts it here.
+const PH_QUERY = '(max-width: 720px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (min-width: 501px) and (max-device-width: 500px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (max-device-height: 500px)';
 // The page's one way to draw.
 //
 // html`…` keeps the page's own markup (the fixed text of the template, written here) apart from every value put

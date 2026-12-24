@@ -49,7 +49,8 @@ running, any of these will do:
 - **Your browser's own device mode,** in its developer tools.
 
 Try 390 × 844 and 430 × 932 (iPhones), 375 × 667 (a small iPhone), and 360 × 800 and 412 × 915
-(Android). Browser bars take some of that height.
+(Android). Browser bars take some of that height. Then turn the phone on its side: 740 × 360, and
+748 × 298 with a browser's bar.
 
 ## What is where
 
@@ -73,8 +74,12 @@ behind a key, look up its `data-a` in the browser's inspector and search for `A.
 
 ### The phone view
 
-A window 720 pixels wide or less gets the phone view. A phone held sideways is wider than that and
-gets the tablet's layout. The body has the classes `ph2`, `ph-three` and, with the app or the sample
+A window 720 pixels wide or less gets the phone view, and so does a phone held sideways, which is
+often wider: a touch screen lying down, at most 500 pixels high. When it holds is said once, at the
+top of `styles.css` (`@custom-media --phone`), and `bundle.py` puts it in place there and in
+`dom.js`, as `PH_QUERY`. Write `@media (--phone)` for a rule of the phone view,
+`@media (--phone-side)` for one that holds only sideways, and `matchMedia(PH_QUERY)` in a script.
+The body has the classes `ph2`, `ph-three` and, with the app or the sample
 behind it, `ph-app`; `data-ph` on the body says which part shows.
 
 | Part | Where |
@@ -85,7 +90,7 @@ behind it, `ph-app`; `data-ph` on the body says which part shows.
 | Service: the items, then a song's slides | `renderShowLeft()` and `renderShowCentre()` in `show.js`; the slides as a list or as pictures is `phView()` in `main.js` |
 | Screen: Clear All first, what can be cleared, and the parts that open | `phLiveDraw()` and `PH_ROWS` in `main.js` (Clear All is drawn once there, then only switched); each part's own page is in `TAB` in `live.js` |
 | What is left out because the app can't take it from a page yet | `phApp()` and `phAtComputer()` in `main.js`; `.ph-app` in `styles.css` |
-| The styles | `styles.css`, in the `@media (max-width: 720px)` blocks. Nearly all come after the comment "the phone has four places", and their rules start with `body.ph2` |
+| The styles | `styles.css`, in the `@media (--phone)` blocks. Nearly all come after the comment "the phone has four places", and their rules start with `body.ph2`. What only a phone held sideways gets is in the `@media (--phone-side)` blocks at the end. The height of the bar at the foot is `--ph-bar`: count from it for anything that sits on the bar or keeps clear of it |
 
 It is a first draft. A comment that starts with PROPOSED marks something that may still change, and
 some of what it describes (four tabs, the Room phone) isn't on the page people get.
