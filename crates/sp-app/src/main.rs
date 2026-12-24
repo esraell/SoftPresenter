@@ -9751,7 +9751,14 @@ impl App {
             }
         }
         if let Some(playlist) = start_again {
-            let _ = self.play_media_playlist(playlist);
+            // Not over a picture the operator has asked for since, still being read: the playlist stops,
+            // as it would once that is up. (It can't be left waiting: its place in the bin may name
+            // another item by now, the refused one having left it.)
+            if self.asked_picture().is_some_and(|asked| asked.playlist.is_none()) {
+                self.stop_media_playlist();
+            } else {
+                let _ = self.play_media_playlist(playlist);
+            }
         }
         if let Some((started, count)) = self.bin_started
             && !self.bin_pictures.any_coming()

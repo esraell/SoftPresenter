@@ -15055,6 +15055,49 @@ fn a_picture_asked_for_still_comes_when_the_video_before_it_is_taken_off_as_miss
     copy.quit().assert_clean(&run);
 }
 
+/// The picture asked for last comes up though a media playlist was waiting for another, which turns out
+/// not to be readable: the playlist doesn't start again over it, but stops, as for any other media shown.
+/// Whether the refused one stays in the bin (it was there as the app started) or leaves it (just added).
+#[test]
+fn a_media_playlist_whose_picture_is_refused_doesnt_take_the_place_of_one_asked_for_since() {
+    let name = "a_media_playlist_whose_picture_is_refused_doesnt_take_the_place_of_one_asked_for_since";
+    let Some(run) = Run::new(name) else { return };
+    let copy = with_pictures_in_the_bin(&run, &["Blue.png", "Slow 1.png"], &[]);
+    copy.quit().assert_clean(&run);
+    for name in ["Slow 1.png", "Slow 3.png"] {
+        std::fs::write(run.file(name), "no picture").expect("a broken one");
+    }
+    for name in ["Slow 2.png", "Slow 4.png"] {
+        write_png(&run.file(name), [30, 90, 200]);
+    }
+    // (Each is read for as long, so the one asked for, added last, is there last.)
+    let aids = [("SOFTPRESENTER_SLOW_PICTURES", "15000:Slow"), ("SOFTPRESENTER_VIDEO_WAIT", "60000")];
+    let copy = run.start(&aids);
+    for (list, refused, asked) in [("Stays", "Slow 1.png", "Slow 2.png"), ("Leaves", "Slow 3.png", "Slow 4.png")] {
+        std::thread::scope(|scope| {
+            if list == "Leaves" {
+                adding(scope, &run, &[refused]);
+            }
+            copy.ok(&["media-playlist", "new", list]);
+            copy.ok(&["media-playlist", "add", refused, "Blue.png", "to", list]);
+            scope.spawn(|| run.sp(&["media-playlist", "play", list]));
+            let coming = |picture: &'static str| {
+                copy.wait_for("it asked for", Duration::from_secs(10), move |status| status["media_coming"] == picture)
+            };
+            coming(refused);
+            adding(scope, &run, &[asked]);
+            scope.spawn(|| run.sp(&["media", "show", asked]));
+            coming(asked);
+            copy.wait_for("the picture asked for", Duration::from_secs(40), |status| status["media"] == asked);
+            let status = copy.status();
+            assert!(status["media_playlist"].is_null(), "{list}: {status}{}", run.context());
+            let refusal = format!("{refused}: could not be opened");
+            assert!(run.log().contains(&refusal), "{list}: the other was refused{}", run.context());
+        });
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// A media playlist whose pictures all don't answer goes from one to the next, says so once of each, and
 /// leaves the screens as they are.
 #[test]
