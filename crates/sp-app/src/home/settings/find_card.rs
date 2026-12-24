@@ -848,7 +848,9 @@ fn source_row(
     let choose_height: f32 = keys.iter().map(|(words, ..)| parts::key_size(ui, words).y + 8.0).sum();
     let sense = if clickable { Sense::click() } else { Sense::hover() };
     let (place, response) = ui.allocate_exact_size(vec2(width, inner + choose_height + 22.0), sense);
-    let response = response.full_name(hover_words(source));
+    // A row that can't be ticked does nothing, and only says where it is.
+    let hint = if clickable { t("quickhelp.find.source", "Brings its new songs in while it is ticked.") } else { "" };
+    let response = response.full_name_and_hint(hint, Some(&hover_words(source)));
     let painter = ui.painter();
     painter.hline(place.x_range(), place.min.y + 0.5, Stroke::new(1.0, LINE));
     let top = place.min.y + 11.0 + if beside { (inner - words_height) / 2.0 } else { 0.0 };

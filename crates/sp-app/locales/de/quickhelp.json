@@ -40,6 +40,7 @@
   "quickhelp.find.search_lists": "Zeigt nur die Abläufe, deren Name oder Ordner diese Wörter enthält.",
   "quickhelp.find.list": "Der Ablauf kommt mit seinen Liedern dazu, solange er angehakt ist.",
   "quickhelp.find.choose_songs": "Zeigt die Lieder daraus, um die gewünschten anzuhaken.",
+  "quickhelp.find.source": "Die neuen Lieder daraus kommen dazu, solange der Haken gesetzt ist.",
   "quickhelp.find.untick_all": "Lässt alle Lieder weg, die die Liste zeigt.",
   "quickhelp.find.tick_all": "Hakt alle neuen Lieder an, die die Liste zeigt.",
   "quickhelp.find.choose_done": "Zurück zu allem Gefundenen; die Haken bleiben.",

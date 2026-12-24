@@ -40,6 +40,7 @@
   "quickhelp.find.search_lists": "Muestra solo las listas cuyo nombre o cuyas carpetas tienen estas palabras.",
   "quickhelp.find.list": "La lista entra con sus canciones mientras está marcada.",
   "quickhelp.find.choose_songs": "Muestra sus canciones, para marcar las que quieras importar.",
+  "quickhelp.find.source": "Sus canciones nuevas entran mientras la casilla está marcada.",
   "quickhelp.find.untick_all": "Deja fuera todas las canciones que muestra la lista.",
   "quickhelp.find.tick_all": "Marca todas las canciones nuevas que muestra la lista.",
   "quickhelp.find.choose_done": "Vuelve a todo lo encontrado y conserva lo marcado.",
