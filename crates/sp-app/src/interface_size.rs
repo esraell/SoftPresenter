@@ -223,10 +223,30 @@ pub enum Due {
 pub struct Watch {
     applied: Option<Seen>,
     pending: Option<(Seen, Instant)>,
+    /// When the window was last moved, until the factor is next worked out: it may be on
+    /// another display now, of the same scale and another size.
+    moved: Option<Instant>,
 }
 
 impl Watch {
+    /// The window was moved (the window system said so; not every one does).
+    pub fn moved(&mut self, now: Instant) {
+        self.moved = Some(now);
+    }
+
+    /// Whether the window was moved since the factor was last worked out.
+    pub fn was_moved(&self) -> bool {
+        self.moved.is_some()
+    }
+
     pub fn due(&mut self, seen: Seen, now: Instant) -> Due {
+        // Moved, and nothing else new: looked at again once the move has stopped for a moment.
+        if let (Some(at), Some(applied)) = (self.moved, self.applied)
+            && applied == seen
+        {
+            let waited = now.saturating_duration_since(at);
+            return if waited >= SETTLE { Due::Now } else { Due::After(SETTLE - waited) };
+        }
         match self.applied {
             Some(applied) if applied == seen => {
                 self.pending = None;
@@ -258,6 +278,7 @@ impl Watch {
     pub fn applied(&mut self, seen: Seen) {
         self.applied = Some(seen);
         self.pending = None;
+        self.moved = None;
     }
 }
 

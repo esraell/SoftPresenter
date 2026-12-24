@@ -16694,8 +16694,8 @@ impl App {
         // time, and for a new choice or display scale, it is worked out afresh.
         let was = running.zoom_watch.same_but_size(seen).then(|| running.egui_ctx.zoom_factor());
         // The window's least size goes with what is chosen, and on another display (one of
-        // another scale) it is what that display has room for.
-        if was.is_none() && !capturing {
+        // another scale, or the window was moved) it is what that display has room for.
+        if (was.is_none() || running.zoom_watch.was_moved()) && !capturing {
             hold_home_least_size(window, setting);
         }
         running.zoom_watch.applied(seen);
@@ -20590,6 +20590,12 @@ impl App {
                 Some(sp_winapi::WindowsAsk::MayEnd) => self.save_as_session_may_end(),
                 None => self.quit_asked(el),
             },
+            // It may be on another display now: its least size is looked at again once it has
+            // stopped (`follow_interface_size`).
+            WindowEvent::Moved(_) => {
+                running.zoom_watch.moved(Instant::now());
+                running.home_window.request_redraw();
+            }
             WindowEvent::Resized(size) => {
                 if running.home_window.window().is_some_and(|window| window.is_minimized() == Some(true))
                     && let Some(output) = &running.output

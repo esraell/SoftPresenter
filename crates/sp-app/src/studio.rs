@@ -13518,11 +13518,15 @@ pub mod tests {
         assert!((page - (101.0 - VIDEO_ROOM_ADDED)).abs() <= 1.0, "room for the open tab: {page}");
         assert_eq!(tall_preview, Some(PREVIEW_HEIGHT + NEXT_LINE));
         // A window lower than the least layout (`small_window`): 1920 × 1080 at 150% and 1280 ×
-        // 720 as they are laid out at 90%, and 1920 × 1080 at 175%. The keys are lower and
-        // closer, the picture smaller; every key is whole, in order, none over another.
+        // 720 as they are laid out at 90%, and 1920 × 1080 at 175%. The picture is smaller, and
+        // in the lowest the keys are lower and closer; every key is whole, in order, none over
+        // another.
         for low in [vec2(1369.0, 667.0), vec2(1351.0, 649.0), vec2(1171.0, 558.0)] {
             let (low_layers, low_clear, low_tabs, low_preview, _) = places(low);
-            assert!(low_layers[0].height() < layers[0].height() && low_clear.height() < clear.height(), "{low:?}");
+            assert!(low_layers[0].height() <= layers[0].height() && low_clear.height() <= clear.height(), "{low:?}");
+            if low.y < 600.0 {
+                assert!(low_layers[0].height() < layers[0].height() && low_clear.height() < clear.height(), "{low:?}");
+            }
             assert!(low_layers[0].height() >= LEAST_CLICK, "{low:?}");
             assert!((low_layers[0].width() - layers[0].width()).abs() < 0.01, "{low:?}");
             assert!(low_layers[3].min.y >= low_layers[0].max.y, "{low:?}: {low_layers:?}");
@@ -13533,7 +13537,7 @@ pub mod tests {
             // The picture has given up height, and keeps its least.
             let block = low_preview.expect("the preview block");
             let least =
-                PREVIEW_HEIGHT + NEXT_LINE - (crate::small_window::PICTURE - crate::small_window::LEAST_PICTURE_LOW);
+                PREVIEW_HEIGHT + NEXT_LINE - (crate::small_window::PICTURE - crate::small_window::LEAST_PICTURE);
             assert!(block < PREVIEW_HEIGHT + NEXT_LINE && block >= least - 0.01, "{low:?}: {block}");
         }
         // 1920 × 1080 at 200%, laid out 476 points high: Clear All and the layer keys are the
