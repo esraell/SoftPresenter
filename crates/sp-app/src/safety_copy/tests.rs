@@ -685,6 +685,77 @@ fn a_file_changed_meanwhile_stays_as_it_is() {
     assert_eq!(text(&library, "Songs/New.sppres"), "{\"new\":2}");
 }
 
+/// Whether "foo" and "Foo" are one file in this folder, tried there: a Mac's disk can be either.
+fn ignores_capitals(folder: &Path) -> bool {
+    let probe = folder.join("a probe");
+    std::fs::write(&probe, "").unwrap();
+    let same = folder.join("A PROBE").exists();
+    std::fs::remove_file(probe).unwrap();
+    same
+}
+
+/// The files in Songs of a name, whatever its capitals.
+fn songs_named(library: &Path, name: &str) -> Vec<String> {
+    let songs = std::fs::read_dir(library.join("Songs")).unwrap();
+    let mut found: Vec<String> = songs.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    found.retain(|song| song.to_lowercase() == name);
+    found.sort();
+    found
+}
+
+/// A song renamed only in its capitals since the copy, on a disk where that is the same file: it
+/// is never taken away as one that came since, and one changed too gets the copy's words, or its
+/// own again where the putting back fails.
+#[test]
+fn a_song_renamed_in_its_capitals_only_stays() {
+    for (words, fails) in
+        [("{\"id\":\"f\"}", false), ("{\"id\":\"f\",\"new\":1}", false), ("{\"id\":\"f\",\"new\":1}", true)]
+    {
+        let library = library("capitals");
+        if !ignores_capitals(&library) {
+            return;
+        }
+        put(&library, "Songs/foo.sppres", "{\"id\":\"f\"}");
+        let copy = make(&library, &update("1.1.0", "1.2.0", NOW), &free).unwrap();
+        std::fs::rename(library.join("Songs/foo.sppres"), library.join("Songs/Foo.sppres")).unwrap();
+        put(&library, "Songs/Foo.sppres", words);
+        put(&library, "services.json", "[]");
+        // The song is swapped first; the services fail.
+        let gate = |step| if fails && step == Step::Swap(1) { Err(io::ErrorKind::StorageFull.into()) } else { Ok(()) };
+        let back = put_back(&library, &copy.name, "1.2.0", NOW + DAY, &gate);
+        assert_eq!(songs_named(&library, "foo.sppres").len(), 1, "{words}, {fails}");
+        if fails {
+            assert!(back.is_err());
+            assert_eq!(text(&library, "Songs/Foo.sppres"), words, "undone");
+            assert_eq!(text(&library, "services.json"), "[]", "undone");
+        } else {
+            let written = if words.contains("new") { 2 } else { 1 };
+            assert_eq!(back.unwrap().changed, Changed { written, removed: 0, left: 0 });
+            assert_eq!(text(&library, "Songs/Foo.sppres"), "{\"id\":\"f\"}");
+        }
+    }
+}
+
+/// Where capitals make two files, they are two: one that came since is taken away though it holds
+/// the same, and the copy's own stays; and both stay where the copy has both.
+#[test]
+fn two_songs_that_differ_in_capitals_stay_two() {
+    let library = library("two capitals");
+    if ignores_capitals(&library) {
+        return;
+    }
+    put(&library, "Songs/foo.sppres", "{\"id\":\"f\"}");
+    let one = make(&library, &update("1.1.0", "1.2.0", NOW), &free).unwrap();
+    put(&library, "Songs/Foo.sppres", "{\"id\":\"f\"}");
+    let both = make(&library, &update("1.2.0", "1.3.0", NOW + DAY), &free).unwrap();
+    let back = put_back(&library, &one.name, "1.3.0", NOW + 2 * DAY, &free).unwrap();
+    assert_eq!(back.changed, Changed { written: 0, removed: 1, left: 0 });
+    assert_eq!(songs_named(&library, "foo.sppres"), ["foo.sppres"]);
+    let back = put_back(&library, &both.name, "1.3.0", NOW + 3 * DAY, &free).unwrap();
+    assert_eq!(back.changed, Changed { written: 1, removed: 0, left: 0 });
+    assert_eq!(songs_named(&library, "foo.sppres"), ["Foo.sppres", "foo.sppres"]);
+}
+
 #[test]
 fn a_damaged_copy_isnt_listed() {
     let library = library("not listed");
