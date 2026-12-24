@@ -11326,6 +11326,40 @@ fn a_picture_cut_in_half_is_marked_and_shown_until_it_is_whole() {
     copy.quit().assert_clean(&run);
 }
 
+/// Several pictures of the bin whose files are cut short are told of at a start in one notice, though one
+/// of them is read long after the others.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_bin_with_cut_pictures_tells_of_them_at_a_start_in_one_notice() {
+    let Some(run) = Run::new("a_bin_with_cut_pictures_tells_of_them_at_a_start_in_one_notice") else { return };
+    let pictures = ["One.png", "Two.png", "Slow.png", "Four.png"].map(|name| run.file(name));
+    let colours = |x: u32, y: u32| image::Rgb([x as u8, y as u8, (x * y) as u8]);
+    for picture in &pictures {
+        image::RgbImage::from_fn(320, 180, colours).save(picture).expect("the picture");
+    }
+    let copy = run.start(&[]);
+    for picture in &pictures {
+        copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    }
+    copy.quit().assert_clean(&run);
+    for picture in &pictures {
+        let whole = std::fs::read(picture).expect("the picture");
+        std::fs::write(picture, &whole[..whole.len() / 2]).expect("half of it");
+    }
+    // Long enough ago that nobody could be copying them: each would be told of as it is looked at.
+    std::thread::sleep(Duration::from_secs(12));
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "3000:Slow")]);
+    let marked = || copy.ok(&["media"]).text.matches("(Looks cut off)").count();
+    wait_until(&run, "all four marked", Duration::from_secs(40), || marked() == 4);
+    std::thread::sleep(Duration::from_secs(2));
+    let notices = copy.ok(&["notices"]).data;
+    let texts = notices.as_array().unwrap().iter().map(|notice| notice["text"].as_str().unwrap().to_owned());
+    let cut: Vec<String> = texts.filter(|text| text.contains("cut off")).collect();
+    assert_eq!(cut.len(), 1, "{cut:?}");
+    assert!(cut[0].starts_with("4 pictures look cut off"), "{cut:?}");
+    copy.quit().assert_clean(&run);
+}
+
 /// More than thirty songs imported with a playlist listed wait for the operator's word, as a
 /// drop's do: the notices ask, they are in the library meanwhile, and Add puts them in.
 #[test]

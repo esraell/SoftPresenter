@@ -647,10 +647,10 @@ fn unpacked<R: BufRead + Seek>(source: R, header: &Header) -> Result<DynamicImag
 
 /// Whether a picture's file surely ends before the picture does: a PNG without the part that ends one,
 /// however much of it can be drawn. Of every other kind the file alone doesn't say (many a good JPEG
-/// has no end mark), so it is not said of them. Only the heads of the file's parts are read; not for
-/// the app's main thread all the same.
-pub fn cut_short(path: &Path) -> bool {
-    open(path).is_ok_and(|mut source| ends_early(&mut source).unwrap_or(false))
+/// has no end mark), so it is not said of them. Nor is anything said of a file that can't be read now.
+/// Only the heads of the file's parts are read; not for the app's main thread all the same.
+pub fn cut_short(path: &Path) -> std::io::Result<bool> {
+    ends_early(&mut std::io::BufReader::new(std::fs::File::open(path)?))
 }
 
 /// [`cut_short`] of a file open at its start. A file that stops being a PNG on the way isn't said to be
@@ -689,7 +689,7 @@ fn ends_early<R: BufRead + Seek>(source: &mut R) -> std::io::Result<bool> {
 /// Whether a file is cut so short ([`cut_short`]) that not one row of its picture is there. A Mac's own
 /// reader gives an empty picture for one, and says that nothing is wrong.
 pub fn holds_nothing(path: &Path) -> bool {
-    cut_short(path)
+    cut_short(path).unwrap_or(false)
         && caught(|| {
             let mut decoder = png::Decoder::new(open(path)?);
             decoder.set_transformations(png::Transformations::IDENTITY);
