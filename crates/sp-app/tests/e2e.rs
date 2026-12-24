@@ -12578,6 +12578,96 @@ fn a_song_whose_save_fails_is_copied_and_waits_when_a_pack_replaces_it() {
     copy.quit().assert_clean(&run);
 }
 
+/// Songs whose files were damaged or changed outside the app a moment ago, before it has looked: a
+/// pack's Replace copies the app's versions too, which are in no file.
+#[test]
+fn songs_changed_outside_are_copied_as_the_app_has_them_before_a_pack_replaces_them() {
+    let name = "songs_changed_outside_are_copied_as_the_app_has_them_before_a_pack_replaces_them";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[LOOK_OFF]);
+    let songs = ["Harbour", "Lantern"];
+    for title in songs {
+        let file = run.file(&format!("{title}.txt"));
+        std::fs::write(&file, song_text(&[("Verse 1", &format!("{title} from home"))])).expect("a song's file");
+        copy.ok(&["song", "import", &file.to_string_lossy()]);
+    }
+    let pack = run.file("Home.sppack").to_string_lossy().into_owned();
+    copy.ok(&["song", "export", "Harbour", "Lantern", "--to", &pack]);
+    for title in songs {
+        copy.ok(&["song", "words", title, &format!("[Verse 1]\n{title} at church")]);
+    }
+    let file_of = |words: &str| {
+        let files = std::fs::read_dir(run.data.join("Songs")).expect("the songs").flatten();
+        files.map(|entry| entry.path()).find(|path| std::fs::read_to_string(path).is_ok_and(|t| t.contains(words)))
+    };
+    for title in songs {
+        wait_until(&run, "the words saved", Duration::from_secs(20), || {
+            file_of(&format!("{title} at church")).is_some()
+        });
+    }
+    // Lantern is on screen; its file is changed. Harbour's is damaged.
+    copy.ok(&["go", "Lantern", "1"]);
+    let harbour = file_of("Harbour at church").expect("Harbour's file");
+    std::fs::write(&harbour, "rubbish a sync program left").expect("damaged");
+    let lantern = file_of("Lantern at church").expect("Lantern's file");
+    let changed = std::fs::read_to_string(&lantern).expect("read").replace("at church", "from elsewhere");
+    std::fs::write(&lantern, changed).expect("changed");
+
+    let said = copy.ok(&["song", "import", &pack, "--replace"]).text;
+    let backup = std::fs::read_dir(&run.data)
+        .expect("the data folder")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.to_string_lossy().contains("Backup before replacing "))
+        .expect("the copies");
+    let kept: Vec<String> = std::fs::read_dir(&backup)
+        .expect("the copies")
+        .flatten()
+        .map(|entry| std::fs::read_to_string(entry.path()).expect("a copy"))
+        .collect();
+    assert_eq!(kept.len(), 4, "{said}{}", run.context());
+    for words in ["rubbish a sync program left", "Harbour at church", "Lantern from elsewhere", "Lantern at church"] {
+        assert!(kept.iter().any(|text| text.contains(words)), "{words}: {kept:?}");
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// How long the window's thread stands while a pack goes over 500 songs, and over them again at
+/// once, with the first's saves still waiting: the app's own log says the copying's part.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn five_hundred_songs_replaced_by_a_pack_timed() {
+    let Some(run) = Run::new("five_hundred_songs_replaced_by_a_pack_timed") else { return };
+    let copy = run.start(&[]);
+    let folder = run.file("Hymns");
+    std::fs::create_dir_all(&folder).expect("the folder");
+    let titles: Vec<String> = (0..500).map(|n| format!("Hymn {n:03}")).collect();
+    let verse = "Morning on the water, slow and wide\nLights along the harbour wall";
+    let parts: Vec<(String, &str)> = (1..=6).map(|n| (format!("Verse {n}"), verse)).collect();
+    let parts: Vec<(&str, &str)> = parts.iter().map(|(name, words)| (name.as_str(), *words)).collect();
+    for title in &titles {
+        std::fs::write(folder.join(format!("{title}.txt")), song_text(&parts)).expect("a song's file");
+    }
+    copy.ok(&["song", "import", &folder.to_string_lossy()]);
+    let written = || std::fs::read_dir(run.data.join("Songs")).map_or(0, |songs| songs.flatten().count());
+    wait_until(&run, "the songs saved", Duration::from_secs(120), || written() >= 500);
+    let pack = run.file("Hymns.sppack").to_string_lossy().into_owned();
+    let mut export = vec!["song", "export"];
+    export.extend(titles.iter().map(String::as_str));
+    export.extend(["--to", &pack]);
+    copy.ok(&export);
+    std::thread::sleep(Duration::from_secs(5));
+    for time in ["once", "again at once"] {
+        let began = Instant::now();
+        copy.ok(&["song", "import", &pack, "--replace"]);
+        eprintln!("e2e: 500 songs replaced, {time}: answered in {} ms", began.elapsed().as_millis());
+    }
+    copy.quit().assert_clean(&run);
+    for line in run.log().lines().filter(|line| line.contains("before a pack's go over") || line.contains("[stall]")) {
+        eprintln!("e2e: {line}");
+    }
+}
+
 /// More than thirty songs imported with a playlist listed wait for the operator's word, as a
 /// drop's do: the notices ask, they are in the library meanwhile, and Add puts them in.
 #[test]

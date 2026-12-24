@@ -361,7 +361,7 @@
   "notices.pack.replaced": "Ersetzt: {names}.",
   "notices.pack.skipped": "Übersprungen, weil schon da: {names}.",
   "notices.pack.waiting": "Geschrieben, aber noch nicht neu geladen (in Gebrauch oder mit Änderungen; wähle „Neu laden“ oder „Meine behalten“): {names}.",
-  "notices.pack.not_written": "Nicht ersetzt, weil die Datei nicht geschrieben werden konnte: {names}.",
+  "notices.pack.not_replaced": "Nicht ersetzt, weil die Datei nicht geschrieben werden konnte: {names}.",
   "notices.pack.kept": "Die Lieder, wie sie waren, liegen im Ordner der Bibliothek in {folder}.",
   "notices.pack.playlist_here": "Der Ablauf {name} ist schon da.",
   "notices.pack.playlist_added": "Ablauf {name} hinzugefügt.",

@@ -361,7 +361,7 @@
   "notices.pack.replaced": "Замінено: {names}.",
   "notices.pack.skipped": "Пропущено, бо вже є тут: {names}.",
   "notices.pack.waiting": "Записано, чекають на «Перечитати» або «Залишити мою» (використовуються або мають зміни): {names}.",
-  "notices.pack.not_written": "Не замінено, бо не вдалося записати файл: {names}.",
+  "notices.pack.not_replaced": "Не замінено, бо не вдалося записати файл: {names}.",
   "notices.pack.kept": "Попередні версії пісень лежать у папці бібліотеки, у {folder}.",
   "notices.pack.playlist_here": "Список {name} уже є тут.",
   "notices.pack.playlist_added": "Додано список {name}.",

@@ -639,7 +639,7 @@ fn write_one(seq: u64, save: Save, left: &mut HashMap<PathBuf, Left>, slow: Opti
 
 /// Copies a file into a folder (made if need be), never over a file there: `song 2.sppres` when
 /// `song.sppres` is there already.
-pub(crate) fn keep_copy(file: &Path, folder: &Path) -> std::io::Result<()> {
+fn keep_copy(file: &Path, folder: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(folder)?;
     let name = file.file_name().map_or_else(|| "file".into(), |name| name.to_string_lossy().into_owned());
     let (stem, ending) = name.rsplit_once('.').unwrap_or((name.as_str(), ""));

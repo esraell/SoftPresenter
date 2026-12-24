@@ -12351,6 +12351,7 @@ impl App {
         if songs.is_empty() {
             return Ok(None);
         }
+        let began = Instant::now();
         let date = when::now().strftime("%Y-%m-%d").to_string();
         let folder = tidy_cli::backup_folder(library, "Backup before replacing", &date);
         let files: Vec<(usize, Option<PathBuf>)> = songs
@@ -12364,9 +12365,11 @@ impl App {
         self.finish_saves();
         let songs_to_keep = files.into_iter().map(|(at, file)| {
             let file = file.filter(|file| file.is_file());
-            // The app's version too, while it isn't the file's (one whose save failed and is tried
-            // again included).
-            let own = file.as_ref().is_none_or(|file| self.holds_changes(at, file));
+            // The app's version too, while it isn't the file's: with a change (one whose save failed
+            // and is tried again included), or as the file was changed or damaged outside the app.
+            let own = file
+                .as_ref()
+                .is_none_or(|file| self.holds_changes(at, file) || self.stamps.check(file) != outside::Now::Same);
             (file, self.show.presentations().get(at).filter(|_| own).cloned())
         });
         let copied = copy_songs_into(&folder, songs_to_keep);
@@ -12376,9 +12379,15 @@ impl App {
             return Err(error);
         }
         whole_file::flush_folder(&folder);
+        whole_file::flush_folder(library);
         applog::event(
             "songs",
-            &format!("{} songs copied into {} before a pack's go over them", songs.len(), folder.display()),
+            &format!(
+                "{} songs copied into {} before a pack's go over them, in {} ms",
+                songs.len(),
+                folder.display(),
+                began.elapsed().as_millis()
+            ),
         );
         Ok(folder.file_name().map(|name| name.to_string_lossy().into_owned()))
     }
@@ -12733,7 +12742,7 @@ impl App {
         }
         if !not_written.is_empty() {
             parts.push(crate::i18n::tf(
-                "notices.pack.not_written",
+                "notices.pack.not_replaced",
                 "Not replaced, as the file could not be written: {names}.",
                 &[("names", &list(&not_written))],
             ));
@@ -20331,8 +20340,9 @@ fn room_in_not_saved() -> std::io::Result<()> {
     tried
 }
 
-/// Copies songs into `folder` (made for them): each one's file, and the song as the app has it.
-/// Stops at the first that can't be copied.
+/// Copies songs into `folder` (made for them): each one's file, and the song as the app has it,
+/// every copy flushed to the disk, so a power cut after the songs are gone over doesn't leave it
+/// empty. Stops at the first that can't be copied.
 fn copy_songs_into(
     folder: &std::path::Path,
     songs: impl IntoIterator<Item = (Option<PathBuf>, Option<Arc<sp_model::Presentation>>)>,
@@ -20340,7 +20350,9 @@ fn copy_songs_into(
     std::fs::create_dir_all(folder)?;
     for (file, song) in songs {
         if let Some(file) = file {
-            writer::keep_copy(&file, folder)?;
+            let base = file.file_stem().unwrap_or_default().to_string_lossy();
+            let ending = file.extension().unwrap_or_default().to_string_lossy();
+            write_beside(folder, &base, &ending, &std::fs::read(&file)?)?;
         }
         if let Some(song) = song {
             let json = sp_model::to_library_json(&song);
