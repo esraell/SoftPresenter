@@ -805,7 +805,14 @@ way); FairPlay against a real sender; H.264 or HEVC; the delay on glass.
    being asked about; a notice says so the first time it tries.) The iPhone's screen should
    appear in the box within a second or two; turn the phone on its side and the picture should
    follow.
-6. Stop from the iPhone (Stop Mirroring) or with Stop in the pane.
+6. Sound and picture together. SoftPresenter can't measure this on a computer with a window: it
+   knows neither how long the sound output takes nor how long the display does. Film a few claps
+   with the iPhone (hands and sound close by). Play that recording on the iPhone while its screen
+   is shown, with SoftPresenter's sound on the room's speakers. Film the room's screen with a
+   second phone, held near the speakers (sound takes about 3 ms for each metre). In that film,
+   count the pictures between the hands meeting and the clap: at 60 pictures a second each is
+   17 ms. Do it once at the start and once after ten minutes.
+7. Stop from the iPhone (Stop Mirroring) or with Stop in the pane.
 
 The log (`~/Library/Logs/SoftPresenter/SoftPresenter.log`, lines with `[mirror]`) should say,
 in order: `listening on port 7100 (video 7101), announced to the network`; `a connection from

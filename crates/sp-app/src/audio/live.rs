@@ -507,8 +507,8 @@ impl Align {
 
     /// How many frames coming in make one going out (1 plays at the pace it comes), for a
     /// block of `block` frames at `rate` that came `now`, stamped `stamped`, with `waiting`
-    /// frames before it in the ring, which has run `dry` so often; `picture` is how long after their stamps the pictures
-    /// reach the display.
+    /// frames before it in the ring, which has run `dry` so often; `picture` is how long after
+    /// their stamps the pictures reach the display.
     fn step(
         &mut self,
         rate: u32,
