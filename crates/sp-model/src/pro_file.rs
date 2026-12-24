@@ -1136,7 +1136,7 @@ fn read_presentation_slide(message: &[u8], cue: &mut Cue) -> Result<(), Reason> 
                 for read in Fields::of(bytes_of(&base)) {
                     match read? {
                         (1, element) => read_element(bytes_of(&element), cue)?,
-                        (6, size) => cue.size = size_of(bytes_of(&size)).ok().flatten(),
+                        (6, size) => cue.size = slide_size(bytes_of(&size)).ok().flatten(),
                         _ => {}
                     }
                 }
@@ -1298,7 +1298,7 @@ fn rect_of(message: &[u8]) -> Result<[f64; 4], Reason> {
 }
 
 /// A slide's size, when it is one a slide can be: from 1 to 100,000 units each way.
-fn size_of(message: &[u8]) -> Result<Option<[f64; 2]>, Reason> {
+fn slide_size(message: &[u8]) -> Result<Option<[f64; 2]>, Reason> {
     let size = pair_of(message)?;
     Ok(size.iter().all(|side| (1.0..=100_000.0).contains(side)).then_some(size))
 }
