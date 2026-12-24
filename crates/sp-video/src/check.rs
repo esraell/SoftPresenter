@@ -121,7 +121,7 @@ pub fn decode_speed(path: &Path, seconds: f64, stop: &AtomicBool) -> Option<f64>
 /// The copy of a video that this computer would decode more easily, from what FFmpeg says the file is.
 pub fn easier_copy(path: &Path) -> crate::Easier {
     match crate::ffmpeg::probe_remembered(path) {
-        Ok((info, _)) => crate::Easier::than(info.width, info.height, info.codec == crate::ffmpeg::Codec::H264),
+        Ok((info, _)) => crate::Easier::than(info.stored.0, info.stored.1, info.codec == crate::ffmpeg::Codec::H264),
         Err(_) => crate::Easier::Smaller,
     }
 }

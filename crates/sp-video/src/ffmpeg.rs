@@ -181,8 +181,14 @@ fn missing(path: &Path) -> String {
 /// What FFmpeg says a video is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Info {
+    /// The size its pictures are shown in: turned as the file says ([`turn_of`]), their pixels square.
     pub width: u32,
     pub height: u32,
+    /// The size its pictures are stored in, which is what decoding them costs.
+    pub stored: (u32, u32),
+    /// The file says to turn or mirror its pictures (a phone's video filmed upright). FFmpeg does so
+    /// by itself, but only with pictures in the computer's memory, not on the graphics chip.
+    pub turned: bool,
     /// Pictures a second, between 1 and 60.
     pub fps: f64,
     /// The whole file's length (its longest stream's).
@@ -405,7 +411,7 @@ impl DecoderKind {
 
     /// A video's size, as chips' decoders differ on it: 0 up to 1080p, 1 up to 4K, 2 larger.
     fn size_of(info: &Info) -> u8 {
-        let pixels = u64::from(info.width) * u64::from(info.height);
+        let pixels = u64::from(info.stored.0) * u64::from(info.stored.1);
         if pixels <= 1920 * 1088 {
             0
         } else if pixels <= 4096 * 2304 {
@@ -836,6 +842,19 @@ fn stream_length(stream: &serde_json::Value) -> Option<f64> {
         .filter(|length| length.is_finite() && *length > 0.0)
 }
 
+/// How far a video's pictures are to be turned, in degrees, as FFmpeg itself takes it: from the
+/// stream's display matrix. `None` with none. (An old file's `rotate` tag alone means nothing to
+/// FFmpeg, which gives such pictures as they are stored.)
+fn turn_of(video: &serde_json::Value) -> Option<f64> {
+    video["side_data_list"].as_array()?.iter().find_map(|data| data["rotation"].as_f64())
+}
+
+/// The shape of a video's pixels, their width by their height: 1 where the file doesn't say.
+fn pixel_shape(video: &serde_json::Value) -> f64 {
+    let shape = video["sample_aspect_ratio"].as_str().and_then(|text| rate(&text.replace(':', "/")));
+    shape.filter(|shape| (0.1..=10.0).contains(shape)).unwrap_or(1.0)
+}
+
 /// Reads what ffprobe says of a video, as JSON.
 fn info_from(json: &serde_json::Value) -> Option<Info> {
     let streams = json["streams"].as_array()?;
@@ -843,6 +862,13 @@ fn info_from(json: &serde_json::Value) -> Option<Info> {
         streams.iter().find(|stream| stream["codec_type"] == "video" && stream["disposition"]["attached_pic"] != 1)?;
     let width = u32::try_from(video["width"].as_u64()?).ok()?;
     let height = u32::try_from(video["height"].as_u64()?).ok()?;
+    let stored = (width, height);
+    // Square pixels: as many rows, of as many as show the picture's shape.
+    let shape = pixel_shape(video);
+    let width = if shape == 1.0 { width } else { ((f64::from(width) * shape / 2.0).round() as u32).max(1) * 2 };
+    let turn = turn_of(video);
+    let on_its_side = turn.is_some_and(|by| (by.rem_euclid(180.0) - 90.0).abs() < 1.0);
+    let (width, height) = if on_its_side { (height, width) } else { (width, height) };
     let fps = video["avg_frame_rate"]
         .as_str()
         .and_then(rate)
@@ -861,6 +887,8 @@ fn info_from(json: &serde_json::Value) -> Option<Info> {
     (width > 0 && height > 0).then_some(Info {
         width,
         height,
+        stored,
+        turned: turn.is_some(),
         fps,
         duration,
         pictures,
@@ -2141,6 +2169,7 @@ fn scale_on_chip(
         && hardware == Some("d3d11va")
         && info.codec.on_chip("d3d11va") == Some(true)
         && needs_downscaling(info)
+        && !info.turned
         && matches!(planes, Some((PlaneLayout::Nv12, Colours { full_range: false, .. })))
         && patched_and_available()
 }
@@ -2181,7 +2210,7 @@ impl Pictures {
         command.args(self.light.arguments());
         // Two decoding threads keep up through 1080 rows and hold far less memory; larger, on
         // Linux, a few, more for a run that jumps in part way (see [`threads_above_1080`]).
-        let threads = if info.height <= MAX_H { Some(2) } else { threads_above_1080(hardware, from > 0.0) };
+        let threads = if info.stored.1 <= MAX_H { Some(2) } else { threads_above_1080(hardware, from > 0.0) };
         if let Some(threads) = threads.filter(|_| !self.on_chip) {
             command.args(["-threads", &threads.to_string()]);
         }
@@ -3998,7 +4027,7 @@ impl Player {
 
     /// Its pictures' width and height, and whether they are H.264; `None` until FFmpeg has said.
     pub fn coded(&self) -> Option<(u32, u32, bool)> {
-        self.told(|told| told.info.map(|info| (info.width, info.height, info.codec == Codec::H264)))
+        self.told(|told| told.info.map(|info| (info.stored.0, info.stored.1, info.codec == Codec::H264)))
     }
 
     /// True once its first picture has come, or it is known that none will (it has a problem).
@@ -4158,8 +4187,8 @@ mod tests {
     #[test]
     fn picture_arguments_select_scaler() {
         let large = large_h264();
-        let wide = Info { width: 2560, height: MAX_H, ..large };
-        let hd = Info { width: MAX_W, height: MAX_H, ..large };
+        let wide = Info { width: 2560, height: MAX_H, stored: (2560, MAX_H), ..large };
+        let hd = Info { width: MAX_W, height: MAX_H, stored: (MAX_W, MAX_H), ..large };
         let unsupported = Info { codec: Codec::ProRes, ..large };
         let limited = large.colours.unwrap();
         let full = Colours { full_range: true, ..limited };
@@ -4255,7 +4284,7 @@ mod tests {
             );
             let mut expected = prefix.to_vec();
             let threads = threads_above_1080(hardware, false).map(|threads| threads.to_string());
-            if let Some(threads) = threads.as_deref().filter(|_| !on_chip && info.height > MAX_H) {
+            if let Some(threads) = threads.as_deref().filter(|_| !on_chip && info.stored.1 > MAX_H) {
                 expected.extend(["-threads", threads]);
             }
             expected.extend([
@@ -4458,6 +4487,8 @@ mod tests {
             Info {
                 width: 3840,
                 height: 2160,
+                stored: (3840, 2160),
+                turned: false,
                 fps: 25.0,
                 duration: Some(12.5),
                 pictures: Some(12.5),
@@ -4471,11 +4502,106 @@ mod tests {
         );
         assert_eq!(fitted(&info, MAX_W, MAX_H), (1920, 1080));
         // A tall video fits the box by its height, with even sides.
-        let tall = Info { width: 1081, height: 1921, ..info };
+        let tall = Info { width: 1081, height: 1921, stored: (1081, 1921), ..info };
         assert_eq!(fitted(&tall, MAX_W, MAX_H), (608, 1080));
         // A cover picture is not the video.
         let cover = serde_json::json!({"streams": [{"codec_type": "video", "width": 600, "height": 600, "disposition": {"attached_pic": 1}}]});
         assert!(info_from(&cover).is_none());
+    }
+
+    /// A video the camera turned, or whose pixels aren't square, has the size it is shown in, as
+    /// FFmpeg turns its pictures before anything is asked of them; the scaler on the graphics chip,
+    /// which can't turn them, isn't asked for it.
+    #[test]
+    fn a_turned_video_and_one_of_wide_pixels_have_the_size_they_are_shown_in() {
+        let info = |width: u32, height: u32, turn: serde_json::Value, pixels: &str| {
+            info_from(&serde_json::json!({"streams": [{
+                "codec_type": "video", "codec_name": "h264", "width": width, "height": height, "avg_frame_rate": "30/1",
+                "pix_fmt": "yuv420p", "sample_aspect_ratio": pixels, "side_data_list": [{"side_data_type": "Other"}, turn]
+            }]}))
+            .unwrap()
+        };
+        let turn = |by: i64| serde_json::json!({"side_data_type": "Display Matrix", "rotation": by});
+        let size = |info: Info| (info.width, info.height);
+        for by in [-90, 90, 270, -270] {
+            assert_eq!(size(info(1920, 1080, turn(by), "1:1")), (1080, 1920), "{by}");
+        }
+        for by in [0, 180, -180, 45] {
+            assert_eq!(size(info(1920, 1080, turn(by), "1:1")), (1920, 1080), "{by}");
+        }
+        for (width, height, pixels, shown) in [
+            (720, 576, "64:45", (1024, 576)),
+            (720, 480, "8:9", (640, 480)),
+            (1440, 1080, "4:3", (1920, 1080)),
+            (1920, 1080, "0:1", (1920, 1080)),
+            (1920, 1080, "N/A", (1920, 1080)),
+            (640, 480, "1000:1001", (640, 480)),
+        ] {
+            assert_eq!(size(info(width, height, turn(0), pixels)), shown, "{width}x{height} {pixels}");
+            assert_eq!(size(info(width, height, turn(-90), pixels)), (shown.1, shown.0), "{width}x{height} {pixels}");
+        }
+        let planes = Some((PlaneLayout::Nv12, Colours { matrix: Matrix::Bt709, full_range: false }));
+        let on_chip = |turn| scale_on_chip(true, &info(3840, 2160, turn, "1:1"), Some("d3d11va"), planes, || true);
+        assert!(on_chip(serde_json::json!({})));
+        for by in [0, 90, -90, 180] {
+            assert!(!on_chip(turn(by)), "{by}");
+        }
+    }
+
+    /// What FFmpeg gives of turned videos and one of wide pixels, playing and as a still, is the right
+    /// way up and not stretched: a video red on its left half and blue on its right.
+    #[test]
+    fn a_turned_video_plays_and_gives_its_still_the_right_way_up() {
+        let Some(ffmpeg) = tool("ffmpeg") else {
+            crate::skipped("FFmpeg isn't on this computer: a turned video wasn't checked");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("softpresenter-turned-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str], file: &Path| {
+            let status = Command::new(&ffmpeg).args(["-nostdin", "-v", "error", "-y"]).args(args).arg(file).status();
+            status.is_ok_and(|status| status.success())
+        };
+        let halves = "color=red:s=320x180:r=30:d=1,drawbox=x=160:w=160:h=180:color=blue:t=fill";
+        let (flat, wide) = (dir.join("flat.mp4"), dir.join("wide.mp4"));
+        assert!(run(&["-f", "lavfi", "-i", halves, "-pix_fmt", "yuv420p", "-c:v", "mpeg4", "-q:v", "2"], &flat));
+        let pixels = ["-vf", "scale=240:180,setsar=4/3", "-c:v", "mpeg4", "-q:v", "2"];
+        assert!(run(&[&["-i", flat.to_str().unwrap()][..], &pixels].concat(), &wide));
+        // The colour at the first of the two ends of the picture (left, or top), and at the other.
+        let ends = |rgba: &[u8], (w, h): (u32, u32), upright: bool| {
+            let at = |x: u32, y: u32| {
+                let from = ((y * w + x) * 4) as usize;
+                if rgba[from] > rgba[from + 2] { "red" } else { "blue" }
+            };
+            if upright { [at(w / 2, h / 8), at(w / 2, h * 7 / 8)] } else { [at(w / 8, h / 2), at(w * 7 / 8, h / 2)] }
+        };
+        for (from, by, shown, colours) in [
+            (&flat, 0, (320, 180), ["red", "blue"]),
+            (&flat, 90, (180, 320), ["blue", "red"]),
+            (&flat, -90, (180, 320), ["red", "blue"]),
+            (&flat, 180, (320, 180), ["blue", "red"]),
+            (&wide, 0, (320, 180), ["red", "blue"]),
+            (&wide, -90, (180, 320), ["red", "blue"]),
+        ] {
+            let path = dir.join(format!("{}{by}.mp4", from.file_stem().unwrap().to_string_lossy()));
+            if !run(&["-display_rotation:v:0", &by.to_string(), "-i", from.to_str().unwrap(), "-c", "copy"], &path) {
+                crate::skipped("this computer's FFmpeg can't mark a video as turned: it wasn't checked");
+                break;
+            }
+            let still = still(&path, 320, 0.2).expect("a still");
+            assert_eq!((still.width, still.height), shown, "{path:?}: the still");
+            assert_eq!(ends(&still.rgba, shown, shown.1 > shown.0), colours, "{path:?}: the still");
+            let info = probe(&path).expect("a video");
+            let size = fitted(&info, MAX_W, MAX_H);
+            assert_eq!(size, shown, "{path:?}");
+            let out = Pictures { size, planes: None, on_chip: false, light: Light::Whole }
+                .command(&ffmpeg, &path, &info, None, (0.0, false, None))
+                .output()
+                .expect("FFmpeg runs");
+            let picture = &out.stdout[..(size.0 * size.1 * 4) as usize];
+            assert_eq!(ends(picture, size, size.1 > size.0), colours, "{path:?}: playing");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A video's pictures and sound are timed by their own streams, as an MP4 says them or as
@@ -5085,7 +5211,7 @@ mod tests {
         assert!(remember_device_failed(&devices, "vaapi", NoDevice::Missing));
         assert!(device_failed_before(&devices, "vaapi") && !device_failed_before(&devices, "cuda"));
         assert_eq!(devices.lock().unwrap().missing.len(), 1, "once");
-        let other = Info { width: 1280, height: 720, codec: Codec::Hevc, ..large_h264() };
+        let other = Info { width: 1280, height: 720, stored: (1280, 720), codec: Codec::Hevc, ..large_h264() };
         for info in [large_h264(), other] {
             assert_eq!(decoder_for_in(Some("vaapi"), &info, false, memory), (None, Some(Refused::Device("vaapi"))));
             assert_eq!(decoder_for_in(Some("vaapi"), &info, true, memory), (None, Some(Refused::Device("vaapi"))));
@@ -5147,6 +5273,8 @@ mod tests {
         let info = |width: u32, height: u32, codec: &str| Info {
             width,
             height,
+            stored: (width, height),
+            turned: false,
             fps: 30.0,
             duration: None,
             pictures: None,
