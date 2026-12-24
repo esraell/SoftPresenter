@@ -6,7 +6,9 @@
 //! **Bring In**, once a pack is opened and before anything of it is in the library: what is new,
 //! what is the same and what is missing here; each song that is different here, slide by slide
 //! beside the one here, with what is to come of it (both are kept unless it is said otherwise);
-//! and BRING IT IN. Closing it any other way brings in nothing.
+//! and BRING IT IN. Closing it any other way brings in nothing. It opens by itself only with nothing
+//! on the screens and no other window open: otherwise the pack waits in the notices, whose Look
+//! Inside opens it, so that it never comes between the operator and the show.
 //!
 //! The app does what was answered (`App::answer_packs`); the windows only take the answer. What
 //! they say was worked out as they were opened: nothing here reads a file.
@@ -47,6 +49,8 @@ pub(crate) struct Bringing {
     pub(crate) picked: HashMap<Uuid, Same>,
     /// Bring It In (true), or closed any other way.
     pub(crate) answer: Option<bool>,
+    /// Its window is open; otherwise it waits in the notices.
+    pub(crate) open: bool,
     told: Vec<String>,
     /// The songs that are different here, and the one shown.
     different: Vec<Different>,
@@ -80,12 +84,14 @@ impl Bringing {
             job,
             picked: HashMap::new(),
             answer: None,
+            open: false,
             at: 0,
             seen: None,
         }
     }
 
-    /// A pack with this many songs that are different here, each of twenty slides (for tests).
+    /// A pack's window open, with this many songs that are different here, each of twenty slides
+    /// (for tests).
     #[cfg(test)]
     pub(crate) fn sample(songs: usize) -> Bringing {
         let mut look = Look { file: "Sunday.sppack".to_owned(), ..Look::default() };
@@ -102,7 +108,7 @@ impl Bringing {
             };
             look.beside.insert(id, (0..20).map(slide).collect());
         }
-        Bringing::new(Opened::default(), look, None, 1)
+        Bringing { open: true, ..Bringing::new(Opened::default(), look, None, 1) }
     }
 
     fn title(&self) -> String {
@@ -131,6 +137,45 @@ impl Taking {
     }
 }
 
+impl HomeState {
+    /// Whether another window is over the page: it keeps the front, and its Escape.
+    fn other_window_open(&self) -> bool {
+        self.new_song_sheet.is_some()
+            || self.choosing_input.is_some()
+            || self.backdrop_choosing.is_some()
+            || self.move_offer.is_some()
+            || self.question_open()
+    }
+
+    /// Opens the window of the first pack that waits, unless something is `on_screen` or another
+    /// window is open: a window that comes by itself then would take the clicks and some of the keys
+    /// from under the operator's hands. The pack waits in the notices.
+    pub(crate) fn open_a_pack_waiting(&mut self, on_screen: bool) {
+        if !on_screen
+            && !self.other_window_open()
+            && !self.pack_sheet_open()
+            && let Some(first) = self.packs_to_bring.front_mut()
+        {
+            first.open = true;
+        }
+    }
+
+    /// Look Inside: opens the window of the pack with this job, in place of another's. False if it
+    /// waits no more.
+    pub(crate) fn look_in_pack(&mut self, job: u64) -> bool {
+        let waits = self.packs_to_bring.iter().any(|pack| pack.job == job);
+        if waits {
+            self.packs_to_bring.iter_mut().for_each(|pack| pack.open = pack.job == job);
+        }
+        waits
+    }
+
+    /// The pack whose window is open.
+    pub(crate) fn pack_looked_in(&mut self) -> Option<&mut Bringing> {
+        self.packs_to_bring.iter_mut().find(|pack| pack.open)
+    }
+}
+
 fn in_id() -> egui::Id {
     egui::Id::unique("Bring In a Song Pack")
 }
@@ -141,13 +186,7 @@ fn out_id() -> egui::Id {
 
 /// The window open, if one is: one at a time, the pack being made before those that came.
 pub(crate) fn window(ui: &mut egui::Ui, state: &mut HomeState) {
-    // One open already keeps the front, and its Escape: a pack opened meanwhile waits for it.
-    let waits = state.new_song_sheet.is_some()
-        || state.choosing_input.is_some()
-        || state.backdrop_choosing.is_some()
-        || state.move_offer.is_some()
-        || state.question_open();
-    if waits {
+    if state.other_window_open() {
         return;
     }
     let answered = if let Some(taking) = state.pack_to_take.as_mut() {
@@ -155,7 +194,7 @@ pub(crate) fn window(ui: &mut egui::Ui, state: &mut HomeState) {
             take_window(ui, taking);
             taking.answer.is_some()
         }
-    } else if let Some(bringing) = state.packs_to_bring.front_mut() {
+    } else if let Some(bringing) = state.pack_looked_in() {
         bringing.answer.is_none() && {
             bring_window(ui, bringing);
             bringing.answer.is_some()
@@ -551,6 +590,32 @@ mod tests {
     }
 
     #[test]
+    fn a_pack_opens_its_window_by_itself_only_with_nothing_on_the_screens() {
+        with_language(Language::English, || {
+            let ctx = ctx();
+            let waiting = |job: u64| Bringing { open: false, job, ..Bringing::sample(1) };
+            let title = |drawn: &[(String, Rect)]| drawn.iter().any(|(said, _)| said == "BRING IN SUNDAY.SPPACK");
+            let mut state = HomeState::default();
+            state.packs_to_bring.extend([waiting(1), waiting(2)]);
+            state.open_a_pack_waiting(true);
+            assert!(!title(&settled(&ctx, &mut state)), "it waits in the notices");
+            // Look Inside, for the one asked for.
+            assert!(state.look_in_pack(2) && !state.look_in_pack(3));
+            assert!(title(&settled(&ctx, &mut state)));
+            assert_eq!(state.pack_looked_in().map(|pack| pack.job), Some(2));
+            // With nothing on the screens the first comes by itself, but never over another window.
+            let mut state = HomeState::default();
+            state.packs_to_bring.extend([waiting(1), waiting(2)]);
+            state.choosing_input = Some(crate::video_inputs::Choosing { item: None });
+            state.open_a_pack_waiting(false);
+            assert!(!state.pack_sheet_open());
+            state.choosing_input = None;
+            state.open_a_pack_waiting(false);
+            assert_eq!(state.pack_looked_in().map(|pack| pack.job), Some(1));
+        });
+    }
+
+    #[test]
     fn a_pack_with_nothing_different_asks_about_no_song() {
         with_language(Language::English, || {
             let dir = TestDir::new("sheet-new");
@@ -558,6 +623,7 @@ mod tests {
             let look = Here::default().look(&opened);
             let mut state = HomeState::default();
             state.packs_to_bring.push_back(Bringing::new(opened, look, None, 1));
+            state.open_a_pack_waiting(false);
             let drawn = settled(&ctx(), &mut state);
             let has = |words: &str| drawn.iter().any(|(said, _)| said == words);
             assert!(has("BRING IN SUNDAY.SPPACK") && has("1 song is new.") && has("BRING IT IN"), "{drawn:?}");

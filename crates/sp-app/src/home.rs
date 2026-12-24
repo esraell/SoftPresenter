@@ -4302,10 +4302,11 @@ impl HomeState {
         self.question_open() || self.pack_sheet_open()
     }
 
-    /// Whether a song pack's window is open, going out or coming in. The show runs on under it: it
-    /// keeps only its own keys (`input_window_takes` in `main.rs`).
+    /// Whether a song pack's window is open, going out or coming in (not one that waits in the
+    /// notices). The show runs on under it: it keeps only its own keys (`input_window_takes` in
+    /// `main.rs`).
     pub fn pack_sheet_open(&self) -> bool {
-        self.pack_to_take.is_some() || !self.packs_to_bring.is_empty()
+        self.pack_to_take.is_some() || self.packs_to_bring.iter().any(|pack| pack.open)
     }
 
     /// True while a question asking whether to delete something is open: then no key reaches

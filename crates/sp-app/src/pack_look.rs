@@ -1001,14 +1001,26 @@ impl App {
             && self.running.as_ref().is_some_and(|running| at_window(running) && running.home_state.setup.is_none())
     }
 
-    /// Asks in the window about a pack just opened. Nothing of it comes in before the answer.
+    /// Asks about a pack just opened, in the notices, and in its window where that is in nobody's way
+    /// (`HomeState::open_a_pack_waiting`). Nothing of it comes in before the answer.
     pub(crate) fn ask_about_pack(&mut self, opened: Opened, look: Look, library: Option<Uuid>, job: u64) {
+        let on_screen = !self.on_screen().is_empty();
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
         let asked = tf("pack.in.asks", "{name} is ready. Bring it in?", &[("name", &look.file)]);
         state.notices.ask_about_pack(job, asked);
         state.packs_to_bring.push_back(Bringing::new(opened, look, library, job));
+        state.open_a_pack_waiting(on_screen);
         running.home_window.request_redraw();
+    }
+
+    /// Look Inside, in a pack's notice: its window opens, whatever is on the screens.
+    pub(crate) fn look_in_pack(&mut self, job: u64) {
+        if let Some(running) = self.running.as_mut()
+            && running.home_state.look_in_pack(job)
+        {
+            running.home_window.request_redraw();
+        }
     }
 
     /// The answer to a pack's question given in the notices, or by `sp`, with the choices its
@@ -1042,6 +1054,7 @@ impl App {
             }
             self.ask_where_to_save(export, taking.file);
         }
+        let closed = !answered.is_empty();
         for asked in answered {
             if asked.answer == Some(true) {
                 let how = How::Each(asked.look.choices(&asked.picked));
@@ -1056,6 +1069,14 @@ impl App {
             crate::applog::event("pack", &said);
             self.finish_job(Some(asked.job), Err(said));
             throw_away(asked.opened.staging);
+        }
+        // The next one that waits.
+        if closed {
+            let on_screen = !self.on_screen().is_empty();
+            if let Some(running) = self.running.as_mut() {
+                running.home_state.open_a_pack_waiting(on_screen);
+                running.home_window.request_redraw();
+            }
         }
     }
 

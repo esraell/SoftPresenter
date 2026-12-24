@@ -66,7 +66,8 @@ pub const LIBRARY_ONLY: &str = "drop:library";
 pub const AS_WRITTEN: &str = "import:as-written";
 /// The answer the notice that songs are still being read offers.
 pub const STOP_IMPORT: &str = "import:stop";
-/// The answers to a song pack opened, as its window's two keys.
+/// The answers to a song pack opened: its window, and that window's two keys.
+pub const LOOK: &str = "pack:look";
 pub const BRING_IN: &str = "pack:bring-in";
 pub const LEAVE_OUT: &str = "pack:cancel";
 /// Opens the playlist a song pack brought.
@@ -398,9 +399,11 @@ impl Notices {
         self.playlists_in.remove(&id)
     }
 
-    /// A song pack waits for its window's answer: it can be given here too.
+    /// A song pack waits for an answer: it can be given here, or in its window, which Look Inside
+    /// opens.
     pub fn ask_about_pack(&mut self, job: u64, text: String) {
         let actions = vec![
+            Action { id: LOOK.to_owned(), label: t("pack.in.look", "Look Inside\u{2026}").to_owned() },
             Action { id: BRING_IN.to_owned(), label: t("pack.in.bring", "Bring It In").to_owned() },
             Action { id: LEAVE_OUT.to_owned(), label: t("dialogs.new_song.cancel", "Cancel").to_owned() },
         ];
@@ -532,7 +535,10 @@ impl Notices {
     /// Allow, Keep on, Add). `None` when there is no such question or answer.
     pub fn answer(&self, id: u64, action: &str) -> Option<(Waiting, bool)> {
         let notice = self.list.iter().find(|notice| notice.id == id)?;
-        let about = notice.about?;
+        let about = match notice.about? {
+            Waiting::Pack(job) if action == LOOK => Waiting::LookInPack(job),
+            about => about,
+        };
         notice.actions.iter().any(|offered| offered.id == action).then_some((
             about,
             action == RELOAD
@@ -542,6 +548,7 @@ impl Notices {
                 || action == AS_WRITTEN
                 || action == BRING_IN
                 || action == GO_TO
+                || action == LOOK
                 || action == AGENT_ALLOW,
         ))
     }
@@ -1069,6 +1076,10 @@ fn list(ui: &mut egui::Ui, state: &mut crate::home::HomeState, form: &crate::clo
         } else if let Some(act) = crate::camera_access::Act::of(&action) {
             state.camera.press(act, &mut state.clear_all_asked);
         } else if let Some(choice) = state.notices.answer(id, &action) {
+            if action == LOOK {
+                // Its window opens over the page: the list doesn't stay over it.
+                egui::Popup::close_id(ui.ctx(), list_id());
+            }
             state.waiting_choice = Some(choice);
         }
     }
@@ -1508,6 +1519,19 @@ mod tests {
         assert_eq!(sent(Kind::Question), "\"ask\"");
         assert_eq!(sent(Kind::Warning), "\"trouble\"");
         assert_eq!(sent(Kind::Update), "\"info\"");
+    }
+
+    #[test]
+    fn a_song_pack_is_looked_into_or_answered_from_its_notice() {
+        let mut notices = Notices::default();
+        notices.ask_about_pack(4, "Sunday.sppack is ready. Bring it in?".to_owned());
+        let question = notices.entries().next().unwrap().clone();
+        assert_eq!(question.actions.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), [LOOK, BRING_IN, LEAVE_OUT]);
+        assert_eq!(notices.answer(question.id, LOOK), Some((Waiting::LookInPack(4), true)));
+        assert_eq!(notices.answer(question.id, BRING_IN), Some((Waiting::Pack(4), true)));
+        assert_eq!(notices.answer(question.id, LEAVE_OUT), Some((Waiting::Pack(4), false)));
+        // Looked into, it still waits for its answer.
+        assert!(notices.asks_about(Waiting::Pack(4)));
     }
 
     #[test]

@@ -47,6 +47,7 @@
   "pack.in.bring": "Hereinholen",
   "pack.in.bring_rest": "Den Rest hereinholen",
   "pack.in.asks": "{name} ist bereit. Hereinholen?",
+  "pack.in.look": "Ansehen…",
   "pack.in.closed": "Aus {name} kam nichts herein.",
   "pack.in.previous": "Voriges Lied",
   "pack.in.next": "Nächstes Lied",

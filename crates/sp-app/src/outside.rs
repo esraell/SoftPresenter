@@ -278,6 +278,8 @@ pub enum Waiting {
     Import(u64),
     /// A song pack opened, before anything of it comes in (by its job).
     Pack(u64),
+    /// That question answered with its window, where what is in the pack is seen first.
+    LookInPack(u64),
     /// The notice that a song pack is in, with its Go to It (by the notice's number).
     Playlist(u64),
     /// The notice that no camera can be used (`camera_access`).

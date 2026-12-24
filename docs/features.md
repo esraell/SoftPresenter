@@ -234,7 +234,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   at its end; one that is here already keeps its own, and the window says where they differ) and its
   media playlists (with theirs, the time each is shown and which are switched off, but not a folder
   one follows; one this computer has already is used as it is; such a pack is version 2, which an older SoftPresenter
-  asks to be updated to open). In the window nothing comes in before **Bring It In**: the window
+  asks to be updated to open). A pack opened in the window is asked about in the notices, and with
+  nothing on the screens its window opens by itself. While anything is on a screen, or another window
+  is open, it doesn't, so that it never comes over the show: Look Inside… in the notice opens it when
+  the person wants it. Once it is open the page behind it takes no clicks, and Escape, Return, Space,
+  ← and → are the window's own (Escape closes it), while a clicker's Page Down and Page Up, the F rows
+  and the Clear keys do what they always do. In the window nothing comes in before **Bring It In**: the window
   says what is new, the same, different and missing here, and shows each song that is different
   slide by slide beside the one here, with Keep Both (chosen; the one from home comes in as
   "Amazing Grace (from home)"), Use the One from Home and Use the One at Church. Songs are compared

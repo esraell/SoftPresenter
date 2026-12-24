@@ -47,6 +47,7 @@
   "pack.in.bring": "Traerlo",
   "pack.in.bring_rest": "Traer el resto",
   "pack.in.asks": "{name} está listo. ¿Traerlo?",
+  "pack.in.look": "Ver qué trae…",
   "pack.in.closed": "No se trajo nada de {name}.",
   "pack.in.previous": "Canción anterior",
   "pack.in.next": "Canción siguiente",

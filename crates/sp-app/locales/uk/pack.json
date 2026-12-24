@@ -47,6 +47,7 @@
   "pack.in.bring": "Додати",
   "pack.in.bring_rest": "Додати решту",
   "pack.in.asks": "Пакет {name} відкрито. Додати його?",
+  "pack.in.look": "Переглянути…",
   "pack.in.closed": "З пакета {name} нічого не додано.",
   "pack.in.previous": "Попередня пісня",
   "pack.in.next": "Наступна пісня",

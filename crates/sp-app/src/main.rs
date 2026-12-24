@@ -12527,6 +12527,7 @@ impl App {
             | outside::Waiting::AsWritten(_)
             | outside::Waiting::Import(_)
             | outside::Waiting::Pack(_)
+            | outside::Waiting::LookInPack(_)
             | outside::Waiting::Playlist(_)
             | outside::Waiting::Camera
             | outside::Waiting::Agent(_) => return,
@@ -12945,6 +12946,10 @@ impl App {
             self.answer_pack(job, reload);
             return;
         }
+        if let outside::Waiting::LookInPack(job) = what {
+            self.look_in_pack(job);
+            return;
+        }
         if let outside::Waiting::Playlist(id) = what {
             self.go_to_playlist_in(id);
             return;
@@ -12966,6 +12971,7 @@ impl App {
                 | outside::Waiting::AsWritten(_)
                 | outside::Waiting::Import(_)
                 | outside::Waiting::Pack(_)
+                | outside::Waiting::LookInPack(_)
                 | outside::Waiting::Playlist(_)
                 | outside::Waiting::Camera
                 | outside::Waiting::Agent(_),
@@ -17997,7 +18003,7 @@ impl App {
                 // too, one of its pages), open in the main window, closes as its window did.
                 if let Some(taking) = state.pack_to_take.as_mut() {
                     taking.answer = Some(false);
-                } else if let Some(bringing) = state.packs_to_bring.front_mut() {
+                } else if let Some(bringing) = state.pack_looked_in() {
                     bringing.answer = Some(false);
                 } else if state.alert_open() {
                     state.confirm_delete_theme = None;
@@ -26332,6 +26338,35 @@ mod tests {
         keyboard.draw();
         assert_eq!(keyboard.state.packs_to_bring[0].answer, Some(false), "Escape closed the window");
         assert_eq!(keyboard.live(), Some((0, 1)), "and cleared nothing");
+    }
+
+    #[test]
+    fn a_pack_that_waits_in_the_notices_takes_no_key_from_the_show() {
+        use NamedKey as N;
+        let mut bringing = home::pack_sheet::Bringing::sample(1);
+        bringing.open = false;
+        let mut state = home::HomeState::default();
+        state.packs_to_bring.push_back(bringing);
+        // Something is on a screen: the pack stays in the notices.
+        state.open_a_pack_waiting(true);
+        assert!(!state.pack_sheet_open() && !state.alert_open());
+        let mut keyboard = Keyboard::new(state);
+        keyboard.press(Key::Named(N::Space));
+        keyboard.draw();
+        assert_eq!(keyboard.live(), Some((0, 1)), "Space went to the next slide");
+        keyboard.press(Key::Named(N::ArrowRight));
+        keyboard.draw();
+        assert_eq!(keyboard.live(), Some((0, 2)), "and so did the arrow");
+        // Its window, opened by the person: a Clear key goes on clearing, and Escape closes it.
+        assert!(keyboard.state.look_in_pack(1));
+        keyboard.draw();
+        keyboard.press(Key::Character(".".into()));
+        keyboard.draw();
+        assert_eq!(keyboard.live(), None, "\".\" set to Clear All cleared");
+        assert_eq!(keyboard.state.packs_to_bring[0].answer, None, "and the window is still open");
+        keyboard.press(Key::Named(N::Escape));
+        keyboard.draw();
+        assert_eq!(keyboard.state.packs_to_bring[0].answer, Some(false), "Escape closed the window");
     }
 
     #[test]
