@@ -406,7 +406,15 @@ pub(crate) fn plan_on(desk: &impl Desk, parsed: &Parsed) -> Result<Planned, Stri
     let (at, edit) = edit_of(desk, parsed.spec.id, words)?;
     let song = desk.show().presentations().get(at).cloned().ok_or("That song is gone.")?;
     let built = Box::new(build(desk, at, &song, &edit)?);
+    leaves_open_slide(desk, at, &song, &built)?;
     Ok(Planned { change: Change::Slides { edit, built }, at, song })
+}
+
+/// Refuses a change that would take away the slide open in the editor
+/// (`HomeState::leaves_open_slide`).
+fn leaves_open_slide(desk: &impl Desk, at: usize, now: &Presentation, built: &Built) -> Result<(), String> {
+    let (Some(state), Some(after)) = (desk.state(), &built.after) else { return Ok(()) };
+    state.leaves_open_slide(at, now, Some(after))
 }
 
 /// `view words [SONG]`: the song named, or the one shown in the window, and the words Edit
@@ -1562,6 +1570,8 @@ pub(crate) fn apply_on(desk: &mut impl Desk, planned: Planned, command: &str) ->
     };
     // Read again from its file: the change is worked out from what was read.
     let built = if same_song(&now, &found) { *built } else { build(desk, at, &now, &edit).map_err(refused)? };
+    // The slide may have been opened there since the plan was made.
+    leaves_open_slide(desk, at, &now, &built).map_err(refused)?;
     let mut reply = Reply::done(built.text);
     for thing in built.things {
         reply.changed(thing);
@@ -1732,6 +1742,36 @@ mod tests {
 
     fn slide(bench: &Bench, number: usize) -> &Slide {
         river(bench).slide(number - 1).map(|(_, slide)| slide).unwrap_or_else(|| panic!("no slide {number}"))
+    }
+
+    /// The slide open in the editor is never taken away by a command: refused before anything is
+    /// changed, in the plan, and when it was opened there after the plan was made.
+    #[test]
+    fn the_slide_open_in_the_editor_is_not_deleted_by_a_command() {
+        let why = "Slide 2 of River is open in the editor at the computer, so nothing was changed.";
+        let open = |bench: &mut Bench| {
+            let at = sp_engine::SlideRef { presentation: RIVER, slide: 1 };
+            bench.state.editing = crate::editor::EditDraft::of(&bench.show, at);
+        };
+        for words in [&["slide", "delete", "River", "2"][..], &["slide", "delete", "River", "1,2"]] {
+            let mut bench = a_bench();
+            let early = plan_on(&bench, &parsed(words)).expect("nothing is open yet");
+            open(&mut bench);
+            let before = seen(&bench);
+            assert_eq!(plan_on(&bench, &parsed(words)).err().as_deref(), Some(why), "{words:?}");
+            let Refusal(refused) = apply_on(&mut bench, early, "slide").expect_err("refused");
+            assert_eq!((refused.text.as_str(), refused.code.as_deref()), (why, Some("editing_at_computer")));
+            let mut after = seen(&bench);
+            after["read_again"] = before["read_again"].clone();
+            assert_eq!(after, before, "{words:?}: nothing changed");
+        }
+        // Any other slide goes, and the open one's own settings change.
+        for words in [&["slide", "delete", "River", "1"][..], &["slide", "label", "River", "2", "End"]] {
+            let mut bench = a_bench();
+            open(&mut bench);
+            let planned = plan_on(&bench, &parsed(words)).unwrap_or_else(|why| panic!("{words:?}: {why}"));
+            assert!(apply_on(&mut bench, planned, "slide").is_ok(), "{words:?}");
+        }
     }
 
     /// Whether `said` is `expected`, where each … in `expected` stands for any words.

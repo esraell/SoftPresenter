@@ -10829,29 +10829,15 @@ impl App {
             return done.map(|done| done.map(|_| ()));
         }
         let current = self.history.peek(redo).and_then(|index| self.show.presentations().get(index).cloned())?;
-        let had: std::collections::HashSet<Uuid> =
-            current.groups.iter().flat_map(|group| group.slides.iter().map(|slide| slide.id)).collect();
+        let was = current.clone();
         let (index, song) = self.history.step(redo, current)?;
-        // Slides deleted and put back by Undo (every slide there is still there, and more) are
-        // picked again, where they are now; slides deleted again by Redo are let go.
-        let now: Vec<Uuid> = song.groups.iter().flat_map(|group| group.slides.iter().map(|slide| slide.id)).collect();
-        let only_added = had.iter().all(|id| now.contains(id));
-        let back: Vec<usize> = (0..now.len()).filter(|at| only_added && !had.contains(&now[*at])).collect();
-        let gone = now.len() < had.len();
         let changes = self.show.replace_presentation_following(index, song);
         if !self.unsaved.contains(&index) {
             self.unsaved.push(index);
         }
         self.save_unsaved();
         if let Some(running) = self.running.as_mut() {
-            let state = &mut running.home_state;
-            if !back.is_empty() {
-                state.picked_slides =
-                    back.iter().map(|slide| sp_engine::SlideRef { presentation: index, slide: *slide }).collect();
-                state.picking = home::Picking::Slides;
-            } else if gone {
-                state.picked_slides.retain(|at| at.presentation != index);
-            }
+            running.home_state.picks_follow_step(&was, &self.show, index, by_command);
             running.thumbs.clear_except(&mut running.egui_renderer, |_| false);
             running.home_window.request_redraw();
         }
@@ -17642,21 +17628,8 @@ impl App {
     /// The slide being edited, found again by its id after its song's slides changed: `followed`
     /// is where it was and which it is. Gone, the slide now at `instead` (or the last) opens.
     fn follow_edited_slide(&mut self, followed: Option<(sp_engine::SlideRef, Uuid)>, instead: usize) {
-        let Some((at, id)) = followed else { return };
-        let Some(running) = self.running.as_mut() else { return };
-        let song = self.show.presentations().get(at.presentation);
-        match song.and_then(|song| home::edited_slide_place(song, id, instead)) {
-            // Still there: its draft goes with it, with the changes it can undo.
-            Some((slide, true)) => {
-                if let Some(draft) = running.home_state.editing.as_mut() {
-                    draft.at.slide = slide;
-                }
-            }
-            Some((slide, false)) => {
-                running.home_state.editing = EditDraft::of(&self.show, sp_engine::SlideRef { slide, ..at });
-            }
-            // No slides left (or no song): nothing to edit.
-            None => running.home_state.editing = None,
+        if let (Some((at, id)), Some(running)) = (followed, self.running.as_mut()) {
+            running.home_state.editor_follows_step(&self.show, at, id, instead);
         }
     }
 

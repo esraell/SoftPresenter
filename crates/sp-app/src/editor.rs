@@ -774,10 +774,11 @@ impl EditDraft {
     }
 
     /// This draft, made again of what a command from outside the editor has just changed, going on
-    /// from `was`, the draft the editor had open on it: words being typed stay the box's that is
-    /// typed in, with the caret and the selection where they were, and so does a name being typed
-    /// in the Objects list, as long as the object is still there. Escape puts back the words as
-    /// they were when typing began, or as the command left them if it changed that box's words.
+    /// from `was`, the draft the editor had open on it: the objects picked stay picked, words
+    /// being typed stay the box's that is typed in, with the caret and the selection where they
+    /// were, and so does a name being typed in the Objects list, as long as the object is still
+    /// there. Escape puts back the words as they were when typing began, or as the command left
+    /// them if it changed that box's words.
     pub fn going_on(mut self, was: &EditDraft) -> EditDraft {
         let there = |slide: &Slide, id: Uuid| slide.objects.iter().any(|object| object.id == id);
         if self.at != was.at {
@@ -792,14 +793,11 @@ impl EditDraft {
                 }
             }
         }
-        let typing = was.typing.filter(|id| there(&self.slide, *id));
-        let renaming = was.renaming.clone().filter(|(id, _)| there(&self.slide, *id));
-        if typing.is_none() && renaming.is_none() {
-            return self;
-        }
+        // Picked still: with nothing picked, the next Escape would clear the screens.
         self.selected = was.selected.filter(|id| there(&self.slide, *id));
         self.also = was.also.iter().copied().filter(|id| there(&self.slide, *id)).collect();
-        self.renaming = renaming;
+        let typing = was.typing.filter(|id| there(&self.slide, *id));
+        self.renaming = was.renaming.clone().filter(|(id, _)| there(&self.slide, *id));
         if let Some(id) = typing {
             let words = |slide: &Slide| {
                 let object = slide.objects.iter().find(|object| object.id == id);
@@ -818,6 +816,44 @@ impl EditDraft {
             self.typing_backup = if now == before { was.typing_backup.clone() } else { now };
         }
         self
+    }
+
+    /// This draft once its song's slides were changed from outside the editor, as
+    /// [`EditDraft::as_in_song`] makes it: a change of its own, so there is nothing to redo.
+    pub fn after_song_changed(&self, show: &Show) -> Option<EditDraft> {
+        let mut now = self.as_in_song(show)?;
+        now.redo.clear();
+        Some(now)
+    }
+
+    /// Lets go of what can be undone and redone here.
+    pub fn forget_steps(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+    }
+
+    /// This draft with its slide as its song has it now (`show`): the same slide, found by its id
+    /// wherever it now is, with what is typed, picked and can be undone and redone kept. `None`
+    /// when the song no longer has the slide. The next letters typed are an undo step of their
+    /// own, as the song's change comes between.
+    pub fn as_in_song(&self, show: &Show) -> Option<EditDraft> {
+        let song = show.presentations().get(self.at.presentation)?;
+        let (slide, same) = crate::home::edited_slide_place(song, self.slide.id, self.at.slide)?;
+        if !same {
+            return None;
+        }
+        let was = EditDraft { at: SlideRef { slide, ..self.at }, ..self.clone() };
+        let now = EditDraft::of(show, was.at)?;
+        // Nothing on the slide changed: the editor stays just as it is, a drag under way too.
+        let mut now = if now.slide.objects == was.slide.objects {
+            EditDraft { slide: now.slide, ..was }
+        } else {
+            // The same serial: it is the same slide's draft, so its undo steps stay in the order.
+            let (undo, redo, serial, grid) = (was.undo.clone(), was.redo.clone(), was.serial, was.grid);
+            EditDraft { undo, redo, serial, grid, ..now.going_on(&was) }
+        };
+        now.break_run();
+        Some(now)
     }
 
     pub fn selected_object(&self) -> Option<&Object> {
@@ -2905,27 +2941,36 @@ mod tests {
         was.typing_caret = crate::type_on_slide::Caret { anchor: 1, focus: 3, ..Default::default() };
         was.typing_range = Some((1, 3));
         was.typing_backup = Some(("Before".to_owned(), Vec::new()));
-        let again = |change: &dyn Fn(&mut Slide)| {
+        let again = |was: &EditDraft, change: &dyn Fn(&mut Slide)| {
             let mut now = draft();
             now.slide = was.slide.clone();
             change(&mut now.slide);
-            now.going_on(&was)
+            now.going_on(was)
         };
         // Another object changed: typing goes on just as it was.
-        let now = again(&|slide| slide.objects.last_mut().expect("the bar").opacity = 0.5);
+        let now = again(&was, &|slide| slide.objects.last_mut().expect("the bar").opacity = 0.5);
         assert_eq!((now.typing, now.selected, now.typing_range), (Some(id), Some(id), Some((1, 3))));
         assert_eq!((now.typing_caret.anchor, now.typing_caret.focus), (1, 3));
         assert_eq!(now.typing_backup, Some(("Before".to_owned(), Vec::new())), "Escape as before");
         assert_eq!(now.slide.objects.last().expect("the bar").opacity, 0.5);
         // Its own words changed by the command: Escape goes back to those, not to older ones.
-        let now = again(&|slide| {
+        let now = again(&was, &|slide| {
             if let ObjectKind::Text { text, .. } = &mut slide.objects[0].kind {
                 "New".clone_into(text);
             }
         });
         assert_eq!((now.typing, now.typing_backup), (Some(id), Some(("New".to_owned(), Vec::new()))));
+        // Only picked, nothing typed: still picked, so Escape lets go of it and doesn't clear.
+        let typing = was.typing.take();
+        was.also = vec![other.id];
+        let now = again(&was, &|slide| slide.objects[0].hidden = true);
+        assert_eq!((now.typing, now.selected, now.also), (None, Some(id), vec![other.id]));
+        let now = again(&was, &|slide| slide.objects.retain(|object| object.id != id));
+        assert_eq!((now.selected, now.also), (None, vec![other.id]), "gone, so not picked");
+        was.also.clear();
+        was.typing = typing;
         // The box is gone: nothing is typed in.
-        let now = again(&|slide| slide.objects.retain(|object| object.id != id));
+        let now = again(&was, &|slide| slide.objects.retain(|object| object.id != id));
         assert_eq!((now.typing, now.selected), (None, None));
         // A name half typed.
         was.typing = None;

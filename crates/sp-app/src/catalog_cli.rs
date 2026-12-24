@@ -423,6 +423,7 @@ impl crate::App {
     pub(crate) fn replace_song_quietly(&mut self, at: usize, song: Presentation) {
         let ids: Vec<sp_model::Uuid> = song.slides().map(|(_, slide)| slide.id).collect();
         self.history.forget(at);
+        let was = self.show.presentations().get(at).cloned();
         self.show.replace_presentation(at, Arc::new(song));
         if !self.unsaved.contains(&at) {
             self.unsaved.push(at);
@@ -431,6 +432,9 @@ impl crate::App {
         if let Some(running) = self.running.as_mut() {
             for id in ids {
                 running.thumbs.forget(id);
+            }
+            if let Some(was) = &was {
+                running.home_state.picks_follow_song(was, &self.show, at);
             }
             running.home_window.request_redraw();
         }

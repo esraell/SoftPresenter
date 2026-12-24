@@ -702,7 +702,11 @@ impl crate::App {
             format!("{}: TimelyChurch's version isn't kept on this computer; check again first.", old.title)
         })?;
         let made = super::make_song(&church, &sent, sp_model::MOST_LINES, now());
-        self.change_song(at, catalog::refreshed_song(&old, made.song));
+        let song = catalog::refreshed_song(&old, made.song);
+        if let Some(running) = self.running.as_ref() {
+            running.home_state.leaves_open_slide(at, &old, Some(&song))?;
+        }
+        self.change_song(at, song);
         crate::applog::event("timelychurch", &format!("{} took the newer version from TimelyChurch", mark.key));
         Ok(format!("{} now has the newer version from TimelyChurch. Undo brings your version back.", old.title))
     }

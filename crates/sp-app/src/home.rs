@@ -2992,6 +2992,12 @@ impl Default for HomeState {
     }
 }
 
+/// Whether the slide with this id holds the same words in both versions of a song.
+fn same_words(now: &sp_model::Presentation, after: &sp_model::Presentation, id: sp_model::Uuid) -> bool {
+    let words = |song: &sp_model::Presentation| song.slides().find(|(_, s)| s.id == id).map(|(_, s)| s.texts());
+    words(now) == words(after)
+}
+
 impl HomeState {
     /// Whether this is a video whose picture couldn't be read, and whose check hasn't said yet what is
     /// the matter with it, if anything.
@@ -3103,6 +3109,193 @@ impl HomeState {
                 || self.ndi_download.shown_in().is_some()
                 || self.backdrop_choosing.is_some()
                 || self.end_look.is_some_and(|open| open.door == crate::end_look::Door::Settings))
+    }
+
+    /// Whether a command may put `after` in place of `now`, the song at `song` (`None`: the song
+    /// is deleted): refused, in words for its reply, when that would take away the slide open in
+    /// the editor. The operator's next keys would otherwise be the show's, or another slide's.
+    pub fn leaves_open_slide(
+        &self,
+        song: usize,
+        now: &sp_model::Presentation,
+        after: Option<&sp_model::Presentation>,
+    ) -> Result<(), String> {
+        let Some(open) = self.editing.as_ref().filter(|open| open.at.presentation == song) else { return Ok(()) };
+        match after.and_then(|after| after.slides().find(|(_, slide)| slide.id == open.slide.id)) {
+            Some((_, slide)) => self.keeps_open_box(slide, &format!("{}, slide {}", now.title, open.at.slide + 1)),
+            None => Err(Self::open_slide_refused(open, now)),
+        }
+    }
+
+    /// Whether a command may make what the editor has open (called `of` in replies) into `after`:
+    /// refused when that would take away the box being typed in, or an object picked there or
+    /// being renamed. The next letter would otherwise be a key of the editor's, and Escape
+    /// Clear All.
+    pub fn keeps_open_box(&self, after: &Slide, of: &str) -> Result<(), String> {
+        let Some(open) = self.editing.as_ref() else { return Ok(()) };
+        let renaming = open.renaming.as_ref().map(|(id, _)| *id);
+        let held = open.typing.into_iter().chain(open.selected).chain(renaming).chain(open.also.iter().copied());
+        for id in held {
+            let Some(object) = open.slide.objects.iter().find(|object| object.id == id) else { continue };
+            // A template's boxes for words are made anew with each draft: each is the box of its role.
+            let same = |now: &sp_model::Object| {
+                let of_role = open.layered && crate::editor::is_words_box(object) && now.role == object.role;
+                now.id == id || (of_role && crate::editor::is_words_box(now))
+            };
+            if !after.objects.iter().any(same) {
+                let refused = format!(
+                    "{of}: {} is being edited at the computer, so nothing was changed.",
+                    crate::slide_cli::object_name(object)
+                );
+                let code = crate::commands::codes::Code::EditingAtComputer;
+                crate::control::note_refusal(&refused, code, serde_json::json!({}));
+                return Err(refused);
+            }
+        }
+        Ok(())
+    }
+
+    /// The same for a command that replaces the words of the song at `song` as text (`song words`,
+    /// `song text`): refused too when the slide open in the editor would hold other words than
+    /// now. Slides keep their places in such a change, so a verse put in at the front moves
+    /// every slide's words on to the next.
+    pub fn keeps_open_words(
+        &self,
+        song: usize,
+        now: &sp_model::Presentation,
+        after: &sp_model::Presentation,
+    ) -> Result<(), String> {
+        self.leaves_open_slide(song, now, Some(after))?;
+        match self.editing.as_ref().filter(|open| open.at.presentation == song) {
+            Some(open) if !same_words(now, after, open.slide.id) => Err(Self::open_slide_refused(open, now)),
+            _ => Ok(()),
+        }
+    }
+
+    /// The refusal of a command for the slide `open` in the editor, one of the song `now`, with
+    /// its code noted.
+    fn open_slide_refused(open: &EditDraft, now: &sp_model::Presentation) -> String {
+        let refused = format!(
+            "Slide {} of {} is open in the editor at the computer, so nothing was changed.",
+            open.at.slide + 1,
+            now.title
+        );
+        crate::control::note_refusal(&refused, crate::commands::codes::Code::EditingAtComputer, serde_json::json!({}));
+        refused
+    }
+
+    /// Before a command replaces the words of the song at `song` as text (`now` by `after`): its
+    /// slides picked out, and the one a menu or Enter acts on, are let go where their words
+    /// change, so Delete never takes words that weren't picked.
+    pub fn picks_keep_words(&mut self, song: usize, now: &sp_model::Presentation, after: &sp_model::Presentation) {
+        let stays = |at: &SlideRef| {
+            at.presentation != song || now.slide(at.slide).is_some_and(|(_, slide)| same_words(now, after, slide.id))
+        };
+        self.picked_slides.retain(stays);
+        self.selected_slide = self.selected_slide.filter(stays);
+        self.spotlight = self.spotlight.filter(|(at, _)| stays(at));
+        self.picked = self.picked.take().filter(|picked| stays(&picked.at));
+    }
+
+    /// After a command changed the slides of the song at `song`, which was `was`: the slides picked
+    /// out stay the same slides (`picks_follow_song`), and the editor open on one of them stays on
+    /// it, wherever it now is, with the typing, what is picked on it and its undo as they were.
+    /// (That slide is never gone: `leaves_open_slide`.)
+    pub fn slides_follow_song(&mut self, was: &sp_model::Presentation, show: &Show, song: usize) {
+        self.picks_follow_song(was, show, song);
+        if let Some(open) = self.editing.take_if(|open| open.at.presentation == song) {
+            self.editing = open.after_song_changed(show);
+        }
+    }
+
+    /// After a change of the operator's own to the slides of the song open in the editor (its
+    /// Undo and Redo, a slide deleted): the slide open, `id`, which was at `at`, is found again
+    /// where it now is and shown as the song now has it, with the typing and the changes it can
+    /// undo and redo. (The editor's own copy would put back what was undone with the next letter
+    /// typed.) Gone, the slide now at `instead` (or the last) opens.
+    pub fn editor_follows_step(&mut self, show: &Show, at: SlideRef, id: sp_model::Uuid, instead: usize) {
+        let song = show.presentations().get(at.presentation);
+        self.editing = match song.and_then(|song| edited_slide_place(song, id, instead)) {
+            Some((_, true)) => self.editing.take().map(|open| open.as_in_song(show).unwrap_or(open)),
+            Some((slide, false)) => EditDraft::of(show, SlideRef { slide, ..at }),
+            // No slides left (or no song): nothing to edit.
+            None => None,
+        };
+    }
+
+    /// The slides picked out of the song at `song`, and the one a menu or Enter acts on, kept by
+    /// place, found again by their ids in the song as it is now (`was`: as it was). One that is
+    /// gone isn't picked any more, so Delete never takes another slide in its place.
+    pub fn picks_follow_song(&mut self, was: &sp_model::Presentation, show: &Show, song: usize) {
+        let Some(now) = show.presentations().get(song) else { return };
+        let ids: Vec<sp_model::Uuid> = now.slides().map(|(_, slide)| slide.id).collect();
+        let places: Vec<Option<usize>> =
+            was.slides().map(|(_, slide)| ids.iter().position(|id| *id == slide.id)).collect();
+        if places.iter().enumerate().all(|(before, now)| *now == Some(before)) {
+            return;
+        }
+        let follow = |at: SlideRef| {
+            if at.presentation != song {
+                return Some(at);
+            }
+            places.get(at.slide).copied().flatten().map(|slide| SlideRef { slide, ..at })
+        };
+        self.picked_slides = std::mem::take(&mut self.picked_slides).into_iter().filter_map(follow).collect();
+        self.selected_slide = self.selected_slide.and_then(follow);
+        self.spotlight = self.spotlight.and_then(|(at, since)| Some((follow(at)?, since)));
+        self.picked = self.picked.take().and_then(|picked| {
+            // Its place in the order sung isn't known any more: the first there.
+            let step = picked.step.filter(|_| picked.at.presentation != song);
+            let live_then = picked.live_then.and_then(follow);
+            Some(Picked { at: follow(picked.at)?, live_then, step, ..picked })
+        });
+    }
+
+    /// After an undo or redo step of the song at `song`, which was `was`: the slides picked out stay
+    /// the same slides with the same words, and one given other words is let go. In the window
+    /// (not `by_command`), slides deleted and put back by Undo (every slide there is still there,
+    /// and more) are picked again, where they are now, and slides deleted again by Redo leave none
+    /// of the song's picked. A page's or a program's step picks nothing for the operator.
+    pub fn picks_follow_step(&mut self, was: &sp_model::Presentation, show: &Show, song: usize, by_command: bool) {
+        let Some(now) = show.presentations().get(song) else { return };
+        self.picks_keep_words(song, was, now);
+        self.picks_follow_song(was, show, song);
+        if by_command {
+            return;
+        }
+        let ids = |song: &sp_model::Presentation| -> Vec<sp_model::Uuid> {
+            song.slides().map(|(_, slide)| slide.id).collect()
+        };
+        let (had, has) = (ids(was), ids(now));
+        let only_added = had.iter().all(|id| has.contains(id));
+        let back: Vec<SlideRef> = (0..has.len())
+            .filter(|at| only_added && !had.contains(&has[*at]))
+            .map(|slide| SlideRef { presentation: song, slide })
+            .collect();
+        if !back.is_empty() {
+            self.picked_slides = back;
+            self.picking = Picking::Slides;
+        } else if has.len() < had.len() {
+            self.picked_slides.retain(|at| at.presentation != song);
+        }
+    }
+
+    /// The theme open in the Theme Editor as a command has just changed it: the editor's copy is
+    /// `theme` now, and the canvas shows `show` (a set and a template of it), or stays on the
+    /// template it has open, with what is typed there going on. (With its draft put away the
+    /// editor is on its way out, and isn't opened again.)
+    pub fn theme_editor_takes(&mut self, theme: &Theme, show: Option<(Option<sp_model::Uuid>, usize)>) {
+        let Some(edit) = self.theme_edit.as_mut() else { return };
+        edit.theme = theme.clone();
+        if show.is_none() && self.editing.is_none() {
+            return;
+        }
+        let (version, template) = show.unwrap_or((edit.version, edit.template));
+        let open = self.editing.take().filter(|_| show.is_none());
+        self.editing = edit.show(version, template).map(|draft| match &open {
+            Some(open) => draft.going_on(open),
+            None => draft,
+        });
     }
 
     /// Which kind of the Edit view is open, if it is: the one answer to "is the editor open".
@@ -15061,6 +15254,29 @@ mod tests {
         assert_eq!((state.song_undo, state.edit_redo.as_slice()), (Some(false), &[EditStep::Deleted][..]));
     }
 
+    /// `theme box` on the theme open in the Theme Editor: the operator's next change there keeps
+    /// it (the app takes the editor's whole copy of the theme then, `App::handle_themes`).
+    #[test]
+    fn a_theme_changed_by_a_command_stays_changed_after_the_next_change_in_its_editor() {
+        let (ctx, show) = (egui::Context::default(), three_songs());
+        let mut theme = Theme::builtin();
+        let mut edit = ThemeEdit::of(0, theme.clone());
+        let editing = edit.show(None, 0);
+        let mut state = HomeState { theme_edit: Some(edit), editing, ..HomeState::default() };
+        theme.name = "Night".to_owned();
+        theme.templates[0].boxes[0].size = 81.0;
+        state.theme_editor_takes(&theme, None);
+        assert!(state.editing.is_some(), "still open");
+        // The operator moves the box one to the right.
+        let draft = state.editing.as_mut().expect("open");
+        draft.select_only(draft.slide.objects.iter().find(|object| object.role.is_some()).map(|object| object.id));
+        frame_with(&ctx, &show, &mut state, Some(Key::ArrowRight));
+        let edit = state.theme_edit.as_ref().expect("open");
+        assert!(edit.changed, "the app takes the editor's copy");
+        assert_ne!(edit.theme.templates[0].boxes[0].rect, theme.templates[0].boxes[0].rect, "moved");
+        assert_eq!((edit.theme.name.as_str(), edit.theme.templates[0].boxes[0].size), ("Night", 81.0));
+    }
+
     /// Where the Objects list (at the foot of the left column) draws the names of the objects
     /// `on` the slide being edited, top to bottom.
     fn object_rows(texts: &[(String, Rect)], on: &HomeState) -> Vec<(String, egui::Pos2)> {
@@ -18171,6 +18387,187 @@ mod tests {
         );
         assert!(state.editing.as_ref().is_some_and(|draft| draft.selected.is_none()), "let go of");
         assert_eq!(key(&state, NamedKey::Escape, false), does(KeyAction::ClearAll), "the next Escape clears");
+    }
+
+    /// A command that changes a song's slides (`slide label`, `slide delete`, from a phone) while
+    /// words of one are typed: the typing goes on in that slide, by its id, so the next letter is
+    /// a word's and not a shape's key, and Escape isn't Clear All.
+    #[test]
+    fn a_song_changed_from_outside_leaves_the_editor_typing_in_its_slide() {
+        use winit::keyboard::{Key as WinitKey, NamedKey};
+        let (mut show, mut state) = song_open(&[("Verse 1", 3), ("Chorus", 2)], 4);
+        let ctx = egui::Context::default();
+        let draft = state.editing.as_mut().expect("the last slide");
+        let (slide, words) = (draft.slide.id, draft.slide.objects[0].id);
+        draft.select_only(Some(words));
+        draft.typing = Some(words);
+        draft.typing_started = true;
+        frame_events(&ctx, &show, &mut state, vec![], 0.1);
+        state.editing.as_mut().expect("open").typing_range = Some((2, 5));
+        frame_events(&ctx, &show, &mut state, vec![], 0.2);
+        let typing = |state: &HomeState| {
+            let draft = state.editing.as_ref().expect("the editor is open");
+            let caret = &draft.typing_caret;
+            (draft.slide.id, draft.typing, draft.selected, draft.typing_range, (caret.anchor, caret.focus))
+        };
+        let before = typing(&state);
+        assert_eq!(before, (slide, Some(words), Some(words), Some((2, 5)), (2, 5)));
+        let change = |show: &mut Show, state: &mut HomeState, change: &dyn Fn(&mut sp_model::Presentation)| {
+            let mut song = (*show.presentations()[0]).clone();
+            change(&mut song);
+            let was = show.presentations()[0].clone();
+            crate::slide_cli::put_following(show, 0, song);
+            state.slides_follow_song(&was, show, 0);
+        };
+        // `slide label SONG 2 x`.
+        change(&mut show, &mut state, &|song| song.groups[0].slides[1].label = Some("x".to_owned()));
+        assert_eq!(typing(&state), before);
+        // `slide delete SONG 1`: the slide is one place higher now.
+        change(&mut show, &mut state, &|song| *song = song.without_slide(0).expect("deleted"));
+        assert_eq!(typing(&state), before);
+        assert_eq!(state.editing.as_ref().map(|draft| draft.at.slide), Some(3));
+        let objects = state.editing.as_ref().map(|draft| draft.slide.objects.len());
+        frame_events(&ctx, &show, &mut state, vec![Event::Text("t".to_owned())], 0.3);
+        let draft = state.editing.as_ref().expect("open");
+        assert_eq!(Some(draft.slide.objects.len()), objects, "no text box added");
+        assert_eq!(draft.slide.objects[0].as_text(), Some("Chts line 1"), "typed over what was selected");
+        let escape = WinitKey::Named(NamedKey::Escape).into();
+        assert_eq!(crate::home_key_command(&state, &ctx, &escape, false, &show, false), None, "not Clear All");
+        // The letter goes in the song, as the app puts it there; then the slide itself is given a
+        // label. The draft has it, so the next letter doesn't take it off, and undo is kept.
+        let (at, typed) = state.pending_edit.take().expect("the letter typed");
+        let song = show.presentations()[0].with_slide(at.slide, typed).expect("the slide");
+        show.edit_presentation(0, Arc::new(song), false);
+        let steps = state.editing.as_ref().map(EditDraft::undo_depth);
+        assert_eq!(steps, Some(1));
+        change(&mut show, &mut state, &|song| song.groups[1].slides[1].label = Some("End".to_owned()));
+        frame_events(&ctx, &show, &mut state, vec![], 0.4);
+        let draft = state.editing.as_ref().expect("open");
+        assert_eq!((draft.slide.label.as_deref(), draft.typing), (Some("End"), Some(words)));
+        assert_eq!(Some(draft.undo_depth()), steps);
+        assert_eq!(state.edit_steps, [EditStep::Slide], "in the undo order still");
+        // An object put on the slide meanwhile (`object add`): the typing goes on.
+        change(&mut show, &mut state, &|song| {
+            song.groups[1].slides[1].objects.push(sp_model::Object::shape(sp_model::Shape::Rectangle));
+        });
+        let draft = state.editing.as_ref().expect("open");
+        assert_eq!((draft.slide.objects.len(), draft.typing, draft.selected), (2, Some(words), Some(words)));
+        assert_eq!(Some(draft.undo_depth()), steps);
+    }
+
+    /// The operator's Undo of a command's change to the slide open in the editor shows the slide
+    /// as the song has it again, so the next letter typed doesn't put the change back; and Undo
+    /// and Redo go on through the steps on both sides of it.
+    #[test]
+    fn undo_of_a_commands_change_to_the_open_slide_shows_in_the_editor() {
+        let (mut show, mut state) = song_open(&[("Verse 1", 2)], 1);
+        let id = state.editing.as_ref().expect("open").slide.id;
+        let in_song = |show: &Show| show.presentations()[0].slide(1).map(|(_, slide)| slide.clone()).expect("slide 2");
+        // A change in the editor, put in the song as the app puts it.
+        let put = |show: &mut Show, state: &HomeState| {
+            let slide = state.editing.as_ref().expect("open").slide.clone();
+            let song = show.presentations()[0].with_slide(1, slide).expect("slide 2");
+            show.edit_presentation(0, Arc::new(song), false);
+        };
+        let type_words = |show: &mut Show, state: &mut HomeState, words: &str| {
+            let draft = state.editing.as_mut().expect("open");
+            draft.break_run();
+            draft.record();
+            draft.slide.objects[0].set_text(words);
+            put(show, state);
+        };
+        // Undo or Redo of the command's step: the app puts that version of the song in.
+        let step = |show: &mut Show, state: &mut HomeState, song: &Arc<sp_model::Presentation>| {
+            show.replace_presentation_following(0, song.clone());
+            state.editor_follows_step(show, SlideRef { presentation: 0, slide: 1 }, id, 1);
+            assert_eq!(state.editing.as_ref().map(|draft| &draft.slide), Some(&in_song(show)));
+        };
+        type_words(&mut show, &mut state, "Typed first");
+        let before = show.presentations()[0].clone();
+        // `slide label SONG 2 End`, and an object put on it.
+        let mut changed = (*before).clone();
+        changed.groups[0].slides[1].label = Some("End".to_owned());
+        changed.groups[0].slides[1].objects.push(sp_model::Object::shape(sp_model::Shape::Rectangle));
+        crate::slide_cli::put_following(&mut show, 0, changed);
+        state.slides_follow_song(&before, &show, 0);
+        let after = show.presentations()[0].clone();
+        type_words(&mut show, &mut state, "Typed after");
+        let typed = in_song(&show);
+        assert_eq!((typed.label.as_deref(), typed.objects.len()), (Some("End"), 2));
+        // Undo, Undo, Undo: the letters, the command's change, the letters before it.
+        assert!(state.editing.as_mut().expect("open").undo());
+        put(&mut show, &state);
+        assert_eq!(in_song(&show).objects[0].as_text(), Some("Typed first"));
+        step(&mut show, &mut state, &before);
+        assert_eq!((in_song(&show).label, in_song(&show).objects.len()), (None, 1));
+        assert!(state.editing.as_mut().expect("open").undo());
+        put(&mut show, &state);
+        assert_eq!(in_song(&show).objects[0].as_text(), Some("Verse 1 line 1"));
+        // Redo, Redo, Redo bring all three back.
+        assert!(state.editing.as_mut().expect("open").redo());
+        put(&mut show, &state);
+        step(&mut show, &mut state, &after);
+        assert!(state.editing.as_mut().expect("open").redo());
+        put(&mut show, &state);
+        assert_eq!(in_song(&show), typed);
+    }
+
+    /// Slides picked out in the list, and the one a menu or Enter acts on, are the same slides
+    /// after a command deletes or moves some: the operator's Delete never takes another slide.
+    #[test]
+    fn slides_picked_out_stay_the_same_slides_when_a_command_changes_the_song() {
+        let (mut show, _) = song_open(&[("Verse 1", 3), ("Chorus", 2)], 0);
+        let at = |presentation: usize, slide: usize| SlideRef { presentation, slide };
+        let mut state = HomeState {
+            picked_slides: vec![at(0, 1), at(0, 3), at(1, 0), at(0, 0)],
+            selected_slide: Some(at(0, 4)),
+            picked: Some(Picked { at: at(0, 2), passage: None, live_then: Some(at(0, 0)), step: Some(2) }),
+            ..HomeState::default()
+        };
+        let change = |show: &mut Show, state: &mut HomeState, after: sp_model::Presentation| {
+            let was = show.presentations()[0].clone();
+            crate::slide_cli::put_following(show, 0, after);
+            state.slides_follow_song(&was, show, 0);
+        };
+        // `slide delete SONG 1`: it isn't picked any more, and the others are one place higher.
+        let after = show.presentations()[0].without_slide(0).expect("deleted");
+        change(&mut show, &mut state, after);
+        assert_eq!(state.picked_slides, [at(0, 0), at(0, 2), at(1, 0)]);
+        assert_eq!(state.selected_slide, Some(at(0, 3)));
+        assert_eq!(state.picked, Some(Picked { at: at(0, 1), passage: None, live_then: None, step: None }));
+        // `slide move SONG 1 to 4`.
+        let (after, _) = show.presentations()[0].with_slides_moved(&[0], 3, true).expect("moved");
+        change(&mut show, &mut state, after);
+        assert_eq!(state.picked_slides, [at(0, 3), at(0, 1), at(1, 0)]);
+        assert_eq!(state.selected_slide, Some(at(0, 2)));
+    }
+
+    /// Undo of a song's new words, from the window, a page or a program: picked slides that hold
+    /// other words after it are let go, those that keep theirs stay picked. A page's undo of a
+    /// delete doesn't pick the slide put back, as the window's does.
+    #[test]
+    fn an_undo_lets_go_of_picked_slides_it_gives_other_words() {
+        let at = |slide: usize| SlideRef { presentation: 0, slide };
+        let song = parse_song_text("Harbour", "[Verse 1]\nOne\n\n[Verse 2]\nTwo");
+        let after_step = |was: &sp_model::Presentation, now: &sp_model::Presentation, by_command: bool| {
+            let mut state =
+                HomeState { picked_slides: vec![at(0), at(1)], selected_slide: Some(at(1)), ..HomeState::default() };
+            let show = Show::new(vec![Arc::new(now.clone())]);
+            state.picks_follow_step(was, &show, 0, by_command);
+            (state.picked_slides, state.selected_slide)
+        };
+        let in_front = song.reflowed("[Intro]\nZero\n\n[Verse 1]\nOne\n\n[Verse 2]\nTwo");
+        let between = song.reflowed("[Verse 1]\nOne\n\n[Bridge]\nHalf\n\n[Verse 2]\nTwo");
+        let (moved, _) = song.with_slides_moved(&[0], 1, true).expect("moved");
+        for by_command in [true, false] {
+            assert_eq!(after_step(&in_front, &song, by_command), (vec![], None), "all moved on by one");
+            let picked = if by_command { vec![at(0)] } else { vec![] };
+            assert_eq!(after_step(&between, &song, by_command), (picked, None), "the first keeps its words");
+            assert_eq!(after_step(&moved, &song, by_command), (vec![at(1), at(0)], Some(at(0))), "a move");
+        }
+        let deleted = song.without_slide(0).expect("deleted");
+        assert_eq!(after_step(&deleted, &song, true).0, [at(1)], "the one picked, where it is now");
+        assert_eq!(after_step(&deleted, &song, false).0, [at(0)], "the one put back");
     }
 
     #[test]

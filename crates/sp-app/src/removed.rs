@@ -1092,8 +1092,8 @@ fn redo_objects(state: &mut HomeState, of: &ObjectsOf, back: bool) -> bool {
                 .editing
                 .as_ref()
                 .is_some_and(|draft| draft.at.presentation == crate::props::PROP_SLOT && draft.at.slide == at);
-            if open_there {
-                state.editing = crate::studio::prop_draft(state, at);
+            if open_there && let Some(open) = state.editing.take() {
+                state.editing = crate::studio::prop_draft(state, at).map(|draft| draft.going_on(&open));
             }
             true
         }
@@ -1107,8 +1107,8 @@ fn redo_objects(state: &mut HomeState, of: &ObjectsOf, back: bool) -> bool {
             state.stage_layouts_changed = true;
             let open_there =
                 state.editing.as_ref().is_some_and(|d| crate::stage_editor::is_stage(d) && d.at.slide == at);
-            if open_there {
-                state.editing = crate::stage_editor::draft(state, at);
+            if open_there && let Some(open) = state.editing.take() {
+                state.editing = crate::stage_editor::draft(state, at).map(|draft| draft.going_on(&open));
             }
             true
         }
