@@ -2492,6 +2492,7 @@ fn item_bar(
             pos2(x, middle),
             (x + wide).min(right),
         );
+        crate::studio::name_typed(&field);
         let (enter, escape) =
             ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
         if escape {

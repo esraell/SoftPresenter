@@ -3002,7 +3002,6 @@ fn name_key_ignored(state: &mut home::HomeState, ctx: &egui::Context, key: &Pres
         && !key.held.super_key()
         && !key.held.control_key()
         && !ctx.text_edit_focused()
-        && !state.bible_open
         && nothing_takes_the_keys(state, ctx);
     if ignored {
         state.name_gone = Some((gone, now));
@@ -26610,6 +26609,67 @@ mod tests {
         let mut keyboard = header_named_deleted();
         keyboard.click(egui::pos2(640.0, 400.0));
         assert_eq!(keyboard.state.name_gone, None);
+    }
+
+    /// The window drawn after a command took what is being named: the next Space is still the name's.
+    fn the_next_space_is_ignored(mut keyboard: Keyboard, what: &str) {
+        keyboard.draw();
+        keyboard.now = keyboard.state.name_gone.unwrap_or_else(|| panic!("{what}: went away by itself")).0;
+        keyboard.draw();
+        let space = us(&Key::Named(NamedKey::Space));
+        assert!(name_key_ignored(&mut keyboard.state, &keyboard.ctx, &space, keyboard.now), "{what}");
+    }
+
+    #[test]
+    fn the_keys_of_a_track_a_tile_or_a_header_that_went_away_are_ignored_too() {
+        // A track of the audio playlist, taken out by a command.
+        let mut keyboard = Keyboard::new(home::HomeState { live_tab: 5, ..alpha_and_beta_listed() });
+        let track = crate::audio::Track::of("/nowhere/Walk-in.mp3".into());
+        let id = track.id;
+        keyboard.state.audio.shown_mut().tracks.push(track);
+        keyboard.ctx.data_mut(|data| data.insert_temp(egui::Id::unique("audio track renaming"), (id, true)));
+        keyboard.draw();
+        keyboard.draw();
+        assert!(keyboard.ctx.text_edit_focused(), "the track's field has the keyboard");
+        keyboard.state.audio.remove_track(id, None);
+        the_next_space_is_ignored(keyboard, "a track");
+
+        // A tile of the media bin, deleted by a command.
+        let mut keyboard = Keyboard::new(alpha_and_beta_listed());
+        let item = sp_model::MediaItem::new("Lake".to_owned(), "/nowhere/Lake.png".into());
+        let id = item.id;
+        let at = keyboard.show.add_media(item);
+        crate::video_inputs::rename(&keyboard.ctx, id);
+        keyboard.draw();
+        keyboard.draw();
+        assert!(keyboard.ctx.text_edit_focused(), "the tile's field has the keyboard");
+        let _ = keyboard.show.remove_media(at);
+        the_next_space_is_ignored(keyboard, "a tile");
+
+        // The Bible view opened by a phone's `playlist go` to a passage, over a header.
+        let mut keyboard = naming_a_header();
+        keyboard.state.bible_open = true;
+        the_next_space_is_ignored(keyboard, "a header under the Bible view");
+    }
+
+    /// Command-1 is the menu bar's on a Mac, so it leaves the Edit view while a name is typed there.
+    #[test]
+    fn leaving_the_edit_view_while_a_name_is_typed_holds_no_keys_back() {
+        let mut state = alpha_and_beta_listed();
+        state.stage_layouts = crate::stage::builtin_layouts();
+        state.stage_editor_open = true;
+        let mut keyboard = Keyboard::new(state);
+        let layout = &keyboard.state.stage_layouts[0];
+        keyboard.state.stage_rename = Some((layout.id, layout.name.clone()));
+        keyboard.state.stage_rename_started = true;
+        keyboard.draw();
+        keyboard.draw();
+        assert!(keyboard.ctx.text_edit_focused(), "the layout's field has the keyboard");
+        keyboard.state.view_request = Some(0);
+        for _ in 0..2 {
+            keyboard.draw();
+            assert_eq!((keyboard.state.edit_kind(), keyboard.state.name_gone), (None, None));
+        }
     }
 
     #[test]

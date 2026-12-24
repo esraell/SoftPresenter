@@ -1241,14 +1241,19 @@ pub fn rename_field_at(
     if starts {
         field.request_focus();
     }
-    if field.has_focus() {
-        let drawn = (id, child.ctx().cumulative_pass_nr());
-        child.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("name typed"), drawn));
-    }
     field
 }
 
-/// Whether the name field that had the keyboard is not drawn in this pass, asked at its end: what it
+/// Notes the field of a name typed in the Service view, once drawn, for [`name_field_gone`]. The Edit
+/// view's names aren't noted: leaving that view, by a key of the menu bar too, is the operator's own.
+pub fn name_typed(field: &egui::Response) {
+    if field.has_focus() {
+        let drawn = (field.id, field.ctx.cumulative_pass_nr());
+        field.ctx.data_mut(|data| data.insert_temp(egui::Id::unique("name typed"), drawn));
+    }
+}
+
+/// Whether the name field ([`name_typed`]) that had the keyboard is not drawn in this pass, asked at its end: what it
 /// named was taken away or scrolled out of sight. One ended with Return, Escape, Tab or a click was
 /// drawn as it lost the keyboard, and one whose keyboard another field took no longer has it.
 pub fn name_field_gone(ctx: &egui::Context) -> bool {
@@ -4007,6 +4012,7 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
             let look = Lettering::plain(if on { semibold(14.0) } else { FontId::proportional(14.0) }, TEXT);
             let field =
                 rename_field_at(ui, "playlist", std::mem::take(&mut state.rename_started), typed, &look, start, right);
+            name_typed(&field);
             let (enter, escape) =
                 ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
             if escape {
@@ -4172,6 +4178,7 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
             let look = Lettering::plain(if on { semibold(14.0) } else { FontId::proportional(14.0) }, TEXT);
             let field =
                 rename_field_at(ui, "library", std::mem::take(&mut state.rename_started), typed, &look, start, right);
+            name_typed(&field);
             let (enter, escape) =
                 ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
             if escape {
@@ -5401,6 +5408,7 @@ fn rename_in_row(
     starts: bool,
 ) -> Option<Option<String>> {
     let field = rename_field_at(ui, "playlist item", starts, typed, look, at, right);
+    name_typed(&field);
     let (enter, escape) = ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
     if escape {
         Some(None)
