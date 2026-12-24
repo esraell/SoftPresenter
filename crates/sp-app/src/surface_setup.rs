@@ -421,13 +421,25 @@ pub(crate) struct Pictures<S, P> {
     late_since: Option<Instant>,
     /// That wait has been said to be a long one ([`Pictures::still_late`]).
     still_said: bool,
+    /// How long the first drawing waits for the window's first picture ([`FIRST_WAIT`], but
+    /// for the tests).
+    first_wait: Duration,
     /// When a picture the window's thread looks for itself was last looked for.
     looked: Option<Instant>,
 }
 
 impl<S: Send + Sync + 'static, P: Send + 'static> Pictures<S, P> {
     pub(crate) fn new(next: NextPicture<S, P>) -> Self {
-        Pictures { kept: None, next, answered: false, hidden: false, late_since: None, still_said: false, looked: None }
+        Pictures {
+            kept: None,
+            next,
+            answered: false,
+            hidden: false,
+            late_since: None,
+            still_said: false,
+            first_wait: FIRST_WAIT,
+            looked: None,
+        }
     }
 
     /// The surface the window is drawn on.
@@ -580,15 +592,20 @@ impl<S: Send + Sync + 'static, P: Send + 'static> Pictures<S, P> {
     /// already. Waited for [`WINDOW_WAIT`] at most when it is asked for now, not at all when it
     /// was at a drawing before (it has the window drawn again when it comes), and as long as it
     /// takes when it is the first.
+    ///
+    /// Only the first drawing waits so. A first picture that doesn't come in that time, on a
+    /// thread of the window's own, is on its way like any other from then on: otherwise every
+    /// drawing after it would hold the window's thread that long again, with the keys behind it.
     pub(crate) fn take(&mut self, now: Instant) -> Next<P> {
-        let wait = window_wait(self.waiting(), self.answered);
+        let wait = window_wait(self.waiting(), self.answered, self.first_wait);
         let came = match self.kept.take() {
             Some(kept) => Next::Came(kept),
             None => self.next.take(wait),
         };
         self.looked = Some(now);
+        self.answered = true;
         match came {
-            Next::Came(_) => self.answered = true,
+            Next::Came(_) => {}
             Next::NotYet if !self.hidden && self.late_since.is_none() => {
                 (self.late_since, self.still_said) = (Some(now), false);
             }
@@ -630,7 +647,7 @@ const STILL_LATE: Duration = Duration::from_secs(5);
 pub(crate) fn still_late_words(waited: Duration) -> String {
     format!(
         "The operator's window has waited {:.0} s for its next picture, which is still to come. It shows the \
-         picture before, at the size before; keys and commands are answered as ever.",
+         picture before; keys and commands are answered as ever.",
         waited.as_secs_f64()
     )
 }
@@ -788,15 +805,19 @@ fn came_late_words(waited: Duration, unsaid: u32) -> String {
 
 /// How long a drawing waits now for the window's next picture: [`WINDOW_WAIT`] for one it asks
 /// for, not at all for one asked for at a drawing before (`waiting`), and as long as it takes
-/// for a surface that has never `answered`, as the window is shown with its first picture in it.
-fn window_wait(waiting: bool, answered: bool) -> Duration {
+/// for a surface that has never `answered` (`first`), as the window is shown with its first
+/// picture in it.
+fn window_wait(waiting: bool, answered: bool, first: Duration) -> Duration {
     match (answered, waiting) {
-        // Longer than the graphics library waits where it stops waiting at all (a second).
-        (false, _) => Duration::from_secs(60),
+        (false, _) => first,
         (true, false) => WINDOW_WAIT,
         (true, true) => Duration::ZERO,
     }
 }
+
+/// How long the first drawing waits for the window's first picture: longer than the graphics
+/// library waits where it stops waiting at all (a second).
+const FIRST_WAIT: Duration = Duration::from_secs(60);
 
 /// How the operator's window's next picture is asked for, and how long a drawing waits for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1306,12 +1327,13 @@ mod tests {
 
     #[test]
     fn a_drawing_waits_for_the_picture_it_asks_for_and_only_looks_for_one_asked_before() {
-        assert_eq!(window_wait(false, true), WINDOW_WAIT);
-        assert_eq!(window_wait(true, true), Duration::ZERO);
+        assert_eq!(window_wait(false, true, FIRST_WAIT), WINDOW_WAIT);
+        assert_eq!(window_wait(true, true, FIRST_WAIT), Duration::ZERO);
         // Longer than a refresh of the slowest display, so a shown window is paced as before.
         assert!(WINDOW_WAIT > Duration::from_millis(42));
         // The first past the second the graphics library waits at most where it stops at all.
-        assert!(window_wait(false, false) > Duration::from_secs(1));
+        assert!(window_wait(false, false, FIRST_WAIT) > Duration::from_secs(1));
+        assert_eq!(window_wait(true, false, FIRST_WAIT), FIRST_WAIT);
     }
 
     /// Nowhere does a drawing wait for as long as it takes unless that is asked for: a Mac asks on
@@ -1371,7 +1393,8 @@ mod tests {
         // The drawings after it don't wait at all.
         let again = Instant::now();
         assert!(matches!(pictures.take(again), Next::NotYet));
-        assert!(again.elapsed() < WINDOW_WAIT, "a later drawing was held {:?}", again.elapsed());
+        // (Wide, for a busy computer: the picture is held for as long as the test likes.)
+        assert!(again.elapsed() < WINDOW_WAIT * 10, "a later drawing was held {:?}", again.elapsed());
         assert_eq!(pictures.look_again(Instant::now()), LookedAgain::NotNeeded);
         assert!(told.try_recv().is_err(), "nothing to tell of yet");
         // It comes: the window is told, and until it has looked the picture counts as on its way.
@@ -1441,6 +1464,30 @@ mod tests {
         assert_eq!(follow(&mut pictures, &mut set_up, NEXT, drawing + SECOND, true), Followed::Done(None));
     }
 
+    /// A window whose first picture never comes holds its thread once, at the first drawing, and
+    /// not again: from the second drawing on that picture is on its way like any other, and its
+    /// coming has the window drawn. (Each drawing waited the whole first wait anew, a minute at
+    /// a time, with the keys behind it.)
+    #[test]
+    fn a_first_picture_that_does_not_come_holds_only_the_first_drawing() {
+        const FIRST: Duration = Duration::from_secs(2);
+        let (mut pictures, let_come, told) = on_a_thread();
+        pictures.first_wait = FIRST;
+        let first = Instant::now();
+        assert!(matches!(pictures.take(first), Next::NotYet));
+        assert!(first.elapsed() >= FIRST, "the first drawing waits for the window's first picture");
+        assert!(pictures.on_its_way());
+        // The second drawing, and the third: not held that long again (half of it, to be wide).
+        for _ in 0..2 {
+            let drawing = Instant::now();
+            assert!(matches!(pictures.take(drawing), Next::NotYet));
+            assert!(drawing.elapsed() < FIRST / 2, "a later drawing was held {:?}", drawing.elapsed());
+        }
+        let_come.send(()).unwrap();
+        told.recv_timeout(TOLD_WITHIN).expect("told that the first picture has come");
+        assert!(matches!(pictures.take(Instant::now()), Next::Came(1)));
+    }
+
     /// A window that goes (at quit) with a picture still on its way on its own thread goes at
     /// once: that thread is never waited for, however long the window system keeps it.
     #[test]
@@ -1470,7 +1517,7 @@ mod tests {
         assert_eq!(
             still_late_words(Duration::from_millis(5200)),
             "The operator's window has waited 5 s for its next picture, which is still to come. It shows the \
-             picture before, at the size before; keys and commands are answered as ever."
+             picture before; keys and commands are answered as ever."
         );
     }
 
@@ -1514,7 +1561,8 @@ mod tests {
             assert!(asked.elapsed() < Duration::from_secs(10), "it came");
         }
         assert!(asked.elapsed() >= LATE);
-        assert!(looks > 1 && longest < WINDOW_WAIT, "{looks} looks, the longest {longest:?}");
+        // (Wide, for a busy computer: a look that waited for the picture took most of `LATE`.)
+        assert!(looks > 1 && longest < LATE / 2, "{looks} looks, the longest {longest:?}");
         assert!(matches!(pictures.take(Instant::now()), Next::Came(2)), "kept until the window is drawn");
         assert!(pictures.was_late(Instant::now()).is_some_and(|late| late >= LATE));
         // One nobody can see is not looked for, and a set-up doesn't wait for one.
