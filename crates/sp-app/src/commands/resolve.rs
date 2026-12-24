@@ -640,6 +640,7 @@ pub(crate) mod tests {
             ("notices answer 3 AGENT:allow", "notices.answer-agent"),
             ("notices answer 3 CAMERA:settings", "notices.answer-camera"),
             ("notices answer 3 copies:leave", "notices.answer-copies"),
+            ("notices answer 3 Copies:Copy", "notices.answer-copies"),
             ("settings set continuous=on LANGUAGE=en", "settings.set-language"),
             ("settings set language=en START_AT_LOGIN=on", "settings.set-start-at-login"),
             ("settings set live_edit=on", "settings.set"),

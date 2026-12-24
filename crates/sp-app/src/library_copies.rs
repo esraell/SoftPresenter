@@ -339,7 +339,7 @@ impl LibraryCopies {
         let drives = self.drives.iter().map(|look| look.until);
         let after = self.waiting.iter().filter(|_| self.under_way.is_none()).filter_map(|waits| waits.after);
         let look = self.look_after.filter(|_| gone && self.look.is_none());
-        // (One whose time has come waits for something that wakes the app: a video taken off, say.)
+        // (One whose time has come waits for a video to end, or for the copy under way.)
         let later = drives.chain(after).chain(look).filter(|at| *at > now);
         later.chain(busy.then_some(now + LOOKED_AT_EVERY)).min()
     }
@@ -525,7 +525,9 @@ impl App {
                 running.home_window.request_redraw();
             }
         }
-        self.library_copies.look_again(now)
+        // (Held, it looks for itself whether the video is off: nothing else need wake the app then.)
+        let again = held.then_some(now + LOOKED_AT_EVERY);
+        self.library_copies.look_again(now).into_iter().chain(again).min()
     }
 
     /// Has the drives of the items just added looked at, on a thread, and those that go away with theirs

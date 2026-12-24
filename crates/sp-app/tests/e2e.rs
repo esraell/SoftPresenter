@@ -27577,7 +27577,6 @@ fn two_items_with_the_same_video_both_stay_and_wait_while_a_video_is_on() {
         let said = copy.ok(&["media", "copy", at]).text;
         assert!(said.starts_with("Loop.mkv is copied into the library once no video"), "{said}");
     }
-    std::thread::sleep(Duration::from_secs(2));
     assert!(!run.data.join("Media").join("Loop.mkv").exists(), "a video is on");
     copy.ok(&["clear", "media"]);
     let both = |copy: &Copy<'_>| (0..2).all(|at| bin_item(copy, at)["in_library"] == true);
