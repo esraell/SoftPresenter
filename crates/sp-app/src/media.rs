@@ -614,19 +614,44 @@ pub fn place_after_removal(at: usize, removed: usize) -> Option<usize> {
 
 /// The pictures and videos in a folder, by name, with when each last changed. Hidden files
 /// (such as one still being downloaded) are left out. `None` when the folder can't be read (a
-/// drive not plugged in, a share not connected), which is not the same as an empty folder.
+/// drive not plugged in, a share not connected, or one that drops while it is read), which is not
+/// the same as an empty folder.
 pub fn folder_files(folder: &Path) -> Option<Vec<(PathBuf, SystemTime)>> {
     let entries = std::fs::read_dir(folder).ok()?;
-    let mut files: Vec<(PathBuf, SystemTime)> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| is_media(path))
-        .filter(|path| path.file_name().is_some_and(|name| !name.to_string_lossy().starts_with('.')))
-        .filter_map(|path| {
-            let changed = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok()?;
-            Some((path, changed))
-        })
-        .collect();
+    files_listed(
+        entries.map(|entry| entry.map(|entry| entry.path())),
+        |path| std::fs::metadata(path).and_then(|meta| meta.modified()),
+        || std::fs::read_dir(folder).is_ok(),
+    )
+}
+
+/// [`folder_files`] from the folder's `entries` as they are read, when each file last `changed`, and
+/// whether the folder is `still_there`. A file is left out only for a reason of its own: it went
+/// while the folder was read (which is then still there), it may not be read, or it is a link to
+/// something that can't be. Any other failure is the folder's, and the files not read are not gone.
+fn files_listed(
+    entries: impl Iterator<Item = std::io::Result<PathBuf>>,
+    changed: impl Fn(&Path) -> std::io::Result<SystemTime>,
+    still_there: impl FnOnce() -> bool,
+) -> Option<Vec<(PathBuf, SystemTime)>> {
+    use std::io::ErrorKind::{NotFound, PermissionDenied};
+    let mut files = Vec::new();
+    let mut left_out = false;
+    for path in entries {
+        let path = path.ok()?;
+        let hidden = path.file_name().is_none_or(|name| name.to_string_lossy().starts_with('.'));
+        if hidden || !is_media(&path) {
+            continue;
+        }
+        match changed(&path) {
+            Ok(changed) => files.push((path, changed)),
+            Err(e) if matches!(e.kind(), NotFound | PermissionDenied) || path.is_symlink() => left_out = true,
+            Err(_) => return None,
+        }
+    }
+    if left_out && !still_there() {
+        return None;
+    }
     files.sort_by(|a, b| a.0.cmp(&b.0));
     Some(files)
 }
@@ -2421,6 +2446,32 @@ mod tests {
         assert!(notes.seen.contains_key(&folder.join("a.png")));
         // A real folder that can't be read is told from an empty one.
         assert!(folder_files(&folder).is_none());
+    }
+
+    /// A share that drops while its folder is read: the files not read are not gone from it.
+    #[test]
+    fn a_folder_lost_while_it_is_read_is_not_one_whose_files_are_gone() {
+        use std::io::{Error, ErrorKind};
+        let folder = PathBuf::from("/Volumes/Share/notices");
+        let (a, b) = (folder.join("a.png"), folder.join("b.png"));
+        let look = |entries: Vec<std::io::Result<PathBuf>>, lost: Option<ErrorKind>, still_there: bool| {
+            let changed = |path: &Path| match lost {
+                Some(kind) if path == b => Err(Error::from(kind)),
+                _ => Ok(at(1)),
+            };
+            files_listed(entries.into_iter(), changed, || still_there)
+        };
+        let both = || vec![Ok(b.clone()), Ok(a.clone())];
+        assert_eq!(look(both(), None, true), Some(vec![(a.clone(), at(1)), (b.clone(), at(1))]));
+        // The list of files broke off.
+        assert_eq!(look(vec![Ok(a.clone()), Err(Error::from(ErrorKind::TimedOut))], None, true), None);
+        // A file couldn't be asked about, or none is found any more as the share has gone.
+        assert_eq!(look(both(), Some(ErrorKind::TimedOut), true), None);
+        assert_eq!(look(both(), Some(ErrorKind::NotFound), false), None);
+        // The one file went, or may not be read: the others are the folder's.
+        for kind in [ErrorKind::NotFound, ErrorKind::PermissionDenied] {
+            assert_eq!(look(both(), Some(kind), true), Some(vec![(a.clone(), at(1))]));
+        }
     }
 
     #[test]
