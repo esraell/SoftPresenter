@@ -66,7 +66,7 @@
   "notices.images.place_gone": "{name}: не додано, бо того, для чого це було, вже немає.",
   "notices.images.being_edited": "{name}: не вставлено, бо накладка, для якої це було, зараз редагується.",
   "notices.images.coming": "Додається {name}…",
-  "notices.images.quit_before": "SoftPresenter закрився раніше, ніж це скопіювалося, тому не додано: {names}",
+  "notices.images.quit_before": "SoftPresenter закрився раніше, ніж усе це додалося повністю: {names}",
   "notices.images.item_gone": "{name}: не додано на слайд, бо цього вже немає в медіатеці.",
   "notices.find.bible_tag": "БІБЛІЯ",
   "notices.find.bible_tag.from": "БІБЛІЯ · {bible}",

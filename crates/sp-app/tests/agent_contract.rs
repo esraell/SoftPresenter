@@ -488,6 +488,8 @@ fn a_copy_whose_song_changed_outside(run: &Run) -> Copy<'_> {
 fn a_changed_songs_question_answered_reload_leaves_the_slide_in_the_editor() {
     let Some(run) = Run::new("a_changed_songs_question_answered_reload_leaves_the_slide_in_the_editor") else { return };
     let copy = a_copy_whose_song_changed_outside(&run);
+    // Edit opens the song chosen in the window, which `go` leaves as it was.
+    copy.ok(&["select", "River"]);
     copy.ok(&["view", "edit"]);
     let began = Instant::now();
     let question = loop {
@@ -2953,10 +2955,8 @@ const VALUE_STEPS: &[(&[&str], &str)] = &[
         &["slide", "link", "Fundraiser", "1", "1", "fields"],
         r##"ok | Fundraiser, slide 1: Main follows fields. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Fundraiser"}]}"##,
     ),
-    (
-        &["slide", "link", "Fundraiser", "1", "1", "fields"],
-        r##"ok | Fundraiser, slide 1: Main follows fields. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Fundraiser"}]}"##,
-    ),
+    // Again: the song is as it was, so nothing is named as changed (as `theme link` below).
+    (&["slide", "link", "Fundraiser", "1", "1", "fields"], r##"ok | Fundraiser, slide 1: Main follows fields."##),
     (
         &["slide", "link", "Fundraiser", "1", "Bar", "fill", "fundraiser.raised", "/", "fundraiser.goal"],
         r##"ok | Fundraiser, slide 1: Bar follows fill fundraiser.raised / fundraiser.goal. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Fundraiser"}]}"##,

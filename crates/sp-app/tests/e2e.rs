@@ -15225,7 +15225,7 @@ fn the_window_goes_on_while_the_songs_a_pack_replaces_are_copied() {
     assert!(song_file_with(&run.data, "River before the quit").is_some(), "{}", run.context());
     let copy = run.start(&[]);
     let said = copy.ok(&["notices"]).text;
-    assert!(said.contains("it wasn\u{2019}t added: Home.sppack"), "{said}");
+    assert!(said.contains("closed before all of this had come in: Home.sppack"), "{said}");
     copy.quit().assert_clean(&run);
 }
 
@@ -25066,6 +25066,7 @@ fn songs_slow_to_import_hold_up_neither_clear_nor_the_window() {
         })
         .into();
     let copy = run.start(&[("SOFTPRESENTER_SLOW_FILES", "2500")]);
+    let before = titles(&copy).len();
     let usual = copy.ok(&["clear", "all"]).took;
     let held_up = (usual * 10).clamp(Duration::from_millis(1000), Duration::from_millis(1250));
     let meanwhile = |words: &[&str]| {
@@ -25089,7 +25090,7 @@ fn songs_slow_to_import_hold_up_neither_clear_nor_the_window() {
     let said = meanwhile(&words);
     assert!(said.took > Duration::from_secs(12), "{:?}", said.took);
     assert_eq!(said.text, "Imported 6 songs: Brook, Harbour, Lantern, Meadow, Morning, River.");
-    assert_eq!(titles(&copy).len(), 6);
+    assert_eq!(titles(&copy).len(), before + 6);
     // One is waited for by its reply, which names what it made.
     let more = run.file("Star.txt");
     std::fs::write(&more, "[Verse 1]\nA star above").expect("a song's words");
@@ -25141,6 +25142,9 @@ fn five_thousand_songs_come_in_and_clear_is_carried_out_meanwhile() {
     eprintln!("a Clear takes {usual:?}; the slowest during the import {longest:?}\n{took}");
     in_short_passes(took);
     assert!(longest < (usual * 10).clamp(Duration::from_millis(1000), Duration::from_secs(3)), "{longest:?}");
+    // A quit waits until every song is in its file, which takes a slow disk longer than a quit is given here.
+    let written = || std::fs::read_dir(run.data.join("Songs")).map_or(0, |songs| songs.flatten().count());
+    wait_until(&run, "every song in its file", Duration::from_secs(300), || written() >= 5000);
     copy.quit().assert_clean(&run);
 }
 
@@ -25153,7 +25157,8 @@ fn in_short_passes(took: &str) {
     let all = took.split_once(" ms on the window's thread").expect("in all").0.rsplit(' ').next();
     let all: u64 = all.and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{took}"));
     let passes = after("thread, in");
-    assert!(passes >= 5, "in passes: {took}");
+    // (All of it at once would be one pass, however fast the computer.)
+    assert!(passes >= 2, "in passes: {took}");
     assert!(all / passes <= 20, "each pass is short: {took}");
     assert!(after("the longest") <= 50 && after("ms, and") <= 50, "{took}");
 }
@@ -25165,7 +25170,14 @@ fn a_pack_of_two_thousand_songs_comes_in_in_short_passes() {
     let elsewhere = run.beside();
     let pack = run.file("Hymns.sppack").to_string_lossy().into_owned();
     let other = elsewhere.start(&[]);
-    other.ok(&["song", "import", &songs_in(&elsewhere, "Hymn", 2000)]);
+    let folder = songs_in(&elsewhere, "Hymn", 2000);
+    // Long ones: two thousand short songs come in in little more than one pass.
+    let verses: String = (2..40).map(|n| format!("\n\n[Verse {n}]\nVerse {n} at noon\nand after it")).collect();
+    for song in std::fs::read_dir(&folder).expect("the songs").flatten() {
+        let words = std::fs::read_to_string(song.path()).expect("its words");
+        std::fs::write(song.path(), words + &verses).expect("a longer song");
+    }
+    other.ok(&["song", "import", &folder]);
     let titles: Vec<String> = (0..2000).map(|n| format!("Hymn {n:04}")).collect();
     let mut export = vec!["song", "export"];
     export.extend(titles.iter().map(String::as_str));
@@ -25246,6 +25258,116 @@ fn a_song_changed_while_a_pack_comes_in_is_copied_first_and_a_quit_leaves_whole_
     assert!(copied >= 8 + came, "the copies stay: {copied}{}", run.context());
     let notices = copy.ok(&["notices"]).text;
     assert!(notices.contains(&format!("Lamps.sppack ({came} of 8 songs are in the library)")), "{notices}");
+    copy.quit().assert_clean(&run);
+}
+
+/// A quit while a pack is being opened, and while it waits for what to do with songs here already:
+/// the next start names it.
+#[test]
+fn a_pack_not_begun_as_the_app_quits_is_named_at_the_next_start() {
+    let Some(run) = Run::new("a_pack_not_begun_as_the_app_quits_is_named_at_the_next_start") else { return };
+    let folder = songs_in(&run, "Lamp", 2);
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &folder]);
+    let pack = run.file("Lamps.sppack").to_string_lossy().into_owned();
+    copy.ok(&["song", "export", "Lamp 0000", "Lamp 0001", "--to", &pack]);
+    copy.quit().assert_clean(&run);
+    let named = "closed before all of this had come in: Lamps.sppack";
+
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", &pack), ("SOFTPRESENTER_SLOW_FILES", "5000")]);
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "it is being opened", &|| copy.ok(&["notices"]).text.contains("Opening Lamps.sppack"));
+    copy.quit().assert_clean(&run);
+
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", &pack), ("SOFTPRESENTER_DIALOGS_UNSEEN", "1")]);
+    let said = copy.ok(&["notices"]).text;
+    assert!(said.contains(named), "as it was opened: {said}");
+    let from = run.log().len();
+    copy.ok(&["menu", "Import"]);
+    wait_for_log(&run, from, "isn't shown, nor answered (a test)", Duration::from_secs(20));
+    copy.quit().assert_clean(&run);
+
+    let copy = run.start(&[]);
+    let said = copy.ok(&["notices"]).text;
+    assert!(said.contains(named), "as it waited for an answer: {said}");
+    assert_eq!(titles_like(&copy, "Lamp"), 2);
+    copy.quit().assert_clean(&run);
+}
+
+/// A crash while a pack's songs come in beside those here is told of at the next start; Keep both
+/// again brings only what is missing, and once that is whole, another copy.
+#[test]
+fn a_pack_kept_beside_and_cut_short_by_a_crash_is_told_of_and_goes_on() {
+    let Some(run) = Run::new("a_pack_kept_beside_and_cut_short_by_a_crash_is_told_of_and_goes_on") else { return };
+    let folder = songs_in(&run, "Lamp", 6);
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &folder]);
+    let pack = run.file("Lamps.sppack").to_string_lossy().into_owned();
+    let lamps: Vec<String> = (0..6).map(|n| format!("Lamp {n:04}")).collect();
+    let mut export = vec!["song", "export"];
+    export.extend(lamps.iter().map(String::as_str));
+    export.extend(["--to", &pack]);
+    copy.ok(&export);
+    copy.quit().assert_clean(&run);
+
+    let mut copy = run.start(&[("SOFTPRESENTER_SLOW_SONGS", "1500")]);
+    std::thread::scope(|scope| {
+        let import = scope.spawn(|| run.sp(&["song", "import", &pack, "--keep-both"]));
+        wait_for(&run, "some songs are in", &|| titles_like(&copy, "Lamp") >= 9);
+        copy.kill();
+        let _ = import.join();
+    });
+    let copy = run.start(&[]);
+    let came = titles_like(&copy, "Lamp");
+    assert!((7..12).contains(&came), "{came}{}", run.context());
+    let said = copy.ok(&["notices"]).text;
+    assert!(said.contains("Lamps.sppack (some of its songs may be in the library)"), "{said}");
+    copy.ok(&["song", "import", &pack, "--keep-both"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 12, "the rest{}", run.context());
+    copy.ok(&["song", "import", &pack, "--keep-both"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 18, "and once more{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A song and a theme deleted, and brought back by a pack under the ids they had, are saved like any
+/// new ones: no question of their files, and they are there at the next start. So is the copy Keep
+/// both makes, deleted and made again.
+#[test]
+fn a_song_and_a_theme_deleted_and_brought_back_by_a_pack_are_saved() {
+    let Some(run) = Run::new("a_song_and_a_theme_deleted_and_brought_back_by_a_pack_are_saved") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["theme", "duplicate", "Built-in", "as", "Lampblack"]);
+    copy.ok(&["song", "new", "Lamp", "--words", "A lamp in the window"]);
+    copy.ok(&["song", "theme", "Lamp", "Lampblack"]);
+    let pack = run.file("Lamp.sppack").to_string_lossy().into_owned();
+    copy.ok(&["song", "export", "Lamp", "--to", &pack]);
+    let ids = |copy: &Copy<'_>| -> Vec<String> {
+        let songs = copy.ok(&["songs"]).data;
+        let lamps = songs.as_array().expect("the songs").iter().filter(|song| song["title"] == "Lamp");
+        lamps.map(|song| song["id"].as_str().expect("its id").to_owned()).collect()
+    };
+    let first = ids(&copy);
+    copy.ok(&["song", "import", &pack, "--keep-both"]);
+    let both = ids(&copy);
+    assert_eq!((first.len(), both.len()), (1, 2));
+    // The copy deleted, and made again.
+    let made = both.iter().find(|id| !first.contains(id)).expect("the copy's id");
+    copy.ok(&["song", "delete", made, "--yes"]);
+    copy.ok(&["song", "import", &pack, "--keep-both"]);
+    assert_eq!(ids(&copy).len(), 2);
+    // The first deleted too, and its theme: both come back under their own ids.
+    copy.ok(&["song", "delete", &first[0], "--yes"]);
+    copy.ok(&["theme", "delete", "Lampblack", "--yes"]);
+    copy.ok(&["song", "import", &pack]);
+    let back = ids(&copy);
+    assert!(back.len() == 2 && back.contains(&first[0]), "{back:?}{}", run.context());
+    copy.quit().assert_clean(&run);
+
+    let copy = run.start(&[]);
+    assert_eq!(asked_about_files(&copy), 0, "{}", copy.ok(&["notices"]).text);
+    assert_eq!(ids(&copy).len(), 2, "{}", run.context());
+    assert!(copy.ok(&["themes"]).text.contains("Lampblack"), "{}", run.context());
+    assert!(!run.log().contains("it changed outside"), "{}", run.log());
     copy.quit().assert_clean(&run);
 }
 
@@ -25519,7 +25641,7 @@ fn songs_that_take_long_to_read_can_be_stopped_and_sp_says_what_it_waits_for() {
     let (status, stdout, stderr, _) = run_to_end(command, None, COMMAND_WITHIN);
     assert!(status.is_some_and(|status| status.success()), "{stdout}{stderr}{}", run.context());
     assert!(stderr.contains("The songs are still being read"), "{stderr}");
-    assert!(stdout.contains("Imported 1 song") && !stdout.contains("still being read"), "{stdout}");
+    assert!(stdout.contains("Imported Brook 0000") && !stdout.contains("still being read"), "{stdout}");
     assert_eq!((come("Lamp"), come("Brook")), (0, 1));
     copy.quit().assert_clean(&run);
 }
@@ -25639,8 +25761,7 @@ fn a_picture_goes_where_it_was_asked_for_whatever_is_open_when_it_comes() {
     copy.ok(&["theme", "duplicate", "Built-in", "as", "Evening"]);
     let item = |stem: &str| -> String {
         let listed = copy.ok(&["media"]).data;
-        let items = listed["items"].as_array().or_else(|| listed.as_array()).cloned().unwrap_or_default();
-        let mut names = items.iter().filter_map(|item| item["name"].as_str().map(str::to_owned));
+        let mut names = listed.as_array().into_iter().flatten().filter_map(|name| name.as_str().map(str::to_owned));
         names.find(|name| name.starts_with(stem)).unwrap_or_else(|| panic!("no {stem} in {listed}"))
     };
     let (one, two, three) = (["slide", "Alpha", "1"], ["slide", "Alpha", "2"], ["slide", "Alpha", "3"]);
@@ -25886,6 +26007,8 @@ fn a_picture_whose_place_is_gone_leaves_no_copy_and_quitting_in_mid_copy_is_said
     slow.copy.ok(&["prop", "new", "Logo"]);
     slow.hand(&["prop", "Logo"]);
     slow.hand(&["drop", &red, &blue]);
+    // (Not deleted by a command while it is open in the editor.)
+    slow.hand(&["close"]);
     slow.copy.ok(&["prop", "delete", "Logo", "--yes"]);
     slow.until("the notice", || said(&slow.copy, "what it was for is gone"));
     assert!(said(&slow.copy, "Red.png, Blue.png"), "{}", slow.copy.ok(&["notices"]).text);

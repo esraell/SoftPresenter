@@ -2107,6 +2107,11 @@ pub(crate) fn duplicate_song(
     let song = show.presentations().get(index)?;
     let mut copy = (**song).clone();
     copy.id = Uuid::new_v4();
+    // Of a free songbook's song it is the church's own: the songbook has that song once. (One from
+    // the catalog or TimelyChurch keeps its mark, which its updates and uses go by.)
+    if free_songbooks::songbook_of(&copy).is_some() {
+        copy.catalog = None;
+    }
     copy.title = crate::i18n::tf("notices.copy_name", "{name} copy", &[("name", &song.title)]);
     let mut renamed = HashMap::new();
     for group in &mut copy.groups {
@@ -12466,6 +12471,10 @@ impl App {
                     }
                     continue;
                 }
+                writer::Done::Deleted { path, seq, gone } => {
+                    self.stamps.written(&path, seq, gone.then_some(None));
+                    continue;
+                }
                 writer::Done::ChangedOutside { path, seq } => {
                     self.stamps.written(&path, seq, None);
                     self.stamps.found_other(&path, outside::stamp(&path));
@@ -13388,6 +13397,7 @@ impl App {
         let job = self.start_job();
         self.packs_under_way.push((job, name.clone()));
         std::thread::spawn(move || {
+            bringing::window_reads("a song pack opened");
             let result = pack::open(&path, &staging);
             if result.is_err() {
                 let _ = std::fs::remove_dir_all(&staging);
@@ -15001,7 +15011,7 @@ impl App {
                 // Its file goes after its last save is written, never before.
                 let files =
                     [theme_store::file_of(&gone), theme_store::old_file_of(&gone)].into_iter().flatten().collect();
-                self.writer.then(files, move || theme_store::delete(&gone));
+                self.stamps.delete(&self.writer, files, move |_| theme_store::delete(&gone));
                 // Whatever used it falls back to the built-in theme; later themes move up one.
                 let moved = |at: usize| match at.cmp(&index) {
                     std::cmp::Ordering::Less => at,
@@ -17702,7 +17712,7 @@ impl App {
                 && path.starts_with(own)
             {
                 let path = path.clone();
-                self.writer.then(vec![path.clone()], move || {
+                self.stamps.delete(&self.writer, vec![path.clone()], move |_| {
                     if !path.exists() {
                         return Ok(());
                     }
@@ -21557,7 +21567,13 @@ fn main() -> ExitCode {
                 let _ = proxy.send_event(AppEvent::Dialog(answered));
             }
         });
-        dialogs::Dialogs::new(Box::new(dialogs::System::default()), deliver)
+        // Testing aid: SOFTPRESENTER_DIALOGS_UNSEEN=1 (see `dialogs::Unseen`).
+        let shows: Box<dyn dialogs::Shows> = if testing_aids::set("SOFTPRESENTER_DIALOGS_UNSEEN") {
+            Box::new(dialogs::Unseen)
+        } else {
+            Box::new(dialogs::System::default())
+        };
+        dialogs::Dialogs::new(shows, deliver)
     };
     // A run that only saves a picture, or is asked to stay out of the way, never announces
     // itself to phones (the same test as `App::quiet`, made before `options` is given away).
@@ -25970,6 +25986,20 @@ mod tests {
 
     /// A copy of a song played in an arrangement is played in the same order: its arrangements
     /// name its own groups, which have new ids.
+    #[test]
+    fn a_copy_of_a_songbooks_song_is_the_churchs_own() {
+        let book = free_songbooks::by_id("laudate").expect("offered");
+        let marked = free_songbooks::mark(book, vec![(parse_song_text("1. Dawn", "Early"), None)], 0);
+        let mut other = marked[0].clone();
+        other.catalog.as_mut().expect("its mark").source = "elsewhere".to_owned();
+        let mut show = Show::new(vec![Arc::new(marked[0].clone()), Arc::new(other)]);
+        let mut copied = |index| {
+            let (at, _) = duplicate_song(&mut show, None, index, None).expect("copied");
+            show.presentations()[at].catalog.is_some()
+        };
+        assert_eq!((copied(0), copied(1)), (false, true));
+    }
+
     #[test]
     fn a_copy_of_an_arranged_song_is_sung_in_the_same_order() {
         let mut song = parse_song_text("Arranged", "[Verse 1]\nFirst\n\n[Chorus]\nAgain\n\n[Verse 2]\nSecond\n");

@@ -66,7 +66,7 @@
   "notices.images.place_gone": "{name} wurde nicht hinzugefügt: Das, wofür es gedacht war, gibt es nicht mehr.",
   "notices.images.being_edited": "{name} wurde nicht eingesetzt: Die Grafik, für die es gedacht war, wird gerade bearbeitet.",
   "notices.images.coming": "{name} wird hinzugefügt …",
-  "notices.images.quit_before": "SoftPresenter wurde geschlossen, bevor das kopiert war, deshalb wurde es nicht hinzugefügt: {names}",
+  "notices.images.quit_before": "SoftPresenter wurde geschlossen, bevor das alles vollständig übernommen war: {names}",
   "notices.images.item_gone": "{name} wurde nicht zur Folie hinzugefügt: Es ist nicht mehr in den Medien.",
   "notices.find.bible_tag": "BIBEL",
   "notices.find.bible_tag.from": "BIBEL · {bible}",

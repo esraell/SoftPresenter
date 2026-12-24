@@ -899,7 +899,7 @@ pub(crate) fn say_what_quitting_lost(state: &mut HomeState) {
     if !lost.is_empty() {
         state.notices.warning(tf(
             "notices.images.quit_before",
-            "SoftPresenter closed before this had been copied, so it wasn\u{2019}t added: {names}",
+            "SoftPresenter closed before all of this had come in: {names}",
             &[("names", &lost.join(", "))],
         ));
     }
