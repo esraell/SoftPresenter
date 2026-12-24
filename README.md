@@ -193,9 +193,10 @@ everything twice, once for each, so it takes about twice as long.
 
 The first build also downloads FFmpeg's source from ffmpeg.org (12 MB, checked against its
 SHA-256) and builds the LGPL FFmpeg that plays MKV, WebM, AVI and other videos, for Apple silicon
-and Intel both (`scripts/build-ffmpeg.sh`, a few minutes; `brew install nasm` first makes the
-Intel one faster); later builds reuse it. Without it the app still
-builds, and uses an FFmpeg installed on the computer.
+and Intel both (`scripts/build-ffmpeg.sh`, a few minutes); later builds reuse it. dav1d, the AV1
+decoder built into it, and the tools that build dav1d are downloaded and checked the same way. That
+needs nasm and pkg-config (`brew install nasm pkgconf`) and Python 3.10 or later. Without them the
+app still builds, without an FFmpeg of its own, and uses one installed on the computer.
 
 For a Windows 10 or 11 (64-bit) package, built on a Mac with `brew install mingw-w64` and
 `rustup target add x86_64-pc-windows-gnu`:

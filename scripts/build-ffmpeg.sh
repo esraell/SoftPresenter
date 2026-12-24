@@ -15,8 +15,8 @@
 # - Linked statically, needing nothing but macOS itself.
 # - For both kinds of Mac: built once for Apple silicon (arm64) and once for Intel (x86_64), each
 #   for the oldest macOS the app runs on (MACOSX_DEPLOYMENT_TARGET in .cargo/config.toml), and
-#   joined with lipo into programs that run on either. The Intel build uses FFmpeg's x86
-#   assembly, which needs nasm (brew install nasm); without it the Intel programs are slower.
+#   joined with lipo into programs that run on either. The Intel build uses FFmpeg's
+#   and dav1d's x86 assembly, which needs nasm (brew install nasm).
 # - Only what SoftPresenter asks of it: every decoder and file format to read, but writing only
 #   the raw pictures and sound it pipes to the app, and no network.
 # - The source is downloaded once from ffmpeg.org and checked against its SHA-256 (the same as
@@ -36,11 +36,10 @@
 # The same, cross-built on a Mac for 64-bit Windows with the mingw-w64 toolchain (Homebrew's
 # x86_64-w64-mingw32-gcc): ffmpeg.exe and ffprobe.exe in target/ffmpeg-windows/bin, linked
 # statically so they need nothing but Windows itself. They can decode on the graphics chip
-# through Direct3D 11 or DXVA2 where the codec allows. FFmpeg's x86 assembly is used if nasm is
-# installed, and left out (slower) if not. This build is published once, as the zip that
-# crates/sp-app/src/ffmpeg_fetch.rs names, and scripts/windows-package.sh takes the programs from
-# that zip (scripts/ffmpeg-windows-published.sh), the build the app checks for; it puts these in
-# its package only with SP_FFMPEG_LOCAL=1.
+# through Direct3D 11 or DXVA2 where the codec allows. FFmpeg's and dav1d's x86 assembly needs
+# nasm. This build is published once, as the zip that crates/sp-app/src/ffmpeg_fetch.rs names, and
+# scripts/windows-package.sh takes the programs from that zip (scripts/ffmpeg-windows-published.sh),
+# the build the app checks for; it puts these in its package only with SP_FFMPEG_LOCAL=1.
 #
 #   scripts/build-ffmpeg.sh linux
 #
@@ -173,6 +172,11 @@ if [ -n "$dav1d_version" ] && ! command -v pkg-config >/dev/null; then
     echo "error: pkg-config isn't installed (brew install pkgconf); FFmpeg finds dav1d with it" >&2
     exit 1
 fi
+# dav1d's x86 assembly can't be built without it, nor FFmpeg's.
+if [ -n "$dav1d_version" ] && ! command -v nasm >/dev/null; then
+    echo "error: nasm (2.14 or later) isn't installed (brew install nasm); dav1d's and FFmpeg's x86 assembly is built with it" >&2
+    exit 1
+fi
 
 mkdir -p "$work"
 # fetch FILE URL SHA256: downloads a file into the build folder once, and stops the build, with
@@ -291,14 +295,7 @@ if [ "$platform" = macos ]; then
         cross=
         if [ "$arch" != "$(uname -m)" ]; then cross=--enable-cross-compile; fi
         asm=
-        if [ "$arch" = x86_64 ]; then
-            if command -v nasm >/dev/null; then
-                asm=--enable-x86asm
-            else
-                asm=--disable-x86asm
-                echo "note: nasm isn't installed (brew install nasm), so the Intel FFmpeg is built without its x86 assembly: it plays the same videos, but scales and decodes several times slower in places" >&2
-            fi
-        fi
+        if [ "$arch" = x86_64 ]; then asm=--enable-x86asm; fi
         mac_cross_file "$arch" >"$work/mac-$arch.meson"
         build_dav1d "$arch" "$work/mac-$arch.meson"
         (
@@ -373,12 +370,6 @@ else
         echo "error: the mingw-w64 cross compiler (${cross}gcc) isn't installed (brew install mingw-w64)" >&2
         exit 1
     fi
-    # FFmpeg's x86 assembly (its scaler and several decoders) needs nasm 2.13 or later. Without
-    # nasm the build has none of it: it works the same, but scales and decodes in plain C, which
-    # is several times slower in places.
-    asm=--disable-x86asm
-    if command -v nasm >/dev/null; then asm=--enable-x86asm; fi
-    echo "x86 assembly: $asm"
     cat >"$work/windows.meson" <<CROSS
 [binaries]
 c = '${cross}gcc'
@@ -405,7 +396,7 @@ CROSS
     ./configure \
         --enable-cross-compile --target-os=mingw32 --arch=x86_64 --cross-prefix="$cross" \
         --enable-static --disable-shared \
-        --disable-autodetect "$asm" --enable-libdav1d --pkg-config=pkg-config \
+        --disable-autodetect --enable-x86asm --enable-libdav1d --pkg-config=pkg-config \
         --enable-d3d11va --enable-dxva2 \
         --disable-network --disable-avdevice \
         --disable-programs --enable-ffmpeg --enable-ffprobe \

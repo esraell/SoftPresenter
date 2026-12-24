@@ -6777,7 +6777,7 @@ mod tests {
         let info = probe(&path).expect("ffprobe reads it");
         assert_eq!(info.codec, Codec::Av1);
         let said = |hardware: Option<&str>| {
-            let pictures = Pictures { size: (64, 36), planes: None, on_chip: false };
+            let pictures = Pictures { size: (64, 36), planes: None, on_chip: false, light: Light::Whole };
             let command = pictures.command(&tool("ffmpeg").unwrap(), &path, &info, hardware, (0.0, false, None));
             let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
             assert!(!args.iter().any(|arg| arg == "-c:v"), "no decoder is named: {args:?}");
