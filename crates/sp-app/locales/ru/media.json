@@ -11,6 +11,7 @@
   "media.capture.missing": "Не подключено к этому компьютеру",
   "media.missing": "Нет файла",
   "media.unreadable": "Не читается",
+  "media.copying": "Ещё копируется",
   "media.check.checking": "Проверяется…",
   "media.check.cant": "Здесь не играет",
   "media.check.needs_ffmpeg": "Нужен FFmpeg",

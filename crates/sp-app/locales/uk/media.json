@@ -9,6 +9,7 @@
   "media.capture.missing": "Не підключено до цього компʼютера",
   "media.missing": "Немає файлу",
   "media.unreadable": "Не читається",
+  "media.copying": "Ще копіюється",
   "media.check.checking": "Перевіряється…",
   "media.check.cant": "Тут не грає",
   "media.check.needs_ffmpeg": "Потрібен FFmpeg",

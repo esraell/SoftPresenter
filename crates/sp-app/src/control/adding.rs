@@ -116,7 +116,7 @@ pub(crate) fn named(name: &str, problem: &str) -> String {
 /// The reply to a command that shows a picture still being read, when it isn't waited for.
 pub(crate) fn being_read() -> Reply {
     Reply::with(
-        "The picture isn't shown yet: it is still being read. It goes on the screens as soon as it has been.",
+        "It isn't shown yet: it is still being read. It goes on the screens as soon as it has been.",
         serde_json::json!({"media": "being_read"}),
     )
 }
@@ -139,7 +139,7 @@ impl crate::App {
                 (None, Waited::Read) => reply,
                 (None, Waited::TooLong) => being_read(),
                 (None, Waited::LetGo) => Reply::with(
-                    "The picture isn't shown: before it had been read, something else was asked for or the media was \
+                    "It isn't shown: before it had been read, something else was asked for or the media was \
                      cleared.",
                     serde_json::json!({"media": "not_shown"}),
                 ),

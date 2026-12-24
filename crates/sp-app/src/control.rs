@@ -4457,11 +4457,14 @@ impl crate::App {
             _ => {
                 let names = self.media_names();
                 // Beside a name, what is wrong with that video on this computer.
-                let checks = self.running.as_ref().map(|running| &running.home_state.video_checks);
+                let state = self.running.as_ref().map(|running| &running.home_state);
                 let said: Vec<String> = names
                     .iter()
                     .zip(self.show.media())
-                    .map(|(name, item)| match checks.and_then(|checks| checks.get(&item.path)) {
+                    .map(|(name, item)| match state.and_then(|state| state.video_checks.get(&item.path)) {
+                        _ if state.is_some_and(|state| state.video_copying(item)) => {
+                            format!("{name} ({})", crate::media::Unavailable::Copying.word())
+                        }
                         Some(marks) => format!("{name} ({})", marks.word()),
                         None => name.clone(),
                     })

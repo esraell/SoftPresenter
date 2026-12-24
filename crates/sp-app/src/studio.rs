@@ -8059,6 +8059,16 @@ fn backdrop_tag(ui: &egui::Ui, picture: Rect, item: sp_model::Uuid, raised: bool
         .hint(t("quickhelp.backdrop.tag", "The screens show this picture where they would be black."));
 }
 
+/// The words in the middle of a tile that has no picture, on more lines than one if they need them.
+fn tile_words(ui: &egui::Ui, image: Rect, words: &str, color: Color32) {
+    let font = FontId::proportional(12.0);
+    let mut job = egui::text::LayoutJob::simple(words.to_owned(), font, color, image.width() - 16.0);
+    job.halign = egui::Align::Center;
+    let galley = ui.painter().layout_job(job);
+    let at = pos2(image.center().x, image.center().y + 7.0 - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, color);
+}
+
 /// What is wrong on this computer with a video that plays (it may stutter, or has no sound here),
 /// at the left of its tile's picture over the plates in the lower corners, in the amber of what
 /// needs a look. Under the pointer it says it in full.
@@ -8366,19 +8376,15 @@ pub fn media_strip(
                                 (Some(crate::media::Unavailable::Unreadable), _)
                                     if state.video_checks.get(&item.path).is_some_and(|on| on.cant.is_some()) =>
                                 {
-                                    let words = state.video_checks[&item.path].word().to_owned();
-                                    let font = FontId::proportional(12.0);
-                                    let mut job = egui::text::LayoutJob::simple(words, font, CARE, image.width() - 16.0);
-                                    job.halign = egui::Align::Center;
-                                    let galley = ui.painter().layout_job(job);
-                                    let at = pos2(image.center().x, image.center().y + 7.0 - galley.size().y / 2.0);
-                                    ui.painter().galley(at, galley, CARE);
+                                    tile_words(ui, image, state.video_checks[&item.path].word(), CARE);
                                 }
-                                (Some(_), _) if state.video_unchecked(item) => {
-                                    let words = crate::media_check::checking();
-                                    let at = pos2(image.center().x, image.center().y + 7.0);
-                                    let font = FontId::proportional(12.0);
-                                    ui.painter().text(at, Align2::CENTER_CENTER, words, font, TEXT_DIM);
+                                // Nothing to do but wait for it.
+                                (Some(_), _) if state.video_unchecked(item) || state.video_copying(item) => {
+                                    let words = match state.video_copying(item) {
+                                        true => crate::media::Unavailable::Copying.word(),
+                                        false => crate::media_check::checking(),
+                                    };
+                                    tile_words(ui, image, words, TEXT_DIM);
                                 }
                                 (Some(why), _) => {
                                     // Beside the tile's "..." key, not under it.

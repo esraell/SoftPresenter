@@ -722,8 +722,8 @@ pub(crate) fn item_menu(
 ) -> bool {
     let video = crate::media::is_video(&item.path);
     let input = item.ndi.as_ref();
-    // One missing, or that can't be read: Locate… first.
-    if state.media_unavailable.contains_key(&item.id) {
+    // One missing, or that can't be read: Locate… first. (One still being copied is where it belongs.)
+    if state.media_unavailable.contains_key(&item.id) && !state.video_copying(item) {
         if kit::menu_row(ui, Some(false), None, t("media.locate", "Locate\u{2026}"))
             .hint(t(
                 "quickhelp.media.locate",

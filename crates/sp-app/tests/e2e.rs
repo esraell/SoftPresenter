@@ -4591,7 +4591,7 @@ fn a_video_that_cant_play_is_told_of_as_it_is_added_and_stays_marked() {
     let copy = run.start(&[]);
     copy.ok(&["media", "add", &good.to_string_lossy(), &bad.to_string_lossy()]);
     let told = |copy: &Copy| notices_said(copy).iter().filter(|text| text.contains("Welcome loop.mp4")).count();
-    wait_until(&run, "the notice", Duration::from_secs(15), || told(&copy) == 1);
+    wait_until(&run, "the notice", Duration::from_secs(30), || told(&copy) == 1);
     let bin = copy.ok(&["media"]);
     assert!(bin.text.contains("Welcome loop.mp4 (Can't play here)"), "marked: {}{}", bin.text, run.context());
     copy.refused(&["media", "show", "welcome"], "it can't be played");
@@ -4662,7 +4662,7 @@ fn names_in(reply: &Reply) -> Vec<String> {
 /// and so is the video that can't be played. Then says that the video is in the bin, marked, and the
 /// picture isn't.
 fn read_and_told_of(run: &Run, copy: &Copy) {
-    wait_until(run, "the video to be told of", Duration::from_secs(20), || {
+    wait_until(run, "the video to be told of", Duration::from_secs(30), || {
         notices_said(copy).iter().any(|text| text.contains("Broken.mp4"))
     });
     wait_until(run, "the picture to leave the bin", Duration::from_secs(20), || {
@@ -4701,8 +4701,8 @@ fn a_dropped_video_that_cant_play_stays_in_the_bin_and_its_playlist_and_a_broken
 
     let before = run.log().len();
     let copy = run.start(&[("SOFTPRESENTER_DROP", files[1].to_str().unwrap()), ("SOFTPRESENTER_DROP_AT", "500,200")]);
-    wait_until(&run, "the video to be read", Duration::from_secs(25), || {
-        run.log()[before..].contains("kept in the bin, marked")
+    wait_until(&run, "the video to be read", Duration::from_secs(30), || {
+        run.log()[before..].contains("Broken.mp4: kept in the bin")
             && copy.ok(&["media"]).text.contains("(Can't play here)")
     });
     bin_as_it_should_be(&run, &copy);
@@ -4804,7 +4804,7 @@ fn videos_added_while_one_plays_are_checked_after_it_but_for_one_with_no_picture
     copy.ok(&["media", "show", "good"]);
     copy.wait_for("it on screen", Duration::from_secs(10), |status| status["media"] == "Good.mp4");
     copy.ok(&["media", "add", &one.to_string_lossy(), &bad.to_string_lossy(), &two.to_string_lossy()]);
-    wait_until(&run, "the one with no picture to be told of", Duration::from_secs(20), || {
+    wait_until(&run, "the one with no picture to be told of", Duration::from_secs(30), || {
         notices_said(&copy).iter().any(|text| text.starts_with("Bad.mp4: it can't"))
     });
     std::thread::sleep(Duration::from_secs(3));
@@ -4834,7 +4834,7 @@ fn a_video_the_app_may_not_open_says_so_and_plays_once_it_may() {
     let copy = run.start(&[]);
     copy.ok(&["media", "add", &video.to_string_lossy()]);
     let told = || notices_said(&copy).iter().filter(|text| text.contains("Closed.mp4 couldn't be opened")).count();
-    wait_until(&run, "the notice", Duration::from_secs(20), || told() == 1);
+    wait_until(&run, "the notice", Duration::from_secs(30), || told() == 1);
     let bin = copy.ok(&["media"]).text;
     assert!(bin.contains("Closed.mp4 (Not allowed)"), "{bin}{}", run.context());
     copy.refused(&["media", "show", "closed"], "couldn't be opened");
@@ -4891,7 +4891,7 @@ fn a_video_copied_while_another_plays_has_its_picture_without_a_click() {
     copy.wait_for("it on screen", Duration::from_secs(10), |status| status["media"] == "Good.mp4");
     copy.ok(&["media", "add", &copied.to_string_lossy()]);
     wait_until(&run, "its picture to be refused", Duration::from_secs(30), || {
-        run.log().lines().any(|line| line.contains("Copied.mp4") && line.contains("marked Unreadable"))
+        run.log().lines().any(|line| line.contains("Copied.mp4: kept in the bin"))
     });
     std::fs::write(&copied, &bytes).expect("all of it");
     wait_for_log(&run, 0, "Copied.mp4 plays", Duration::from_secs(30));
@@ -4901,6 +4901,123 @@ fn a_video_copied_while_another_plays_has_its_picture_without_a_click() {
         let _ = copy.sp(&["media", "show", "copied"]);
         copy.status()["media"] == "Copied.mp4"
     });
+    copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
+}
+
+/// A video whose file grows for longer than a still one is waited for, with a background on the screens: it
+/// is said to be still being copied, on its tile and to whoever asks for it, and never to be damaged. The
+/// background stays on. Soon after the last of it has come its tile has its picture, with nobody asking.
+#[test]
+fn a_video_that_grows_is_said_to_be_copied_and_its_mark_goes_by_itself() {
+    let name = "a_video_that_grows_is_said_to_be_copied_and_its_mark_goes_by_itself";
+    let Some(run) = Run::new(name) else { return };
+    let Some(whole) = small_video(&run, name, "Good.mp4") else { return };
+    let bytes = std::fs::read(&whole).expect("the video");
+    let copied = run.file("Copied.mp4");
+    // Its index is at its end: none of it plays before all of it is there.
+    let (mut there, step) = (bytes.len() / 2, bytes.len() / 80);
+    std::fs::write(&copied, &bytes[..there]).expect("half of it");
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &whole.to_string_lossy()]);
+    wait_for_log(&run, 0, "Good.mp4 plays", Duration::from_secs(15));
+    copy.ok(&["media", "show", "good"]);
+    copy.wait_for("it on screen", Duration::from_secs(10), |status| status["media"] == "Good.mp4");
+    let bin = || copy.ok(&["media"]).text;
+    let began = Instant::now();
+    copy.ok(&["media", "add", &copied.to_string_lossy()]);
+    // Asked for before anything is known of it.
+    let _ = copy.sp(&["media", "show", "copied"]);
+    let mut seen = 0;
+    while began.elapsed() < Duration::from_secs(14) {
+        there += step;
+        let mut file = std::fs::OpenOptions::new().append(true).open(&copied).expect("the copy");
+        std::io::Write::write_all(&mut file, &bytes[there - step..there]).expect("more of it");
+        drop(file);
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(there + step < bytes.len(), "the copy is over before the test is");
+        assert_eq!(copy.status()["media"], "Good.mp4", "the background is still on{}", run.context());
+        let said = bin();
+        assert!(!said.contains("Can't"), "{said}{}", run.context());
+        seen += usize::from(said.contains("Copied.mp4 (Still being copied)"));
+    }
+    assert!(seen > 10, "marked at {seen} looks{}", run.context());
+    copy.refused(&["media", "show", "copied"], "still being copied");
+    assert_eq!(copy.status()["media"], "Good.mp4");
+    std::fs::write(&copied, &bytes).expect("all of it");
+    let ended = Instant::now();
+    wait_until(&run, "the mark to go", Duration::from_secs(15), || !bin().contains("Copied.mp4 ("));
+    println!("{name}: the mark went {:.1} s after the copy's end", ended.elapsed().as_secs_f64());
+    copy.ok(&["media", "show", "copied"]);
+    copy.wait_for("it on screen", Duration::from_secs(10), |status| status["media"] == "Copied.mp4");
+    let log = run.log();
+    let blame = ["can't be played", "damaged", "Unreadable", "not a video"];
+    let blamed = |line: &&str| line.contains("Copied.mp4") && blame.iter().any(|words| line.contains(words));
+    assert_eq!(log.lines().find(blamed), None);
+    let told: Vec<String> = notices_said(&copy).into_iter().filter(|text| text.contains("damaged")).collect();
+    assert!(told.is_empty(), "{told:?}");
+    copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
+}
+
+/// A copy broken off is said to be damaged in the end; when it is made again it plays, and that is taken
+/// back. One called off, whose file goes, is missing.
+#[test]
+fn a_copy_broken_off_is_told_of_in_the_end_and_one_called_off_is_missing() {
+    let name = "a_copy_broken_off_is_told_of_in_the_end_and_one_called_off_is_missing";
+    let Some(run) = Run::new(name) else { return };
+    let Some(whole) = small_video(&run, name, "Whole.mp4") else { return };
+    let bytes = std::fs::read(&whole).expect("the video");
+    let [broken, gone] = ["Broken.mp4", "Gone.mp4"].map(|name| run.file(name));
+    let copy = run.start(&[]);
+    for file in [&broken, &gone] {
+        std::fs::write(file, &bytes[..bytes.len() / 2]).expect("half of it");
+        copy.ok(&["media", "add", &file.to_string_lossy()]);
+    }
+    let bin = || copy.ok(&["media"]).text;
+    wait_until(&run, "both to be marked", Duration::from_secs(10), || {
+        bin().matches("(Still being copied)").count() == 2
+    });
+    std::fs::remove_file(&gone).expect("called off");
+    wait_until(&run, "it to be missing", Duration::from_secs(15), || {
+        copy.sp(&["media", "show", "gone"]).text.contains("isn't on this computer")
+    });
+    assert!(!bin().contains("Gone.mp4 (Still"), "{}", bin());
+    let told = || notices_said(&copy).iter().any(|text| text.starts_with("Broken.mp4: it can't be played"));
+    wait_until(&run, "the broken one to be told of", Duration::from_secs(30), told);
+    assert!(bin().contains("Broken.mp4 (Can't play here)"), "{}{}", bin(), run.context());
+    std::fs::write(&broken, &bytes).expect("all of it");
+    wait_until(&run, "it to play after all", Duration::from_secs(60), || !bin().contains("Broken.mp4 ("));
+    assert!(!told(), "taken back: {:?}", notices_said(&copy));
+    copy.ok(&["media", "show", "broken"]);
+    copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
+}
+
+/// A video the copying program has to itself, at its full length from the start, as Explorer's copy does.
+#[cfg(windows)]
+#[test]
+fn a_video_held_by_the_copying_program_is_said_to_be_copied() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let name = "a_video_held_by_the_copying_program_is_said_to_be_copied";
+    let Some(run) = Run::new(name) else { return };
+    let Some(whole) = small_video(&run, name, "Whole.mp4") else { return };
+    let bytes = std::fs::read(&whole).expect("the video");
+    let copied = run.file("Copied.mp4");
+    let alone = std::fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).open(&copied);
+    let mut file = alone.expect("the copy");
+    file.set_len(bytes.len() as u64).expect("its length");
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &copied.to_string_lossy()]);
+    let marked = || copy.ok(&["media"]).text.contains("Copied.mp4 (Still being copied)");
+    wait_until(&run, "the mark", Duration::from_secs(10), marked);
+    std::thread::sleep(Duration::from_secs(14));
+    assert!(marked(), "for as long as it is held{}", run.context());
+    std::io::Write::write_all(&mut file, &bytes).expect("all of it");
+    drop(file);
+    wait_until(&run, "the mark to go", Duration::from_secs(15), || !marked());
+    copy.ok(&["media", "show", "copied"]);
+    assert!(notices_said(&copy).is_empty(), "{:?}", notices_said(&copy));
     copy.ok(&["clear", "media"]);
     copy.quit().assert_clean(&run);
 }

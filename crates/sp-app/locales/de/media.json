@@ -11,6 +11,7 @@
   "media.capture.missing": "Nicht mit diesem Computer verbunden",
   "media.missing": "Fehlt",
   "media.unreadable": "Nicht lesbar",
+  "media.copying": "Wird noch kopiert",
   "media.check.checking": "Wird geprüft…",
   "media.check.cant": "Läuft hier nicht",
   "media.check.needs_ffmpeg": "Braucht FFmpeg",

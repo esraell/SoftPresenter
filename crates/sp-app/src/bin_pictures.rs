@@ -230,7 +230,12 @@ fn read_all(queue: &Mutex<(VecDeque<Job>, usize)>, first: bool, done: &Sender<Re
             && !problem.passing
         {
             let kind = crate::applog::file_kind::of(&job.path);
-            crate::applog::event("media", &crate::applog::file_kind::noted(&problem.said, kind.as_deref()));
+            // What a reader makes of a video that isn't all there says nothing of the video.
+            let said = match crate::media::is_video(&job.path) && crate::media_check::may_be_copied(&job.path) {
+                true => format!("{} has no picture yet: its file is new, or still being copied", job.path.display()),
+                false => problem.said.clone(),
+            };
+            crate::applog::event("media", &crate::applog::file_kind::noted(&said, kind.as_deref()));
         }
         // A video's length goes with its small copy, for its tile.
         let length = (job.want == Want::Length || job.want == Want::Small && result.is_ok())

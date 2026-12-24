@@ -806,8 +806,11 @@ pub enum Unavailable {
     /// looked for again every few seconds, and comes back as soon as it is there.
     Missing,
     /// Its file is there but can't be read: not a picture or video any more, or a video while
-    /// FFmpeg isn't on this computer (read again once FFmpeg is ready).
+    /// FFmpeg isn't on this computer (read again once FFmpeg is ready). Of a video this is what its
+    /// tile's picture came to: what is the matter with it, if anything, its check says (`media_check`).
     Unreadable,
+    /// A video whose file is still being copied. Only its check says so, and says when it is over.
+    Copying,
 }
 
 impl Unavailable {
@@ -816,6 +819,7 @@ impl Unavailable {
         match self {
             Unavailable::Missing => t("media.missing", "Missing"),
             Unavailable::Unreadable => t("media.unreadable", "Can't be read"),
+            Unavailable::Copying => t("media.copying", "Still being copied"),
         }
     }
 
@@ -832,6 +836,11 @@ impl Unavailable {
             Unavailable::Unreadable => tf(
                 "notices.media.unreadable_refused",
                 "{name} can't be read, so it can't be shown. Locate… chooses another file for it.",
+                &[("name", &name)],
+            ),
+            Unavailable::Copying => tf(
+                "notices.video.copying",
+                "{name} is still being copied, so it can't be shown yet.",
                 &[("name", &name)],
             ),
         }

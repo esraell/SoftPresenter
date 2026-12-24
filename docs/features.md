@@ -874,8 +874,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   half a minute apart are both slower than it plays, with the computer otherwise calm, does its
   tile say **May stutter**, and no notice is given. On Windows, which doesn't say how busy it is,
   nothing is said of speed. A video that did fall behind while it was shown is marked **May stutter** too,
-  until it is shown again and keeps up. Both can still be shown. A file that is away or still being
-  copied is never told of as one that can't play; it is looked at again. Nor is one that FFmpeg says
+  until it is shown again and keeps up. Both can still be shown. A file that is away is
+  never told of as one that can't play; it is looked at again. Nor is one **still being copied**: while
+  another program has the file to itself, while it goes on changing and until it has been still for ten
+  seconds, a video that has no picture yet says **Still being copied** on its tile and beside its name
+  in `sp media`, and asked for on the screens it says so and changes nothing there. Its size and time
+  alone are looked at every two seconds (up to five for a long copy); once the file is still for two
+  seconds and it plays, its tile gets its picture by itself. A copy broken off, or one that stands still
+  for longer than that, says **Can't play here**, until it goes on. Nor is one that FFmpeg says
   nothing against: a check that failed or took too long is made once more later, and at the next
   start. A video that plays for a while loses the mark of one that can't. While a video plays on the
   screens or an NDI source is up, videos just added wait to be checked, all but one that someone

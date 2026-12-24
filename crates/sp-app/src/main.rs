@@ -5171,7 +5171,8 @@ impl App {
     /// An NDI source asked for while the app makes NDI ready by itself is kept instead, and shown
     /// once NDI is ready (`ndi_show_kept`); a later Show on the Media layer, or a clear of it, lets
     /// it go. So is a picture still being read (`HomeState::asked_picture`), which is read next: what
-    /// is live stays live until it is there, and if it can't be read.
+    /// is live stays live until it is there, and if it can't be read. And so is a video only just added,
+    /// which may be one that is still being copied: opened, it would take what is live off for nothing.
     fn without_unavailable_media(&mut self, commands: Vec<Command>) -> Vec<Command> {
         let Some(running) = self.running.as_mut() else { return commands };
         let mut asked = running.home_state.asked_picture.take();
@@ -5209,7 +5210,7 @@ impl App {
                     return false;
                 }
                 let unread = item.ndi.is_none()
-                    && !media::is_video(&item.path)
+                    && (!media::is_video(&item.path) || self.added_by_hand.contains(&item.id))
                     && self.bin_pictures.small(item.id).is_none()
                     && (self.bin_pictures.reading(item.id) || self.bin_pictures.short(item.id).is_some());
                 if unread && live != Some(*at) {
@@ -5315,6 +5316,7 @@ impl App {
         let asked = asked.clone();
         let Some(at) = self.asked_picture_at() else { return };
         let name = self.show.media()[at].name.clone();
+        let video = media::is_video(&self.show.media()[at].path);
         let limit = asked.wait.limit();
         let seconds = limit.as_secs_f64().round().max(1.0) as u64;
         applog::event("media", &format!("{name} is still being read after {seconds} s"));
@@ -5326,7 +5328,7 @@ impl App {
         });
         let Some(running) = self.running.as_mut() else { return };
         let Some((playlist, place, item)) = next else {
-            let text = video_wait::not_read(&name, limit);
+            let text = video_wait::not_read(&name, limit, video);
             running.home_state.notices.trouble(text.clone());
             if let Some(asked) = running.home_state.asked_picture.as_mut() {
                 asked.wait.notice = Some(text);
@@ -5339,17 +5341,10 @@ impl App {
             return;
         };
         let list = running.home_state.media_playlists.iter().find(|list| list.id == playlist);
-        let why = crate::i18n::tn(
-            "notices.media.picture_not_read_skipped",
-            seconds,
-            "this picture is still being read after {n} second, so the media playlist \u{201c}{playlist}\u{201d} \
-             goes on to its next item.",
-            "this picture is still being read after {n} seconds, so the media playlist \u{201c}{playlist}\u{201d} \
-             goes on to its next item.",
-            &[("playlist", list.map_or("", |list| list.name.as_str()))],
-        );
+        let playlist_name = list.map_or("", |list| list.name.as_str());
+        let text = video_wait::not_read_skipped(&name, limit, video, playlist_name);
         // Said once, however many rounds it takes.
-        running.home_state.notices.lasting_trouble(format!("{name}: {why}"));
+        running.home_state.notices.lasting_trouble(text);
         running.home_window.request_redraw();
         for held in &mut self.held_adding {
             held.wait_no_longer(asked.id);
@@ -5456,6 +5451,7 @@ impl App {
             Some(media::Unavailable::Unreadable) => {
                 !media::is_video(&item.path) && !self.came_with_songs.contains(&item.id)
             }
+            Some(media::Unavailable::Copying) => false,
             why => why.is_some(),
         });
         let told = media::unavailable_told(count.count());
@@ -9599,6 +9595,9 @@ impl App {
             if self.video_plays(*id) {
                 continue;
             }
+            // What is the matter with a video that is there, its check says.
+            let video = self.show.media().iter().find(|item| item.id == *id && !gone && media::is_video(&item.path));
+            let problem = &video.map_or_else(|| problem.clone(), |item| media_check::still_checked(&item.name));
             // (One the bin had that there was no memory for just then is still being read, for a reply.)
             if self.added_by_hand.contains(id) || self.bin_pictures.short(*id).is_none() {
                 for held in &mut self.held_adding {
@@ -9749,9 +9748,22 @@ impl App {
                     // it has.
                     if never_read {
                         let why = if gone { media::Unavailable::Missing } else { media::Unavailable::Unreadable };
-                        applog::event("media", &format!("{problem}: kept in the bin, marked {why:?}"));
+                        // A video that is there may only be still on its way: its check says, not this.
+                        let copying = Some(&media::Unavailable::Copying);
+                        if gone || !checked {
+                            applog::event("media", &format!("{problem}: kept in the bin, marked {why:?}"));
+                        } else if let Some(item) = self.show.media().get(index) {
+                            let name = file_name(&item.path);
+                            applog::event(
+                                "media",
+                                &format!("{name}: kept in the bin, with no picture until it is checked"),
+                            );
+                        }
                         if let Some(running) = self.running.as_mut() {
-                            running.home_state.media_unavailable.insert(id, why);
+                            let marks = &mut running.home_state.media_unavailable;
+                            if gone || marks.get(&id) != copying {
+                                marks.insert(id, why);
+                            }
                         }
                         if !gone
                             && self.came_with_songs.contains(&id)

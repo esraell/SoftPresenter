@@ -2930,16 +2930,22 @@ impl HomeState {
             && !self.videos_checked.contains(&item.path)
     }
 
-    /// Whether trying to show this video is to have it looked at again: its picture couldn't be read
-    /// and its check hasn't said why, the app wasn't allowed to open its file and may be by now, or the file
+    /// Whether this video's file is still being copied, as its check says.
+    pub fn video_copying(&self, item: &sp_model::MediaItem) -> bool {
+        self.media_unavailable.get(&item.id) == Some(&crate::media::Unavailable::Copying)
+    }
+
+    /// Whether trying to show this video is to have it looked at again: it was still being copied, its
+    /// picture couldn't be read and its check hasn't said why, the app wasn't allowed to open its file and may be by now, or the file
     /// was damaged, as one is whose copy stood still, and may be whole by now (for one that hasn't changed,
     /// the check says the same again and does nothing).
     pub fn video_to_look_at(&self, item: &sp_model::MediaItem) -> bool {
         use crate::media_check::Cant;
         let cant = self.video_checks.get(&item.path).and_then(|marks| marks.cant.as_ref());
-        self.media_unavailable.get(&item.id) == Some(&crate::media::Unavailable::Unreadable)
-            && crate::media::is_video(&item.path)
-            && matches!(cant, None | Some(Cant::NotAllowed { .. } | Cant::Unreadable | Cant::OnlySound))
+        self.video_copying(item)
+            || self.media_unavailable.get(&item.id) == Some(&crate::media::Unavailable::Unreadable)
+                && crate::media::is_video(&item.path)
+                && matches!(cant, None | Some(Cant::NotAllowed { .. } | Cant::Unreadable | Cant::OnlySound))
     }
 
     /// Why a picture or video of the media bin can't be shown now, in words: missing, or it can't
@@ -2948,11 +2954,7 @@ impl HomeState {
         use crate::media::Unavailable;
         let why = self.media_unavailable.get(&item.id)?;
         if self.video_unchecked(item) {
-            return Some(crate::i18n::tf(
-                "notices.video.checking",
-                "{name} is still being checked, so it can't be shown yet.",
-                &[("name", &crate::i18n::quoted(&item.name))],
-            ));
+            return Some(crate::media_check::still_checked(&item.name));
         }
         let cant = self.video_checks.get(&item.path).and_then(|marks| marks.cant.as_ref());
         Some(match cant.filter(|_| *why == Unavailable::Unreadable) {
@@ -17656,7 +17658,7 @@ mod tests {
             }
         }
         let mut show = show(3);
-        for name in ["gone.png", "broken.png", "waits.mp4", "answered.mp4"] {
+        for name in ["gone.png", "broken.png", "waits.mp4", "answered.mp4", "copied.mp4"] {
             show.add_media(sp_model::MediaItem::new(name.into(), name.into()));
         }
         let items = show.media().to_vec();
@@ -17666,6 +17668,7 @@ mod tests {
             state.media_unavailable.insert(item.id, Unavailable::Unreadable);
         }
         state.videos_checked.insert(items[3].path.clone());
+        state.media_unavailable.insert(items[4].id, Unavailable::Copying);
         for language in crate::i18n::Language::ALL {
             crate::i18n::with_language(language, || {
                 let ctx = egui::Context::default();
@@ -17676,7 +17679,7 @@ mod tests {
                 output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut texts));
                 output.drop_without_applying_deltas();
                 let (missing, unread) = (Unavailable::Missing.word(), Unavailable::Unreadable.word());
-                let expected = [missing, unread, crate::media_check::checking(), unread];
+                let expected = [missing, unread, crate::media_check::checking(), unread, Unavailable::Copying.word()];
                 assert_eq!(state.media_tiles.len(), expected.len());
                 for (tile, words) in state.media_tiles.iter().zip(expected) {
                     let found = texts.iter().find(|(text, rect)| text == words && tile.contains(rect.center()));
@@ -17689,6 +17692,8 @@ mod tests {
         }
         let said = crate::i18n::with_language(crate::i18n::Language::English, || state.media_refusal(&items[2]));
         assert!(said.as_ref().is_some_and(|said| said.contains("still being checked")), "{said:?}");
+        let said = crate::i18n::with_language(crate::i18n::Language::English, || state.media_refusal(&items[4]));
+        assert!(said.as_ref().is_some_and(|said| said.contains("still being copied")), "{said:?}");
     }
 
     #[test]
