@@ -987,7 +987,8 @@ struct Keeper<C: Computer> {
 }
 
 struct Open<C: Computer> {
-    stream: C::Stream,
+    /// Held, and never asked anything: the output is closed as it is dropped.
+    _stream: C::Stream,
     broken: Broken,
     /// The default it was opened for.
     default: Option<C::Id>,
@@ -1000,7 +1001,7 @@ struct Open<C: Computer> {
 
 impl<C: Computer> Open<C> {
     fn new(stream: C::Stream, broken: Broken, default: Option<C::Id>) -> Open<C> {
-        Open { stream, broken, default, seen: 0, chunks: 0, idle: 0 }
+        Open { _stream: stream, broken, default, seen: 0, chunks: 0, idle: 0 }
     }
 }
 

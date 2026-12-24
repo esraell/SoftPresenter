@@ -9,7 +9,7 @@ mod tap;
 pub use cover::{DisplayWatch, cover_display, terminate_app};
 pub use drag::{DragOffer, drag_offer};
 pub use gpu::{GpuImport, GpuNext};
-pub use measure::{decode_speed, sound_plays};
+pub use measure::{decode_speed, ffmpeg_plays_its_sound, sound_plays};
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
