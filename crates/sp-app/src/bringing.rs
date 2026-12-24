@@ -280,7 +280,8 @@ impl App {
     }
 
     /// Sends the replies that have waited as long as they may, and says in the window what is
-    /// taking long. Gives when to look again.
+    /// taking long. Has the videos put in that have waited for their still as long as they may. Gives
+    /// when to look again.
     pub(crate) fn tick_bringing(&mut self) -> Option<Instant> {
         let now = Instant::now();
         for id in self.bringing.replies_due(now) {
@@ -294,7 +295,13 @@ impl App {
                 running.home_window.request_redraw();
             }
         }
-        self.bringing.look_again()
+        let stills = || self.bringing.stills.iter().filter_map(crate::placing::AwaitsStill::until);
+        if stills().any(|until| until <= now)
+            && let Some(waker) = &self.waker
+        {
+            let _ = waker.send_event(crate::AppEvent::MediaRead);
+        }
+        self.bringing.look_again().into_iter().chain(stills().filter(|until| *until > now)).min()
     }
 
     pub(crate) fn say_trouble(&mut self, problem: String) {

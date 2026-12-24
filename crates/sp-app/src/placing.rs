@@ -12,6 +12,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::time::Instant;
 
 use sp_engine::Show;
 use sp_model::{MediaItem, Slide, Uuid};
@@ -131,6 +132,21 @@ pub(crate) struct AwaitsStill {
     onto: Onto,
     picked: Option<Uuid>,
     stand_in: Uuid,
+    /// Since when it is known to play without a still, while that is read once more.
+    plays_since: Option<Instant>,
+}
+
+impl AwaitsStill {
+    /// Until when it waits for its still to be read once more: a file that doesn't answer (its drive
+    /// has gone) isn't waited for any longer than a reader waits for one.
+    pub(crate) fn until(&self) -> Option<Instant> {
+        self.plays_since.map(|since| since + crate::video_wait::limit())
+    }
+
+    /// Whether that is over.
+    fn is_over(&self, now: Instant) -> bool {
+        self.until().is_some_and(|until| until <= now)
+    }
 }
 
 /// What came of putting media somewhere ([`App::put_media`]).
@@ -264,7 +280,7 @@ impl App {
         self.show_as_coming(&file, onto);
         self.bin_pictures.hurry(id);
         let (name, stand_in) = (file.name, file.stand_in);
-        self.bringing.stills.push(AwaitsStill { name, item: id, onto, picked, stand_in });
+        self.bringing.stills.push(AwaitsStill { name, item: id, onto, picked, stand_in, plays_since: None });
         self.take_stills();
     }
 
@@ -370,27 +386,38 @@ impl App {
 
     /// A video of the media bin for a box of its own, in the shape of its still, or in the shape most
     /// have when it plays though no still of it could be read. `None` until one or the other is known,
-    /// and when it can't be shown.
-    pub(crate) fn video_as_linked(&self, item: &MediaItem) -> Option<Imported> {
+    /// and when it can't be shown. A still being read once more (its file was still being copied, say)
+    /// isn't given up yet, unless it was `waited` for: a box keeps the shape it goes in with.
+    pub(crate) fn video_as_linked(&self, item: &MediaItem, waited: bool) -> Option<Imported> {
         let still = self.bin_pictures.small(item.id);
         let files = &self.running.as_ref()?.home_state.files;
-        let without = || files.picture_refused(&item.path) && files.refusal(&item.path, &item.name).is_none();
+        let without = || {
+            files.picture_refused(&item.path)
+                && files.refusal(&item.path, &item.name).is_none()
+                && (waited || !self.bin_pictures.reading(item.id))
+        };
         (still.is_some() || without()).then(|| crate::images::linked_video(item, still))
     }
 
     /// Puts the videos in whose shape is known by now. False when there was none.
     pub(crate) fn take_stills(&mut self) -> bool {
         let mut took = false;
+        let now = Instant::now();
         for mut waits in std::mem::take(&mut self.bringing.stills) {
             // (With its item gone from the bin it has been told of: `stand_ins_of_gone_item`.)
             let Some(item) = self.show.media().iter().find(|item| item.id == waits.item).cloned() else { continue };
-            let video = self.video_as_linked(&item);
+            let video = self.video_as_linked(&item, waits.is_over(now));
             let Some(running) = self.running.as_mut() else { continue };
             let state = &mut running.home_state;
             let problem = match video {
                 // (Its check may still say that it plays without a still.)
                 None => match state.media_refusal(&item).filter(|_| !state.files.unchecked(&item.path)) {
                     None => {
+                        if state.files.picture_refused(&item.path) && !state.files.unchecked(&item.path) {
+                            // It plays, and its still is read once more: before whatever else waits.
+                            waits.plays_since.get_or_insert(now);
+                            self.bin_pictures.hurry(item.id);
+                        }
                         self.bringing.stills.push(waits);
                         continue;
                     }
@@ -893,6 +920,26 @@ mod tests {
         let red = state.props[0].slide.objects[0].id;
         state.editing.as_mut().unwrap().select_only(Some(red));
         assert_eq!(add(&mut state, "Green").as_deref(), Some("Red"));
+    }
+
+    /// A video known to play waits for its still to be read once more, but not for ever: its file may
+    /// never answer.
+    #[test]
+    fn a_still_read_once_more_is_waited_for_only_so_long() {
+        let now = Instant::now();
+        let mut waits = AwaitsStill {
+            name: "Waves.mp4".to_owned(),
+            item: Uuid::new_v4(),
+            onto: Onto::Prop(Uuid::new_v4()),
+            picked: None,
+            stand_in: Uuid::new_v4(),
+            plays_since: None,
+        };
+        assert!(waits.until().is_none() && !waits.is_over(now), "not known to play: its first still");
+        waits.plays_since = Some(now);
+        let until = waits.until().expect("an end");
+        assert!(until > now && !waits.is_over(now));
+        assert!(waits.is_over(until));
     }
 
     #[test]

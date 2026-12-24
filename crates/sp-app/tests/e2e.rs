@@ -24896,6 +24896,46 @@ fn a_picture_goes_where_it_was_asked_for_whatever_is_open_when_it_comes() {
     slow.quit();
 }
 
+/// An upright video put on a slide before all of it had been copied waits for the still that is read of it
+/// then, and has a box of its own shape: it kept one as wide as most videos are.
+#[test]
+fn an_upright_video_still_being_copied_has_a_box_of_its_own_shape() {
+    let name = "an_upright_video_still_being_copied_has_a_box_of_its_own_shape";
+    let Some(run) = Run::new(name) else { return };
+    let video = run.file("Slow tall.mkv");
+    if !made_with_ffmpeg(name, &video, &["-f", "lavfi", "-i", "color=c=gray:s=36x64:r=30:d=4", "-c:v", "ffv1"]) {
+        return;
+    }
+    let whole = std::fs::read(&video).expect("the video");
+    let asked = run.file("Put this");
+    // Testing aids: the bin's readers take 4 s for each still, and it is waited for however long it takes.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_SLOW_PICTURES", "4000:Slow"),
+        ("SOFTPRESENTER_VIDEO_WAIT", "300000"),
+        ("SOFTPRESENTER_PUT_WHEN", &asked.to_string_lossy()),
+    ]);
+    let slow = SlowFiles { copy, asked };
+    slow.copy.ok(&["song", "new", "Alpha", "--words", "Alpha one"]);
+    slow.hand(&["slide", "Alpha", "1"]);
+    std::fs::write(&video, "not a video yet").expect("the start of it");
+    std::thread::scope(|scope| {
+        adding(scope, &run, &["Slow tall.mkv"]);
+        slow.hand(&["add", "Slow tall.mkv"]);
+        // (Changed just now, it isn't taken for a damaged one.)
+        std::fs::write(&video, "not a video as yet").expect("more of it");
+        wait_for_log(&run, 0, "marked Unreadable", Duration::from_secs(60));
+        std::fs::write(&video, &whole).expect("all of it");
+    });
+    let of = ["slide", "Alpha", "1"];
+    wait_until(&run, "it on the slide", Duration::from_secs(60), || !slow.pictures(&of).is_empty());
+    let listed = slow.copy.ok(&[&["object", "list"], &of[..]].concat()).data;
+    let objects = listed["objects"].as_array().cloned().unwrap_or_default();
+    let place = &objects.iter().find(|object| object["kind"] == "media").expect("the video")["box"];
+    let (w, h) = (place["w"].as_f64().unwrap_or_default(), place["h"].as_f64().unwrap_or_default());
+    assert!(w > 0.0 && w < h, "{place}{}", run.context());
+    slow.copy.quit().assert_clean(&run);
+}
+
 /// What a picture was for is gone when its file is there: nothing is added, that is said once,
 /// and no copy is left. Quitting in mid-copy is said at the next start.
 #[test]
