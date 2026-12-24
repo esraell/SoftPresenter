@@ -326,6 +326,7 @@ pub(crate) fn rename_field(ui: &mut egui::Ui, state: &mut HomeState, item: &sp_m
     }
     let field = Rect::from_center_size(label.center(), vec2(label.width(), 22.0));
     let edited = kit::edit_field(ui, field, id, &item.name, t("media.name", "Name"));
+    crate::studio::name_typed(&edited.response);
     if let Some(name) = edited.kept {
         state.media_request = Some(MediaRequest::Rename(item.id, name));
     }
