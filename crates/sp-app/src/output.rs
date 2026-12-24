@@ -1269,8 +1269,8 @@ fn waiting_goes_on(stage: bool, window: bool, sent_out: bool, for_another: bool)
 }
 
 /// Whether two screens show the same picture at the same size: one screen, or two that both
-/// show the show as it is. `own_way` says a screen shows it its own way (a stage screen, one
-/// being identified, one with a look or a theme of its own).
+/// show the show as it is. `own_way` says a screen shows it its own way
+/// (`ScreenMotion::has_own_picture`).
 fn same_picture(one: Uuid, other: Uuid, own_way: impl Fn(Uuid) -> bool) -> bool {
     one == other || (!own_way(one) && !own_way(other))
 }
@@ -1296,9 +1296,49 @@ fn next_ndi_due(due: Option<Instant>, now: Instant, frame: Duration) -> Instant 
     }
 }
 
+/// What a step of a fade or a build that has just been drawn says of when the next is due.
+#[derive(Clone, Copy, Debug)]
+struct Paced {
+    /// A window was given its picture: its next one is waited for, which paces the steps.
+    window: bool,
+    /// The steps are for a window too, even if it was given nothing (covered, its display
+    /// asleep, its next picture late): it is looked for again soon. (Not for a minimised one.)
+    windows_step: bool,
+    /// When NDI and DeckLink are owed their next picture of a fade.
+    ndi_due: Option<Instant>,
+    /// How often a playing video is looked at for a new picture, which moves through a fade.
+    video: Option<Duration>,
+    /// When the fade ends.
+    ends: Option<Instant>,
+}
+
+impl Paced {
+    /// When the next step is due, the one before having begun at `began`; `None` when a window
+    /// paces it. Never sooner than [`next_picture::STILL_WAIT`] after that one, whatever the
+    /// screens are doing: no fade takes a whole processor core.
+    fn next_step(self, began: Instant) -> Option<Instant> {
+        if self.window {
+            return None;
+        }
+        let soonest = began + next_picture::STILL_WAIT;
+        if self.windows_step {
+            return Some(soonest);
+        }
+        // Only NDI and DeckLink are drawn for: a step for each picture they are owed.
+        let mut due = self.ndi_due.unwrap_or(began + Duration::from_millis(16));
+        if let Some(poll) = self.video {
+            due = due.min(began + poll);
+        }
+        if let Some(ends) = self.ends {
+            due = due.min(ends);
+        }
+        Some(due.max(soonest))
+    }
+}
+
 /// One NDI source as a drawing finds it: whether a picture is wanted for it, and whether it
-/// shows the show its own way (a stage screen, one being identified, one with a look or a
-/// theme of its own, one whose key another source sends) and so needs a picture of its own.
+/// shows the show its own way (`ScreenMotion::has_own_picture`, or one whose key another source
+/// sends) and so needs a picture of its own.
 #[derive(Clone, Copy, Debug)]
 struct NdiSeen {
     id: Uuid,
@@ -3097,22 +3137,35 @@ pub(crate) fn yuv_colours(colours: sp_video::Colours) -> sp_render::YuvColours {
 
 /// The picture a playing video's decoder made, as a GPU texture over the decoder's own memory,
 /// drawn as the media: the GPU turns it into the moving picture's texture (made, or made again
-/// for another size) without the CPU touching a pixel. `None` when the texture could not be
+/// for another size) without the CPU touching a pixel, turned on the way as the video's file says
+/// (`turn`): from there on it is a picture like any other. `None` when the texture could not be
 /// shown.
 #[cfg(target_os = "macos")]
 fn decoded_into_texture(
     texture: wgpu::Texture,
+    turn: Option<sp_video::Turn>,
     painter: &mut Painter,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     video_texture: &mut Option<MovingPicture>,
 ) -> Option<Picture> {
-    let (width, height) = (texture.width(), texture.height());
+    let filed = (texture.width(), texture.height());
+    let (width, height) = turn.map_or(filed, |turn| turn.size(filed));
+    let turn = turn.map(render_turn);
     let order = sp_render::PixelOrder::Bgra;
     if !video_texture.as_ref().is_some_and(|kept| kept.fits(width, height, order)) {
         *video_texture = painter.moving_picture(device, width, height, order);
     }
-    video_texture.as_ref().filter(|kept| painter.show_texture(device, queue, kept, texture)).map(MovingPicture::picture)
+    video_texture
+        .as_ref()
+        .filter(|kept| painter.show_texture(device, queue, kept, texture, turn))
+        .map(MovingPicture::picture)
+}
+
+#[cfg(target_os = "macos")]
+fn render_turn(turn: sp_video::Turn) -> sp_render::Turn {
+    let sp_video::Turn { swapped, from_right, from_bottom } = turn;
+    sp_render::Turn { swapped, from_right, from_bottom }
 }
 
 /// The capture texture used by this painter, with the last frame it tried to upload.
@@ -3250,7 +3303,11 @@ impl<P> BoxPictures<P> {
 /// A box's newest picture, shared by all painters. Planes go straight to the GPU, into the
 /// texture of `last` (the picture made of the box's picture before) when they still fit it, and
 /// rows from a video or web page are copied as they came. Fetching and copying are timed apart.
+///
+/// On a Mac, one whose file says to turn it goes to the GPU as the decoder's own memory and is turned
+/// there: on the processor, a turn costs more than the copy.
 fn box_picture(
+    #[cfg(target_os = "macos")] import: Option<&sp_video::GpuImport>,
     frames: &sp_video::Frames,
     painter: &mut Painter,
     device: &wgpu::Device,
@@ -3260,6 +3317,27 @@ fn box_picture(
 ) -> Option<Picture> {
     let fetching = Instant::now();
     let mut copying = Duration::ZERO;
+    #[cfg(target_os = "macos")]
+    if let Some(import) = import.filter(|_| frames.turned()) {
+        match frames.next_texture(import, device) {
+            sp_video::GpuNext::Picture(texture, Some(turn)) => {
+                let began = Instant::now();
+                let picture = painter.picture_from_texture(device, queue, texture, render_turn(turn));
+                if picture.is_none() {
+                    // As for the media: the ones after it are copied.
+                    frames.copy_from_now();
+                }
+                held.add(Part::VideoFetch, For::Nothing, began.saturating_duration_since(fetching));
+                held.since(Part::VideoCopy, For::Nothing, began);
+                return picture;
+            }
+            sp_video::GpuNext::Picture(_, None) | sp_video::GpuNext::Nothing => {
+                held.add(Part::VideoFetch, For::Nothing, fetching.elapsed());
+                return None;
+            }
+            sp_video::GpuNext::Unavailable => {}
+        }
+    }
     // A picture lent as planes in the display's own memory (an announcement's video opened to
     // play on the displays' video planes, which the screens then could not show so: a screen's
     // look changed while it played) is turned into pixels here where slides are painted on the
@@ -3824,6 +3902,8 @@ struct Output {
     /// is, which still holds the last drawing's, but is what the window will show first in
     /// this drawing (see `screen_pictures`).
     windows_behind: Option<Behind>,
+    /// When the next step of a fade or a build is due, if no window paces it (`pace_steps`).
+    step_due: Option<Instant>,
     /// What draws the windows' X, one for each format of window (see `add_surface`), and when
     /// an X that couldn't be shown is tried again.
     close_marks: Vec<Arc<sp_render::CloseMark>>,
@@ -3965,6 +4045,17 @@ impl ScreenMotion<'_> {
             announced,
         };
         changes_with_video(&look, look.see_through.is_some(), playing)
+    }
+
+    /// Whether the screen has a picture of its own, never the one drawn once for all that show the
+    /// show as it is.
+    fn has_own_picture(&self, id: Uuid) -> bool {
+        // Switched off, it is black.
+        self.dark.contains(&id)
+            || self.stage.iter().any(|(have, _)| *have == id)
+            || self.identify.iter().any(|(have, ..)| *have == id)
+            || self.looks.iter().any(|(have, _)| *have == id)
+            || self.themes.iter().any(|(have, _)| *have == id)
     }
 
     /// Whether a stage screen's layout shows a picture of a screen whose window is fading.
@@ -4793,11 +4884,11 @@ fn screens_painter(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Painter
     // gives are turned into colours by another: compiled now, not when the first video's first
     // picture comes. So is all else a video's first picture would be the first to need, up to
     // the size FFmpeg gives the screens' videos (1080p).
+    let preparing = Instant::now();
     #[cfg(target_os = "macos")]
     if let Err(e) = painter.prepare_texture_copy(device) {
         crate::applog::problem("output", &format!("Videos the system plays can't be drawn on this computer: {e}"));
     }
-    let preparing = Instant::now();
     match painter.prepare_video(device, queue, 1920, 1080) {
         Ok(()) => crate::applog::event(
             "output",
@@ -5281,6 +5372,7 @@ impl Output {
             preview_fade: None,
             preview_screen: None,
             windows_behind: None,
+            step_due: None,
             close_marks: Vec::new(),
             close_again_at: None,
             blitters: Vec::new(),
@@ -5342,15 +5434,30 @@ fn serve(output: &mut Output, rx: &Inbox) -> Served {
         if waiting.is_none() && !output.draw_again_if_due() && output.draw_live_value_changes() {
             continue;
         }
-        // While a fade is under way, look for messages without waiting, so it keeps moving;
-        // otherwise sleep until there is one.
+        // While a fade is under way, look for messages without waiting, so it keeps moving (a
+        // window's next picture paces it, or `step_due` where none does); otherwise sleep until
+        // there is one.
         let first = if waiting.is_some() {
             waiting
         } else if output.fading.is_some() || output.building() || output.scrolling() || output.identify_breathing() {
-            match rx.try_recv() {
-                Ok(msg) => Some(msg),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => return Served::Closing,
+            match output.step_in() {
+                None => match rx.try_recv() {
+                    Ok(msg) => Some(msg),
+                    Err(TryRecvError::Empty) => None,
+                    Err(TryRecvError::Disconnected) => return Served::Closing,
+                },
+                Some(wait) => match output.idle_for(wait, rx) {
+                    Ok(msg) => Some(msg),
+                    // Woken before the step: an NDI picture may be back from the GPU.
+                    Err(RecvTimeoutError::Timeout) if output.step_in().is_some() => {
+                        output.round.begin();
+                        output.finish_ndi();
+                        output.end_round();
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return Served::Closing,
+                },
             }
         } else if output.ndi_waiting() {
             // NDI pictures on their way back from the GPU are looked for every couple of
@@ -5481,15 +5588,11 @@ fn serve(output: &mut Output, rx: &Inbox) -> Served {
             let began = Instant::now();
             if output.fading.is_some() {
                 output.step_fade();
-                // With no window that took the step to wait for (only NDI or DeckLink fade, or
-                // every window minimised), a pause paces the steps, as a covered window's does.
-                output.pause_if_nothing_shown(next_picture::STILL_WAIT, began);
+                output.pace_steps(began);
             } else {
                 output.take_video_picture();
                 output.draw(false);
-                // With no window that took it to wait for (only NDI, or every window
-                // minimised), keep to about the screens' pace.
-                output.pause_if_nothing_shown(Duration::from_millis(16), began);
+                output.pace_steps(began);
             }
             continue;
         };
@@ -7647,20 +7750,15 @@ impl Output {
 
     /// Each NDI source as a drawing finds it now.
     fn ndi_seen(&self) -> Vec<NdiSeen> {
-        // The show is drawn once for every source that shows it as it is; a screen being
-        // identified, a stage screen or one with its own look gets its own picture.
+        // The show is drawn once for every source that shows it as it is; any other gets its own
+        // picture, and so does one whose key another sends.
         // The NDI sources that send another's key, and whose.
         let keys: Vec<(Uuid, Uuid)> = (self.ndi.iter().map(|(id, _)| *id))
             .chain(self.decklink.iter().map(|(id, _)| *id))
             .filter_map(|id| self.ndi_fill(id).map(|fill| (id, fill)))
             .collect();
-        let alone = |id: &Uuid| {
-            self.identify.iter().any(|(have, ..)| have == id)
-                || self.is_stage(*id)
-                || self.looks.iter().any(|(have, _)| have == id)
-                || self.themes.iter().any(|(have, _)| have == id)
-                || keys.iter().any(|(_, fill)| fill == id)
-        };
+        let motion = self.screen_motion();
+        let alone = |id: &Uuid| motion.has_own_picture(*id) || keys.iter().any(|(_, fill)| fill == id);
         let ndi = self.ndi.iter().map(|(id, ndi)| NdiSeen {
             id: *id,
             // Read before the count: receivers that come in between are drawn for twice,
@@ -9182,23 +9280,6 @@ impl Output {
         made.ok()
     }
 
-    /// After a step of a fade, or a drawing of a build or of scrolling words: waits `pause` when
-    /// no screen was shown its picture in it, and says whether it did. A window that takes a
-    /// picture waits for its display, which paces the next one; with none (no window at all, or
-    /// each minimised or covered) the thread would spin. Never when one screen showed its
-    /// picture: the others cost it nothing. What the drawing itself took since `began` (a covered
-    /// window's own short wait, a late window's, a failed drawing's pause) counts towards it.
-    fn pause_if_nothing_shown(&mut self, pause: Duration, began: Instant) -> bool {
-        let pause = pause.saturating_sub(began.elapsed());
-        if self.round.presented || pause.is_zero() {
-            return false;
-        }
-        let pausing = Instant::now();
-        std::thread::sleep(pause);
-        self.held.since(Part::Pause, For::Nothing, pausing);
-        true
-    }
-
     /// Ends a drawing, of all the screens or some: tells the operator's window when something is
     /// not showing what it should, and keeps a drawing in which nothing could be shown from being
     /// followed by the next at once.
@@ -9292,6 +9373,35 @@ impl Output {
             && !self.ndi_waiting()
     }
 
+    /// After a step of a fade, a build or a scrolling line begun at `began`: when the next is
+    /// due, if no window was given a picture, whose wait for the display is what paces them.
+    fn pace_steps(&mut self, began: Instant) {
+        // (A minimised window is shown nothing, so no step is for it.)
+        let has_a_size = |target: &Target| !target.minimised;
+        let paced = Paced {
+            window: self.round.presented,
+            windows_step: if self.fading.is_none() {
+                self.targets.iter().any(has_a_size)
+            } else {
+                self.targets.iter().any(|target| target.fade.is_some() && has_a_size(target))
+                    || self.stage_following_fades().iter().any(|&at| has_a_size(&self.targets[at]))
+            },
+            ndi_due: self.ndi_fade_due.filter(|_| self.fading.is_some()),
+            video: self.plays_video().then(|| self.video_poll()),
+            ends: self.fading.map(|(started, look)| started + Duration::from_secs_f32(look.duration().max(0.0))),
+        };
+        self.step_due = paced.next_step(began);
+    }
+
+    /// How long to wait now for the next step (`pace_steps`); `None` when it is due, or a window's
+    /// next picture paces it. In short waits: every couple of milliseconds while an NDI picture is
+    /// on its way back from the GPU, and never so long that Windows ends one at its own tick, up
+    /// to 15.6 ms late (`wants_fine_timer`), which would send a fade's pictures unevenly.
+    fn step_in(&self) -> Option<Duration> {
+        let wait = self.step_due?.checked_duration_since(Instant::now()).filter(|wait| !wait.is_zero())?;
+        Some(wait.min(if self.ndi_waiting() { Duration::from_millis(2) } else { VIDEO_POLL }))
+    }
+
     /// The longest the thread waits before it looks at a playing video for a new picture: a
     /// refresh's worth while pictures come, longer once none has come for a second.
     fn video_poll(&self) -> Duration {
@@ -9355,9 +9465,9 @@ impl Output {
             let by_texture =
                 video_import.get_or_insert_with(|| sp_video::GpuImport::new(device)).as_ref().and_then(|import| {
                     match frames.next_texture(import, device) {
-                        sp_video::GpuNext::Picture(texture) => {
+                        sp_video::GpuNext::Picture(texture, turn) => {
                             let began = Instant::now();
-                            let shown = decoded_into_texture(texture, painter, device, queue, video_texture);
+                            let shown = decoded_into_texture(texture, turn, painter, device, queue, video_texture);
                             copying = began.elapsed();
                             if shown.is_none() {
                                 // The GPU side couldn't take it: this picture is lost, and the
@@ -9463,7 +9573,18 @@ impl Output {
         self.box_pictures.only(|name| slide_video.iter().chain(announcement).any(|(file, _)| file == name));
         for (at, (file, frames)) in slide_video.iter().chain(announcement).enumerate() {
             let last = self.box_pictures.last(file);
-            let made = box_picture(frames, &mut self.painter, &self.device, &self.queue, &mut self.held, last);
+            #[cfg(target_os = "macos")]
+            let import = self.video_import.get_or_insert_with(|| sp_video::GpuImport::new(&self.device)).as_ref();
+            let made = box_picture(
+                #[cfg(target_os = "macos")]
+                import,
+                frames,
+                &mut self.painter,
+                &self.device,
+                &self.queue,
+                &mut self.held,
+                last,
+            );
             if let Some(picture) = made {
                 self.over_moved |= at >= boxes;
                 let showing = Instant::now();
@@ -9536,6 +9657,7 @@ impl Output {
                             Some(texture) => (
                                 decoded_into_texture(
                                     texture,
+                                    None,
                                     &mut self.painter,
                                     &self.device,
                                     &self.queue,
@@ -9830,12 +9952,8 @@ impl Output {
     /// as it is when `of` does too.
     fn window_is_ndi_picture(&self, index: usize, of: Uuid) -> bool {
         let Some(target) = self.targets.get(index) else { return false };
-        let own_way = |id: Uuid| {
-            self.is_stage(id)
-                || self.identify.iter().any(|(have, ..)| *have == id)
-                || self.looks.iter().any(|(have, _)| *have == id)
-                || self.themes.iter().any(|(have, _)| *have == id)
-        };
+        let motion = self.screen_motion();
+        let own_way = |id: Uuid| motion.has_own_picture(id);
         // (A window showing the waiting screen never holds it: no NDI picture has that. A screen
         // on planes may have its picture in no texture: its NDI picture is painted.)
         self.waiting.is_none()
@@ -9870,8 +9988,9 @@ impl Output {
         let (w, h) = NDI_SIZE;
         for group in ndi_groups(&self.ndi_seen()) {
             let of = group.of;
-            // The people on stage need the words now; a key with no fill to follow is black.
-            if self.is_stage(of) || self.key_of(of).is_some() {
+            // The people on stage need the words now; a key with no fill to follow is black, and
+            // so is a screen switched off, at once: nothing fades in it.
+            if self.is_stage(of) || self.key_of(of).is_some() || self.dark.contains(&of) {
                 continue;
             }
             let Some(at) = self.ndi_shown.iter().position(|(have, _)| *have == of) else { continue };
@@ -11041,7 +11160,7 @@ fn show_in_window(
     // A minimised window is shown nothing: its pictures are drawn again when it has a size
     // (`Output::resize`). Asked, Windows gives it none, or one nobody sees. Nothing waits for it
     // here, on the thread that draws every screen: a drawing that showed no window at all is
-    // paced by the thread's loop (`Output::pause_if_nothing_shown`).
+    // paced by the thread's loop (`Output::pace_steps`).
     if target.minimised {
         crate::reports::stats::bump(NotShown::Covered.count());
         held.window_shown(false);
@@ -13508,7 +13627,7 @@ mod tests {
     }
 
     /// A minimised window holds no drawing up: with another screen shown its picture nothing
-    /// pauses, and with none shown the thread's loop pauses once, not once for each window. One
+    /// pauses, and with none shown the thread's loop waits once, not once for each window. One
     /// whose picture was late when it was minimised isn't drawn for another's video either.
     #[test]
     fn a_minimised_window_costs_the_screens_that_show_nothing() {
@@ -13518,14 +13637,18 @@ mod tests {
         let (minimised, shows) = (output.targets[0].id, output.targets[1].id);
         output.resize(minimised, 0, 0);
         output.draw(true);
-        assert!(output.round.presented && !output.pause_if_nothing_shown(Duration::from_secs(1), Instant::now()));
+        output.pace_steps(Instant::now());
+        assert!(output.round.presented && output.step_due.is_none());
         output.resize(shows, 0, 0);
         let began = Instant::now();
         output.draw(false);
-        assert!(!output.round.presented && output.pause_if_nothing_shown(Duration::from_millis(50), Instant::now()));
+        output.pace_steps(began);
+        assert!(!output.round.presented);
+        assert_eq!(output.step_due, Some(began + Duration::from_millis(16)), "at the screens' pace");
         // A drawing that took the pause's time itself is followed by none.
-        std::thread::sleep(Duration::from_millis(2));
-        assert!(!output.pause_if_nothing_shown(Duration::from_millis(1), began));
+        output.pace_steps(began.checked_sub(Duration::from_secs(1)).unwrap_or(began));
+        std::thread::sleep(Duration::from_millis(17));
+        assert_eq!(output.step_in(), None);
         output.targets[0].passed_over = Some(Instant::now());
         assert!(!output.targets[0].up_to_date() && output.targets[0].may_be_left_out(Instant::now()));
     }
@@ -15120,6 +15243,33 @@ mod tests {
     }
 
     #[test]
+    fn a_step_no_window_paces_waits_for_ndis_next_picture_and_never_spins() {
+        let began = Instant::now();
+        let ms = Duration::from_millis;
+        let ndi = Paced {
+            window: false,
+            windows_step: false,
+            ndi_due: Some(began + ms(33)),
+            video: None,
+            ends: Some(began + ms(500)),
+        };
+        assert_eq!(Paced { window: true, ..ndi }.next_step(began), None, "the display paces it");
+        // Only NDI fades, whatever windows stand beside it.
+        assert_eq!(ndi.next_step(began), Some(began + ms(33)));
+        // The last step comes as the fade ends, and a video's pictures move through it.
+        assert_eq!(Paced { ends: Some(began + ms(20)), ..ndi }.next_step(began), Some(began + ms(20)));
+        assert_eq!(Paced { video: Some(ms(10)), ..ndi }.next_step(began), Some(began + ms(10)));
+        // A window that is given no picture (covered, asleep, late) is looked for again soon.
+        let soon = Some(began + next_picture::STILL_WAIT);
+        assert_eq!(Paced { windows_step: true, ..ndi }.next_step(began), soon);
+        // Never at once, even with everything overdue; a build on NDI alone at the screens' pace.
+        let overdue = Paced { ndi_due: Some(began), video: Some(ms(0)), ends: Some(began), ..ndi };
+        assert_eq!(overdue.next_step(began), soon);
+        assert!(wants_fine_timer(Some(VIDEO_POLL)), "a wait for a step (`step_in`) ends in time on Windows");
+        assert_eq!(Paced { ndi_due: None, ends: None, ..ndi }.next_step(began), Some(began + ms(16)));
+    }
+
+    #[test]
     fn a_fades_pictures_for_ndi_keep_ndis_pace_whatever_the_windows_steps_are() {
         let start = Instant::now();
         let ms = Duration::from_millis;
@@ -15149,6 +15299,55 @@ mod tests {
         picture[24..].copy_from_slice(&[100, 100, 100, 255, 200, 200, 200, 255]);
         let sample = NdiSample(vec![[0, 0, 2, 1], [2, 1, 2, 1], [0, 0, 4, 2], [9, 9, 1, 1]]);
         assert_eq!(sample.means(&picture, 4), [255.0, 150.0, 101.25, 0.0]);
+    }
+
+    /// Screens of the ordinary look, some switched off: one that was off counted among those that
+    /// share a picture. The others went black with it, or it went on sending the slides, and a
+    /// window of NDI's size that was on lent it the steps of its fades.
+    #[test]
+    fn a_screen_switched_off_shares_its_picture_with_no_output_and_no_window() {
+        let show = sp_engine::Show::new(Vec::new());
+        let frame = frame_of(&show, sp_model::Transition::default());
+        let (first, second, third) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let on = ScreenMotion {
+            frame: &frame,
+            dark: &[],
+            stage: &[],
+            stage_on: true,
+            test_pattern: false,
+            identify: &[],
+            looks: &[],
+            themes: &[],
+            has_video_picture: false,
+            announcement: None,
+            props: &[],
+            targets: &[],
+            ndi_fades: &[],
+            held_still: &[],
+            changed: None,
+        };
+        let pictures = |motion: &ScreenMotion<'_>| {
+            let sources = [first, second, third].map(|id| NdiSeen { id, ..seen(true, motion.has_own_picture(id)) });
+            fills(&ndi_groups(&sources))
+        };
+        assert_eq!(pictures(&on), vec![vec![first, second, third]], "all on: one picture");
+        let (first_off, second_off) = ([first], [second]);
+        let first_off = ScreenMotion { dark: &first_off, ..on };
+        assert_eq!(pictures(&first_off), vec![vec![first], vec![second, third]]);
+        let second_off = ScreenMotion { dark: &second_off, ..on };
+        assert_eq!(pictures(&second_off), vec![vec![second], vec![first, third]]);
+        let two = [first, second];
+        let two_off = ScreenMotion { dark: &two, ..on };
+        assert_eq!(pictures(&two_off), vec![vec![first], vec![second], vec![third]]);
+        // The window of a screen that is on, for the output of one that is on, and of one off.
+        let window = Uuid::new_v4();
+        assert!(same_picture(window, first, |id| on.has_own_picture(id)));
+        assert!(!same_picture(window, first, |id| first_off.has_own_picture(id)));
+        assert!(same_picture(window, second, |id| first_off.has_own_picture(id)));
+        // A key whose fill is off, or that is off itself, is in no other's picture either.
+        let looks = [(second, crate::screens::Look { key_of: Some(first), ..Default::default() })];
+        let keyed = ScreenMotion { looks: &looks, ..first_off };
+        assert_eq!(pictures(&keyed), vec![vec![first], vec![second], vec![third]]);
     }
 
     #[test]

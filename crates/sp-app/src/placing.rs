@@ -442,11 +442,11 @@ impl App {
             let video = self.video_as_linked(&item, waits.is_over(now));
             let Some(running) = self.running.as_mut() else { continue };
             let state = &mut running.home_state;
+            // (Its check may still say that it plays without a still, once a file being copied is whole too.)
+            let unchecked = state.files.unchecked(&item.path) || state.files.copying(&item.path);
             let problem = match video {
-                // (Its check may still say that it plays without a still.)
-                None => match state.media_refusal(&item).filter(|_| !state.files.unchecked(&item.path)) {
+                None => match state.media_refusal(&item).filter(|_| !unchecked) {
                     None => {
-                        let unchecked = state.files.unchecked(&item.path);
                         let once_more = !unchecked && state.files.picture_refused(&item.path);
                         waits.reads_once_more(once_more, now);
                         if unchecked {

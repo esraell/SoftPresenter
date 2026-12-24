@@ -18420,7 +18420,7 @@ mod tests {
             }
         }
         let mut show = show(3);
-        for name in ["gone.png", "broken.png", "waits.mp4", "answered.mp4"] {
+        for name in ["gone.png", "broken.png", "waits.mp4", "answered.mp4", "copied.mp4"] {
             show.add_media(sp_model::MediaItem::new(name.into(), name.into()));
         }
         let items = show.media().to_vec();
@@ -18430,6 +18430,7 @@ mod tests {
             state.files.no_picture(&item.path, Unavailable::Unreadable);
         }
         state.files.check_gave_up(&items[3].path);
+        state.files.being_copied(&items[4].path);
         for language in crate::i18n::Language::ALL {
             crate::i18n::with_language(language, || {
                 let ctx = egui::Context::default();
@@ -18440,7 +18441,7 @@ mod tests {
                 output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut texts));
                 output.drop_without_applying_deltas();
                 let (missing, unread) = (Unavailable::Missing.word(), Unavailable::Unreadable.word());
-                let expected = [missing, unread, crate::media_check::checking(), unread];
+                let expected = [missing, unread, crate::media_check::checking(), unread, Unavailable::Copying.word()];
                 assert_eq!(state.media_tiles.len(), expected.len());
                 for (tile, words) in state.media_tiles.iter().zip(expected) {
                     let found = texts.iter().find(|(text, rect)| text == words && tile.contains(rect.center()));
@@ -18453,6 +18454,8 @@ mod tests {
         }
         let said = crate::i18n::with_language(crate::i18n::Language::English, || state.media_refusal(&items[2]));
         assert!(said.as_ref().is_some_and(|said| said.contains("still being checked")), "{said:?}");
+        let said = crate::i18n::with_language(crate::i18n::Language::English, || state.media_refusal(&items[4]));
+        assert!(said.as_ref().is_some_and(|said| said.contains("still being copied")), "{said:?}");
     }
 
     #[test]

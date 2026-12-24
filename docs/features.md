@@ -875,6 +875,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   file is there again (a drive plugged back in); one that can't be read is read again when
   FFmpeg is ready. A picture added this run that can't be read, or a video whose file is gone,
   leaves the bin, saying so; a video that is there and can't be played stays, marked.
+- **A picture's size has a bound** (`picture_reading.rs`). Its size is read from its first bytes, and
+  one that would take more memory than the computer can spare is refused before any of it is
+  unpacked; so is one of more than 2,000 megapixels. One picture may take half of a Mac's or a
+  Windows computer's memory, and three quarters of a Linux computer's, where a very large one must
+  also fit in the memory free just then. A notice says why and names a size that works. What counts is
+  what unpacking takes: a large PNG is shrunk as it is read and takes little.
+- **A PNG that ends too early is told of.** One whose file stops before the picture does, as when it
+  wasn't copied whole, is named in the notices (several make one notice with how many), and where the
+  part that is there can still be shown its tile says **Looks cut off**. Once the file is whole it is
+  read again by itself. Of other kinds, such as JPEG, the file doesn't say, so nothing is said.
 - **Videos are checked as they are added** (`media_check.rs`, with `sp_video::check`), whichever
   way they come in: the bin, a followed folder, a song pack or bundle, `sp media add`, or a box
   on a slide, theme, prop or stage layout. A thread of its own decodes a first picture, and the
@@ -889,8 +899,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   half a minute apart are both slower than it plays, with the computer otherwise calm, does its
   tile say **May stutter**, and no notice is given. On Windows, which doesn't say how busy it is,
   nothing is said of speed. A video that did fall behind while it was shown is marked **May stutter** too,
-  until it is shown again and keeps up. Both can still be shown. A file that is away or still being
-  copied is never told of as one that can't play; it is looked at again. Nor is one that FFmpeg says
+  until it is shown again and keeps up. Both can still be shown. A file that is away is
+  never told of as one that can't play; it is looked at again. Nor is one **still being copied**: while
+  another program has the file to itself, while it goes on changing and until it has been still for ten
+  seconds, a video that has no picture yet says **Still being copied** on its tile and beside its name
+  in `sp media`, and asked for on the screens it says so and changes nothing there. Its size and time
+  alone are looked at every two seconds (up to five for a long copy); once the file is still for two
+  seconds and it plays, its tile gets its picture by itself. A copy broken off, or one that stands still
+  for longer than that, says **Can't play here**, until it goes on. Nor is one that FFmpeg says
   nothing against: a check that failed or took too long is made once more later, and at the next
   start. A video that plays for a while loses the mark of one that can't. While a video plays on the
   screens or an NDI source is up, videos just added wait to be checked, all but one that someone
@@ -1032,6 +1048,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   first ("This can't be undone."), then deletes what is picked.
 - Pictures and videos dropped on the media strip or chosen with its + go into the media bin. In All Media, click the dashed **Add** tile after the last item (as big as a picture,
   16 by 9) or drop files on it.
+  A new video that is taller than it is wide (one filmed with a phone held upright) is shown whole, with
+  black at its sides, or the backdrop or the theme's colour if there is one; a looping background is no
+  exception. Every other video, and every picture, fills the screen. Scaling in the item's menu changes
+  it. An item already in the bin keeps the scaling it has, but for a video filmed upright that 1.0.1 or
+  before squashed to the screen's shape (on a Mac, laid on its side): it is shown whole, unless it was set
+  to something else than Scale to Fill. A scaling chosen from now on stays.
   Files in the bin are kept between runs and can be shown behind the words. Delete, or Delete…
   on an item's right-click menu, takes it out of the bin after asking (the file stays where it is).
   The bin keeps a small copy of each picture for its thumbnail and the Program preview; the
@@ -1054,9 +1076,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   played as it is, never converted first. FFmpeg comes inside the app (an LGPL build of FFmpeg
   9.0.2, with its licence and source in the app's Resources), so nothing needs installing; AV1
   is decoded by the video hardware where it can (Macs from M3 on), and otherwise on the processor
-  by dav1d, which is built into the Mac app's FFmpeg. A video nothing on the
+  by dav1d, which is built into the app's FFmpeg on the Mac, Windows and Linux (amd64). A video nothing on the
   computer can decode says so in the notices, and one the screens steadily fall behind on (for
-  twenty seconds, fewer than two thirds of its pictures, or of 30 a second) is named there once, with what to do. On Windows every video plays
+  twenty seconds, fewer than two thirds of its pictures, or of 30 a second), or whose pictures come more
+  than three seconds late for ten seconds on end, is named there once, with what to do. A video played by
+  FFmpeg that is too slow for the computer falls further and further behind its sound: every picture is
+  still given, and the sound isn't held for them. On Windows every video plays
   through FFmpeg, whose LGPL build (`ffmpeg.exe`, `ffprobe.exe`) sits beside the program in the
   zip `scripts/windows-package.sh` makes. Its home, though, is the user's own
   `%LOCALAPPDATA%\SoftPresenter\ffmpeg`, so it never matters where `SoftPresenter.exe` is (a
@@ -1065,12 +1090,15 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `ffmpeg.exe` and `ffprobe.exe`); where it doesn't, it copies the two programs there from
   beside the program when they are the app's own (with FFmpeg's licence and the note of its
   source from `Licences`), with no network; or else fetches the same build, the zip the
-  project's release `ffmpeg-windows-9.0.2-1` publishes, refused unless it has the size and
+  project's release `ffmpeg-windows-9.0.2-2` publishes, refused unless it has the size and
   SHA-256 the app was built with, of which only its five files are unpacked. Once checked, that
   folder is where FFmpeg is looked for first; then beside the program, then the search path.
-  Nothing is ever written beside the program. The log says "FFmpeg installed at … (copied from
-  the package | fetched)" and which FFmpeg is used. A video added or played while FFmpeg is
-  missing starts a fetch too; the notices say "Getting FFmpeg for videos (23 MB)…", then
+  Nothing is ever written beside the program. An older FFmpeg in that folder that is in use just
+  then (a video plays, or a second copy of the app runs) is never deleted: it stays and plays
+  videos, and one fetched waits beside it in `ffmpeg.next` and goes in its place without being
+  fetched again, tried every half minute for five minutes and then at each start. The log says "FFmpeg installed at … (copied from
+  the package | fetched | fetched at an earlier start)", or that the older one is in use, and which FFmpeg is used. A video added or played while FFmpeg is
+  missing starts a fetch too; the notices say "Getting FFmpeg for videos (25 MB)…", then
   "FFmpeg is ready: videos play again" (or why not), and a video added meanwhile goes in the
   media bin once FFmpeg is ready, and the media on screen plays. One at a time; after a failed
   fetch another is made only when a video is added or at the next start. A test copy never
@@ -1080,8 +1108,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   place of any FFmpeg the system has. FFmpeg decodes on the graphics chip where the codec
   allows: the Mac's video hardware, or Direct3D 11's video decoder on Windows. On Linux it uses
   the decoder of the graphics that draw the app (NVIDIA's through CUDA; Intel's and AMD's
-  through VA-API, on that chip's own render node) for videos larger than 1080p, and for AV1,
-  which it can't decode on the processor; 1080p and smaller, and stills, are decoded on the
+  through VA-API, on that chip's own render node) for videos larger than 1080p, and for AV1; 1080p and smaller, and stills, are decoded on the
   processor, which on the Linux test PC costs less there; software graphics and other makers'
   chips decode everything on the processor; the log says at start which was chosen. A video
   it can't decode that way (no graphics driver, say) plays with FFmpeg's own decoder on the
@@ -3366,6 +3393,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   shut-down screen shows beside the app; taken back once everything is written. When an installer asks the app to close because it needs a file the app uses (Windows'
   Restart Manager, as a driver or NDI update does), the session goes on: the app saves
   everything and waits until it is written, and stays open, so the screens keep going.
+- **Told to stop by the system, the app saves first** (`stop_signal.rs`). On Linux (a service
+  stopped, a restart, a shut-down) and on a Mac, SIGTERM does what Quit does, and nobody is asked
+  anything; before, it ended the app on the spot, with the last second's changes lost. A second one
+  ends it at once, and so does one that comes while the app is still starting.
+- **What a quit couldn't save is named at the next start.** Changes that could be written neither to
+  their files nor to the "Not saved" folder are named in a notice when the app opens again.
 - **Quit answers while the screens close.** If a screen's window is still being set up on slow
   graphics, the app answers `sp menu Quit` while the screens' thread finishes.
 - **The log says how each NDI screen's pictures went out.** Once a minute, for each NDI screen,

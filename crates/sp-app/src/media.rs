@@ -75,6 +75,10 @@ pub struct Entry {
     pub path: PathBuf,
     #[serde(default = "filled")]
     pub fit: sp_model::ImageFit,
+    /// A video's `MediaItem::fit_by_shape`: whether it is new and its size wasn't known yet. Missing
+    /// from a picture, and from a video saved by 1.0.1 or before (see [`from_before`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit_by_shape: Option<bool>,
     #[serde(default = "yes")]
     pub looping: bool,
     #[serde(flatten)]
@@ -809,6 +813,7 @@ impl List {
                     id: item.id,
                     path: item.path.clone(),
                     fit: item.fit,
+                    fit_by_shape: is_video(&item.path).then_some(item.fit_by_shape),
                     looping: item.looping,
                     video: item.video,
                     followed: followed.contains(&item.id),
@@ -829,6 +834,7 @@ impl List {
                     id: sp_model::Uuid::new_v4(),
                     path,
                     fit: filled(),
+                    fit_by_shape: None,
                     looping: true,
                     video: Default::default(),
                     followed: false,
@@ -845,6 +851,14 @@ impl List {
 /// kept aside (`whole_file`).
 pub fn load_list() -> (List, Option<crate::whole_file::Unread>) {
     list_file().map_or_else(|| (List::default(), None), |path| load_list_from(&path))
+}
+
+/// The files the media bin's list names, for a start that needs them before it has the bin. A
+/// list that can't be read names none here, and is left as it is for [`load_list`] to tell of.
+pub fn listed() -> Vec<PathBuf> {
+    let text = list_file().and_then(|path| std::fs::read_to_string(path).ok());
+    let list = text.and_then(|text| List::from_json(&text).ok()).unwrap_or_default();
+    list.entries.into_iter().map(|entry| entry.path).collect()
 }
 
 fn load_list_from(path: &Path) -> (List, Option<crate::whole_file::Unread>) {
@@ -869,9 +883,58 @@ fn list_to_save_at(path: PathBuf, list: &List) -> crate::writer::Save {
     save
 }
 
+/// Whether an item was last saved by 1.0.1 or before with the scaling every item had, and hasn't had
+/// one decided or chosen since (`settled`: 1.0.1 leaves out what it doesn't know as it saves).
+pub fn from_before(entry: &Entry, settled: &HashSet<sp_model::Uuid>) -> bool {
+    entry.fit_by_shape.is_none() && entry.fit == filled() && is_video(&entry.path) && !settled.contains(&entry.id)
+}
+
+/// Whether a video is upright as it is shown and all of it was on the screens with 1.0.1 and before, which
+/// drew a video as it is stored, whatever its file says of turning it: one filmed upright was squashed on
+/// Windows and Linux, and lay on its side on a Mac.
+/// One stored upright too was cropped there as here, and could be fitted: it keeps what it has.
+/// `None` for an upright one whose stored size isn't known: it can't be said yet.
+pub fn squashed_upright(shown: (u32, u32), stored: Option<(u32, u32)>) -> Option<bool> {
+    if shown.1 <= shown.0 {
+        return Some(false);
+    }
+    stored.map(|(width, height)| width >= height)
+}
+
+/// The videos whose scaling was decided or chosen, by id. In a file of its own, which 1.0.1 leaves
+/// alone, so that going back to it and forward again changes none of them.
+fn settled_file() -> Option<PathBuf> {
+    crate::bible_store::data_dir().map(|dir| dir.join("media-scaling.json"))
+}
+
+pub fn load_settled() -> HashSet<sp_model::Uuid> {
+    let text = settled_file().and_then(|path| std::fs::read_to_string(path).ok());
+    text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+/// The ids for that file: every video in the list but those still undecided.
+pub fn settled_in(list: &List) -> HashSet<sp_model::Uuid> {
+    list.entries.iter().filter(|entry| entry.fit_by_shape == Some(false)).map(|entry| entry.id).collect()
+}
+
+pub fn settled_to_save(settled: &HashSet<sp_model::Uuid>) -> Option<crate::writer::Save> {
+    let text = serde_json::to_string(settled).ok()?;
+    let kind = crate::writer::Kind::MediaScaling;
+    let mut save =
+        crate::writer::Save::new(settled_file()?, kind, crate::writer::Guard::Any, move || text.into_bytes());
+    save.make_folder = true;
+    Some(save)
+}
+
 /// What the window says when the media bin couldn't be written.
 pub fn list_not_saved(error: &std::io::Error) -> String {
     crate::whole_file::What::MediaList.not_saved(error)
+}
+
+/// The same for which videos' scaling was decided or chosen.
+pub fn scaling_not_saved(error: &std::io::Error) -> String {
+    let error = crate::notices::write_problem(error);
+    crate::i18n::tf("media.scaling_not_saved", "Could not save the videos' scaling: {error}", &[("error", &error)])
 }
 
 /// Videos by their names. macOS's own player plays MP4 and MOV; FFmpeg plays the rest (and any
@@ -966,8 +1029,11 @@ pub enum Unavailable {
     /// looked for again every few seconds, and comes back as soon as it is there.
     Missing,
     /// Its file is there but can't be read: not a picture or video any more, or a video while
-    /// FFmpeg isn't on this computer (read again once FFmpeg is ready).
+    /// FFmpeg isn't on this computer (read again once FFmpeg is ready). Of a video this is what its
+    /// tile's picture came to: what is the matter with it, if anything, its check says (`media_check`).
     Unreadable,
+    /// A video whose file is still being copied. Only its check says so, and says when it is over.
+    Copying,
 }
 
 impl Unavailable {
@@ -976,6 +1042,7 @@ impl Unavailable {
         match self {
             Unavailable::Missing => t("media.missing", "Missing"),
             Unavailable::Unreadable => t("media.unreadable", "Can't be read"),
+            Unavailable::Copying => t("media.copying", "Still being copied"),
         }
     }
 
@@ -992,6 +1059,11 @@ impl Unavailable {
             Unavailable::Unreadable => tf(
                 "notices.media.unreadable_refused",
                 "{name} can't be read, so it can't be shown. Locate… chooses another file for it.",
+                &[("name", &name)],
+            ),
+            Unavailable::Copying => tf(
+                "notices.video.copying",
+                "{name} is still being copied, so it can't be shown yet.",
                 &[("name", &name)],
             ),
         }
@@ -1237,13 +1309,27 @@ fn decode_here(path: &Path, max_side: u32, bounds: &Bounds) -> Result<Picture, U
 fn system_need(path: &Path, bounds: &Bounds) -> Result<u64, String> {
     let need = match picture_reading::system_need(path, bounds) {
         // Another kind than those read here: the system says how large it is.
-        Err(Refused::Unknown | Refused::Damaged) => {
-            let (width, height) = sp_video::picture_size(path)?;
-            picture_reading::system_need_for(width, height, bounds)
+        Err(refused @ (Refused::Unknown | Refused::Damaged)) => {
+            systems_own(path, sp_video::picture_size(path)?, refused == Refused::Damaged, bounds)
         }
-        need => need,
+        // The system reads the file for itself, and may find another size in it than was reckoned with.
+        Ok(needs) => {
+            let system = sp_video::picture_size(path).ok();
+            match system.and_then(|size| picture_reading::sized_otherwise(path, size)) {
+                Some(size) => systems_own(path, size, true, bounds).map(|need| need.max(needs)),
+                None => Ok(needs),
+            }
+        }
+        refused => refused,
     };
     need.map_err(|refused| refused.said(&shown_name(path)))
+}
+
+/// What a Mac's own reader will take for a picture of a kind only it reads, or one `misread` here, by what
+/// it says of it itself.
+fn systems_own(path: &Path, size: (u32, u32), misread: bool, bounds: &Bounds) -> Result<u64, Refused> {
+    let whole = picture_reading::whole_pixel(sp_video::picture_depth(path), misread);
+    picture_reading::system_need_for(size, picture_reading::strips_of(path, size), whole, bounds)
 }
 
 /// How big a picture is on screen, in pixels, the way up the camera held it: read from the
@@ -1264,9 +1350,9 @@ pub fn picture_size(path: &Path) -> Result<(u32, u32), String> {
             refused => refused.said(&name),
         });
     }
-    let (width, height) = sp_video::picture_size(path)?;
-    picture_reading::system_need_for(width, height, &bounds).map_err(|refused| refused.said(&name))?;
-    Ok((width, height))
+    let size = sp_video::picture_size(path)?;
+    systems_own(path, size, refused == Refused::Damaged, &bounds).map_err(|refused| refused.said(&name))?;
+    Ok(size)
 }
 
 /// Reads a picture file, or a video's still, as the small copy the media bin keeps. True with
@@ -1930,6 +2016,7 @@ mod tests {
             id: sp_model::Uuid::new_v4(),
             path: "/media/Sky.png".into(),
             fit: sp_model::ImageFit::Fill,
+            fit_by_shape: None,
             looping: true,
             video: Default::default(),
             followed: false,
@@ -2050,6 +2137,7 @@ mod tests {
                     id: sp_model::Uuid::new_v4(),
                     path: "/a/sky.png".into(),
                     fit: sp_model::ImageFit::Fit,
+                    fit_by_shape: None,
                     looping: false,
                     video: Default::default(),
                     followed: false,
@@ -2059,6 +2147,7 @@ mod tests {
                     id: sp_model::Uuid::new_v4(),
                     path: "/notices/week.png".into(),
                     fit: sp_model::ImageFit::Fill,
+                    fit_by_shape: None,
                     looping: true,
                     video: Default::default(),
                     followed: true,
@@ -2080,6 +2169,65 @@ mod tests {
         assert!(List::from_json(old_playlist).is_ok_and(|list| !list.playlists[0].sample));
     }
 
+    /// A new video whose size isn't known yet is saved as that, and read back so; one saved without it, by an
+    /// earlier version, has the fit it was saved with, or fills the screen.
+    #[test]
+    fn a_video_whose_size_is_not_known_yet_is_saved_as_that() {
+        let mut show = sp_engine::Show::new(Vec::new());
+        for file in ["New.mp4", "Set.mp4", "Sky.png"] {
+            show.add_media(sp_model::MediaItem::new(file.into(), file.into()));
+        }
+        show.set_media_look(1, Some(sp_model::ImageFit::Fill), true);
+        let list = List::from_bin(show.media(), Vec::new(), &HashSet::new());
+        let text = serde_json::to_string(&list).unwrap();
+        let back = List::from_json(&text).unwrap();
+        assert_eq!(back, list);
+        assert_eq!(
+            back.entries.iter().map(|entry| entry.fit_by_shape).collect::<Vec<_>>(),
+            [Some(true), Some(false), None]
+        );
+        let old = List::from_json(r#"{"entries":[{"path":"Old.mp4"}]}"#).unwrap();
+        assert_eq!((old.entries[0].fit, old.entries[0].fit_by_shape), (sp_model::ImageFit::Fill, None));
+    }
+
+    /// Only a video 1.0.1 left with the usual scaling is looked at again, once: not one whose scaling was
+    /// chosen or decided since, also when 1.0.1 has saved the list again and left that out.
+    #[test]
+    fn a_video_from_before_is_known_from_one_whose_scaling_was_chosen_since() {
+        let saved = |text: &str| List::from_json(text).unwrap();
+        let old = saved(
+            r#"{"entries":[{"path":"Old.mp4","fit":"fill"},{"path":"Fitted.mp4","fit":"fit"},
+                {"path":"Stretched.mp4","fit":"stretch"},{"path":"Sky.png","fit":"fill"}]}"#,
+        );
+        let before = |list: &List, settled: &HashSet<_>| -> Vec<bool> {
+            list.entries.iter().map(|entry| from_before(entry, settled)).collect()
+        };
+        assert_eq!(before(&old, &HashSet::new()), [true, false, false, false]);
+        let mut show = sp_engine::Show::new(Vec::new());
+        for file in ["Chosen.mp4", "New.mp4"] {
+            show.add_media(sp_model::MediaItem::new(file.into(), file.into()));
+        }
+        show.set_media_look(0, Some(sp_model::ImageFit::Fill), true);
+        let list = List::from_bin(show.media(), Vec::new(), &HashSet::new());
+        let settled = settled_in(&list);
+        assert_eq!(settled, HashSet::from([show.media()[0].id]));
+        assert_eq!(before(&list, &HashSet::new()), [false, false], "the list says so itself");
+        // As 1.0.1 saves it.
+        let mut again = list;
+        again.entries.iter_mut().for_each(|entry| entry.fit_by_shape = None);
+        assert_eq!(before(&again, &settled), [false, true]);
+    }
+
+    #[test]
+    fn only_an_upright_video_that_was_squashed_changes() {
+        let (upright, lying) = ((1080, 1920), (1920, 1080));
+        assert_eq!(squashed_upright(upright, Some(lying)), Some(true), "filmed upright on a phone");
+        assert_eq!(squashed_upright(upright, Some(upright)), Some(false), "stored upright: cropped before too");
+        assert_eq!(squashed_upright(lying, Some(upright)), Some(false), "lying");
+        assert_eq!(squashed_upright(lying, None), Some(false), "lying, however it is stored");
+        assert_eq!(squashed_upright(upright, None), None, "not decided until its stored size is known");
+    }
+
     #[test]
     fn which_sample_an_item_is_and_which_playlist_is_theirs_are_saved_and_read_back() {
         let mut theirs = Playlist::new("Sample Backgrounds".to_owned());
@@ -2089,6 +2237,7 @@ mod tests {
             id: sp_model::Uuid::new_v4(),
             path: "/media/Chapel.jpg".into(),
             fit: sp_model::ImageFit::Fill,
+            fit_by_shape: None,
             looping: true,
             video: Default::default(),
             followed: false,
@@ -2333,6 +2482,81 @@ mod tests {
         super::decode_here(path, side, &Bounds::default()).map_err(|unread| unread.said)
     }
 
+    /// The files whose size can be told in two ways open as any other: a photo turned by its
+    /// camera, one with another after it (as phones keep a second picture in a photo), a TIFF of several
+    /// pages, a GIF whose first picture is a part of it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn good_files_with_a_turn_or_several_pictures_go_to_the_systems_reader() {
+        let taken = |path: &Path| super::system_need(path, &Bounds::default()).unwrap_or_else(|e| panic!("{e}"));
+        let opens = |path: &Path, size: (u32, u32)| {
+            taken(path);
+            let picture = load_picture(path).unwrap();
+            assert_eq!((picture.width(), picture.height()), size, "{}", path.display());
+        };
+        let turned = temp("two-ways-turned.jpg");
+        write_jpeg(&turned, 40, 20, 6);
+        opens(&turned, (20, 40));
+        // A photo with a larger one after it, and the list of both that such files have.
+        let (first, second) = (temp("two-ways-first.jpg"), temp("two-ways-second.jpg"));
+        write_jpeg(&first, 40, 20, 6);
+        write_jpeg(&second, 400, 200, 1);
+        let (first, second) = (std::fs::read(first).unwrap(), std::fs::read(second).unwrap());
+        let mut list = b"MPF\0MM\0*\0\0\0\x08\0\x03".to_vec();
+        list.extend(b"\xB0\0\0\x07\0\0\0\x040100\xB0\x01\0\x04\0\0\0\x01\0\0\0\x02");
+        list.extend(b"\xB0\x02\0\x07\0\0\0\x20\0\0\0\x32\0\0\0\0");
+        let main = (first.len() + 4 + list.len() + 32) as u32;
+        // (Where the second is, is counted from the list's own start, ten bytes into the file.)
+        for (kind, length, at) in [(0x0003_0000_u32, main, 0), (0, second.len() as u32, main - 10)] {
+            list.extend([kind, length, at, 0].iter().flat_map(|value| value.to_be_bytes()));
+        }
+        let mut both = first[..2].to_vec();
+        both.extend([0xFF, 0xE2]);
+        both.extend((list.len() as u16 + 2).to_be_bytes());
+        both.extend(list);
+        both.extend(&first[2..]);
+        assert_eq!(both.len() as u32, main);
+        both.extend(second);
+        let path = temp("two-ways-both.jpg");
+        std::fs::write(&path, both).unwrap();
+        opens(&path, (20, 40));
+        // Two pages, grey, the second larger.
+        let mut tiff = b"II*\0\x08\0\0\0".to_vec();
+        for (width, height, last) in [(30_u32, 10_u32, false), (300, 100, true)] {
+            let pixels = tiff.len() as u32 + 2 + 12 * 7 + 4;
+            let grey = width * height;
+            tiff.extend(7_u16.to_le_bytes());
+            for (tag, value) in
+                [(256_u16, width), (257, height), (258, 8), (262, 1), (273, pixels), (278, height), (279, grey)]
+            {
+                tiff.extend(tag.to_le_bytes());
+                tiff.extend(4_u16.to_le_bytes());
+                tiff.extend(1_u32.to_le_bytes());
+                tiff.extend(value.to_le_bytes());
+            }
+            tiff.extend(if last { 0 } else { pixels + grey }.to_le_bytes());
+            tiff.extend(std::iter::repeat_n(120, grey as usize));
+        }
+        let path = temp("two-ways-pages.tiff");
+        std::fs::write(&path, tiff).unwrap();
+        opens(&path, (30, 10));
+        // Forty by thirty, its first picture ten by ten.
+        let part = image::RgbaImage::from_pixel(10, 10, image::Rgba([200, 30, 30, 255]));
+        let mut gif = Vec::new();
+        image::codecs::gif::GifEncoder::new(&mut gif).encode_frame(image::Frame::new(part)).unwrap();
+        gif[6..10].copy_from_slice(&[40, 0, 30, 0]);
+        let path = temp("two-ways-part.gif");
+        std::fs::write(&path, gif).unwrap();
+        taken(&path);
+        load_picture(&path).unwrap();
+        // One of the photos of several pictures that come with a Mac, where there is one.
+        let shipped = std::fs::read_dir("/System/Library/Desktop Pictures").into_iter().flatten().flatten();
+        if let Some(path) = shipped.map(|file| file.path()).find(|path| extension(path) == "heic") {
+            taken(&path);
+            read_picture(&path, 640, false, &Wanted::default()).unwrap();
+        }
+    }
+
     #[test]
     fn a_picture_is_turned_the_way_the_camera_held_it() {
         let path = temp("turned.jpg");
@@ -2362,8 +2586,8 @@ mod tests {
         assert!((16_320 * 12_240..210_000_000).contains(&most("/library/Media/Uploads/a.jpg")));
         assert_eq!(most("/library/Media/a.jpg"), picture_reading::MOST_PIXELS);
         assert_eq!(bounds_of(Path::new("/a.jpg"), None).pixels, picture_reading::MOST_PIXELS);
-        let refused =
-            picture_reading::system_need_for(20_000, 12_000, &bounds_of(&uploads.join("a.tif"), Some(uploads)));
+        let sent = bounds_of(&uploads.join("a.tif"), Some(uploads));
+        let refused = picture_reading::system_need_for((20_000, 12_000), None, 4, &sent);
         let said = refused.unwrap_err().said("a.tif");
         assert!(said.contains("sent from a page") && said.contains("200 million"), "{said}");
     }
@@ -2412,7 +2636,7 @@ mod tests {
         // A PNG's start and one byte of its pixels: 60000 by 50000, one byte a pixel.
         let start =
             b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\xea\x60\0\0\xc3\x50\x08\0\0\0\0\xfb\xe6\x51\x7c\0\0\0\x01IDAT\x78";
-        let path = temp("huge.png");
+        let path = temp("huge-other.png");
         std::fs::write(&path, start).unwrap();
         let said = decode_here(&path, SMALL_SIDE).unwrap_err();
         assert!(said.contains("too large") && said.contains("60000 × 50000"), "{said}");

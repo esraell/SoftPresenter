@@ -125,9 +125,9 @@ pub(crate) enum Change {
     /// A bin item's look.
     Look {
         at: usize,
-        fit: ImageFit,
+        /// `None` with no `scaling=`: it stays as it is, chosen or not.
+        fit: Option<ImageFit>,
         looping: bool,
-        said: String,
     },
     /// A bin item moved, to the slot the bin's move takes (`MediaRequest::Move`).
     MoveInBin {
@@ -1174,40 +1174,37 @@ fn look_plan(seen: &Seen, words: &[String]) -> Result<Planned, String> {
     }
     let at = find_media(seen.bin, &name.iter().map(|w| w.as_str()).collect::<Vec<_>>().join(" "))?;
     let item = &seen.bin[at];
-    let (mut fit, mut looping) = (item.fit, item.looping);
+    let (mut fit, mut looping) = (None, item.looping);
     let video = crate::media::is_video(&item.path);
     for setting in &settings {
         let (key, value) = setting.split_once('=').unwrap_or_default();
         match key.to_lowercase().as_str() {
             "scaling" | "fit" => {
-                fit = match value.to_lowercase().as_str() {
+                fit = Some(match value.to_lowercase().as_str() {
                     "fit" => ImageFit::Fit,
                     "fill" => ImageFit::Fill,
                     "stretch" => ImageFit::Stretch,
                     other => return Err(format!("scaling is fit, fill or stretch, not {other}.")),
-                }
+                })
             }
             "loop" if !video => return Err(format!("{} is a picture: loop is for videos.", item.name)),
             "loop" => looping = crate::show_cli::on_off(Some(&value.to_owned()))?,
             other => return Err(format!("{other} isn't a media setting: scaling, loop.")),
         }
     }
-    let (scaling, word) = match fit {
-        ImageFit::Fit => ("fitted inside the screen", "fit"),
-        ImageFit::Fill => ("filling the screen", "fill"),
-        ImageFit::Stretch => ("stretched to the screen", "stretch"),
-    };
-    let said = if video {
-        format!("{}: {scaling}, {}.", item.name, if looping { "looping" } else { "not looping" })
-    } else {
-        format!("{}: {scaling}.", item.name)
-    };
-    let mut set = vec![format!("scaling={word}")];
+    // (Nothing for a new video whose size isn't known yet: that chooses it.)
+    let known = fit.or_else(|| (!video || !item.fit_by_shape).then_some(item.fit));
+    let word = known.map(|fit| match fit {
+        ImageFit::Fit => "fit",
+        ImageFit::Fill => "fill",
+        ImageFit::Stretch => "stretch",
+    });
+    let mut set: Vec<String> = word.map(|word| format!("scaling={word}")).into_iter().collect();
     if video {
         set.push(format!("loop={}", if looping { "on" } else { "off" }));
     }
     Ok(planned(
-        Change::Look { at, fit, looping, said },
+        Change::Look { at, fit, looping },
         Against::Bin(seen.bin.to_vec()),
         tf(
             "control.plan.media.look",
@@ -1652,13 +1649,30 @@ impl crate::App {
                     Reply::done(said)
                 })
             }
-            Change::Look { at, fit, looping, said } => {
+            Change::Look { at, fit, looping } => {
                 let changes = self.show.set_media_look(at, fit, looping);
                 if changes.media {
                     self.refresh_output();
                 }
                 self.save_media_list();
-                Ok(Reply::done(said))
+                let item = &self.show.media()[at];
+                let video = crate::media::is_video(&item.path);
+                let scaling = match item.fit {
+                    _ if video && item.fit_by_shape && self.fits_before.contains(&item.id) => {
+                        "filling the screen, or whole if a phone filmed it upright (its size isn't known yet)"
+                    }
+                    _ if video && item.fit_by_shape => {
+                        "shown whole if it is taller than it is wide, else filling the screen (its size isn't known yet)"
+                    }
+                    ImageFit::Fit => "fitted inside the screen",
+                    ImageFit::Fill => "filling the screen",
+                    ImageFit::Stretch => "stretched to the screen",
+                };
+                if !video {
+                    return Ok(Reply::done(format!("{}: {scaling}.", item.name)));
+                }
+                let loops = if looping { "looping" } else { "not looping" };
+                Ok(Reply::done(format!("{}: {scaling}, {loops}.", item.name)))
             }
             Change::MoveInBin { at, slot, id, name } => {
                 self.with_state(|state| state.media_request = Some(MediaRequest::Move(vec![at], slot)));

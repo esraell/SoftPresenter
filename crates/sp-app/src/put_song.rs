@@ -56,8 +56,12 @@ impl SongShow {
         self.show.add_media(item)
     }
 
-    pub(crate) fn set_media_look(&mut self, index: usize, fit: ImageFit, looping: bool) -> Changes {
+    pub(crate) fn set_media_look(&mut self, index: usize, fit: Option<ImageFit>, looping: bool) -> Changes {
         self.show.set_media_look(index, fit, looping)
+    }
+
+    pub(crate) fn fit_media_by_shape(&mut self, id: Uuid, size: (u32, u32)) -> Option<Changes> {
+        self.show.fit_media_by_shape(id, size)
     }
 
     pub(crate) fn set_media_ndi_source(&mut self, index: usize, source: String, name: String) -> Changes {

@@ -3626,7 +3626,8 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 .ph-live .ph-layers { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   body.ph2 .ph-live .ph-layers .layer { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 12px; min-height: 52px; height: auto; padding: 4px 6px 4px 14px; border-radius: 12px; text-align: left; }
   body.ph2 .ph-live .ph-layers .layer .nm { flex: 1 1 auto; font: 600 16px/1.15 var(--font); letter-spacing: 0; text-transform: none; }
-  body.ph2 .ph-live .ph-layers .layer .ph-act { flex: none; display: grid; place-items: center; height: 44px; padding: 0 12px; border-radius: 10px; background: var(--hot); color: #fff; font: 700 14px/1 var(--font); letter-spacing: 0; text-transform: none; }
+  body.ph2 .ph-live .ph-layers .layer .ph-act { flex: none; display: grid; place-items: center; height: 44px; padding: 0 12px; border: 0; border-radius: 10px; background: var(--hot); color: #fff; font: 700 14px/1 var(--font); letter-spacing: 0; text-transform: none; }
+  body.ph2 .ph-live .ph-layers .layer:active { transform: none; }      /* only its Clear key is pressed, not the row */
   body.ph2 .ph-live .ph-layers .layer:not(.on) .led, body.ph2 .ph-live .ph-layers .layer:not(.on) .ph-act { opacity: .55; }      /* the name stays easy to read */
   body.ph2 .ph-live .ph-layers .layer:not(.on) .nm { color: var(--dim); opacity: 1; }
   body.ph2 .ph-live .ph-layers .layer:not(.on) .ph-act { background: var(--key-edge, #333); color: var(--dim); }

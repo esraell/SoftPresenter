@@ -931,6 +931,16 @@ and the window shows nothing for it, so a page shouldn't either. Every command g
 seconds ("SoftPresenter did not answer in time." otherwise). A command the app gets to only after
 that is not carried out any more.
 
+**A picture still being read.** A page isn't kept waiting for it: a command that shows one
+(`["media", "show", "<item id>"]`, or Next onto a picture) is answered at once, with `ok: true`
+and `data` `{"media": "being_read"}`. The picture goes on the screens as soon as it has been read;
+until then it is `coming` in the `media` part. If it can't be read, the notices say so.
+
+**Jobs.** What takes long goes on in the background, and its reply gives a `job` number;
+`["job", "3"]` asks how it went. Only a job that a page or a signed-in device started says more than
+`done` and whether it went well (`ok`): the words of one started at the computer, or by an AI
+assistant, may name the computer's files and folders.
+
 **Say when it was pressed.** A phone whose Wi-Fi goes silent keeps what is pressed meanwhile, and
 delivers all of it once the Wi-Fi is back, up to a minute later. So a command that changes
 something should carry `sent`, the time of the press on **the computer's** clock, in whole
@@ -1533,7 +1543,7 @@ ticks (`timers`, `audio`, `token`), plus:
               "id": "<song id>", "number": 4, "playlist": "Sunday", "item": 3},
      "next_slide": 3, "words_hidden": false,
      "picked": {"song": "River Song", "slide": 4, "slides": 6, "kind": "song", "id": "<song id>"},
-     "media": "Waves.mp4", "media_ndi_source": null,
+     "media": "Waves.mp4", "media_coming": "Harbour.png", "media_ndi_source": null,
      "backdrop": {"name": "Backdrop", "missing": false},
      "video": {"end_action": "stop", "starts_at": 0, "ends_at": 30, "volume": 100},
      "message": "Welcome", "props": ["Logo"],
@@ -1574,6 +1584,9 @@ window calls it otherwise, `main_theme_label` ([built-in names](#built-in-names)
 `live.playlist` (the playlist in front) carries the same `name`, `built_in` and `label` as the
 `playlist` part.
 
+- `media_coming` is the name of what has been asked for on the media layer and isn't on the screens
+  yet: a picture still being read, or a video that hasn't given its first picture. It is there only
+  while there is one. The `media` part has its `id` too, in `coming`.
 - `next` is what Next does now, for a page's Next key. It is for a page with nothing lined up:
   `next --aim` the item on screen (`live_item`), or a bare `next` when `live_item` is null. The
   same for every page; for a page with another item opened, that item is what its Next starts.
@@ -1695,9 +1708,9 @@ only: a source's name never becomes a path, and no picture of it is sent.
      "media_playlist": {"id", "name", "step", "since", "advance_at"},
      "announcements": {"words", "step", "item", "since", "on_slide_screens"}}
 
-`coming` is what is to go up and isn't there yet, null when nothing is: a picture asked for that
-is still being read (`showing` stays up until then), or the video in `showing` before its first
-picture.
+`coming` is what has been asked for and isn't on the screens yet: a picture still being read, or a
+video that hasn't given its first picture (`showing` names that video already). The screens keep
+what they show until it comes. It is `null` when nothing is waited for.
 
 `advance_at` is the app's time in Unix milliseconds when the playing media playlist expects
 to advance. It is null while the current item has no countdown.

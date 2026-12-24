@@ -704,8 +704,7 @@ impl App {
             }
             let mut name = entry.name.clone();
             name.retain(|c| !c.is_control());
-            let mut item = MediaItem::new(name, path);
-            item.fit = entry.fit;
+            let mut item = MediaItem::new(name, path).with_fit(entry.fit);
             item.looping = entry.looping;
             let new = item.id;
             if !media::is_video(&item.path) {

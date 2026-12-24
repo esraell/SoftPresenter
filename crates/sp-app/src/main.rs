@@ -154,6 +154,8 @@ mod stage_editor;
 mod stall;
 mod start_at_login;
 mod starting;
+#[cfg(unix)]
+mod stop_signal;
 mod streamdeck;
 mod studio;
 mod studio_cards;
@@ -1319,6 +1321,9 @@ enum AppEvent {
     UpdateChecked,
     /// An updater got further with a newer version: the Updates row shows something else.
     UpdateStepped,
+    /// The system told the app to stop (see `stop_signal`).
+    #[cfg(unix)]
+    Stop,
     /// A fetch of the videos' FFmpeg began or ended (see `ffmpeg_fetch`).
     FfmpegFetch,
     /// NDI that the app fetched by itself was downloaded or installed (see `ndi_download`).
@@ -1385,6 +1390,8 @@ impl AppEvent {
             AppEvent::Outputs => "Outputs",
             AppEvent::Dialog(_) => "Dialog",
             AppEvent::FilesDropped => "FilesDropped",
+            #[cfg(unix)]
+            AppEvent::Stop => "Stop",
             #[cfg(target_os = "linux")]
             AppEvent::FilesDragged(_) => "FilesDragged",
         }
@@ -2250,9 +2257,34 @@ fn already_here(
         .or_else(|| ids.contains(&song.id).then(|| songs.iter().position(|s| s.id == song.id)).flatten())
 }
 
+/// Whether a song's file is one of the library's own, in its Songs folder.
+fn in_songs_folder(path: &std::path::Path) -> bool {
+    bible_store::data_dir().is_some_and(|dir| path.starts_with(dir.join("Songs")))
+}
+
+/// What is said, in the notices and the log, of the pictures and videos a song from a file by
+/// itself names that aren't on this computer ([`pack::hold_song_files`]), if there are any.
+fn song_files_left_out(title: &str, left_out: &[pack::LeftOut]) -> Option<String> {
+    let mut seen = std::collections::HashSet::new();
+    let names = left_out.iter().map(|out| &out.name).filter(|name| seen.insert(*name));
+    let names: Vec<String> = names.cloned().collect();
+    if names.is_empty() {
+        return None;
+    }
+    applog::event("songs", &format!("{title}: {} pictures or videos not on this computer", names.len()));
+    Some(crate::i18n::tf(
+        "notices.pro.missing",
+        "{title}: not on this computer: {list}.",
+        &[("title", title), ("list", &pro_media::named(&names))],
+    ))
+}
+
 /// What an import did.
 #[derive(Default)]
 struct Imported {
+    /// What the bin and the songs showed as the first song that needed it was held
+    /// ([`App::hold_song_files`]).
+    known: Option<pack::Known>,
     /// The titles of the songs imported.
     titles: Vec<String>,
     as_written: Vec<load::WrittenVersion>,
@@ -4906,6 +4938,13 @@ struct App {
     look_again: bool,
     /// The media bin items a followed folder brought in (not added by hand).
     followed_items: std::collections::HashSet<Uuid>,
+    /// The videos from before 1.0.2 whose scaling is still to be looked at (`media::from_before`), and
+    /// those whose scaling was decided or chosen, as last saved.
+    fits_before: std::collections::HashSet<Uuid>,
+    fits_settled: std::collections::HashSet<Uuid>,
+    /// Those of the media list last handed to the library's writer, with its save's number: kept once
+    /// the list is written.
+    fits_handed: Option<(u64, std::collections::HashSet<Uuid>)>,
     /// What the media layer, and the Announcements layer, playing from a followed folder
     /// remember between looks (see `followed`).
     following: [followed::Following; 2],
@@ -4933,6 +4972,9 @@ struct App {
     /// The library's song files the start couldn't read, handed to the window's state (which
     /// lists them, "can't be read") and told in the notices once it is made.
     unreadable_songs: Vec<load::Unreadable>,
+    /// The song files opened with the app, by title, and the pictures and videos each names that
+    /// aren't on this computer, told in the notices once the window is made.
+    songs_left_out: Vec<(String, Vec<pack::LeftOut>)>,
     /// A look for the media bin's missing files under way, on a thread of its own, and when the
     /// last began (`tick_missing_media`).
     missing_look: Option<std::sync::mpsc::Receiver<Vec<Uuid>>>,
@@ -5000,6 +5042,8 @@ struct App {
     /// How many starts in a row before this one ended before the window was up
     /// (`applog::last_run`): said as this one starts (`unfinished_start`).
     unfinished_starts: u32,
+    /// What the last run couldn't save as it ended (`applog::last_run::not_saved`), until it is said.
+    lost_last_time: Vec<String>,
     /// This start tries software graphics, because of those (`unfinished_start::tries_software`).
     software_first: bool,
     /// The start opened the home window: a problem the window system has after that isn't a
@@ -6120,7 +6164,8 @@ impl App {
     /// An NDI source asked for while the app makes NDI ready by itself is kept instead, and shown
     /// once NDI is ready (`ndi_show_kept`); a later Show on the Media layer, or a clear of it, lets
     /// it go. So is a picture still being read (`HomeState::asked_picture`), which is read next: what
-    /// is live stays live until it is there, and if it can't be read.
+    /// is live stays live until it is there, and if it can't be read. And so is a video only just added,
+    /// which may be one that is still being copied: opened, it would take what is live off for nothing.
     fn without_unavailable_media(&mut self, commands: Vec<Command>) -> Vec<Command> {
         let Some(running) = self.running.as_mut() else { return commands };
         let mut asked = running.home_state.asked_picture.take();
@@ -6163,7 +6208,7 @@ impl App {
                     return false;
                 }
                 let unread = item.ndi.is_none()
-                    && !media::is_video(&item.path)
+                    && (!media::is_video(&item.path) || self.added_by_hand.contains(&item.id))
                     && self.bin_pictures.small(item.id).is_none()
                     && (self.bin_pictures.reading(item.id) || self.bin_pictures.short(item.id).is_some());
                 if unread && live != Some(*at) {
@@ -6274,6 +6319,7 @@ impl App {
         let asked = asked.clone();
         let Some(at) = self.asked_picture_at() else { return };
         let name = self.show.media()[at].name.clone();
+        let video = media::is_video(&self.show.media()[at].path);
         let limit = asked.wait.limit();
         let seconds = limit.as_secs_f64().round().max(1.0) as u64;
         applog::event("media", &format!("{name} is still being read after {seconds} s"));
@@ -6285,7 +6331,7 @@ impl App {
         });
         let Some(running) = self.running.as_mut() else { return };
         let Some((playlist, place, item)) = next else {
-            let text = video_wait::not_read(&name, limit);
+            let text = video_wait::not_read(&name, limit, video);
             running.home_state.notices.trouble(text.clone());
             if let Some(asked) = running.home_state.asked_picture.as_mut() {
                 asked.wait.notice = Some(text);
@@ -6298,17 +6344,9 @@ impl App {
             return;
         };
         let list = running.home_state.media_playlists.iter().find(|list| list.id == playlist);
-        let why = crate::i18n::tn(
-            "notices.media.picture_not_read_skipped",
-            seconds,
-            "this picture is still being read after {n} second, so the media playlist \u{201c}{playlist}\u{201d} \
-             goes on to its next item.",
-            "this picture is still being read after {n} seconds, so the media playlist \u{201c}{playlist}\u{201d} \
-             goes on to its next item.",
-            &[("playlist", list.map_or("", |list| list.name.as_str()))],
-        );
+        let playlist_name = list.map_or("", |list| list.name.as_str());
+        let text = video_wait::not_read_skipped(&name, limit, video, playlist_name);
         // Said once, however many rounds it takes.
-        let text = format!("{name}: {why}");
         running.home_state.notices.lasting_trouble(text.clone());
         running.home_window.request_redraw();
         for held in &mut self.held_adding {
@@ -6383,7 +6421,10 @@ impl App {
             running.home_window.request_redraw();
         }
         if let Some(at) = at {
-            if read {
+            // A video that plays goes up without its still, which couldn't be read.
+            let item = &self.show.media()[at];
+            let shows = read || (media::is_video(&item.path) && media_refusal(&running.home_state, item).is_none());
+            if shows {
                 self.apply(vec![Command::ShowMedia(at)]);
                 // In a media playlist its time counts from now.
                 if let Some(cycle) = self.media_cycle.as_mut().filter(|cycle| cycle.shown == at) {
@@ -6415,6 +6456,7 @@ impl App {
             Some(media::Unavailable::Unreadable) => {
                 !media::is_video(&item.path) && !self.came_with_songs.contains(&item.id)
             }
+            Some(media::Unavailable::Copying) => false,
             why => why.is_some(),
         });
         let told = media::unavailable_told(count.count());
@@ -8606,18 +8648,21 @@ impl App {
 
     /// Tells the operator, once for each file while the app runs, that this computer doesn't keep up
     /// with a video on the screens.
-    fn say_video_behind(&mut self, path: &std::path::Path, (shown, fps): (f64, f64), easier: sp_video::Easier) {
+    fn say_video_behind(&mut self, path: &std::path::Path, how: sp_video::Behind, easier: sp_video::Easier) {
         self.media_check.played(path, true);
         if !self.videos_behind.insert(path.to_owned()) {
             return;
         }
         let name = file_name(path);
-        applog::event(
-            "video",
-            &format!(
-                "{name}: the screens fell behind it for 20 s: {shown:.1} pictures shown a second, {fps:.1} expected"
-            ),
-        );
+        let how = match how {
+            sp_video::Behind::FewPictures { shown, fps } => {
+                format!("the screens fell behind it for 20 s: {shown:.1} pictures shown a second, {fps:.1} expected")
+            }
+            sp_video::Behind::ItsTime(by) => {
+                format!("its pictures came more than 3 s after their times for 10 s, {by:.1} s at the end")
+            }
+        };
+        applog::event("video", &format!("{name}: {how}"));
         let text = video_wait::behind(&name, easier);
         if let Some(running) = self.running.as_mut() {
             running.home_state.notices.trouble(text);
@@ -8630,6 +8675,7 @@ impl App {
         // The player first: one the system's player was opening may have opened just now (see
         // `sp_video::Player::tick`), which the wait below then sees at once.
         let ticked = self.video.as_mut().map(|(_, player)| player.tick());
+        let fitted = self.fit_playing_video();
         // The screens kept what they showed while the video opened: its first picture has
         // come (or it is known that none will), or it has been too long, so they are told of
         // it now, and the video that played on meanwhile is let go.
@@ -8639,7 +8685,7 @@ impl App {
         // (`tick_media_cycle`, straight after): the screens go there, not to its still first.
         let goes_on =
             change == video_wait::Change::GaveUp && self.playlist_goes_on_from_video(followed::OnLayer::Media, true);
-        if kept && !goes_on && (change != video_wait::Change::Nothing || self.video_wait.is_none()) {
+        if fitted || kept && !goes_on && (change != video_wait::Change::Nothing || self.video_wait.is_none()) {
             self.refresh_output();
         }
         // Looked at again by the end of the wait at the latest; once it is over with no picture
@@ -8658,14 +8704,14 @@ impl App {
         while let Some(note) = player.take_note() {
             applog::event("video", &note);
         }
-        let behind = player.take_behind().map(|pace| (player.path().to_owned(), pace, player.easier_copy()));
+        let behind = player.take_behind().map(|how| (player.path().to_owned(), how, player.easier_copy()));
         if player.take_kept_up() {
             self.media_check.played(player.path(), false);
         }
         let handed = player.take_handed_over();
         let id = *id;
-        if let Some((path, pace, easier)) = behind {
-            self.say_video_behind(&path, pace, easier);
+        if let Some((path, how, easier)) = behind {
+            self.say_video_behind(&path, how, easier);
         }
         match handed {
             Some(Ok(path)) => {
@@ -10160,6 +10206,7 @@ impl App {
         // that leaves by itself is taken off on a pass nothing else stirred.
         self.remote.stir();
         self.sync_video();
+        self.fit_playing_video();
         // Whether the screens still keep what they showed for the video's first picture.
         self.look_at_first_picture();
         self.sync_slide_video();
@@ -11037,6 +11084,18 @@ impl App {
             if self.video_plays(*id) {
                 continue;
             }
+            // What is the matter with a video that is there, its
+            // check says. (One a page sent is refused: see `take_media_read`.)
+            let there = !gone && !self.upload_waits(*id);
+            let video = self.show.media().iter().find(|item| item.id == *id && there && media::is_video(&item.path));
+            // One known to play goes up without its still: whoever asked for it isn't told that it can't.
+            let plays = |item: &MediaItem| {
+                self.running.as_ref().is_some_and(|running| running.home_state.files.plays(&item.path))
+            };
+            if video.is_some_and(plays) {
+                continue;
+            }
+            let problem = &video.map_or_else(|| problem.clone(), |item| media_check::still_checked(&item.name));
             // (One the bin had that there was no memory for just then is still being read, for a reply.)
             if self.added_by_hand.contains(id) || self.bin_pictures.short(*id).is_none() {
                 for held in &mut self.held_adding {
@@ -11074,6 +11133,10 @@ impl App {
         // A media playlist whose picture was refused starts again once every item here has been dealt
         // with: it could otherwise come upon another that was refused too, and put it up without a picture.
         let mut start_again = None;
+        let read: Vec<Uuid> = arrived
+            .iter()
+            .filter_map(|arrived| if let Arrived::Small(id) = arrived { Some(*id) } else { None })
+            .collect();
         for arrived in arrived {
             // A file new to the bin from a followed folder goes in once it has been read; one
             // that can't be read is noted, and tried again only once it changes.
@@ -11198,26 +11261,38 @@ impl App {
                     // it has.
                     if never_read {
                         let why = if gone { media::Unavailable::Missing } else { media::Unavailable::Unreadable };
-                        applog::event("media", &format!("{problem}: kept in the bin, marked {why:?}"));
-                        let item = self.show.media().get(index);
-                        let new = item
+                        let new = self
+                            .show
+                            .media()
+                            .get(index)
                             .zip(self.running.as_mut())
                             .is_some_and(|(item, running)| running.home_state.files.no_picture(&item.path, why));
+                        let item = self.show.media().get(index);
+                        // A video its check has played can be shown without its still: it stays up, and
+                        // its media playlist goes on.
+                        let shows = item
+                            .zip(self.running.as_ref())
+                            .is_some_and(|(item, running)| running.home_state.files.unavailable(&item.path).is_none());
+                        if shows {
+                            applog::event("media", "the still of a video that plays couldn't be read: it can be shown");
+                            continue;
+                        }
+                        // A video that is there may only be still on its way: its check says, not this.
+                        if gone || !checked {
+                            applog::event("media", &format!("{problem}: kept in the bin, marked {why:?}"));
+                        } else if let Some(item) = item {
+                            let name = file_name(&item.path);
+                            applog::event(
+                                "media",
+                                &format!("{name}: kept in the bin, with no picture until it is checked"),
+                            );
+                        }
                         if new
                             && !gone
                             && self.came_with_songs.contains(&id)
                             && let Some(item) = self.show.media().get(index)
                         {
                             self.unread_with_songs.push(item.name.clone());
-                        }
-                        // A video its check has played can be shown without its still: it stays up, and
-                        // its media playlist goes on.
-                        let shows = self.running.as_ref().is_some_and(|running| {
-                            let item = self.show.media().get(index);
-                            item.is_some_and(|item| running.home_state.files.unavailable(&item.path).is_none())
-                        });
-                        if shows {
-                            continue;
                         }
                         // On screen already (asked for before its file was found to be missing,
                         // at the start): taken off, as the item leaving the bin took it off. Another
@@ -11229,6 +11304,20 @@ impl App {
                     }
                 }
             }
+        }
+        // A video's still has the shape the video is shown in. (One from a followed folder is in the bin now.)
+        let mut settled = false;
+        for id in read {
+            if let Some(size) = self.bin_pictures.small(id).map(|still| (still.width(), still.height()))
+                && let Some(changed) = self.fit_new_video(id, size, self.bin_pictures.stored(id))
+            {
+                refresh |= changed;
+                settled = true;
+            }
+        }
+        if settled {
+            self.save_media_list();
+            self.remote_bin_changed();
         }
         if let Some(playlist) = start_again {
             // Not over a picture the operator has asked for since, still being read: the playlist stops,
@@ -11265,6 +11354,46 @@ impl App {
         } else if preview {
             self.refresh_preview(false);
         }
+    }
+
+    /// A new video's size is known, from its still or its player, whichever says it first: its fit is
+    /// chosen (`Show::fit_media_by_shape`). One from before 1.0.2 (`fits_before`) keeps what it has,
+    /// unless it was filmed upright, which 1.0.1 squashed or laid on its side (`media::squashed_upright`).
+    /// Whether that changes what is on the Media layer; `None` when its fit was chosen already, or can't
+    /// be yet. The caller saves the list.
+    fn fit_new_video(&mut self, id: Uuid, size: (u32, u32), stored: Option<(u32, u32)>) -> Option<bool> {
+        let waits = |item: &MediaItem| item.id == id && item.fit_by_shape && media::is_video(&item.path);
+        let index = self.show.media().iter().position(waits)?;
+        let (fit, looping) = (self.show.media()[index].fit, self.show.media()[index].looping);
+        // (One whose stored size couldn't be read stays undecided, and is tried again.)
+        let keeps = self.fits_before.contains(&id) && !media::squashed_upright(size, stored)?;
+        self.fits_before.remove(&id);
+        let changes = if keeps {
+            self.show.set_media_look(index, Some(fit), looping)
+        } else {
+            self.show.fit_media_by_shape(id, size)?
+        };
+        let item = &self.show.media()[index];
+        if item.fit != fit {
+            applog::event("media", &format!("{} is taller than it is wide: shown whole", file_name(&item.path)));
+            self.forget_thumbs_showing(id);
+        }
+        Some(changes.media)
+    }
+
+    /// The same for the video playing on the Media layer, which says its size before its first picture is
+    /// on the screens: it doesn't change shape there.
+    fn fit_playing_video(&mut self) -> bool {
+        let Some((id, player)) = self.video.as_ref() else { return false };
+        let live = self.show.live_media().and_then(|at| self.show.media().get(at));
+        if !live.is_some_and(|item| item.id == *id && item.fit_by_shape) {
+            return false;
+        }
+        let (id, size, stored) = (*id, player.shown_size(), player.stored_size());
+        let Some(changed) = size.and_then(|size| self.fit_new_video(id, size, stored)) else { return false };
+        self.save_media_list();
+        self.remote_bin_changed();
+        changed
     }
 
     /// Tells the window how long a media bin item is (`None` for a picture, or a video whose
@@ -11527,7 +11656,8 @@ impl App {
         self.forget_skipped_gone();
         match self.media_list_save() {
             Ok(save) => {
-                self.writer.write(save);
+                let seq = self.writer.write(save);
+                self.note_settled_fits(seq);
             }
             Err(problem) => {
                 if let Some(running) = self.running.as_mut() {
@@ -11540,7 +11670,45 @@ impl App {
     /// The media bin's file and what goes in it now, for the library's writer.
     fn media_list_save(&self) -> Result<writer::Save, String> {
         let playlists = self.running.as_ref().map(|r| r.home_state.media_playlists.clone()).unwrap_or_default();
-        media::list_to_save(&media::List::from_bin(self.show.media(), playlists, &self.followed_items))
+        media::list_to_save(&self.media_list(playlists))
+    }
+
+    /// The media bin as its file has it. A video from before 1.0.2 whose size isn't known yet stays one.
+    fn media_list(&self, playlists: Vec<media::Playlist>) -> media::List {
+        let mut list = media::List::from_bin(self.show.media(), playlists, &self.followed_items);
+        for entry in &mut list.entries {
+            if entry.fit_by_shape == Some(true) && self.fits_before.contains(&entry.id) {
+                entry.fit_by_shape = None;
+            }
+        }
+        list
+    }
+
+    /// The media list was handed over to be written, as save `seq`: which videos' scaling is decided or
+    /// chosen in it is kept once it is written, never before (`save_settled_fits`).
+    fn note_settled_fits(&mut self, seq: u64) {
+        self.fits_handed = Some((seq, media::settled_in(&self.media_list(Vec::new()))));
+    }
+
+    /// The media list is written: which videos' scaling was decided or chosen in it is kept, when that
+    /// has changed, where a later start goes by it. Kept before the list, one whose list then couldn't be
+    /// written would count as decided with the scaling it had.
+    fn save_settled_fits(&mut self, settled: std::collections::HashSet<Uuid>) {
+        if settled != self.fits_settled
+            && let Some(save) = media::settled_to_save(&settled)
+        {
+            self.writer.write(save);
+            self.fits_settled = settled;
+        }
+    }
+
+    /// Waits for everything handed to the library's writer and takes in how it went: twice, as the media
+    /// list written has one more file written after it (`save_settled_fits`).
+    fn wait_for_saves(&mut self) {
+        for _ in 0..2 {
+            self.writer.drain();
+            self.finish_saves();
+        }
     }
 
     /// Undoes the last change made to a song in the Service view, or redoes the last one undone.
@@ -12063,7 +12231,7 @@ impl App {
                 applog::event("media", &format!("added {} to a song as a slide", item.path.display()));
             }
             MediaRequest::Look(index, fit, looping) => {
-                let changes = self.show.set_media_look(index, fit, looping);
+                let changes = self.show.set_media_look(index, Some(fit), looping);
                 if changes.media {
                     self.refresh_output();
                 }
@@ -12269,6 +12437,9 @@ impl App {
                         {
                             self.playlists_handed = Some((seq, running.home_state.services.for_log()));
                         }
+                        if kind == writer::Kind::MediaList {
+                            self.note_settled_fits(seq);
+                        }
                     }
                 }
                 _ => {
@@ -12297,8 +12468,8 @@ impl App {
         }
     }
 
-    /// The save of a settings file, the playlists, the libraries, the media bin or the note of
-    /// the theme in use, made from what the app has now (`None` for a song or theme, or with no
+    /// The save of a settings file, the playlists, the libraries, the media bin, which videos' scaling
+    /// was decided or the note of the theme in use, made from what the app has now (`None` for a song or theme, or with no
     /// window yet): for one tried again after a failed save, or kept in "Not saved" at quit.
     fn current_save(&self, kind: writer::Kind) -> Option<Result<writer::Save, String>> {
         use whole_file::What;
@@ -12311,6 +12482,7 @@ impl App {
             Kind::Playlists | Kind::Settings(What::Playlists) => service::to_save(&state.services),
             Kind::Libraries | Kind::Settings(What::Libraries) => libraries::to_save(&state.libraries),
             Kind::MediaList | Kind::Settings(What::MediaList) => self.media_list_save(),
+            Kind::MediaScaling => Ok(media::settled_to_save(&self.fits_settled)?),
             Kind::ThemesInUse => Ok(theme_store::in_use_to_save(&self.theme, &self.themes)?),
             Kind::Settings(What::Screens) => screens::to_save(&state.screens),
             Kind::Settings(What::Settings) => service::prefs_to_save(&state.prefs()),
@@ -12363,7 +12535,10 @@ impl App {
                     file_name(&kept)
                 ),
             ),
-            Err(e) => applog::problem("saving", &format!("{title}: changes not saved ({e})")),
+            Err(e) => {
+                applog::last_run::not_saved(&title);
+                applog::problem("saving", &format!("{title}: changes not saved ({e})"));
+            }
         }
     }
 
@@ -12450,6 +12625,9 @@ impl App {
                     if let Some((_, said)) = self.playlists_handed.take_if(|(handed, _)| *handed == seq) {
                         applog::event("saving", &format!("playlists written: {said}"));
                         self.timelychurch.playlists_written();
+                    }
+                    if let Some((_, settled)) = self.fits_handed.take_if(|(handed, _)| *handed == seq) {
+                        self.save_settled_fits(settled);
                     }
                     // Saved at last, after saves of it failed: said, as their failure was.
                     if let Some(tries) = self.retries.done(&path) {
@@ -12776,6 +12954,7 @@ impl App {
         {
             running.home_state.keeps_open_words(index, now, &song)?;
         }
+        let left_out = self.hold_opened_song(index, &target, &mut song);
         let mine = self.show.presentations().get(index).filter(|mine| ***mine != song);
         let kept = match mine.filter(|_| self.holds_changes(index, &target)) {
             Some(mine) => {
@@ -12795,6 +12974,7 @@ impl App {
         self.retries.done(&target);
         self.stamps.note_as(&target, found);
         let title = self.take_version(index, Arc::new(song), target);
+        self.tell_left_out(&title, &left_out);
         if own {
             self.unsaved.push(index);
             self.unsaved_since.get_or_insert_with(Instant::now);
@@ -13085,7 +13265,10 @@ impl App {
                         file_name(&file)
                     ),
                 ),
-                Err(e) => applog::problem("outside", &format!("{}: changes not saved ({e})", song.title)),
+                Err(e) => {
+                    applog::last_run::not_saved(&song.title);
+                    applog::problem("outside", &format!("{}: changes not saved ({e})", song.title));
+                }
             }
         }
         for index in self.held_themes.clone() {
@@ -13103,7 +13286,10 @@ impl App {
                         file_name(&file)
                     ),
                 ),
-                Err(e) => applog::problem("outside", &format!("the theme {}: changes not saved ({e})", theme.name)),
+                Err(e) => {
+                    applog::last_run::not_saved(&theme.name);
+                    applog::problem("outside", &format!("the theme {}: changes not saved ({e})", theme.name));
+                }
             }
         }
     }
@@ -13852,6 +14038,11 @@ impl App {
         if !load::is_song_file(path) {
             song.id = Uuid::new_v4();
         }
+        // A file that brings no pictures or videos with it shows only those of this computer.
+        let left_out = match from {
+            None | Some(Bring::AsWritten(_)) => self.hold_song_files(&mut song, &mut done.known),
+            Some(Bring::Bundle(..) | Bring::Document(_)) => Vec::new(),
+        };
         // The pictures and videos it shows come into the library, and its slides show them.
         let as_written = match from {
             Some(Bring::Bundle(bringing, read)) => {
@@ -13862,9 +14053,14 @@ impl App {
                 self.bring_document_media(&mut song, shown, brought, done);
                 None
             }
-            Some(Bring::AsWritten(written)) => Some(load::as_imported(*written, path)),
+            Some(Bring::AsWritten(written)) => {
+                let mut written = load::as_imported(*written, path);
+                self.hold_song_files(&mut written, &mut done.known);
+                Some(written)
+            }
             None => None,
         };
+        done.notes.extend(song_files_left_out(&song.title, &left_out));
         done.titles.push(song.title.clone());
         ids.insert(song.id);
         let (index, key) = self.store_song(song);
@@ -13900,6 +14096,52 @@ impl App {
                 state.libraries[at].songs.push(key);
                 state.libraries_changed = true;
             }
+        }
+    }
+
+    /// Holds a song from a file by itself to the pictures and videos of this computer
+    /// ([`pack::hold_song_files`]). Returns the others. `known`, gathered once if it is needed, is
+    /// kept for an import's other songs.
+    fn hold_song_files(
+        &self,
+        song: &mut sp_model::Presentation,
+        known: &mut Option<pack::Known>,
+    ) -> Vec<pack::LeftOut> {
+        pack::hold_song_files(song, |file| {
+            let gather = || {
+                let bin = self.show.media().iter().map(|item| item.path.clone());
+                pack::Known::of(bin, self.show.presentations().iter().map(|song| &**song))
+            };
+            known.get_or_insert_with(gather).has(file)
+        })
+    }
+
+    /// Holds a song read again from its file (`path`) as when it was opened, if it was opened from
+    /// outside the library. Returns what is left out that the app's version (at `index`) hasn't
+    /// left out already, to be told once the song is taken ([`App::tell_left_out`]).
+    fn hold_opened_song(
+        &self,
+        index: usize,
+        path: &std::path::Path,
+        song: &mut sp_model::Presentation,
+    ) -> Vec<pack::LeftOut> {
+        if in_songs_folder(path) {
+            return Vec::new();
+        }
+        let mut left_out = self.hold_song_files(song, &mut None);
+        if let Some(have) = self.show.presentations().get(index).filter(|_| !left_out.is_empty()) {
+            let told: std::collections::HashSet<&str> = pack::files_shown(have).collect();
+            left_out.retain(|out| !told.contains(out.file.as_str()));
+        }
+        left_out
+    }
+
+    /// Tells in the notices what was left out of a song opened from outside the library.
+    fn tell_left_out(&mut self, title: &str, left_out: &[pack::LeftOut]) {
+        if let Some(told) = song_files_left_out(title, left_out)
+            && let Some(running) = self.running.as_mut()
+        {
+            running.home_state.notices.trouble(told);
         }
     }
 
@@ -14019,8 +14261,8 @@ impl App {
             let id = match in_bin.get(&path) {
                 Some(id) => *id,
                 None => {
-                    let mut item = MediaItem::new(found.name.clone(), path.clone());
-                    (item.looping, item.fit) = (found.looping, found.fit);
+                    let mut item = MediaItem::new(found.name.clone(), path.clone()).with_fit(found.fit);
+                    item.looping = found.looping;
                     let id = item.id;
                     self.bin_pictures.read(id, &path);
                     self.bin_pictures.read_length(id, &path);
@@ -18323,6 +18565,7 @@ impl App {
                     id: Uuid::new_v4(),
                     path,
                     fit: sp_model::ImageFit::Fill,
+                    fit_by_shape: Some(true),
                     looping: true,
                     video: Default::default(),
                     followed: false,
@@ -18330,6 +18573,9 @@ impl App {
                 });
             }
         }
+        self.fits_settled = media::load_settled();
+        let before = pictures_to_load.iter().filter(|entry| media::from_before(entry, &self.fits_settled));
+        self.fits_before = before.map(|entry| entry.id).collect();
         let mut seen = std::collections::HashSet::new();
         for entry in &pictures_to_load {
             let path = &entry.path;
@@ -18342,6 +18588,7 @@ impl App {
             self.show.add_media(MediaItem {
                 id: entry.id,
                 fit: entry.fit,
+                fit_by_shape: entry.fit_by_shape == Some(true) || self.fits_before.contains(&entry.id),
                 looping: entry.looping,
                 video: entry.video,
                 sample: entry.sample.clone(),
@@ -18586,8 +18833,7 @@ impl App {
         self.hand_over_all();
         self.say_saving_to_windows();
         self.finish_saves();
-        self.writer.drain();
-        self.finish_saves();
+        self.wait_for_saves();
         self.stop_saying_saving_to_windows();
         applog::event(
             "quit",
@@ -18761,8 +19007,7 @@ impl App {
         self.hand_over_lists(true);
         self.paced.flush(&self.writer);
         self.finish_saves();
-        self.writer.drain();
-        self.finish_saves();
+        self.wait_for_saves();
         // A song the writer refused as it finished (its file changed outside meanwhile) is held
         // only now: it is kept aside too, so no change is lost on the way out.
         self.keep_held_aside();
@@ -18815,6 +19060,18 @@ impl App {
             self.stop_saying_saving_to_windows();
         }
         sp_winapi::session_end_done();
+        el.exit();
+    }
+
+    /// The system told the app to stop (`stop_signal`: a service stopped, a computer shutting down):
+    /// everything the app's Quit does is done now (`leave_at_once`), with nobody asked
+    /// anything, then the loop is told to end.
+    #[cfg(unix)]
+    fn leave_as_told(&mut self, el: &dyn Host) {
+        applog::event("quit", "told to stop by the system (SIGTERM): saving and stopping first");
+        if !self.left {
+            self.leave_at_once();
+        }
         el.exit();
     }
 
@@ -18896,7 +19153,8 @@ impl App {
         // never missed between the two.
         let idle = self.writer.is_idle();
         self.finish_saves();
-        if !idle {
+        // (Taking it in may have handed over one more: `save_settled_fits`.)
+        if !idle || !self.writer.is_idle() {
             static SAVING_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             let waited = self.quitting.map_or(Duration::ZERO, |since| since.elapsed());
             if waited >= Duration::from_secs(1)
@@ -19360,6 +19618,11 @@ impl App {
                 if let Some(told) = load::unreadable_told(&running.home_state.unreadable_songs) {
                     running.home_state.notices.trouble(told);
                 }
+                for (title, left_out) in std::mem::take(&mut self.songs_left_out) {
+                    if let Some(told) = song_files_left_out(&title, &left_out) {
+                        running.home_state.notices.trouble(told);
+                    }
+                }
                 // Start-up belongs in macros: what Settings once said to play when the app opened
                 // becomes a macro that plays it (and runs below, as it did), said once.
                 // The macro is named in the notice as it is called.
@@ -19529,8 +19792,23 @@ impl App {
                 {
                     running.home_window.request_redraw();
                 }
+                // What the last run couldn't save as it ended, not even in Not saved.
+                if !self.lost_last_time.is_empty() {
+                    let names = std::mem::take(&mut self.lost_last_time).join(", ");
+                    if let Some(running) = self.running.as_mut() {
+                        running.home_state.notices.trouble(crate::i18n::tf(
+                            "notices.quit.lost",
+                            "When SoftPresenter last closed, it could not save your last changes to: {names}.",
+                            &[("names", &names)],
+                        ));
+                    }
+                }
                 applog::last_run::opened();
                 starting::window_is_up();
+                #[cfg(unix)]
+                if let Some(waker) = self.waker.clone() {
+                    stop_signal::started(waker, self.writer.left_asked_elsewhere());
+                }
             }
             // Nothing was started (a question answered, or a start that failed): there is nothing
             // for `exiting` to save or stop, and the run isn't one that ended.
@@ -19636,6 +19914,11 @@ impl App {
             AppEvent::StreamDeck(told) => {
                 let _stall = stall::inside(stall::Doing::Command);
                 self.streamdeck_event(el, told);
+                return;
+            }
+            #[cfg(unix)]
+            AppEvent::Stop => {
+                self.leave_as_told(el);
                 return;
             }
             AppEvent::LivePreview => String::new(),
@@ -20266,10 +20549,9 @@ impl App {
             self.hand_over_choices(Instant::now(), true);
             self.hand_over_lists(true);
             self.paced.flush(&self.writer);
-            self.writer.drain();
-            // What the writer did meanwhile: a song or theme whose save failed is kept in Not
+            // With what the writer did meanwhile: a song or theme whose save failed is kept in Not
             // saved (after the app's Quit), never left unread.
-            self.finish_saves();
+            self.wait_for_saves();
         } else {
             self.leave_at_once();
         }
@@ -21072,6 +21354,11 @@ fn main() -> ExitCode {
     // How long each step before the log opens took is said in the log too (`start_steps`).
     start_steps::mark("options read");
     screens_only::set(options.screens_only);
+    // The system telling the app to stop is heard from here on.
+    #[cfg(unix)]
+    if !options.list_displays {
+        stop_signal::take();
+    }
     // Folders kept under the project's old name are renamed to the new one, once, before the
     // log opens in its new place.
     let moved = renamed::move_old_folders();
@@ -21126,13 +21413,14 @@ fn main() -> ExitCode {
     // Says in the log how the last run ended if it didn't quit, and notes this one until the app
     // has quit (any return from here on). A list of the displays, which may run beside the copy
     // running on this folder, leaves that copy's note alone.
-    let last_run = (!options.list_displays).then(|| {
+    let mut last_run = (!options.list_displays).then(|| {
         let quiet = options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
         // A screens-only copy keeps to its own graphics: what draws a box's screens needs them.
         applog::last_run::begin(quiet, unfinished_start::may_try_here() && !options.screens_only)
     });
     let (unfinished_starts, software_first) =
         last_run.as_ref().map_or((0, false), |last_run| (last_run.unfinished, last_run.software));
+    let lost_last_time = last_run.as_mut().map(|last_run| std::mem::take(&mut last_run.lost)).unwrap_or_default();
     // On Windows a small window says that SoftPresenter is starting, from here, before the songs
     // are read (5 s with 9,900 of them), until its own window is up. What comes before
     // takes some 10 ms, and this copy now has the folder. Not yet when the last start never finished: that is
@@ -21289,6 +21577,22 @@ fn main() -> ExitCode {
             stamps.note_as(&loaded.path, loaded.stamp);
             songs[at] = loaded.song;
             repaired_lyrics.push((at, loaded.path));
+        }
+    }
+    // A song file opened from outside the library shows only the pictures and videos of this
+    // computer, as an imported one does; seen to before anything of it is drawn.
+    let mut songs_left_out = Vec::new();
+    if sources[..named].iter().any(Option::is_some) {
+        let mut known = None;
+        let (opened, library) = songs.split_at_mut(named);
+        for (song, source) in opened.iter_mut().zip(&sources) {
+            if source.as_ref().is_none_or(|path| in_songs_folder(path)) {
+                continue;
+            }
+            let left_out = pack::hold_song_files(song, |file| {
+                known.get_or_insert_with(|| pack::Known::of(media::listed(), &*library)).has(file)
+            });
+            songs_left_out.push((song.title.clone(), left_out));
         }
     }
     // Four empty presentations after the songs hold Bible passages: the Bible page's two, and two
@@ -21701,6 +22005,7 @@ fn main() -> ExitCode {
         media_playlists: Vec::new(),
         unread: Vec::new(),
         unreadable_songs,
+        songs_left_out,
         missing_look: None,
         missing_looked: Instant::now(),
         unavailable_said: None,
@@ -21730,6 +22035,9 @@ fn main() -> ExitCode {
         folder_look: None,
         look_again: false,
         followed_items: std::collections::HashSet::new(),
+        fits_before: std::collections::HashSet::new(),
+        fits_settled: std::collections::HashSet::new(),
+        fits_handed: None,
         following: Default::default(),
         lined_up_wait: Default::default(),
         videos_behind: std::collections::HashSet::new(),
@@ -21763,6 +22071,7 @@ fn main() -> ExitCode {
         failed: false,
         no_graphics: None,
         unfinished_starts,
+        lost_last_time,
         software_first,
         opened: false,
         capture_done: false,
