@@ -767,8 +767,11 @@ impl Worker {
     /// Looks whether a video plays.
     fn look(&mut self, job: Job) {
         let Some(stamp) = Stamp::of(&job.path) else {
-            // It has gone: the slide doesn't wait for an answer past the second look.
-            if job.placed && job.tries == 1 {
+            // It has gone: whoever waits for its check (a slide, a tile with no picture) doesn't past the
+            // second look. What was said of it before stays.
+            let waited = job.placed || self.no_picture.contains(&job.path);
+            let answered = self.kept.get(&job.path).is_some_and(|kept| kept.used);
+            if waited && !answered && job.tries >= 1 {
                 self.say(Found::Unknown(job.path.clone()));
             }
             return self.look_again(job, None);
@@ -2134,6 +2137,42 @@ mod tests {
         assert_eq!(run.all(QUIET), [Found::Video { path: video, marks: Marks::default() }], "the screens in use");
         run.asks.send(Ask::Placed(gone.clone())).expect("asked");
         assert_eq!(run.all(AGAIN + QUIET), [Found::Unknown(gone)]);
+        run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A video just added that goes away while it is being copied, with no picture on its tile: that is an
+    /// answer, however often it was looked at before. One that has its answer keeps it.
+    #[test]
+    fn a_video_that_goes_away_before_its_check_says_so_and_a_checked_one_keeps_its_mark() {
+        let dir = folder("went");
+        let (copied, bad) = (dir.join("copied.mp4"), old_file(&dir, "bad.mp4"));
+        let looks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = Arc::clone(&looks);
+        // The one being copied is longer at each look, until it goes at the third.
+        let check = move |path: &Path, _: &AtomicBool| {
+            if name_of(path) == "copied.mp4" {
+                let look = seen.fetch_add(1, Ordering::SeqCst);
+                let done =
+                    if look < 2 { std::fs::write(path, vec![7u8; 100 + look]) } else { std::fs::remove_file(path) };
+                done.expect("the file");
+            }
+            cant(Why::Unreadable)
+        };
+        std::fs::write(&copied, "the start of it").expect("a file");
+        let run = Run::new(tools(check, 9.0), None);
+        for path in [&copied, &bad] {
+            run.asks.send(Ask::NoPicture(path.clone())).expect("asked");
+            run.new_file(path);
+        }
+        while looks.load(Ordering::SeqCst) < 3 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let mut found = run.all(AGAIN + QUIET);
+        assert!(found.contains(&Found::Unknown(copied)), "{found:?}");
+        std::fs::remove_file(&bad).expect("the file");
+        found.extend(run.all(AGAIN + QUIET));
+        assert!(!found.contains(&Found::Unknown(bad)), "{found:?}");
         run.end();
         let _ = std::fs::remove_dir_all(dir);
     }

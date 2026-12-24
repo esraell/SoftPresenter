@@ -147,6 +147,12 @@ impl AwaitsStill {
         self.plays_since.map(|since| since + crate::video_wait::limit())
     }
 
+    /// Notes whether it plays while its still is read once more. When it doesn't, as with another file
+    /// located for it, there is no such end, and a later one counts anew.
+    fn reads_once_more(&mut self, so: bool, now: Instant) {
+        self.plays_since = so.then(|| self.plays_since.unwrap_or(now));
+    }
+
     /// Whether that is over.
     fn is_over(&self, now: Instant) -> bool {
         self.until().is_some_and(|until| until <= now)
@@ -435,7 +441,10 @@ impl App {
                 // (Its check may still say that it plays without a still.)
                 None => match state.media_refusal(&item).filter(|_| !state.files.unchecked(&item.path)) {
                     None => {
-                        if state.files.unchecked(&item.path) {
+                        let unchecked = state.files.unchecked(&item.path);
+                        let once_more = !unchecked && state.files.picture_refused(&item.path);
+                        waits.reads_once_more(once_more, now);
+                        if unchecked {
                             // One of the library's own would wait until the screens are free, all through
                             // a service.
                             let ask = !std::mem::replace(&mut waits.check_asked, true);
@@ -445,9 +454,8 @@ impl App {
                                 waits.told = Some(words);
                                 running.home_window.request_redraw();
                             }
-                        } else if state.files.picture_refused(&item.path) {
-                            // It plays, and its still is read once more: before whatever else waits.
-                            waits.plays_since.get_or_insert(now);
+                        } else if once_more {
+                            // Before whatever else waits.
                             self.bin_pictures.hurry(item.id);
                         }
                         self.bringing.stills.push(waits);
@@ -978,10 +986,14 @@ mod tests {
             told: None,
         };
         assert!(waits.until().is_none() && !waits.is_over(now), "not known to play: its first still");
-        waits.plays_since = Some(now);
+        waits.reads_once_more(true, now);
         let until = waits.until().expect("an end");
         assert!(until > now && !waits.is_over(now));
-        assert!(waits.is_over(until));
+        waits.reads_once_more(true, until);
+        assert!(waits.is_over(until), "the end stays where it was");
+        // Another file was located for it: one that is over but can't go in would wake the window for ever.
+        waits.reads_once_more(false, until);
+        assert!(waits.until().is_none() && !waits.is_over(until));
     }
 
     #[test]
