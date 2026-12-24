@@ -4285,7 +4285,7 @@ fn failed_in_a_box(run: &Run, file: &str) -> usize {
 /// A video that fails in a box is said once and let go of: the bin says why beside its name, a media
 /// playlist goes past it, and mended and asked for again it plays in its box with the slide, or the
 /// stage's layout, still up.
-fn a_box_video_mended(name: &str, on_stage: bool) {
+fn a_box_video_mended(name: &'static str, on_stage: bool) {
     let Some(run) = Run::new(name) else { return };
     let Some(video) = video_for_ffmpeg(&run, name) else { return };
     let picture = run.file("Blue.png");
