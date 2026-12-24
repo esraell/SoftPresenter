@@ -31,6 +31,10 @@ pub(super) const DRAW_AGAIN_TRIES: u8 = 5;
 /// that stays stuck the thread waits four tenths of every second.
 pub(super) const GIVEN_UP_AGAIN_AFTER: Duration = Duration::from_secs(5);
 
+/// How many times a picture the renderer failed with is tried again, [`GIVEN_UP_AGAIN_AFTER`]
+/// apart: a minute. The operator is told at the first failure.
+pub(super) const FAILED_AGAIN_TRIES: u8 = 12;
+
 /// How soon the thread looks again whether the GPU has room for the preview's owed picture. The
 /// look only asks how far the GPU has got.
 pub(super) const BEHIND_AGAIN_AFTER: Duration = Duration::from_millis(20);
@@ -88,11 +92,6 @@ impl Why {
             NotShown::Late => Some(Why::Late),
             NotShown::TimedOut | NotShown::SetUp => Some(Why::NoPicture),
         }
-    }
-
-    /// Whether another try of the same picture may go better.
-    fn may_pass(self) -> bool {
-        !matches!(self, Why::TooMuch | Why::Failed)
     }
 
     /// Whether the picture must be painted again: for the others the screen's texture has it.
@@ -172,9 +171,13 @@ impl Debt {
     /// tried now and then.
     fn not_shown(&mut self, why: Why, now: Instant) {
         self.why = Some(why);
-        if !why.may_pass() {
-            (self.again_at, self.told) = (None, Some(why.undrawn()));
-            return;
+        match why {
+            Why::TooMuch => {
+                (self.again_at, self.told) = (None, Some(why.undrawn()));
+                return;
+            }
+            Why::Failed => return self.failed(now),
+            _ => {}
         }
         // Drawn before its next try was due (it shows a video itself, say, and is drawn with each
         // of its pictures): that counts no try, and the time stays. Its quick tries would be gone
@@ -188,6 +191,22 @@ impl Debt {
         if given_up {
             // (What was said before still holds.)
             self.told = self.told.or(Some(why.undrawn()));
+        }
+    }
+
+    /// The renderer failed with its picture: the operator is told at once, and it is tried again
+    /// now and then, [`FAILED_AGAIN_TRIES`] times for one picture asked for, then no more.
+    fn failed(&mut self, now: Instant) {
+        self.told = Some(Undrawn::Failed);
+        // (Drawn before its next try was due: that counts none, as in `not_shown`.)
+        if self.again_at.is_some_and(|at| at > now) {
+            return;
+        }
+        self.tries = self.tries.saturating_add(1);
+        self.again_at = (self.tries <= FAILED_AGAIN_TRIES).then(|| now + GIVEN_UP_AGAIN_AFTER);
+        if self.tries == FAILED_AGAIN_TRIES + 1 {
+            let words = "A picture that could not be drawn is not tried again until something else is to be shown";
+            crate::applog::event("output", words);
         }
     }
 
@@ -331,8 +350,33 @@ mod tests {
         // Slow after that: tried again, and what was said stands.
         whole(&mut debt, Err(Why::Slow), now);
         assert_eq!((debt.told(), debt.again_at()), (Some(Undrawn::TooMuch), Some(now + DRAW_AGAIN_AFTER)));
-        whole(&mut debt, Err(Why::Failed), now);
-        assert_eq!((debt.told(), debt.again_at()), (Some(Undrawn::Failed), None));
+    }
+
+    /// A picture the renderer failed with stayed off the screen until something else was drawn.
+    #[test]
+    fn a_picture_the_renderer_failed_with_is_tried_every_five_seconds_for_a_minute() {
+        let mut now = Instant::now();
+        let mut debt = Debt::default();
+        for _ in 0..2 {
+            whole(&mut debt, Err(Why::Failed), now);
+            for _ in 0..FAILED_AGAIN_TRIES {
+                assert_eq!((debt.told(), debt.again_at()), (Some(Undrawn::Failed), Some(now + GIVEN_UP_AGAIN_AFTER)));
+                // One drawn meanwhile for something else counts no try, and the time stays.
+                whole(&mut debt, Err(Why::Failed), now + DRAW_AGAIN_AFTER);
+                assert_eq!(debt.again_at(), Some(now + GIVEN_UP_AGAIN_AFTER));
+                now += GIVEN_UP_AGAIN_AFTER;
+                assert!(debt.take_due(now));
+                whole(&mut debt, Err(Why::Failed), now);
+            }
+            for _ in 0..300 {
+                assert_eq!((debt.told(), debt.again_at()), (Some(Undrawn::Failed), None), "there is an end to it");
+                whole(&mut debt, Err(Why::Failed), now);
+            }
+            // Something else is asked for: counted anew.
+            debt.new_picture();
+        }
+        whole(&mut debt, Ok(()), now);
+        assert_eq!(debt, Debt::default());
     }
 
     /// The fault this replaced: a last step refused was forgotten when another screen went well.
