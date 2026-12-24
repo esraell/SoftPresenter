@@ -788,6 +788,22 @@ fn the_listener_says_what_the_pages_draw_from_once_as_json() {
     assert_eq!(test.ask("GET", "/overlay/now", &[("Origin", "https://evil.example")]).status, 403);
 }
 
+/// A page that asks as another reader has only just come has the app publish first; once the app has
+/// published for that reader, what there is is kept up, and nobody asks it again.
+#[test]
+fn a_page_that_polls_has_the_app_asked_until_it_publishes_for_a_reader() {
+    let test = start_test("polls");
+    test.publish(serde_json::json!({"words": "A"}), 1);
+    let _output = test.engine.listen(&["now"], &[]);
+    assert_eq!(test.get("/overlay/now").status, 200);
+    let asked = test.fake.refreshed.load(Ordering::Acquire);
+    assert_eq!(asked, 1, "a reader is there, and nothing is published for it yet");
+    test.engine.went_through(&[]);
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(test.get("/overlay/now").status, 200);
+    assert_eq!(test.fake.refreshed.load(Ordering::Acquire), asked);
+}
+
 #[test]
 fn the_example_page_reads_the_listeners_stream_and_nothing_elsewhere() {
     assert!(EXAMPLE_HTML.contains("new EventSource(\"/overlay/events\")"));

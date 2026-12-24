@@ -4469,9 +4469,18 @@ fn a_program_reads_the_state_over_http_and_another_sites_page_cant() {
         assert_eq!(body["value"]["words"], "Mercy");
     }
     assert_eq!(get("/api/v1/state/nothing", &[("Authorization", &bearer)]).status, 404);
-    // With an output on, which reads `now` alone: `now` is as it published it, and the bin, which
-    // is made for nobody then, is asked for anew.
+    // An output that has only just come on: nothing is published for it yet, and `now` and the rest may
+    // be hours old.
     let output = engine.listen(&["now"], &[]);
+    for path in ["/api/v1/now", "/api/v1/state/live"] {
+        *test.shared.refreshed.blocking_lock() = None;
+        let refreshed = test.fake.refreshed.load(Ordering::Acquire);
+        get(path, &[("Authorization", &bearer)]);
+        assert_eq!(test.fake.refreshed.load(Ordering::Acquire) - refreshed, 1, "{path}");
+    }
+    // Once the app has published for it, which reads `now` alone: `now` is as it published it, and
+    // the bin, which is made for nobody then, is asked for anew.
+    engine.went_through(&[]);
     for (path, anew) in [("/api/v1/now", 0), ("/api/v1/state/live", 0), ("/api/v1/state/bin", 1), ("/api/v1/state", 1)]
     {
         *test.shared.refreshed.blocking_lock() = None;
@@ -4521,12 +4530,19 @@ fn a_program_reads_the_state_over_http_and_another_sites_page_cant() {
     assert_eq!(slowed.header("retry-after"), Some("1"));
 }
 
-/// The app is asked for the bin, which nothing read until now, and is busy: a second program that
-/// asks meanwhile, beside a page that has just begun to read it, waits for the same publish. It was
-/// told "No such part", or a list from hours ago.
+/// The app is asked for what nothing read until now, and is busy: a second program that asks
+/// meanwhile, beside a page that has just begun to read it, waits for the same publish. It was told
+/// "No such part", or what was so hours ago. So with the bin, which seldom changes, and with `now`.
 #[test]
 fn a_program_that_asks_while_another_is_waiting_has_the_same_fresh_part() {
-    let test = start_test("api-two-askers");
+    for part in ["bin", "now"] {
+        second_asker_has_what_the_first_asked_for(part);
+    }
+}
+
+fn second_asker_has_what_the_first_asked_for(part: &'static str) {
+    let test = start_test(&format!("api-two-askers-{part}"));
+    let path = format!("/api/v1/state/{part}");
     let (code, _) = test.shared.open_pairing(Role::Read).expect("opened");
     let bearer = format!("Bearer {}", test.paired_token(&code, "Overlay"));
     let headers = [("Authorization", bearer.as_str())];
@@ -4546,15 +4562,15 @@ fn a_program_that_asks_while_another_is_waiting_has_the_same_fresh_part() {
     };
     let (first, second, ()) = test.runtime.block_on(async {
         tokio::join!(
-            test.http("GET", "/api/v1/state/bin", &headers, b""),
+            test.http("GET", &path, &headers, b""),
             async {
                 asked().await;
-                test.http("GET", "/api/v1/state/bin", &headers, b"").await
+                test.http("GET", &path, &headers, b"").await
             },
             async {
                 asked().await;
                 tokio::time::sleep(Duration::from_millis(150)).await;
-                engine.publish([("bin", r#"{"items":["Sky"]}"#.to_owned())]);
+                engine.publish([(part, r#"{"words":"Sky"}"#.to_owned())]);
                 fake.hold_refresh.store(false, Ordering::Release);
                 for reply in fake.held_refresh.lock().expect("kept").drain(..) {
                     let _ = reply.send(());
@@ -4563,14 +4579,14 @@ fn a_program_that_asks_while_another_is_waiting_has_the_same_fresh_part() {
         )
     });
     for answer in [first, second] {
-        assert_eq!(answer.status, 200, "{}", answer.text());
-        assert_eq!(said(&answer)["value"]["items"][0], "Sky");
+        assert_eq!(answer.status, 200, "{part}: {}", answer.text());
+        assert_eq!(said(&answer)["value"]["words"], "Sky");
     }
     // Published for the page, it is kept up: nobody asks the app for it again.
     engine.went_through(&["bin"]);
     *test.shared.refreshed.blocking_lock() = None;
     let before = fake.refreshed.load(Ordering::Acquire);
-    assert_eq!(test.runtime.block_on(test.http("GET", "/api/v1/state/bin", &headers, b"")).status, 200);
+    assert_eq!(test.runtime.block_on(test.http("GET", &path, &headers, b"")).status, 200);
     assert_eq!(fake.refreshed.load(Ordering::Acquire), before);
 }
 

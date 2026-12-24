@@ -77,6 +77,8 @@ pub const KEPT_EVENTS: usize = 1024;
 struct Readers {
     /// Each by its number, with the parts it reads (`None`: all of them).
     there: Vec<(u64, Option<Vec<String>>)>,
+    /// The app has published since there began to be readers ([`Engine::kept_current`]).
+    published: bool,
     /// The seldom-changing parts gone through for a publish since something began to read them:
     /// what is published of one of these is no older than its next time ([`Engine::kept_up`]).
     kept_up: HashSet<&'static str>,
@@ -87,8 +89,10 @@ impl Readers {
         self.there.iter().any(|(_, parts)| parts.as_ref().is_none_or(|parts| parts.iter().any(|name| name == part)))
     }
 
-    /// After a reader has gone or reads other parts: those nothing reads now aren't kept up.
+    /// After a reader has gone or reads other parts: those nothing reads now aren't kept up, and with
+    /// no reader left nothing is.
     fn changed(&mut self) {
+        self.published &= !self.there.is_empty();
         let unread: Vec<&'static str> = self.kept_up.iter().copied().filter(|part| !self.read(part)).collect();
         for part in unread {
             self.kept_up.remove(part);
@@ -302,15 +306,23 @@ impl Engine {
         self.readers().read(part)
     }
 
-    /// The app has just gone through these seldom-changing parts for a publish: each that something
-    /// reads is kept up from now on, until nothing does.
+    /// The app has just published, and gone through these seldom-changing parts for it: each that
+    /// something reads is kept up from now on, until nothing does; and so is all the rest, while there
+    /// is any reader.
     pub fn went_through(&self, parts: &[&'static str]) {
         let mut readers = self.readers();
+        readers.published = !readers.there.is_empty();
         for part in parts.iter().copied() {
             if readers.read(part) {
                 readers.kept_up.insert(part);
             }
         }
+    }
+
+    /// Whether what is published is as it is now, but for the seldom-changing parts, each of which has
+    /// its own answer ([`Engine::kept_up`]). That there is a reader isn't enough, as there.
+    pub fn kept_current(&self) -> bool {
+        self.readers().published
     }
 
     /// Whether what is published of a seldom-changing part is as it is now, give or take its time.
@@ -692,6 +704,23 @@ mod tests {
         second.read_only(Some(&["now".to_owned()]));
         second.read_only(None);
         assert!(!engine.kept_up("bin"), "for a moment nothing read it");
+    }
+
+    #[test]
+    fn the_state_is_current_once_published_for_a_reader_until_none_is_left() {
+        let engine = Engine::with_epoch("e".to_owned());
+        engine.went_through(&[]);
+        assert!(!engine.kept_current(), "published once for nobody: it ages from now on");
+        let first = engine.listen(&["now"], &[]);
+        assert!(!engine.kept_current(), "a reader, and nothing published for it yet");
+        engine.went_through(&[]);
+        assert!(engine.kept_current());
+        let second = engine.subscribe();
+        drop(first);
+        assert!(engine.kept_current(), "one is left");
+        drop(second);
+        let _third = engine.subscribe();
+        assert!(!engine.kept_current(), "for a moment there was none");
     }
 
     #[test]
