@@ -16561,13 +16561,13 @@ mod tests {
     ];
 
     /// Every piece of text in `shape`: its words, where it is, and the smallest size it is set in.
-    fn texts_in(shape: &egui::Shape, into: &mut Vec<(String, Rect, f32)>) {
+    fn sized_texts_in(shape: &egui::Shape, into: &mut Vec<(String, Rect, f32)>) {
         match shape {
             egui::Shape::Text(text) => {
                 let sizes = text.galley.job.sections.iter().map(|section| section.format.font_id.size);
                 into.push((text.galley.text().to_owned(), text.visual_bounding_rect(), sizes.fold(f32::MAX, f32::min)));
             }
-            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts_in(shape, into)),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| sized_texts_in(shape, into)),
             _ => {}
         }
     }
@@ -16656,7 +16656,7 @@ mod tests {
                             .filter(|rect| rect.height() > laid_out.y * 0.6)
                             .collect();
                         texts.clear();
-                        output.shapes.iter().for_each(|clipped| texts_in(&clipped.shape, &mut texts));
+                        output.shapes.iter().for_each(|clipped| sized_texts_in(&clipped.shape, &mut texts));
                         output.drop_without_applying_deltas();
                     }
                     // The three columns stand side by side inside the window, none over another,
