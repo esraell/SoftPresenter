@@ -2836,6 +2836,9 @@ struct Target {
     close_shown: Option<crate::close_button::Drawn>,
     /// How many times the X as it is now couldn't be shown (see `CLOSE_TRIES`).
     close_tries: u8,
+    /// The window said it has no size, as a minimised one does on Windows (`Output::resize`):
+    /// until it says a real one it is shown nothing and owes nothing, as a covered window.
+    minimised: bool,
     /// Testing aid: SOFTPRESENTER_OUTPUT_PANIC's `present` (see `PretendPanic`): the thread
     /// panics with this window's next picture in hand.
     pretend_panic: bool,
@@ -2849,6 +2852,16 @@ impl Target {
     /// and not passed over. A drawing that leaves it out then leaves it right.
     fn up_to_date(&self) -> bool {
         self.configured && self.passed_over.is_none() && !self.debt.owes() && self.shown.is_some()
+    }
+
+    /// True when a drawing that has no cause of its own to draw the screen leaves it right by
+    /// leaving it out: it is up to date, or what it owes has its own next try still to come
+    /// ([`Debt`]). Drawn with every such drawing instead, a display that refused for good was
+    /// tried with each picture of a video on another screen, and at each second of a stage
+    /// screen's clock, not now and then.
+    fn may_be_left_out(&self, now: Instant) -> bool {
+        // (A minimised window is shown nothing: whatever it lacks, it is drawn when it has a size.)
+        self.minimised || self.up_to_date() || self.debt.again_at().is_some_and(|at| at > now)
     }
 
     /// Whether `texture` holds the picture the screen shows: always for a window; for a screen
@@ -4903,24 +4916,18 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
         };
         let Some(first) = first else {
             // Drawing waits for the screen's next refresh, which paces the fade and the builds.
+            let began = Instant::now();
             if output.fading.is_some() {
                 output.step_fade();
-                // With no window to wait for (only NDI or DeckLink fade), a pause paces the
-                // steps, as a covered window's does.
-                if output.targets.is_empty() {
-                    let pausing = Instant::now();
-                    std::thread::sleep(next_picture::STILL_WAIT);
-                    output.held.since(Part::Pause, For::Nothing, pausing);
-                }
+                // With no window that took the step to wait for (only NDI or DeckLink fade, or
+                // every window minimised), a pause paces the steps, as a covered window's does.
+                output.pause_if_nothing_shown(next_picture::STILL_WAIT, began);
             } else {
                 output.take_video_picture();
                 output.draw(false);
-                // With no window to wait for (only NDI), keep to about the screens' pace.
-                if output.targets.is_empty() {
-                    let pausing = Instant::now();
-                    std::thread::sleep(Duration::from_millis(16));
-                    output.held.since(Part::Pause, For::Nothing, pausing);
-                }
+                // With no window that took it to wait for (only NDI, or every window
+                // minimised), keep to about the screens' pace.
+                output.pause_if_nothing_shown(Duration::from_millis(16), began);
             }
             continue;
         };
@@ -5754,6 +5761,8 @@ impl Output {
             close: None,
             close_shown: None,
             close_tries: 0,
+            // (A window set up while it is minimised says no size here, and a real one later.)
+            minimised: w == 0 || h == 0,
         });
     }
 
@@ -5918,7 +5927,7 @@ impl Output {
         fresh.adapter = self.adapter.take();
         // The windows: each surface as it is, with the thread that asks for its pictures.
         for (window, (tools, texture)) in std::mem::take(&mut self.targets).into_iter().zip(made) {
-            let Target { id, name, onto, config, passed_over, passed_over_said, close, .. } = window;
+            let Target { id, name, onto, config, passed_over, passed_over_said, close, minimised, .. } = window;
             #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
             let mut onto = match (onto, tools) {
                 (Onto::Window(InWindow { next, .. }), Some((blitter, close_mark))) => {
@@ -5950,6 +5959,7 @@ impl Output {
                 close,
                 close_shown: None,
                 close_tries: 0,
+                minimised,
             });
         }
         // A video behind the slide lends the picture it shows now once more: its texture was
@@ -5970,7 +5980,13 @@ impl Output {
         if w == 0 || h == 0 {
             // Said with its time, to set beside a pass held then: nothing is done for it here.
             crate::applog::event("output", &minimised_words(&target.name, (target.config.width, target.config.height)));
+            target.minimised = true;
             return;
+        }
+        // It has a size again: what it was given meanwhile never reached it, and it is drawn, now
+        // or once a fade under way has ended, whatever else this message has drawn.
+        if std::mem::take(&mut target.minimised) {
+            target.debt.owe(Why::Uncovered, Instant::now());
         }
         if w == target.config.width && h == target.config.height {
             return;
@@ -7414,7 +7430,7 @@ impl Output {
             }
             // (A drawing of just some screens paints only those, as `draw_now`.)
             if !which.takes_screen(id, self.drawing_motion().shows_video(id), self.is_stage(id))
-                && (matches!(which, Which::Only { .. }) || self.targets[index].up_to_date())
+                && (matches!(which, Which::Only { .. }) || self.targets[index].may_be_left_out(Instant::now()))
             {
                 continue;
             }
@@ -7919,7 +7935,7 @@ impl Output {
                 continue;
             }
             if !which.takes_screen(id, self.drawing_motion().shows_video(id), self.is_stage(id))
-                && (matches!(which, Which::Only { .. }) || self.targets[index].up_to_date())
+                && (matches!(which, Which::Only { .. }) || self.targets[index].may_be_left_out(Instant::now()))
             {
                 continue;
             }
@@ -8265,6 +8281,23 @@ impl Output {
         self.say_left_to_gpu();
         self.paint_noted(pretending, &made);
         made.ok()
+    }
+
+    /// After a step of a fade, or a drawing of a build or of scrolling words: waits `pause` when
+    /// no screen was shown its picture in it, and says whether it did. A window that takes a
+    /// picture waits for its display, which paces the next one; with none (no window at all, or
+    /// each minimised or covered) the thread would spin. Never when one screen showed its
+    /// picture: the others cost it nothing. What the drawing itself took since `began` (a covered
+    /// window's own short wait, a late window's, a failed drawing's pause) counts towards it.
+    fn pause_if_nothing_shown(&mut self, pause: Duration, began: Instant) -> bool {
+        let pause = pause.saturating_sub(began.elapsed());
+        if self.round.presented || pause.is_zero() {
+            return false;
+        }
+        let pausing = Instant::now();
+        std::thread::sleep(pause);
+        self.held.since(Part::Pause, For::Nothing, pausing);
+        true
     }
 
     /// Ends a drawing, of all the screens or some: tells the operator's window when something is
@@ -10034,6 +10067,15 @@ fn show_in_window(
     held: &mut Held,
     until: Option<Instant>,
 ) -> Handed {
+    // A minimised window is shown nothing: its pictures are drawn again when it has a size
+    // (`Output::resize`). Asked, Windows gives it none, or one nobody sees. Nothing waits for it
+    // here, on the thread that draws every screen: a drawing that showed no window at all is
+    // paced by the thread's loop (`Output::pause_if_nothing_shown`).
+    if target.minimised {
+        crate::reports::stats::bump(NotShown::Covered.count());
+        held.window_shown(false);
+        return Handed::Covered;
+    }
     #[cfg(test)]
     if let Onto::Aid(display) = &mut target.onto {
         return display.pop_front().unwrap_or(Handed::Shown);
@@ -12056,6 +12098,7 @@ mod tests {
             close: None,
             close_shown: None,
             close_tries: 0,
+            minimised: false,
             pretend_panic: false,
             picture_in_hand: false,
         }
@@ -12283,6 +12326,80 @@ mod tests {
         }
         assert_eq!(pay(&mut output, Duration::from_secs(5)), 1, "both in one drawing");
         assert!(output.targets.iter().all(Target::up_to_date));
+    }
+
+    /// A display that refuses for good while a video plays on another screen: the drawings made
+    /// for the video's pictures leave it to its own tries, and join one that is due.
+    #[test]
+    fn a_screen_given_up_on_is_not_tried_with_every_picture_of_anothers_video() {
+        let test = "a_screen_given_up_on_is_not_tried_with_every_picture_of_anothers_video";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        const MANY: usize = 1000;
+        output.targets = vec![screen_that_refuses(&device, "Refuses", vec![Why::Refused; MANY])];
+        output.draw(true);
+        assert_eq!(refusals_left(&output, 0), MANY - 1);
+        let now = Instant::now();
+        for _ in 0..debt::DRAW_AGAIN_TRIES {
+            output.targets[0].debt.take_due(now + GIVEN_UP_AGAIN_AFTER);
+            output.targets[0].debt.hear(Err(Why::Refused), Pace::Whole, now);
+        }
+        let again = output.targets[0].debt.again_at();
+        assert_eq!(again, Some(now + GIVEN_UP_AGAIN_AFTER));
+        for _ in 0..3 {
+            output.draw_with(false, Which::Moving);
+        }
+        assert_eq!(refusals_left(&output, 0), MANY - 1, "left to its own tries");
+        assert_eq!(output.targets[0].debt.again_at(), again);
+        // One that is due is drawn with the others, as before.
+        output.targets[0].debt.owe(Why::Refused, Instant::now());
+        output.draw_with(false, Which::Moving);
+        assert_eq!(refusals_left(&output, 0), MANY - 2);
+    }
+
+    /// A minimised window (no size) is asked for nothing and the operator told nothing, however
+    /// long; with a size again it is drawn, by that alone.
+    #[test]
+    fn a_minimised_window_owes_nothing_and_is_drawn_when_it_has_a_size_again() {
+        let test = "a_minimised_window_owes_nothing_and_is_drawn_when_it_has_a_size_again";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        output.targets = vec![screen_that_refuses(&device, "Minimised", [Why::NoPicture])];
+        let id = output.targets[0].id;
+        output.resize(id, 0, 0);
+        output.draw(true);
+        for _ in 0..3 {
+            output.draw(false);
+        }
+        assert_eq!(refusals_left(&output, 0), 1, "its window is asked for no picture");
+        assert!(!output.targets[0].debt.owes() && output.targets[0].debt.told().is_none());
+        assert!(!output.draw_again_if_due(), "nor tried in a loop");
+        output.resize(id, 64, 36);
+        assert!(output.targets[0].debt.owes() && !output.targets[0].up_to_date());
+        // The first try is refused, as a window just restored may be: it is tried again.
+        assert_eq!(pay(&mut output, Duration::from_secs(5)), 2);
+        assert!(output.targets[0].up_to_date());
+    }
+
+    /// A minimised window holds no drawing up: with another screen shown its picture nothing
+    /// pauses, and with none shown the thread's loop pauses once, not once for each window. One
+    /// whose picture was late when it was minimised isn't drawn for another's video either.
+    #[test]
+    fn a_minimised_window_costs_the_screens_that_show_nothing() {
+        let test = "a_minimised_window_costs_the_screens_that_show_nothing";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        output.targets = vec![screen_that_refuses(&device, "Minimised", []), screen_that_refuses(&device, "Shows", [])];
+        let (minimised, shows) = (output.targets[0].id, output.targets[1].id);
+        output.resize(minimised, 0, 0);
+        output.draw(true);
+        assert!(output.round.presented && !output.pause_if_nothing_shown(Duration::from_secs(1), Instant::now()));
+        output.resize(shows, 0, 0);
+        let began = Instant::now();
+        output.draw(false);
+        assert!(!output.round.presented && output.pause_if_nothing_shown(Duration::from_millis(50), Instant::now()));
+        // A drawing that took the pause's time itself is followed by none.
+        std::thread::sleep(Duration::from_millis(2));
+        assert!(!output.pause_if_nothing_shown(Duration::from_millis(1), began));
+        output.targets[0].passed_over = Some(Instant::now());
+        assert!(!output.targets[0].up_to_date() && output.targets[0].may_be_left_out(Instant::now()));
     }
 
     /// A key's window that wasn't given its picture owes it itself, though its fill shows its own.
@@ -13092,10 +13209,13 @@ mod tests {
         let told = |window: Debt, ndi: Debt| worst_undrawn([window.told(), ndi.told()]);
         assert_eq!(told(window, ndi), None);
         // Too slow: nothing is said while it is still being tried, then that it was not in time.
+        // (Each try at its time, which the drawing that makes it takes.)
         for _ in 0..debt::DRAW_AGAIN_TRIES {
+            window.take_due(now + GIVEN_UP_AGAIN_AFTER);
             window.hear(Err(Why::Slow), Pace::Whole, now);
             assert_eq!(told(window, ndi), None);
         }
+        window.take_due(now + GIVEN_UP_AGAIN_AFTER);
         window.hear(Err(Why::Slow), Pace::Whole, now);
         assert_eq!(told(window, ndi), Some(Undrawn::NotInTime));
         // Too heavy is said at once, and is worse.

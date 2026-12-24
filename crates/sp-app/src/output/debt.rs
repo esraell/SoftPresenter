@@ -156,6 +156,12 @@ impl Debt {
             (self.again_at, self.told) = (None, Some(why.undrawn()));
             return;
         }
+        // Drawn before its next try was due (it shows a video itself, say, and is drawn with each
+        // of its pictures): that counts no try, and the time stays. Its quick tries would be gone
+        // in five pictures of the video. (A new picture's first failure counts: `new_picture`.)
+        if self.tries > 0 && self.again_at.is_some_and(|at| at > now) {
+            return;
+        }
         let given_up = self.tries >= DRAW_AGAIN_TRIES;
         self.tries = self.tries.saturating_add(1).min(DRAW_AGAIN_TRIES);
         self.again_at = Some(now + if given_up { GIVEN_UP_AGAIN_AFTER } else { DRAW_AGAIN_AFTER });
@@ -231,6 +237,12 @@ mod tests {
         debt.hear(drawn, Pace::Whole, now);
     }
 
+    /// A try made when it was due, as the thread makes it: the time is taken, then it is drawn.
+    fn tried(debt: &mut Debt, why: Why, now: Instant) {
+        debt.take_due(now + GIVEN_UP_AGAIN_AFTER);
+        whole(debt, Err(why), now);
+    }
+
     #[test]
     fn a_picture_not_shown_is_tried_a_few_times_then_told_and_tried_now_and_then() {
         for why in [Why::Slow, Why::Busy, Why::Refused, Why::NoPicture] {
@@ -238,11 +250,11 @@ mod tests {
             let mut debt = Debt::default();
             assert!(!debt.owes() && debt.again_at().is_none());
             for _ in 0..DRAW_AGAIN_TRIES {
-                whole(&mut debt, Err(why), now);
+                tried(&mut debt, why, now);
                 assert_eq!((debt.again_at(), debt.told()), (Some(now + DRAW_AGAIN_AFTER), None), "{why:?}");
             }
             for _ in 0..3 {
-                whole(&mut debt, Err(why), now);
+                tried(&mut debt, why, now);
                 assert_eq!(debt.again_at(), Some(now + GIVEN_UP_AGAIN_AFTER), "{why:?}");
                 assert_eq!(debt.told(), Some(Undrawn::NotInTime), "{why:?}");
             }
@@ -288,7 +300,7 @@ mod tests {
         let now = Instant::now();
         let (mut never, mut once) = (Debt::default(), Debt::default());
         for _ in 0..DRAW_AGAIN_TRIES * 2 {
-            whole(&mut never, Err(Why::Refused), now);
+            tried(&mut never, Why::Refused, now);
         }
         whole(&mut once, Err(Why::Busy), now);
         assert_eq!((once.told(), once.again_at()), (None, Some(now + DRAW_AGAIN_AFTER)));
@@ -367,6 +379,29 @@ mod tests {
         debt.owe(Why::Changed, now);
         debt.hear(Err(Why::Late), Pace::Step, now);
         assert!(debt.changed() && debt.again_at() == Some(now));
+    }
+
+    /// A screen drawn again and again before its next try is due, as one that shows a video is
+    /// with each of its pictures: none of those counts, and its try keeps its time.
+    #[test]
+    fn a_failure_before_the_next_try_is_due_counts_no_try() {
+        let now = Instant::now();
+        let mut debt = Debt::default();
+        whole(&mut debt, Err(Why::Refused), now);
+        for picture in 1..100 {
+            whole(&mut debt, Err(Why::Refused), now + DRAW_AGAIN_AFTER * picture / 100);
+            assert_eq!((debt.again_at(), debt.told()), (Some(now + DRAW_AGAIN_AFTER), None));
+        }
+        // Its own tries count, each at its time, and all of them before the operator is told.
+        for _ in 1..DRAW_AGAIN_TRIES {
+            tried(&mut debt, Why::Refused, now);
+            assert_eq!((debt.again_at(), debt.told()), (Some(now + DRAW_AGAIN_AFTER), None));
+        }
+        tried(&mut debt, Why::Refused, now);
+        assert_eq!((debt.again_at(), debt.told()), (Some(now + GIVEN_UP_AGAIN_AFTER), Some(Undrawn::NotInTime)));
+        // Given up on, it isn't tried with every picture either.
+        whole(&mut debt, Err(Why::Refused), now + DRAW_AGAIN_AFTER);
+        assert_eq!(debt.again_at(), Some(now + GIVEN_UP_AGAIN_AFTER));
     }
 
     /// A time taken by a drawing that then draws nothing for the screen is not due again: the
