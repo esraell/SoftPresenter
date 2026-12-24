@@ -103,6 +103,9 @@ const NOT_COPIED: [&str; 4] =
 const THEMES_IN_USE: &str = "themes-in-use.txt";
 /// The files at the library's top that a copy puts back: the work, and how things look. None says
 /// who or what may do something, or connects to anything; a file that does never goes here.
+/// AirPlay's settings (`mirror.json`) are such a file though nothing in them is secret: whether
+/// devices on the network find this computer, and whether each is asked about before its picture
+/// comes in. A copy holds them, and what is chosen now stays.
 const WORK: [&str; 15] = [
     "audio.json",
     "bible-history.json",
