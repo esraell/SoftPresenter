@@ -345,7 +345,7 @@ mod tests {
         text.split_whitespace().map(str::to_owned).collect()
     }
 
-    use crate::mixer::tests::QUICK_CONFIRM;
+    use crate::mixer::tests::{QUICK_CONFIRM, QUICK_SCENE};
 
     /// The pretend desk's waits, with `answer` for how long it is given to answer each get.
     fn timing(answer: Duration) -> Timing {
@@ -359,7 +359,7 @@ mod tests {
             deadline: Duration::from_secs(1),
             check: Duration::from_millis(400),
             confirm: QUICK_CONFIRM,
-            scene: &[Duration::from_millis(100)],
+            scene: QUICK_SCENE,
             heartbeat: None,
             silent: None,
         }

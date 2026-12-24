@@ -315,7 +315,8 @@ impl Connection {
     }
 
     pub fn act_all_at(&mut self, actions: &[Action], origin: Origin, now: Instant) -> Result<Vec<Action>, Refused> {
-        let checked = self.checked(actions, origin, now).into_iter().map(|(_, step)| step).collect::<Result<_, _>>()?;
+        let checked =
+            self.checked(actions, origin, now).into_iter().map(|(_, step)| step).collect::<Result<Vec<_>, _>>()?;
         let jobs = self.jobs(&checked, now)?;
         if !self.limiter.take_all(now, jobs.len()) {
             return Err(Refused::TooMany);
@@ -346,7 +347,7 @@ impl Connection {
                 linked.push(action);
             }
         }
-        let ago = |param| self.desk_changed.get(&param).map(|at| now.saturating_duration_since(*at));
+        let ago = |param: Param| self.desk_changed.get(&param).map(|at| now.saturating_duration_since(*at));
         linked.into_iter().map(|action| (action, guard::check(action, origin, &rules, ago))).collect()
     }
 

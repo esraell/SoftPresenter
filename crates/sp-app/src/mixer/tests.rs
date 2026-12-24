@@ -14,6 +14,8 @@ use super::{
 use crate::mixer::Channel;
 
 /// Quick read-backs: the pretend desk takes a step 40 ms after it hears it.
+/// How soon the pretend desk is asked for everything again after a scene.
+pub(crate) const QUICK_SCENE: &[Duration] = &[Duration::from_millis(100)];
 pub(crate) const QUICK_CONFIRM: &[Duration] =
     &[Duration::from_millis(100), Duration::from_millis(200), Duration::from_millis(400)];
 
@@ -29,7 +31,7 @@ fn quick() -> Timing {
         deadline: Duration::from_secs(1),
         check: Duration::from_millis(400),
         confirm: QUICK_CONFIRM,
-        scene: &[Duration::from_millis(100)],
+        scene: QUICK_SCENE,
         heartbeat: None,
         silent: None,
     }
