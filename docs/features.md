@@ -219,8 +219,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   is left out (the built-in theme takes its place for the run), said in the log, and never saved
   over until the app starts again.
 - **Song packs** (`.sppack`), to carry songs prepared at home to the church computer by
-  AirDrop, email or a USB stick. File › Export Songs… (the songs picked out, or the one shown),
-  a song's or playlist's right-click Export…, or `sp song export SONG… [--playlist NAME] --to
+  AirDrop, email or a USB stick. A song's (or the songs picked out) or a playlist's right-click
+  Export…, or `sp song export SONG… [--playlist NAME] --to
   FILE.sppack [--no-videos]` makes one: the songs (or a playlist with its songs), the themes
   they set for themselves, and their pictures and videos (offered with their size, and left out
   on request). The export leaves out VoxLive live display boxes and says how many were left out.
@@ -233,8 +233,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   computer has already is used as it is; such a pack is version 2, which an older SoftPresenter
   asks to be updated to open). A song
   already here (the same id) is replaced, kept beside as a copy, or skipped (the window asks once;
-  `--replace`, `--keep-both`, `--skip`, skipped by default). A slide action that points at a
-  message, prop, timer or media item this computer doesn't have is kept and counted. A pack is
+  `--replace`, `--keep-both`, `--skip`, skipped by default). Before any is replaced, each one's file
+  is copied as it was into a new folder of the library's, "Backup before replacing" and the date,
+  which the notice names (the song waiting on Reload or Keep mine too); if one can't be copied,
+  nothing comes in, and it says so. A slide action that points at a
+  message, prop, timer or media item this computer doesn't have is kept and counted. A pack
+  is said to be saved once it is on the disk or stick itself, not only on its way there, and one
+  copied only in part is told as that. A pack is
   untrusted: only its own kinds of entry with plain names are read, within size limits and the
   free disk space; a picture or video a song names must be one the pack holds; the app names every
   file it writes; anything else is left out and named. A pack is the same on every system

@@ -2696,7 +2696,7 @@ SoftPresenter runs on.
 | Command | Does |
 |---|---|
 | `song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos]` | Writes a pack (`.sppack` is added if missing). With videos it is written in the background as a job |
-| `song import FILE.sppack [--skip\|--replace\|--keep-both] [--library NAME\|none]` | Opens a pack. A song already here (the same id) is skipped unless `--replace` (written over; one in use waits for Reload) or `--keep-both` (a copy with a new id) |
+| `song import FILE.sppack [--skip\|--replace\|--keep-both] [--library NAME\|none]` | Opens a pack. A song already here (the same id) is skipped unless `--replace` (written over; one in use waits for Reload; each one's file is copied first into "Backup before replacing" and the date, in the library's folder, which the reply names, and nothing comes in when one can't be copied) or `--keep-both` (a copy with a new id) |
 
 - Songs that use the main theme take on the receiving computer's main theme. A theme a song
   sets for itself comes along if the receiving computer doesn't have it; the receiving

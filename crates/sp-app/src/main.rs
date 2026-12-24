@@ -12339,6 +12339,57 @@ impl App {
         known
     }
 
+    /// Copies the songs at these places into a new dated folder in the library's folder, "Backup
+    /// before replacing 2026-12-23", as a tidy keeps its copies (`tidy_cli.rs`): each song's file
+    /// as it is, and the song as the app has it when that isn't in its file. The folder's name, if
+    /// any were copied. An error means not all of them were, and then the folder is taken away.
+    fn keep_songs_before_replacing(
+        &mut self,
+        library: &std::path::Path,
+        songs: &[usize],
+    ) -> std::io::Result<Option<String>> {
+        if songs.is_empty() {
+            return Ok(None);
+        }
+        let date = when::now().strftime("%Y-%m-%d").to_string();
+        let folder = tidy_cli::backup_folder(library, "Backup before replacing", &date);
+        let files: Vec<(usize, Option<PathBuf>)> = songs
+            .iter()
+            .map(|at| (*at, self.sources.get(*at).cloned().flatten().map(|path| load::song_file_for(&path))))
+            .collect();
+        // What the app was still to write of them is written first, so the copies have it.
+        for file in files.iter().filter_map(|(_, file)| file.as_ref()) {
+            self.writer.flush(file);
+        }
+        self.finish_saves();
+        let copied = files.iter().try_for_each(|(at, file)| {
+            let file = file.as_ref().filter(|file| file.is_file());
+            if let Some(file) = file {
+                writer::keep_copy(file, &folder)?;
+            }
+            // The app's version too, while it isn't the file's.
+            if (file.is_none() || self.unsaved.contains(at) || self.held_songs.contains(at))
+                && let Some(song) = self.show.presentations().get(*at)
+            {
+                std::fs::create_dir_all(&folder)?;
+                let json = sp_model::to_library_json(song);
+                write_beside(&folder, &song.id.to_string(), load::SONG_EXTENSION, json.as_bytes())?;
+            }
+            Ok(())
+        });
+        if let Err(error) = copied {
+            // Only this copy's own folder: it wasn't there a moment ago.
+            let _ = std::fs::remove_dir_all(&folder);
+            return Err(error);
+        }
+        whole_file::flush_folder(&folder);
+        applog::event(
+            "songs",
+            &format!("{} songs copied into {} before a pack's go over them", songs.len(), folder.display()),
+        );
+        Ok(folder.file_name().map(|name| name.to_string_lossy().into_owned()))
+    }
+
     fn apply_pack(
         &mut self,
         opened: pack::Opened,
@@ -12384,6 +12435,21 @@ impl App {
                 (here, _) => taken.push((song.clone(), here)),
             }
         }
+        // The songs it goes over are copied first, before anything of the pack comes in: one song
+        // that can't be copied, and nothing is replaced.
+        let over: Vec<usize> = taken.iter().filter_map(|(_, here)| *here).collect();
+        let kept = match self.keep_songs_before_replacing(&dir, &over) {
+            Ok(kept) => kept,
+            Err(error) => {
+                applog::problem("songs", &format!("a pack's songs replaced none: no copy could be kept ({error})"));
+                let _ = std::fs::remove_dir_all(&opened.staging);
+                return Err(crate::i18n::tf(
+                    "notices.pack.not_kept",
+                    "Nothing came in from the pack: the songs it would replace could not be copied first ({error}).",
+                    &[("error", &notices::write_problem(&error))],
+                ));
+            }
+        };
         let remap = |key: &mut String| {
             if let Some(new) = Uuid::parse_str(key).ok().and_then(|id| renamed.get(&id)) {
                 *key = new.to_string();
@@ -12657,6 +12723,13 @@ impl App {
                 "notices.pack.waiting",
                 "Written, waiting on Reload or Keep mine (in use or holding changes): {names}.",
                 &[("names", &list(&waiting))],
+            ));
+        }
+        if let Some(folder) = &kept {
+            parts.push(crate::i18n::tf(
+                "notices.pack.kept",
+                "The songs as they were are in the library's folder, in {folder}.",
+                &[("folder", folder)],
             ));
         }
         let playlist_in = playlist_name.is_some();

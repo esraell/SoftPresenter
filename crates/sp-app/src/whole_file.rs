@@ -391,7 +391,7 @@ pub fn replace(path: &Path, temporary: &Path, bytes: &[u8]) -> std::io::Result<(
 /// the disk, as its folder can't be flushed; one it doesn't take (a path longer than Windows' old
 /// limit) is renamed as before, and the log says so the first time, so a computer where it never
 /// takes is seen.
-fn rename_into_place(temporary: &Path, path: &Path) -> std::io::Result<()> {
+pub fn rename_into_place(temporary: &Path, path: &Path) -> std::io::Result<()> {
     if !cfg!(windows) {
         return std::fs::rename(temporary, path);
     }
@@ -422,7 +422,7 @@ thread_local! {
 
 /// Flushes a file's bytes to the disk (on a Mac, past the disk's own cache too). A disk that
 /// can't be asked to (some network folders) has the file as it was written.
-fn flush(file: &std::fs::File) -> std::io::Result<()> {
+pub fn flush(file: &std::fs::File) -> std::io::Result<()> {
     match file.sync_all() {
         Err(e) if matches!(e.kind(), std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput) => Ok(()),
         flushed => flushed,

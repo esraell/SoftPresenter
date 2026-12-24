@@ -12400,6 +12400,96 @@ fn a_pack_imported_with_all_songs_listed_brings_its_own_playlist() {
     copy.quit().assert_clean(&run);
 }
 
+/// A song pack whose songs replace the library's: every song it goes over is copied first, as its
+/// file was, into a new dated folder the reply names, the one waiting on Reload included; and when
+/// one can't be copied, nothing comes in.
+#[test]
+fn songs_a_pack_replaces_are_copied_first() {
+    let Some(run) = Run::new("songs_a_pack_replaces_are_copied_first") else { return };
+    let copy = run.start(&[]);
+    let songs = ["Harbour", "Lantern"];
+    let words = |copy: &Copy<'_>, title: &str| copy.ok(&["song", "text", title]).text;
+    for title in songs {
+        let file = run.file(&format!("{title}.txt"));
+        std::fs::write(&file, song_text(&[("Verse 1", &format!("{title} from home"))])).expect("a song's file");
+        copy.ok(&["song", "import", &file.to_string_lossy()]);
+    }
+    let pack = run.file("Home.sppack").to_string_lossy().into_owned();
+    copy.ok(&["song", "export", "Harbour", "Lantern", "--to", &pack]);
+    // The church's own words; Lantern is on screen.
+    for title in songs {
+        copy.ok(&["song", "words", title, &format!("[Verse 1]\n{title} at church")]);
+    }
+    for title in songs {
+        wait_until(&run, "the words saved", Duration::from_secs(20), || {
+            song_file_with(&run.data, &format!("{title} at church")).is_some()
+        });
+    }
+    copy.ok(&["go", "Lantern", "1"]);
+    let backups = || -> Vec<PathBuf> {
+        let inside = std::fs::read_dir(&run.data).expect("the data folder").flatten().map(|entry| entry.path());
+        let mut all: Vec<PathBuf> =
+            inside.filter(|path| path.to_string_lossy().contains("Backup before replacing ")).collect();
+        all.sort();
+        all
+    };
+    let copied = |folder: &Path| -> Vec<String> {
+        std::fs::read_dir(folder)
+            .expect("the copies")
+            .flatten()
+            .map(|entry| std::fs::read_to_string(entry.path()).expect("a copy"))
+            .collect()
+    };
+
+    // One that can't be copied (its file can't be opened): nothing comes in, and it is said.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let file = std::fs::read_dir(run.data.join("Songs"))
+            .expect("the songs")
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("Harbour")))
+            .expect("Harbour's file");
+        let allow = |mode| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).expect("its mode");
+        allow(0o000);
+        // (Nothing refuses the administrator.)
+        if std::fs::File::open(&file).is_err() {
+            copy.refused(&["song", "import", &pack, "--replace"], "Nothing came in from the pack");
+            for title in songs {
+                assert!(words(&copy, title).contains("at church"), "{title} is as it was{}", run.context());
+            }
+            assert_eq!(backups(), Vec::<PathBuf>::new(), "no part of a copy is left");
+        }
+        allow(0o644);
+    }
+
+    let said = copy.ok(&["song", "import", &pack, "--replace"]).text;
+    let made = backups();
+    assert_eq!(made.len(), 1, "{made:?}");
+    let name = made[0].file_name().expect("its name").to_string_lossy().into_owned();
+    assert!(said.contains(&format!("in {name}.")), "{said}");
+    let kept = copied(&made[0]);
+    assert_eq!(kept.len(), 2, "{said}{}", run.context());
+    for title in songs {
+        assert!(kept.iter().any(|text| text.contains(&format!("{title} at church"))), "{title}: {kept:?}");
+    }
+    assert!(said.contains("Replaced: Harbour.") && said.contains("Keep mine"), "{said}");
+    assert!(words(&copy, "Harbour").contains("from home"));
+
+    // Again, the same day: a folder of its own, never over the first.
+    copy.ok(&["song", "import", &pack, "--replace"]);
+    assert_eq!(backups().len(), 2);
+    assert_eq!(copied(&made[0]), kept);
+    // Skipped or kept beside, nothing is gone over, and no copy is made.
+    copy.ok(&["song", "import", &pack]);
+    copy.ok(&["song", "import", &pack, "--keep-both"]);
+    assert_eq!(backups().len(), 2);
+    // (Lantern waits on a choice, so the reply to Quit may be a refusal.)
+    copy.sp(&["song", "reload", "Lantern", "--now"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// More than thirty songs imported with a playlist listed wait for the operator's word, as a
 /// drop's do: the notices ask, they are in the library meanwhile, and Add puts them in.
 #[test]

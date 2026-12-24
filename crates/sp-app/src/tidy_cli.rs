@@ -422,7 +422,7 @@ impl crate::App {
     /// folder the copies go in, if any are made.
     fn apply_tidy(&mut self, looked: &mut [Looked]) -> Result<Option<PathBuf>, String> {
         let folder = crate::bible_store::data_dir().ok_or("Could not find the library folder.")?;
-        let backup = backup_folder(&folder, &crate::when::now().strftime("%Y-%m-%d").to_string());
+        let backup = backup_folder(&folder, BACKUP_FOLDER, &crate::when::now().strftime("%Y-%m-%d").to_string());
         let mut made_backup = false;
         let mut changed = Vec::new();
         for one in looked.iter_mut().filter(|one| one.changes()) {
@@ -474,10 +474,11 @@ impl crate::App {
     }
 }
 
-/// The folder a tidy keeps copies in: "Backup before tidying 2026-11-25" in the data folder, or
-/// the same with a number when that is there already.
-fn backup_folder(data: &Path, date: &str) -> PathBuf {
-    let name = format!("{BACKUP_FOLDER} {date}");
+/// The folder songs' files are copied into before they are written over: "Backup before tidying
+/// 2026-11-25" (`what` and the date) in the data folder, or the same with a number when that is
+/// there already.
+pub(crate) fn backup_folder(data: &Path, what: &str, date: &str) -> PathBuf {
+    let name = format!("{what} {date}");
     std::iter::once(data.join(&name))
         .chain((2..).map(|n| data.join(format!("{name} {n}"))))
         .find(|path| std::fs::symlink_metadata(path).is_err())
@@ -887,10 +888,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sp-tidy-backup-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let first = backup_folder(&dir, "2026-11-25");
+        let first = backup_folder(&dir, BACKUP_FOLDER, "2026-11-25");
         assert_eq!(first, dir.join("Backup before tidying 2026-11-25"));
         std::fs::create_dir_all(&first).unwrap();
-        assert_eq!(backup_folder(&dir, "2026-11-25"), dir.join("Backup before tidying 2026-11-25 2"));
+        assert_eq!(backup_folder(&dir, BACKUP_FOLDER, "2026-11-25"), dir.join("Backup before tidying 2026-11-25 2"));
         // Each song's file is copied in by the library's writer before the tidied song is written
         // over it, never over a copy there.
         let song = dir.join("song.sppres");
