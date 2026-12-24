@@ -6972,7 +6972,8 @@ impl App {
         }
         // Files that don't answer keep no reader from the others; if too many don't, it is said.
         let readers_at = self.bin_pictures.look_at_readers(now);
-        let told = self.bin_pictures.stuck_told(now);
+        let stuck = self.bin_pictures.stuck(now) || sp_render::pictures_stuck(now);
+        let told = stuck.then(bin_pictures::files_dont_answer);
         if told != self.pictures_wait_said
             && let Some(running) = self.running.as_mut()
         {
@@ -22999,6 +23000,15 @@ fn main() -> ExitCode {
     sp_render::set_window_picture_waker(move |file| {
         if let Ok(proxy) = proxy.lock() {
             let _ = proxy.send_event(AppEvent::SlidePictureRead(file.to_owned()));
+        }
+    });
+    // The readers of slides' pictures go on past a file that doesn't answer, as the media bin's do; the
+    // loop is woken to say so once they can't (`App::tick_short_pictures`).
+    let proxy = std::sync::Mutex::new(waker.clone());
+    sp_render::watch_picture_readers(video_wait::limit(), move |said| {
+        applog::event("pictures", said);
+        if let Ok(proxy) = proxy.lock() {
+            let _ = proxy.send_event(AppEvent::MediaRead);
         }
     });
     // A menu bar choice wakes the event loop with the item's id.

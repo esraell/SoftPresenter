@@ -35,6 +35,26 @@ pub fn resolve(file: &str) -> Option<PathBuf> {
     }
 }
 
+/// What an object names a file of the library's Images or Media folder by ([`resolve`]); none for a file
+/// anywhere else, which is named by its whole path.
+pub fn library_name(path: &Path) -> Option<String> {
+    let images = folder()?;
+    let within = |folder: &Path| relative_name(path, folder);
+    within(&images).or_else(|| within(&images.parent()?.join("Media")).map(in_media))
+}
+
+/// A file's name from a folder of the library it is in, as objects spell it.
+fn relative_name(path: &Path, folder: &Path) -> Option<String> {
+    let file = path.strip_prefix(folder).ok()?;
+    file.components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+        .then(|| file.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"))
+}
+
+fn in_media(file: String) -> String {
+    format!("{}{file}", crate::pack::MEDIA_PREFIX)
+}
+
 /// Whether an object shows this file: a video placed on a slide is named by its whole path, and
 /// stays where it is.
 pub fn shows_file(object: &sp_model::Object, path: &Path) -> bool {
@@ -271,21 +291,14 @@ pub fn clear_cut_short(images: &Path) {
 fn kept_picture(path: &Path, images: &Path) -> Option<String> {
     let media = images.parent()?.join("Media");
     let sent = crate::media::is_sent(path, &media.join(crate::media::UPLOADS));
-    let relative = |dir| {
-        let file = path.strip_prefix(dir).ok()?;
-        file.components()
-            .all(|part| matches!(part, std::path::Component::Normal(_)))
-            .then(|| file.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"))
-    };
     let matching = |dir| {
         crate::pack::same_file_in(dir, path).filter(|file| {
             let path = Path::new(file);
             crate::media::is_media(path) && !crate::media::is_video(path)
         })
     };
-    let in_media = |file| format!("{}{file}", crate::pack::MEDIA_PREFIX);
-    relative(images)
-        .or_else(|| relative(media.as_path()).filter(|_| !sent).map(in_media))
+    relative_name(path, images)
+        .or_else(|| relative_name(path, &media).filter(|_| !sent).map(in_media))
         .or_else(|| matching(images))
         .or_else(|| matching(media.as_path()).map(in_media))
 }
@@ -372,6 +385,20 @@ pub fn copy_into(path: &Path, folder: &Path, file: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file of the library is named as an object names it, and that name leads back to it.
+    #[test]
+    fn a_file_of_the_library_has_the_name_objects_give_it() {
+        let Some(images) = folder() else { return };
+        let media = images.with_file_name("Media");
+        let loops = media.join("Loops").join("Harbour.jpg");
+        let named = [(images.join("Harbour.jpg"), "Harbour.jpg"), (loops, "Media/Loops/Harbour.jpg")];
+        for (path, name) in named {
+            assert_eq!(library_name(&path).as_deref(), Some(name));
+            assert_eq!(resolve(name), Some(path));
+        }
+        assert_eq!(library_name(Path::new("/x/Harbour.jpg")), None);
+    }
 
     /// A video of the bin goes on the slide by its still: its file, which isn't even there, is
     /// never opened, so the window waits for no FFmpeg.
