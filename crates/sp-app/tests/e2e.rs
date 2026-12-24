@@ -24936,6 +24936,46 @@ fn an_upright_video_still_being_copied_has_a_box_of_its_own_shape() {
     slow.copy.quit().assert_clean(&run);
 }
 
+/// A video the library had at the start, whose still can't be read, put on a slide during a service: it
+/// isn't checked beside the background that plays, which is said, and is as soon as that is off, though
+/// words are still on the screens. It waited until they were free, with nothing said.
+#[test]
+fn a_video_put_on_a_slide_in_a_service_is_checked_once_no_video_plays() {
+    let name = "a_video_put_on_a_slide_in_a_service_is_checked_once_no_video_plays";
+    let Some(run) = Run::new(name) else { return };
+    let (Some(good), Some(bad)) = (small_video(&run, name, "Good.mp4"), small_video(&run, name, "Bad.mp4")) else {
+        return;
+    };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "Alpha", "--words", "Alpha one\n\nAlpha two"]);
+    copy.ok(&["media", "add", &good.to_string_lossy(), &bad.to_string_lossy()]);
+    copy.quit().assert_clean(&run);
+    std::fs::write(&bad, vec![7u8; 300_000]).expect("a file that is no video");
+    let from = run.log().len();
+    let asked = run.file("Put this");
+    // Testing aid: its still takes 8 s, and the library's videos are checked after that, so the background
+    // plays by then.
+    let copy =
+        run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "8000:Bad"), ("SOFTPRESENTER_PUT_WHEN", &asked.to_string_lossy())]);
+    let slow = SlowFiles { copy, asked };
+    slow.copy.ok(&["go", "Alpha", "1"]);
+    slow.copy.ok(&["media", "show", "good"]);
+    slow.copy.wait_for("it on screen", Duration::from_secs(20), |status| status["media"] == "Good.mp4");
+    wait_for_log(&run, from, "marked Unreadable", Duration::from_secs(30));
+    slow.hand(&["slide", "Alpha", "2"]);
+    slow.hand(&["add", "Bad.mp4"]);
+    let said = |words: &str| notices_said(&slow.copy).iter().any(|text| text.contains(words));
+    wait_until(&run, "that it waits", Duration::from_secs(20), || said("Bad.mp4 goes in once it has been checked"));
+    std::thread::sleep(Duration::from_secs(3));
+    let checked = || run.log()[from..].contains("Bad.mp4 can't be played here");
+    assert!(!checked(), "checked beside a video that plays{}", run.context());
+    slow.copy.ok(&["clear", "media"]);
+    wait_until(&run, "it to be checked", Duration::from_secs(40), checked);
+    wait_until(&run, "the wait to be over", Duration::from_secs(20), || !said("goes in once it has been checked"));
+    assert!(slow.pictures(&["slide", "Alpha", "2"]).is_empty(), "it can't be played{}", run.context());
+    slow.copy.quit().assert_clean(&run);
+}
+
 /// What a picture was for is gone when its file is there: nothing is added, that is said once,
 /// and no copy is left. Quitting in mid-copy is said at the next start.
 #[test]

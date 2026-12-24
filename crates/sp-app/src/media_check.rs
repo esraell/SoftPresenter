@@ -481,6 +481,9 @@ enum Ask {
     /// Its tile has no picture, as it couldn't be read: only what is found of it brings one, so it is
     /// looked at whatever plays, in its turn.
     NoPicture(PathBuf),
+    /// It was put on a slide, and only this check says whether it can go in without a still. It is
+    /// looked at though the screens are in use, but never beside a video that plays.
+    Placed(PathBuf),
     /// A video was on the screens for a while: whether they fell behind on it.
     Played(PathBuf, bool),
 }
@@ -519,6 +522,8 @@ struct Job {
     library: bool,
     /// Someone waits for the answer ([`Ask::Now`]), at this look or the next.
     asked: bool,
+    /// A slide waits for the answer ([`Ask::Placed`]).
+    placed: bool,
     /// A look at it came to nothing for the computer's sake, not the file's. It gets one more.
     unsure: bool,
     tries: u32,
@@ -600,13 +605,16 @@ impl Worker {
     }
 
     fn take(&mut self, ask: Ask) {
-        let job = |library| move |path| Job { path, library, asked: false, unsure: false, tries: 0, was: None };
+        let job = |library| {
+            move |path| Job { path, library, asked: false, placed: false, unsure: false, tries: 0, was: None }
+        };
         match ask {
             Ask::New(paths) => {
                 for path in paths {
                     // One that waited for later, or with the library's own, is looked at now.
                     self.later.retain(|(_, job)| job.path != path);
                     self.library.retain(|job| job.path != path);
+                    self.new.retain(|job| job.path != path || !job.placed);
                     if !self.new.iter().any(|job| job.path == path) {
                         self.new.push_back(job(false)(path));
                     }
@@ -622,6 +630,16 @@ impl Worker {
             }
             Ask::NoPicture(path) => {
                 self.no_picture.insert(path);
+            }
+            Ask::Placed(path) => {
+                // One just added is looked at sooner than this: only the library's own are taken over.
+                let later = self.later.iter().map(|(_, job)| job);
+                if self.new.iter().chain(later).any(|job| job.path == path && !job.library) {
+                    return;
+                }
+                self.later.retain(|(_, job)| job.path != path);
+                self.library.retain(|job| job.path != path);
+                self.new.push_back(Job { placed: true, ..job(false)(path) });
             }
             Ask::Played(path, behind) => {
                 let Some(stamp) = Stamp::of(&path) else { return };
@@ -685,7 +703,10 @@ impl Worker {
 
     /// Whether a file is looked at though a video plays. (A picture's costs nothing: a few bytes.)
     fn whatever_plays(&self, job: &Job) -> bool {
-        job.asked || (!job.library && (self.no_picture.contains(&job.path) || !crate::media::is_video(&job.path)))
+        job.asked
+            || (!job.library
+                && !job.placed
+                && (self.no_picture.contains(&job.path) || !crate::media::is_video(&job.path)))
     }
 
     /// Does the most pressing thing there is to do; false when there is nothing now.
@@ -745,7 +766,13 @@ impl Worker {
 
     /// Looks whether a video plays.
     fn look(&mut self, job: Job) {
-        let Some(stamp) = Stamp::of(&job.path) else { return self.look_again(job, None) };
+        let Some(stamp) = Stamp::of(&job.path) else {
+            // It has gone: the slide doesn't wait for an answer past the second look.
+            if job.placed && job.tries == 1 {
+                self.say(Found::Unknown(job.path.clone()));
+            }
+            return self.look_again(job, None);
+        };
         if let Some(kept) = self.kept.get_mut(&job.path)
             && kept.holds
             && kept.stamp == stamp
@@ -1090,6 +1117,13 @@ impl Checks {
         // Its tile's picture is read once more too, if it plays.
         self.read_again.remove(path);
         self.ask(Ask::Now(path.to_owned()));
+    }
+
+    /// A video put on a slide waits for its check: it is looked at as soon as no other plays. True when
+    /// one does now.
+    pub fn placed(&self, path: &Path) -> bool {
+        self.ask(Ask::Placed(path.to_owned()));
+        self.flags.plays.load(Ordering::SeqCst)
     }
 
     /// A video was on the screens for a while: whether they fell behind on it. Its tile says so,
@@ -2054,6 +2088,52 @@ mod tests {
         let found = run.all(QUIET);
         assert_eq!(found, [Found::Video { path: videos[1].clone(), marks: Marks::default() }]);
         assert_eq!(*looked.lock().expect("the list"), ["b.mp4"]);
+        run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One of the library's own that is put on a slide is looked at while the screens are in use, but not
+    /// beside a video that plays, and given up when one begins. When its file has gone, that is an answer.
+    #[test]
+    fn a_video_put_on_a_slide_is_looked_at_as_soon_as_no_other_plays() {
+        let dir = folder("placed");
+        let (video, gone) = (old_file(&dir, "a.mp4"), dir.join("gone.mp4"));
+        let looks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = Arc::clone(&looks);
+        // The first look goes on until it is given up.
+        let check = move |_: &Path, stop: &AtomicBool| {
+            if seen.fetch_add(1, Ordering::SeqCst) > 0 {
+                return plays();
+            }
+            while !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            cant(Why::Unfinished)
+        };
+        let run = Run::new(tools(check, 9.0), None);
+        let looked = || looks.load(Ordering::SeqCst);
+        run.flags.busy.store(true, Ordering::SeqCst);
+        run.flags.plays.store(true, Ordering::SeqCst);
+        run.asks.send(Ask::Library(vec![video.clone(), gone.clone()])).expect("asked");
+        run.asks.send(Ask::NoPicture(video.clone())).expect("asked");
+        run.asks.send(Ask::Placed(video.clone())).expect("asked");
+        assert!(run.all(QUIET).is_empty());
+        assert_eq!(looked(), 0, "not beside a video that plays");
+        let plays_now = |plays| {
+            run.flags.plays.store(plays, Ordering::SeqCst);
+            run.asks.send(Ask::Free).expect("asked");
+        };
+        plays_now(false);
+        while looked() == 0 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        plays_now(true);
+        assert!(run.all(QUIET).is_empty());
+        assert_eq!(looked(), 1, "given up for the one that plays");
+        plays_now(false);
+        assert_eq!(run.all(QUIET), [Found::Video { path: video, marks: Marks::default() }], "the screens in use");
+        run.asks.send(Ask::Placed(gone.clone())).expect("asked");
+        assert_eq!(run.all(AGAIN + QUIET), [Found::Unknown(gone)]);
         run.end();
         let _ = std::fs::remove_dir_all(dir);
     }
