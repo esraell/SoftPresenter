@@ -207,10 +207,11 @@ impl Atem {
     /// computer, for the notices: said once, as from then on it is kept as off here.
     pub fn take_never_here(&mut self) -> bool {
         let never_here = std::mem::take(&mut self.config.never_here);
-        if never_here && let Some(path) = &self.path {
-            if let Err(problem) = here::told(path, What::Atem, self.computer.as_deref()) {
-                (self.log)(&problem);
-            }
+        if never_here
+            && let Some(path) = &self.path
+            && let Err(problem) = here::told(path, What::Atem, self.computer.as_deref())
+        {
+            (self.log)(&problem);
         }
         never_here
     }
