@@ -594,6 +594,8 @@
   "notices.unread.libraries": "SoftPresenter no ha podido leer las bibliotecas, así que ha empezado sin ninguna.",
   "notices.unread.kept": "El archivo anterior se conserva como {file}.",
   "notices.unread.not_kept": "No se ha podido conservar el archivo anterior ({error}), así que SoftPresenter no sobrescribirá ese archivo hasta que vuelvas a abrir SoftPresenter.",
+  "notices.changed_elsewhere.kept": "Otro ordenador o programa ha cambiado {name} mientras SoftPresenter estaba abierto. SoftPresenter mantiene su propia versión; la otra se conserva como {file}.",
+  "notices.changed_elsewhere.not_kept": "Otro ordenador o programa ha cambiado {name} mientras SoftPresenter estaba abierto. SoftPresenter mantiene su propia versión; la otra no se ha podido conservar: {error}",
   "notices.unread.messages": "SoftPresenter no ha podido leer los mensajes, así que ha empezado sin ninguno.",
   "notices.unread.props": "SoftPresenter no ha podido leer los gráficos, así que ha empezado sin ninguno.",
   "notices.unread.stage_layouts": "SoftPresenter no ha podido leer los diseños del escenario, así que ha empezado con los habituales.",

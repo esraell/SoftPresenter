@@ -229,10 +229,13 @@ impl To {
         {
             crate::applog::problem(&self.name(), &problem);
         }
-        if let Some(bytes) = settings
-            && let Err(error) = (self.write)(self.settings.parent().unwrap_or(Path::new("")), &bytes)
-        {
-            self.failed(&error);
+        if let Some(bytes) = settings {
+            // Another computer with the library may have changed them since.
+            whole_file::keep_changed_elsewhere(&self.settings, &bytes);
+            match (self.write)(self.settings.parent().unwrap_or(Path::new("")), &bytes) {
+                Ok(()) => whole_file::note_written(&self.settings, crate::outside::stamp(&self.settings), &bytes),
+                Err(error) => self.failed(&error),
+            }
         }
     }
 }

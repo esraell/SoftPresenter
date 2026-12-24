@@ -74,6 +74,11 @@ impl Stamp {
         self.holds.is_some()
     }
 
+    /// Whether a file read as `bytes` holds what is noted here. Not known to with nothing noted.
+    pub fn held(&self, bytes: &[u8]) -> bool {
+        self.holds.is_some_and(|holds| holds == <[u8; 32]>::from(Sha256::digest(bytes)))
+    }
+
     /// Whether the two have one date and one size.
     fn same_date(&self, other: &Stamp) -> bool {
         self.date == other.date && self.size == other.size

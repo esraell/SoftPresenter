@@ -17,6 +17,8 @@
 //!   between, both are written, in order.
 //! - **Never over a change made outside the app:** a save carries how the app last saw the file
 //!   ([`Guard`]), and is left undone, and said, if the file has changed since.
+//! - **A settings file, list or bin something else saved since** is kept beside itself first, and
+//!   said; the save goes on (`whole_file::keep_changed_elsewhere`).
 //! - **Never over a settings file the start couldn't read** and couldn't keep aside
 //!   (`whole_file::refuses`): it is left as it was until the app starts again ([`Done::NotRead`]).
 //! - **At quit** the app waits until everything handed over is written. If it is killed, what
@@ -70,6 +72,13 @@ impl Kind {
         }
     }
 
+    /// Whether a file of this kind that something else changed is kept before a save goes over it.
+    /// (A song's or a theme's isn't gone over: [`Guard`]. The note of the theme in use holds
+    /// nothing anyone made.)
+    fn kept_if_changed(self) -> bool {
+        matches!(self, Kind::Playlists | Kind::Libraries | Kind::MediaList | Kind::Settings(_))
+    }
+
     /// What the window says when a file of this kind couldn't be written.
     pub fn problem(self, path: &Path, error: &std::io::Error) -> String {
         match self {
@@ -91,7 +100,8 @@ impl Kind {
 /// When a save may go ahead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Guard {
-    /// Over whatever is there (Keep mine, a settings file).
+    /// Over whatever is there: Keep mine; a settings file or list, which is kept beside itself first
+    /// if something else changed it (`whole_file::keep_changed_elsewhere`).
     Any,
     /// Only if the file is still as this says (`None`: there was none).
     Unchanged(Option<Stamp>),
@@ -640,13 +650,19 @@ fn write_one(seq: u64, save: Save, left: &mut HashMap<PathBuf, Left>, slow: Opti
         if make_folder && let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
         }
+        if kind.kept_if_changed() {
+            crate::whole_file::keep_changed_elsewhere(&path, &bytes);
+        }
         crate::whole_file::replace(&path, &temporary, &bytes)
     })();
     let stamp = outside::stamp(&path);
     match written {
         Ok(()) => {
             // A song or theme with what this thread wrote, so a change made straight after it is told
-            // apart. (The other files aren't watched.)
+            // apart. (The other files aren't watched, only looked at before the next save.)
+            if kind.kept_if_changed() {
+                crate::whole_file::note_written(&path, stamp, &bytes);
+            }
             let watched = matches!(kind, Kind::Song | Kind::Theme);
             let stamp = stamp.map(|stamp| if watched { stamp.holding(&bytes) } else { stamp });
             left.insert(path.clone(), Left::As(stamp));

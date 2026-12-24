@@ -594,6 +594,8 @@
   "notices.unread.libraries": "SoftPresenter konnte seine Bibliotheken nicht lesen und ist deshalb ohne Bibliotheken gestartet.",
   "notices.unread.kept": "Die alte Datei wird als {file} aufbewahrt.",
   "notices.unread.not_kept": "Die alte Datei konnte nicht aufbewahrt werden ({error}), deshalb überschreibt SoftPresenter diese Datei erst, wenn du SoftPresenter neu startest.",
+  "notices.changed_elsewhere.kept": "Ein anderer Computer oder ein anderes Programm hat {name} geändert, während SoftPresenter lief. SoftPresenter behält seine eigene Version; die andere wird als {file} aufbewahrt.",
+  "notices.changed_elsewhere.not_kept": "Ein anderer Computer oder ein anderes Programm hat {name} geändert, während SoftPresenter lief. SoftPresenter behält seine eigene Version; die andere konnte nicht aufbewahrt werden: {error}",
   "notices.unread.messages": "SoftPresenter konnte seine Nachrichten nicht lesen und ist deshalb ohne Nachrichten gestartet.",
   "notices.unread.props": "SoftPresenter konnte seine Grafiken nicht lesen und ist deshalb ohne Grafiken gestartet.",
   "notices.unread.stage_layouts": "SoftPresenter konnte seine Bühnenlayouts nicht lesen und ist deshalb mit den üblichen gestartet.",
