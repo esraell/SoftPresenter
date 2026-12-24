@@ -74,6 +74,8 @@ pub enum Reason {
     // Song documents (`.pro`).
     /// Larger than a song document is.
     DocumentTooLarge,
+    /// The file of playlists is larger, or holds more, than any there is.
+    PlaylistsTooLarge,
     /// Damaged, or not a song document.
     DocumentDamaged,
     /// Playlists kept in a newer form than the one read, by a later version of their program.
@@ -160,6 +162,7 @@ impl fmt::Display for Reason {
             Reason::TooManySongs => "it has more songs than any songbook",
             Reason::SongTooLong => "one of its songs is too long to be a song",
             Reason::DocumentTooLarge => "the file is too large to be a song",
+            Reason::PlaylistsTooLarge => "the file is too large to be playlists",
             Reason::DocumentDamaged => "the file is damaged or isn't a song document",
             Reason::NewerPlaylists => {
                 "it was saved by a newer version of its program, whose playlists SoftPresenter can't read yet"
@@ -265,6 +268,7 @@ pub fn one_of_each() -> Vec<Reason> {
         Reason::TooManySongs,
         Reason::SongTooLong,
         Reason::DocumentTooLarge,
+        Reason::PlaylistsTooLarge,
         Reason::DocumentDamaged,
         Reason::NewerPlaylists,
         Reason::NoSlides,
@@ -308,6 +312,7 @@ pub fn one_of_each() -> Vec<Reason> {
             | Reason::TooManySongs
             | Reason::SongTooLong
             | Reason::DocumentTooLarge
+            | Reason::PlaylistsTooLarge
             | Reason::DocumentDamaged
             | Reason::NewerPlaylists
             | Reason::NoSlides

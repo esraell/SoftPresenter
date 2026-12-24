@@ -98,7 +98,7 @@ pub struct ProPlaylists {
 /// is counted, and so is a field that holds another sort of value than it should.
 pub fn read_pro_playlists(bytes: &[u8]) -> Result<ProPlaylists, Reason> {
     if bytes.len() > LARGEST_PRO_FILE {
-        return Err(Reason::DocumentTooLarge);
+        return Err(Reason::PlaylistsTooLarge);
     }
     let mut reading = Reading::default();
     let (of, root) = reading.outer(bytes)?;
@@ -287,7 +287,14 @@ impl Reading {
         let carried = self.items(items.unwrap_or_default(), &name)?;
         if !is_folder || !carried.is_empty() {
             let folders = self.folders_down_to(node.within)?;
-            self.playlists.push(CarriedPlaylist { name: name.clone(), folders, when: None, items: carried });
+            let id = self.name(first_bytes(first_bytes(node.message, 1)?, 1)?)?;
+            self.playlists.push(CarriedPlaylist {
+                id,
+                name: name.clone(),
+                folders,
+                items: carried,
+                ..Default::default()
+            });
         } else if children.is_empty() && cut == 0 && !is_root {
             // A folder with nothing in it.
             self.left.add(LeftKind::Notes, 1, &name);
@@ -516,11 +523,18 @@ impl Reading {
             Some(Kind::Web) => (LeftKind::WebPages, false),
             None => (LeftKind::Unknown, false),
         };
-        match file_path(&item.names, item.folder).filter(|_| kind == LeftKind::Media) {
+        let mut paths = file_paths(&item.names, item.folder).into_iter().filter(|_| kind == LeftKind::Media);
+        match paths.next() {
             Some(path) => {
-                self.charge(path.len())?;
+                let other = paths.next();
+                self.charge(path.len() + other.as_ref().map_or(0, String::len))?;
                 let name = if name.is_empty() { self.name(last_part(&path).as_bytes())? } else { name };
-                Ok(CarriedItem::Media(CarriedFile { path: PathBuf::from(path), name, looping }))
+                Ok(CarriedItem::Media(CarriedFile {
+                    path: PathBuf::from(path),
+                    other: other.map(PathBuf::from),
+                    name,
+                    looping,
+                }))
             }
             // One of the others, or with no name a file could have here.
             None => {
@@ -571,7 +585,7 @@ impl Reading {
 
     /// Refuses a part that alone is more than the text of a whole file may be, before it is read.
     fn fits(&self, length: usize) -> Result<(), Reason> {
-        if length > MOST_TEXT { Err(Reason::DocumentTooLarge) } else { Ok(()) }
+        if length > MOST_TEXT { Err(Reason::PlaylistsTooLarge) } else { Ok(()) }
     }
 
     fn charge(&mut self, length: usize) -> Result<(), Reason> {
@@ -638,34 +652,18 @@ fn kind_of(kind: ProKind) -> LeftKind {
 /// The path in a `file://` address of this computer's own, with its `%20`s and the like turned
 /// back into letters; another name as it is. `None` for any other address, or one of another
 /// computer, whose name must not be lost on the way to whoever refuses it.
-fn address_path(address: &str) -> Option<String> {
+fn own_path(address: &str) -> Option<String> {
     let Some(rest) = address.get(..7).filter(|scheme| scheme.eq_ignore_ascii_case("file://")).map(|_| &address[7..])
     else {
         return (!address.contains("://")).then(|| address.to_owned());
     };
-    let (host, path) = rest.split_at(rest.find('/')?);
+    let host = &rest[..rest.find('/')?];
     if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
         return None;
     }
-    let digit = |byte: Option<&u8>| byte.and_then(|byte| char::from(*byte).to_digit(16));
-    let bytes = path.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while let Some(&byte) = bytes.get(at) {
-        match (byte, digit(bytes.get(at + 1)), digit(bytes.get(at + 2))) {
-            (b'%', Some(high), Some(low)) => {
-                out.push((high * 16 + low) as u8);
-                at += 3;
-            }
-            _ => {
-                out.push(byte);
-                at += 1;
-            }
-        }
-    }
-    let path = String::from_utf8_lossy(&out).into_owned();
+    let path = crate::address_path(address);
     // `/C:/Users/…`, a path on a drive.
-    let on_a_drive = matches!(out.as_slice(), [b'/', drive, b':', ..] if drive.is_ascii_alphabetic());
+    let on_a_drive = matches!(path.as_bytes(), [b'/', drive, b':', ..] if drive.is_ascii_alphabetic());
     Some(if on_a_drive { path[1..].to_owned() } else { path })
 }
 
@@ -684,7 +682,7 @@ fn last_part(path: &str) -> &str {
 /// when none gives one.
 fn song_key(names: &[String]) -> String {
     let name = |at: usize| names.get(at).map(|name| name.trim()).filter(|name| !name.is_empty());
-    let address = name(0).and_then(address_path);
+    let address = name(0).and_then(own_path);
     let paths = [name(1), address.as_deref(), name(2)];
     let mut file = "";
     for path in paths.into_iter().flatten() {
@@ -703,18 +701,21 @@ fn song_key(names: &[String]) -> String {
     file.to_owned()
 }
 
-/// Where a picture, video or sound is, from the ways it is named: its path from the program's own
-/// folder, which holds wherever the library is now; else its address; else its path from the disk;
-/// else its path from the file's own folder. `None` when none can be said as one path.
-fn file_path(names: &[String], folder: ProFolder) -> Option<String> {
+/// Where a picture, video or sound may be, from the ways it is named, the likeliest first: its path
+/// from the program's own folder, which holds wherever the library is now; its address; its path
+/// from the disk; its path from the file's own folder. None that can't be said as one path.
+fn file_paths(names: &[String], folder: ProFolder) -> Vec<String> {
     let name = |at: usize| names.get(at).map(|name| name.trim()).filter(|name| !name.is_empty());
     let local = |from: ProFolder| name(1).filter(|_| folder == from);
-    local(ProFolder::Program)
-        .map(str::to_owned)
-        .or_else(|| name(0).and_then(address_path))
-        .or_else(|| local(ProFolder::Disk).map(|path| format!("/{}", path.trim_start_matches('/'))))
-        .or_else(|| name(2).map(str::to_owned))
-        .filter(|path| !last_part(path).is_empty())
+    let all = [
+        local(ProFolder::Program).map(str::to_owned),
+        name(0).and_then(own_path),
+        local(ProFolder::Disk).map(|path| format!("/{}", path.trim_start_matches('/'))),
+        name(2).map(str::to_owned),
+    ];
+    let mut paths: Vec<String> = all.into_iter().flatten().filter(|path| !last_part(path).is_empty()).collect();
+    paths.dedup();
+    paths
 }
 
 /// A song found in the library, as [`match_pro_songs`] needs to know it.
@@ -775,39 +776,43 @@ pub fn match_pro_songs(playlists: &mut [CarriedPlaylist], songs: &[ProSongKnown]
         files.entry(folded(last_part(&song.key))).or_default().push(at);
     }
     let mut matched = ProSongsMatched::default();
-    for item in playlists.iter_mut().flat_map(|playlist| &mut playlist.items) {
-        let CarriedItem::Song { key, title, arrangement } = item else { continue };
-        let by_name = !key.contains('/');
-        let known = if by_name { &files } else { &places };
-        let there: &[usize] = known.get(&folded(key)).map_or(&[][..], Vec::as_slice);
-        let song = match there {
-            [] => {
-                matched.missing.push(title.clone());
-                continue;
-            }
-            [one] => &songs[*one],
-            // Places the two systems hold equal, and a disk that doesn't: the one written the same.
-            several => {
-                let mut same = several.iter().map(|&at| &songs[at]).filter(|song| !by_name && song.key == *key);
-                let (Some(one), None) = (same.next(), same.next()) else {
-                    matched.several.push(title.clone());
+    for playlist in playlists {
+        playlist.by_name.clear();
+        for item in &mut playlist.items {
+            let CarriedItem::Song { key, title, arrangement } = item else { continue };
+            let by_name = !key.contains('/');
+            let known = if by_name { &files } else { &places };
+            let there: &[usize] = known.get(&folded(key)).map_or(&[][..], Vec::as_slice);
+            let song = match there {
+                [] => {
+                    matched.missing.push(title.clone());
                     continue;
-                };
-                one
+                }
+                [one] => &songs[*one],
+                // Places the two systems hold equal, and a disk that doesn't: the one written the same.
+                several => {
+                    let mut same = several.iter().map(|&at| &songs[at]).filter(|song| !by_name && song.key == *key);
+                    let (Some(one), None) = (same.next(), same.next()) else {
+                        matched.several.push(title.clone());
+                        continue;
+                    };
+                    one
+                }
+            };
+            matched.found += 1;
+            if by_name {
+                matched.by_name.push(title.clone());
+                playlist.by_name.push(title.clone());
             }
-        };
-        matched.found += 1;
-        if by_name {
-            matched.by_name.push(title.clone());
-        }
-        key.clone_from(&song.key);
-        let Some(asked) = arrangement.take() else { continue };
-        let mut named = song.orders.iter().enumerate().filter(|(_, order)| clean_name(order) == asked);
-        match (named.next(), named.next()) {
-            (Some((at, _)), None) if Some(at) == song.own => {}
-            // By the name as the song has it.
-            (Some((_, order)), None) => *arrangement = Some(order.clone()),
-            _ => matched.orders.push(title.clone()),
+            key.clone_from(&song.key);
+            let Some(asked) = arrangement.take() else { continue };
+            let mut named = song.orders.iter().enumerate().filter(|(_, order)| clean_name(order) == asked);
+            match (named.next(), named.next()) {
+                (Some((at, _)), None) if Some(at) == song.own => {}
+                // By the name as the song has it.
+                (Some((_, order)), None) => *arrangement = Some(order.clone()),
+                _ => matched.orders.push(title.clone()),
+            }
         }
     }
     matched
@@ -897,14 +902,19 @@ mod tests {
         ]);
         assert_eq!(read.of, ProListsOf::Services);
         assert_eq!(read.playlists.len(), 1);
-        assert_eq!(read.playlists[0].name, "Sunday");
+        assert_eq!((read.playlists[0].name.as_str(), read.playlists[0].id.as_str()), ("Sunday", "list"));
         assert!(read.playlists[0].folders.is_empty());
         let harbour = CarriedItem::Song {
             key: "Main/Harbour Lights.pro".into(),
             title: "Harbour Lights".into(),
             arrangement: Some("Short".into()),
         };
-        let dawn = CarriedFile { path: "/Users/anna/Movies/Dawn light.mp4".into(), name: "Dawn".into(), looping: true };
+        let dawn = CarriedFile {
+            path: "/Users/anna/Movies/Dawn light.mp4".into(),
+            other: None,
+            name: "Dawn".into(),
+            looping: true,
+        };
         let expected = [
             CarriedItem::Heading("Worship".into()),
             carried("Main/Lantern Song.pro", "Lantern Song"),
@@ -1006,6 +1016,13 @@ mod tests {
         // For the import to refuse: handed over as it is, not made into another.
         assert_eq!(path("file:////server/share/Sky.png", 0, ""), is("//server/share/Sky.png", "Sky.png"));
         assert_eq!(path("", 10, "../../Sky.png"), is("../../Sky.png", "Sky.png"));
+        // The next place it names is handed over too, once.
+        let names = |local: &str| [old.to_owned(), local.to_owned(), String::new()];
+        assert_eq!(
+            file_paths(&names("Media/Sky.png"), ProFolder::Program),
+            ["Media/Sky.png", "/Users/anna/Old/Sky.png"]
+        );
+        assert_eq!(file_paths(&names("Users/anna/Old/Sky.png"), ProFolder::Disk), ["/Users/anna/Old/Sky.png"]);
     }
 
     #[test]
@@ -1014,7 +1031,7 @@ mod tests {
         let read =
             read_pro_playlists(&file(3, &[playlist("Before the service", std::slice::from_ref(&bell))])).unwrap();
         assert_eq!(read.of, ProListsOf::Sounds);
-        let file_of = CarriedFile { path: "/Music/Bell.mp3".into(), name: "Bell".into(), looping: false };
+        let file_of = CarriedFile { path: "/Music/Bell.mp3".into(), other: None, name: "Bell".into(), looping: false };
         assert_eq!(read.playlists[0].items, [CarriedItem::Media(file_of)]);
         assert!(read.left.is_empty(), "{:?}", read.left);
         assert_eq!(read_pro_playlists(&file(2, &[])).unwrap().of, ProListsOf::Media);
@@ -1118,6 +1135,11 @@ mod tests {
         let matched = match_pro_songs(&mut read.playlists, &songs);
         assert_eq!(matched.found, 4);
         assert_eq!(matched.by_name, ["Lantern"]);
+        assert_eq!(
+            read.playlists.iter().flat_map(|list| &list.by_name).collect::<Vec<_>>(),
+            ["Lantern"],
+            "each on its list"
+        );
         assert_eq!(matched.several, ["Some Tide"]);
         assert_eq!(matched.missing, ["Moved", "Gone"], "one of that name in another library may be another song");
         let expected = [
@@ -1323,7 +1345,7 @@ mod tests {
         }
         let bytes = file(1, &[deep]);
         assert!(bytes.len() < 100_000);
-        assert_eq!(read_pro_playlists(&bytes), Err(Reason::DocumentTooLarge));
-        assert_eq!(read_pro_playlists(&vec![0; LARGEST_PRO_FILE + 1]), Err(Reason::DocumentTooLarge));
+        assert_eq!(read_pro_playlists(&bytes), Err(Reason::PlaylistsTooLarge));
+        assert_eq!(read_pro_playlists(&vec![0; LARGEST_PRO_FILE + 1]), Err(Reason::PlaylistsTooLarge));
     }
 }

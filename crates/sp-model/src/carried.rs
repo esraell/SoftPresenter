@@ -68,6 +68,8 @@ pub struct CarriedSong {
 pub struct CarriedFile {
     /// As the library names it: whole, or from the library's folder.
     pub path: PathBuf,
+    /// The next place it says the file is, when it names two: looked at when it isn't at the first.
+    pub other: Option<PathBuf>,
     /// What it is called there, else its file's name.
     pub name: String,
     pub looping: bool,
@@ -76,12 +78,17 @@ pub struct CarriedFile {
 /// A playlist (a schedule, a set list, a service).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CarriedPlaylist {
+    /// Its id there, the same at every reading, so a second import knows it; empty when it has none.
+    pub id: String,
     pub name: String,
     /// The folders it is in there, the outermost first.
     pub folders: Vec<String>,
     /// The day it is for, or was last changed: seconds since 1970.
     pub when: Option<i64>,
     pub items: Vec<CarriedItem>,
+    /// The titles of its songs that were found by their file's name only, so they may be others:
+    /// the person must be told to check.
+    pub by_name: Vec<String>,
 }
 
 /// One item of a playlist, in its order.

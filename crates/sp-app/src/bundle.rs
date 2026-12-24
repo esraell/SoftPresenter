@@ -804,40 +804,13 @@ fn normal(path: &str) -> String {
     path.to_lowercase()
 }
 
-/// The path in a `file://` address, with its `%20`s and the like turned back into letters; any
-/// other name as it is.
-pub(crate) fn address_path(address: &str) -> String {
-    let Some(rest) = address.get(..7).filter(|scheme| scheme.eq_ignore_ascii_case("file://")).map(|_| &address[7..])
-    else {
-        return address.to_owned();
-    };
-    // `file:///path`, or `file://host/path`: the path starts at the first slash.
-    let path = rest.find('/').map_or(rest, |at| &rest[at..]);
-    let mut bytes = Vec::with_capacity(path.len());
-    let mut chars = path.bytes();
-    while let Some(byte) = chars.next() {
-        if byte == b'%' {
-            let hex: Vec<u8> = chars.clone().take(2).collect();
-            if let Some(value) =
-                std::str::from_utf8(&hex).ok().filter(|h| h.len() == 2).and_then(|h| u8::from_str_radix(h, 16).ok())
-            {
-                bytes.push(value);
-                chars.nth(1);
-                continue;
-            }
-        }
-        bytes.push(byte);
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
 /// The names a song gives a picture or video, as paths to compare.
 fn wanted(media: &ProMedia) -> Vec<String> {
     let mut names: Vec<String> = media
         .names
         .iter()
         .enumerate()
-        .map(|(at, name)| if at == 0 { address_path(name) } else { name.clone() })
+        .map(|(at, name)| if at == 0 { sp_model::address_path(name) } else { name.clone() })
         .map(|name| normal(&name))
         .filter(|name| !name.is_empty())
         .collect();
@@ -847,8 +820,11 @@ fn wanted(media: &ProMedia) -> Vec<String> {
 
 /// The file name a picture or video is known by, for saying it is missing.
 fn shown_name(media: &ProMedia) -> String {
-    let names =
-        media.names.iter().enumerate().map(|(at, name)| if at == 0 { address_path(name) } else { name.clone() });
+    let names = media
+        .names
+        .iter()
+        .enumerate()
+        .map(|(at, name)| if at == 0 { sp_model::address_path(name) } else { name.clone() });
     names.map(|name| file_part(&name).to_owned()).find(|name| !name.is_empty()).unwrap_or_default()
 }
 
@@ -1565,10 +1541,10 @@ mod tests {
         assert_eq!(find(&entries, &media("Sky.png", "Sky.png")), None);
         assert_eq!(find(&entries, &media("Sea.jpg", "")), Some(2));
         assert_eq!(
-            address_path("file://localhost/Volumes/A/Two%20Words%E2%80%94Dash.png"),
+            sp_model::address_path("file://localhost/Volumes/A/Two%20Words%E2%80%94Dash.png"),
             "/Volumes/A/Two Words\u{2014}Dash.png"
         );
-        assert_eq!(address_path("Sky%20.png"), "Sky%20.png", "a bare name is not an address");
+        assert_eq!(sp_model::address_path("Sky%20.png"), "Sky%20.png", "a bare name is not an address");
     }
 
     /// What is said of a bundle that can't be opened, and what the log adds.

@@ -36,7 +36,7 @@ pub use import::{
     year_and_publisher,
 };
 pub use link::{ClockFormat, ClockHours, FillLink, TextLink, TimerFormat, ValueLinks};
-pub use names::{repair_garbled, zip_entry_name};
+pub use names::{address_path, repair_garbled, zip_entry_name};
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]
 pub use pro_file::example as pro_example;

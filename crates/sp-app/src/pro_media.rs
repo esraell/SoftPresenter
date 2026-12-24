@@ -309,7 +309,7 @@ fn file_address(address: &str, rules: Rules) -> Option<PathBuf> {
         return None;
     }
     // Its `%5C`s and the like put back first, so a server's name can't hide in them.
-    let path = crate::bundle::address_path(address);
+    let path = sp_model::address_path(address);
     // On Windows, `/C:/Users/…`.
     let bytes = path.as_bytes();
     let drive = bytes.len() > 2 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':';
@@ -383,7 +383,7 @@ fn file_name(media: &ProMedia) -> String {
         .names
         .iter()
         .enumerate()
-        .map(|(at, name)| if at == 0 { crate::bundle::address_path(name) } else { name.clone() });
+        .map(|(at, name)| if at == 0 { sp_model::address_path(name) } else { name.clone() });
     names
         .filter_map(|name| name.rsplit(['/', '\\']).next().map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned))
         .next()

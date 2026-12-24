@@ -580,6 +580,7 @@
   "notices.import.reason.song_too_long": "одна из песен в нём слишком длинная",
   "notices.import.reason.document_too_large": "файл слишком большой для песни",
   "notices.import.reason.document_damaged": "файл повреждён, или это не документ песни",
+  "notices.import.reason.playlists_too_large": "файл слишком велик для списков",
   "notices.import.reason.newer_playlists": "он сохранён более новой версией своей программы, списки которой SoftPresenter пока не читает",
   "notices.import.reason.not_openlyrics": "файл повреждён, или это не файл песни OpenLyrics",
   "notices.import.reason.no_slides": "в нём нет слайдов, или это не документ песни",
