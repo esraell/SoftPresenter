@@ -6415,7 +6415,7 @@ impl crate::App {
                 self.only_at_the_computer(crate::remote::policy::AtComputer::ImportSongs)?;
                 // Song packs: what to do with songs the library has already (skip, unless told).
                 let has = |word: &str| args.iter().any(|w| w == word);
-                let asked = if has("--check") {
+                let who = if has("--check") {
                     crate::pack_look::Asked::Look
                 } else if has("--replace") {
                     crate::pack_look::Asked::All(crate::pack::Same::Replace)
@@ -6453,7 +6453,7 @@ impl crate::App {
                 let mut any_in = false;
                 for path in packs {
                     let before = self.last_job.take();
-                    let said = self.open_pack(path, asked, library).said();
+                    let said = self.open_pack(path, who, library).said();
                     let came_in = said.is_ok();
                     any_in |= came_in;
                     let said = said.unwrap_or_else(|problem| problem);
