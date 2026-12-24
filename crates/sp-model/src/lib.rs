@@ -19,18 +19,22 @@ mod pro_file;
 mod reading;
 mod reason;
 mod rtf;
+mod section_script;
+mod section_song;
 mod service_database;
 mod softprojector;
 mod song_database;
 mod song_text;
 mod spans;
 pub mod sqlite_read;
+mod sung_parts;
 mod text_map;
 mod theme;
 mod tidy;
 mod transition;
 mod types;
 pub mod values;
+mod verse_database;
 
 pub use action::{Announced, ClearWhat, ShowAction, TimerDo};
 pub use build::{Build, BuildClock, BuildEffect};
@@ -61,6 +65,14 @@ pub use reading::{PartNames, decode_unicode, decode_xml};
 pub use reason::one_of_each as reasons_one_of_each;
 pub use reason::{Damage, Reason};
 pub use rtf::rtf_to_text;
+#[cfg(any(test, feature = "test-documents"))]
+#[doc(hidden)]
+pub use section_script::example as section_script_example;
+pub use section_script::{begins_as_section_script, count_translated, read_section_script};
+#[cfg(any(test, feature = "test-documents"))]
+#[doc(hidden)]
+pub use section_song::example as song_pack_example;
+pub use section_song::read_song_pack;
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]
 pub use service_database::example as service_database_example;
@@ -109,6 +121,10 @@ pub use types::{
     StrokeLook, Sung, VideoEnd, VideoSettings, capture_input, capture_source, ndi_computer, ndi_short_name,
 };
 pub use uuid::Uuid;
+#[cfg(any(test, feature = "test-documents"))]
+#[doc(hidden)]
+pub use verse_database::example as verse_database_example;
+pub use verse_database::{is_verse_database, read_verse_database, rows_left_behind};
 
 /// Slides are authored at this size and scaled to the screen.
 pub const SLIDE_WIDTH: f32 = 1920.0;

@@ -30,6 +30,8 @@ pub enum Why {
     System(String),
     /// The program the file belongs to has it open, with changes not in it yet.
     OpenElsewhere,
+    /// It is only in the cloud, not on this computer: reading it would fetch it.
+    InCloud,
     /// A library kept in two files side by side, without the other one.
     OtherFileMissing,
     /// What the songbook's reader said.
@@ -70,6 +72,7 @@ impl Why {
                 "it is open in the program it belongs to, or was when it was copied. Close that program first, then try again",
             )
             .to_owned(),
+            Why::InCloud => no_words(NoWords::InCloud).to_owned(),
             Why::OtherFileMissing => t(
                 "notices.import.why.other_file_missing",
                 "its songs are in two files, Songs.db and SongWords.db, and the other one isn't beside it",
@@ -384,6 +387,7 @@ mod tests {
             Why::ZipDamaged,
             Why::NotAllowed,
             Why::OpenElsewhere,
+            Why::InCloud,
             Why::OtherFileMissing,
         ] {
             let english = why.english();

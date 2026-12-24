@@ -131,17 +131,32 @@ type Both = (Vec<u8>, Vec<u8>);
 /// Both files as they are at one moment, or nothing once `until` says to stop. `between`: called
 /// when both are read (tests change them there).
 fn read_both(songs: &Path, words: &Path, until: &dyn Fn() -> bool, between: &dyn Fn()) -> Result<Option<Both>, Why> {
+    let waiting = || has_changes_waiting(songs) || has_changes_waiting(words);
+    let read = read_at_one_moment(&[songs, words], &waiting, until, between)?;
+    Ok(read.and_then(|files| <[Vec<u8>; 2]>::try_from(files).ok()).map(|[songs, words]| (songs, words)))
+}
+
+/// These files, each whole, as they are at one moment, or nothing once `until` says to stop;
+/// [`Why::OpenElsewhere`] when they keep changing, or `waiting` says that changes aren't in them
+/// yet. `between`: called when all are read (tests change them there).
+pub(super) fn read_at_one_moment(
+    files: &[&Path],
+    waiting: &dyn Fn() -> bool,
+    until: &dyn Fn() -> bool,
+    between: &dyn Fn(),
+) -> Result<Option<Vec<Vec<u8>>>, Why> {
+    let looks = || files.iter().map(|file| look(file)).collect::<Result<Vec<Look>, Why>>();
     for _ in 0..TRIES {
-        if has_changes_waiting(songs) || has_changes_waiting(words) {
+        if waiting() {
             return Err(Why::OpenElsewhere);
         }
-        let before = (look(songs)?, look(words)?);
-        let read = (read_whole(songs, until)?, read_whole(words, until)?);
+        let before = looks()?;
+        let read = files.iter().map(|file| read_whole(file, until)).collect::<Result<Vec<_>, Why>>()?;
         if until() {
             return Ok(None);
         }
         between();
-        if before == (look(songs)?, look(words)?) && !has_changes_waiting(songs) && !has_changes_waiting(words) {
+        if before == looks()? && !waiting() {
             return Ok(Some(read));
         }
     }
