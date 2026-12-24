@@ -1,7 +1,8 @@
 //! The person's yes in SoftPresenter's own window, for an AI assistant's command that needs one
 //! there: one that can't be undone (the window has a question for it: a deletion, a removal, a
-//! disconnection, a song's version read again or written over its file), at whatever level lets
-//! it by; and while Live lock is on (`sp agents live-lock on`), each change to the screens Hold
+//! disconnection, a song's version read again or written over its file) or that everyone watching
+//! sees at once (the switcher's stream started or stopped, one of its own macros run, its recording
+//! stopped), at whatever level lets it by; and while Live lock is on (`sp agents live-lock on`), each change to the screens Hold
 //! holds (`App::changes_whats_up`: what puts up, moves on or takes off, a deletion, a screen's
 //! setup, an edit to what is up).
 //!
@@ -21,6 +22,9 @@
 //! - is made only for a command every other check let by (the level, the never-list, Hold, the
 //!   rate), so a question is never asked about something refused anyway. A dry run is told that
 //!   it needs one, with the question, and no token is made and nothing is asked in the window.
+//!
+//! Where there is no window to ask in (a copy that runs its screens only), such a command is refused
+//! with the reason: a question nobody sees is no question.
 //!
 //! The questions are answered in the window (the notice's keys), or at the computer with
 //! `sp notices answer N agent:allow|agent:deny`; no page and no assistant can answer one (the
@@ -59,7 +63,8 @@ pub(super) const SHOWN_MOST: usize = 300;
 /// Why a command needs the person's yes in the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
-    /// It can't be undone.
+    /// The window has its own question for it: it can't be undone, or everyone watching the
+    /// switcher's stream sees it at once.
     Irreversible,
     /// Live lock is on, and it changes what is up.
     LiveLock,
@@ -325,6 +330,9 @@ pub const CHANGED: &str = "What the person was asked about has changed since (wh
 /// The refusal of a command sent with a token that is no open question about it.
 pub const SPENT: &str = "That confirm token isn't good for this: it was used already, its time ran out, the person's answer ended it, or it was for other words. Nothing was done. Send the command again without confirm to ask again.";
 
+/// The refusal of a command that needs the person's yes at a copy with no window to ask it in.
+pub const NOBODY_TO_ASK: &str = "This needs the person's yes in SoftPresenter's window, and this SoftPresenter runs its screens only, with no window to ask in. Nothing was asked or done; it is done at the computer.";
+
 /// Who asks, as a question names them: the name the assistant gave, quoted, or "An AI
 /// assistant".
 fn asker(who: Option<&Who>) -> String {
@@ -338,7 +346,8 @@ fn asker(who: Option<&Who>) -> String {
 
 impl crate::App {
     /// Why an assistant's command of this kind needs the person's yes in this window, if it
-    /// does: it can't be undone (the window has a question for it), or Live lock is on and it
+    /// does: the window has a question for it (it can't be undone, or everyone watching the
+    /// switcher's stream sees it at once), or Live lock is on and it
     /// changes the screens as Hold counts it (`App::changes_whats_up`).
     pub(crate) fn window_yes_needed(&self, kind: Kind, args: &[String]) -> Option<Why> {
         if crate::remote::asks::asks_in_window(args) {
@@ -494,7 +503,7 @@ impl crate::App {
         reader: Reader,
     ) -> Result<(String, String, bool), Reply> {
         let name = asker(who);
-        match why {
+        let asked = match why {
             Why::Irreversible => {
                 let Some(ask) = crate::remote::asks::assistant_asks(self, args) else {
                     return Err(Reply::refused(Code::RefusedHere, super::policy::NOT_UNDOABLE));
@@ -528,7 +537,7 @@ impl crate::App {
                 let question =
                     tf("mcp.confirm.asks", "{name} asks: {question}", &[("name", &name), ("question", &ask.question)]);
                 let seal = format!("{target}\n{}\n{question}", revs.join(","));
-                Ok((question, seal, ask.window_only()))
+                (question, seal, ask.window_only())
             }
             Why::LiveLock => {
                 // Words too long to show whole aren't asked about, so what is allowed is what was
@@ -559,9 +568,13 @@ impl crate::App {
                     &[("name", &name), ("command", &said)],
                 );
                 let seal = format!("{}\n{}\n{tie}\n{question}", json!(args), self.named_now(args).join("\n"));
-                Ok((question, seal, true))
+                (question, seal, true)
             }
+        };
+        if crate::screens_only::on() {
+            return Err(Reply::refused(Code::RefusedHere, NOBODY_TO_ASK));
         }
+        Ok(asked)
     }
 
     /// The person's yes in this window for an assistant's command that needs one

@@ -493,13 +493,11 @@ impl Action {
         }
     }
 
-    /// The number (from 1) and the name of the macro these words name (`run 3`, `run Intro`, after
-    /// `atem macro`), where the switcher has it and gave it a name.
-    pub fn macro_named(typed: &[String], state: &AtemState) -> Option<(u16, String)> {
-        let words: Vec<&str> = ["macro", "run"].into_iter().chain(typed.iter().map(String::as_str)).collect();
-        let Ok(Action::MacroRun { index }) = Self::parse(&words, state) else { return None };
-        let name = state.macros.get(&index).map(|named| named.name.trim()).filter(|name| !name.is_empty())?;
-        Some((index + 1, name.to_owned()))
+    /// The number (from 1) and the name of the macro this runs, if it runs one the switcher has; a
+    /// macro may have no name.
+    pub fn macro_run_by(&self, state: &AtemState) -> Option<(u32, String)> {
+        let Action::MacroRun { index } = self else { return None };
+        Some((u32::from(*index) + 1, state.macros.get(index)?.name.trim().to_owned()))
     }
 
     /// Reads an action from its words. An input is its number on the switcher, or its name
@@ -888,7 +886,7 @@ pub(crate) mod tests {
         assert_eq!(read("dsk on"), Ok(Action::DskOnAir { keyer: 0, on: true }));
         assert_eq!(read("macro run open the show"), Ok(Action::MacroRun { index: 4 }));
         // Its name for a question, however it was named; none for one the switcher hasn't.
-        let named = |typed: &str| Action::macro_named(&[typed.to_owned()], &state);
+        let named = |typed: &str| read(&format!("macro run {typed}")).ok()?.macro_run_by(&state);
         assert_eq!(named("5"), Some((5, "Open the show".to_owned())));
         assert_eq!(named("OPEN the show"), Some((5, "Open the show".to_owned())));
         assert_eq!(named("3"), None);

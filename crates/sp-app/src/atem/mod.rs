@@ -332,6 +332,11 @@ impl Atem {
         Action::parse(words, &self.state()?)
     }
 
+    /// The number (from 1) and the name of the macro an action runs ([`Action::macro_run_by`]).
+    pub(crate) fn macro_run_by(&self, action: &Action) -> Option<(u32, String)> {
+        action.macro_run_by(&self.state().ok()?)
+    }
+
     pub fn wanted(&self) -> KeyerWanted {
         let Config { keyer, fill, key, premultiplied, .. } = self.config;
         KeyerWanted { keyer, fill, key, premultiplied }

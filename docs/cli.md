@@ -2308,7 +2308,9 @@ From a page or a paired device only `mixer status`, `mixer mute` and `mixer unmu
 sent, and only for channels (never `main`, an output, a mute group or a DCA); the rest, and all
 of `atem`, are done at the computer. An assistant with Full control may also toggle a channel and
 set its level and pan, with the same limit: never `main`, an output, a mute group or a DCA, and
-never a soft key or a scene, which may change them at the desk.
+never a soft key or a scene, which may change them at the desk. Starting or stopping the ATEM's
+stream, running one of its macros and stopping its recording ask the person in SoftPresenter's
+window each time an assistant sends one.
 
 Settings › Integrations has a card for each (ATEM, Mixer), and their pages send these same
 commands: the address and the connection, what SoftPresenter may do, the level ceiling, and the

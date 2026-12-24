@@ -172,10 +172,16 @@ impl Run {
     /// Starts a copy with these variables set too (a test copy's switches), and waits until it
     /// answers.
     fn start_with(&self, set: &[(&str, &str)]) -> Copy<'_> {
+        self.start_as(&[], set)
+    }
+
+    /// The same, with these words on its command line (`--screens-only`).
+    fn start_as(&self, words: &[&str], set: &[(&str, &str)]) -> Copy<'_> {
         let number = self.started.fetch_add(1, Ordering::Relaxed);
         let out = self.root.join(format!("app-{number}.out"));
         let err = self.root.join(format!("app-{number}.err"));
         let mut program = self.program();
+        program.args(words);
         for (name, value) in set {
             program.env(name, value);
         }
@@ -5442,6 +5448,47 @@ fn what_cant_be_undone_waits_on_a_yes_in_the_window() {
     // Stop assistants ends it, and takes the question out of the window.
     copy.ok(&["agents", "stop"]);
     assert_eq!(asked_in_window(&copy, &question), None, "Stop takes the question away");
+    copy.quit();
+}
+
+/// The ATEM's stream, its macros and the end of its recording wait on a yes in the window too; what
+/// the switcher would refuse anyway (none is connected here) is refused so, and nobody is asked.
+#[test]
+fn nobody_is_asked_about_a_switcher_that_isnt_connected() {
+    let Some(run) = Run::new("nobody_is_asked_about_a_switcher_that_isnt_connected") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    let (token, _) = hello(&copy, "claude-code");
+    let listed = copy.ok(&["notices"]).data().clone();
+    for line in ["atem stream start", "atem stream stop", "atem macro run 1", "atem record stop", "atem record start"] {
+        let words: Vec<&str> = line.split(' ').collect();
+        let refused = unhurried(&copy, &token, &words);
+        assert_eq!(refused["ok"], false, "{line}: {refused}");
+        assert!(refused["text"].as_str().unwrap_or_default().contains("isn't connected"), "{line}: {refused}");
+        assert_ne!(refused["code"], "needs_confirmation", "{line}: {refused}");
+    }
+    assert_eq!(copy.ok(&["notices"]).data(), &listed, "nothing is asked");
+    copy.quit();
+}
+
+/// A copy that runs its screens only has no window to ask in: what needs a yes there is refused with
+/// the reason, and nothing is done.
+#[test]
+fn what_needs_a_yes_is_refused_where_there_is_no_window_to_ask_in() {
+    let Some(run) = Run::new("what_needs_a_yes_is_refused_where_there_is_no_window_to_ask_in") else { return };
+    assistants_let_in(&run);
+    let copy = run.start_as(&["--screens-only"], &[FULL_CONTROL_TEST]);
+    if copy.ok(&["agents"]).data()["level"] != "full" {
+        assert!(std::env::var_os("SOFTPRESENTER_E2E_APP").is_some(), "Full control wasn't chosen{}", run.context());
+        copy.quit();
+        return;
+    }
+    copy.ok(&["song", "new", "Old Hymn", "--words", "Plain words"]);
+    let (token, _) = hello(&copy, "claude-code");
+    let refused = unhurried(&copy, &token, &["song", "delete", "Old Hymn"]);
+    assert_eq!((&refused["ok"], &refused["code"]), (&json!(false), &json!("refused_here")), "{refused}");
+    assert!(refused["text"].as_str().unwrap_or_default().contains("no window to ask in"), "{refused}");
+    assert!(song_titles(&copy).contains(&"Old Hymn".to_owned()), "kept");
     copy.quit();
 }
 
