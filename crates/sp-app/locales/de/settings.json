@@ -191,7 +191,7 @@
   "settings.screens.add": "Bildschirm hinzufügen",
   "settings.screens.add.about": "Wähle, wo er erscheint und wie er aussieht",
   "settings.screens.add_stream": "Bildschirm für den Stream hinzufügen",
-  "settings.screens.add_stream.about": "Die Worte unten im Bild, über deiner Kamera",
+  "settings.screens.add_stream.about": "Die Worte, unten über deiner Kamera",
   "settings.screens.tech.unplugged": "{name} · nicht angeschlossen",
   "settings.screens.tech.ndi": "NDI {name} · 1920 × 1080 · {rate}",
   "settings.screens.tech.fill_key": "Fill und Key",

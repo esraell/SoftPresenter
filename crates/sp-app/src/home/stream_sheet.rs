@@ -7,12 +7,16 @@
 //! the key to Install NDI's own window, and goes on by itself once NDI is here; CANCEL adds
 //! nothing. Pressed again, it opens for the screen there is, with ADD ANOTHER.
 //!
-//! Every part has its own place, so the window is one size whatever it says, and nothing scrolls.
-//! It draws again only for a change, and once when it has waited two minutes for a receiver.
+//! The parts stand one under another, each as tall as its words in this language need, and room is
+//! kept for the longer of two that take turns, so the window doesn't move as they do. Where the
+//! operator's window is too low for it, what is between the title and the foot scrolls, and DONE
+//! stays in sight. It draws again only for a change, and once when it has waited two minutes for a
+//! receiver.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use egui::{Align2, Color32, FontId, Galley, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use sp_engine::Show;
 use sp_model::Uuid;
 
@@ -44,19 +48,20 @@ pub struct Adding {
     pub waiting: Option<Instant>,
 }
 
-/// The room inside the window's frame, and each part's place in it from the top.
-const INSIDE: egui::Vec2 = vec2(620.0, 502.0);
+/// How wide the window is inside its frame, and its fixed parts: the row of the title with the
+/// room under it, the picture, and the foot with the room over it.
+const WIDE: f32 = 620.0;
 const TITLE_ROW: f32 = 30.0;
+const HEAD: f32 = 42.0;
 const PICTURE: egui::Vec2 = vec2(248.0, 140.0);
-const TOP: f32 = 42.0;
-const RULE: f32 = 194.0;
-const STEPS: f32 = 252.0;
-const STATUS: f32 = 372.0;
-const TEST: f32 = 420.0;
-const FOOT: f32 = 468.0;
+const FOOT: f32 = 46.0;
 /// The keys: this tall, and those of the foot at least this wide.
 const KEY: f32 = 32.0;
 const FOOT_KEY: f32 = 96.0;
+/// The room between two parts.
+const GAP: f32 = 14.0;
+/// The window's own frame, and the room kept round it in the operator's window.
+const AROUND: f32 = 48.0;
 
 pub(crate) fn window_id() -> egui::Id {
     egui::Id::unique("Add a Screen for the Stream")
@@ -94,21 +99,49 @@ fn standing(audience_on: bool, screen_on: bool, sending: &NdiStatus, waited: Dur
         NdiStatus::On(_, Some(0)) => {
             (t("screens.stream.ready", "The screen is added and stays. Nothing is receiving it yet.").to_owned(), TEXT)
         }
-        NdiStatus::On(_, Some(_)) => (t("screens.stream.received", "Something is receiving it.").to_owned(), READY),
+        NdiStatus::On(_, Some(_)) => (t("screens.stream.received", "A program is receiving it.").to_owned(), READY),
         // NDI can't count its receivers here.
         NdiStatus::On(name, None) => (NdiStatus::sending_in_words(name, None), TEXT_DIM),
     }
 }
 
-/// Words wrapped in `place`, never drawn outside it: more than it holds are cut short with "…".
-fn words_in(ui: &egui::Ui, place: Rect, words: &str, font: FontId, ink: Color32) {
-    let galley = ui.fonts_mut(|fonts| {
-        let row = fonts.row_height(&font).max(1.0);
-        let mut job = egui::text::LayoutJob::simple(words.to_owned(), font, ink, place.width());
-        job.wrap.max_rows = ((place.height() / row).floor() as usize).max(1);
-        fonts.layout_job(job)
-    });
-    ui.painter().galley(place.min, galley, ink);
+/// What stands beside the picture, from its top: that the screen is there (or what this adds) and
+/// where the words stand; that nothing else changes; then, smaller and marked, what to look out
+/// for in a service. Each with its distance from the left and the top.
+struct Beside {
+    words: Vec<(f32, f32, Arc<Galley>)>,
+    /// The mark's top and height.
+    mark: (f32, f32),
+    tall: f32,
+}
+
+fn beside(ui: &egui::Ui, room: f32, added: bool) -> Beside {
+    let small = FontId::proportional(12.0);
+    let what = if added {
+        t("screens.stream.there", "Your stream has its own screen now. The words stand low, over your camera.")
+    } else {
+        t("screens.stream.adds", "This adds a screen for your stream. The words stand low, over your camera.")
+    };
+    let what = ui.painter().layout(what.to_owned(), semibold(14.0), TEXT, room);
+    let lead = t("screens.stream.lead", "Your other screens stay as they are.");
+    let lead = ui.painter().layout(lead.to_owned(), FontId::proportional(13.0), TEXT_DIM, room);
+    let covers = t("screens.stream.covers", "A PDF page or a full picture on a slide covers the camera.");
+    let covers = ui.painter().layout(covers.to_owned(), small.clone(), TEXT, room - 12.0);
+    let lead_at = what.size().y + 6.0;
+    let mark = (lead_at + lead.size().y + GAP, covers.size().y);
+    let mut tall = mark.0 + mark.1;
+    let mut words = vec![(0.0, 0.0, what), (0.0, lead_at, lead), (12.0, mark.0, covers)];
+    if cfg!(windows) {
+        let network = t(
+            "screens.stream.windows_network",
+            "Windows may ask about the network. Choose Allow for private networks.",
+        );
+        let network = ui.painter().layout(network.to_owned(), small, TEXT_DIM, room);
+        let at = tall + 8.0;
+        tall = at + network.size().y;
+        words.push((0.0, at, network));
+    }
+    Beside { words, mark, tall }
 }
 
 /// A stand-in for the camera's picture, somebody at a pulpit in front of a lit wall, with a line
@@ -171,13 +204,17 @@ pub fn window(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     let mut install = false;
     let mut another = false;
     let mut line = None;
-    kit::sheet(ui.ctx(), window_id(), vec2(0.0, -20.0), |ui| {
-        let (whole, _) = ui.allocate_exact_size(INSIDE, Sense::hover());
-        let part = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(whole.min + vec2(x, y), vec2(w, h));
+    // A little over the middle where there is room for it.
+    let high = ui.ctx().content_rect().height();
+    let up = (high - 660.0).clamp(0.0, 20.0);
+    kit::sheet(ui.ctx(), window_id(), vec2(0.0, -up), |ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         let id = ui.scope_id().with("stream sheet");
         let (body, small) = (FontId::proportional(13.0), FontId::proportional(12.0));
+        let look = kit::CapsKey::sheet();
         // The title and the close key.
-        let title = part(0.0, 0.0, INSIDE.x, TITLE_ROW).left_center();
+        let (head, _) = ui.allocate_exact_size(vec2(WIDE, HEAD), Sense::hover());
+        let title = pos2(head.min.x, head.min.y + TITLE_ROW / 2.0);
         // (Added, it is there: the title no longer says that it will be.)
         let says = if screen.is_some() {
             t("screens.stream.title.there", "The Screen for the Stream")
@@ -185,89 +222,112 @@ pub fn window(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
             t("screens.stream.title", "Add a Screen for the Stream")
         };
         kit::sheet_title(ui, title, says);
-        let x = kit::sheet_close(ui, part(INSIDE.x - 24.0, 0.0, 30.0, 30.0), id.with("close"));
+        let x = Rect::from_min_size(head.min + vec2(WIDE - 24.0, 0.0), vec2(30.0, 30.0));
+        let x = kit::sheet_close(ui, x, id.with("close"));
         x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("import.close", "Close")));
         leave |= x.hint(t("quickhelp.sheet.close", "Close this window.")).clicked();
-        // What it is, in a picture; beside it the one thing to look out for in a service, marked,
-        // and that nothing else changes.
-        sample(ui, part(0.0, TOP, PICTURE.x, PICTURE.y));
-        let beside = PICTURE.x + 20.0;
-        let room = INSIDE.x - beside;
-        ui.painter().rect_filled(part(beside, TOP + 1.0, 3.0, 52.0), 1.5, CARE);
-        let covers = t("screens.stream.covers", "A PDF page or a full picture on a slide covers the camera.");
-        words_in(ui, part(beside + 14.0, TOP, room - 14.0, 58.0), covers, semibold(14.0), TEXT);
-        let lead = t("screens.stream.lead", "Your other screens stay as they are.");
-        words_in(ui, part(beside, TOP + 64.0, room, 34.0), lead, small.clone(), TEXT_DIM);
-        if cfg!(windows) {
-            let network = t(
-                "screens.stream.windows_network",
-                "Windows may ask about the network. Choose Allow for private networks.",
-            );
-            words_in(ui, part(beside, TOP + 100.0, room, 40.0), network, small.clone(), TEXT_DIM);
-        }
-        let rule = whole.min.y + RULE;
-        ui.painter().hline(whole.x_range(), rule + 0.5, Stroke::new(1.0, LINE));
-        let look = kit::CapsKey::sheet();
+        // What is between the title and the foot: measured first, then drawn.
+        let left = PICTURE.x + 20.0;
+        let told = beside(ui, WIDE - left, screen.is_some());
+        let rule = told.tall.max(PICTURE.y) + GAP;
+        let under = rule + GAP;
+        let room = (high - AROUND - HEAD - FOOT).max(80.0);
         if here {
-            steps(ui, whole, id, screen.as_ref(), &sending, &mut adding.other_program);
-            // How it stands.
+            let steps = steps(ui, screen.as_ref(), &sending);
             let (words, ink) = standing(audience_on, screen_on, &sending, waited);
-            let dot = whole.min + vec2(4.0, STATUS + 9.0);
-            ui.painter().circle_filled(dot, 4.0, ink);
-            words_in(ui, part(16.0, STATUS, INSIDE.x - 16.0, 42.0), &words, body, ink);
-            // The test line's key.
-            let covered = state.identify || state.test_pattern.is_some();
-            let why = if !(audience_on && screen_on && matches!(sending, NdiStatus::On(..))) {
-                Some(t("quickhelp.stream.line.not_sending", "The stream gets no words now: the line above says why."))
-            } else if covered {
-                Some(t(
-                    "quickhelp.stream.line.covered",
-                    "Not while the screens show their names or a test pattern: switch that off first.",
-                ))
-            } else {
-                None
-            };
-            // (One that is up can always be taken away.)
-            let greyed = why.filter(|_| !lit);
-            let (put, take) =
-                (t("screens.stream.show_line", "Show a Test Line"), t("screens.stream.take_line", "Take It Away"));
-            let wide = kit::word_key_width(ui, &[put, take]);
-            let words = if lit { take } else { put };
-            let key = kit::word_key(ui, part(0.0, TEST, wide, KEY), id.with("line"), words, lit, greyed.is_none());
-            let what = if lit {
-                t("quickhelp.stream.line.take", "Take the test line off the stream. The stream shows the show again.")
-            } else {
-                t(
-                    "quickhelp.stream.line.show",
-                    "Put a line of words on this one screen for 30 seconds, to see where they stand over the camera.",
-                )
-            };
-            if key.hint_or_greyed(what, greyed).clicked() && greyed.is_none() {
-                line = Some(!lit);
-            }
-            let watched = t("screens.stream.watched", "Anyone watching the stream now sees this.");
-            let note = part(wide + 14.0, TEST, INSIDE.x - wide - 14.0, KEY + 2.0);
-            words_in(ui, note, watched, small, TEXT_DIM);
+            let row = ui.fonts_mut(|fonts| fonts.row_height(&body));
+            let stands = ui.painter().layout(words, body, ink, WIDE - 16.0);
+            let steps_at = under + kit::STRIP + 10.0;
+            let status = steps_at + steps[0].size().y.max(steps[1].size().y) + GAP;
+            // (Two rows at the least: the question about the network has that many.)
+            let test = status + stands.size().y.max(2.0 * row) + 10.0;
+            between(ui, test + KEY + 4.0, room, |ui, whole| {
+                about(ui, whole, left, rule, &told);
+                let part = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(whole.min + vec2(x, y), vec2(w, h));
+                program(ui, part(0.0, under, WIDE, kit::STRIP), id, &mut adding.other_program);
+                let shown = &steps[usize::from(adding.other_program)];
+                ui.painter().galley(whole.min + vec2(0.0, steps_at), shown.clone(), TEXT);
+                // How it stands.
+                ui.painter().circle_filled(whole.min + vec2(4.0, status + row / 2.0), 4.0, ink);
+                ui.painter().galley(whole.min + vec2(16.0, status), stands, ink);
+                // The test line's key.
+                let covered = state.identify || state.test_pattern.is_some();
+                let why = if !(audience_on && screen_on && matches!(sending, NdiStatus::On(..))) {
+                    Some(t(
+                        "quickhelp.stream.line.not_sending",
+                        "The stream gets no words now: the line above says why.",
+                    ))
+                } else if covered {
+                    Some(t(
+                        "quickhelp.stream.line.covered",
+                        "Not while the screens show their names or a test pattern: switch that off first.",
+                    ))
+                } else {
+                    None
+                };
+                // (One that is up can always be taken away.)
+                let greyed = why.filter(|_| !lit);
+                let (put, take) =
+                    (t("screens.stream.show_line", "Show a Test Line"), t("screens.stream.take_line", "Take It Away"));
+                let wide = kit::word_key_width(ui, &[put, take]);
+                let words = if lit { take } else { put };
+                let place = part(0.0, test, wide, KEY);
+                let key = kit::word_key(ui, place, id.with("line"), words, lit, greyed.is_none());
+                let what = if lit {
+                    t(
+                        "quickhelp.stream.line.take",
+                        "Take the test line off the stream. The stream shows the show again.",
+                    )
+                } else {
+                    t(
+                        "quickhelp.stream.line.show",
+                        "Put a line of words on this one screen for 30 seconds, to see where they stand over the camera.",
+                    )
+                };
+                if key.hint_or_greyed(what, greyed).clicked() && greyed.is_none() {
+                    line = Some(!lit);
+                }
+                // Who sees it, beside the key's middle; nobody is said to while nothing receives it.
+                if audience_on && screen_on && matches!(sending, NdiStatus::On(_, receivers) if receivers != Some(0)) {
+                    let seen = if lit {
+                        t("screens.stream.watched_now", "Anyone watching the stream sees it now.")
+                    } else {
+                        t("screens.stream.watched_then", "Anyone watching the stream will see it.")
+                    };
+                    let seen = ui.painter().layout(seen.to_owned(), small, TEXT_DIM, WIDE - wide - GAP);
+                    let at = pos2(place.max.x + GAP, place.center().y - seen.size().y / 2.0);
+                    ui.painter().galley(at, seen, TEXT_DIM);
+                }
+            });
         } else {
             let needs = t(
                 "screens.stream.needs_ndi",
                 "The words travel over your network with NDI, which is free from its maker. It isn\u{2019}t on this computer yet.",
             );
-            words_in(ui, part(0.0, RULE + 14.0, INSIDE.x, 62.0), needs, body, TEXT);
-            let words = crate::ndi_download::install_key();
-            let wide = kit::caps_key_width(ui, words, look).max(FOOT_KEY);
-            install = kit::caps_key(ui, part(0.0, RULE + 88.0, wide, KEY), id.with("install"), words, look)
-                .hint(t(
-                    "quickhelp.stream.install",
-                    "Open the window that installs NDI. The screen is added once NDI is here.",
-                ))
-                .clicked();
+            let needs = ui.painter().layout(needs.to_owned(), body, TEXT, WIDE);
+            let key = under + needs.size().y + GAP;
+            between(ui, key + KEY + 4.0, room, |ui, whole| {
+                about(ui, whole, left, rule, &told);
+                ui.painter().galley(whole.min + vec2(0.0, under), needs, TEXT);
+                let words = crate::ndi_download::install_key();
+                let wide = kit::caps_key_width(ui, words, look).max(FOOT_KEY);
+                let place = Rect::from_min_size(whole.min + vec2(0.0, key), vec2(wide, KEY));
+                install = kit::caps_key(ui, place, id.with("install"), words, look)
+                    .hint(t(
+                        "quickhelp.stream.install",
+                        "Open the window that installs NDI. The screen is added once NDI is here.",
+                    ))
+                    .clicked();
+            });
         }
         // The foot.
+        let (foot, _) = ui.allocate_exact_size(vec2(WIDE, FOOT), Sense::hover());
+        let keys = foot.max.y - KEY - 2.0;
         if here && adding.again {
             let words = t("screens.stream.another", "Add Another");
             let wide = kit::caps_key_width(ui, words, look).max(FOOT_KEY);
-            another = kit::caps_key(ui, part(0.0, FOOT, wide, KEY), id.with("another"), words, look)
+            let place = Rect::from_min_size(pos2(foot.min.x, keys), vec2(wide, KEY));
+            another = kit::caps_key(ui, place, id.with("another"), words, look)
                 .hint(t("quickhelp.stream.another", "Add one more screen for a stream, with a name of its own."))
                 .clicked();
         }
@@ -280,9 +340,8 @@ pub fn window(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
             )
         };
         let wide = kit::caps_key_width(ui, words, look).max(FOOT_KEY);
-        leave |= kit::caps_key(ui, part(INSIDE.x - wide, FOOT, wide, KEY), id.with("done"), words, look)
-            .hint(what)
-            .clicked();
+        let place = Rect::from_min_size(pos2(foot.max.x - wide, keys), vec2(wide, KEY));
+        leave |= kit::caps_key(ui, place, id.with("done"), words, look).hint(what).clicked();
     });
     if leave {
         close(state);
@@ -313,21 +372,36 @@ fn close(state: &mut HomeState) {
     state.test_line = None;
 }
 
-/// "In your streaming program", the choice OBS | Another Program, and that one's steps, with
-/// the name the screen is really sent under.
-fn steps(
-    ui: &egui::Ui,
-    whole: Rect,
-    id: egui::Id,
-    screen: Option<&Screen>,
-    sending: &NdiStatus,
-    other_program: &mut bool,
-) {
-    let strip = Rect::from_min_size(whole.min + vec2(INSIDE.x - 300.0, RULE + 14.0), vec2(300.0, kit::STRIP));
+/// What is between the title and the foot, `tall` as it is laid out: whole where the operator's
+/// window has the `room`, and scrolling in that room where it hasn't.
+fn between(ui: &mut egui::Ui, tall: f32, room: f32, contents: impl FnOnce(&mut egui::Ui, Rect)) {
+    let tall = tall.ceil();
+    let (place, _) = ui.allocate_exact_size(vec2(WIDE, tall.min(room.floor())), Sense::hover());
+    let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(place));
+    egui::ScrollArea::vertical().id_salt("stream sheet's parts").auto_shrink([false, false]).show(&mut inside, |ui| {
+        let (whole, _) = ui.allocate_exact_size(vec2(WIDE, tall), Sense::hover());
+        contents(ui, whole);
+    });
+}
+
+/// What it is, in a picture and in words beside it (from `left`), and the line under both.
+fn about(ui: &egui::Ui, whole: Rect, left: f32, rule: f32, told: &Beside) {
+    sample(ui, Rect::from_min_size(whole.min, PICTURE));
+    let column = whole.min + vec2(left, 0.0);
+    let mark = Rect::from_min_size(column + vec2(0.0, told.mark.0), vec2(3.0, told.mark.1));
+    ui.painter().rect_filled(mark, 1.5, CARE);
+    for (x, y, words) in &told.words {
+        ui.painter().galley(column + vec2(*x, *y), words.clone(), TEXT);
+    }
+    ui.painter().hline(whole.x_range(), whole.min.y + rule + 0.5, Stroke::new(1.0, LINE));
+}
+
+/// "In your streaming program", and the choice OBS | Another Program.
+fn program(ui: &egui::Ui, row: Rect, id: egui::Id, other_program: &mut bool) {
+    let strip = row.with_min_x(row.max.x - 300.0);
     let caption = t("screens.stream.now", "In your streaming program").to_uppercase();
-    let room = strip.min.x - whole.min.x - 12.0;
-    let caption = spaced_within(ui, &caption, fixed_semibold(11.0), TEXT_FAINT, 0.6, room);
-    let at = Align2::LEFT_CENTER.anchor_size(pos2(whole.min.x, strip.center().y), caption.size());
+    let caption = spaced_within(ui, &caption, fixed_semibold(11.0), TEXT_FAINT, 0.6, row.width() - 312.0);
+    let at = Align2::LEFT_CENTER.anchor_size(row.left_center(), caption.size());
     ui.painter().galley(at.min, caption, TEXT_FAINT);
     let programs = ["OBS", t("screens.stream.other_program", "Another Program")];
     let chosen = usize::from(*other_program);
@@ -337,37 +411,35 @@ fn steps(
             *other_program = place == 1;
         }
     }
+}
+
+/// The steps in OBS and those in another program, with the name the screen is really sent under.
+fn steps(ui: &egui::Ui, screen: Option<&Screen>, sending: &NdiStatus) -> [Arc<Galley>; 2] {
     let name = match (sending, screen.map(|screen| &screen.output)) {
         (NdiStatus::On(name, _), _) | (_, Some(Output::Ndi(name))) => name.as_str(),
         // (Not yet added: its name follows in a moment.)
         _ => "SoftPresenter",
     };
     let named = [("name", name)];
-    let words = if *other_program {
-        [
-            tf(
-                "screens.stream.other_step",
-                "Add an NDI input, choose the name with {name} in it, and lay it over the camera.",
-                &named,
-            ),
-            t(
-                "screens.stream.fill_key",
-                "A switcher with only HDMI or SDI needs fill and key, set in the screen\u{2019}s own settings.",
-            )
-            .to_owned(),
-        ]
-        .join("\n")
-    } else {
-        [
-            t("screens.stream.obs_1", "1. Add the NDI plug-in to OBS, once.").to_owned(),
-            t("screens.stream.obs_2", "2. Under Sources press +, then NDI Source.").to_owned(),
-            tf("screens.stream.obs_3", "3. Choose the name with {name} in it.", &named),
-            t("screens.stream.obs_4", "4. Drag it above your camera.").to_owned(),
-        ]
-        .join("\n")
-    };
-    let place = Rect::from_min_size(whole.min + vec2(0.0, STEPS), vec2(INSIDE.x, STATUS - STEPS - 6.0));
-    words_in(ui, place, &words, FontId::proportional(13.0), TEXT);
+    let obs = [
+        t("screens.stream.obs_1", "1. Add the NDI plug-in to OBS, once.").to_owned(),
+        t("screens.stream.obs_2", "2. Under Sources press +, then NDI Source.").to_owned(),
+        tf("screens.stream.obs_3", "3. Choose the name with {name} in it.", &named),
+        t("screens.stream.obs_4", "4. Drag it above your camera.").to_owned(),
+    ];
+    let other = [
+        tf(
+            "screens.stream.other_step",
+            "Add an NDI input, choose the name with {name} in it, and lay it over the camera.",
+            &named,
+        ),
+        t(
+            "screens.stream.fill_key",
+            "A switcher with only HDMI or SDI needs fill and key, set in the screen\u{2019}s own settings.",
+        )
+        .to_owned(),
+    ];
+    [obs.join("\n"), other.join("\n")].map(|words| ui.painter().layout(words, FontId::proportional(13.0), TEXT, WIDE))
 }
 
 #[cfg(test)]
@@ -532,7 +604,7 @@ mod tests {
             open(&mut state);
             let drawn = settled(&ctx, &show, &mut state);
             assert_eq!(state.stream_adding.as_ref().and_then(|adding| adding.screen), Some(first));
-            assert!(!state.stream_request && has(&drawn, "Something is receiving it."), "{drawn:?}");
+            assert!(!state.stream_request && has(&drawn, "A program is receiving it."), "{drawn:?}");
             state.test_line = Some((first, Instant::now() + TEST_LINE));
             click(&ctx, &show, &mut state, "ADD ANOTHER");
             assert_eq!(state.test_line, None);
@@ -547,6 +619,195 @@ mod tests {
         });
     }
 
+    /// A piece of words in a frame: where it is laid out, how big its letters are, and whether all
+    /// of it is in sight.
+    struct Piece {
+        words: String,
+        place: Rect,
+        size: f32,
+        seen: bool,
+    }
+
+    fn pieces(
+        ctx: &egui::Context,
+        show: &Show,
+        state: &mut HomeState,
+        window_size: egui::Vec2,
+        events: Vec<egui::Event>,
+    ) -> Vec<Piece> {
+        fn walk(shape: &egui::Shape, clip: Rect, into: &mut Vec<Piece>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    let place = Rect::from_min_size(text.pos, text.galley.size());
+                    into.push(Piece {
+                        words: text.galley.text().to_owned(),
+                        place,
+                        size: text.galley.job.sections.first().map_or(0.0, |section| section.format.font_id.size),
+                        seen: clip.expand(1.0).contains_rect(place),
+                    });
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, clip, into)),
+                _ => {}
+            }
+        }
+        let whole = Rect::from_min_size(egui::Pos2::ZERO, window_size);
+        let raw = egui::RawInput { screen_rect: Some(whole), events, ..Default::default() };
+        let output = ctx.run_ui(raw, |ui| window(ui, show, state));
+        let mut all = Vec::new();
+        output.shapes.iter().for_each(|clipped| walk(&clipped.shape, clipped.clip_rect.intersect(whole), &mut all));
+        output.drop_without_applying_deltas();
+        all
+    }
+
+    fn piece<'a>(all: &'a [Piece], words: &str) -> &'a Piece {
+        all.iter().find(|piece| piece.words.contains(words)).unwrap_or_else(|| {
+            let said: Vec<&str> = all.iter().map(|piece| piece.words.as_str()).collect();
+            panic!("{words}: {said:?}")
+        })
+    }
+
+    /// The window opened again for a stream screen with this many receivers.
+    fn opened_again(receivers: u32) -> (Show, HomeState, Uuid) {
+        let (show, mut state) = room();
+        let stream = Screen::stream("Stream".to_owned(), "SoftPresenter Stream".to_owned());
+        let id = stream.id;
+        state.screens.push(stream);
+        state.stream_status = vec![(id, NdiStatus::On("SoftPresenter Stream".to_owned(), Some(receivers)))];
+        open(&mut state);
+        (show, state, id)
+    }
+
+    /// First that the stream has its screen and that nothing else changes, then, in smaller
+    /// letters, what covers the camera; and no room is left empty between the steps and how the
+    /// screen stands, which doesn't move as the program is chosen.
+    #[test]
+    fn it_says_first_what_it_is_and_has_no_empty_room_after_the_steps() {
+        for language in crate::i18n::Language::ALL {
+            crate::i18n::with_language(language, || {
+                let ctx = crate::studio::tests::styled();
+                let (show, mut state, _) = opened_again(1);
+                let mut stood = Vec::new();
+                let mut gaps = Vec::new();
+                for other_program in [false, true] {
+                    state.stream_adding.as_mut().expect("open").other_program = other_program;
+                    let mut all = Vec::new();
+                    for _ in 0..3 {
+                        all = pieces(&ctx, &show, &mut state, vec2(1100.0, 700.0), Vec::new());
+                    }
+                    let there = piece(
+                        &all,
+                        t(
+                            "screens.stream.there",
+                            "Your stream has its own screen now. The words stand low, over your camera.",
+                        ),
+                    );
+                    let lead = piece(&all, t("screens.stream.lead", "Your other screens stay as they are."));
+                    let covers = piece(
+                        &all,
+                        t("screens.stream.covers", "A PDF page or a full picture on a slide covers the camera."),
+                    );
+                    assert!(there.place.max.y <= lead.place.min.y, "{language:?}");
+                    assert!(lead.place.max.y <= covers.place.min.y, "{language:?}");
+                    assert!(covers.size < there.size, "{language:?}");
+                    let last = if other_program {
+                        t(
+                            "screens.stream.fill_key",
+                            "A switcher with only HDMI or SDI needs fill and key, set in the screen\u{2019}s own settings.",
+                        )
+                    } else {
+                        t("screens.stream.obs_4", "4. Drag it above your camera.")
+                    };
+                    let stands = piece(&all, t("screens.stream.received", "A program is receiving it.")).place.min.y;
+                    stood.push(stands);
+                    gaps.push(stands - piece(&all, last).place.max.y);
+                }
+                assert!((stood[0] - stood[1]).abs() < 0.5, "{language:?}: {stood:?}");
+                let least = gaps[0].min(gaps[1]);
+                assert!((0.0..=GAP + 1.0).contains(&least), "{language:?}: {gaps:?}");
+            });
+        }
+    }
+
+    /// Beside the test line's key: that the people watching will see it, or see it now, at the
+    /// middle of the key; and nothing while nothing receives it.
+    #[test]
+    fn who_sees_the_test_line_is_said_beside_its_key_only_while_it_is_received() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            for (receivers, lit, says) in [
+                (0, false, None),
+                (0, true, None),
+                (1, false, Some("Anyone watching the stream will see it.")),
+                (1, true, Some("Anyone watching the stream sees it now.")),
+            ] {
+                let ctx = crate::studio::tests::styled();
+                let (show, mut state, id) = opened_again(receivers);
+                state.test_line = lit.then(|| (id, Instant::now() + TEST_LINE));
+                let mut all = Vec::new();
+                for _ in 0..3 {
+                    all = pieces(&ctx, &show, &mut state, vec2(1100.0, 700.0), Vec::new());
+                }
+                let key = piece(&all, if lit { "Take It Away" } else { "Show a Test Line" }).place;
+                let Some(says) = says else {
+                    assert!(!all.iter().any(|piece| piece.words.contains("watching")), "lit {lit}");
+                    continue;
+                };
+                assert_eq!(all.iter().filter(|piece| piece.words.contains("watching")).count(), 1);
+                let note = piece(&all, says).place;
+                assert!((note.center().y - key.center().y).abs() <= 1.5, "{note:?} beside {key:?}");
+                assert!(note.min.x > key.max.x);
+            }
+        });
+    }
+
+    /// The smallest the operator's window is made has all of it in sight, in every language. On a
+    /// lower one the title and Done stay in sight, and the wheel brings up the test line's key.
+    #[test]
+    fn it_fits_the_smallest_window_and_scrolls_in_a_lower_one() {
+        for language in crate::i18n::Language::ALL {
+            crate::i18n::with_language(language, || {
+                let title = t("screens.stream.title.there", "The Screen for the Stream").to_uppercase();
+                let done = t("screens.stream.done", "Done").to_uppercase();
+                let line = t("screens.stream.show_line", "Show a Test Line");
+                let ctx = crate::studio::tests::styled();
+                let (show, mut state, _) = opened_again(1);
+                let mut all = Vec::new();
+                for _ in 0..3 {
+                    all = pieces(&ctx, &show, &mut state, vec2(1100.0, 700.0), Vec::new());
+                }
+                for piece in &all {
+                    assert!(piece.seen, "{language:?}: {} at {:?}", piece.words, piece.place);
+                }
+                let ctx = crate::studio::tests::styled();
+                let low = vec2(920.0, 428.0);
+                for _ in 0..3 {
+                    all = pieces(&ctx, &show, &mut state, low, Vec::new());
+                }
+                assert!(piece(&all, &title).seen && piece(&all, &done).seen, "{language:?}");
+                assert!(!piece(&all, line).seen, "{language:?}: lower than this window holds");
+                let middle = (low / 2.0).to_pos2();
+                pieces(&ctx, &show, &mut state, low, vec![egui::Event::PointerMoved(middle)]);
+                let wheel = egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -2000.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                };
+                all = pieces(&ctx, &show, &mut state, low, vec![wheel]);
+                // (The wheel's way is gone over a few frames.)
+                for _ in 0..120 {
+                    if piece(&all, line).seen {
+                        break;
+                    }
+                    all = pieces(&ctx, &show, &mut state, low, Vec::new());
+                }
+                for words in [title.as_str(), done.as_str(), line] {
+                    assert!(piece(&all, words).seen, "{language:?}: {words} after the wheel");
+                }
+            });
+        }
+    }
+
     /// Every state of the window laid out in each language, in the faces the app carries (they come
     /// first on every computer): no words are cut short with "…", or wider than the window.
     #[test]
@@ -556,7 +817,7 @@ mod tests {
                 egui::Shape::Text(text) => {
                     assert!(!text.galley.elided, "{said}: {:?} is cut short", text.galley.text());
                     let wide = text.visual_bounding_rect().width();
-                    assert!(wide <= INSIDE.x + 1.0, "{said}: {:?} is {wide} wide", text.galley.text());
+                    assert!(wide <= WIDE + 1.0, "{said}: {:?} is {wide} wide", text.galley.text());
                 }
                 egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| check(shape, said)),
                 _ => {}
@@ -616,7 +877,7 @@ mod tests {
             };
             says(true, true, &on(Some(0)), 119, "is added");
             says(true, true, &on(Some(0)), 120, "firewall");
-            says(true, true, &on(Some(1)), 500, "Something is receiving it.");
+            says(true, true, &on(Some(1)), 500, "A program is receiving it.");
             says(true, true, &on(None), 500, "Sending as");
             says(false, true, &on(Some(1)), 0, "All audience screens are off");
             says(true, false, &on(Some(1)), 0, "switched off");

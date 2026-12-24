@@ -5,6 +5,8 @@
 //! screen and one that adds a screen for the stream (`home/stream_sheet.rs`). A screen's card
 //! opens its editor in the same Settings section.
 
+use std::sync::Arc;
+
 use egui::{Color32, FontId, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use sp_engine::Show;
 
@@ -468,10 +470,10 @@ struct CardView {
     /// The one key that helps a screen in trouble, under its lines: a window, for a display
     /// that isn't plugged in.
     fix: Option<&'static str>,
-    name: std::sync::Arc<egui::Galley>,
-    status: std::sync::Arc<egui::Galley>,
-    what: std::sync::Arc<egui::Galley>,
-    details: Vec<std::sync::Arc<egui::Galley>>,
+    name: Arc<egui::Galley>,
+    status: Arc<egui::Galley>,
+    what: Arc<egui::Galley>,
+    details: Vec<Arc<egui::Galley>>,
     /// Where it goes, in a few words, in the middle of its picture.
     destination: String,
 }
@@ -670,6 +672,27 @@ fn grid(ui: &mut egui::Ui, state: &mut HomeState, show: &Show, order: &[(usize, 
         order.iter().map(|(index, tone)| card_view(ui, state, show, *index, *tone, card_width)).collect();
     // The cards and, last, the two that add one, a row of the grid at a time.
     let items: Vec<Item<'_>> = cards.iter().map(Item::Screen).chain([Item::Add, Item::AddStream]).collect();
+    // The words of those two are laid out together: each part has the room of the taller, so the
+    // plus, the title and the line under it stand at the same heights in both.
+    let adding = [
+        (
+            t("settings.screens.add", "Add a screen"),
+            t("settings.screens.add.about", "Choose where it goes and how it looks"),
+        ),
+        (
+            t("settings.screens.add_stream", "Add a screen for the stream"),
+            t("settings.screens.add_stream.about", "The words, low over your camera"),
+        ),
+    ]
+    .map(|(title, about)| {
+        let room = card_width - 32.0;
+        let title = centred(ui, title, semibold(14.0), TEXT, room);
+        (title, centred(ui, about, FontId::proportional(12.0), Color32::PLACEHOLDER, room))
+    });
+    let rows = (
+        adding.iter().map(|(title, _)| title.size().y).fold(0.0, f32::max),
+        adding.iter().map(|(_, about)| about.size().y).fold(0.0, f32::max),
+    );
     let mut opened = None;
     let mut add = false;
     let mut add_stream = false;
@@ -695,23 +718,15 @@ fn grid(ui: &mut egui::Ui, state: &mut HomeState, show: &Show, order: &[(usize, 
                     }
                 }
                 Item::Add => {
-                    let words = (
-                        t("settings.screens.add", "Add a screen"),
-                        t("settings.screens.add.about", "Choose where it goes and how it looks"),
-                    );
                     let hint = t("quickhelp.screens.add", "Add a screen, starting from what it is for.");
-                    add = add_card(ui, rect, "add a screen", words, hint);
+                    add = add_card(ui, rect, "add a screen", &adding[0], rows, hint);
                 }
                 Item::AddStream => {
-                    let words = (
-                        t("settings.screens.add_stream", "Add a screen for the stream"),
-                        t("settings.screens.add_stream.about", "The words, low on the picture, over your camera"),
-                    );
                     let hint = t(
                         "quickhelp.screens.add_stream",
                         "Send the words over your network to the program that streams your service. The other screens stay as they are.",
                     );
-                    add_stream = add_card(ui, rect, "add a screen for the stream", words, hint);
+                    add_stream = add_card(ui, rect, "add a screen for the stream", &adding[1], rows, hint);
                 }
             }
         }
@@ -909,8 +924,16 @@ fn paint_picture(ui: &egui::Ui, picture: Rect, card: &CardView, screen: &Screen,
     }
 }
 
-/// A dashed card that adds a screen, with its title and the line under it. True when clicked.
-fn add_card(ui: &egui::Ui, rect: Rect, salt: &str, (title, about): (&str, &str), hint: &'static str) -> bool {
+/// A dashed card that adds a screen, with its title and the line under it, in `rows`: the room
+/// kept for each. True when clicked.
+fn add_card(
+    ui: &egui::Ui,
+    rect: Rect,
+    salt: &str,
+    (title, about): &(Arc<egui::Galley>, Arc<egui::Galley>),
+    rows: (f32, f32),
+    hint: &'static str,
+) -> bool {
     let response = ui.interact(rect, ui.scope_id().with(salt), Sense::click()).hint(hint);
     let hovered = response.hovered();
     let edge = if hovered { TEXT_FAINT } else { LINE };
@@ -920,23 +943,17 @@ fn add_card(ui: &egui::Ui, rect: Rect, salt: &str, (title, about): (&str, &str),
     }
     ui.painter().extend(egui::Shape::dashed_line(&outline, Stroke::new(1.5, edge), 5.0, 4.0));
     let ink = if hovered { TEXT } else { TEXT_FAINT };
-    let room = rect.width() - 32.0;
-    let title = centred(ui, title, semibold(14.0), TEXT, room);
-    let about = centred(ui, about, FontId::proportional(12.0), ink, room);
-    let height = 20.0 + 6.0 + title.size().y + 6.0 + about.size().y;
-    let mut y = rect.center().y - height / 2.0;
+    let mut y = rect.center().y - (26.0 + rows.0 + 6.0 + rows.1) / 2.0;
     let plus = Rect::from_center_size(pos2(rect.center().x, y + 10.0), vec2(20.0, 20.0));
     crate::icons::paint(ui.painter(), crate::icons::Icon::Plus, plus, ink);
     y += 26.0;
-    let title_height = title.size().y;
-    ui.painter().galley(pos2(rect.center().x, y), title, TEXT);
-    y += title_height + 6.0;
-    ui.painter().galley(pos2(rect.center().x, y), about, ink);
+    ui.painter().galley(pos2(rect.center().x, y), title.clone(), TEXT);
+    ui.painter().galley(pos2(rect.center().x, y + rows.0 + 6.0), about.clone(), ink);
     response.clicked()
 }
 
 /// Words wrapped at `wrap`, each line in the middle: drawn at the middle of where they go.
-fn centred(ui: &egui::Ui, text: &str, font: FontId, ink: Color32, wrap: f32) -> std::sync::Arc<egui::Galley> {
+fn centred(ui: &egui::Ui, text: &str, font: FontId, ink: Color32, wrap: f32) -> Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, ink, wrap);
     job.halign = egui::Align::Center;
     ui.ctx().fonts_mut(|fonts| fonts.layout_job(job))
@@ -1105,6 +1122,53 @@ mod tests {
         click(&mut state, &show, place(&words, "Add a screen for the stream").center());
         assert_eq!(state.stream_adding, Some(crate::home::stream_sheet::Adding::default()));
         assert!(state.screens == before && !state.screens_changed && !state.screen_details_open);
+    }
+
+    /// The two cards that add a screen have their titles, and the lines under them, at the same
+    /// heights in every language, on wide cards and narrow ones.
+    #[test]
+    fn the_two_cards_that_add_a_screen_have_their_words_at_the_same_heights() {
+        fn walk(shape: &egui::Shape, into: &mut Vec<(String, f32)>) {
+            match shape {
+                egui::Shape::Text(text) => into.push((text.galley.text().to_owned(), text.pos.y)),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, into)),
+                _ => {}
+            }
+        }
+        let show = Show::new(Vec::new());
+        let ctx = crate::studio::tests::styled();
+        for language in crate::i18n::Language::ALL {
+            crate::i18n::with_language(language, || {
+                // One screen and three cards across, or two of each, have both in one row.
+                for (screens, room) in [(1, 860.0), (1, 700.0), (2, 460.0)] {
+                    let mut state = state();
+                    state.screens.truncate(screens);
+                    state.screen_status.truncate(screens);
+                    let order: Vec<(usize, Tone)> = (0..screens).map(|index| (index, Tone::Going)).collect();
+                    let raw = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(room, 2000.0))),
+                        ..egui::RawInput::default()
+                    };
+                    let output = ctx.run_ui(raw, |ui| {
+                        ui.set_max_width(room);
+                        grid(ui, &mut state, &show, &order);
+                    });
+                    let mut words = Vec::new();
+                    output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut words));
+                    output.drop_without_applying_deltas();
+                    let top = |said: &str| {
+                        let found = words.iter().find(|(have, _)| have == said);
+                        found.unwrap_or_else(|| panic!("{language:?}, {room}: {said}: {words:?}")).1
+                    };
+                    let title = top(t("settings.screens.add", "Add a screen"));
+                    let about = top(t("settings.screens.add.about", "Choose where it goes and how it looks"));
+                    let stream = top(t("settings.screens.add_stream", "Add a screen for the stream"));
+                    let low = top(t("settings.screens.add_stream.about", "The words, low over your camera"));
+                    assert!((title - stream).abs() < 0.5, "{language:?}, {room}: titles at {title} and {stream}");
+                    assert!((about - low).abs() < 0.5, "{language:?}, {room}: lines at {about} and {low}");
+                }
+            });
+        }
     }
 
     #[test]
