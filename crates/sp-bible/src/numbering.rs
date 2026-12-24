@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use crate::books::{BOOKS, book_by_standard_code};
-use crate::{Bible, VerseRef};
+use crate::{Bible, Range, VerseRef};
 
 /// A way of numbering verses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,6 +225,24 @@ impl<'a> From<&'a Bible> for Counted<'a> {
 pub fn convert<'a, 'b>(verse: VerseRef, from: impl Into<Counted<'a>>, to: impl Into<Counted<'b>>) -> VerseRef {
     let (from, to) = (from.into(), to.into());
     by_our_pairs(verse, from, to).unwrap_or_else(|| by_the_tables(verse, from.numbering, to.numbering))
+}
+
+/// The verses of the other Bible that are this one: [`convert`]'s, and those after it in its
+/// chapter that are this verse too (the English 1 Samuel 20:42 is the Synodal's 20:42 and 43).
+pub fn parts<'a, 'b>(verse: VerseRef, from: impl Into<Counted<'a>>, to: impl Into<Counted<'b>>) -> Range {
+    let (from, to) = (from.into(), to.into());
+    let start = convert(verse, from, to);
+    let mut end = start;
+    if from.numbering != to.numbering {
+        while end.verse < to.last_verse(end.book, end.chapter) {
+            let next = VerseRef { verse: end.verse + 1, ..end };
+            if convert(next, to, from) != verse {
+                break;
+            }
+            end = next;
+        }
+    }
+    Range { start, end }
 }
 
 /// The verse as our own pairs have it, when they have it and both Bibles number its chapter so.

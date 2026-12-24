@@ -426,15 +426,7 @@ pub fn renumber(range: sp_bible::Range, from: Numbering, to: Numbering, bibles: 
     let end = if last.verse == sp_bible::LAST {
         VerseRef { verse: sp_bible::LAST, ..convert(VerseRef { verse: 1, ..last }, from, to) }
     } else {
-        let mut end = convert(last, from, to);
-        while end.verse < to.last_verse(end.book, end.chapter) {
-            let next = VerseRef { verse: end.verse + 1, ..end };
-            if convert(next, to, from) != last {
-                break;
-            }
-            end = next;
-        }
-        end
+        sp_bible::parts(last, from, to).end
     };
     sp_bible::Range { start: convert(first, from, to), end }
 }
@@ -613,17 +605,18 @@ impl Making {
     /// Whether a verse has words in a row's Bible.
     fn has_words(&self, row: &RowChoice, place: VerseRef) -> bool {
         !sp_bible::stands_alone(place, self.lead(row), &*row.bible)
-            && row.bible.verse(self.in_row(row, place)).is_some()
+            && row.bible.verse(self.in_row(row, place).start).is_some()
     }
 
-    fn in_row(&self, row: &RowChoice, place: VerseRef) -> VerseRef {
-        convert(place, self.lead(row), &*row.bible)
+    /// The verses of a row's Bible that are this one: two, where the first translation joins them.
+    fn in_row(&self, row: &RowChoice, place: VerseRef) -> Range {
+        sp_bible::parts(place, self.lead(row), &*row.bible)
     }
 
     /// Verses as the Bible names them (each slide's name, read back to find the verse on screen),
     /// or as people read them (`read`: the reference on the slide, "Psalm 23:1").
     fn label(&self, row: &RowChoice, from: VerseRef, to: VerseRef, read: bool) -> String {
-        let (from, to) = (self.in_row(row, from), self.in_row(row, to));
+        let (from, to) = (self.in_row(row, from).start, self.in_row(row, to).end);
         let text =
             if read { sp_bible::reading_label(&row.bible.info.language, from, to) } else { row.bible.label(from, to) };
         if self.short_names { format!("{text} ({})", row.bible.info.short) } else { text }
@@ -632,27 +625,29 @@ impl Making {
     /// The words of some of the verses, in one translation.
     fn words(&self, row: &RowChoice, verses: &[VerseRef]) -> String {
         let mut text = String::new();
-        let mut before = None;
+        let mut before: Option<Range> = None;
         for place in verses {
             if sp_bible::stands_alone(*place, self.lead(row), &*row.bible) {
                 continue;
             }
             let there = self.in_row(row, *place);
-            // Two verses together may be one here (a psalm's title and its first verse, 2
-            // Corinthians 13:12 and 13): its words once.
-            if before.replace(there) == Some(there) {
-                continue;
+            let shown = before.replace(there);
+            for (verse, words) in row.bible.verses(there) {
+                // Two verses together may be one here (a psalm's title and its first verse, 2
+                // Corinthians 13:12 and 13): its words once.
+                if shown.is_some_and(|shown| (shown.start..=shown.end).contains(&verse)) {
+                    continue;
+                }
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                if self.numbers {
+                    // Small raised digits, as a printed Bible has them.
+                    text.extend(verse.verse.to_string().chars().map(raised));
+                    text.push('\u{2009}');
+                }
+                text.push_str(words);
             }
-            let Some(words) = row.bible.verse(there) else { continue };
-            if !text.is_empty() {
-                text.push(' ');
-            }
-            if self.numbers {
-                // Small raised digits, as a printed Bible has them.
-                text.extend(there.verse.to_string().chars().map(raised));
-                text.push('\u{2009}');
-            }
-            text.push_str(words);
         }
         text
     }
@@ -2888,6 +2883,25 @@ mod tests {
         let passage = build_passage("Притчи 13:13-14", &named, &options, None, &mut Asking::nothing()).unwrap();
         let shown = texts(passage.slide(1).unwrap().1);
         assert_eq!(shown[1..], ["Притчи 13:13-14  ·  Proverbs 13:13"], "{shown:?}");
+        // A verse that is two in the second Bible: both beside it, and both in the reference,
+        // each verse's words once.
+        for (typed, pieces, reference) in [
+            ("2 Коринфянам 13:12", ["Greet one another", "All the saints"], "2 Corinthians 13:12-13"),
+            ("Псалом 12:6", ["I have trusted in thy mercy", "I will sing unto"], "Psalm 13:5-6"),
+        ] {
+            for each_verse in [true, false] {
+                let shown = slides(typed, &named, each_verse).remove(0);
+                assert_eq!(pieces.map(|piece| count(&shown[1], piece)), [1, 1], "{shown:?}");
+                assert!(shown[2].ends_with(reference), "{shown:?}");
+            }
+        }
+        let shown = slides("2 Коринфянам 13:11-13", &named, false).remove(0);
+        for piece in ["Finally, brethren", "Greet one another", "All the saints", "The grace of the Lord"] {
+            assert_eq!(count(&shown[1], piece), 1, "{shown:?}");
+        }
+        let shown = slides("1 Samuel 20:42", &english, true).remove(0);
+        assert_eq!((count(&shown[1], "иди с миром"), count(&shown[1], "И встал Давид")), (1, 1), "{shown:?}");
+        assert!(shown[2].ends_with("20:42-43"), "{shown:?}");
         // Nothing beside it, and the next has its own words.
         let shown = slides("Притчи 13:14-15", &russian, true);
         assert_eq!(shown[0].len(), 1, "{shown:?}");
