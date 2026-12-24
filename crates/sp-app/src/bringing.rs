@@ -29,6 +29,9 @@ use crate::outside::Waiting;
 /// How long a command's reply waits for its file: less than the command line waits for it.
 const COMMAND_WAITS: Duration = Duration::from_secs(12);
 
+/// Told of an import whose songs are still being read as the app quits.
+pub(crate) const SONGS_AT_QUIT: &str = "SoftPresenter is quitting, so its songs didn't come in.";
+
 /// How long a file may take before the window says that it is still being copied.
 const LONG: Duration = Duration::from_secs(5);
 
@@ -54,6 +57,8 @@ struct Held {
     until: Instant,
     /// What it is then.
     late: Reply,
+    /// What it is when the app quits first.
+    at_quit: Reply,
     /// Whether it tells the state after the change (`data.state`).
     stated: bool,
     send: Box<dyn FnOnce(Reply)>,
@@ -81,12 +86,15 @@ pub(crate) struct Due {
     pub(crate) page_waits: bool,
     /// The reply when it isn't waited for any longer.
     pub(crate) late: Reply,
+    /// The reply when the app quits first.
+    pub(crate) at_quit: Reply,
 }
 
 impl Due {
     /// A file being copied.
     pub(crate) fn copy(job: u64) -> Due {
-        Due { job, page_waits: false, late: being_copied() }
+        let at_quit = Reply::failed("SoftPresenter is quitting, so the picture didn't go in.");
+        Due { job, page_waits: false, late: being_copied(), at_quit }
     }
 }
 
@@ -178,8 +186,9 @@ impl Bringing {
 
     /// Holds a command's reply until its work is ready ([`App::answer_brought`]).
     pub(crate) fn hold(&mut self, due: Due, stated: bool, send: impl FnOnce(Reply) + 'static) {
-        let (until, late) = (Instant::now() + COMMAND_WAITS, due.late);
-        self.replies.insert(due.job, Held { until, late, stated, send: Box::new(send) });
+        let Due { job, late, at_quit, .. } = due;
+        let until = Instant::now() + COMMAND_WAITS;
+        self.replies.insert(job, Held { until, late, at_quit, stated, send: Box::new(send) });
     }
 
     /// The replies that have waited as long as they may.
@@ -228,7 +237,7 @@ impl Bringing {
     }
 
     /// The app quits: nothing under way goes in any more, and a copy made for it is deleted
-    /// (`Brought`). Whoever waits for a picture is told. Gives what the files are called that don't
+    /// (`Brought`). Whoever waits for one is told. Gives what the files are called that don't
     /// come, and what is to be told that its songs don't.
     fn let_go(&mut self) -> (Vec<String>, Vec<Then>) {
         let mut jobs: Vec<(u64, Job)> = self.waiting.drain().collect();
@@ -240,7 +249,7 @@ impl Bringing {
                 stop.store(true, Relaxed);
                 songs.push(job.then);
             } else if let Some(held) = self.replies.remove(&id) {
-                (held.send)(Reply::failed("SoftPresenter is quitting, so the picture didn't go in."));
+                (held.send)(held.at_quit);
             }
         }
         lost.extend(self.stills.drain(..).map(|waits| waits.name));
@@ -307,7 +316,7 @@ impl App {
         let (names, songs) = self.bringing.let_go();
         lost.extend(names);
         for then in songs {
-            then(self, Some("SoftPresenter is quitting, so its songs didn't come in.".to_owned()));
+            then(self, Some(SONGS_AT_QUIT.to_owned()));
         }
         lost.extend(self.stop_coming_in());
         lost.extend(self.stop_file_imports());
@@ -507,13 +516,22 @@ mod tests {
         let made = Made(copy.clone());
         let job = bringing.start(vec!["Red.png".to_owned()], move || Ok(made), |_, _, _| {});
         bringing.hold(Due::copy(job), false, send(&said));
-        assert_eq!(bringing.done_rx.recv_timeout(Duration::from_secs(10)), Ok(job));
+        // A camera's tile is made, whatever the computer says of the camera: never said to have failed.
+        let look = bringing.start(Vec::new(), || Ok(()), |_, _, _| {});
+        let now = Reply::done("Added Camera.");
+        bringing.hold(Due { job: look, page_waits: true, late: now.clone(), at_quit: now }, false, send(&said));
+        let mut ready = [(); 2].map(|()| bringing.done_rx.recv_timeout(Duration::from_secs(10)).unwrap());
+        ready.sort_unstable();
+        assert_eq!(ready, [job, look]);
         assert!(copy.is_file());
         assert!(bringing.replies_due(Instant::now()).is_empty());
-        assert_eq!(bringing.replies_due(Instant::now() + COMMAND_WAITS), [job]);
+        assert_eq!(bringing.replies_due(Instant::now() + COMMAND_WAITS).len(), 2);
         let (lost, songs) = bringing.let_go();
         assert_eq!((lost, songs.len()), (vec!["Red.png".to_owned()], 0));
-        assert!(!copy.exists() && !said.borrow()[0].ok);
+        assert!(!copy.exists());
+        let said: Vec<(bool, String)> = said.borrow().iter().map(|reply| (reply.ok, reply.text.clone())).collect();
+        let picture = "SoftPresenter is quitting, so the picture didn't go in.";
+        assert_eq!(said, [(false, picture.to_owned()), (true, "Added Camera.".to_owned())]);
         assert!(bringing.look_again().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }

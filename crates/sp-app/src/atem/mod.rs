@@ -173,6 +173,8 @@ pub struct Atem {
     path: Option<PathBuf>,
     /// This computer, by which what is switched on here is kept (`gear::here`).
     computer: Option<String>,
+    /// Why the settings as they are now aren't on the disk, while they aren't.
+    pub unsaved: here::Unsaved,
     /// The settings file, if it was there and couldn't be read: for the notices, once.
     pub unread: Option<Unread>,
     config: Config,
@@ -191,7 +193,8 @@ impl Atem {
     /// [`Atem::new`], at the computer named.
     pub(crate) fn at(path: Option<PathBuf>, log: Log, computer: Option<String>) -> Atem {
         let (config, unread) = load(path.as_deref(), computer.as_deref());
-        Atem { path, computer, unread, config, client: None, timing: session::Timing::default(), log }
+        let unsaved = here::Unsaved::default();
+        Atem { path, computer, unsaved, unread, config, client: None, timing: session::Timing::default(), log }
     }
 
     /// For the app: its data folder's file, and its log.
@@ -244,8 +247,15 @@ impl Atem {
         // Connected first: a file that can't be saved now leaves it connected until SoftPresenter
         // quits.
         self.open(to)?;
-        save(self.path.as_deref(), &self.config, self.computer.as_deref())?;
+        self.save();
         Ok(to)
+    }
+
+    /// Keeps the settings. A problem saving is said in the notices, and in the reply of the command
+    /// that changed them ([`Atem::unsaved`]).
+    fn save(&mut self) {
+        let saved = save(self.path.as_deref(), &self.config, self.computer.as_deref());
+        self.unsaved.note("atem", self.path.as_deref(), saved);
     }
 
     /// The off switch: off says goodbye and connects to nothing, now and at the next start, with
@@ -256,20 +266,19 @@ impl Atem {
         }
         let changed = std::mem::take(&mut self.config.never_here) || self.config.connect != on;
         self.config.connect = on;
-        let saved = if changed { save(self.path.as_deref(), &self.config, self.computer.as_deref()) } else { Ok(()) };
-        // Connected even when it couldn't be saved: it holds until SoftPresenter quits.
-        if on {
-            self.start()?;
+        if changed {
+            self.save();
         }
-        saved
+        // Connected even when it couldn't be saved: it holds until SoftPresenter quits.
+        if on { self.start() } else { Ok(()) }
     }
 
     /// Says goodbye and forgets the address, so nothing connects at the next start.
-    pub fn disconnect(&mut self) -> Result<(), String> {
+    pub fn disconnect(&mut self) {
         self.client = None;
         self.config.address.clear();
         (self.config.connect, self.config.never_here) = (false, false);
-        save(self.path.as_deref(), &self.config, self.computer.as_deref())
+        self.save();
     }
 
     /// How the connection stands and what the switcher last said; `None` with no connection.
@@ -291,21 +300,21 @@ impl Atem {
     }
 
     /// Switches a kind of action on or off, and keeps it.
-    pub fn allow(&mut self, switch: Switch, on: bool) -> Result<(), String> {
+    pub fn allow(&mut self, switch: Switch, on: bool) {
         self.config.allowed.set(switch, on);
         if let Some(client) = &self.client {
             client.set_switches(self.config.allowed.clone());
         }
-        save(self.path.as_deref(), &self.config, self.computer.as_deref())
+        self.save();
     }
 
     /// Where the fill and key go, and the keyer that shows them.
-    pub fn set_keyer(&mut self, wanted: KeyerWanted) -> Result<(), String> {
+    pub fn set_keyer(&mut self, wanted: KeyerWanted) {
         self.config.keyer = wanted.keyer;
         self.config.fill = wanted.fill;
         self.config.key = wanted.key;
         self.config.premultiplied = wanted.premultiplied;
-        save(self.path.as_deref(), &self.config, self.computer.as_deref())
+        self.save();
     }
 
     /// Does something on the switcher, without waiting for it: refused, with the reason, when

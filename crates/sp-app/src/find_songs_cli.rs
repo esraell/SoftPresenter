@@ -366,10 +366,11 @@ impl crate::App {
                         compare.iter().map(|(at, song)| (crate::load::import_key(song), *at)).collect();
                     let _ = tx.send(Taken::Have(have.clone()));
                     wake();
+                    let mut room = crate::import_ahead::Room::default();
                     for (at, source) in reading.iter().enumerate() {
                         let mut out = Vec::new();
                         let until = || stopping.load(Ordering::Relaxed);
-                        let (songs, problems) = find_songs::read_again(source, &until, &mut out);
+                        let (songs, problems) = find_songs::read_within(source, &until, &mut out, &mut room);
                         if until() {
                             return;
                         }

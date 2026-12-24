@@ -13,6 +13,11 @@ pub fn picture_size(_path: &Path) -> Result<(u32, u32), String> {
     Err("This picture format can be opened on macOS only, for now.".to_owned())
 }
 
+/// How deep a picture is, as the system's own reader says: on macOS only.
+pub fn picture_depth(_path: &Path) -> Option<u32> {
+    None
+}
+
 #[cfg(not(windows))]
 const NO_PDF: &str =
     "PDF files can be turned into slides on macOS and Windows only, for now. Export the slides as pictures instead.";

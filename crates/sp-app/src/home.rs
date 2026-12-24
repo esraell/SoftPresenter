@@ -742,6 +742,8 @@ pub struct HomeState {
     pub songs_coming: Vec<String>,
     /// The free songbooks of which only some songs are in the library (`Prefs::songbooks_part_in`).
     pub songbooks_part_in: Vec<String>,
+    /// The song packs of which only some songs are in the library (`Prefs::packs_part_in`).
+    pub packs_part_in: Vec<crate::service::PackPartIn>,
     /// A view asked for from the menu bar: 0 Show, 1 Edit, 2 Bible, 3 Themes. The toolbar
     /// takes it as if its tab had been clicked.
     pub view_request: Option<usize>,
@@ -2812,6 +2814,7 @@ impl Default for HomeState {
             pictures_lost: Vec::new(),
             songs_coming: Vec::new(),
             songbooks_part_in: Vec::new(),
+            packs_part_in: Vec::new(),
             slide_clip: Vec::new(),
             slide_clip_text: String::new(),
             playlist_scroll_to: None,
@@ -4771,6 +4774,7 @@ impl HomeState {
             backdrop: self.backdrop.clone(),
             pictures_lost: self.pictures_lost.iter().chain(&self.songs_coming).cloned().collect(),
             songbooks_part_in: self.songbooks_part_in.clone(),
+            packs_part_in: self.packs_part_in.clone(),
             ..crate::service::Prefs::default()
         }
     }
@@ -4841,6 +4845,7 @@ impl HomeState {
         self.backdrop = crate::backdrop::at_next_start(prefs.backdrop.clone());
         self.pictures_lost.clone_from(&prefs.pictures_lost);
         self.songbooks_part_in.clone_from(&prefs.songbooks_part_in);
+        self.packs_part_in.clone_from(&prefs.packs_part_in);
         self.backdrop_missing = false;
     }
 
@@ -18420,7 +18425,7 @@ mod tests {
             }
         }
         let mut show = show(3);
-        for name in ["gone.png", "broken.png", "waits.mp4", "answered.mp4"] {
+        for name in ["gone.png", "broken.png", "waits.mp4", "answered.mp4", "copied.mp4"] {
             show.add_media(sp_model::MediaItem::new(name.into(), name.into()));
         }
         let items = show.media().to_vec();
@@ -18430,6 +18435,7 @@ mod tests {
             state.files.no_picture(&item.path, Unavailable::Unreadable);
         }
         state.files.check_gave_up(&items[3].path);
+        state.files.being_copied(&items[4].path);
         for language in crate::i18n::Language::ALL {
             crate::i18n::with_language(language, || {
                 let ctx = egui::Context::default();
@@ -18440,7 +18446,7 @@ mod tests {
                 output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut texts));
                 output.drop_without_applying_deltas();
                 let (missing, unread) = (Unavailable::Missing.word(), Unavailable::Unreadable.word());
-                let expected = [missing, unread, crate::media_check::checking(), unread];
+                let expected = [missing, unread, crate::media_check::checking(), unread, Unavailable::Copying.word()];
                 assert_eq!(state.media_tiles.len(), expected.len());
                 for (tile, words) in state.media_tiles.iter().zip(expected) {
                     let found = texts.iter().find(|(text, rect)| text == words && tile.contains(rect.center()));
@@ -18453,6 +18459,8 @@ mod tests {
         }
         let said = crate::i18n::with_language(crate::i18n::Language::English, || state.media_refusal(&items[2]));
         assert!(said.as_ref().is_some_and(|said| said.contains("still being checked")), "{said:?}");
+        let said = crate::i18n::with_language(crate::i18n::Language::English, || state.media_refusal(&items[4]));
+        assert!(said.as_ref().is_some_and(|said| said.contains("still being copied")), "{said:?}");
     }
 
     #[test]

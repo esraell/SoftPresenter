@@ -1194,6 +1194,8 @@ fn read_element(message: &[u8], cue: &mut Cue) -> Result<(), Reason> {
         }
     }
     if let Some(text) = words {
+        // The words are looked for in the first ones: each is looked at beside every other, for
+        // every slide made.
         if cue.words.len() < MOST_BOXES_ON_A_SLIDE {
             let largest = rtf.and_then(rtf_largest_font);
             cue.words.push(TextBox { text, largest, bounds, linked: timer || linked });
@@ -2100,6 +2102,21 @@ mod tests {
         let further = objects.filter(|object| object.role.is_none()).count();
         assert_eq!((further, document.left_out.count(ProKind::BoxesCut)), (4, 6));
         assert_eq!(document.song.slide_count(), 10, "the words of every slide come");
+    }
+
+    /// The boxes of a slide are looked through again for each slide made, each beside every other:
+    /// thousands on one slide would hold up the app. The words are looked for in the first ones.
+    #[test]
+    fn text_boxes_past_the_most_on_a_slide_are_not_read() {
+        let of = |before: usize| {
+            let mut boxes = vec![r"{\rtf1 \fs20 Small}"; before];
+            boxes.push(r"{\rtf1 \fs90 Large}");
+            let doc = [field(12, &group("g", "", &["a"])), field(13, &cue("a", &boxes, "", true))].concat();
+            let song = read_pro_document(&doc, "x").unwrap().song;
+            song.groups[0].slides[0].text_for(&Role::primary()).unwrap_or_default().to_owned()
+        };
+        assert_eq!(of(MOST_BOXES_ON_A_SLIDE - 1), "Large");
+        assert_eq!(of(MOST_BOXES_ON_A_SLIDE), "Small", "the largest is one past the most");
     }
 
     #[test]

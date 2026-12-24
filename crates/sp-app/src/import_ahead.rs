@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Instant;
 
-use sp_model::{Announced, Presentation, ShowAction, SongTextMode, Uuid};
+use sp_model::{Announced, Object, ObjectKind, Presentation, ShowAction, Slide, SongTextMode, TextSpan, Uuid};
 
 use crate::coming_in::ComingIn;
 use crate::load::{self, import_key};
@@ -141,9 +141,96 @@ pub(crate) fn names_of(paths: &[PathBuf]) -> Vec<String> {
     names
 }
 
+/// The most that the songs of one import may hold in memory, all its files together, in bytes as
+/// [`held`] counts them. Each file has a limit of its own, which a folder of many comes nowhere
+/// near. Meant to be well past any church's whole library: by estimate, ten thousand songs of
+/// twenty slides hold a few hundred megabytes.
+const MOST_HELD: usize = 1024 * 1024 * 1024;
+
+/// The room for what one import's files hold, all of them read before the last song is in the
+/// library. A file there is no more room for is left out and named; a smaller one after it still
+/// comes in.
+pub(crate) struct Room {
+    most: usize,
+    held: usize,
+}
+
+impl Default for Room {
+    fn default() -> Room {
+        Room::of(MOST_HELD)
+    }
+}
+
+impl Room {
+    pub(crate) fn of(most: usize) -> Room {
+        Room { most, held: 0 }
+    }
+
+    /// Whether there is room for a file that holds this much; it is taken then.
+    pub(crate) fn takes(&mut self, size: usize) -> bool {
+        let fits = size <= self.most.saturating_sub(self.held);
+        if fits {
+            self.held += size;
+        }
+        fits
+    }
+
+    /// What is held already, whether there was room for it or not.
+    pub(crate) fn fill(&mut self, size: usize) {
+        self.held = self.held.saturating_add(size);
+    }
+}
+
+/// What a file read for an import holds in memory, in bytes: its slides, what is on them and the
+/// files they show. Not to the byte: what it is asked for is far larger than what it leaves out.
+pub(crate) fn held(read: &load::ImportedFile) -> usize {
+    let shown = read.shown.iter().flat_map(|shown| shown.behind.iter().chain(&shown.boxes));
+    let shown = shown.map(|(_, found)| size_of_val(found) + found.path.as_os_str().len() + found.name.len());
+    held_by_song(&read.song) + read.as_written.as_deref().map_or(0, held_by_song) + shown.sum::<usize>()
+}
+
+fn held_by_song(song: &Presentation) -> usize {
+    let object = |object: &Object| {
+        let own = match &object.kind {
+            ObjectKind::Text { text, spans, .. } => text.len() + spans.len() * size_of::<TextSpan>(),
+            ObjectKind::Image { file, .. } => file.len(),
+            ObjectKind::Web { url } => url.len(),
+            _ => 0,
+        };
+        size_of::<Object>() + object.name.len() + own
+    };
+    let slide = |slide: &Slide| {
+        let said = [&slide.label, &slide.notes].into_iter().flatten().map(String::len).sum::<usize>();
+        size_of::<Slide>() + said + slide.objects.iter().map(object).sum::<usize>()
+    };
+    song.slides().map(|(_, of)| slide(of)).sum()
+}
+
+fn held_by(read: &SongRead) -> usize {
+    match read {
+        SongRead::Song { song, .. } => song.as_ref().map_or(0, held_by_song),
+        SongRead::Document { read, .. } => held(read),
+        SongRead::Bundle { opened, .. } => opened.songs.iter().map(|read| held_by_song(&read.song)).sum(),
+    }
+}
+
+/// What is said of a file there was no more room for.
+pub(crate) fn too_large_together(name: &str) -> String {
+    i18n::tf(
+        "notices.import.too_large_together",
+        "{name} was not imported: these files are too large together. Import it by itself.",
+        &[("name", name)],
+    )
+}
+
 /// Reads the files, one after another, until `stop`. One that makes a reader panic is told of
-/// like any other that can't be read, and the others come in.
+/// like any other that can't be read, and the others come in; so do those besides one there is no
+/// more room for ([`Room`]).
 pub(crate) fn read(asked: Asked, stop: &AtomicBool) -> Read {
+    read_within(asked, &|| stop.load(Relaxed), Room::default())
+}
+
+fn read_within(asked: Asked, until: &dyn Fn() -> bool, mut room: Room) -> Read {
     let began = Instant::now();
     let Asked { paths, mode, data, songs: library, ids, copies, mut done } = asked;
     let files = load::files_to_import(&paths);
@@ -151,13 +238,26 @@ pub(crate) fn read(asked: Asked, stop: &AtomicBool) -> Read {
     let have: HashMap<(String, String), usize> = library.iter().map(|(at, song)| (import_key(song), *at)).collect();
     let mut songs = Vec::new();
     for (path, folder) in &files {
-        if stop.load(Relaxed) {
+        if until() {
             break;
         }
         let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::file_import::pretend_import_panic(&name_of(path));
             let first = songs.len();
-            read_file(path, folder.as_ref(), mode, data.as_deref(), stop, &mut songs, &mut done);
+            read_file(path, folder.as_ref(), mode, data.as_deref(), until, &mut songs, &mut done);
+            // (One file alone is held to its own limits: it can't be imported in parts.)
+            let size = songs[first..].iter().map(held_by).sum();
+            if files.len() > 1 && !room.takes(size) {
+                for read in songs.drain(first..) {
+                    if let SongRead::Bundle { opened, .. } = read {
+                        let _ = std::fs::remove_dir_all(&opened.staging);
+                    }
+                }
+                let said = too_large_together(&name_of(path));
+                done.refuse(&said, path);
+                done.problems.push(said);
+                return;
+            }
             for read in &songs[first..] {
                 match read {
                     SongRead::Document { read, path, .. } => {
@@ -211,7 +311,7 @@ fn read_file(
     folder: Option<&String>,
     mode: SongTextMode,
     data: Option<&Path>,
-    stop: &AtomicBool,
+    until: &dyn Fn() -> bool,
     songs: &mut Vec<SongRead>,
     done: &mut Imported,
 ) {
@@ -225,7 +325,7 @@ fn read_file(
                 library: book.or_else(|| library.clone()),
             });
         };
-        let read = load::read_songbook_file_each(path, &|| stop.load(Relaxed), &mut take);
+        let read = load::read_songbook_file_each(path, until, &mut take);
         match read {
             // What the operator should know of it is said with the problems.
             Ok(cautions) => songs.extend(cautions.into_iter().map(|caution| SongRead::Song {
@@ -368,5 +468,90 @@ impl crate::App {
                 app.come_in(coming);
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use sp_model::pro_example::{cue, field, group, titled_song_showing};
+
+    use super::*;
+    use crate::find_songs::tests::Tree;
+
+    fn asked(path: &Path) -> Asked {
+        Asked {
+            paths: vec![path.to_owned()],
+            mode: SongTextMode::AsWritten,
+            data: None,
+            songs: Vec::new(),
+            ids: HashSet::new(),
+            copies: HashMap::new(),
+            done: Imported::default(),
+        }
+    }
+
+    fn size(path: &Path) -> usize {
+        held(&load::import_document_with(path, SongTextMode::AsWritten).unwrap())
+    }
+
+    fn titles(read: &Read) -> Vec<&str> {
+        read.songs
+            .iter()
+            .filter_map(|song| match song {
+                SongRead::Document { read, .. } => Some(read.song.title.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Song documents of these titles, in files called A.pro, B.pro and so on.
+    fn folder(name: &str, titles: &[&str]) -> (Tree, Vec<PathBuf>) {
+        let tree = Tree::new(name);
+        let files = titles
+            .iter()
+            .zip('A'..)
+            .map(|(title, letter)| tree.write(&format!("Hymns/{letter}.pro"), &titled_song_showing(title, &[])));
+        let files = files.collect();
+        (tree, files)
+    }
+
+    #[test]
+    fn a_folders_files_have_one_room_together_and_those_past_it_are_named() {
+        let (tree, files) = folder("room-many", &["One", "Two", "Three", "Four", "Five"]);
+        let most = files[..3].iter().map(|file| size(file)).sum();
+        let read = read_within(asked(&tree.0.join("Hymns")), &|| false, Room::of(most));
+        assert_eq!((titles(&read), read.files), (vec!["One", "Two", "Three"], 5));
+        let said = ["D.pro", "E.pro"]
+            .map(|name| format!("{name} was not imported: these files are too large together. Import it by itself."));
+        assert_eq!((read.done.problems.as_slice(), read.done.refused), (said.as_slice(), 2));
+        // As the app imports them, all come in.
+        assert_eq!(titles(&super::read(asked(&tree.0.join("Hymns")), &AtomicBool::new(false))).len(), 5);
+    }
+
+    #[test]
+    fn a_file_too_large_among_others_is_named_and_the_others_come_in() {
+        let (tree, files) = folder("room-one", &["One", "Two", "Three"]);
+        let slide = cue("a", &[r"{\rtf1 \fs20 A line written for this test}"], "", true);
+        let large = [field(12, &group("g", "", &["a"; 200])), field(13, &slide)].concat();
+        std::fs::write(&files[1], large).unwrap();
+        let most = size(&files[0]) + size(&files[2]);
+        assert!(size(&files[1]) > most);
+        let read = read_within(asked(&tree.0.join("Hymns")), &|| false, Room::of(most));
+        assert_eq!(titles(&read), ["One", "Three"]);
+        assert_eq!(read.done.problems, [too_large_together("B.pro")]);
+        // By itself it comes in, as the words say.
+        let read = read_within(asked(&files[1]), &|| false, Room::of(most));
+        assert_eq!((titles(&read).len(), read.done.problems.len()), (1, 0));
+    }
+
+    #[test]
+    fn stopped_in_the_middle_no_more_of_a_folder_is_read() {
+        let (tree, _) = folder("room-stop", &["One", "Two", "Three", "Four"]);
+        let times = Cell::new(0);
+        let until = || times.replace(times.get() + 1) >= 2;
+        let read = read_within(asked(&tree.0.join("Hymns")), &until, Room::default());
+        assert_eq!((titles(&read), read.done.problems.len()), (vec!["One", "Two"], 0));
     }
 }

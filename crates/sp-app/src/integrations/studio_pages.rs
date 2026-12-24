@@ -12,7 +12,7 @@ use crate::i18n::{t, tf, tn};
 use crate::logos::{Logo, Mark};
 use crate::quick_help::Hint;
 use crate::studio::{BUTTON, CARE, LINE, PANEL, TALLY, TEXT, TEXT_DIM, TEXT_FAINT, fixed, semibold};
-use crate::studio_cards::{AtemStatus, CheckOf, DeckView, Found, Page, View};
+use crate::studio_cards::{AtemStatus, CheckOf, DeckView, Found, NotOpened, Page, View};
 use crate::{atem, mixer};
 
 pub(super) const ATEM: &str = "ATEM";
@@ -849,11 +849,20 @@ fn deck_page(ui: &mut egui::Ui, view: &mut View) {
                     "{program} is using it. SoftPresenter takes it once {program} closes",
                     &[("program", deck.used_by.as_deref().unwrap_or_default())],
                 ),
-                (true, None) if deck.not_opened => {
-                    t("integrations.deck.not_opened", "couldn\u{2019}t be opened: another program may have it")
-                        .to_owned()
+                (true, None) => match deck.not_opened {
+                    Some(NotOpened::NotAllowed) => t(
+                        "integrations.deck.not_allowed",
+                        "couldn\u{2019}t be opened: this account may not use it. Unplug it and plug it in again",
+                    ),
+                    Some(NotOpened::NotSpoken) => {
+                        t("integrations.deck.not_spoken", "SoftPresenter doesn\u{2019}t work with this model yet")
+                    }
+                    Some(NotOpened::Failed) => {
+                        t("integrations.deck.not_opened", "couldn\u{2019}t be opened. Unplug it and plug it in again")
+                    }
+                    None => t("integrations.deck.opening", "being opened"),
                 }
-                (true, None) => t("integrations.deck.opening", "being opened").to_owned(),
+                .to_owned(),
             };
             let note = format!("{serial} \u{b7} {stands}");
             if switch_row(ui, &format!("deck {}", deck.serial), &deck.model, &note, deck.on) {

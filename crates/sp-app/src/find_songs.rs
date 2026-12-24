@@ -30,6 +30,7 @@ use sp_model::carried::Carried;
 use sp_model::{NoWords, Presentation, Uuid};
 
 use crate::i18n::{count, t, tf, tn};
+use crate::import_ahead::{Room, held, too_large_together};
 use crate::load;
 use crate::which_library;
 
@@ -1588,31 +1589,50 @@ pub fn read_again(source: &Source, until: &dyn Fn() -> bool, out: &mut Vec<LeftO
             ),
             Err(refused) => (Vec::new(), vec![refused.said]),
         },
-        Read::Files(files) => {
-            let mut songs = Vec::new();
-            let mut problems = Vec::new();
-            for file in files {
-                if until() {
-                    break;
-                }
-                let name = file.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                let song = if load::is_song_file(file) {
-                    load::read_song_file(file)
-                        .map(load::ImportedFile::words)
-                        .map_err(|reason| format!("{name}: {reason}"))
-                } else {
-                    load::import_document_with(file, sp_model::SongTextMode::PairLanguages)
-                        .map_err(|refused| refused.said)
-                };
-                match song {
-                    Ok(read) => songs.push((read, file.clone())),
-                    Err(problem) => problems.push(problem),
-                }
-            }
-            (songs, problems)
-        }
+        Read::Files(files) => read_files(files, until, &mut Room::default()),
         Read::Nothing => (Vec::new(), Vec::new()),
     }
+}
+
+/// The same, for one of the sources of an import that share `room`: a file it has no more room
+/// for is left out and named.
+pub(crate) fn read_within(
+    source: &Source,
+    until: &dyn Fn() -> bool,
+    out: &mut Vec<LeftOut>,
+    room: &mut Room,
+) -> (Vec<ReadSong>, Vec<String>) {
+    if let Read::Files(files) = &source.read {
+        return read_files(files, until, room);
+    }
+    // Its reader has limits of its own; what it holds is counted for the sources after it.
+    let read = read_again(source, until, out);
+    room.fill(read.0.iter().map(|(read, _)| held(read)).sum());
+    read
+}
+
+/// Reads song files again to import them, one after another, until `until`; those `room` has no
+/// more room for are left out and named.
+fn read_files(files: &[PathBuf], until: &dyn Fn() -> bool, room: &mut Room) -> (Vec<ReadSong>, Vec<String>) {
+    let mut songs = Vec::new();
+    let mut problems = Vec::new();
+    for file in files {
+        if until() {
+            break;
+        }
+        let name = file.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let song = if load::is_song_file(file) {
+            load::read_song_file(file).map(load::ImportedFile::words).map_err(|reason| format!("{name}: {reason}"))
+        } else {
+            load::import_document_with(file, sp_model::SongTextMode::PairLanguages).map_err(|refused| refused.said)
+        };
+        match song {
+            Ok(read) if room.takes(held(&read)) => songs.push((read, file.clone())),
+            Ok(_) => problems.push(too_large_together(&name)),
+            Err(problem) => problems.push(problem),
+        }
+    }
+    (songs, problems)
 }
 
 /// A row's words, in the language set: its name, the line under it ("Library · from
@@ -2621,6 +2641,27 @@ pub(crate) mod tests {
         for name in ["Broken.pro", "Torn.pro"] {
             assert!(problems.iter().any(|said| said.contains(name)), "{name}: {problems:?}");
         }
+    }
+
+    /// The folders of one import have one room together: what it has no room for is named.
+    #[test]
+    fn the_files_of_an_import_from_songs_found_have_one_room_together() {
+        let tree = Tree::new("room-found");
+        for (file, title) in [("Main/A.pro", "One"), ("Main/B.pro", "Two"), ("Other/C.pro", "Three")] {
+            tree.write(file, &sp_model::pro_example::titled_song_showing(title, &[]));
+        }
+        let found = search(at(&tree, &["Main", "Other"]), Library::default(), Vec::new());
+        assert_eq!(found.iter().map(|source| source.songs).collect::<Vec<_>>(), [2, 1]);
+        let whole = read_again(&found[0], &|| false, &mut Vec::new()).0;
+        let mut room = Room::of(whole.iter().map(|(read, _)| held(read)).sum());
+        let mut read = |source: &Source| read_within(source, &|| false, &mut Vec::new(), &mut room);
+        let (first, second) = (read(&found[0]), read(&found[1]));
+        assert_eq!((first.0.len(), first.1.len()), (2, 0));
+        assert_eq!((second.0.len(), second.1), (0, vec![too_large_together("C.pro")]));
+        // Stopped between two files, the next isn't read.
+        let times = std::cell::Cell::new(0);
+        let until = || times.replace(times.get() + 1) >= 1;
+        assert_eq!(read_within(&found[0], &until, &mut Vec::new(), &mut Room::default()).0.len(), 1);
     }
 
     #[test]
