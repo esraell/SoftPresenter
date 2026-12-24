@@ -1029,6 +1029,30 @@ fn a_slow_desks_answer_is_not_the_engineers_hand() {
     assert!(matches!(by_rule(&mut mixer, 2, false), Err(Refused::DeskWins { .. })), "the engineer's");
 }
 
+/// The engineer opens a mic while its mute is just being asked for, and the desk doesn't answer that
+/// (it never does for some): what he did looks like the answer, and a rule still leaves his mic alone.
+#[test]
+fn a_hand_on_a_mic_just_being_asked_for_wins() {
+    let fake = Fake::start(Mode::Answer);
+    let mic = (0x00, 0x01); // ch2's mute
+    fake.set(mic.0, mic.1, 0x00, 0x01);
+    fake.desk().never_answers = vec![mic];
+    let mut mixer = mixer();
+    mixer.settings.allow.mutes = true;
+    let mut seen = Vec::new();
+    mixer.connect(Some(&fake.typed())).expect("connect");
+    assert!(until(&mut mixer, &mut seen, Connection::holds), "{:?}", mixer.status);
+    mixer.arm(true);
+    // On connecting, and again since: that one is still open.
+    let get = fake::Heard::Get { msb: mic.0, lsb: mic.1 };
+    assert!(soon(|| fake.desk().heard.iter().filter(|heard| **heard == get).count() >= 2), "asked for again");
+    fake.change(mic.0, mic.1, 0x00, 0x00);
+    assert!(until(&mut mixer, &mut seen, |mixer| mixer.muted(ch(2)) == Some(false)), "opened by hand");
+    let shut = mixer.act(Action::Mute { strip: ch(2), on: true }, Origin::Automation { because: None });
+    assert!(matches!(shut, Err(Refused::DeskWins { .. })), "{shut:?}");
+    assert_eq!(fake.changes(), vec![], "nothing is sent");
+}
+
 /// A connection opened just after a scene, whichever way: the line dropped, the desk was let go and
 /// taken again by hand, or the app was started again (which knows of no scene, as when one was
 /// recalled at the desk while nobody was connected). What is read may still be from before it, so

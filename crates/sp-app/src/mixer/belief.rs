@@ -65,7 +65,7 @@ struct Belief {
     /// When it was last changed on the desk itself.
     changed: Option<Instant>,
     /// That may not have been a hand on it: the desk had never said the value before, so it may have
-    /// been its answer, come very late.
+    /// been its first answer.
     perhaps: bool,
     /// The last step that may have changed it.
     step: u64,
@@ -170,16 +170,21 @@ impl Beliefs {
     pub(super) fn heard(&mut self, param: Param, raw: u16, value: Value, by: By, now: Instant) -> bool {
         let belief = self.held.entry(param).or_insert(Belief::NONE);
         let since = self.done >= belief.step;
+        // Neither what the desk last said nor what was last sent. A value it never said is new too.
+        let new = belief.from_desk != Some(value) && belief.value != Some(value);
         let by_hand = match by {
             By::Desk => true,
-            // It counts as one when it is new, of a value the desk never said too, as nothing tells
-            // a hand from a late answer or a scene, and the engineer is to win.
-            By::LateOrDesk => belief.from_desk != Some(value) && belief.value != Some(value),
-            By::Us | By::Answer => false,
+            // Nothing tells a hand from a late answer or a scene, and the engineer is to win.
+            By::LateOrDesk => new,
+            // A hand on a value that is just being asked for is taken for the answer, as the desk
+            // marks neither. So something new is a hand here too, but not what is asked for because
+            // of a scene: that is the scene's.
+            By::Answer => new && since && belief.source != Source::Doubtful(Doubt::Scene),
+            By::Us => false,
         };
         if by_hand {
             belief.changed = Some(now);
-            belief.perhaps = by == By::LateOrDesk && !belief.answered;
+            belief.perhaps = by != By::Desk && !belief.answered;
         } else if !since {
             return false;
         }
@@ -251,7 +256,7 @@ impl Beliefs {
         self.held.get(&param)?.changed
     }
 
-    /// Whether that may have been the desk's first answer for it, come very late, and no hand.
+    /// Whether that may have been the desk's first answer for it, and no hand.
     pub(super) fn perhaps_no_hand(&self, param: Param) -> bool {
         self.held.get(&param).is_some_and(|belief| belief.perhaps)
     }
@@ -502,6 +507,35 @@ mod tests {
         assert!(!changed(&desk), "what was sent");
         mute(&mut desk, true, By::LateOrDesk);
         assert!(changed(&desk), "shut at the desk since");
+    }
+
+    /// A hand on a mute that is just being asked for comes as the answer: what is new in it is the
+    /// engineer's, unless a scene is why it was asked for, or a step went out since.
+    #[test]
+    fn something_new_in_an_answer_is_a_hand_but_after_a_scene() {
+        let changed = |desk: &Beliefs| desk.changed(Param::Mute(CH1)).is_some();
+        let perhaps = |desk: &Beliefs| desk.perhaps_no_hand(Param::Mute(CH1));
+        let mut desk = read();
+        mute(&mut desk, true, By::Answer);
+        assert!(!changed(&desk), "as it was");
+        mute(&mut desk, false, By::Answer);
+        assert!(changed(&desk) && !perhaps(&desk), "opened at the desk");
+
+        let mut desk = Beliefs::default();
+        mute(&mut desk, false, By::Answer);
+        assert!(changed(&desk) && perhaps(&desk), "never said before: a hand, or its first answer");
+
+        let mut desk = read();
+        scene(&mut desk);
+        mute(&mut desk, false, By::Answer);
+        assert!(!changed(&desk), "the scene's");
+
+        let mut desk = read();
+        let step = desk.next_step();
+        desk.sent(Param::Mute(CH1), 0, Value::Mute(false), step);
+        desk.done(step);
+        mute(&mut desk, true, By::Answer);
+        assert!(!changed(&desk), "the step wasn't taken");
     }
 
     #[test]
