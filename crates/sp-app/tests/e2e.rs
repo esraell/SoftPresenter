@@ -22934,9 +22934,6 @@ fn a_rename_or_a_move_at_a_room_box_leaves_the_mains_picture() {
     boxed.ok(&["playlist", "open", "Own List"]);
     boxed.ok(&["prop", "new", "Own Logo"]);
     boxed.ok(&["media", "input", "add", "Lectern"]);
-    boxed.ok(&["go", "Own Hymn", "1"]);
-    boxed.ok(&["prop", "show", "Own Logo"]);
-    boxed.ok(&["media", "show", "Lectern"]);
     assert!(room_run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
     let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
     boxed.ok(&["remote", "port", &port.to_string()]);
@@ -22959,6 +22956,10 @@ fn a_rename_or_a_move_at_a_room_box_leaves_the_mains_picture() {
     page.send(&mut phone, serde_json::json!({"type": "hello"}));
     assert_eq!(page.receive_type(&mut phone, "snapshot")["you"]["role"], "room");
 
+    // Up only now: a phone joins while the screens are clear.
+    boxed.ok(&["go", "Own Hymn", "1"]);
+    boxed.ok(&["prop", "show", "Own Logo"]);
+    boxed.ok(&["media", "show", "Lectern"]);
     let opened = boxed.ok(&["remote", "pair", "--main"]).data;
     let (code, check) = (opened["code"].as_str().expect("code"), opened["check"].as_str().expect("check"));
     let main = run.start(&[]);
