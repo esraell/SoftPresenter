@@ -36,7 +36,7 @@ first, then in `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`.
   reading; for writing, only raw pictures and raw 32-bit float sound, which it pipes to the
   app; only the `file` and `pipe` protocols, and no network.
 - **For every Mac:** built twice from the same source with the same options, for Apple silicon
-  (arm64) and for Intel (x86_64, with FFmpeg's x86 assembly when `nasm` is installed), each for
+  (arm64) and for Intel (x86_64, with FFmpeg's x86 assembly, which `nasm` builds), each for
   macOS 11 and later, and joined with `lipo` into programs that run on both. `SOURCE.txt` gives
   both configurations. A newer macOS call FFmpeg makes (one, in macOS 12) is checked for as it
   runs, by FFmpeg itself.
@@ -131,9 +131,7 @@ fetches the zip instead of copying).
   needs the toolchain's own DLLs.
 - **Hardware decoding:** Direct3D 11 and DXVA2 decoders for H.264, HEVC, VP9 and AV1 are built
   in; they use Windows' own headers only.
-- **Without nasm** (not installed on the building Mac) the build has no hand-written x86
-  assembly (`--disable-x86asm`): it works the same, but scales and decodes more slowly. With
-  nasm installed the script uses it.
+- **nasm** is needed to build it: FFmpeg's and dav1d's x86 assembly is made with it.
 - **No zlib or bzip2** (the toolchain has neither, and `--disable-autodetect` leaves outside
   libraries out), so the few Matroska files with compressed headers, and PNG pictures inside a
   video, don't play. Ordinary video and sound don't need them.
