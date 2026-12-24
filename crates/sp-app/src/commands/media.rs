@@ -1670,10 +1670,10 @@ impl crate::App {
                 state.media_playlists_changed = true;
                 Ok(Reply::done(format!("Deleted the media playlist {name}.")))
             }
-            Change::StopMediaPlaylist => {
-                self.stop_media_playlist_as_asked();
-                Ok(Reply::done("Stopped the media playlist."))
-            }
+            Change::StopMediaPlaylist => Ok(Reply::done(match self.stop_media_playlist_or_announced() {
+                true => "Stopped the media playlist on the Announcements layer; the layer is clear.",
+                false => "Stopped the media playlist.",
+            })),
             Change::StepBin { to, said } => {
                 // As `media show`: an NDI source asked for while NDI is being made ready is kept,
                 // and shown once it is; one that can't be shown any more is refused.

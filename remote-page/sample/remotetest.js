@@ -98,6 +98,8 @@
         const show = (list, on) => { REMOTE.parts.bin = { ...had, playlists: [list] }; remoteApply(false, ['bin']); state.mediaView = on; render(); i = REMOTE.sent.length; };
         show({ ...pl, announce: true }, pl.id); click(`.bin .clip[data-a="media:${m0.id}"]`); playMediaPlaylist(pl.id);
         ok('a tap in a media playlist set to the announcements plays it there from that picture, its Play from the first, and the strip says so', line() === 'Clicks here play on the Announcements layer' && sentSince(i).join('|') === `announce media-playlist ${pl.id} --from ${m0.id}|announce media-playlist ${pl.id}`);
+        { const were = DOC.media.slice(), cam = { ...m0, id: m0.id + 'c', name: 'Camera', input: 'card:check' }; DOC.media = [...were, cam]; byId(DOC.mediaPlaylists, pl.id).items.push(cam.id); render();
+          ok('with a video input in it, the strip says that goes behind the words', line() === 'Clicks here play on Announcements; video inputs go behind the words'); DOC.media = were; }
         show({ ...pl, announce: true }, null); A.media([m0.id]);
         ok('the same picture in All Media goes behind the words, with no such line', !line() && sentSince(i).length === 1 && sentSince(i)[0].startsWith('media show '));
         show(pl, pl.id); A.media([m0.id]); playMediaPlaylist(pl.id);
@@ -235,7 +237,9 @@
     { // the sample has no media playlist in Service, so its card is drawn here, as Service draws it
       const box = document.createElement('div'); put(box, deckHTML({ kind: 'mediaPlaylist', key: 'check-mp', title: 'Check', mp: { id: 'check-mp', name: 'Check', items: [] } }));
       const lbl = [...box.querySelectorAll('.grid .slide .lbl')].find(e => /play them round/.test(e.textContent));
-      ok('a media playlist’s key says tap to play them round, put in the app’s language', !!lbl && /tap to play them round/.test(lbl.textContent) && lbl.classList.contains('say')); }
+      ok('a media playlist’s key says tap to play them round, put in the app’s language', !!lbl && /tap to play them round/.test(lbl.textContent) && lbl.classList.contains('say'));
+      put(box, deckHTML({ kind: 'mediaPlaylist', key: 'check-mp', title: 'Check', mp: { id: 'check-mp', name: 'Check', items: ['a'], announce: true } }));
+      ok('one set to the announcements says that it plays over the slides', box.querySelector('.grid .slide .lbl.say').textContent === 'Plays on Announcements · over the slides'); }
     click('phTab:remote'); await wait();
   });
   await run('The phone: Audience and Stage ask before they switch the screens off', async () => {

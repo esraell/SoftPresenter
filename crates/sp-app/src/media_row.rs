@@ -340,7 +340,7 @@ fn picker(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, rect: Rect, sho
             ),
             Typed::Seconds => t(
                 "mediarow.each_picture.field.hint",
-                "Type how many seconds this playlist shows each picture; nothing, or 0, for the usual time. Return keeps it, Escape leaves it as it was",
+                "Type how many seconds this playlist shows each picture; 0 for the usual time. Return keeps it, Escape leaves it as it was",
             ),
         });
         if renaming.begun && !response.has_focus() {
@@ -652,12 +652,12 @@ pub(crate) fn time_field(ui: &mut egui::Ui, state: &mut HomeState, item: &sp_mod
     let response = edited.response.hint(if video {
         t(
             "media.show_for.video.field.hint",
-            "Type how many seconds to show it; nothing, or 0, plays it to its end. Return keeps it, Escape leaves it as it was",
+            "Type how many seconds to show it; 0 plays it to its end. Return keeps it, Escape leaves it as it was",
         )
     } else {
         t(
             "media.show_for.field.hint",
-            "Type how many seconds to show it; nothing, or 0, for the playlist\u{2019}s time. Return keeps it, Escape leaves it as it was",
+            "Type how many seconds to show it; 0 for the playlist\u{2019}s time. Return keeps it, Escape leaves it as it was",
         )
     });
     if typing.begun && !response.has_focus() {

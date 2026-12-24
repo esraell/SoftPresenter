@@ -365,7 +365,7 @@ fn of_media(
 /// What a click on a picture or video of the media bin (in the media strip or a playlist) plays
 /// on the Announcements layer, when it belongs to the announcements; `None` for the media layer.
 pub fn for_media(state: &crate::home::HomeState, item: &sp_model::MediaItem) -> Option<(Announce, Option<Uuid>)> {
-    of_media(item, state.announced_last, &state.macros, &state.media_playlists, &canva_folder())
+    of_media(item, last_announced(state), &state.macros, &state.media_playlists, &canva_folder())
 }
 
 /// The same for one clicked in the media strip. With a media playlist shown there that always
@@ -393,15 +393,42 @@ pub fn for_media_playlist(state: &crate::home::HomeState, id: Uuid) -> Option<(A
     if always_announced(&state.media_playlists, id) {
         return Some((Announce::MediaPlaylist(id), None));
     }
-    of_playlist(id, state.announced_last, &state.macros, &state.media_playlists, &canva_folder())
+    of_playlist(id, last_announced(state), &state.macros, &state.media_playlists, &canva_folder())
 }
 
 /// A media playlist no longer always plays on the Announcements layer. That it played there this
-/// run would keep sending its clicks there (see [`chosen`]), so it is forgotten, unless it plays there
-/// now: a click then goes on in what the audience sees.
+/// run would keep sending its clicks there (see [`chosen`]), so it is forgotten: at once, or, while
+/// it plays there now, once it has left the layer (until then a click goes on in what the audience
+/// sees).
 pub fn clicks_let_go(state: &mut crate::home::HomeState, id: Uuid) {
-    if state.announced_last == Some(Announce::MediaPlaylist(id)) && !plays_playlist(state, id) {
+    if state.announced_last != Some(Announce::MediaPlaylist(id)) {
+        return;
+    }
+    if plays_playlist(state, id) {
+        state.announced_let_go = Some(id);
+    } else {
         state.announced_last = None;
+    }
+}
+
+/// What last played on the layer this run, less a media playlist let go of since
+/// ([`clicks_let_go`]) that has left the layer.
+pub fn last_announced(state: &crate::home::HomeState) -> Option<Announce> {
+    state.announced_last.filter(|last| match last {
+        Announce::MediaPlaylist(id) => state.announced_let_go != Some(*id) || plays_playlist(state, *id),
+        Announce::Song(_) | Announce::Media(_) => true,
+    })
+}
+
+/// Whether the media playlist on the layer went there because it is set to always play there, so
+/// that `media-playlist stop` ends it, as `media-playlist play` started it: one set to it now, or
+/// until it was let go of while it played.
+pub fn stops_as_a_playlist(state: &crate::home::HomeState) -> bool {
+    match &state.announcement_live {
+        Some((Announce::MediaPlaylist(id), _)) => {
+            always_announced(&state.media_playlists, *id) || state.announced_let_go == Some(*id)
+        }
+        _ => false,
     }
 }
 
@@ -954,6 +981,7 @@ impl crate::App {
                 crate::showstate::emit_by("announcements.step", data, &crate::showstate::Who::Clock);
             } else {
                 crate::showstate::emit("announcements.step", data);
+                running.home_state.announced_let_go = None; // a new start, not the one let go of
             }
             if let Some(output) = &running.output {
                 output.send(OutputMsg::Announcement(Some(shown.clone())));
@@ -1924,9 +1952,33 @@ mod tests {
         state.announcement_live = Some((what, "Before church".to_owned()));
         clicks_let_go(&mut state, id);
         assert_eq!(in_the_strip(&state, &picture), Some((what, Some(picture.id))), "it plays there now");
+        // Once it has left the layer, however it did, it is forgotten without being switched again.
         state.announcement_live = None;
-        clicks_let_go(&mut state, id);
+        assert_eq!(last_announced(&state), None);
         assert_eq!((in_the_strip(&state, &picture), for_media_playlist(&state, id)), (None, None));
+    }
+
+    /// `media-playlist stop` ends what `media-playlist play` put on the layer: a playlist set to
+    /// always play there, also one let go of while it plays; nothing else announced.
+    #[test]
+    fn stop_ends_a_media_playlist_only_where_its_tick_put_it() {
+        let list = crate::media::Playlist::new("Loop".to_owned());
+        let id = list.id;
+        let mut state = crate::home::HomeState { media_playlists: vec![list], ..crate::home::HomeState::default() };
+        state.media_playlists[0].announce = true;
+        assert!(!stops_as_a_playlist(&state), "nothing plays there");
+        let on = |state: &mut crate::home::HomeState, what| {
+            state.announced_last = Some(what);
+            state.announcement_live = Some((what, "Loop".to_owned()));
+        };
+        on(&mut state, Announce::Song(0));
+        assert!(!stops_as_a_playlist(&state), "a song");
+        on(&mut state, Announce::MediaPlaylist(id));
+        assert!(stops_as_a_playlist(&state));
+        state.media_playlists[0].announce = false;
+        assert!(!stops_as_a_playlist(&state), "announced by hand or by a macro");
+        clicks_let_go(&mut state, id);
+        assert!(stops_as_a_playlist(&state), "it went there by the tick");
     }
 
     #[test]

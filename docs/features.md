@@ -1544,7 +1544,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   (on the media layer and on the Announcements layer alike), and Turn On brings it back: its
   tile is dimmed and says OFF meanwhile. **Show For** gives a
   picture a time of its own in that playlist (3 to 60 seconds, or any up to an hour typed on the
-  tile with **Another Time…**: Return keeps it, Escape leaves it, and nothing or 0 is the
+  tile with **Another Time…**: Return keeps it, Escape leaves it, and 0 is the
   playlist's time; its tile says it), and a video one too: **To Its End** (as it comes), or a time from the same
   list, after which the playlist goes on, or at the video's end if that comes first, on the
   media layer and the Announcements layer alike (its tile then says the time before its
@@ -1806,8 +1806,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   passes over it), and the playlist says so in words before anybody clicks: over its tiles
   ("Clicks here play on the Announcements layer") and on its tile in the middle ("Plays on
   Announcements"). The same picture in All Media goes where it always went. A pack doesn't carry
-  the tick. Switched off, clicks go behind the words again (one while it still plays there goes
-  on there). A phone's or browser's media strip says the same line and does the same.
+  the tick. Switched off, clicks go behind the words again (while it still plays there they go on
+  there, until it has left the layer). A video input in it always goes behind the words, and the
+  line then says so. `sp media-playlist stop` ends its round there when none goes round behind the
+  words. A phone's or browser's media strip says the same line and does the same, and so does its tile in the middle.
   While a picture or video plays there, it is ringed in orange in the media strip and its
   playlist item is lit, as on the media layer. The Play of a media playlist without the tick, `sp
   media show` and a macro's Show a Picture or Video step still put it behind the words.

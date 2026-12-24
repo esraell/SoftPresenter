@@ -8160,8 +8160,25 @@ fn a_media_playlist_set_to_the_announcements_plays_there() {
     let played = copy.ok(&["media-playlist", "play", "Loop"]);
     assert!(played.text.contains("on the Announcements layer"), "{}", played.text);
     assert_eq!(up(), ("Loop (One.png)".into(), Value::Null), "by its own Play");
+    // Stop ends it there; one going round behind the words is stopped first, and stays up.
+    let stopped = copy.ok(&["media-playlist", "stop"]);
+    assert!(stopped.text.contains("on the Announcements layer"), "{}", stopped.text);
+    assert_eq!(up(), (Value::Null, Value::Null), "stopped");
+    copy.ok(&["media-playlist", "new", "Behind"]);
+    copy.ok(&["media-playlist", "add", "Other.png", "Two.png", "to", "Behind"]);
+    copy.ok(&["media-playlist", "play", "Behind"]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    assert_eq!(copy.ok(&["media-playlist", "stop"]).text, "Stopped the media playlist.");
+    let (announced, behind) = up();
+    assert!(!announced.is_null() && !behind.is_null(), "the one behind is stopped: {announced} {behind}");
+    copy.ok(&["media-playlist", "stop"]);
+    let (announced, behind) = up();
+    assert!(announced.is_null() && !behind.is_null(), "then the one announced: {announced} {behind}");
     copy.ok(&["clear"]);
+    // Switched off while it plays there, it is let go of once it has left the layer.
+    copy.ok(&["media-playlist", "play", "Loop"]);
     copy.ok(&["media-playlist", "announce", "Loop", "off"]);
+    copy.ok(&["clear"]);
     copy.ok(&["playlist", "go", "1", "1"]);
     let (announced, behind) = up();
     assert!(announced.is_null() && !behind.is_null(), "behind the words: {announced} {behind}");

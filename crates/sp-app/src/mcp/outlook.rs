@@ -142,7 +142,8 @@ pub(super) fn leans_on(id: &str) -> Option<&'static [Part]> {
         // A macro may step, clear or show anything.
         "macro.run" => ALL,
         "media.next" | "media.previous" => &[Part::Media, Part::Cycle],
-        "media-playlist.stop" => &[Part::Cycle],
+        // One that always plays on the Announcements layer is stopped there.
+        "media-playlist.stop" => &[Part::Cycle, Part::Announced],
         "video.play" | "video.pause" | "video.restart" | "video.seek" | "video.mute" => &[Part::Media, Part::Announced],
         "announce.stop" => &[Part::Announced],
         "audio.pause" | "audio.pause-set" | "audio.stop" | "audio.next" | "audio.previous" | "audio.seek" => {
@@ -858,6 +859,10 @@ mod tests {
         {
             assert!(leans_on(id).is_some_and(|parts| !parts.is_empty()), "{id} takes off what is up");
         }
+        // Stop ends a round on either layer, so the yes is for what plays on both.
+        assert!(leans_on("media-playlist.stop").is_some_and(|parts| {
+            [Part::Cycle, Part::Announced].iter().all(|part| parts.iter().any(|have| have == part))
+        }));
         assert!(plan_stands("value.next") && plan_stands("media.next"));
     }
 

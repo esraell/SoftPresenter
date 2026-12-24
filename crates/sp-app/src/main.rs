@@ -4758,7 +4758,7 @@ impl NextLineAt {
             asked_picture: state.asked_picture.as_ref().map(|asked| asked.id),
             words_cleared_over: state.words_cleared_over,
             gone_on_from: state.gone_on_from,
-            announced_last: state.announced_last,
+            announced_last: announcements::last_announced(state),
             files: state.files.changes(),
             inputs_out: show
                 .media()
@@ -6377,6 +6377,24 @@ impl App {
         let shown = self.shown_on(layer).is_some_and(|shown| shown.id == item.id);
         state.files.unavailable(&item.path).is_some() && !self.layer_shows_video(layer, item.id)
             || state.files.failed_to_play(&item.path) && !shown
+    }
+
+    /// `media-playlist stop`: Stop (`stop_media_playlist_as_asked`), wherever `media-playlist play` put it.
+    /// With none going round behind the words, the one on the Announcements layer that is set to
+    /// always play there is what was asked about: its round is over, and the layer is cleared, since
+    /// nothing stays there that doesn't go round. True when it was that one.
+    fn stop_media_playlist_or_announced(&mut self) -> bool {
+        let announced = !self.playlist_shows_live_media()
+            && self.running.as_ref().is_some_and(|running| {
+                let state = &running.home_state;
+                state.asked_picture.as_ref().is_none_or(|asked| asked.playlist.is_none())
+                    && announcements::stops_as_a_playlist(state)
+            });
+        match announced {
+            true => self.stop_announcements(),
+            false => self.stop_media_playlist_as_asked(),
+        }
+        announced
     }
 
     /// Stop, from the operator: what is on the screens stays up, and what the playlist was still to put

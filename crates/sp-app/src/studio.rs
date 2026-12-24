@@ -8473,7 +8473,18 @@ pub fn media_strip(
                 .is_some_and(|id| state.media_playlists.iter().any(|playlist| playlist.id == id && playlist.announce));
             if announces {
                 let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), MEDIA_SAYS), Sense::hover());
-                let words = t("mediarow.clicks_announce.line", "Clicks here play on the Announcements layer");
+                // A camera or another video input in it can't play there, so the line says where it goes.
+                let inputs = state.media_playlist_shown.is_some_and(|id| {
+                    let list = state.media_playlists.iter().find(|playlist| playlist.id == id);
+                    list.is_some_and(|list| show.media().iter().any(|item| item.ndi.is_some() && list.has(&item.path)))
+                });
+                let words = match inputs {
+                    true => t(
+                        "mediarow.clicks_announce.line_inputs",
+                        "Clicks here play on Announcements; video inputs go behind the words",
+                    ),
+                    false => t("mediarow.clicks_announce.line", "Clicks here play on the Announcements layer"),
+                };
                 let words = spaced_within(ui, words, fixed_semibold(12.0), TEXT, 0.0, line.width() - 6.0);
                 ui.painter().galley(line.min + vec2(3.0, 0.0), words, TEXT);
             }
@@ -12516,6 +12527,7 @@ pub mod tests {
         use crate::announcements::Announce;
         use crate::media_row::RowKey as K;
         const SAID: &str = "Clicks here play on the Announcements layer";
+        const INPUTS: &str = "Clicks here play on Announcements; video inputs go behind the words";
         const LINE: &str = "Always Play on Announcements Layer";
         crate::i18n::with_language(crate::i18n::Language::English, || {
             for wide in [456.0, 1280.0] {
@@ -12533,6 +12545,13 @@ pub mod tests {
                 strip.click(&mut state, tile.center() - vec2(0.0, 40.0), PointerButton::Primary);
                 let asked = state.announcement_click.take();
                 assert_eq!(asked, Some((Announce::MediaPlaylist(id), Some(picture))), "at {wide}");
+                // A video input in the playlist goes behind the words all the same: the line says so.
+                let settings = sp_model::NdiMedia { source: Some("PC (Camera)".to_owned()), muted: false };
+                let camera = sp_model::MediaItem::ndi(sp_model::Uuid::new_v4(), "Camera".to_owned(), settings);
+                state.media_playlists[0].files.push(camera.path.clone());
+                strip.show.add_media(camera);
+                assert!(said(&strip.frame(&mut state, vec![]).0).contains(&INPUTS), "at {wide}");
+                state.media_playlists[0].files.pop();
                 // All Media has no such line, and a click there goes behind the words.
                 state.media_playlist_shown = None;
                 assert!(!said(&strip.frame(&mut state, vec![]).0).contains(&SAID));
