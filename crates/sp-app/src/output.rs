@@ -4049,7 +4049,7 @@ fn run(
             Ok(Served::Closing) => return,
             // The graphics device is lost, and whatever a drawing met as it went is no fault of
             // the screens': they wait for another device, and go on with it.
-            served if matches!(served, Ok(Served::DeviceLost)) || sp_render::device_lost() => {
+            served if ended_by_the_loss(&served, &rx) => {
                 match wait_for_device(output, &rx) {
                     Some(again) => output = again,
                     None => return,
@@ -4126,6 +4126,16 @@ fn run(
     }
 }
 
+/// Whether the screens' work ended because its graphics device is lost, and not by a fault of the
+/// drawing. A driver can hold the thread for so long that the window has made another device
+/// meanwhile, and says no more that one is lost. What the thread then does with the device it has
+/// can panic all the same: the window's word of the loss is still waiting for it.
+fn ended_by_the_loss(served: &std::thread::Result<Served>, rx: &Inbox) -> bool {
+    matches!(served, Ok(Served::DeviceLost))
+        || sp_render::device_lost()
+        || (served.is_err() && rx.holds_another_device())
+}
+
 /// What the window sent, in order, with what was kept while there was nothing to draw with.
 struct Inbox {
     kept: std::cell::RefCell<std::collections::VecDeque<OutputMsg>>,
@@ -4151,6 +4161,21 @@ impl Inbox {
 
     fn recv(&self) -> Result<OutputMsg, std::sync::mpsc::RecvError> {
         self.kept().map_or_else(|| self.rx.recv(), Ok)
+    }
+
+    /// Whether word that the device is lost, or the one that takes its place, is still to be read.
+    /// All that has come is kept to be read, in its order.
+    fn holds_another_device(&self) -> bool {
+        let mut kept = self.kept.borrow_mut();
+        kept.extend(self.rx.try_iter());
+        kept.iter().any(|msg| matches!(msg, OutputMsg::DeviceLost(_) | OutputMsg::NewDevice(_)))
+    }
+
+    /// Has these read next, before anything else that is kept.
+    fn first(&self, mut msgs: std::collections::VecDeque<OutputMsg>) {
+        let mut kept = self.kept.borrow_mut();
+        msgs.append(&mut kept);
+        *kept = msgs;
     }
 }
 
@@ -4227,7 +4252,7 @@ fn wait_for_device(mut output: Output, rx: &Inbox) -> Option<Output> {
                 if take_off {
                     output.say_taken_off();
                 }
-                *rx.kept.borrow_mut() = owed;
+                rx.first(owed);
                 let _ = output.from_ndi.send(OutputMsg::Redraw);
                 let _ = new.draws.send(true);
                 return Some(output);
@@ -12141,6 +12166,60 @@ mod tests {
         let preview = Arc::<LivePreview>::default();
         let output = Output::new(device.clone(), queue, painter, theme, tell, Default::default(), preview, None);
         Some((output, device))
+    }
+
+    /// A driver that held the screens' thread until the window had made another device: the panic
+    /// that comes of the old one was taken for a fault of the drawing, and the screens stood still
+    /// until the app was started again, the new device unread in the queue.
+    #[test]
+    fn a_panic_with_word_of_a_lost_device_still_to_be_read_is_the_loss() {
+        let (window, rx) = channel();
+        let rx = Inbox::new(rx);
+        let panicked = || -> std::thread::Result<Served> { Err(Box::new("a panic")) };
+        let resized = |at: u32| OutputMsg::Resized(Uuid::nil(), at, at);
+        window.send(resized(1)).unwrap();
+        assert!(!ended_by_the_loss(&panicked(), &rx), "a fault of the drawing");
+        let (gone, _let_go) = channel();
+        window.send(OutputMsg::DeviceLost(gone)).unwrap();
+        window.send(resized(2)).unwrap();
+        assert!(!ended_by_the_loss(&Ok(Served::Closing), &rx), "the app closes");
+        assert!(ended_by_the_loss(&panicked(), &rx));
+        // What was looked through is still read, each once and in its order, and what comes later
+        // after it.
+        window.send(resized(3)).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(OutputMsg::Resized(_, 1, 1))));
+        assert!(matches!(rx.try_recv(), Ok(OutputMsg::DeviceLost(_))));
+        assert!(matches!(rx.try_recv(), Ok(OutputMsg::Resized(_, 2, 2))));
+        assert!(!ended_by_the_loss(&panicked(), &rx), "it was read: the next panic is the drawing's");
+        assert!(matches!(rx.try_recv(), Ok(OutputMsg::Resized(_, 3, 3))));
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    /// The same, on to the new device: the screens go on with it, and what the window sent before
+    /// and after it is read then, in its order.
+    #[test]
+    fn the_screens_go_on_with_a_device_that_waited_for_them() {
+        let test = "the_screens_go_on_with_a_device_that_waited_for_them";
+        let Some((output, device)) = with_no_screens(test) else { return };
+        let queue = output.queue.clone();
+        let (window, rx) = channel();
+        let rx = Inbox::new(rx);
+        let resized = |at: u32| OutputMsg::Resized(Uuid::nil(), at, at);
+        let (gone, let_go) = channel();
+        let (draws, screens_draw) = channel();
+        let (painter_made, _made) = channel();
+        let (_window_made, window_made) = channel();
+        let hand_off = HandOff { one_at_a_time: false, painter_made, window_made };
+        window.send(OutputMsg::DeviceLost(gone)).unwrap();
+        window.send(resized(1)).unwrap();
+        window.send(OutputMsg::NewDevice(NewDevice { device, queue, take_off: false, hand_off, draws })).unwrap();
+        window.send(resized(2)).unwrap();
+        assert!(ended_by_the_loss(&Err(Box::new("a panic")), &rx));
+        assert!(wait_for_device(output, &rx).is_some(), "the screens have a device again");
+        assert_eq!((let_go.try_recv(), screens_draw.try_recv()), (Ok(()), Ok(true)), "and the window was told");
+        assert!(matches!(rx.try_recv(), Ok(OutputMsg::Resized(_, 1, 1))));
+        assert!(matches!(rx.try_recv(), Ok(OutputMsg::Resized(_, 2, 2))));
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
     }
 
     /// With no screen connected, what plays on the Announcements layer moves in the operator's
