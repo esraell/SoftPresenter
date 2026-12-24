@@ -4439,6 +4439,7 @@ dependencies = [
  "ureq",
  "webpki-roots",
  "wgpu",
+ "wgpu-hal",
  "winit",
  "yasna",
  "zip",

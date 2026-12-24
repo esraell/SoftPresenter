@@ -12023,7 +12023,15 @@ fn wait_for_log(run: &Run, from: usize, words: &str, within: Duration) -> usize 
 /// slide must be sent to NDI and DeckLink again, by the same sources, with a video behind it
 /// (`video`) going on; the slides shown after it reach them as before, and the window says
 /// nothing of it.
-fn the_same_things_come_back_after_a_lost_device(name: &'static str, place: &str, video: bool) {
+///
+/// `wrong` is what goes wrong on the way back (the same switch), once; with it the slide must
+/// come back all the same, after `losses` losses in all.
+fn the_same_things_come_back_after_a_lost_device(
+    name: &'static str,
+    place: &str,
+    (wrong, losses): (&str, usize),
+    video: bool,
+) {
     let Some(run) = Run::new(name) else { return };
     let behind = if video {
         let Some(file) = brightening_video(&run, name) else { return };
@@ -12031,7 +12039,7 @@ fn the_same_things_come_back_after_a_lost_device(name: &'static str, place: &str
     } else {
         None
     };
-    let lose = format!("{place}@4");
+    let lose = format!("{place}@4{wrong}");
     let copy = copy_whose_screens_panic(&run, "", &[("SOFTPRESENTER_LOSE_GPU", &lose), ("SOFTPRESENTER_STRESS", "1")]);
     const LOST: &str = "The graphics device was lost";
     let mut slides = None;
@@ -12093,10 +12101,13 @@ fn the_same_things_come_back_after_a_lost_device(name: &'static str, place: &str
     }
     assert!(copy.ok(&["screens"]).text.contains("Stream: Playing"), "the DeckLink output went{}", run.context());
     let notices = copy.ok(&["notices"]).text;
-    for told in ["graphics", "output has stopped", "could not draw"] {
+    for told in ["graphics", "output has stopped", "could not draw", "has no surface"] {
         assert!(!notices.contains(told), "the window says {told:?}: {notices}");
     }
-    assert_eq!(run.log().matches(LOST).count(), 1, "the device was lost once{}", run.context());
+    let log = run.log();
+    assert_eq!(log.matches(LOST).count(), losses, "how often the device was lost{}", run.context());
+    let went_wrong = log.matches("Testing aid: the way back goes wrong here").count();
+    assert_eq!(went_wrong, usize::from(!wrong.is_empty()), "what was to go wrong did{}", run.context());
     copy.quit().assert_clean(&run);
 }
 
@@ -12146,6 +12157,7 @@ fn a_slide_comes_back_after_the_screens_lose_the_device() {
     the_same_things_come_back_after_a_lost_device(
         "a_slide_comes_back_after_the_screens_lose_the_device",
         "screens",
+        ("", 1),
         false,
     );
 }
@@ -12155,18 +12167,83 @@ fn a_slide_comes_back_after_the_window_loses_the_device() {
     the_same_things_come_back_after_a_lost_device(
         "a_slide_comes_back_after_the_window_loses_the_device",
         "window",
+        ("", 1),
         false,
     );
 }
 
 #[test]
 fn a_video_goes_on_after_the_screens_lose_the_device() {
-    the_same_things_come_back_after_a_lost_device("a_video_goes_on_after_the_screens_lose_the_device", "screens", true);
+    the_same_things_come_back_after_a_lost_device(
+        "a_video_goes_on_after_the_screens_lose_the_device",
+        "screens",
+        ("", 1),
+        true,
+    );
 }
 
 #[test]
 fn a_video_goes_on_after_the_window_loses_the_device() {
-    the_same_things_come_back_after_a_lost_device("a_video_goes_on_after_the_window_loses_the_device", "window", true);
+    the_same_things_come_back_after_a_lost_device(
+        "a_video_goes_on_after_the_window_loses_the_device",
+        "window",
+        ("", 1),
+        true,
+    );
+}
+
+/// The device made in a lost one's place is lost too, as the operator's window takes it up.
+#[test]
+fn a_slide_comes_back_when_the_new_device_is_lost_too() {
+    let name = "a_slide_comes_back_when_the_new_device_is_lost_too";
+    the_same_things_come_back_after_a_lost_device(name, "screens", (";again", 2), false);
+}
+
+/// The screens' thread can't make its painter with the first device it is given.
+#[test]
+fn a_slide_comes_back_when_the_screens_cant_draw_with_the_new_device() {
+    let name = "a_slide_comes_back_when_the_screens_cant_draw_with_the_new_device";
+    the_same_things_come_back_after_a_lost_device(name, "screens", (";no-painter", 1), false);
+}
+
+/// The room's window is refused a surface of the new device: it gets one a little later. (What
+/// the window then shows is not read back here, only that it was given one.)
+#[test]
+fn a_window_refused_a_surface_after_a_lost_device_gets_one_later() {
+    let name = "a_window_refused_a_surface_after_a_lost_device_gets_one_later";
+    the_same_things_come_back_after_a_lost_device(name, "screens", (";no-surface", 1), false);
+}
+
+/// Seven seconds without graphics: `sp` is answered at once, what is cleared leaves NDI and
+/// DeckLink then and not when the graphics are back, and the operator is told, until they are.
+#[test]
+fn everything_cleared_while_the_graphics_are_away_leaves_ndi_and_decklink_at_once() {
+    let name = "everything_cleared_while_the_graphics_are_away_leaves_ndi_and_decklink_at_once";
+    let Some(run) = Run::new(name) else { return };
+    let lose = [("SOFTPRESENTER_LOSE_GPU", "screens@2;away:7000")];
+    let copy = copy_whose_screens_panic(&run, "", &lose);
+    first_slide_goes_on(&run, &copy);
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    let lost = wait_for_log(&run, from, "The graphics device was lost", Duration::from_secs(20));
+    let asked = Instant::now();
+    copy.ok(&["clear", "all"]);
+    let took = asked.elapsed();
+    assert!(took < Duration::from_secs(2), "sp waited {took:?} for its answer{}", run.context());
+    const BACK: &str = "The graphics are back after";
+    wait_for_log(&run, lost, "black went to 1 NDI and 1 DeckLink outputs", Duration::from_secs(4));
+    assert!(!run.log().contains(BACK), "the graphics were back before their time{}", run.context());
+    wait_for_log(&run, lost, "the operator is told", Duration::from_secs(10));
+    const TOLD: &str = "The graphics of this computer stopped working";
+    assert!(copy.ok(&["notices"]).text.contains(TOLD), "the window doesn't say so{}", run.context());
+    let back = wait_for_log(&run, lost, BACK, Duration::from_secs(30));
+    // What is drawn then has no slide on it, though the slide was put on before Clear.
+    let empty = sent_rests_on(&run, back, "the empty screens");
+    let from = run.log().len();
+    copy.ok(&["go", "Brighter"]);
+    sent_leaves(&run, from, &empty, "a slide after it");
+    assert!(!copy.ok(&["notices"]).text.contains(TOLD), "the window still says so{}", run.context());
+    copy.quit().assert_clean(&run);
 }
 
 /// A panic on the thread that draws the screens (at `place`: see `SOFTPRESENTER_OUTPUT_PANIC`)

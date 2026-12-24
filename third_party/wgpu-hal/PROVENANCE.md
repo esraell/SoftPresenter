@@ -134,18 +134,19 @@ the changes add none.
   still hasn't come, leaves the swapchain, what belongs to it, the surface and the device
   undestroyed until the program ends, and says so (`patience::tell_left_behind`, which
   SoftPresenter writes in its log). A lost device has nothing in use, so all of it goes then.
+- Otherwise a thread that says nothing waits as with the published crate, but that DirectX 12 and
+  Vulkan look at one thread-local value. OpenGL doesn't wait here, but as a picture is shown, and
+  is left as it was.
 - **A testing aid:** `patience::next_picture_late` has the next picture a thread takes through
   Vulkan on Windows or DirectX 12 be ready so much later, for SoftPresenter's
   `SOFTPRESENTER_LATE_FENCE`. It only sleeps; nothing else calls it.
-  Otherwise a thread that says nothing waits as with the published crate, but that DirectX 12 and Vulkan
-  look at one thread-local value. OpenGL doesn't wait here, but as a picture is shown, and is
-  left as it was.
 
 ## A testing aid: the device removed (DirectX 12)
 
 - `src/dx12/mod.rs`: `remove_device_at_next_submit` has the next submission ask the system to
   remove the device (`ID3D12Device5::RemoveDevice`), for the app's `SOFTPRESENTER_LOSE_GPU`.
-  Nothing else calls it.
+  Nothing else calls it, and it is only in a build with the feature `remove-device`, which no
+  released build has.
 
 ## Checked
 

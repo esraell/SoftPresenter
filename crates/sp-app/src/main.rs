@@ -3568,39 +3568,28 @@ fn live_preview_targets(
     (textures, ids)
 }
 
-/// Makes the surface a window is drawn on and gives it to the output thread. False (with the
-/// reason in the notices) when it can't be made.
+/// Makes the surface a window is drawn on and gives it to the output thread, or says for the
+/// operator why it can't be made.
 fn add_surface(
     output: &OutputHandle,
     context: &RenderContext,
     device_id: usize,
     (id, name): (Uuid, &str),
     (window, on): (&Arc<Window>, &output::OnDisplay),
-    notices: &mut notices::Notices,
-) -> bool {
-    let surface = match context.instance.create_surface(window.clone()) {
-        Ok(surface) => surface,
-        Err(e) => {
-            notices.lasting_trouble(i18n::tf(
-                "notices.screens.not_drawn",
-                "Could not draw to \"{name}\": {error}",
-                &[("name", name), ("error", &e.to_string())],
-            ));
-            return false;
-        }
-    };
+) -> Result<(), String> {
+    let surface = context.instance.create_surface(window.clone()).map_err(|e| {
+        i18n::tf(
+            "notices.screens.not_drawn",
+            "Could not draw to \"{name}\": {error}",
+            &[("name", name), ("error", &e.to_string())],
+        )
+    })?;
     let size = window.inner_size();
     on.note(window);
     let adapter = context.devices[device_id].adapter();
     // Named as the screens' other lines in the log name a window.
     let whose = format!("the window of \"{}\"", name);
-    let format = match surface_format(&surface, adapter, ("output", &whose), (size.width, size.height)) {
-        Ok(format) => format,
-        Err(e) => {
-            notices.lasting_trouble(e);
-            return false;
-        }
-    };
+    let format = surface_format(&surface, adapter, ("output", &whose), (size.width, size.height))?;
     output.send(OutputMsg::AddSurface {
         adapter: adapter.clone(),
         id,
@@ -3612,8 +3601,11 @@ fn add_surface(
         w: size.width,
         h: size.height,
     });
-    true
+    Ok(())
 }
+
+/// How long after a screen's window couldn't be given a surface the next try is made.
+const SURFACE_TRIED_EVERY: Duration = Duration::from_secs(1);
 
 /// The displays as last asked of the system: when, the displays connected then, and what
 /// `display_list` and `operator_displays` said of them.
@@ -4420,9 +4412,52 @@ struct ScreenWindow {
     /// screens' thread was last told to draw it (see `close_button`).
     close: close_button::CloseButton,
     close_sent: Option<close_button::Drawn>,
+    /// It has no surface to be drawn on, for none could be made: when the next try is due, and
+    /// what the operator was told.
+    surface_owed: Option<(Instant, String)>,
 }
 
 impl ScreenWindow {
+    /// Makes its surface and gives it to the output thread. If that can't be done the operator is
+    /// told, and it is tried again (`App::tend_graphics`) until it is or the window is hidden.
+    fn give_surface(
+        &mut self,
+        output: &OutputHandle,
+        context: &RenderContext,
+        device_id: usize,
+        notices: &mut notices::Notices,
+    ) -> bool {
+        let owed = self.surface_owed.take();
+        // Testing aid: SOFTPRESENTER_LOSE_GPU (see `graphics_lost`).
+        let made = if graphics_lost::goes_wrong("no-surface") {
+            Err(format!("Testing aid: \"{}\" has no surface", self.name))
+        } else {
+            add_surface(output, context, device_id, (self.screen, &self.name), (&self.window, &self.on))
+        };
+        let words = made.err().map(|words| applog::plain_paths(&words).into_owned());
+        if let Some((_, said)) = &owed
+            && words.as_ref() != Some(said)
+        {
+            notices.withdraw(said);
+        }
+        match words {
+            None => {
+                if owed.is_some() {
+                    applog::event("screens", &format!("{}: its window can be drawn in again", self.name));
+                }
+                true
+            }
+            Some(words) => {
+                if owed.is_none() {
+                    applog::problem("screens", &format!("{}: its window can't be drawn in: {words}", self.name));
+                }
+                notices.lasting_trouble(words.clone());
+                self.surface_owed = Some((Instant::now() + SURFACE_TRIED_EVERY, words));
+                false
+            }
+        }
+    }
+
     /// True when the window has the X: shown, and filling a display (or, with the testing aid,
     /// in an ordinary window). Never in a screens-only copy: nobody is at its displays with a
     /// pointer, and the box's screens are switched off from a phone.
@@ -15754,6 +15789,9 @@ impl App {
                     // At once: the picture is let go, and the window is out of the way.
                     output.send(OutputMsg::RemoveSurface(screen.id));
                     kept.window.set_visible(false);
+                    if let Some((_, said)) = kept.surface_owed.take() {
+                        home_state.notices.withdraw(&said);
+                    }
                     applog::event("screens", &format!("{}: hidden, because {}", screen.name, why.in_words()));
                     // A stray is kept hidden on every system, so it is not made again and again.
                     if KEEP_HIDDEN || *why == window_plan::Why::Stray {
@@ -15833,14 +15871,7 @@ impl App {
                             log_placement(&screen.name, place, &kept.window, &displays);
                             if was_hidden {
                                 applog::event("screens", &format!("{}: shown again on its display", screen.name));
-                                opened |= add_surface(
-                                    output,
-                                    context,
-                                    *device_id,
-                                    (screen.id, &screen.name),
-                                    (&kept.window, &kept.on),
-                                    &mut home_state.notices,
-                                );
+                                opened |= kept.give_surface(output, context, *device_id, &mut home_state.notices);
                             }
                             screen_windows.push(kept);
                             continue;
@@ -15925,14 +15956,8 @@ impl App {
             log_placement(&screen.name, place, &window, &displays);
             window.set_cursor_visible(pointer_shown(place));
             let on = output::OnDisplay::default();
-            if !add_surface(
-                output,
-                context,
-                *device_id,
-                (screen.id, &screen.name),
-                (&window, &on),
-                &mut home_state.notices,
-            ) {
+            if let Err(words) = add_surface(output, context, *device_id, (screen.id, &screen.name), (&window, &on)) {
+                home_state.notices.lasting_trouble(words);
                 window.set_visible(false);
                 continue;
             }
@@ -15954,11 +15979,15 @@ impl App {
                 cover: covering && cfg!(target_os = "macos"),
                 close: close_button::CloseButton::default(),
                 close_sent: None,
+                surface_owed: None,
             });
             opened = true;
         }
         for gone in old {
             output.send(OutputMsg::RemoveSurface(gone.screen));
+            if let Some((_, said)) = &gone.surface_owed {
+                home_state.notices.withdraw(said);
+            }
             gone.window.set_visible(false);
             retired.push((gone.window, Instant::now()));
         }

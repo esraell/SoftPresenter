@@ -682,6 +682,8 @@ pub struct NewDevice {
     /// What was on the screens is taken off: they lose the device again and again with it.
     take_off: bool,
     hand_off: HandOff,
+    /// Told whether the screens can draw with it.
+    draws: Sender<bool>,
 }
 
 /// What an NDI output is doing, for the operator.
@@ -2106,17 +2108,20 @@ impl OutputHandle {
 
     /// Gives the thread the device that took a lost one's place. What the screens show is drawn
     /// again, or with `take_off` taken off. On OpenGL the painters are made in turn, as
-    /// [`OutputHandle::spawn`] says.
-    pub fn new_device(&mut self, device: wgpu::Device, queue: wgpu::Queue, take_off: bool) {
+    /// [`OutputHandle::spawn`] says. Whether the screens can draw with it is said once their
+    /// painter is made (nothing is said by a thread that has ended or draws no more).
+    pub fn new_device(&mut self, device: wgpu::Device, queue: wgpu::Queue, take_off: bool) -> Receiver<bool> {
+        let (draws, screens_draw) = channel();
         let one_at_a_time = one_painter_at_a_time(&device);
         let (painter_made, screens_made) = channel::<()>();
         let (window_made, window_painters) = channel::<()>();
         let hand_off = HandOff { one_at_a_time, painter_made, window_made: window_painters };
         self.window_made = Some(window_made);
-        self.send(OutputMsg::NewDevice(NewDevice { device, queue, take_off, hand_off }));
+        self.send(OutputMsg::NewDevice(NewDevice { device, queue, take_off, hand_off, draws }));
         if one_at_a_time {
             wait_for_painters(&screens_made, Painters::Screens, PAINTERS_WAIT, PAINTERS_SAID_EVERY);
         }
+        screens_draw
     }
 
     /// Which live preview texture holds the newest picture, and how many have been drawn.
@@ -4123,6 +4128,10 @@ const SURFACES_GO_WITHIN: Duration = Duration::from_secs(3);
 /// given, and what the window sends meanwhile is kept in order. Gives the screens as they are
 /// to go on with the new device, everything they showed drawn again; `None` when the app
 /// closes first.
+///
+/// What the operator clears meanwhile can't be drawn, and the sources would go on sending the
+/// words: once nothing is left on the screens, the audience screens' sources and outputs are
+/// given black (see [`Kept::send_black`]).
 fn wait_for_device(mut output: Output, rx: &Inbox) -> Option<Output> {
     output.fine_timer.lower();
     let windows = output.targets.iter_mut().filter_map(|target| target.onto.window());
@@ -4130,8 +4139,15 @@ fn wait_for_device(mut output: Output, rx: &Inbox) -> Option<Output> {
     let mut parked = output.park();
     sp_render::forget_frame_textures();
     let mut owed = std::collections::VecDeque::new();
+    let mut asked = Asked::of(&parked.kept);
     loop {
-        match rx.recv() {
+        let came = rx.recv();
+        if let Ok(msg) = &came
+            && asked.cleared_by(msg)
+        {
+            parked.kept.send_black();
+        }
+        match came {
             Err(_) => return None,
             Ok(OutputMsg::Shutdown) => {
                 stop_ndi(&mut parked.kept.ndi, &mut parked.kept.ndi_sound);
@@ -4150,11 +4166,16 @@ fn wait_for_device(mut output: Output, rx: &Inbox) -> Option<Output> {
             }
             Ok(OutputMsg::NewDevice(new)) => {
                 let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // Testing aid: SOFTPRESENTER_LOSE_GPU (see `graphics_lost`).
+                    if crate::graphics_lost::goes_wrong("no-painter") {
+                        return None;
+                    }
                     sp_render::drawing(|| screens_painter(&new.device, &new.queue))
                 }));
                 let Ok(Some(painter)) = made else {
-                    // Lost again already, which the window finds out by itself and sends
-                    // another; or it can't draw, which the log has been told.
+                    // Lost again already, or it can't draw (which the log has been told): the
+                    // window lets go of it and sends another.
+                    let _ = new.draws.send(false);
                     continue;
                 };
                 let take_off = new.take_off;
@@ -4168,6 +4189,7 @@ fn wait_for_device(mut output: Output, rx: &Inbox) -> Option<Output> {
                 }
                 *rx.kept.borrow_mut() = owed;
                 let _ = output.from_ndi.send(OutputMsg::Redraw);
+                let _ = new.draws.send(true);
                 return Some(output);
             }
             // Of the device that was lost, or about pictures that went with it.
@@ -4183,6 +4205,35 @@ fn wait_for_device(mut output: Output, rx: &Inbox) -> Option<Output> {
             ) => {}
             Ok(other) => owed.push_back(other),
         }
+    }
+}
+
+/// What the window has asked to be on the screens while there is nothing to draw it with.
+struct Asked {
+    frame: Frame,
+    overlay: Overlay,
+    announcement: Option<Announcement>,
+}
+
+impl Asked {
+    fn of(kept: &Kept) -> Asked {
+        Asked { frame: kept.frame.clone(), overlay: kept.overlay.clone(), announcement: kept.announcement.clone() }
+    }
+
+    fn nothing(&self) -> bool {
+        !self.frame.enabled || nothing_on(&self.frame, self.announcement.as_ref(), &self.overlay)
+    }
+
+    /// Takes in what the window sent, and says whether it is this that left nothing on screen.
+    fn cleared_by(&mut self, msg: &OutputMsg) -> bool {
+        let had = !self.nothing();
+        match msg {
+            OutputMsg::Show(frame) => self.frame = frame.clone(),
+            OutputMsg::Overlay(overlay) => self.overlay = overlay.clone(),
+            OutputMsg::Announcement(announcement) => self.announcement = announcement.clone(),
+            _ => return false,
+        }
+        had && self.nothing()
     }
 }
 
@@ -4254,6 +4305,47 @@ struct Kept {
 }
 
 impl Kept {
+    /// Gives the audience screens' NDI sources and DeckLink outputs a black picture (a clear
+    /// one, for a see-through screen and a key). Not the stage screens', whose layouts can't be
+    /// drawn: they keep their last picture until the graphics are back.
+    fn send_black(&self) {
+        let (w, h) = NDI_SIZE;
+        let filled = |pixel: [u8; 4]| Arc::new(pixel.repeat(w as usize * h as usize));
+        let (black, clear) = (filled([0, 0, 0, 255]), filled([0; 4]));
+        let shown_as = |id: Uuid| {
+            if self.stage.iter().any(|(stage, _)| *stage == id) {
+                return None;
+            }
+            let look = screen_look(&self.looks, id);
+            Some(match (look.key_of, look.see_through) {
+                (Some(_), _) => (&clear, sp_ndi::Sent::Key),
+                (None, Some(alpha)) => (&clear, ndi_sent(Some(alpha))),
+                (None, None) => (&black, sp_ndi::Sent::Opaque),
+            })
+        };
+        for (id, ndi) in &self.ndi {
+            let Some((picture, sent)) = shown_as(*id) else { continue };
+            if ndi_wanted(&ndi.state(), ndi.receivers()) {
+                ndi.show_shared_last(w, h, picture.clone(), sent);
+            } else {
+                ndi.forget_as(matches!(sent, sp_ndi::Sent::Straight | sp_ndi::Sent::Premultiplied));
+            }
+        }
+        for (id, output) in &self.decklink {
+            let Some((picture, sent)) = shown_as(*id) else { continue };
+            output.show_shared(w, h, picture.clone(), decklink::alpha_of(sent));
+        }
+        crate::applog::event(
+            "output",
+            &format!(
+                "Everything was taken off the screens while the graphics are away: black went to {} NDI and {} \
+                 DeckLink outputs",
+                self.ndi.len(),
+                self.decklink.len()
+            ),
+        );
+    }
+
     /// What is on screen goes. (The window is told, and clears the same layers on its side:
     /// `HomeState::output_took_off`.)
     fn take_off(&mut self, live_preview: &LivePreview) {

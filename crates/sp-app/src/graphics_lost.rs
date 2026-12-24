@@ -14,8 +14,9 @@
 //!    keys, `sp` and the phone remote work as ever; what they change is shown when the screens
 //!    are back.
 //! 3. A device is made as at the start, at once and then again after a while for as long as it
-//!    takes ([`wait_after`]). The screens get theirs first, with what they showed, or with
-//!    what was asked for meanwhile.
+//!    takes ([`next_try`]). The screens get theirs first, with what they showed, or with
+//!    what was asked for meanwhile. The graphics are back once the screens can draw; a device
+//!    lost before that, or one they can't draw with, is a try that came to nothing.
 //!
 //! The operator is told only if that takes longer than [`SAID_AFTER`], or if what is on screen
 //! seems to be what loses the device (see [`TAKEN_OFF_AT`]).
@@ -80,6 +81,16 @@ struct Away {
     real: bool,
     /// What the operator was told, to take back.
     said: Option<String>,
+    /// The device made, until the screens can draw with it.
+    made: Option<Back>,
+}
+
+/// A device that has been made, and that the window draws with already.
+struct Back {
+    /// Whether the screens can, from their thread (`None` with no such thread).
+    screens: Option<Receiver<bool>>,
+    drawn_with: String,
+    software: bool,
 }
 
 impl Away {
@@ -104,6 +115,14 @@ impl Away {
 /// How long after a try that made no device the next one is made.
 fn wait_after(tries: u32) -> Duration {
     Duration::from_millis(250 << tries.min(5))
+}
+
+/// When the next try is made after this many: after a while, but not later than software
+/// graphics are taken, on a computer that had a `real` GPU.
+fn next_try(now: Instant, since: Instant, tries: u32, real: bool) -> Instant {
+    let next = now + wait_after(tries.saturating_sub(1));
+    let any = since + REAL_WITHIN;
+    if real && now < any { next.min(any) } else { next }
 }
 
 /// Says when this device is lost: the graphics library calls this once, on the thread whose
@@ -168,8 +187,20 @@ impl App {
         let running = self.running.as_mut()?;
         if running.graphics.away.is_none() {
             if !sp_render::device_lost() {
-                return None;
+                return self.surfaces_owed(now);
             }
+            reports::stats::event("graphics_lost");
+            let info = running.context.devices[running.device_id].adapter().get_info();
+            running.graphics.away = Some(Away {
+                since: now,
+                letting_go: None,
+                tries: 0,
+                next: now,
+                take_off: running.graphics.another(now),
+                real: !surface_setup::software_graphics(&info.name, info.device_type),
+                said: None,
+                made: None,
+            });
             self.let_go_of_graphics(now);
         }
         let running = self.running.as_mut()?;
@@ -187,6 +218,23 @@ impl App {
             }
             away.said = Some(words.to_owned());
         }
+        if let Some(made) = &away.made {
+            if sp_render::device_lost() {
+                let take_off = running.graphics.another(now);
+                running.graphics.away.as_mut()?.take_off |= take_off;
+                return self.no_graphics_yet("the new device was lost too");
+            }
+            let screens = made.screens.as_ref().map(Receiver::try_recv);
+            return match screens {
+                Some(Err(TryRecvError::Empty)) => Some(now + Duration::from_millis(10)),
+                Some(Ok(false)) => self.no_graphics_yet("the screens can't draw with it"),
+                // (A thread that has ended or draws no more has said so itself.)
+                None | Some(Ok(true) | Err(TryRecvError::Disconnected)) => {
+                    self.graphics_are_back();
+                    None
+                }
+            };
+        }
         if !away.let_go(now) {
             return Some(now + Duration::from_millis(10));
         }
@@ -194,47 +242,73 @@ impl App {
             return Some(away.next);
         }
         away.tries += 1;
-        let (since, tries) = (away.since, away.tries);
         match self.make_graphics_again() {
-            Ok(drawn_with) => {
-                let took = since.elapsed();
-                applog::event(
-                    "gpu",
-                    &format!("The graphics are back after {} ms, at try {tries}: {drawn_with}", took.as_millis()),
-                );
-                reports::stats::event_ms("graphics_back", took.as_secs_f64() * 1000.0);
-                None
+            Ok(made) => {
+                self.running.as_mut()?.graphics.away.as_mut()?.made = Some(made);
+                Some(now)
             }
-            Err(why) => {
-                // Nothing is drawn with a device half taken up.
-                sp_render::set_device_lost(true);
-                applog::problem("gpu", &format!("No graphics device yet, at try {tries}: {why}"));
-                let away = self.running.as_mut()?.graphics.away.as_mut()?;
-                away.next = Instant::now() + wait_after(tries - 1);
-                Some(away.next)
-            }
+            Err(why) => self.no_graphics_yet(&why),
         }
     }
 
-    /// Lets go of everything made with the lost device.
-    fn let_go_of_graphics(&mut self, now: Instant) {
+    /// A try came to nothing: whatever it made is let go of again. Says when the next is made.
+    fn no_graphics_yet(&mut self, why: &str) -> Option<Instant> {
+        // Nothing is drawn with a device half taken up.
+        sp_render::set_device_lost(true);
+        let now = Instant::now();
+        let away = self.running.as_mut()?.graphics.away.as_mut()?;
+        applog::problem("gpu", &format!("No graphics device yet, at try {}: {why}", away.tries));
+        away.next = next_try(now, away.since, away.tries, away.real);
+        away.made = None;
+        self.let_go_of_graphics(now);
+        Some(now + Duration::from_millis(10))
+    }
+
+    /// The screens draw again.
+    fn graphics_are_back(&mut self) {
         let Some(running) = self.running.as_mut() else { return };
-        reports::stats::event("graphics_lost");
-        let info = running.context.devices[running.device_id].adapter().get_info();
-        let take_off = running.graphics.another(now);
-        running.graphics.away = Some(Away {
-            since: now,
-            letting_go: running.output.as_ref().map(|output| (output.device_lost(), now)),
-            tries: 0,
-            next: now,
-            take_off,
-            real: !surface_setup::software_graphics(&info.name, info.device_type),
-            said: None,
-        });
+        let Some(away) = running.graphics.away.take() else { return };
+        let Some(made) = away.made else { return };
+        let took = away.since.elapsed();
+        applog::event(
+            "gpu",
+            &format!("The graphics are back after {} ms, at try {}: {}", took.as_millis(), away.tries, made.drawn_with),
+        );
+        reports::stats::event_ms("graphics_back", took.as_secs_f64() * 1000.0);
+        if let Some(words) = away.said {
+            running.home_state.notices.withdraw(&words);
+            if let Some(window) = running.home_window.window() {
+                window.set_title("SoftPresenter");
+            }
+        }
+        if made.software && away.real {
+            running.home_state.notices.lasting_trouble(t(
+                "notices.graphics.software",
+                "The graphics card of this computer did not come back. SoftPresenter draws without it now, which is \
+                 slower. When nothing is on screen, start SoftPresenter again.",
+            ));
+        }
+        // The displays may have changed meanwhile, which was not looked at.
+        running.home_window.request_redraw();
+    }
+
+    /// Lets go of everything made with the lost device, or with one that came to nothing.
+    fn let_go_of_graphics(&mut self, now: Instant) {
         if let Some(shared) = self.remote.shared() {
             shared.set_preview_read(None);
         }
-        let Some(running) = self.running.as_ref() else { return };
+        let Some(running) = self.running.as_mut() else { return };
+        let letting_go = running.output.as_mut().map(|output| {
+            // On OpenGL the thread may be waiting for the window's painters, which won't come.
+            output.window_painters_made();
+            (output.device_lost(), now)
+        });
+        if let Some(away) = running.graphics.away.as_mut() {
+            away.letting_go = letting_go;
+        }
+        if running.context.devices[running.device_id].adapter().get_info().backend == wgpu::Backend::Noop {
+            return;
+        }
         let taken_up = stand_in(running.home_window.window().cloned()).and_then(|made| self.take_up(made, false));
         if let Err(why) = taken_up {
             // The lost one stays, and draws nothing either; DirectX 12 may not give another.
@@ -242,12 +316,14 @@ impl App {
         }
     }
 
-    /// Makes a device as at the start and gives it to the screens and the window. Says what it
-    /// is.
-    fn make_graphics_again(&mut self) -> Result<String, String> {
+    /// Makes a device as at the start and gives it to the screens and the window.
+    fn make_graphics_again(&mut self) -> Result<Back, String> {
         let running = self.running.as_ref().ok_or("the app has not started")?;
         let away = running.graphics.away.as_ref().ok_or("nothing was lost")?;
         let (real, since, take_off) = (away.real, away.since, away.take_off);
+        if since.elapsed() < kept_away() {
+            return Err("the testing aid keeps them away".to_owned());
+        }
         let window = running.home_window.window().cloned();
         // From here on the new device's own loss sets it again.
         sp_render::set_device_lost(false);
@@ -274,52 +350,31 @@ impl App {
         watch(device, self.waker.clone());
         // The screens first: the audience is looking at them.
         let (device, queue) = (device.clone(), context.devices[device_id].queue.clone());
+        let mut screens = None;
         if let Some(running) = self.running.as_mut()
             && let Some(output) = running.output.as_mut()
         {
-            output.new_device(device, queue, take_off);
+            screens = Some(output.new_device(device, queue, take_off));
             for shown in running.screen_windows.iter_mut().filter(|shown| !shown.hidden) {
                 shown.close_sent = None;
-                let of = (shown.screen, shown.name.as_str());
-                let on = (&shown.window, &shown.on);
-                crate::add_surface(output, &context, device_id, of, on, &mut running.home_state.notices);
+                shown.give_surface(output, &context, device_id, &mut running.home_state.notices);
             }
         }
-        if let Err(why) = self.take_up(Made { context, device_id, surface }, true) {
-            // The screens have it already: they let go of it again.
-            let running = self.running.as_mut().ok_or("the app has not started")?;
-            let letting_go = running.output.as_ref().map(|output| (output.device_lost(), Instant::now()));
-            if let Some(away) = running.graphics.away.as_mut() {
-                away.letting_go = letting_go;
-            }
-            return Err(why);
-        }
+        self.take_up(Made { context, device_id, surface }, true)?;
         self.remote_preview_source();
-        let running = self.running.as_mut().ok_or("the app has not started")?;
-        if let Some(words) = running.graphics.away.take().and_then(|away| away.said) {
-            running.home_state.notices.withdraw(&words);
-            if let Some(window) = running.home_window.window() {
-                window.set_title("SoftPresenter");
-            }
-        }
-        if software && real {
-            running.home_state.notices.lasting_trouble(t(
-                "notices.graphics.software",
-                "The graphics card of this computer did not come back. SoftPresenter draws without it now, which is \
-                 slower. When nothing is on screen, start SoftPresenter again.",
-            ));
-        }
         self.refresh_preview(false);
         crate::tell_of_gpu(&info);
         self.media_check.graphics.clone_from(&info.name);
         if let Some(running) = self.running.as_ref() {
             running.home_window.request_redraw();
         }
-        Ok(format!("{} ({:?}, driver {} {})", info.name, info.backend, info.driver, info.driver_info))
+        let drawn_with = format!("{} ({:?}, driver {} {})", info.name, info.backend, info.driver, info.driver_info);
+        Ok(Back { screens, drawn_with, software })
     }
 
     /// Has the operator's window draw with this device, `for_real` or with a stand-in, and
-    /// makes everything anew that it draws with.
+    /// makes everything anew that it draws with. All of it is made before anything takes the
+    /// place of what the window has: a device lost meanwhile leaves that as it was.
     fn take_up(&mut self, made: Made, for_real: bool) -> Result<(), String> {
         let theme = self.theme.clone();
         let came = crate::window_picture_came(self.waker.clone());
@@ -327,30 +382,54 @@ impl App {
         let Made { context, device_id, surface } = made;
         let handle = &context.devices[device_id];
         let gpu = Gpu { device: handle.device.clone(), queue: handle.queue.clone() };
-        let config = match (&surface, running.home_window.window(), &running.home_parts) {
-            (Some(surface), Some(window), _) if for_real => {
-                let size = window.inner_size();
-                let size = (size.width, size.height);
-                let format = crate::surface_format(surface, handle.adapter(), ("gpu", "the operator's window"), size)?;
-                Some(crate::home_config(surface, handle.adapter(), format, size))
+        let make = || -> Result<_, String> {
+            // (A copy that runs its screens only has no window, and so no surface.)
+            let config = match (&surface, running.home_window.window(), &running.home_parts) {
+                (Some(surface), Some(window), _) if for_real => {
+                    let size = window.inner_size();
+                    let size = (size.width, size.height);
+                    let of = ("gpu", "the operator's window");
+                    let format = crate::surface_format(surface, handle.adapter(), of, size)?;
+                    Some(crate::home_config(surface, handle.adapter(), format, size))
+                }
+                (Some(_), _, Some(parts)) => Some(parts.set_up.config().clone()),
+                _ => None,
+            };
+            // (As at the start where there is no window.)
+            let format = config.as_ref().map_or(wgpu::TextureFormat::Bgra8Unorm, |config| config.format);
+            let options = egui_wgpu::RendererOptions::default();
+            let mut renderer = egui_wgpu::Renderer::new(&gpu.device, format, options);
+            if for_real && goes_wrong("again") {
+                lose(&gpu.device);
             }
-            (Some(_), _, Some(parts)) => Some(parts.set_up.config().clone()),
-            _ => None,
+            let mut thumbs = crate::thumbs::Thumbs::new(&gpu.device, &gpu.queue)?;
+            thumbs.set_scale(running.picture_scale);
+            let preview = match running.home_parts {
+                Some(_) => thumbs.preview(&gpu, &mut renderer, &crate::Layers::default(), &theme, None).0,
+                None => None,
+            };
+            let live = crate::live_preview_targets(&gpu, &mut renderer, running.picture_scale);
+            // The toolkit sends the letters it has drawn once; the others it is asked for again.
+            let letters = running.egui_ctx.fonts(|fonts| fonts.image());
+            let letters = egui::epaint::ImageDelta::full(letters, egui::epaint::TextureAtlas::texture_options());
+            renderer.update_texture(&gpu.device, &gpu.queue, egui::TextureId::default(), &letters);
+            let longest_side = gpu.device.limits().max_texture_dimension_2d;
+            let window = surface.zip(config).map(|(surface, config)| {
+                let next = surface_setup::window_pictures(surface, came);
+                // (A set-up refused because the window still has another surface is tried again.)
+                let set_up = surface_setup::SetUp::new(config, longest_side, Instant::now(), |config| {
+                    for_real && surface_setup::set_up(&gpu.device, next.surface(), config)
+                });
+                (next, set_up)
+            });
+            Ok((renderer, thumbs, preview, live, window))
         };
-        // (As at the start where there is no window.)
-        let format = config.as_ref().map_or(wgpu::TextureFormat::Bgra8Unorm, |config| config.format);
-        let mut renderer = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
-        let mut thumbs = crate::thumbs::Thumbs::new(&gpu.device, &gpu.queue)?;
-        thumbs.set_scale(running.picture_scale);
-        let preview = match running.home_parts {
-            Some(_) => thumbs.preview(&gpu, &mut renderer, &crate::Layers::default(), &theme, None).0,
-            None => None,
+        // The stand-in is made while the device is lost.
+        let made = if for_real { sp_render::unless_lost(make) } else { Some(make()) };
+        let Some(made) = made.filter(|_| !for_real || !sp_render::device_lost()) else {
+            return Err("the new device was lost too".to_owned());
         };
-        let (textures, ids) = crate::live_preview_targets(&gpu, &mut renderer, running.picture_scale);
-        // The toolkit sends the letters it has drawn once; the others it is asked for again.
-        let letters = running.egui_ctx.fonts(|fonts| fonts.image());
-        let letters = egui::epaint::ImageDelta::full(letters, egui::epaint::TextureAtlas::texture_options());
-        renderer.update_texture(&gpu.device, &gpu.queue, egui::TextureId::default(), &letters);
+        let (renderer, thumbs, preview, (textures, ids), window) = made?;
         crate::logos::forget(&running.egui_ctx);
         let state = &mut running.home_state;
         state.backdrop_texture = None;
@@ -358,13 +437,8 @@ impl App {
         if let Some(look) = &mut state.voxlive.look {
             (look.texture, look.fresh) = (None, true);
         }
-        // The surface before goes with what is replaced, before the new one is set up.
-        let longest_side = gpu.device.limits().max_texture_dimension_2d;
-        if let (Some(parts), Some(surface), Some(config)) = (running.home_parts.as_mut(), surface, config) {
-            parts.next = surface_setup::window_pictures(surface, came);
-            parts.set_up = surface_setup::SetUp::new(config, longest_side, Instant::now(), |config| {
-                for_real && surface_setup::set_up(&gpu.device, parts.next.surface(), config)
-            });
+        if let (Some(parts), Some((next, set_up))) = (running.home_parts.as_mut(), window) {
+            (parts.next, parts.set_up) = (next, set_up);
         }
         running.egui_renderer = renderer;
         running.thumbs = thumbs;
@@ -381,6 +455,22 @@ impl App {
             output.window_painters_made();
         }
         Ok(())
+    }
+
+    /// Tries again for the surface of each screen's window that couldn't be given one. Says
+    /// when the next try is due.
+    fn surfaces_owed(&mut self, now: Instant) -> Option<Instant> {
+        let running = self.running.as_mut()?;
+        let output = running.output.as_ref()?;
+        let mut next = None;
+        for shown in running.screen_windows.iter_mut().filter(|shown| !shown.hidden) {
+            if shown.surface_owed.as_ref().is_some_and(|(at, _)| *at <= now) {
+                shown.give_surface(output, &running.context, running.device_id, &mut running.home_state.notices);
+            }
+            let due = shown.surface_owed.as_ref().map(|(at, _)| *at);
+            next = due.into_iter().chain(next).min();
+        }
+        next
     }
 }
 
@@ -403,45 +493,83 @@ pub fn new_slide() {
 /// Testing aid: SOFTPRESENTER_LOSE_GPU=<place>@<slides> (several with `;` between) really loses
 /// the graphics device, on the window's thread (`window`) or the screens' (`screens`), in its
 /// first drawing after that many new slides have been put on screen. The device is destroyed,
-/// and the loss told at once on that thread, as the graphics library tells one it finds; on
-/// DirectX 12 the system itself is asked to remove the device (`ID3D12Device5::RemoveDevice`),
-/// and the graphics library finds out by itself, as it does when a driver restarts. No driver
-/// is reset and no other program notices.
-fn asked(asked: &str) -> Option<Vec<(Place, usize)>> {
-    let one = |one: &str| {
-        let (place, slides) = one.trim().split_once('@')?;
-        let place = match place.trim() {
-            "window" => Place::Window,
-            "screens" => Place::Screens,
-            _ => return None,
-        };
-        Some((place, slides.trim().parse().ok()?))
-    };
-    asked.split(';').map(one).collect()
+/// and the loss told at once on that thread, as the graphics library tells one it finds. In a
+/// test build with the feature `remove-device`, on DirectX 12, the system itself is asked to
+/// remove the device instead (`ID3D12Device5::RemoveDevice`), and the graphics library finds
+/// out by itself, as it does when a driver restarts. No driver is reset and no other program
+/// notices.
+///
+/// Further items make the way back go wrong, each once: `again` loses the new device too, as the
+/// operator's window takes it up; `no-painter` has the screens' thread unable to make its painter
+/// with it; `no-surface` has one screen's window refused a surface; `away:<ms>` has no device made
+/// for that long.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Asked {
+    losses: Vec<(Place, usize)>,
+    wrong: Vec<String>,
+    away: Duration,
+}
+
+fn asked(asked: &str) -> Option<Asked> {
+    let mut all = Asked::default();
+    for one in asked.split(';').map(str::trim) {
+        if matches!(one, "again" | "no-painter" | "no-surface") {
+            all.wrong.push(one.to_owned());
+        } else if let Some(ms) = one.strip_prefix("away:") {
+            all.away = Duration::from_millis(ms.parse().ok()?);
+        } else {
+            let (place, slides) = one.split_once('@')?;
+            let place = match place.trim() {
+                "window" => Place::Window,
+                "screens" => Place::Screens,
+                _ => return None,
+            };
+            all.losses.push((place, slides.trim().parse().ok()?));
+        }
+    }
+    Some(all)
+}
+
+/// What was asked of the testing aid and is still to be done.
+fn aid_left() -> Option<std::sync::MutexGuard<'static, Asked>> {
+    static LEFT: std::sync::OnceLock<Option<Mutex<Asked>>> = std::sync::OnceLock::new();
+    let left = LEFT.get_or_init(|| asked(&crate::testing_aids::var("SOFTPRESENTER_LOSE_GPU")?).map(Mutex::new));
+    Some(left.as_ref()?.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+}
+
+/// Whether this part of the way back is to go wrong now.
+pub fn goes_wrong(what: &str) -> bool {
+    let Some(mut left) = aid_left() else { return false };
+    let Some(at) = left.wrong.iter().position(|asked| asked == what) else { return false };
+    left.wrong.remove(at);
+    applog::event("gpu", &format!("Testing aid: the way back goes wrong here ({what})"));
+    true
+}
+
+fn kept_away() -> Duration {
+    aid_left().map_or(Duration::ZERO, |left| left.away)
 }
 
 /// Loses the device here if the testing aid asks for it now.
 pub fn aid(device: &wgpu::Device, place: Place) {
-    /// What was asked for and is still to be done: whose device, and after how many slides.
-    type Left = Mutex<Vec<(Place, usize)>>;
-    static LEFT: std::sync::OnceLock<Option<Left>> = std::sync::OnceLock::new();
-    let left = LEFT.get_or_init(|| {
-        let asked = asked(&crate::testing_aids::var("SOFTPRESENTER_LOSE_GPU")?)?;
-        Some(Mutex::new(asked))
-    });
-    let Some(left) = left else { return };
     {
-        let mut left = left.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut left) = aid_left() else { return };
         let slides = SLIDES.load(Ordering::Relaxed);
-        let Some(at) = left.iter().position(|(whose, after)| *whose == place && *after <= slides) else { return };
-        left.remove(at);
+        let Some(at) = left.losses.iter().position(|(whose, after)| *whose == place && *after <= slides) else {
+            return;
+        };
+        left.losses.remove(at);
     }
     crate::applog::event("gpu", &format!("Testing aid: the graphics device is lost here ({place:?})"));
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "remove-device"))]
     if device.adapter_info().backend == wgpu::Backend::Dx12 {
         wgpu::hal::dx12::remove_device_at_next_submit();
         return;
     }
+    lose(device);
+}
+
+fn lose(device: &wgpu::Device) {
     device.destroy();
     lost("Testing aid");
 }
@@ -468,10 +596,24 @@ mod tests {
     }
 
     #[test]
+    fn software_graphics_are_tried_as_soon_as_they_are_taken() {
+        let since = Instant::now();
+        let at = |ms: u64| since + Duration::from_millis(ms);
+        // The sixth try would come at 15.75 s: one is made at 10 s instead.
+        assert_eq!(next_try(at(3750), since, 5, true), at(7750));
+        assert_eq!(next_try(at(7750), since, 6, true), at(10_000));
+        assert_eq!(next_try(at(10_000), since, 7, true), at(18_000), "and after that as before");
+        assert_eq!(next_try(at(7750), since, 6, false), at(15_750), "software graphics were lost: taken at any time");
+    }
+
+    #[test]
     fn the_testing_aid_says_where_and_after_how_many_slides() {
-        assert_eq!(asked("window@0"), Some(vec![(Place::Window, 0)]));
-        assert_eq!(asked("screens@2; window@3"), Some(vec![(Place::Screens, 2), (Place::Window, 3)]));
-        for bad in ["", "window", "screens@", "screens@x", "stage@1", "screens@1;"] {
+        let losses = |text: &str| asked(text).map(|asked| asked.losses);
+        assert_eq!(losses("window@0"), Some(vec![(Place::Window, 0)]));
+        assert_eq!(losses("screens@2; window@3"), Some(vec![(Place::Screens, 2), (Place::Window, 3)]));
+        let more = asked("screens@4;again;no-surface;away:6000").expect("the way back too");
+        assert_eq!((more.wrong, more.away), (vec!["again".into(), "no-surface".into()], Duration::from_secs(6)));
+        for bad in ["", "window", "screens@", "screens@x", "stage@1", "screens@1;", "away:x"] {
             assert_eq!(asked(bad), None, "{bad:?}");
         }
     }
