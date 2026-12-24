@@ -213,10 +213,14 @@ pub fn video_summary(path: &Path) -> Option<(u32, u32, f64)> {
 /// A still from a video, no larger than `max_side` on its longer side: from the system's player
 /// if it can read the video, otherwise from FFmpeg. Many videos open on black or fade in, so a
 /// dark picture half a second in is passed over for one a little later.
+///
+/// Where the system says that it can't play the pictures, it isn't asked for one: it can give a
+/// broken one all the same (as it plays them: H.264 in 10 bits on an Intel Mac comes out green).
 pub fn still(path: &Path, max_side: u32) -> Result<Frame, String> {
+    let by_system = system_plays(path) != Some(false);
     let mut last = None;
     for at in [0.5, 2.0, 5.0] {
-        match still_at(path, max_side, at) {
+        match still_at(path, max_side, at, by_system) {
             Ok(frame) if !dark(&frame) => return Ok(frame),
             Ok(frame) => last = Some(frame),
             Err(problem) => return last.ok_or(problem),
@@ -225,9 +229,11 @@ pub fn still(path: &Path, max_side: u32) -> Result<Frame, String> {
     last.ok_or_else(|| "The video has no picture.".to_owned())
 }
 
-fn still_at(path: &Path, max_side: u32, at: f64) -> Result<Frame, String> {
+fn still_at(path: &Path, max_side: u32, at: f64, by_system: bool) -> Result<Frame, String> {
+    // Nothing but a Mac's own player is asked first.
+    let _ = by_system;
     #[cfg(target_os = "macos")]
-    let system = mac::still(path, max_side, at);
+    let system = if by_system { mac::still(path, max_side, at) } else { Err(String::new()) };
     #[cfg(not(target_os = "macos"))]
     let system: Result<Frame, String> = Err(String::new());
     match system {
