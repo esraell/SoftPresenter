@@ -24,7 +24,8 @@ pub struct Limits {
     pub idle: Duration,
     /// A WebSocket quiet for this long is pinged.
     pub ping: Duration,
-    /// How often a WebSocket looks whether it was stopped, and a file whether it changed.
+    /// How often a stream looks whether it was stopped, and says that its values still hold; and
+    /// how often a file is looked at.
     pub poll: Duration,
     /// A stream that lasted this long, or brought something, starts its backoff afresh.
     pub settled: Duration,
@@ -152,6 +153,9 @@ pub struct Ctx {
     missing: usize,
     /// When they were last said to hold.
     said_good: Option<Instant>,
+    /// Whether anything was heard on the stream open now: one only opened says nothing of the
+    /// values sent before it.
+    spoke: bool,
 }
 
 impl Ctx {
@@ -174,6 +178,7 @@ impl Ctx {
             holding: Paths::default(),
             missing: 0,
             said_good: None,
+            spoke: false,
         }
     }
 
@@ -190,6 +195,7 @@ impl Ctx {
     pub fn values(&mut self, batch: Vec<(String, serde_json::Value)>) {
         let now = self.clock.wall();
         self.state.last_contact = Some(now);
+        self.spoke = true;
         let stream = matches!(self.config.kind, Kind::Sse | Kind::Websocket);
         let new = |path: &String| !stream || !self.holding.contains(path);
         let paths: Vec<String> = batch.iter().map(|(path, _)| path.clone()).filter(new).collect();
@@ -207,13 +213,39 @@ impl Ctx {
         self.gate.emit(|| sink.set_many(name, batch));
     }
 
-    /// Heard from it (a `304`, a file unchanged, a stream opened, a ping answered), without new
-    /// values. While all is well with it, those it sent still hold.
+    /// Heard from it (a `304`, a file unchanged, a stream's comment, a ping answered), without
+    /// new values. While all is well with it, those it sent still hold.
     pub fn heard(&mut self) {
         self.state.last_contact = Some(self.clock.wall());
-        if self.state.phase == Phase::Live && matches!(self.state.error, None | Some(Trouble::Missing(_))) {
+        self.spoke = true;
+        self.open_still();
+    }
+
+    /// A stream opened. That alone doesn't say that the values sent before still hold (a server
+    /// may take each connection and close it at once, its own source gone): what is heard on it
+    /// does.
+    pub fn opened(&mut self) {
+        self.state.last_contact = Some(self.clock.wall());
+        self.spoke = false;
+        self.state.phase = Phase::Live;
+        self.state.error = None;
+        self.state.failures = 0;
+        self.send_state();
+    }
+
+    /// A stream open and quiet, not yet for so long that it is opened again ([`Limits::idle`]).
+    /// A server sends when something changes: once it was heard on this connection, and while all
+    /// is well with it, what it sent still holds.
+    pub fn open_still(&mut self) {
+        let well = self.state.phase == Phase::Live && matches!(self.state.error, None | Some(Trouble::Missing(_)));
+        if self.spoke && well {
             self.still_good();
         }
+    }
+
+    /// Whether it sent any values since it started.
+    pub fn has_sent(&self) -> bool {
+        !self.holding.is_empty()
     }
 
     /// Says that the values it sent still hold, so that they don't go stale for not changing.

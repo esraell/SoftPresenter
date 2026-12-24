@@ -869,7 +869,7 @@ still has that many items.
   when it has spaces, as in `'suffix= raised'`.
 - `stale=SECONDS` is how long a value counts as fresh after it was last set, or after its source
   last said the same again (the same answer, "not modified", an unchanged file, or a stream still
-  open); `stale=off` is the default. Then `when_stale=keep` (the default) keeps showing it, `when_stale=hide` shows
+  open, once anything was heard on that connection); `stale=off` is the default. Then `when_stale=keep` (the default) keeps showing it, `when_stale=hide` shows
   nothing in its fields, and `when_stale=text:…` shows up to 100 characters of your own in each.
   Setting a value to what it holds again counts as fresh.
 - `pictures=FIELD,…` names the fields of a record (or of a list's records) that hold pictures,
