@@ -131,14 +131,17 @@ impl ItemPicks {
 
 /// A slide picked to go on screen next by Enter (see [`HomeState::pick`]): where it is; in the
 /// Bible view, the passage it is in, as the page names what it shows; the slide on screen when
-/// it was picked; and, for a slide picked by a click on a tile under an arrangement, its place
-/// in the order sung (a group sung again is the same slide at several places).
+/// it was picked; for a slide picked by a click on a tile under an arrangement, its place in the
+/// order sung (a group sung again is the same slide at several places); and whether a click in
+/// the Bible view picked it, so the next click on it may put it on screen
+/// ([`HomeState::verse_click_does`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Picked {
     pub at: SlideRef,
     pub passage: Option<String>,
     pub live_then: Option<SlideRef>,
     pub step: Option<usize>,
+    pub by_click: bool,
 }
 
 /// A drag across a list that picks out what it passes over. It starts on an item (or, in the
@@ -4601,7 +4604,7 @@ impl HomeState {
     /// passage the Bible view shows (`bible`), or a slide of the song chosen.
     pub fn set_pick(&mut self, show: &Show, at: SlideRef, bible: bool) {
         let passage = bible.then(|| self.bible.shown.clone());
-        self.picked = Some(Picked { at, passage, live_then: show.live(), step: None });
+        self.picked = Some(Picked { at, passage, live_then: show.live(), step: None, by_click: false });
         self.pick_scroll = 12;
     }
 
@@ -5303,6 +5306,39 @@ impl HomeState {
         same
     }
 
+    /// What a plain click on the verse at `here` does in the Bible view, on the page or its slide's
+    /// tile (`id`; `double`, the second of a double-click), by Settings › Keys' Show a slide with
+    /// (`key_table::two_clicks_do`). While the words are hidden the verse on screen isn't seen: a
+    /// double-click on it brings them back.
+    pub fn verse_click_does(
+        &mut self,
+        ctx: &egui::Context,
+        show: &Show,
+        here: SlideRef,
+        id: egui::Id,
+        double: bool,
+    ) -> crate::key_table::ClickDoes {
+        let within = ctx.options(|options| options.input_options.max_double_click_delay);
+        let same = self.second_click_on(id, ctx.input(|input| input.time), within);
+        let (live, hidden) = (show.live() == Some(here), show.words_hidden());
+        let picked = self.clicked_pick(show) == Some(here) || (live && hidden && double && same);
+        crate::key_table::two_clicks_do(self.slide_click(), picked, live && !hidden)
+    }
+
+    /// The verse picked by a click in the Bible view, while it still is the one picked.
+    pub fn clicked_pick(&self, show: &Show) -> Option<SlideRef> {
+        self.picked.as_ref().filter(|picked| picked.by_click)?;
+        self.pick(show)
+    }
+
+    /// The slide just picked was picked by a click on it (`true`), or the click that picked it
+    /// counts no more.
+    pub fn set_pick_clicked(&mut self, by_click: bool) {
+        if let Some(picked) = self.picked.as_mut() {
+            picked.by_click = by_click;
+        }
+    }
+
     /// The person chooses what puts a slide on screen (Settings › Keys): it stays, whatever the
     /// key layout is set to later.
     pub fn choose_slide_click(&mut self, click: crate::key_table::SlideClick) {
@@ -5500,6 +5536,10 @@ pub fn home_ui(
         egui::DragAndDrop::clear_payload(ui.ctx());
     }
     crate::quick_help::set_on(ui.ctx(), state.quick_help);
+    // The click that brings the window to the front is a first click: it never puts a verse on.
+    if ui.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::WindowFocused(_)))) {
+        state.set_pick_clicked(false);
+    }
     state.keep_names_left(show);
     state.ndi_media_tiles.clear();
     state.visible_capture_cards.clear();
@@ -15181,6 +15221,30 @@ mod tests {
     }
 
     #[test]
+    fn set_to_a_double_click_a_second_click_on_a_verse_in_the_lists_shows_it_however_slow() {
+        use crate::key_table::SlideClick;
+        for books in [BookPicker::Keypad, BookPicker::Lists] {
+            for click in [SlideClick::One, SlideClick::Double] {
+                let (ctx, mut show, mut state) = bible_view_at(books, "JOH", 3);
+                state.choose_slide_click(click);
+                let song = Some(SlideRef { presentation: 0, slide: 0 });
+                // A chapter's first verse is picked by the chapter's click, not by one on it.
+                click_list_row(&ctx, &mut show, &mut state, ("chapter", 3u16), 0.5);
+                click_list_row(&ctx, &mut show, &mut state, ("verse", 1u16), 2.0);
+                assert_eq!(show.live(), song, "{books:?} {click:?}");
+                click_list_row(&ctx, &mut show, &mut state, ("verse", 5u16), 4.0);
+                assert_eq!(show.live(), song, "{books:?} {click:?}: another verse");
+                click_list_row(&ctx, &mut show, &mut state, ("verse", 5u16), 7.0);
+                if click == SlideClick::Double {
+                    assert_eq!(live_slide_name(&show).as_deref(), Some("От Иоанна 3:5"), "{books:?}");
+                } else {
+                    assert_eq!(show.live(), song, "{books:?}: One Click is as it was");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn quick_clicks_on_two_keys_are_two_clicks_and_put_nothing_on_screen() {
         // A double-click is two clicks on the same place: a chapter and then a verse, or a verse
         // and the one beside it, clicked quickly are each a click, and nothing goes on screen.
@@ -19872,7 +19936,13 @@ mod tests {
         let mut state = HomeState {
             picked_slides: vec![at(0, 1), at(0, 3), at(1, 0), at(0, 0)],
             selected_slide: Some(at(0, 4)),
-            picked: Some(Picked { at: at(0, 2), passage: None, live_then: Some(at(0, 0)), step: Some(2) }),
+            picked: Some(Picked {
+                at: at(0, 2),
+                passage: None,
+                live_then: Some(at(0, 0)),
+                step: Some(2),
+                by_click: false,
+            }),
             ..HomeState::default()
         };
         let change = |show: &mut Show, state: &mut HomeState, after: sp_model::Presentation| {
@@ -19885,7 +19955,10 @@ mod tests {
         change(&mut show, &mut state, after);
         assert_eq!(state.picked_slides, [at(0, 0), at(0, 2), at(1, 0)]);
         assert_eq!(state.selected_slide, Some(at(0, 3)));
-        assert_eq!(state.picked, Some(Picked { at: at(0, 1), passage: None, live_then: None, step: None }));
+        assert_eq!(
+            state.picked,
+            Some(Picked { at: at(0, 1), passage: None, live_then: None, step: None, by_click: false })
+        );
         // `slide move SONG 1 to 4`.
         let (after, _) = show.presentations()[0].with_slides_moved(&[0], 3, true).expect("moved");
         change(&mut show, &mut state, after);
@@ -22802,16 +22875,61 @@ mod tests {
         let commands = click_id(&ctx, &mut show, &mut state, page_verse(17), 0.7);
         assert_eq!(commands, vec![Command::GoTo(seventeen)]);
         assert_eq!(show.live(), Some(seventeen));
-        // The passage is on screen now: one click on another of its verses shows it (the page
-        // has followed verse 17 into sight: 16 and 17 are the verses in view).
+        // The passage is on screen now: one click on another of its verses only moves the ring
+        // (the page has followed verse 17 into sight: 16 and 17 are the verses in view).
         let sixteen = SlideRef { presentation: slot, slide: 15 };
         let commands = click_id(&ctx, &mut show, &mut state, page_verse(16), 2.0);
+        assert!(commands.is_empty(), "{commands:?}");
+        assert_eq!((show.live(), state.pick(&show)), (Some(seventeen), Some(sixteen)));
+        // The ring and the orange are both drawn, on two rows.
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+            time: Some(2.2),
+            ..RawInput::default()
+        };
+        let output = ctx.run_ui(raw, |ui| {
+            home_ui(ui, &show, &mut state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+        });
+        fn rects(shape: &egui::Shape, into: &mut Vec<egui::epaint::RectShape>) {
+            match shape {
+                egui::Shape::Rect(rect) => into.push(rect.clone()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| rects(shape, into)),
+                _ => {}
+            }
+        }
+        let mut drawn = Vec::new();
+        output.shapes.iter().for_each(|shape| rects(&shape.shape, &mut drawn));
+        output.drop_without_applying_deltas();
+        let row = |verse| ctx.read_response(page_verse(verse)).expect("drawn").rect;
+        let on = |verse, look: &dyn Fn(&egui::epaint::RectShape) -> bool| {
+            drawn.iter().any(|shape| shape.rect == row(verse) && look(shape))
+        };
+        assert!(on(17, &|shape| shape.fill == crate::studio::TALLY.gamma_multiply(0.2)), "17 is orange");
+        assert!(on(16, &|shape| shape.stroke == egui::Stroke::new(1.5, DIM)), "16 has the ring");
+        // A second click on it, long after the first, puts it on screen.
+        let commands = click_id(&ctx, &mut show, &mut state, page_verse(16), 5.0);
         assert_eq!(commands, vec![Command::GoTo(sixteen)]);
         assert_eq!(show.live(), Some(sixteen));
+        // On screen, two clicks add nothing.
+        for time in [8.0, 8.2] {
+            let commands = click_id(&ctx, &mut show, &mut state, page_verse(16), time);
+            assert!(commands.is_empty(), "{commands:?}");
+        }
+        // The click that brings the window to the front only picks, on the verse picked too.
+        assert!(click_id(&ctx, &mut show, &mut state, page_verse(17), 10.0).is_empty());
+        frame_then_app(&ctx, &mut show, &mut state, vec![Event::WindowFocused(false)], 11.0);
+        frame_then_app(&ctx, &mut show, &mut state, vec![Event::WindowFocused(true)], 11.5);
+        assert!(click_id(&ctx, &mut show, &mut state, page_verse(17), 12.0).is_empty());
+        assert_eq!((show.live(), state.pick(&show)), (Some(sixteen), Some(seventeen)));
+        assert_eq!(click_id(&ctx, &mut show, &mut state, page_verse(17), 14.0), vec![Command::GoTo(seventeen)]);
+        // A verse the keys picked takes two clicks as well.
+        state.set_pick(&show, sixteen, true);
+        assert!(click_id(&ctx, &mut show, &mut state, page_verse(16), 16.0).is_empty());
+        assert_eq!(show.live(), Some(seventeen));
         // Set to one click, a verse goes on with one click again.
         state.choose_slide_click(crate::key_table::SlideClick::One);
-        let commands = click_id(&ctx, &mut show, &mut state, page_verse(17), 4.0);
-        assert_eq!(commands, vec![Command::GoTo(seventeen)]);
+        let commands = click_id(&ctx, &mut show, &mut state, page_verse(16), 18.0);
+        assert_eq!(commands, vec![Command::GoTo(sixteen)]);
     }
 
     #[test]
@@ -22843,14 +22961,14 @@ mod tests {
         let (commands, live, _) = click(0.6);
         assert_eq!(commands, vec![Command::GoTo(second)]);
         assert_eq!(live, Some(second));
-        // A double-click on the slide on screen: its first click is a click in the passage on
-        // screen, as ever; its second asks for nothing.
+        // A double-click on the slide on screen adds nothing.
         let (commands, _, _) = click(2.0);
-        assert_eq!(commands, vec![Command::GoTo(second)]);
+        assert!(commands.is_empty(), "{commands:?}");
         let (commands, live, _) = click(2.1);
         assert!(commands.is_empty(), "{commands:?}");
         assert_eq!(live, Some(second));
-        // In the passage on screen one click puts another slide on screen.
+        // In the passage on screen too, one click picks another slide, and a second, long after
+        // it, puts it on.
         let first = SlideRef { slide: second.slide - 1, ..second };
         let at =
             state.slide_rects.iter().find(|(here, _)| *here == first).map(|(_, rect)| rect.center()).expect("drawn");
@@ -22860,10 +22978,12 @@ mod tests {
             pressed,
             modifiers: Modifiers::NONE,
         };
-        let mut commands = frame_then_app(&ctx, &mut show, &mut state, vec![Event::PointerMoved(at)], 3.0);
-        commands.extend(frame_then_app(&ctx, &mut show, &mut state, vec![button(true)], 3.03));
-        commands.extend(frame_then_app(&ctx, &mut show, &mut state, vec![button(false)], 3.06));
-        assert_eq!(commands, vec![Command::GoTo(first)]);
+        for (time, asked) in [(3.0, vec![]), (6.0, vec![Command::GoTo(first)])] {
+            let mut commands = frame_then_app(&ctx, &mut show, &mut state, vec![Event::PointerMoved(at)], time);
+            commands.extend(frame_then_app(&ctx, &mut show, &mut state, vec![button(true)], time + 0.03));
+            commands.extend(frame_then_app(&ctx, &mut show, &mut state, vec![button(false)], time + 0.06));
+            assert_eq!(commands, asked, "at {time}");
+        }
     }
 
     #[test]

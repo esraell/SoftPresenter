@@ -389,7 +389,9 @@ show from here. Only the keys that clear reach the screens (`home_key_command` i
   its first verse picked; one click puts nothing on screen (`bible_page.rs`, `choose`). A
   double-click on a verse looks it up as one click does, picks it and asks the app for Enter
   (`HomeState::enter_after`), which puts it on screen once the passage is in its place, through
-  `App::enter_key` as the key does.
+  `App::enter_key` as the key does. Set to A Double-Click (Settings › Keys), a second click on the
+  verse a click picked is the same however slow, on the page and its slides too
+  (`HomeState::verse_click_does`, `key_table::two_clicks_do`).
 - Words (not a reference) typed in the reference field list the verses holding them as they are
   typed, in place of the passage, found on a thread of their own (`find.rs`, `search_page` and
   `Finder`, compared folded by `verses_holding`); `sp bible search` lists them too. On the page

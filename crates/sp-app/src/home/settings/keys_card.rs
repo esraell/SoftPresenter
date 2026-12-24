@@ -475,7 +475,7 @@ pub fn click_line(click: SlideClick) -> &'static str {
         SlideClick::One => t("settings.keys.click.line.one", "A click on any slide puts it on screen."),
         SlideClick::Double => t(
             "settings.keys.click.line.double",
-            "As in SoftProjector. Within the item already on screen, one click still shows.",
+            "As in SoftProjector. Within the item already on screen, one click still shows; on the Bible page it always takes two.",
         ),
     }
 }
@@ -486,7 +486,7 @@ pub fn click_hint(click: SlideClick) -> &'static str {
         SlideClick::One => t("settings.keys.click.hint.one", "A click on any slide puts it on screen."),
         SlideClick::Double => t(
             "settings.keys.click.hint.double",
-            "A double-click puts a slide on screen. Within the item already on screen, one click does.",
+            "A double-click puts a slide on screen. Within the item already on screen, one click does; on the Bible page it always takes two.",
         ),
     }
 }
@@ -1092,7 +1092,7 @@ mod tests {
         assert!(click(&ctx, &mut state, &show, "Like SoftProjector"));
         assert_eq!(state.slide_click(), SlideClick::Double);
         let (words, _) = page(&ctx, &mut state, 1280.0);
-        let double = "As in SoftProjector. Within the item already on screen, one click still shows.";
+        let double = "As in SoftProjector. Within the item already on screen, one click still shows; on the Bible page it always takes two.";
         assert!(shown(&words, double) && !shown(&words, "A click on any slide puts it on screen."));
         assert!(click(&ctx, &mut state, &show, "Standard"));
         assert_eq!(state.slide_click(), SlideClick::One);
@@ -1108,7 +1108,7 @@ mod tests {
         assert_eq!(click_hint(SlideClick::One), "A click on any slide puts it on screen.");
         assert_eq!(
             click_hint(SlideClick::Double),
-            "A double-click puts a slide on screen. Within the item already on screen, one click does."
+            "A double-click puts a slide on screen. Within the item already on screen, one click does; on the Bible page it always takes two."
         );
     }
 

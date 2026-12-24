@@ -147,7 +147,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   audience screen. Set to A Double-Click (Settings › Keys' Show a slide with), a click on a slide
   of the song, passage or presentation on screen still puts it on, but a click on a slide of
   anything else only picks it for Enter, and a double-click (both clicks on that slide) puts it
-  on; a double-click on the slide on screen does nothing more. A click on a verse of a playlist's Bible
+  on; a double-click on the slide on screen does nothing more. (In the Bible view every verse takes
+  two clicks: see [Page](#bible) below.) A click on a verse of a playlist's Bible
   passage not on screen looks it up and picks that verse (Enter puts that verse on), and a
   double-click puts it on. A click on a group an arrangement sings again picks it at that place
   in the order sung, where Enter puts it (and the outline is drawn); the arrangement's pills still
@@ -2212,7 +2213,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   - **Show a slide with**, under Key layout and drawn the same way, is One Click or A
     Double-Click, with a line saying what the choice does ("A click on any slide puts it on
     screen." or "As in SoftProjector. Within the item already on screen, one click still
-    shows."). Until a half is clicked it follows the key layout: A Double-Click with Like
+    shows; on the Bible page it always takes two."). Until a half is clicked it follows the key layout: A Double-Click with Like
     SoftProjector, One Click with Standard. A half clicked, the one already lit too, is a choice
     that stays whatever the layout is set to later; it is kept with the preferences
     (`slide_click`, `one` or `double`, written only once chosen). Keys, the phone remote and
@@ -2454,9 +2455,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the passage's verses bright, the rest of the chapter dimmer, the verse on screen tinted orange
   and the verse picked for Enter in a well with a ring. A click on a verse that has a slide (any
   verse of the chapter, with a slide a verse; the passage, made into one slide) puts that slide
-  on screen, as a click on the slide does, and the passage stays as it is (set to A Double-Click
-  in Settings › Keys, while the passage isn't on screen a click picks the verse's slide for
-  Enter, a double-click puts it on, and the note at the page's foot says so); a click on a verse
+  on screen, as a click on the slide does, and the passage stays as it is. Set to A Double-Click
+  in Settings › Keys, a verse always takes two clicks, also while the passage is on screen: the
+  first picks it (the well and ring, beside the orange of the verse on screen), the second on the
+  same verse puts it on, however long after, while it is still the one picked. A click on another
+  verse only moves the ring, the click that brings the window to the front only picks, and two
+  clicks on the verse on screen do nothing more; the note at the page's foot says so. Slides, the
+  keypad and the lists take two clicks in the same way. A click on a verse
   with none looks that verse up (Shift: the passage from the verse clicked before) and picks it,
   without putting anything on screen. Only the verses in view are drawn, so the longest psalm
   costs no more than a short chapter. **Slides** shows the slides as the Bible theme draws them,
