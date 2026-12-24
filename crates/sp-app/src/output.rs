@@ -4605,14 +4605,13 @@ impl Output {
         };
         // A surface that doesn't wait for its display is paced by its window's thread, to the
         // refresh of the display the window is on, asked as it goes: a Wayland desktop says
-        // which display that is only once the window is up. An Intel Mac's surface gives pictures
-        // faster than its display refreshes, for all that it is asked to keep to it (up to 234
-        // a second seen in a fade on a 60 Hz iMac; an Apple silicon one kept to its display).
-        // There the operator's window's thread says which display it is: asked of the window
-        // here, the answer would wait for that thread.
+        // which display that is only once the window is up. The testing aid
+        // SOFTPRESENTER_SCREEN_PACE=1 paces any other too. There the operator's window's thread
+        // says which display it is: on a Mac, asked of the window here, the answer would wait for
+        // that thread.
         let mailbox = config.present_mode == wgpu::PresentMode::Mailbox;
         let asked = crate::testing_aids::var("SOFTPRESENTER_SCREEN_PACE");
-        let here = next_picture::paced_here(config.present_mode, crate::surface_setup::INTEL_MAC, asked.as_deref());
+        let here = next_picture::paced_here(config.present_mode, asked.as_deref());
         let refresh = here.then_some(move || {
             let display = if mailbox { window.upgrade()?.current_monitor() } else { on.now() };
             display?.refresh_rate_millihertz()
