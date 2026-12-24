@@ -4932,8 +4932,8 @@ struct App {
     /// `keep_held_aside`), so a later look writes only those held since.
     kept_aside: (Vec<usize>, Vec<usize>),
     /// The files whose failed save was written to "Not saved" while quitting (see
-    /// `keep_failed_aside`), each once.
-    kept_failed: Vec<PathBuf>,
+    /// `keep_failed_aside`), once for each change.
+    kept_failed: writer::KeptFailed,
     /// When a quit was last stopped because changes could be saved nowhere (`quit_asked`).
     quit_stopped: Option<Instant>,
     /// Songs and themes whose save failed, tried again after a wait (`writer::Retries`).
@@ -12757,10 +12757,11 @@ impl App {
     }
 
     /// While quitting, a file whose save failed is written into the library's "Not saved" folder
-    /// instead, once, so the change is kept: a song or theme named by its title and the time, any
-    /// other (a settings file, the playlists…) by its own name and the time, as the app has it
-    /// now. The log says where, or why it couldn't be.
-    fn keep_failed_aside(&mut self, path: &std::path::Path, kind: writer::Kind) {
+    /// instead, once for each change handed over (`seq`, the failed save's number), so the change
+    /// is kept: a song or theme named by its title and the time, any other (a settings file, the
+    /// playlists…) by its own name and the time, as the app has it now. The log says where, or why
+    /// it couldn't be.
+    fn keep_failed_aside(&mut self, path: &std::path::Path, kind: writer::Kind, seq: u64) {
         let (title, ending, bytes) = match self.whose_file(path) {
             Some(Saved::Song(index)) => {
                 let Some(song) = self.show.presentations().get(index) else { return };
@@ -12777,24 +12778,22 @@ impl App {
                 (stem, ending, (save.content)())
             }
         };
-        if self.kept_failed.iter().any(|kept| kept == path) {
+        if !self.kept_failed.is_new(path, seq, self.writer.handed()) {
             return;
         }
-        self.kept_failed.push(path.to_path_buf());
-        let kept = keep_in_not_saved(&title, &ending, &bytes);
-        if kept.is_err() {
-            self.slow_saves.forget(path);
-        }
-        match kept {
-            Ok(kept) => applog::problem(
-                "saving",
-                &format!(
-                    "{title}: could not be saved; SoftPresenter's version is kept in Not saved/{}",
-                    file_name(&kept)
-                ),
-            ),
+        match keep_in_not_saved(&title, &ending, &bytes) {
+            Ok(kept) => {
+                self.slow_saves.settled(path);
+                applog::problem(
+                    "saving",
+                    &format!(
+                        "{title}: could not be saved; SoftPresenter's version is kept in Not saved/{}",
+                        file_name(&kept)
+                    ),
+                );
+            }
             Err(e) => {
-                applog::last_run::not_saved(&title);
+                self.slow_saves.lost(path, &title);
                 applog::problem("saving", &format!("{title}: changes not saved ({e})"));
             }
         }
@@ -12886,6 +12885,7 @@ impl App {
             let said = match done {
                 writer::Done::Written { path, seq, stamp } => {
                     self.stamps.written(&path, seq, Some(stamp));
+                    self.slow_saves.settled(&path);
                     written.push(path.clone());
                     // The playlists as written, to set beside what the next start reads.
                     if let Some((_, said)) = self.playlists_handed.take_if(|(handed, _)| *handed == seq) {
@@ -12941,7 +12941,7 @@ impl App {
                         // Quitting: never tried again (the quit would wait for ever), but kept
                         // in the library's "Not saved" folder, so the change isn't lost.
                         self.retries.done(&path);
-                        self.keep_failed_aside(&path, kind);
+                        self.keep_failed_aside(&path, kind, seq);
                         kind.problem(&path, &error)
                     } else {
                         // Tried again after a wait (another program may have held the file for
@@ -13543,7 +13543,8 @@ impl App {
                     ),
                 ),
                 Err(e) => {
-                    applog::last_run::not_saved(&song.title);
+                    let file = self.sources.get(index).cloned().flatten().unwrap_or_default();
+                    self.slow_saves.lost(&load::song_file_for(&file), &song.title);
                     applog::problem("outside", &format!("{}: changes not saved ({e})", song.title));
                 }
             }
@@ -13564,7 +13565,7 @@ impl App {
                     ),
                 ),
                 Err(e) => {
-                    applog::last_run::not_saved(&theme.name);
+                    self.slow_saves.lost(&theme_store::file_of(theme).unwrap_or_default(), &theme.name);
                     applog::problem("outside", &format!("the theme {}: changes not saved ({e})", theme.name));
                 }
             }
@@ -22651,7 +22652,7 @@ fn main() -> ExitCode {
         held_themes: Vec::new(),
         kept_aside: (Vec::new(), Vec::new()),
         retries: writer::Retries::default(),
-        kept_failed: Vec::new(),
+        kept_failed: writer::KeptFailed::default(),
         quit_stopped: None,
         media_cycle: None,
         folder_notes: media::FolderNotes::default(),

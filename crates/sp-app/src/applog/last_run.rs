@@ -57,9 +57,9 @@ static LOOKING: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 
 /// What this run couldn't save as it ended ([`not_saved`]).
 static LOST: Mutex<Vec<String>> = Mutex::new(Vec::new());
-/// The most that is read of the file, and the most of it that `lost` lines may take.
-/// (Those are there twice after a quit: as they were known, and as it ended.)
-const READ_AT_MOST: usize = 8192;
+/// The most that is read of the file, and the most the names of what is lost may take at one time.
+/// (A long quit adds a line for each name, and one for each taken back: many times that.)
+const READ_AT_MOST: usize = 1024 * 1024;
 const LOST_AT_MOST: usize = 3000;
 
 /// This run's window is up ([`opened`]), for a file not held yet by then.
@@ -639,6 +639,36 @@ mod tests {
         end(file, &marker, &[]);
         let (told, _file) = told_all(&folder, &run, None);
         assert!(told.lost.is_empty() && !marker.metadata().unwrap().len().eq(&0), "said once");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A long quit that named one song after another, each written after all, and then one more: the next
+    /// start reads its whole note, so it tells only that one, and that the run quit, if it did.
+    #[test]
+    fn a_note_with_many_names_taken_back_tells_only_what_is_still_lost() {
+        let folder = folder("lost-many");
+        let marker = folder.join(NAME);
+        let run = this("1.1.0", at("2026-12-23T10:00:00+01:00"));
+        let (_, mut file) = told_all(&folder, &run, None);
+        add(&mut file, "opened");
+        for number in 0..200 {
+            add(&mut file, &format!("lost Господь мой пастырь {number}"));
+            add(&mut file, &format!("saved Господь мой пастырь {number}"));
+        }
+        add(&mut file, "lost Hill Road");
+        assert!(marker.metadata().unwrap().len() > 8192);
+        let left = std::fs::read_to_string(&marker).unwrap();
+        drop(file);
+        let (told, file) = told_all(&folder, &run, None);
+        assert_eq!((told.unfinished, told.lost), (0, vec!["Hill Road".to_owned()]));
+        drop(file);
+
+        // The same, and it quit in the end: without that line, its start would count as unfinished.
+        std::fs::write(&marker, left.replace("opened\n", "")).unwrap();
+        let file = OpenOptions::new().read(true).write(true).open(&marker).unwrap();
+        end(file, &marker, &["Hill Road".to_owned()]);
+        let (told, _file) = told_all(&folder, &run, None);
+        assert_eq!((told.unfinished, told.lost), (0, vec!["Hill Road".to_owned()]));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

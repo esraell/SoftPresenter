@@ -213,6 +213,8 @@ struct State {
     done: Vec<Done>,
     /// The number given to the last save or [`Writer::delete`] handed over.
     seq: u64,
+    /// How many were taken out of the queue to be done.
+    taken: u64,
     closing: bool,
 }
 
@@ -399,6 +401,17 @@ impl Writer {
         !waited.unwrap_or_else(std::sync::PoisonError::into_inner).1.timed_out()
     }
 
+    /// The number of the last save handed over ([`Writer::write`]).
+    pub fn handed(&self) -> u64 {
+        self.shared.lock().seq
+    }
+
+    /// Which save or job is being done, by its number in turn; `None` when none is.
+    fn doing(&self) -> Option<u64> {
+        let state = self.shared.lock();
+        state.busy.is_some().then_some(state.taken)
+    }
+
     /// The files handed over to be saved and not written yet: the one being written, then those waiting.
     fn unwritten(&self) -> Vec<PathBuf> {
         let state = self.shared.lock();
@@ -442,11 +455,15 @@ impl Writer {
     }
 }
 
-/// The files a quit has waited for longer than [`LEAVE_WITHIN`], each named for the next start
-/// (`last_run::not_saved`), should the app be ended before it is written, until it is.
+/// The files a quit has waited for longer than [`LEAVE_WITHIN`], the writer standing still, each named
+/// for the next start (`last_run::not_saved`), should the app be ended before it is written, until it is.
 #[derive(Default)]
 pub struct Slow {
     named: Vec<(PathBuf, String)>,
+    /// Those that could be saved nowhere ([`Slow::lost`]).
+    lost: Vec<(PathBuf, String)>,
+    /// What the writer is doing ([`Writer::doing`]), and since when it is known to.
+    standing: Option<(u64, Instant)>,
     looked: Option<Instant>,
 }
 
@@ -456,10 +473,15 @@ impl Slow {
     /// How often it is looked which are written by now.
     const EVERY: Duration = Duration::from_secs(1);
 
-    /// Names what `writer` still holds of a quit that began at `since`, by `name`, and takes back what
-    /// is written by now. To be asked before what the writer did is taken in: a save that failed is
-    /// named, or kept in "Not saved", there ([`Slow::forget`]).
+    /// Names what `writer` still holds of a quit that began at `since`, by `name`, while it stands still
+    /// (a long import that goes on names nothing), and takes back what is written by now. To be asked
+    /// each time the quit looks, and before what the writer did is taken in: a save that failed is kept
+    /// in "Not saved" there, or named ([`Slow::lost`]).
     pub fn look(&mut self, writer: &Writer, since: Instant, name: impl Fn(&Path) -> String) {
+        let doing = writer.doing();
+        if self.standing.map(|(at, _)| at) != doing {
+            self.standing = doing.map(|at| (at, Instant::now()));
+        }
         if since.elapsed() < LEAVE_WITHIN {
             return;
         }
@@ -474,10 +496,10 @@ impl Slow {
         let first = named.is_empty() && written.is_empty();
         self.named = named;
         for (_, name) in written {
-            // (Two songs may have one title.)
-            if !self.named.iter().any(|(_, still)| *still == name) {
-                last_run::saved(&name);
-            }
+            self.take_back(&name);
+        }
+        if !self.standing.is_some_and(|(_, since)| since.elapsed() >= Slow::EVERY) {
+            return;
         }
         for path in held {
             if self.named.len() >= Slow::MOST {
@@ -498,6 +520,7 @@ impl Slow {
     /// Waits until `writer` has done everything, naming what it holds meanwhile ([`Slow::look`]);
     /// `meanwhile` is done each time it has looked.
     pub fn drain(&mut self, writer: &Writer, since: Instant, name: impl Fn(&Path) -> String, meanwhile: impl Fn()) {
+        self.look(writer, since, &name);
         loop {
             let left = LEAVE_WITHIN.saturating_sub(since.elapsed());
             let done = writer.drained_within(if left.is_zero() { Slow::EVERY } else { left });
@@ -511,15 +534,52 @@ impl Slow {
         }
     }
 
-    /// A save of `path` failed for good, and what became of it is said by itself: its name isn't taken
-    /// back.
-    pub fn forget(&mut self, path: &Path) {
+    /// What was to be saved in `path` could be saved nowhere: named for the next start, and not taken
+    /// back, but where a later save of it comes through ([`Slow::settled`]).
+    pub fn lost(&mut self, path: &Path, name: &str) {
+        last_run::not_saved(name);
         self.named.retain(|(named, _)| named != path);
+        if !self.lost.iter().any(|(lost, _)| lost == path) {
+            self.lost.push((path.to_path_buf(), name.to_owned()));
+        }
+    }
+
+    /// What was to be saved in `path` is, as it is by now, there or in "Not saved".
+    pub fn settled(&mut self, path: &Path) {
+        if let Some(at) = self.lost.iter().position(|(lost, _)| lost == path) {
+            let (_, name) = self.lost.remove(at);
+            self.take_back(&name);
+        }
+    }
+
+    /// Takes a name back, unless another file has it too: two songs may have one title.
+    fn take_back(&self, name: &str) {
+        if !self.named.iter().chain(&self.lost).any(|(_, still)| still == name) {
+            last_run::saved(name);
+        }
     }
 
     /// The files named.
     pub fn files(&self) -> impl Iterator<Item = &Path> {
         self.named.iter().map(|(path, _)| path.as_path())
+    }
+}
+
+/// The files a quit kept in "Not saved" as their saves failed, or tried to: each with the number of the
+/// last save handed over by then ([`Writer::handed`]), as what the app had then is what was kept.
+#[derive(Default)]
+pub struct KeptFailed(Vec<(PathBuf, u64)>);
+
+impl KeptFailed {
+    /// Whether the save `seq` of `path`, which failed, holds something not kept yet: not one handed over
+    /// before the file was last kept. It is counted as kept now, `handed` being the last number given.
+    pub fn is_new(&mut self, path: &Path, seq: u64, handed: u64) -> bool {
+        match self.0.iter_mut().find(|(kept, _)| kept == path) {
+            Some((_, until)) if seq <= *until => return false,
+            Some((_, until)) => *until = handed,
+            None => self.0.push((path.to_path_buf(), handed)),
+        }
+        true
     }
 }
 
@@ -706,6 +766,7 @@ fn work(shared: &Shared, wake: &dyn Fn(), slow: Option<Duration>) {
             let mut state = shared.lock();
             loop {
                 if let Some(task) = state.queue.pop_front() {
+                    state.taken += 1;
                     state.busy = Some(match &task {
                         Task::Save { save, .. } => Some(save.path.clone()),
                         Task::Job { .. } => None,
@@ -966,8 +1027,7 @@ mod tests {
         slow.look(&writer, Instant::now(), name);
         assert!(slow.files().next().is_none() && named().is_empty(), "not before its limit");
         let since = Instant::now();
-        let looks = std::cell::Cell::new(0);
-        let seen = std::cell::RefCell::new(Vec::new());
+        let seen = std::cell::RefCell::new(Vec::<String>::new());
         std::thread::scope(|scope| {
             let (tell, told) = mpsc::channel::<()>();
             scope.spawn(move || {
@@ -975,11 +1035,13 @@ mod tests {
                 drop(answer);
             });
             slow.drain(&writer, since, name, || {
-                looks.set(looks.get() + 1);
-                if looks.get() == 1 {
+                // (The writer may have begun only after the first look.)
+                if seen.borrow().is_empty() {
                     seen.borrow_mut().extend(named());
                 }
-                let _ = tell.send(());
+                if !seen.borrow().is_empty() {
+                    let _ = tell.send(());
+                }
             });
         });
         assert!(since.elapsed() >= LEAVE_WITHIN);
@@ -989,13 +1051,68 @@ mod tests {
         assert_eq!(std::fs::read(&stuck).unwrap(), b"stuck");
         assert_eq!(std::fs::read(&behind).unwrap(), b"behind");
 
-        // Named, then lost for good: the name stays, though the writer holds it no more.
+        // Named, then lost for good: the name stays, though the writer holds it no more, also when
+        // another file of that name is written; until a later save of the file itself comes through.
         last_run::not_saved("slow-fails");
         slow.named.push((fails.clone(), "slow-fails".to_owned()));
-        slow.forget(&fails);
+        slow.lost(&fails, "slow-fails");
+        slow.named.push((dir.0.join("twin.sppres"), "slow-fails".to_owned()));
         slow.look(&writer, since, name);
+        assert!(slow.files().next().is_none(), "the twin is written");
         assert_eq!(named(), ["slow-fails"]);
-        last_run::saved("slow-fails");
+        slow.settled(&stuck);
+        assert_eq!(named(), ["slow-fails"]);
+        slow.settled(&fails);
+        assert!(named().is_empty());
+
+        // While the writer goes on, nothing is named, however long the quit takes: only once it has stood
+        // still at one file for a moment.
+        let (answer, answers) = mpsc::channel::<()>();
+        let (began, begins) = mpsc::channel::<()>();
+        writer.write(Save::new(stuck, Kind::Song, Guard::Any, move || {
+            let _ = began.send(());
+            let _ = answers.recv();
+            b"stuck".to_vec()
+        }));
+        begins.recv().unwrap();
+        slow.look(&writer, since, name);
+        let going_on = named();
+        std::thread::sleep(Slow::EVERY + Duration::from_millis(100));
+        slow.look(&writer, since, name);
+        let standing = named();
+        drop(answer);
+        writer.drain();
+        slow.look(&writer, since, name);
+        assert_eq!((going_on, standing), (vec![], vec!["slow-stuck".to_owned()]));
+        assert!(named().is_empty());
+    }
+
+    /// In one quit a save fails and what the app has is kept, the file is changed again, and that save
+    /// fails too: the newer change is kept as well. Not one handed over before the file was kept: what
+    /// was kept is newer.
+    #[test]
+    fn a_change_made_after_a_failed_save_was_kept_is_kept_too() {
+        let dir = TempDir::new("kept-failed");
+        let file = dir.0.join("song.sppres");
+        // (A folder is in its way.)
+        std::fs::create_dir(&file).unwrap();
+        let writer = quiet();
+        let fail = || {
+            writer.write(Save::new(file.clone(), Kind::Song, Guard::Any, || b"song".to_vec()));
+            writer.drain();
+            match writer.finished().as_slice() {
+                [Done::Failed { seq, .. }] => *seq,
+                _ => panic!("one save failed"),
+            }
+        };
+        let mut kept = KeptFailed::default();
+        let (first, second) = (fail(), fail());
+        assert!(kept.is_new(&file, first, writer.handed()));
+        assert!(!kept.is_new(&file, second, writer.handed()), "handed over before the file was kept");
+        let third = fail();
+        assert!(kept.is_new(&file, third, writer.handed()), "changed since");
+        assert!(!kept.is_new(&file, third, writer.handed()), "once");
+        assert!(kept.is_new(&dir.0.join("other.sppres"), first, writer.handed()), "each file by itself");
     }
 
     #[test]
