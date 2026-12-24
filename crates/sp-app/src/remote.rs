@@ -307,6 +307,10 @@ pub struct Remote {
     /// ([`bind_address`]). Where it listens is decided each time it is switched on, from this
     /// and what is kept then.
     quiet: bool,
+    /// A box that runs its screens only (`screens_only`). It needs no password to be on: a phone
+    /// joins by the code its TV shows, in the Room role, and until a password is set nobody signs
+    /// in with one (`server::login`), so no page has an admin's rights.
+    room: bool,
     /// The listening option chosen when the current server was switched on.
     here_only: bool,
     /// The responder announcing Remote Control on the network, while it listens there, kept
@@ -456,6 +460,7 @@ impl Remote {
             store,
             engine,
             quiet: quiet(),
+            room: crate::screens_only::on(),
             here_only: false,
             announcer: None,
             running: None,
@@ -504,9 +509,13 @@ impl Remote {
         self.store.as_ref().and_then(|store| store.lock().ok().map(|store| store.saved.clone()))
     }
 
-    /// Whether it was left switched on (to switch on again when the app opens).
+    /// Whether to switch it on as the app opens: it was left switched on, or this is a room box
+    /// ([`Remote::room`]) where nobody has chosen yet, whose TV is to show the code to join by with
+    /// nothing set up. Switched off there, it stays off. (Never by itself in a quiet test copy.)
     pub fn wanted_on(&self) -> bool {
-        self.saved().is_some_and(|saved| saved.on && saved.password.is_some())
+        let never_kept = || self.store.as_ref().is_some_and(|store| store.lock().is_ok_and(|store| store.never_kept()));
+        self.saved().is_some_and(|saved| saved.on && (saved.password.is_some() || self.room))
+            || (self.room && !self.quiet && never_kept())
     }
 
     pub fn is_on(&self) -> bool {
@@ -697,7 +706,7 @@ impl Remote {
             let saved = &store.saved;
             (saved.port, saved.this_computer_only, saved.password.is_some(), store.folder().to_owned())
         };
-        if !has_password {
+        if !has_password && !self.room {
             return Err(t("remote.password.first", "Set a password first.").to_owned());
         }
         // A server switched off a moment ago is let finish letting its port go.
@@ -2576,7 +2585,8 @@ impl crate::App {
     /// Does what Settings › Remote Control asked, keeps its pane up to date while it shows,
     /// publishes the state for pages and draws the slides they asked for. Says when to look again.
     pub(crate) fn tick_remote(&mut self) -> Option<Instant> {
-        // Left on when the app last closed: on again, once the window is there.
+        // Left on when the app last closed (or a room box's first start): on, once the window is
+        // there.
         if !self.remote_started && self.running.is_some() {
             self.remote_started = true;
             if self.remote.wanted_on()
@@ -3056,6 +3066,38 @@ mod tests {
         let reply = reply_for_page(Reply::with("Made /Users/pat/a.txt", serde_json::json!(["/private/tmp/b.png"])));
         assert_eq!(reply.text, "Made a.txt");
         assert_eq!(reply.data, serde_json::json!(["b.png"]));
+    }
+
+    #[test]
+    fn a_room_box_switches_on_at_its_first_start_and_needs_no_password() {
+        let folder = crate::test_folder::folder().join(format!("sp-remote-first-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let open = |room: bool| {
+            let store = auth::Store::open(&folder);
+            let mut remote = Remote::with_store(Some(Arc::new(Mutex::new(store))), crate::showstate::Engine::new());
+            // (Asked as a person's copy is; quiet again before anything listens.)
+            (remote.quiet, remote.room) = (false, room);
+            remote
+        };
+        assert!(!open(false).wanted_on(), "an ordinary copy waits to be switched on");
+        let mut ordinary = open(false);
+        ordinary.quiet = true;
+        assert!(ordinary.switch(true, unreachable_bridge).is_err(), "and for a password");
+        assert!(open(true).wanted_on(), "a room box doesn't");
+        let mut quiet = open(true);
+        quiet.quiet = true;
+        assert!(!quiet.wanted_on(), "a test copy never by itself");
+        // On with no password, and so at the next start; an ordinary copy with this folder isn't.
+        let mut room = quiet;
+        room.store.as_ref().expect("a store").lock().expect("free").saved.port = 0;
+        room.switch(true, unreachable_bridge).expect("switched on");
+        assert!(room.is_on() && !room.has_password());
+        assert!(open(true).wanted_on() && !open(false).wanted_on());
+        // Switched off by somebody: it stays off.
+        room.switch(false, unreachable_bridge).expect("switched off");
+        assert!(!open(true).wanted_on());
+        drop(room);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

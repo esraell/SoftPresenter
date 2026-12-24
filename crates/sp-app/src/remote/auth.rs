@@ -299,6 +299,13 @@ impl Store {
         store
     }
 
+    /// Whether nothing was ever kept here: no password set, and Remote Control never switched on
+    /// or off. A file there that can't be read, or asked after, counts as kept.
+    pub fn never_kept(&self) -> bool {
+        std::fs::symlink_metadata(self.folder.join("settings.json"))
+            .is_err_and(|problem| problem.kind() == std::io::ErrorKind::NotFound)
+    }
+
     /// Forgets the devices not seen for [`FORGET_UNUSED_AFTER`] (a room phone for
     /// [`ROOM_FORGET_UNUSED_AFTER`]); the ids of those that were (their pages are for the
     /// caller to close).
