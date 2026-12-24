@@ -145,7 +145,9 @@ impl Bringing {
         }
         self.told = look.told_beside_the_list();
         (self.opened, self.look, self.whole) = (Some(opened), look, true);
-        self.list = Choosing { query: std::mem::take(&mut self.list.query), ..Choosing::default() };
+        let query = std::mem::take(&mut self.list.query);
+        self.list = Choosing::default();
+        self.list.query = query;
         (self.words, self.seen) = (None, None);
         self.tells |= self.answer == Some(true);
     }
