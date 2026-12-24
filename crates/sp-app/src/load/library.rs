@@ -22,13 +22,21 @@ struct Reader {
     read_each: ReadEach,
     /// The folders in it that are the library, when the rest of it isn't; none when all of it is.
     own: &'static [&'static str],
+    /// The file its playlists are in, as it is said; empty when that is the library itself.
+    lists: &'static str,
 }
 
 const READERS: &[Reader] = &[
-    Reader { folder: false, is_one: song_pair::is_library, read_each: song_pair::read_each, own: &[] },
-    Reader { folder: true, is_one: pro_library::is_one, read_each: pro_library::read_each, own: pro_library::OWN },
+    Reader { folder: false, is_one: song_pair::is_library, read_each: song_pair::read_each, own: &[], lists: "" },
+    Reader {
+        folder: true,
+        is_one: pro_library::is_one,
+        read_each: pro_library::read_each,
+        own: pro_library::OWN,
+        lists: pro_library::LISTS_FILE,
+    },
     #[cfg(test)]
-    Reader { folder: true, is_one: made_up::is_one, read_each: made_up::read_each, own: &[] },
+    Reader { folder: true, is_one: made_up::is_one, read_each: made_up::read_each, own: &[], lists: "" },
 ];
 
 /// True for a folder that is one library as a whole, so the files in it aren't songs by
@@ -41,6 +49,14 @@ pub fn is_folder(folder: &Path) -> bool {
 /// The folders in this one ([`is_folder`]) that are the library, by name; none when all of it is.
 pub fn own_folders(folder: &Path) -> &'static [&'static str] {
     READERS.iter().find(|reader| reader.folder && (reader.is_one)(folder)).map_or(&[], |reader| reader.own)
+}
+
+/// The file a library's playlists are in, for what is said of them.
+pub fn lists_file(path: &Path) -> String {
+    match READERS.iter().find(|reader| (reader.is_one)(path)).map(|reader| reader.lists) {
+        Some(file) if !file.is_empty() => file.to_owned(),
+        _ => file_name(path),
+    }
 }
 
 /// The song documents of a library that keeps each song in one, so the import reads them with what

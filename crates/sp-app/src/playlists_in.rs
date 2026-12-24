@@ -127,6 +127,31 @@ pub struct CameList {
     pub kept: Vec<String>,
 }
 
+/// What a playlist found holds in memory, in bytes.
+pub fn held(found: &Found) -> usize {
+    let list = &*found.list;
+    let names = |names: &[String]| names.iter().map(|name| size_of::<String>() + name.capacity()).sum::<usize>();
+    let items = list.items.iter().map(|item| match item {
+        CarriedItem::Song { key, title, arrangement } => {
+            key.capacity() + title.capacity() + arrangement.as_ref().map_or(0, String::capacity)
+        }
+        CarriedItem::Heading(name) | CarriedItem::Passage(name) | CarriedItem::Other(name) => name.capacity(),
+        CarriedItem::Media(file) => {
+            let other = file.other.as_ref().map_or(0, |other| other.as_os_str().len());
+            file.name.capacity() + file.path.as_os_str().len() + other
+        }
+    });
+    size_of::<Found>()
+        + size_of::<CarriedPlaylist>()
+        + list.id.capacity()
+        + list.name.capacity()
+        + names(&list.folders)
+        + names(&list.by_name)
+        + list.items.capacity() * size_of::<CarriedItem>()
+        + items.sum::<usize>()
+        + found.new.capacity() * size_of::<u64>()
+}
+
 /// A playlist of the app made of one that was found, and what the report says of it. `key` is its
 /// mark; `song` gives a song as an item of the app by its key there.
 pub fn made(list: &CarriedPlaylist, key: String, song: impl Fn(&str) -> Option<Item>) -> (Service, CameList) {
