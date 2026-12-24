@@ -185,7 +185,8 @@ impl crate::App {
         Ok(Reply::with(text, serde_json::json!(data)))
     }
 
-    /// The theme version a playlist item is set to be shown in, if any.
+    /// The theme version a playlist item is set to be shown in, if any; one no theme has now is the
+    /// usual look.
     fn item_version(&self, number: usize, list: Option<&str>) -> Option<sp_model::Uuid> {
         let list = self.playlist_at_for_cli(list).ok()?;
         let state = &self.running.as_ref()?.home_state;
@@ -193,6 +194,7 @@ impl crate::App {
             crate::service::Item::Song { show_with: Some(with), .. } => Some(with.version),
             _ => None,
         }
+        .filter(|set| state.versions.iter().any(|version| version.id == *set))
     }
 
     /// The slides of the song a name, number or id stands for, or of the song shown in the

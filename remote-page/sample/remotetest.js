@@ -33,6 +33,42 @@
     click('tab:Stage'); ok('a tab whose state isn’t sent yet says so, and shows nothing of the sample', /next step/.test(q('#tabbody').textContent) && !q('#tabbody [data-a^="stageLay:"]')); click('tab:Timers');
     ok('nothing half-drawn', seams(document.body).length === 0);
   });
+  // A passage's slides change in number when the theme does, or when its split comes late: they are read again, and a tap says
+  // what it was counted in, so the app never answers it with another verse.
+  await run('A passage split another way', async () => {
+    const P = REMOTE.parts.playlist, uid = '0a0a0a0a-0000-4000-8000-0000000000e8', num = P.items.length + 1, sock = REMOTE.socket, sent = [];
+    const items = [...P.items, { item: num, uid, kind: 'passage', title: 'Esther 8:9-10', text: 'Esther 8:9-10', missing: false }];
+    let parts = 1, still = 1;
+    const take = parts => remoteTake({ type: 'change', version: REMOTE.version + 1, parts });
+    // the app's own version and the one each part changed at, which this page may not have heard of yet: a go naming a part changed since is refused
+    const app = { playlist: 0, passages: 0 }, moves = part => { app[part] = REMOTE.version + 1; };
+    const refused = m => ((m.expect || {}).parts || []).filter(part => !(part in app) || app[part] > m.expect.version);
+    sock.send = text => { const m = JSON.parse(text), a = m.args || []; sent.push(m);
+      if (a[0] === 'go' && a[2] === uid) { const moved = refused(m); m.passed = !moved.length; return sock.emit(JSON.stringify({ type: 'reply', id: m.id, reply: moved.length ? { ok: false, text: 'That changed since this page last showed it. Look again, then try.', data: { moved } } : { ok: true, text: '' } })); }
+      if (a[0] === 'slides' && a[1] === 'item' && +a[2] === num && still) { still--; return sock.emit(JSON.stringify({ type: 'reply', id: m.id, reply: { ok: false, text: 'The slides of Esther 8:9-10 are still being made; try again in a moment.' } })); }
+      if (a[0] === 'slides' && a[1] === 'item' && +a[2] === num) return sock.emit(JSON.stringify({ type: 'reply', id: m.id, reply: { ok: true, text: '', data: [...Array(parts).fill('Esther 8:9'), 'Esther 8:10'].map((group, n) => ({ slide: n + 1, group, words: `${group}, part ${n + 1}` })) } }));
+      return FixtureSocket.prototype.send.call(sock, text); };
+    const deck = () => deckByKey('ru' + uid), tap = async (key, n) => { const at = sent.length; go(key, n); await wait(5); return sent.slice(at).find(m => m.args[0] === 'go'); };
+    try {
+      take({ playlist: { ...P, items }, passages: { split: 3 } });
+      ok('its slides are read, asked for again while the app is still splitting it', await until(() => deck() && deck().slides.length === 2) && still === 0);
+      const old = await tap('ru' + uid, 1);
+      ok('a tap on verse 10 is a go for slide 2, and says which state of the passages it was counted in', old && old.args.join(' ') === `go --aim ${uid} 2` && !!old.expect && old.expect.version === REMOTE.version && old.expect.epoch === REMOTE.epoch && old.expect.parts.join() === 'passages');
+      ok('and goes through', old && old.passed);
+      // a song is up and verse 9 is tapped, and before the page hears of it verse 10; Clear, then a verse; another item put up by somebody else
+      moves('playlist'); const quick = [await tap('ru' + uid, 0), await tap('ru' + uid, 1)];
+      ok('two quick taps both go through, whatever else is on screen by then', quick.every(m => m && m.passed));
+      take({ playlist: { ...P, items, live_item: num } }); ok('another item on screen leaves its slides as they are', deck().slides.length === 2);
+      take({ playlist: { ...P, items, live_item: null } }); ok('and so does Clear', deck().slides.length === 2);
+      moves('passages'); const late = await tap('ru' + uid, 1); ok('a tap just after a new split, not yet heard of, is refused', late && !late.passed);
+      parts = 3; take({ passages: { split: 4 } });
+      ok('split another way, the old slides are gone at once', deck().slides.length !== 2);
+      ok('and are read again', await until(() => deck().slides.length === 4));
+      const now = await tap('ru' + uid, 3); ok('verse 10 is slide 4 now', now && now.args.join(' ') === `go --aim ${uid} 4` && now.passed && now.expect.version > old.expect.version);
+      const song = await tap(HK(), 0); ok('a song’s slide is asked for as ever', song && !song.expect);
+    } finally { delete sock.send; remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { playlist: P, passages: null, live: REMOTE.parts.live } }); state.openItem = HK(); render(); await wait(60); }
+  });
+
   await run('The sample’s other answers', async () => {
     const at = n => REMOTE.slides.get(playlist().items[n - 1].song);
     ok('Morning Hills has slides of its own', await until(() => !!at(3)) && at(3).slides.length === 4);
@@ -138,8 +174,10 @@
     ok('a song from All Songs shows its slides, read by its id', await until(() => byId(DOC.songs, hb.id) && byId(DOC.songs, hb.id).loaded) && sentSince(i).includes(`slides ${hb.appId}`));
     await wait(120); i = REMOTE.sent.length; click(`[data-a="go:lib-${hb.id},1"]`);
     ok('and a click on one goes up by the song’s id', sentSince(i).includes(`go ${hb.appId} 2`));
-    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { library: { songs: 3, rev: '4-1', libraries: [{ name: 'Hymns, old', songs: 3, missing: 1 }] } } });
-    const lib = DOC.libraries.find(l => l.name === 'Hymns, old'); i = REMOTE.sent.length; click(`src:lib,${lib.id}`); await until(() => !!REMOTE.libs['Hymns, old']);
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { library: { songs: 3, rev: '4-1', libraries: [{ name: 'Hymns, old', songs: 3, missing: 1 }, { name: 'Not told' }] } } });
+    const lib = DOC.libraries.find(l => l.name === 'Hymns, old'), libCount = name => { const row = all('.sh-src.lib').find(e => e.querySelector('.t').textContent === name); return row && ((row.querySelector('.meta') || {}).textContent || ''); };
+    ok('a library not opened yet has the number of songs it lists, and none at all while that isn’t known', await until(() => libCount('Hymns, old') === '2') && libCount('Not told') === '');
+    i = REMOTE.sent.length; click(`src:lib,${lib.id}`); await until(() => !!REMOTE.libs['Hymns, old']);
     ok('a library of its own opens with its songs, each by its id, leaving out one that can’t be found', sentSince(i).includes('library Hymns, old') && librarySongs().map(s => s.title).join('|') === 'Harbour Lights|Morning Hills');
     click(`src:pl,${frontPl().id}`);
     remoteTake({ type: 'change', version: v + 3, parts: { screens: { ...REMOTE.parts.screens, screens: [...REMOTE.parts.screens.screens, { name: 'Stage TV', kind: 'stage', shown: true, tone: 'good', doing: 'In a window' }] } } });
@@ -580,13 +618,20 @@
     const rows = all('#phLive .ph-layers .layer').filter(e => e.getClientRects().length), box = q('#phLive .ph-layers');
     ok('there are three of them, each as wide as the column', rows.length === 3 && !!box && rows.every(r => r.getBoundingClientRect().width > box.getBoundingClientRect().width - 2));
     ok('each says Clear on its key, as the Messages row does', rows.length === 3 && rows.every(r => { const k = r.querySelector('.ph-act'); return !!k && k.textContent.trim() === 'Clear'; }));
+    const spoken = keys => keys.map(k => (k.getAttribute('aria-labelledby') || '').split(' ').map(id => ((id && document.getElementById(id)) || {}).textContent || '').join(' ')).join();      // what a screen reader calls each key
+    ok('and is called by its row’s name too, for a screen reader', spoken(rows.map(r => r.querySelector('.ph-act'))) === 'Clear Slide,Clear Media,Clear Announcements');
+    { const had = [state.message, state.propsOn, state.audio.playing]; state.message = state.message || 'one'; state.propsOn = ['one']; state.audio.playing = true; phLiveDraw();
+      const said = spoken(all('#phLive .ph-clr')); [state.message, state.propsOn, state.audio.playing] = had; phLiveDraw();
+      ok('and so are the Clear keys of Messages, Props and Audio while they are on', said === 'Clear Messages,Clear Props,Clear Audio'); }
     const off = rows.filter(r => !r.classList.contains('on')), lit = rows.find(r => r.classList.contains('on'));
-    ok('one with nothing on screen is dimmed, and can still be tapped', off.length > 0 && off.every(r => !r.disabled && +getComputedStyle(r.querySelector('.ph-act')).opacity < 1));
+    ok('one with nothing on screen is dimmed, and can still be tapped', off.length > 0 && off.every(r => { const k = r.querySelector('.ph-act'); return !k.disabled && !!k.dataset.a && +getComputedStyle(k).opacity < 1; }));
     const light = c => { const [r, g, b] = (c.match(/[\d.]+/g) || []).map(Number); return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255; };      // rough, enough to tell bright from grey
     ok('and its name is still easy to read', off.every(r => { const nm = r.querySelector('.nm'), st = getComputedStyle(nm); return +getComputedStyle(r).opacity === 1 && +st.opacity === 1 && light(st.color) > 0.6; }));
-    ok('every row is at least 44 px high', rows.every(r => r.getBoundingClientRect().height >= 44));
-    if (lit) { const k = lit.dataset.a.split(':')[1], j = REMOTE.sent.length; click(lit); await wait(60);
-      ok('a lit row’s tap sends the same clear as before', REMOTE.sent.slice(j).some(a => a[0] === 'clear' && a[1] === k)); }
+    ok('every row is at least 44 px high', rows.every(r => r.getBoundingClientRect().height >= 44 && r.querySelector('.ph-act').getBoundingClientRect().height >= 44));
+    if (lit) { const key = lit.querySelector('.ph-act'), k = (key.dataset.a || '').split(':')[1], i = REMOTE.sent.length; click(lit.querySelector('.nm')); click(lit); await wait(60);
+      ok('a tap on a lit row’s name, or beside its key, clears nothing', REMOTE.sent.length === i);
+      const j = REMOTE.sent.length; click(key); await wait(60);
+      ok('its Clear key sends the same clear as before', REMOTE.sent.slice(j).some(a => a[0] === 'clear' && a[1] === k)); }
     else ok('the sample has something on screen', false);
     click('phTab:remote'); await wait(30);
   });

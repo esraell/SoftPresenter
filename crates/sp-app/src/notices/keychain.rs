@@ -100,7 +100,7 @@ impl Notices {
                 return false;
             }
         } else if fresh && !names.is_empty() {
-            self.push_entry(Kind::Warning, denied_words(&names), None, Vec::new(), false);
+            self.push_entry(Kind::Warning, denied_words(&names), None, Vec::new(), false, None);
             self.list[0].names = names;
         } else {
             return false;

@@ -528,7 +528,9 @@ impl crate::App {
         let now = say_in(reply.clone(), help);
         if let Some(job) = help.looks.last.filter(|_| help.looking) {
             help.looks.replies.push((job, reply));
-            self.bringing.reply_due = Some(crate::bringing::Due { job, page_waits: true, late: now.clone() });
+            // As the app quits, the tile is made all the same.
+            let (late, at_quit) = (now.clone(), now.clone());
+            self.bringing.reply_due = Some(crate::bringing::Due { job, page_waits: true, late, at_quit });
         }
         now
     }

@@ -579,6 +579,8 @@ computer's alone anywhere else.
 | `songs report` | `songs report` | Song use totals for inclusive dates. | Computer, Control, Room, Assistants | Nothing |
 | `songs find` | `songs find` | Look for songbooks, libraries and song files on this computer; nothing comes in. | Computer | Nothing |
 | `songs find` | `songs find --import 1 2` | Bring in the new songs of those found, each into a library of its name. | Computer | Adds something new |
+| `songs find` | `songs find --report` | What the last import of songs found brought, what to look at and what stayed behind. | Computer | Nothing |
+| `songs find` | `songs find --undo` | Take that import back: the songs nobody changed or used since. | Computer | Deletes, or takes out of a list |
 | `song reload` | `song reload "Amazing Grace"` | Read a song again from its file, if changed outside the app. | Computer, Control, Room | Something kept |
 | `song reload` | `song reload` | Read every song again from its file, and the songs put in the Songs folder. | Computer | Something kept |
 | `song keep` | `song keep "Amazing Grace"` | Save SoftPresenter's version over a file changed outside it. | Computer, Control, Room | Something kept; nothing takes it back |

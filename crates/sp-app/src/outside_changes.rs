@@ -289,6 +289,7 @@ impl App {
         found: Option<Stamp>,
     ) -> Taken {
         let own = self.keep_as_the_churchs_own(at, &mut song);
+        let left_out = self.hold_opened_song(at, path, &mut song);
         let Some(have) = self.show.presentations().get(at) else { return Taken::Settled };
         // Only its time changed, or it was given the change the app has too.
         if **have == song && !own {
@@ -303,6 +304,7 @@ impl App {
         }
         self.stamps.note_as(path, found);
         let title = self.take_version(at, Arc::new(song), path.to_path_buf());
+        self.tell_left_out(&title, &left_out);
         if own {
             self.unsaved.push(at);
             self.unsaved_since.get_or_insert_with(Instant::now);

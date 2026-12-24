@@ -507,6 +507,9 @@ struct DeviceShared {
     family_index: u32,
     queue_index: u32,
     raw_queue: vk::Queue,
+    /// SoftPresenter: held for each call that has the queue to itself. Vulkan asks for that of a
+    /// submit, a present, and a wait for the queue or the device to come idle alike.
+    queue_order: Mutex<()>,
     instance: Arc<InstanceShared>,
     physical_device: vk::PhysicalDevice,
     enabled_extensions: Vec<&'static CStr>,
@@ -1487,6 +1490,7 @@ impl crate::Queue for Queue {
         );
 
         profiling::scope!("vkQueueSubmit");
+        let _alone = self.device.queue_order.lock();
         unsafe {
             self.device
                 .raw
@@ -1511,6 +1515,7 @@ impl crate::Queue for Queue {
     }
 
     unsafe fn wait_for_idle(&self) -> Result<(), crate::DeviceError> {
+        let _alone = self.device.queue_order.lock();
         unsafe { self.device.raw.queue_wait_idle(self.raw) }
             .map_err(map_host_device_oom_and_lost_err)
     }

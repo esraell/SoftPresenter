@@ -53,6 +53,14 @@ pub enum Reason {
     /// A table with more columns than any.
     TooManyColumns,
 
+    // A song library in tables of the older kind (`song_database::older`).
+    /// It isn't a table of the kind an older song library is.
+    NotOlderLibrary,
+    /// An older song library cut short or damaged.
+    OlderDamaged,
+    /// An older song library kept with a password.
+    Password,
+
     // SoftProjector's songbooks.
     /// A songbook saved as XML.
     XmlSongbook,
@@ -66,8 +74,12 @@ pub enum Reason {
     // Song documents (`.pro`).
     /// Larger than a song document is.
     DocumentTooLarge,
+    /// The file of playlists is larger, or holds more, than any there is.
+    PlaylistsTooLarge,
     /// Damaged, or not a song document.
     DocumentDamaged,
+    /// Playlists kept in a newer form than the one read, by a later version of their program.
+    NewerPlaylists,
     /// No slides in it.
     NoSlides,
     /// Neither words nor pictures in it.
@@ -142,12 +154,19 @@ impl fmt::Display for Reason {
             Reason::ComputedColumns => "it has computed columns, which aren't read",
             Reason::UnclearTable => "how it was made isn't a statement SoftPresenter can follow",
             Reason::TooManyColumns => "it has more columns than any table",
+            Reason::NotOlderLibrary => "it isn't a song library SoftPresenter can read",
+            Reason::OlderDamaged => "the library is damaged or cut short",
+            Reason::Password => "it is protected with a password",
             Reason::XmlSongbook => "it is a songbook saved as XML, which SoftPresenter doesn't read yet",
             Reason::TextTooLarge => "it is larger than any songbook",
             Reason::TooManySongs => "it has more songs than any songbook",
             Reason::SongTooLong => "one of its songs is too long to be a song",
             Reason::DocumentTooLarge => "the file is too large to be a song",
+            Reason::PlaylistsTooLarge => "the file is too large to be playlists",
             Reason::DocumentDamaged => "the file is damaged or isn't a song document",
+            Reason::NewerPlaylists => {
+                "it was saved by a newer version of its program, whose playlists SoftPresenter can't read yet"
+            }
             Reason::NoSlides => "it has no slides in it, or isn't a song document",
             Reason::NoWordsOrPictures => "it has no words or pictures in it, or isn't a song document",
             Reason::OnlyPictures => "it has pictures or videos but no words, and those don't come across yet",
@@ -241,12 +260,17 @@ pub fn one_of_each() -> Vec<Reason> {
         Reason::ComputedColumns,
         Reason::UnclearTable,
         Reason::TooManyColumns,
+        Reason::NotOlderLibrary,
+        Reason::OlderDamaged,
+        Reason::Password,
         Reason::XmlSongbook,
         Reason::TextTooLarge,
         Reason::TooManySongs,
         Reason::SongTooLong,
         Reason::DocumentTooLarge,
+        Reason::PlaylistsTooLarge,
         Reason::DocumentDamaged,
+        Reason::NewerPlaylists,
         Reason::NoSlides,
         Reason::NoWordsOrPictures,
         Reason::OnlyPictures,
@@ -280,12 +304,17 @@ pub fn one_of_each() -> Vec<Reason> {
             | Reason::ComputedColumns
             | Reason::UnclearTable
             | Reason::TooManyColumns
+            | Reason::NotOlderLibrary
+            | Reason::OlderDamaged
+            | Reason::Password
             | Reason::XmlSongbook
             | Reason::TextTooLarge
             | Reason::TooManySongs
             | Reason::SongTooLong
             | Reason::DocumentTooLarge
+            | Reason::PlaylistsTooLarge
             | Reason::DocumentDamaged
+            | Reason::NewerPlaylists
             | Reason::NoSlides
             | Reason::NoWordsOrPictures
             | Reason::OnlyPictures
@@ -333,8 +362,16 @@ mod tests {
                 other => format!("reason {:?}", std::mem::discriminant(other)),
             })
             .collect();
-        // 34 kinds of reason besides Damaged, and 17 kinds of damage.
-        assert_eq!(kinds.len(), 34 + 17, "{all:#?}");
+        // As many as the two enums have (Damaged counts by its kinds).
+        let source = include_str!("reason.rs");
+        let of = |start: &str| {
+            let (_, after) = source.split_once(start).unwrap();
+            let inside = after.lines().skip(1).take_while(|line| *line != "}");
+            inside
+                .filter(|line| line.strip_prefix("    ").is_some_and(|line| line.starts_with(char::is_uppercase)))
+                .count()
+        };
+        assert_eq!(kinds.len(), of("pub enum Reason {") - 1 + of("pub enum Damage {"), "{all:#?}");
         assert!(all.iter().all(|reason| !reason.to_string().is_empty()));
     }
 }

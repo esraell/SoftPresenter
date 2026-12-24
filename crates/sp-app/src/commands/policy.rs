@@ -366,7 +366,7 @@ fn at_computer(spec: &Spec, words: &[String]) -> Why {
         "value.add" | "value.edit" | "value.remove" => at(At::LiveValues),
         "songbook.remove" => at(At::RemoveSongs),
         "songbook.install" => at(At::DownloadSongs),
-        "songs.find" | "songs.find-import" => at(At::FindSongs),
+        "songs.find" | "songs.find-import" | "songs.find-report" | "songs.find-undo" => at(At::FindSongs),
         "song.import" | "song.import-into" | "song.import-pack" | "song.import-pptx" => at(At::ImportSongs),
         "song.export" => at(At::ExportPack),
         "media.add" => at(At::AddMedia),
@@ -589,8 +589,9 @@ mod tests {
 # Not here, as it isn't told by the words: a redo, refused to who may not send what it does again;
 # a box its main computer drives, where phones and paired programs only watch; the picture's mute
 # with NDI on screen; media on the screens, not deleted by a room phone; a theme an audience screen
-# draws with as its own; what an operator has open in an editor. Other shapes than the examples'
-# may be refused.
+# draws with as its own; what an operator has open in an editor; the sound desk's Main LR, outputs
+# and groups, which the mixer itself refuses to all but the computer, whatever the row says. Other
+# shapes than the examples' may be refused.
 #
 ";
 

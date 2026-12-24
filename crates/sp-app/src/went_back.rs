@@ -30,12 +30,13 @@ pub const COPIED_TO: &str = "Settings from SoftPresenter";
 
 /// The settings files copied: the preferences, those read whole (`whole_file.rs`), and the
 /// AI assistants', AirPlay's and Canva Sync's (none of them holds a secret).
-const SETTINGS: [&str; 16] = [
+const SETTINGS: [&str; 17] = [
     "preferences.json",
     "screens.json",
     "services.json",
     "libraries.json",
     "media.json",
+    "media-scaling.json",
     "audio.json",
     "macros.json",
     "timers.json",

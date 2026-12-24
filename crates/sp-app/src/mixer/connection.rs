@@ -63,6 +63,8 @@ pub struct Connection {
     file: Option<PathBuf>,
     /// This computer, by which what is switched on here is kept (`gear::here`).
     computer: Option<String>,
+    /// Why the settings as they are now aren't on the disk, while they aren't.
+    pub unsaved: here::Unsaved,
     /// The settings file, if it was there and couldn't be read: for the notices, once.
     pub unread: Option<crate::whole_file::Unread>,
     pub settings: Settings,
@@ -121,6 +123,7 @@ impl Connection {
         Connection {
             file,
             computer,
+            unsaved: here::Unsaved::default(),
             unread,
             settings,
             status: Status::Off,
@@ -231,12 +234,11 @@ impl Connection {
         self.save();
     }
 
-    /// Keeps the settings. A problem saving is said in the log; that the file is not to be saved
-    /// over (`whole_file::refuses`) in the notices too.
+    /// Keeps the settings. A problem saving is said in the notices, and in the reply of the command
+    /// that changed them ([`Connection::unsaved`]).
     pub fn save(&mut self) {
-        if let Err(problem) = store::save(self.file.as_deref(), &self.settings, self.computer.as_deref()) {
-            crate::applog::problem("mixer", &problem);
-        }
+        let saved = store::save(self.file.as_deref(), &self.settings, self.computer.as_deref());
+        self.unsaved.note("mixer", self.file.as_deref(), saved);
     }
 
     /// Whether SoftPresenter holds the desk's connection and has read it.

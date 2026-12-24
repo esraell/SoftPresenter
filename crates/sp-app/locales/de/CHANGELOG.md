@@ -4,35 +4,6 @@ Aus CHANGELOG.md übersetzt, Version für Version. Noch nicht von einem Muttersp
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native German speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in German when this file has it, and in English otherwise. See docs/translating.md.
 
-## Unreleased
-
-SoftPresenter prüft ein Video jetzt schon beim Hinzufügen und sagt sofort, wenn dieser Computer es nicht abspielen kann, und warum. Auf einem Mac laufen jetzt manche MP4- und MOV-Videos, die schwarz blieben. Sehr große Bilder werden abgelehnt, mit einer Größe, die funktioniert.
-
-### Better
-
-- **Videos werden beim Hinzufügen geprüft.** Kann dieser Computer eines nicht abspielen, nennt eine Meldung es, mit dem Grund und dem, was hilft, und auf seiner Kachel in der Mediathek steht „Läuft hier nicht“. Die Datei und ihr Platz in deinen Listen bleiben, denn ein anderer Computer kann sie vielleicht abspielen. Ist ein Video vielleicht zu viel für den Computer, steht dort „Kann ruckeln“, und kann der Ton nicht abgespielt werden, „Hier ohne Ton“. Beide lassen sich trotzdem zeigen.
-- **Ein Video, mit dem der Computer nicht mitkommt.** Ruckelt ein Video auf den Bildschirmen, weil der Computer dafür zu langsam ist, nennt eine Meldung es und sagt, was hilft, zum Beispiel es in 1080p zu speichern.
-- **Viele Bilder auf einmal hinzufügen.** Sie werden im Hintergrund gelesen, sodass das Fenster und „Weiter“ nicht mehr darauf warten.
-- **Keine Tonausgabe.** Hat der Computer keine, zum Beispiel weil der Fernseher oder das Mischpult aus ist, sagt das eine Meldung. Audio wartet an seiner Stelle und geht weiter, sobald es eine gibt.
-
-### Fixed
-
-- **Videos, die auf einem Mac schwarz blieben.** Der Player des Macs kann manche MP4- und MOV-Videos nicht decodieren. Die Bildschirme blieben schwarz, und nichts sagte, warum. SoftPresenter spielt diese Videos jetzt mit dem FFmpeg ab, das es mitbringt. Auf einem Intel-iMac mit macOS 12 waren das VP9 und 4:2:2-H.264 in einer MP4, HEVC in einer als „hev1“ gekennzeichneten MP4 sowie DNxHR und FFV1 in einer MOV.
-- **Grünes 10-Bit-H.264 auf einem Intel-Mac.** Auf demselben iMac, der einen Grafikchip von AMD hat, wurden 10-Bit-H.264-Videos größtenteils grün. Jetzt haben sie ihre richtigen Farben.
-- **Videos, die auf einem Mac ohne Ton liefen.** MP4-Videos mit MP3-, MP2- oder DTS-Ton sowie MP4- und MOV-Videos mit Vorbis-Ton laufen jetzt mit ihrem Ton.
-- **Hochkant gefilmte Videos.** Ein auf dem Handy hochkant gefilmtes Video, oder eines, dessen Pixel nicht quadratisch sind, wird nicht mehr verzerrt, wenn FFmpeg es abspielt, wie unter Windows und Linux.
-- **Videos holen ihren Ton wieder ein.** Ist ein Computer für ein Video, das FFmpeg abspielt, zu langsam, werden die Bilder wieder an den Ton herangeholt, statt auf Dauer immer weiter zurückzubleiben. Ruckeln kann es trotzdem, und die Bilder können einige Sekunden zurückliegen.
-- **Videos auf Intel-Macs.** Ein 1080p-Video mit 60 Bildern pro Sekunde verliert viel weniger Bilder, während das Fenster von SoftPresenter seine Vorschau zeigt. Auf einem iMac von 2015 ging vorher etwa die Hälfte verloren und jetzt etwa 1 von 100, je eine Minute lang gemessen.
-- **Der Ton folgt der Ausgabe des Computers.** Musik, NDI-Ton und mit FFmpeg abgespielte Videos wechseln zur neuen Tonausgabe, wenn du sie änderst oder erst nach dem Start von SoftPresenter einschaltest. Ohne Ausgabe laufen diese Videos stumm weiter.
-- **NDI-Ton nach einer Pause der Tonausgabe.** Setzt die Tonausgabe des Computers kurz aus und läuft von selbst weiter, passt der Ton einer NDI-Quelle wieder zu ihrem Bild.
-- **Sehr große Bilder.** Ein Bild, das für diesen Computer zu groß ist, wird abgelehnt, und eine Meldung sagt, warum und welche Größe funktioniert.
-- **Ein Bild, das gleich nach dem Hinzufügen gezeigt wird.** Die Bildschirme behalten, was sie zeigen, bis das Bild gelesen ist. Kann es nicht gelesen werden oder ist es nach 10 Sekunden nicht da, sagt das eine Meldung. „Weiter“ und „Zurück“ gehen inzwischen daran vorbei.
-- **Beschädigte Bilder in einem Liederpaket.** Eine Meldung nennt die Bilder, die mit den Liedern kamen und nicht gelesen werden können. Sie bleiben in der Mediathek, markiert, mit „Suchen…“, um eine andere Datei zu wählen.
-- **Änderungen außerhalb von SoftPresenter.** Ein Lied oder Design, das ein anderes Programm gleich nach dem Speichern durch SoftPresenter geändert hat und das genauso lang ist wie vorher, wird jetzt bemerkt. Bisher konnte SoftPresenter es überschreiben.
-- **Lange Meldungen.** Die geöffnete Liste der Meldungen wird für eine längere Meldung größer, statt sie abzuschneiden.
-- **`sp reports off` und `sp reports on`.** Sie antworten nicht mehr „try again“ (noch einmal versuchen), wenn die Wahl gespeichert wurde. Beim Ausschalten der Berichte steht nicht mehr da, dass nichts gesendet wurde, denn einer konnte schon weg sein.
-- **Was ein Hintergrundauftrag sagt.** Eine Seite der Fernsteuerung oder ein KI-Assistent, der einen Auftrag nicht gestartet hat, erfährt nur, ob er fertig ist und ob er geklappt hat. `job N` nennt ihm keine Dateien oder Ordner mehr.
-
 ## 1.0.1 — 23 December 2026
 
 Unter Windows zeigt SoftPresenter sofort, dass es startet, und langsame Starts mit vielen Liedern sind viel kürzer. „Alles ausblenden“ liegt auf dem Handy nicht mehr neben „Weiter“, sodass kein Daumen es aus Versehen trifft. Text, den du gerade in „Text bearbeiten“ tippst, bleibt erhalten, auch wenn das Lied auf anderem Weg geändert oder sein Liederbuch entfernt wird. „Weiter“ bleibt nicht mehr an einem fehlenden Bild oder Video hängen.

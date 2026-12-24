@@ -279,10 +279,15 @@ impl Notices {
         self.push(Kind::Trouble, text.into(), None, Vec::new());
     }
 
+    /// The same, where the words name songs: the log says `logged` in their place.
+    pub fn trouble_logged_as(&mut self, text: String, logged: &str) {
+        self.push_entry(Kind::Trouble, text, None, Vec::new(), true, Some(logged));
+    }
+
     /// A DeckLink transition already tracked per screen. Each transition gets its own entry
     /// even when another screen, or an earlier outage, had the same words.
     pub fn decklink_transition(&mut self, kind: Kind, text: String) {
-        self.push_entry(kind, text, None, Vec::new(), false);
+        self.push_entry(kind, text, None, Vec::new(), false, None);
     }
 
     /// Trouble that lasts, said again each time it is tried (a screen's window that can't be
@@ -299,6 +304,25 @@ impl Notices {
     pub fn withdraw(&mut self, text: &str) {
         let text = crate::applog::plain_paths(text).into_owned();
         self.list.retain(|notice| !(notice.kind == Kind::Trouble && notice.text == text.trim()));
+    }
+
+    /// Whether a trouble with these words is still in the list.
+    pub fn lists_trouble(&self, text: &str) -> bool {
+        let text = crate::applog::plain_paths(text).into_owned();
+        self.list.iter().any(|notice| notice.kind == Kind::Trouble && notice.text == text.trim())
+    }
+
+    /// A trouble that is so in other words now (one of the files it counts is well again): its entry says
+    /// that in its place, seen if it was. One that was cleared from the list isn't said again.
+    pub fn reword(&mut self, text: &str, now: &str) {
+        let text = crate::applog::plain_paths(text).into_owned();
+        let now = crate::applog::plain_paths(now.trim()).into_owned();
+        let this = |notice: &Notice, words: &str| notice.kind == Kind::Trouble && notice.text == words.trim();
+        if self.list.iter().any(|notice| this(notice, &now)) {
+            self.list.retain(|notice| !this(notice, &text));
+        } else if let Some(notice) = self.list.iter_mut().find(|notice| this(notice, &text)) {
+            notice.text = now;
+        }
     }
 
     /// A warning that is over (an assistant's full control, taken back): its entry, the one
@@ -326,11 +350,18 @@ impl Notices {
         }
     }
 
-    /// Says how an import went, with the original layout available if songs were paired.
-    pub fn imported(&mut self, kind: Kind, text: String, versions: &[crate::load::WrittenVersion]) {
+    /// Says how an import went, with the original layout available if songs were paired. `logged`:
+    /// what the log says in place of words that name songs.
+    pub fn imported(
+        &mut self,
+        kind: Kind,
+        text: String,
+        versions: &[crate::load::WrittenVersion],
+        logged: Option<&str>,
+    ) {
         let paired = match versions {
             [] => {
-                self.push(kind, text, None, Vec::new());
+                self.push_entry(kind, text, None, Vec::new(), true, logged);
                 return;
             }
             [one] => {
@@ -342,7 +373,7 @@ impl Notices {
                 &[("count", &crate::i18n::count(many.len() as u64))],
             ),
         };
-        self.offer_as_written(kind, format!("{text}\n{paired}"), versions.to_vec());
+        self.offer_as_written(kind, format!("{text}\n{paired}"), versions.to_vec(), logged);
     }
 
     pub fn retry_as_written(&mut self, version: crate::load::WrittenVersion) {
@@ -351,14 +382,20 @@ impl Notices {
             "{title} is on screen. Take it off, then press Import as written again.",
             &[("title", &version.imported.title)],
         );
-        self.offer_as_written(Kind::Trouble, text, vec![version]);
+        self.offer_as_written(Kind::Trouble, text, vec![version], None);
     }
 
-    fn offer_as_written(&mut self, kind: Kind, text: String, versions: Vec<crate::load::WrittenVersion>) {
+    fn offer_as_written(
+        &mut self,
+        kind: Kind,
+        text: String,
+        versions: Vec<crate::load::WrittenVersion>,
+        logged: Option<&str>,
+    ) {
         let id = self.next + 1;
         let action =
             Action { id: AS_WRITTEN.to_owned(), label: t("notices.import.as_written", "Import as written").to_owned() };
-        self.push(kind, text, Some(Waiting::AsWritten(id)), vec![action]);
+        self.push_entry(kind, text, Some(Waiting::AsWritten(id)), vec![action], true, logged);
         self.written_versions.insert(id, versions);
     }
 
@@ -657,7 +694,7 @@ impl Notices {
     /// entry and one line in the log); seen, they come back as new, at the head. Past [`KEPT`],
     /// the oldest go (never a question).
     fn push(&mut self, kind: Kind, text: String, about: Option<Waiting>, actions: Vec<Action>) {
-        self.push_entry(kind, text, about, actions, true);
+        self.push_entry(kind, text, about, actions, true, None);
     }
 
     fn push_entry(
@@ -667,6 +704,7 @@ impl Notices {
         about: Option<Waiting>,
         actions: Vec<Action>,
         deduplicate: bool,
+        logged: Option<&str>,
     ) {
         let text = crate::applog::plain_paths(text.trim()).into_owned();
         if text.is_empty() {
@@ -686,7 +724,7 @@ impl Notices {
             }
             self.list.remove(at);
         }
-        crate::applog::event(if kind == Kind::Question { "question" } else { "notice" }, &text);
+        crate::applog::event(if kind == Kind::Question { "question" } else { "notice" }, logged.unwrap_or(&text));
         // A warning counts with trouble there, as it did when it was said as trouble.
         crate::reports::stats::notice(matches!(kind, Kind::Trouble | Kind::Warning));
         self.next += 1;

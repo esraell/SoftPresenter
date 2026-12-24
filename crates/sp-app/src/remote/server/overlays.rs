@@ -28,14 +28,14 @@
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderValue, Method, Response, StatusCode, header, request::Parts};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 
 use super::{
     BEAT_EVERY, Backend, HEADERS_WITHIN, LONGEST_CONNECTION, MOST_HEADER_BYTES, Shared, WRITE_WITHIN, api, escaped,
@@ -558,7 +558,7 @@ pub(super) async fn at(State(shared): State<Arc<Shared>>, request: Request) -> R
         }
         Asked::Page => html(StatusCode::OK, host, page_html(language)),
         Asked::Index => {
-            api::fresh(&shared).await;
+            api::fresh(&shared.engine, &shared.refreshed, &*shared.backend, Some("now")).await;
             let now = shared.engine.hub().part("now");
             html(StatusCode::OK, host, index_html(language, &format!("https://{host}"), now.as_deref(), None))
         }
@@ -587,7 +587,7 @@ struct Here {
     port: u16,
     connections: AtomicUsize,
     streams: AtomicUsize,
-    /// When the app was last asked to publish for a reader.
+    /// When the app last published for a reader ([`api::fresh`]).
     refreshed: Mutex<Option<Instant>>,
     closing: watch::Sender<bool>,
 }
@@ -917,18 +917,9 @@ async fn answer_to(here: &Arc<Here>, streaming: Arc<api::Streaming>, parts: &Par
     }
 }
 
-/// Asks the app to publish the state as it is now, at most five times a second.
+/// Has the app publish what the pages draw from as it is now, unless it is kept so ([`api::fresh`]).
 async fn refresh(here: &Here) {
-    let due = here.refreshed.lock().is_ok_and(|mut at| {
-        let due = at.is_none_or(|at| at.elapsed() >= Duration::from_millis(200));
-        if due {
-            *at = Some(Instant::now());
-        }
-        due
-    });
-    if due {
-        let _ = tokio::time::timeout(Duration::from_secs(2), here.backend.refresh()).await;
-    }
+    api::fresh(&here.engine, &here.refreshed, &*here.backend, Some("now")).await;
 }
 
 /// One Server-Sent Event carrying what the pages draw from: the same shape the programs'
@@ -947,7 +938,8 @@ fn snapshot(now: &str) -> String {
 /// beat between. It counts as a reader of the show's state, so the app publishes while it is
 /// there; a reader too slow to take what it is sent is let go.
 async fn stream(here: Arc<Here>, _counted: Counted, frames: mpsc::Sender<Bytes>) {
-    let _reading = here.engine.subscribe();
+    let reading = here.engine.subscribe();
+    reading.read_only(Some(&["now".to_owned()]));
     let mut changes = here.engine.versions();
     let mut closing = here.closing.subscribe();
     let mut beat = tokio::time::interval(BEAT_EVERY);

@@ -176,8 +176,8 @@ pub(crate) struct StreamDecks {
     pretend: Option<PathBuf>,
     looking: Looking,
     decks: Vec<Plugged>,
-    /// Device files that couldn't be opened, said once each.
-    refused: Vec<PathBuf>,
+    /// Device files that couldn't be opened, said once each, and why.
+    refused: Vec<(PathBuf, crate::studio_cards::NotOpened)>,
     /// Decks to be used that another program has open, and the same for the thread that looks for
     /// decks: it tells when one is let go.
     held: Held,
@@ -703,7 +703,7 @@ impl StreamDecks {
             self.layout.on.push(serial.clone());
             self.layout.on.sort();
             // One that couldn't be opened is tried again.
-            self.refused.retain(|path| plugged.as_ref() != Some(path));
+            self.refused.retain(|(path, _)| plugged.as_ref() != Some(path));
             return Ok(Reply::with(
                 format!("{name} ({serial}) is on: SoftPresenter shows its keys and runs them."),
                 serde_json::json!({ "serial": serial, "on": true }),
@@ -737,7 +737,11 @@ impl StreamDecks {
                     page: open.map(|deck| {
                         (deck.page + 1, self.pages(facts, deck.model.columns, deck.model.rows).len().max(1))
                     }),
-                    not_opened: open.is_none() && self.refused.contains(&found.path),
+                    not_opened: self
+                        .refused
+                        .iter()
+                        .find(|(path, _)| open.is_none() && *path == found.path)
+                        .map(|(_, why)| *why),
                     used_by: self.holder(found).map(str::to_owned),
                 }
             })
@@ -941,13 +945,15 @@ impl App {
             }
             stays
         });
-        self.streamdeck.refused.retain(|path| there(path));
+        self.streamdeck.refused.retain(|(path, _)| there(path));
         self.streamdeck.found = found.to_vec();
         let before = std::mem::take(&mut self.streamdeck.held);
         let Some(proxy) = self.waker.clone() else { return };
         for one in found {
             let known = |path: &PathBuf| *path == one.path;
-            if self.streamdeck.decks.iter().any(|deck| known(&deck.path)) || self.streamdeck.refused.iter().any(known) {
+            if self.streamdeck.decks.iter().any(|deck| known(&deck.path))
+                || self.streamdeck.refused.iter().any(|(path, _)| known(path))
+            {
                 continue;
             }
             // Switched off, or never switched on: left alone, for another program. Never opened.
@@ -999,17 +1005,21 @@ impl App {
                     self.streamdeck.decks.push(plugged);
                 }
                 Err(error) => {
-                    let hint = match error.kind() {
-                        std::io::ErrorKind::PermissionDenied => {
-                            " (this user may not open it: install packaging/linux/udev/70-softpresenter-streamdeck.rules)"
+                    let (why, hint) = match error.kind() {
+                        std::io::ErrorKind::PermissionDenied => (
+                            crate::studio_cards::NotOpened::NotAllowed,
+                            " (this user may not open it: the Linux package's rule, 70-softpresenter-streamdeck.rules, lets whoever is signed in at the screen)",
+                        ),
+                        _ if sp_streamdeck::model(one.product).is_none() => {
+                            (crate::studio_cards::NotOpened::NotSpoken, "")
                         }
-                        _ => "",
+                        _ => (crate::studio_cards::NotOpened::Failed, ""),
                     };
                     applog::problem(
                         "streamdeck",
                         &format!("{} at {} was not opened: {error}{hint}", one.name, one.path.display()),
                     );
-                    self.streamdeck.refused.push(one.path.clone());
+                    self.streamdeck.refused.push((one.path.clone(), why));
                 }
             }
         }

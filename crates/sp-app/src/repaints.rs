@@ -77,6 +77,8 @@ pub enum Timer {
     NotShown,
     /// Its last drawing is less than a refresh of its display old (`surface_setup::Paced`).
     Refresh,
+    /// The Bible template was changed, and passages are split by it once it rests.
+    Template,
 }
 
 impl Timer {
@@ -90,6 +92,7 @@ impl Timer {
             Timer::OutputStarting => "an output starting",
             Timer::NotShown => "a window not shown asking for a picture again",
             Timer::Refresh => "the display's next refresh",
+            Timer::Template => "a changed Bible template at rest",
         }
     }
 }
