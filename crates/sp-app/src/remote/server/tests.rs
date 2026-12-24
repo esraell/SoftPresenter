@@ -3242,6 +3242,48 @@ mod room_link {
         assert_eq!(follow.words.as_deref(), Some("Verse two"));
     }
 
+    /// `show`, with the words in a theme of its own: theme `n`.
+    fn show_in_theme(tee: &Tee, n: usize) {
+        // One theme with its ids for all: the built-in one is made with new ids each time.
+        static BASE: std::sync::OnceLock<sp_model::Theme> = std::sync::OnceLock::new();
+        let base = BASE.get_or_init(sp_model::Theme::builtin);
+        let mut frame = room_wire::tests::frame();
+        let theme = sp_model::Theme { name: format!("Theme {n}"), ..base.clone() };
+        frame.slide = Some(Arc::new(room_wire::tests::song_slide(&format!("In theme {n}"))));
+        frame.theme = Arc::new(theme);
+        frame.version = None;
+        tee.take(&OutputMsg::Show(frame));
+    }
+
+    /// The box holds a few themes only: one it let go of comes again before the state that names
+    /// it, and one it lacks all the same is sent again with that state.
+    #[test]
+    fn a_theme_the_box_let_go_of_comes_again() {
+        let test = start_test("room-themes");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee.clone());
+        let themes = room_wire::MOST_DOCS + 4;
+        for n in (0..themes).chain([0, 1]) {
+            show_in_theme(&tee, n);
+            let seq = tee.current().expect("a state").seq;
+            wait_for("the state", || applied_seq(&test) == Some(seq));
+            assert!(test.shared.follow.lock().unwrap().missing.is_empty(), "theme {n} was there with its state");
+        }
+        // The box loses what it had with the link up: the next state in the same theme is drawn
+        // with it all the same.
+        *test.shared.follow.lock().unwrap() = crate::room::follow::Follower::default();
+        show_in_theme(&tee, 1);
+        show_in_theme(&tee, 0);
+        let seq = tee.current().expect("a state").seq;
+        wait_for("the theme sent again", || {
+            let follow = test.shared.follow.lock().unwrap();
+            follow.applied.as_ref().is_some_and(|applied| applied.seq == seq) && follow.missing.is_empty()
+        });
+        wait_for("the main told", || link.status().missing.is_empty());
+        assert!(link.status().connected);
+    }
+
     #[test]
     fn a_replayed_seq_is_ignored_and_a_new_epoch_is_taken() {
         let test = start_test("room-replay");

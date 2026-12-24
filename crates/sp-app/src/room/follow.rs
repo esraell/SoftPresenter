@@ -160,9 +160,11 @@ impl Follower {
 
     /// A state from the main, as it came (`text`) and as it was read. Applied unless it is at or
     /// below the one applied in the same epoch (a new epoch, a main started again, is taken
-    /// whatever its sequence). Whether it was applied.
+    /// whatever its sequence), or it is that one again with a document it lacked come meanwhile
+    /// ([`Follower::fills_in`]). Whether it was applied.
     pub fn take_state(&mut self, state: RoomState, text: &str, skipped: SkippedObjects) -> bool {
         if !self.beside
+            && !self.fills_in(text)
             && self.applied.as_ref().is_some_and(|applied| applied.epoch == state.epoch && state.seq <= applied.seq)
         {
             // The first state on a link back is one already applied (a blip; the main sent it
@@ -184,6 +186,13 @@ impl Follower {
         self.newest = Some(Followed { frame, overlay: state.overlay.into_overlay() });
         self.changed = true;
         true
+    }
+
+    /// Whether this is the very state applied, sent again after a document it lacked: drawn with
+    /// the built-in theme until now, it is drawn again with its own.
+    fn fills_in(&self, text: &str) -> bool {
+        self.missing.iter().any(|hash| self.docs.has(hash))
+            && self.state_hash.as_deref() == Some(doc_hash(text).as_str())
     }
 
     /// The main said hello on a new link.
@@ -284,9 +293,11 @@ impl Follower {
     /// The box's own show is back on its screens by the room's admin, with the main connected:
     /// what the main sent stays applied, so the same state sent again (its link back after a
     /// blip) doesn't take the screens back; the main's next change does (`take_state`). A state
-    /// not yet followed is let go (the admin's command is the newer), and so is a coming.
+    /// not yet followed is let go (the admin's command is the newer), and so is a coming; a
+    /// document that state lacked is waited for no more, or its coming would take the screens.
     pub fn set_aside(&mut self) {
         self.came = false;
+        self.missing.clear();
         self.newest = None;
         self.held = None;
         self.changed = true;
@@ -1650,6 +1661,45 @@ mod tests {
             device: "d".to_owned(),
             epoch: "one".to_owned(),
             since: SystemTime::now(),
+        }
+    }
+
+    /// A state whose theme hadn't come is drawn without it, and drawn again once the theme and
+    /// the same state have come; not for the state alone, another one with its number, nor after
+    /// the admin took the screens meanwhile.
+    #[test]
+    fn a_state_that_lacked_its_theme_is_taken_again_with_it() {
+        let mut docs = super::super::wire::ThemeDocs::default();
+        let frame = super::super::wire::tests::frame();
+        let (wire, doc) = super::super::wire::FrameWire::from_frame(&frame, &mut docs);
+        let state = RoomState {
+            epoch: "one".to_owned(),
+            seq: 4,
+            main_ms: 0,
+            docs: vec![doc.hash.clone()],
+            frame: wire,
+            overlay: super::super::wire::OverlayWire::from_overlay(&Overlay::default()),
+        };
+        let text = serde_json::to_string(&RoomMsg::State(state.clone())).unwrap();
+        let again =
+            |follow: &mut Follower, text: &str| follow.take_state(state.clone(), text, SkippedObjects::default());
+        for admin in [false, true] {
+            let mut follow = Follower::default();
+            follow.connect(seen());
+            assert!(again(&mut follow, &text));
+            assert_eq!(follow.missing, [doc.hash.clone()]);
+            assert!(!again(&mut follow, &text), "without its theme, nothing new");
+            if admin {
+                follow.set_aside();
+            }
+            follow.take_doc(doc.hash.clone(), DocKind::Theme, &doc.json).unwrap();
+            let _ = follow.take_change();
+            assert!(!again(&mut follow, "another state"));
+            assert_eq!(again(&mut follow, &text), !admin);
+            assert!(follow.missing.is_empty());
+            let drawn = follow.take_change().flatten();
+            assert_eq!(drawn.map(|drawn| drawn.frame.theme.name.clone()), (!admin).then(|| "Evening songs".to_owned()));
+            assert!(!again(&mut follow, &text), "taken once");
         }
     }
 

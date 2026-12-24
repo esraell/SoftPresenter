@@ -7,7 +7,8 @@
 //! - **One link a box,** on a thread of its own with a current-thread tokio runtime, as the
 //!   Remote Control server runs. It connects, checks the box's key before writing a byte
 //!   ([`Pinned`]), opens `/api/room` with the token kept at attach, says hello, and sends the
-//!   theme documents this connection hasn't sent, then the newest state, at most 25 a second.
+//!   theme documents the box may not hold ([`SentDocs`]), then the newest state, at most 25 a
+//!   second; a document the box says it lacks goes again, and the state after it.
 //!   Dropped, it tries again after 0.5 s, doubling to 8 s; told the main is forgotten (4401, 4403),
 //!   the protocol differs (4426) or a message was refused (4413), it stops and says why. Told the
 //!   room's admin disconnected it (4423, or 423 before the link opens), it says so and tries
@@ -27,7 +28,7 @@
 //!   itself.
 
 use std::cell::RefCell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -623,6 +624,51 @@ impl Pipe {
     }
 }
 
+/// The theme documents one connection has sent its box. The box holds only the newest
+/// ([`wire::MOST_DOCS`]), so a link doesn't count on it for longer than that.
+#[derive(Default)]
+struct SentDocs {
+    /// The newest sent, newest last: half as many as the box holds, so each is still there
+    /// whatever else it kept.
+    sent: VecDeque<String>,
+    /// The last one over [`MOST_TEXT_BYTES`]: never sent, so never asked for again either.
+    too_large: Option<String>,
+    /// The document and the state's number last sent again because the box lacked it: once each,
+    /// so that a box that can't keep a document isn't sent it for ever.
+    again: Option<(String, u64)>,
+}
+
+impl SentDocs {
+    /// Whether a document is to be sent before the state that names it.
+    fn needs(&self, hash: &str) -> bool {
+        self.too_large.as_deref() != Some(hash) && !self.sent.iter().any(|sent| sent == hash)
+    }
+
+    fn went(&mut self, hash: &str) {
+        self.sent.push_back(hash.to_owned());
+        if self.sent.len() > wire::MOST_DOCS / 2 {
+            self.sent.pop_front();
+        }
+    }
+
+    /// The box's status said which documents it lacks: those are to be sent again before they are
+    /// next needed. Whether the newest state (the document it names, and its number) is to go
+    /// again now, after its document.
+    fn lacks(&mut self, missing: &[String], newest: Option<(&str, u64)>) -> bool {
+        self.sent.retain(|sent| !missing.contains(sent));
+        let Some((hash, seq)) = newest else { return false };
+        if !missing.iter().any(|lacked| lacked == hash) || self.too_large.as_deref() == Some(hash) {
+            return false;
+        }
+        let this = Some((hash.to_owned(), seq));
+        if self.again == this {
+            return false;
+        }
+        self.again = this;
+        true
+    }
+}
+
 /// How a connection ended.
 #[derive(Debug, PartialEq, Eq)]
 enum Ended {
@@ -867,7 +913,7 @@ async fn connect_once(
     }
     crate::applog::event("room", &format!("Linked to the room at {address}."));
     let welcomed = |problem: String| Ended::Again { problem, welcomed: true };
-    let mut sent_docs: HashSet<String> = HashSet::new();
+    let mut sent_docs = SentDocs::default();
     let mut sent_seq: Option<u64> = None;
     let mut sent_at: Option<Instant> = None;
     let mut current = tee.subscribe();
@@ -876,13 +922,16 @@ async fn connect_once(
     let mut beat = tokio::time::interval(BEAT_EVERY);
     beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     beat.tick().await;
+    // The documents the box said it lacks, if a status came.
     let take_status = |messages: &[Message]| {
+        let mut lacked: Option<Vec<String>> = None;
         for message in messages {
             let Message::Text(text) = message else { continue };
             if let Ok((RoomMsg::Status { applied, state_hash, missing, left_out, unknown_objects, .. }, _)) =
                 RoomMsg::parse(text.as_str())
                 && let Ok(mut status) = status.lock()
             {
+                lacked = Some(missing.clone());
                 status.applied = applied;
                 status.box_hash = state_hash;
                 status.missing = missing;
@@ -890,6 +939,7 @@ async fn connect_once(
                 status.unknown_objects = unknown_objects;
             }
         }
+        lacked
     };
     take_status(&pending);
     loop {
@@ -940,7 +990,13 @@ async fn connect_once(
                     Ok(taken) => taken,
                     Err(problem) => return welcomed(problem),
                 };
-                take_status(&messages);
+                if let Some(lacked) = take_status(&messages) {
+                    let newest = current.borrow().clone();
+                    if sent_docs.lacks(&lacked, newest.as_deref().map(|newest| (newest.doc.hash.as_str(), newest.seq))) {
+                        sent_seq = None;
+                        current.mark_changed();
+                    }
+                }
                 if let Err(problem) = pipe.send(&mut tls).await {
                     return welcomed(problem);
                 }
@@ -960,16 +1016,19 @@ async fn connect_once(
                 if sent_seq == Some(newest.seq) {
                     continue;
                 }
-                if !sent_docs.contains(&newest.doc.hash) {
+                if sent_docs.needs(&newest.doc.hash) {
                     let doc = serde_json::to_string(&newest.doc.message()).unwrap_or_default();
                     if doc.len() > MOST_TEXT_BYTES {
                         if let Ok(mut status) = status.lock() {
                             status.problem = Some(crate::i18n::t("room.link.theme_big", "The theme is over 1 MiB; the room draws the built-in theme.").to_owned());
                         }
-                    } else if let Err(problem) = put(&mut ws, Message::text(doc)) {
-                        return welcomed(problem);
+                        sent_docs.too_large = Some(newest.doc.hash.clone());
+                    } else {
+                        if let Err(problem) = put(&mut ws, Message::text(doc)) {
+                            return welcomed(problem);
+                        }
+                        sent_docs.went(&newest.doc.hash);
                     }
-                    sent_docs.insert(newest.doc.hash.clone());
                 }
                 if newest.text.len() > MOST_TEXT_BYTES {
                     if let Ok(mut status) = status.lock() {
@@ -1432,6 +1491,36 @@ mod tests {
     use super::*;
     use tokio_rustls::rustls::server::{ClientHello, ResolvesServerCert};
     use tokio_rustls::rustls::sign::CertifiedKey;
+
+    /// A document is counted on at the box for as long as it surely holds it, sent again once the
+    /// box says it lacks it, once for each state, and never when it is too large to be sent.
+    #[test]
+    fn a_theme_the_box_lacks_is_sent_again_once_and_one_too_large_never() {
+        let mut docs = SentDocs::default();
+        for n in 0..=wire::MOST_DOCS / 2 {
+            let hash = format!("theme {n}");
+            assert!(docs.needs(&hash));
+            docs.went(&hash);
+            assert!(!docs.needs(&hash));
+        }
+        assert!(docs.needs("theme 0") && !docs.needs("theme 1"), "the oldest may have been let go at the box");
+        // Lacked, and named by the newest state: both go again, once.
+        let lacked = ["theme 1".to_owned()];
+        assert!(docs.lacks(&lacked, Some(("theme 1", 9))));
+        assert!(docs.needs("theme 1"));
+        docs.went("theme 1");
+        assert!(!docs.lacks(&lacked, Some(("theme 1", 9))), "no loop with a box that can't keep it");
+        assert!(docs.lacks(&lacked, Some(("theme 1", 10))), "tried again with the next state");
+        // Lacked by a state before the newest: the newest names another, and stays.
+        assert!(!docs.lacks(&lacked, Some(("theme 2", 11))));
+        assert!(docs.needs("theme 1"), "sent again when it is next needed");
+        assert!(!docs.lacks(&[], Some(("theme 2", 11))));
+        // Over 1 MiB: never sent, whatever the box says.
+        docs.too_large = Some("huge".to_owned());
+        assert!(!docs.needs("huge"));
+        assert!(!docs.lacks(&["huge".to_owned()], Some(("huge", 12))));
+        assert!(!docs.needs("huge"));
+    }
 
     #[test]
     fn addresses_and_key_checks_are_read_as_typed() {
