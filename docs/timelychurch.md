@@ -211,7 +211,7 @@ removed it). Older builds drop the mark when they save. At each check:
 |---|---|---|
 | Makes the playlist as it was made | Any | Nothing (an offer taken back is withdrawn). |
 | Changed | Untouched | Made again. |
-| Changed | Changed by the church | Kept; TimelyChurch's version offered, said once (`sp timelychurch use-newer PLAYLIST` takes it). |
+| Changed | Changed by the church | Kept; TimelyChurch's version offered, said once (`sp timelychurch use-newer PLAYLIST` takes it, one step Undo takes back). |
 | New | — | A new playlist, at the end of the list. |
 | Gone from a list answered now, its date still inside the dates asked for (and every service in the list could be read) | Any | Noted as removed in TimelyChurch (the card says so); never deleted. |
 | Its date has passed | Any | It has only dropped out of the dates asked for: left as it is. |

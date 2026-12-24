@@ -336,6 +336,13 @@ pub enum Removed {
         at: usize,
         playlist: Service,
     },
+    /// Not a delete but a change, kept the same way so one Undo takes it back (and Redo makes it
+    /// again): the church's version of a playlist from TimelyChurch replaced by TimelyChurch's
+    /// newer one (`timelychurch use-newer`), with the whole playlist before and after.
+    PlaylistReplaced {
+        was: Box<Service>,
+        now: Box<Service>,
+    },
     Library {
         at: usize,
         library: crate::libraries::Library,
@@ -533,12 +540,14 @@ impl Removed {
     }
 
     /// The command that deletes such a thing, by its row in the command list: who may not send it
-    /// may not delete the thing again by a Redo either (`App::redo_deletes`). `None` for a change
-    /// or an add kept the same way, and for what [`at_computer`](Self::at_computer) keeps.
+    /// may not delete the thing again by a Redo either (`App::redo_deletes`). `None` for most changes
+    /// and adds kept the same way, and for what [`at_computer`](Self::at_computer) keeps.
     pub fn deleted_by(&self) -> Option<&'static str> {
         match self {
             Self::Items(_) => Some("playlist.remove"),
             Self::Playlist { .. } => Some("playlist.delete"),
+            // A change, but one that takes out what the church had put in.
+            Self::PlaylistReplaced { .. } => Some("timelychurch.use-newer"),
             Self::Library { .. } => Some("library.delete"),
             Self::AudioPlaylist { .. } => Some("audio.playlist.delete"),
             Self::Timer { .. } => Some("timer.delete"),
@@ -564,6 +573,7 @@ impl Removed {
         match self {
             Removed::Items(removed) => ("playlist", &removed.name),
             Removed::Playlist { playlist, .. } => ("playlist", &playlist.name),
+            Removed::PlaylistReplaced { was, .. } => ("playlist", &was.name),
             Removed::Library { library, .. } => ("library", &library.name),
             Removed::AudioPlaylist { playlist, .. } => ("audio playlist", &playlist.name),
             Removed::Timer { timer, .. } => ("timer", &timer.name),
@@ -598,7 +608,7 @@ impl Removed {
     /// backgrounds, which add to everything.
     pub fn subject(&self) -> Option<&'static str> {
         Some(match self {
-            Removed::Items(_) | Removed::Playlist { .. } => "playlists",
+            Removed::Items(_) | Removed::Playlist { .. } | Removed::PlaylistReplaced { .. } => "playlists",
             Removed::Library { .. } => "libraries",
             Removed::AudioPlaylist { .. } => "audio playlists",
             Removed::Timer { .. } => "timers",
@@ -639,6 +649,11 @@ impl Removed {
             Removed::PropLinks { name, .. } => {
                 tf("notices.undo.label.prop_links", "a live value change to the prop {name}", &[("name", name)])
             }
+            Removed::PlaylistReplaced { was, .. } => tf(
+                "notices.undo.label.playlist_newer",
+                "TimelyChurch's newer version of {name}",
+                &[("name", &was.name)],
+            ),
             Removed::Backdrop { .. } => t("notices.undo.label.backdrop", "a change to the backdrop").to_owned(),
             Removed::Objects { name, of } => tf(
                 "notices.undo.label.objects",
@@ -693,6 +708,14 @@ impl Removed {
                 )
             } else {
                 tf("control.undo.prop_again", "Gave the prop {name} the picture chosen again.", &[("name", name)])
+            };
+        }
+        if let Removed::PlaylistReplaced { was, .. } = self {
+            let name = [("name", was.name.as_str())];
+            return if back {
+                tf("control.undo.playlist_yours", "{name} is your version again.", &name)
+            } else {
+                tf("control.undo.playlist_newer_again", "{name} is as TimelyChurch has it again.", &name)
             };
         }
         if let Removed::Objects { name, of } = self {
@@ -842,6 +865,14 @@ impl Removed {
                 } else {
                     services.list.get(*at) == Some(playlist) && services.remove_at(*at)
                 }
+            }
+            Removed::PlaylistReplaced { was, now } => {
+                // Only while it is as the step left it: a later change isn't undone with it.
+                let (from, to) = if back { (now, was) } else { (was, now) };
+                let Some(at) = state.services.list.iter().position(|list| *list == **from) else { return false };
+                let live = state.live_item;
+                crate::timelychurch::replace_playlist(state, at, (**to).clone(), live);
+                true
             }
             Removed::Library { at, library } => {
                 let gone = if back {
@@ -1024,6 +1055,9 @@ impl Removed {
         match self {
             Removed::Items(taken) => items(taken),
             Removed::Playlist { playlist, .. } => !gone.places_of(playlist).at.is_empty(),
+            Removed::PlaylistReplaced { was, now } => {
+                [was, now].into_iter().any(|list| !gone.places_of(list).at.is_empty())
+            }
             Removed::Import(added) => matches!(&**added, Added::Playlist(added) if items(added)),
             _ => false,
         }
@@ -1047,6 +1081,20 @@ impl Removed {
                     places.insert((*at).min(places.len()), theirs);
                 } else if places.get(*at).is_some_and(|list| list.name == playlist.name) {
                     places.remove(*at);
+                }
+                true
+            }
+            Removed::PlaylistReplaced { was, now } => {
+                // The playlist is as the step left it, and is the other one once it is taken.
+                let (from, to) = if redo { (&*was, &*now) } else { (&*now, &*was) };
+                let (there, then) = (gone.places_of(from), gone.places_of(to));
+                if let Some(list) = places.iter_mut().find(|list| **list == there) {
+                    *list = then;
+                }
+                for playlist in [was, now] {
+                    if !gone.places_of(playlist).at.is_empty() {
+                        playlist.edit(|items| items.retain(|(item, _)| !gone.names(item)));
+                    }
                 }
                 true
             }
@@ -1115,6 +1163,7 @@ impl Removed {
             // (An import's songs stay among the show's. The Backdrop has a copy of its own.)
             Removed::Items(_)
             | Removed::Playlist { .. }
+            | Removed::PlaylistReplaced { .. }
             | Removed::Library { .. }
             | Removed::AudioPlaylist { .. }
             | Removed::Timer { .. }
@@ -1609,6 +1658,55 @@ mod tests {
         let step = Removed::Objects { name: "Lyrics".to_owned(), of };
         assert!(step.in_a_theme());
         assert!(!step.redo(&mut state, true), "the app puts a template back");
+    }
+
+    /// TimelyChurch's newer version of a playlist taken in place of the church's is one step: Undo
+    /// brings the church's back, the song on screen still known, and Redo takes the newer again,
+    /// only while the playlist is as the step left it. A song deleted for good comes back with
+    /// neither.
+    #[test]
+    fn a_playlist_replaced_by_a_newer_version_is_one_step() {
+        struct Song(&'static str);
+        impl Gone for Song {
+            fn names(&self, item: &Item) -> bool {
+                matches!(item, Item::Song { key, .. } if key == self.0)
+            }
+        }
+        let list = |songs: &[&str]| Service {
+            name: "Sunday".to_owned(),
+            items: songs
+                .iter()
+                .map(|key| Item::Song { key: (*key).to_owned(), title: String::new(), show_with: None })
+                .collect(),
+            uids: Default::default(),
+            origin: None,
+        };
+        let (was, now) = (list(&["a", "b", "ours"]), list(&["b", "a", "gone"]));
+        let mut state = three_of_each();
+        state.services.list[1] = now.clone();
+        state.services.current = 1;
+        (state.live_item, state.services.chosen) = (Some(0), Some(0));
+        let mut step = Removed::PlaylistReplaced { was: Box::new(was.clone()), now: Box::new(now.clone()) };
+        assert_eq!((step.label().as_str(), step.at_computer()), ("TimelyChurch's newer version of Sunday", None));
+        assert!(step.redo_by_command(&mut state, true));
+        assert_eq!(state.services.list[1], was);
+        assert!(state.services.changed);
+        assert_eq!((state.live_item, state.services.chosen), (Some(1), Some(1)), "the song on screen");
+        assert_eq!(step.said(true), "Sunday is your version again.");
+        assert!(step.redo(&mut state, false));
+        assert_eq!(state.services.list[1], now);
+        assert_eq!(step.said(false), "Sunday is as TimelyChurch has it again.");
+        // Changed since, it is left as it is.
+        state.services.list[1] = list(&["b"]);
+        assert!(!step.redo(&mut state, true));
+        assert_eq!(state.services.list[1], list(&["b"]));
+        // A song deleted for good goes out of both, and the step before finds the playlist as it is.
+        let gone = Song("gone");
+        assert!(step.names(&gone));
+        let mut places = vec![TheirPlaces { name: "Sunday".to_owned(), at: vec![2] }];
+        assert!(step.forget_gone(&gone, &mut places, false));
+        assert_eq!(places[0].at, Vec::<usize>::new());
+        assert_eq!(step, Removed::PlaylistReplaced { was: Box::new(was), now: Box::new(list(&["b", "a"])) });
     }
 
     /// A window with three of everything a delete here covers, each named One, Two, Three.
