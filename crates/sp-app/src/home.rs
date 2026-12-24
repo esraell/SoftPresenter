@@ -16543,6 +16543,127 @@ mod tests {
         assert!((small[0].width() - at_base[0].width()).abs() < 0.5, "the left column keeps its width");
     }
 
+    /// The windows people get on small displays (`open_home_window`: 1366 × 768, 1920 × 1080 at
+    /// 150%, a 1440 × 900 MacBook, 1280 × 720, a window snapped to half of 1920 × 1080), the least
+    /// window, those of displays that can't hold it (1920 × 1080 at 175% and 200%, 1366 × 768 at
+    /// 125%), and the size the Windows PC's test once opened at.
+    const SMALL_WINDOWS: [(f32, f32); 11] = [
+        (1302.0, 632.0),
+        (1232.0, 600.0),
+        (1400.0, 692.0),
+        (1216.0, 584.0),
+        (960.0, 1032.0),
+        (1100.0, 700.0),
+        (880.0, 560.0),
+        (1054.0, 502.0),
+        (1038.0, 488.0),
+        (920.0, 428.0),
+        (800.0, 480.0),
+    ];
+
+    #[test]
+    fn a_small_window_shows_the_whole_layout_smaller_with_every_key_that_must_stay() {
+        use crate::i18n::{Language, with_language};
+        use crate::interface_size::{HOME_LEAST, HOME_SMALLEST_WINDOW, InterfaceSize, SMALLEST, home_zoom};
+        let show = three_songs();
+        // What must stay in view and pressable at any size: the six layer keys and Clear All,
+        // the Audience and Stage keys, the notices' key and Settings.
+        let must_stay = || -> Vec<(String, egui::Id)> {
+            let mut keys: Vec<(String, egui::Id)> =
+                (0..6usize).map(|at| (format!("layer key {at}"), egui::Id::unique(("layer key", at)))).collect();
+            keys.push(("Clear All".to_owned(), egui::Id::unique("clear all")));
+            keys.push(("Audience".to_owned(), egui::Id::unique(("screens key", "Audience"))));
+            keys.push(("Stage".to_owned(), egui::Id::unique(("screens key", "Stage"))));
+            keys.push(("the notices".to_owned(), crate::notices::button_id()));
+            keys.push(("Settings".to_owned(), egui::Id::unique("settings key")));
+            keys
+        };
+        for language in [Language::English, Language::German, Language::Russian] {
+            with_language(language, || {
+                for (w, h) in SMALL_WINDOWS {
+                    let at = format!("{language:?} {w} × {h}");
+                    let window = egui::vec2(w, h);
+                    let zoom = home_zoom(InterfaceSize::Automatic, window);
+                    let laid_out = window / zoom;
+                    // A window of the least size or more has the least layout or more; a smaller
+                    // one (no display with room for it) is drawn at the smallest factor.
+                    if w >= HOME_SMALLEST_WINDOW.x && h >= HOME_SMALLEST_WINDOW.y {
+                        assert!(laid_out.x >= HOME_LEAST.x - 0.1 && laid_out.y >= HOME_LEAST.y - 0.1, "{at}");
+                    } else {
+                        assert!((zoom - SMALLEST).abs() < 0.001, "{at}: {zoom}");
+                    }
+                    let ctx = egui::Context::default();
+                    crate::studio::apply_style(&ctx);
+                    ctx.options_mut(|options| options.zoom_factor = zoom);
+                    let mut state = HomeState::default();
+                    let mut panels: Vec<Rect> = Vec::new();
+                    for frame in 0..3 {
+                        let raw = RawInput {
+                            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), laid_out)),
+                            time: Some(f64::from(frame) * 0.1),
+                            ..RawInput::default()
+                        };
+                        let output = ctx.run_ui(raw, |ui| {
+                            home_ui(ui, &show, &mut state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+                        });
+                        panels = output
+                            .shapes
+                            .iter()
+                            .filter_map(|clipped| match &clipped.shape {
+                                egui::Shape::Rect(rect) if rect.fill == crate::studio::PANEL => Some(rect.rect),
+                                _ => None,
+                            })
+                            .filter(|rect| rect.height() > laid_out.y * 0.6)
+                            .collect();
+                        output.drop_without_applying_deltas();
+                    }
+                    // The three columns stand side by side inside the window, none over another,
+                    // and the middle one, the slides, has a third of the window or about that.
+                    panels.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+                    panels.dedup_by(|a, b| (a.min.x - b.min.x).abs() < 1.0);
+                    assert_eq!(panels.len(), 3, "{at}: {panels:?}");
+                    let whole = Rect::from_min_size(pos2(0.0, 0.0), laid_out);
+                    for pair in panels.windows(2) {
+                        assert!(pair[0].max.x <= pair[1].min.x + 0.01, "{at}: {panels:?}");
+                    }
+                    for panel in &panels {
+                        assert!(whole.contains_rect(*panel), "{at}: {panel:?} in {whole:?}");
+                    }
+                    assert!(
+                        panels[1].width() > panels[0].width() && panels[1].width() >= laid_out.x * 0.3,
+                        "{at}: the slides have {} of {}",
+                        panels[1].width(),
+                        laid_out.x
+                    );
+                    // Every key that must stay is whole, in the window, tall and wide enough to
+                    // press, and clear of every other.
+                    let keys: Vec<(String, Rect)> = must_stay()
+                        .into_iter()
+                        .map(|(name, id)| {
+                            let rect = ctx.read_response(id).unwrap_or_else(|| panic!("{at}: {name} is drawn")).rect;
+                            (name, rect)
+                        })
+                        .collect();
+                    for (name, key) in &keys {
+                        assert!(whole.contains_rect(*key), "{at}: {name} at {key:?} is inside {whole:?}");
+                        assert!(
+                            key.height() >= crate::studio::LEAST_CLICK && key.width() >= crate::studio::LEAST_CLICK,
+                            "{at}: {name} is {key:?}"
+                        );
+                    }
+                    for (place, (name, key)) in keys.iter().enumerate() {
+                        for (other_name, other) in &keys[place + 1..] {
+                            assert!(
+                                !key.shrink(0.05).intersects(*other),
+                                "{at}: {name} {key:?} over {other_name} {other:?}"
+                            );
+                        }
+                    }
+                }
+            });
+        }
+    }
+
     /// The middle of where `words` were drawn, or none.
     fn drawn_at(texts: &[(String, Rect)], words: &str) -> Option<egui::Pos2> {
         texts.iter().rfind(|(text, _)| text == words).map(|(_, rect)| rect.center())
