@@ -83,6 +83,27 @@ fn a_song_comes_with_its_details_parts_slides_and_order() {
 }
 
 #[test]
+fn a_library_sqlite_made_comes_whole() {
+    // Made by `tests/song-library/make.py`.
+    let songs = include_bytes!("../../tests/song-library/Songs.db");
+    let words = include_bytes!("../../tests/song-library/SongWords.db");
+    let all = read_files(songs, words).unwrap();
+    let titles: Vec<&str> = all.iter().map(|song| song.title.as_str()).collect();
+    assert_eq!(titles, ["Harbour Song", "Тихий свет", "Long Road", "Older Song", "Without Words"]);
+    let song = |at: usize| all[at].song.as_ref().unwrap();
+    assert_eq!(sung(song(0)), ["Verse 1", "Chorus", "Verse 2", "Chorus"]);
+    assert_eq!(slides(song(0))[0], ("Verse 1", "Morning on the water\nLights along the shore", ""));
+    assert_eq!(song(0).copyright.author, "A. Writer");
+    assert_eq!(song(0).copyright.year, "1998");
+    assert_eq!(song(0).copyright.ccli_song, "1234567");
+    assert_eq!(slides(song(1))[0], ("Куплет 1", "Тихо светит ранний свет\nи поёт ручей", ""));
+    assert_eq!(song(2).slide_count(), 40);
+    assert_eq!(slides(song(2))[39], ("Verse 40", "Step 40 along the long road home", ""));
+    assert_eq!(slides(song(3)), [("Verse 1", "First line\nSecond line", ""), ("Chorus", "Sing", "")]);
+    assert_eq!(all[4].song, Err(NoWords::Missing));
+}
+
+#[test]
 fn letters_of_every_kind_and_names_in_other_languages() {
     let words = rich_text(&[
         ("Куплет 1", &["Тихо светит ранний свет", "и поёт ручей"]),
@@ -148,6 +169,47 @@ fn a_part_named_on_every_slide_is_one_part_and_a_long_hidden_line_is_words() {
 }
 
 #[test]
+fn a_name_with_no_words_is_that_part_sung_again_or_is_said() {
+    let all = read(&[Song::new(
+        "Harbour Song",
+        rich_text(&[
+            ("Intro", &[]),
+            ("Verse 1", &["Morning on the water"]),
+            ("Chorus", &["Sing for morning"]),
+            ("Verse 2", &["Evening on the water"]),
+            ("CHORUS:", &[]),
+            ("Instrumental", &["  "]),
+            ("Verse 1", &[]),
+            ("Instrumental", &[]),
+        ]),
+    )]);
+    let song = all[0].song.as_ref().unwrap();
+    assert_eq!(sung(song), ["Verse 1", "Chorus", "Verse 2", "Chorus", "Verse 1"]);
+    assert_eq!(all[0].wordless, ["Intro", "Instrumental"]);
+    assert_eq!(song.slide_count(), 3);
+    // An empty slide at the end of its own part is nothing to say or to sing.
+    let all = read(&[Song::new("One", rich_text(&[("Verse 1", &["Water"]), ("Verse 1", &[])]))]);
+    assert!(all[0].wordless.is_empty() && all[0].song.as_ref().unwrap().arrangements.is_empty());
+}
+
+#[test]
+fn a_song_with_letters_that_cant_be_made_out_is_left_out_and_named() {
+    // The words' text holds a byte of a code page as it is: no text in the database's UTF-8.
+    let (songs, mut words) = files(&[Song::new("One", "Morning XX light".to_owned())]);
+    let at = words.windows(2).position(|pair| pair == b"XX").unwrap();
+    assert!(read_files(&songs, &words).unwrap()[0].song.is_ok());
+    words[at] = 0xd1;
+    assert_eq!(read_files(&songs, &words).unwrap(), [StoredSong::without("One".to_owned(), NoWords::Letters)]);
+    // A sign its code page has no letter for, and a title that isn't text.
+    let all = read(&[Song::new("Two", r"{\rtf1\ansi\ansicpg1252{\pard Light \'81\par}}".to_owned())]);
+    assert_eq!(all[0].song, Err(NoWords::Letters));
+    let (mut songs, words) = files(&[Song::new("Title XX", rich_text(&[("", &["Words"])]))]);
+    let at = songs.windows(2).position(|pair| pair == b"XX").unwrap();
+    songs[at] = 0xd1;
+    assert_eq!(read_files(&songs, &words).unwrap()[0].song, Err(NoWords::Letters));
+}
+
+#[test]
 fn every_song_left_out_is_named_with_why() {
     let foreign = r"{\rtf1\ansi\ansicpg932 \'82\'a0\par}".to_owned();
     let all = read(&[
@@ -196,7 +258,7 @@ fn words_of_no_song_listed_are_said_and_a_column_not_there_is_empty() {
     };
     let all = read_files(&database(&[songs]), &database(&[words])).unwrap();
     assert_eq!(all.len(), 3);
-    assert_eq!(all[0], StoredSong { title: String::new(), song: Err(NoWords::Unlisted) });
+    assert_eq!(all[0], StoredSong::without(String::new(), NoWords::Unlisted));
     assert_eq!(slides(all[1].song.as_ref().unwrap()), [("", "Слова", "")]);
     assert!(all[1].song.as_ref().unwrap().copyright.is_empty());
     assert_eq!(all[2].song, Err(NoWords::Unlisted));
@@ -256,6 +318,14 @@ fn reading_stops_when_it_is_told_to() {
     let given = std::cell::Cell::new(0);
     read_song_database(&songs, &words, &|| given.get() >= 3, &mut |_| given.set(given.get() + 1)).unwrap();
     assert_eq!(given.get(), 3);
+    // While the list of songs is read, too: nothing after it is looked at.
+    let asked = std::cell::Cell::new(0);
+    let stop = || {
+        asked.set(asked.get() + 1);
+        true
+    };
+    read_song_database(&songs, b"never opened", &stop, &mut |_| panic!("a song after Stop")).unwrap();
+    assert_eq!(asked.get(), 2);
 }
 
 #[test]

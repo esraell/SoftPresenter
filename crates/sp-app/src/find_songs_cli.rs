@@ -83,6 +83,8 @@ struct Importing {
     stop: Arc<AtomicBool>,
     stopped: bool,
     out: Vec<find_songs::LeftOut>,
+    /// Songs that came in without a part that has a name and no words, and those names.
+    wordless: Vec<(String, Vec<String>)>,
     /// The sources' names, the libraries their songs go into.
     names: Vec<String>,
     /// What the library has, once the thread has worked it out, and every id given out.
@@ -381,6 +383,7 @@ impl crate::App {
             stop,
             stopped: false,
             out: Vec::new(),
+            wordless: Vec::new(),
             names: sources.iter().map(|source| source.name.clone()).collect(),
             have: None,
             ids: self.import_ids(),
@@ -486,6 +489,7 @@ impl crate::App {
                 let library = importing.names.get(at).cloned();
                 let before = importing.done.titles.len();
                 let landed = importing.done.landed.len();
+                let wordless = (!read.wordless.is_empty()).then(|| (read.song.title.clone(), read.wordless));
                 self.take_song(
                     read.song,
                     &path,
@@ -503,6 +507,7 @@ impl crate::App {
                 if importing.done.titles.len() > before {
                     importing.came[at] += 1;
                     importing.brought_at.extend(at_now);
+                    importing.wordless.extend(wordless);
                 } else if at_now.is_some_and(|index| importing.brought_at.contains(&index)) {
                     importing.twice += 1;
                 } else {
@@ -547,6 +552,7 @@ impl crate::App {
             failed: importing.failed,
             stopped: importing.stopped,
             out: importing.out,
+            wordless: importing.wordless,
         };
         crate::applog::event(
             "find",

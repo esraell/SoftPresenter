@@ -638,11 +638,14 @@ pub struct ImportedFile {
     pub as_written: Option<Box<Presentation>>,
     /// The other readings of this file that may already be in the library.
     pub other_keys: Vec<(String, String)>,
+    /// The names of its parts that have no words, which aren't in the song
+    /// (`sp_model::StoredSong::wordless`).
+    pub wordless: Vec<String>,
 }
 
 impl ImportedFile {
     pub fn words(song: Presentation) -> Self {
-        Self { song, shown: None, as_written: None, other_keys: Vec::new() }
+        Self { song, shown: None, as_written: None, other_keys: Vec::new(), wordless: Vec::new() }
     }
 }
 
@@ -848,7 +851,7 @@ fn import_other(path: &Path, mode: SongTextMode) -> Result<ImportedFile, String>
     let stem = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
     let legacy = import_song_text(&stem, &text, SongTextMode::Legacy).0;
     other_keys.push(import_key(&as_imported(legacy, path)));
-    Ok(ImportedFile { song, shown: None, as_written, other_keys })
+    Ok(ImportedFile { as_written, other_keys, ..ImportedFile::words(song) })
 }
 
 /// Whether decoded words look like text and not a binary file read as letters: almost no

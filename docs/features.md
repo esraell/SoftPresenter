@@ -500,7 +500,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   comes with its title, author, copyright, slides and parts. A part keeps its name, in any language,
   and one the person made up ("Vamp") stays as they wrote it. Two languages on a slide go to
   its two text boxes, by the import's own rule, and a part written out again word for word gives
-  an "As sung" arrangement. The song's number is taken only where it looks like a CCLI number (5 to 8 digits) and
+  an "As sung" arrangement; so does a part's name with nothing under it, where the part was written
+  out before. A name with no words of its own ("Interlude") is left out, and which song it was in is
+  said. The song's number is taken only where it looks like a CCLI number (5 to 8 digits) and
   the two fields that may hold it don't disagree. Both files are only read, whole, into memory, never
   locked or changed, and nothing is left beside them. While the program has them open with changes
   waiting, or they change as they are read, nothing comes in, and it says to close that program
@@ -508,7 +510,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   The library of an older version of the program (`Songs.DB` with `Songs.MB`) is not read yet, and
   says so. Files that are damaged or made to do harm are refused, or read within limits:
   256 MB a file, 200,000 songs, 2 MB of words and 2,000 slides a song. This is shown with files made for
-  the tests and by SQLite itself, not yet with a church's own library.
+  the tests, two of them by SQLite itself, not yet with a church's own library.
 - **Finding the songs already on this computer.** Settings › Song files › Find songs on this
   computer looks, at any time, for what the song import reads: SoftProjector's songbooks
   (`.sps`, zipped or not) and its database `spData.sqlite` (where SoftProjector keeps it on each

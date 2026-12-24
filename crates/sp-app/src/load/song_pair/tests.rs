@@ -94,11 +94,53 @@ fn files_changed_while_they_are_read_are_read_again_and_then_given_up() {
             std::fs::write(&words, bytes).unwrap();
         }
     };
-    let (_, read) = read_both(&songs, &words, &|| change(1)).unwrap();
+    let (_, read) = read_both(&songs, &words, &|| false, &|| change(1)).unwrap().unwrap();
     assert_eq!((times.get(), read), (2, std::fs::read(&words).unwrap()));
     times.set(0);
-    assert_eq!(read_both(&songs, &words, &|| change(usize::MAX)).unwrap_err(), Why::OpenElsewhere);
+    assert_eq!(read_both(&songs, &words, &|| false, &|| change(usize::MAX)).unwrap_err(), Why::OpenElsewhere);
     assert_eq!(times.get(), TRIES);
+}
+
+#[test]
+fn stop_reaches_the_reading_of_the_files() {
+    let tree = Tree::new("stopped");
+    let big = tree.write("big.db", &vec![7; 5 * 1024 * 1024]);
+    let asked = std::cell::Cell::new(0);
+    let after = |times: usize| {
+        asked.set(asked.get() + 1);
+        asked.get() > times
+    };
+    assert_eq!(read_whole(&big, &|| after(2)).unwrap().len(), 2 * 1024 * 1024);
+    assert_eq!(read_whole(&big, &|| false).unwrap().len(), 5 * 1024 * 1024);
+    // Stopped, it gives no song and says nothing is wrong with the file.
+    let songs = written(&tree, ["Songs.db", "SongWords.db"]);
+    let cautions = crate::load::read_songbook_file_each(&songs, &|| true, &mut |_, _| panic!("a song after Stop"));
+    assert_eq!(cautions, Ok(Vec::new()));
+}
+
+#[test]
+fn a_part_with_a_name_and_no_words_is_said() {
+    with_language(Language::English, || {
+        let tree = Tree::new("wordless");
+        let song = |title| Song::new(title, rich_text(&[("Verse 1", &["Water"]), ("Interlude", &[]), ("Tag", &[])]));
+        let import = |songs: &[Song]| {
+            let (songs, words) = files(songs);
+            tree.write("SongWords.db", &words);
+            let songs = tree.write("Songs.db", &songs);
+            crate::load::read_songbook_file_each(&songs, &|| false, &mut |_, _| {}).unwrap()
+        };
+        let cautions = import(&[song("One")]);
+        assert_eq!(
+            cautions[0].said,
+            "1 song has a part with a name and no words, which was left out: One (Interlude, Tag)."
+        );
+        let cautions = import(&[song("One"), song("Two"), song("Three"), song("Four"), Song::new("None", None)]);
+        assert_eq!(cautions[0].said, "1 song was left out: None (it has no words there).");
+        assert_eq!(
+            cautions[1].said,
+            "4 songs have parts with a name and no words, which were left out: One (Interlude, Tag); Two (Interlude, Tag); Three (Interlude, Tag); and 1 more."
+        );
+    });
 }
 
 #[test]

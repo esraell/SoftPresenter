@@ -79,7 +79,7 @@ fn folder_of(file: &Path) -> Option<PathBuf> {
 }
 
 /// Every song of the library `path` is a file of, handed to `each` as it is made, with those
-/// that can't come and why.
+/// that can't come and why. `until` is asked while the files are read too, a piece at a time.
 pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(StoredSong)) -> Result<(), Refused> {
     let refused = |why: Why| {
         let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
@@ -103,7 +103,7 @@ pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Sto
         let older = beside(&songs, OLDER_WORDS).is_some();
         return Err(refused(if older { Why::OlderLibrary } else { Why::OtherFileMissing }));
     };
-    let (songs, words) = read_both(&songs, &words, &|| {}).map_err(refused)?;
+    let Some((songs, words)) = read_both(&songs, &words, until, &|| {}).map_err(refused)? else { return Ok(()) };
     sp_model::read_song_database(&songs, &words, until, each).map_err(|reason| refused(Why::Reader(reason)))
 }
 
@@ -115,30 +115,42 @@ fn look(path: &Path) -> Result<Look, Why> {
     Ok((meta.len(), meta.modified().ok()))
 }
 
-/// Both files as they are at one moment. `between`: called between the two (tests change them
-/// there).
-fn read_both(songs: &Path, words: &Path, between: &dyn Fn()) -> Result<(Vec<u8>, Vec<u8>), Why> {
+/// Both files as they are at one moment, or nothing once `until` says to stop. `between`: called
+/// when both are read (tests change them there).
+fn read_both(
+    songs: &Path,
+    words: &Path,
+    until: &dyn Fn() -> bool,
+    between: &dyn Fn(),
+) -> Result<Option<(Vec<u8>, Vec<u8>)>, Why> {
     for _ in 0..TRIES {
         if has_changes_waiting(songs) || has_changes_waiting(words) {
             return Err(Why::OpenElsewhere);
         }
         let before = (look(songs)?, look(words)?);
-        let read = (read_whole(songs)?, read_whole(words)?);
+        let read = (read_whole(songs, until)?, read_whole(words, until)?);
+        if until() {
+            return Ok(None);
+        }
         between();
         if before == (look(songs)?, look(words)?) && !has_changes_waiting(songs) && !has_changes_waiting(words) {
-            return Ok(read);
+            return Ok(Some(read));
         }
     }
     Err(Why::OpenElsewhere)
 }
 
-fn read_whole(path: &Path) -> Result<Vec<u8>, Why> {
+/// The file's bytes, read a piece at a time (from a slow place a whole one takes minutes); only
+/// some of them once `until` says to stop.
+fn read_whole(path: &Path, until: &dyn Fn() -> bool) -> Result<Vec<u8>, Why> {
+    const PIECE: u64 = 1024 * 1024;
     let system = |e: std::io::Error| Why::System(e.to_string());
-    let file = std::fs::File::open(path).map_err(system)?;
+    let mut file = std::fs::File::open(path).map_err(system)?;
     let mut bytes = Vec::new();
-    file.take(LARGEST + 1).read_to_end(&mut bytes).map_err(system)?;
-    if bytes.len() as u64 > LARGEST {
-        return Err(Why::Reader(sp_model::Reason::TooMuch));
+    while !until() && file.by_ref().take(PIECE).read_to_end(&mut bytes).map_err(system)? > 0 {
+        if bytes.len() as u64 > LARGEST {
+            return Err(Why::Reader(sp_model::Reason::TooMuch));
+        }
     }
     Ok(bytes)
 }
@@ -166,9 +178,7 @@ pub fn no_words(why: NoWords) -> &'static str {
         NoWords::Missing => t("notices.import.no_words.missing", "it has no words there"),
         NoWords::Empty => t("notices.import.no_words.empty", "its words are empty"),
         NoWords::TooLong => t("notices.import.no_words.too_long", "it is too long to be a song"),
-        NoWords::Letters => {
-            t("notices.import.no_words.letters", "its letters are in an alphabet SoftPresenter can\u{2019}t read yet")
-        }
+        NoWords::Letters => t("notices.import.no_words.letters", "some of its letters can\u{2019}t be read"),
         NoWords::Unlisted => {
             t("notices.import.no_words.unlisted", "words left there of a song that is no longer in the list")
         }
@@ -180,25 +190,53 @@ pub fn title_words(title: &str) -> String {
     if title.is_empty() { t("notices.import.no_title", "A song without a title").to_owned() } else { title.to_owned() }
 }
 
+/// What is said of songs that came in without a part that has a name and no words: each song's
+/// title and those names, the first few by name. `None` when there are none.
+pub fn wordless_words(songs: &[(String, Vec<String>)]) -> Option<String> {
+    const NAMED: usize = 3;
+    let mut named: Vec<String> = songs
+        .iter()
+        .take(NAMED)
+        .map(|(title, parts)| format!("{} ({})", title_words(title), parts.join(", ")))
+        .collect();
+    if songs.len() > NAMED {
+        named.push(tf("notices.import.and_more", "and {n} more", &[("n", &count((songs.len() - NAMED) as u64))]));
+    }
+    (!songs.is_empty()).then(|| {
+        tn(
+            "notices.import.wordless",
+            songs.len() as u64,
+            "{n} song has a part with a name and no words, which was left out: {list}.",
+            "{n} songs have parts with a name and no words, which were left out: {list}.",
+            &[("list", &named.join("; "))],
+        )
+    })
+}
+
 /// The songs of the library for an import of files, and what is said of those left out, the first
 /// few by name (Find songs on this computer lists every one).
 pub(super) fn import(path: &Path, until: &dyn Fn() -> bool, each: EachSong) -> Result<Vec<Caution>, Refused> {
     const NAMED: usize = 5;
-    let (mut came, mut left) = (0_usize, Vec::new());
+    let (mut came, mut left, mut wordless) = (0_usize, Vec::new(), Vec::new());
     read_each(path, until, &mut |stored| match stored.song {
         Ok(song) => {
             came += 1;
+            if !stored.wordless.is_empty() {
+                wordless.push((song.title.clone(), stored.wordless));
+            }
             each(song, None);
         }
         Err(why) => left.push((stored.title, why)),
     })?;
+    let caution = |said: String| Caution { short: said.clone(), said, whole_file: false };
+    let mut cautions: Vec<Caution> = wordless_words(&wordless).map(caution).into_iter().collect();
     if left.is_empty() {
         if came == 0 && !until() {
             let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
             let said = tf("notices.import.no_songs", "{name} has no songs in it.", &[("name", &name)]);
             return Err(Refused { said, why: Why::NoSongs });
         }
-        return Ok(Vec::new());
+        return Ok(cautions);
     }
     let mut named: Vec<String> =
         left.iter().take(NAMED).map(|(title, why)| format!("{} ({})", title_words(title), no_words(*why))).collect();
@@ -216,7 +254,8 @@ pub(super) fn import(path: &Path, until: &dyn Fn() -> bool, each: EachSong) -> R
         "{n} songs were left out: {list}.",
         &[("list", &named.join("; "))],
     );
-    Ok(vec![Caution { short: said.clone(), said, whole_file: false }])
+    cautions.insert(0, caution(said));
+    Ok(cautions)
 }
 
 #[cfg(test)]

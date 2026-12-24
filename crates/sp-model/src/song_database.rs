@@ -47,7 +47,8 @@ pub enum NoWords {
     Empty,
     /// More than any song has.
     TooLong,
-    /// Some are in letters of a code page not read here, and would come out wrong.
+    /// Some letters can't be made out (a code page not read here, or bytes that are no text), and
+    /// the song would come out wrong.
     Letters,
     /// Words of a song that isn't in the list of songs.
     Unlisted,
@@ -59,6 +60,15 @@ pub enum NoWords {
 pub struct StoredSong {
     pub title: String,
     pub song: Result<Presentation, NoWords>,
+    /// The names of its parts that have no words and aren't another part sung again: they aren't
+    /// in the song, so its order is short of them.
+    pub wordless: Vec<String>,
+}
+
+impl StoredSong {
+    fn without(title: String, why: NoWords) -> StoredSong {
+        StoredSong { title, song: Err(why), wordless: Vec::new() }
+    }
 }
 
 /// What `Songs.db` says of a song.
@@ -76,7 +86,10 @@ pub fn read_song_database(
     until: &dyn Fn() -> bool,
     each: &mut dyn FnMut(StoredSong),
 ) -> Result<(), Reason> {
-    let mut listed = songs_listed(songs)?;
+    let mut listed = songs_listed(songs, until)?;
+    if until() {
+        return Ok(());
+    }
     let mut db = Database::open(Cursor::new(words), WORDS)?;
     const COLUMNS: [&str; 2] = ["song_id", "words"];
     // Once through without keeping anything, so a damaged file is refused before any of its
@@ -96,7 +109,7 @@ pub fn read_song_database(
         };
         let Some(details) = id.and_then(|id| listed.remove(&id)) else {
             // Words left by a song taken off the list (or a song's second words): said, not lost.
-            each(StoredSong { title: String::new(), song: Err(NoWords::Unlisted) });
+            each(StoredSong::without(String::new(), NoWords::Unlisted));
             return true;
         };
         let title = details.title.clone();
@@ -106,9 +119,13 @@ pub fn read_song_database(
             Some(Value::Blob(words)) => song_of(details, &words),
             _ => Err(NoWords::Empty),
         };
-        slides += song.as_ref().map_or(0, Presentation::slide_count);
+        let stored = match song {
+            Ok((song, wordless)) => StoredSong { title, song: Ok(song), wordless },
+            Err(why) => StoredSong::without(title, why),
+        };
+        slides += stored.song.as_ref().map_or(0, Presentation::slide_count);
         too_many = slides > ALL_SLIDES;
-        each(StoredSong { title, song });
+        each(stored);
         !too_many
     })?;
     if too_many {
@@ -121,14 +138,14 @@ pub fn read_song_database(
         if until() {
             break;
         }
-        each(StoredSong { title: details.title, song: Err(NoWords::Missing) });
+        each(StoredSong::without(details.title, NoWords::Missing));
     }
     Ok(())
 }
 
 /// The songs `Songs.db` lists, by their rows' numbers. A column a version of it doesn't have is
-/// taken as empty; only the titles have to be there.
-fn songs_listed(songs: &[u8]) -> Result<HashMap<i64, Details>, Reason> {
+/// taken as empty; only the titles have to be there. Some of them only, once `until` says to stop.
+fn songs_listed(songs: &[u8], until: &dyn Fn() -> bool) -> Result<HashMap<i64, Details>, Reason> {
     let mut db = Database::open(Cursor::new(songs), SONGS)?;
     let have = db.column_names("song")?;
     let mut columns = vec!["title"];
@@ -159,7 +176,7 @@ fn songs_listed(songs: &[u8]) -> Result<HashMap<i64, Details>, Reason> {
             ccli_song: song_number(&said("reference_number"), &said("vendor_id")),
         };
         listed.insert(row.rowid, Details { title: said("title"), copyright });
-        true
+        !until()
     })?;
     Ok(listed)
 }
@@ -191,10 +208,14 @@ struct Part {
     slides: Vec<Vec<String>>,
 }
 
-/// One song, from what is said of it and its words as they are kept.
-fn song_of(details: Details, words: &[u8]) -> Result<Presentation, NoWords> {
+/// One song, from what is said of it and its words as they are kept, with the names of its parts
+/// that have no words (see [`StoredSong::wordless`]).
+fn song_of(details: Details, words: &[u8]) -> Result<(Presentation, Vec<String>), NoWords> {
     let read = rtf_paragraphs(words);
-    if read.unknown_letters {
+    // Bytes that are no letter (in the words' code page, or the database's own encoding) come as
+    // the replacement character.
+    let broken = |text: &str| text.contains(char::REPLACEMENT_CHARACTER);
+    if read.unknown_letters || broken(&details.title) || read.list.iter().any(|paragraph| broken(&paragraph.words)) {
         return Err(NoWords::Letters);
     }
     let parts = parts_of(&read.list);
@@ -218,16 +239,28 @@ fn song_of(details: Details, words: &[u8]) -> Result<Presentation, NoWords> {
     // A part sung again word for word is one group, sung twice.
     let mut order: Vec<usize> = Vec::new();
     let mut seen: HashMap<(&str, &[Vec<String>]), usize> = HashMap::new();
+    let mut last_named: HashMap<&str, usize> = HashMap::new();
+    let mut wordless: Vec<String> = Vec::new();
     for (at, part) in parts.iter().enumerate() {
         if part.slides.is_empty() {
+            // Only a name: the part of that name sung again, or one there are no words for.
+            if let Some(name) = part.name.as_deref() {
+                match last_named.get(name) {
+                    Some(before) => order.push(*before),
+                    None if wordless.iter().any(|said| said == name) => {}
+                    None => wordless.push(name.to_owned()),
+                }
+            }
             continue;
         }
         if let Some(name) = part.name.as_deref() {
             if let Some(before) = seen.get(&(name, part.slides.as_slice())) {
                 order.push(*before);
+                last_named.insert(name, *before);
                 continue;
             }
             seen.insert((name, part.slides.as_slice()), song.groups.len());
+            last_named.insert(name, song.groups.len());
         }
         let name = part.name.clone().unwrap_or_default();
         let translated = translated.as_ref().and_then(|parts| parts.get(at)).map_or(&[][..], Vec::as_slice);
@@ -246,7 +279,7 @@ fn song_of(details: Details, words: &[u8]) -> Result<Presentation, NoWords> {
         song.arrangement = Some(id);
     }
     song.decode_lyric_references();
-    Ok(song)
+    Ok((song, wordless))
 }
 
 /// A part's slides: each one's lines, those of the other language (`translated`, a mark for each
@@ -332,7 +365,8 @@ fn parts_of(paragraphs: &[Paragraph]) -> Vec<Part> {
             new_slide |= !marked;
         }
     }
-    // Slides that each name the same part are one part, unless it is the same words again.
+    // Slides that each name the same part are one part, unless it is the same words again. A name
+    // with nothing under it, right after its part, is that part's empty slide.
     let mut together: Vec<Part> = Vec::new();
     for part in parts {
         match together.last_mut() {

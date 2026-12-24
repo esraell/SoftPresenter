@@ -1430,7 +1430,10 @@ pub fn read_again(source: &Source, until: &dyn Fn() -> bool, out: &mut Vec<LeftO
         Read::Database { file } => {
             let mut songs = Vec::new();
             let read = load::song_pair::read_each(file, until, &mut |stored| match stored.song {
-                Ok(song) => songs.push((load::ImportedFile::words(song), file.clone())),
+                Ok(song) => {
+                    let read = load::ImportedFile { wordless: stored.wordless, ..load::ImportedFile::words(song) };
+                    songs.push((read, file.clone()));
+                }
                 Err(why) => out.push((load::song_pair::title_words(&stored.title), why)),
             });
             match read {
@@ -1577,8 +1580,9 @@ pub fn brought_words(brought: &Brought) -> [String; 3] {
         .stopped
         .then(|| t("settings.find.import_stopped", "It was stopped, so the others didn\u{2019}t come in.").to_owned());
     let failed = brought.failed.then(|| import_failed_words().to_owned());
+    let wordless = load::song_pair::wordless_words(&brought.wordless);
     let left: String =
-        [left, twice, out, stopped, failed].into_iter().flatten().map(|words| format!(" {words}")).collect();
+        [left, twice, out, wordless, stopped, failed].into_iter().flatten().map(|words| format!(" {words}")).collect();
     match sentence.find(&came) {
         Some(at) => [sentence[..at].to_owned(), came.clone(), format!("{}{left}", &sentence[at + came.len()..])],
         None => [format!("{sentence}{left}"), String::new(), String::new()],
@@ -1651,6 +1655,8 @@ pub struct Brought {
     pub stopped: bool,
     /// The songs that couldn't come in, each with why.
     pub out: Vec<LeftOut>,
+    /// The songs that came in without a part that has a name and no words, and those names.
+    pub wordless: Vec<(String, Vec<String>)>,
 }
 
 /// The songs of one source, to choose from (Choose Songs…).
@@ -2178,6 +2184,12 @@ pub(crate) mod tests {
         let from = vec![("Songs".to_owned(), 812)];
         let brought = Brought { came: 812, from: from.clone(), out, ..Brought::default() };
         assert_eq!(brought_words(&brought).concat(), "812 songs came in: Songs (812). 2 could not come in.");
+        let wordless = vec![("One".to_owned(), vec!["Interlude".to_owned()])];
+        let brought = Brought { came: 812, from: from.clone(), wordless, ..Brought::default() };
+        assert_eq!(
+            brought_words(&brought).concat(),
+            "812 songs came in: Songs (812). 1 song has a part with a name and no words, which was left out: One (Interlude)."
+        );
         let brought = Brought { came: 812, from, stopped: true, ..Brought::default() };
         assert_eq!(
             brought_words(&brought).concat(),
