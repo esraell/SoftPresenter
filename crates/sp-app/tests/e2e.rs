@@ -17605,6 +17605,82 @@ fn a_png_copied_in_two_halves_is_read_again() {
     a_picture_copied_in_two_halves_is_read_again(&run, "Harbour.png");
 }
 
+/// The first screen's picture, which SOFTPRESENTER_CAPTURE_OUTPUT saves so many seconds after the screens
+/// first drew; none, said as skipped, if that was before now, when what is to be seen has just happened.
+fn picture_of_the_screen(run: &Run, name: &str, on_screen: &Path) -> Option<image::RgbImage> {
+    // (Time for the screens to go over to it.)
+    std::thread::sleep(Duration::from_secs(2));
+    let taken_too_soon = on_screen.exists();
+    wait_until(run, "the picture of the screen", Duration::from_secs(60), || on_screen.exists());
+    std::thread::sleep(Duration::from_millis(300));
+    if taken_too_soon {
+        say_skipped(name, "this computer was too slow for the screen's picture to be taken at the right moment");
+        return None;
+    }
+    Some(image::open(on_screen).expect("the picture of the screen").to_rgb8())
+}
+
+/// A picture `wide` pixels wide put on a layer (`put`) while half of its file is there is whole on the
+/// screens once all of it is, with nobody touching it.
+fn a_half_copied_picture_is_whole_on_the_screens(name: &str, wide: u32, put: &[&str]) {
+    let Some(run) = Run::new(name) else { return };
+    let picture = run.file("Harbour.jpg");
+    // Red all over, and uneven enough that half of the file is half of the picture.
+    let colours = |x: u32, y: u32| image::Rgb([220, ((x * 7 + y * 3) % 60) as u8, ((x * y) % 60) as u8]);
+    image::RgbImage::from_fn(wide, wide * 9 / 16, colours).save(&picture).expect("the picture");
+    let whole = std::fs::read(&picture).expect("the picture");
+    std::fs::write(&picture, &whole[..whole.len() / 2]).expect("half of it");
+    let on_screen = run.file("on-screen.png");
+    // Testing aid: SOFTPRESENTER_CAPTURE_OUTPUT saves the first screen's picture 25 s after the screens
+    // first drew.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_CAPTURE_OUTPUT", &on_screen.to_string_lossy()),
+        ("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER", "25"),
+    ]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    copy.ok(put);
+    wait_until(&run, "it on the layer", Duration::from_secs(20), || {
+        let status = copy.status();
+        format!("{}{}", status["media"], status["announcements"]).contains("Harbour.jpg")
+    });
+    // (Time for the screens to have read what there is of it.)
+    std::thread::sleep(Duration::from_secs(1));
+    std::fs::write(&picture, &whole).expect("all of it");
+    wait_for_log(&run, 0, "changed after it was read: it is read again", Duration::from_secs(20));
+    if let Some(screen) = picture_of_the_screen(&run, name, &on_screen) {
+        let at = |eighth: u32| *screen.get_pixel(screen.width() / 2, screen.height() * eighth / 8);
+        for eighth in [1, 4, 7] {
+            let [red, green, _] = at(eighth).0;
+            assert!(red > 170 && green < 110, "red at {eighth}/8 down: {:?}{}", at(eighth), run.context());
+        }
+    }
+    copy.quit().assert_clean(&run);
+}
+
+#[test]
+fn a_small_picture_shown_half_copied_is_whole_on_the_media_layer() {
+    let name = "a_small_picture_shown_half_copied_is_whole_on_the_media_layer";
+    a_half_copied_picture_is_whole_on_the_screens(name, 640, &["media", "show", "Harbour.jpg"]);
+}
+
+#[test]
+fn a_large_picture_shown_half_copied_is_whole_on_the_media_layer() {
+    let name = "a_large_picture_shown_half_copied_is_whole_on_the_media_layer";
+    a_half_copied_picture_is_whole_on_the_screens(name, 1600, &["media", "show", "Harbour.jpg"]);
+}
+
+#[test]
+fn a_small_picture_shown_half_copied_is_whole_on_the_announcements_layer() {
+    let name = "a_small_picture_shown_half_copied_is_whole_on_the_announcements_layer";
+    a_half_copied_picture_is_whole_on_the_screens(name, 640, &["announce", "media", "Harbour.jpg"]);
+}
+
+#[test]
+fn a_large_picture_shown_half_copied_is_whole_on_the_announcements_layer() {
+    let name = "a_large_picture_shown_half_copied_is_whole_on_the_announcements_layer";
+    a_half_copied_picture_is_whole_on_the_screens(name, 1600, &["announce", "media", "Harbour.jpg"]);
+}
+
 /// Several pictures of the bin whose files are cut short are told of at a start in one notice, though one
 /// of them is read long after the others.
 #[cfg(target_os = "macos")]

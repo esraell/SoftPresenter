@@ -11697,8 +11697,9 @@ impl App {
                     }
                     // Read anew, it may be another file than the one that failed as it played.
                     let path = self.show.media().iter().find(|item| item.id == id).map(|item| item.path.clone());
+                    let changed = self.bin_pictures.take_changed(id);
                     if let Some(path) = &path {
-                        self.read_again_on_layer(id, path);
+                        self.read_again_on_layer(id, path, changed);
                     }
                     refresh |= path.is_some_and(|path| self.let_failure_go(&path));
                     // The screens take a new small copy only while it stands in for the full one.

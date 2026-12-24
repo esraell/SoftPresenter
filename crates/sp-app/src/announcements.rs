@@ -1009,16 +1009,21 @@ impl crate::App {
         if small { Next::GoesUp } else { Next::PassedOver }
     }
 
-    /// An item's file has been read anew: the screens read it again too if they couldn't before, at once
-    /// where the layer shows it.
-    pub(crate) fn read_again_on_layer(&mut self, id: Uuid, path: &std::path::Path) {
+    /// An item's file has been read anew: the screens read it again too if they couldn't before, or if it
+    /// has `changed` since (a picture that was still being copied), at once where the layer shows it.
+    pub(crate) fn read_again_on_layer(&mut self, id: Uuid, path: &Path, changed: bool) {
         let name = shown_name(path);
-        if sp_render::picture_kept(&name) != Some(false) {
+        let small = self.bin_pictures.small(id).filter(|_| changed && !crate::media::is_video(path));
+        if let Some(small) = small {
+            sp_render::read_anew(&name, small);
+        } else if sp_render::picture_kept(&name) == Some(false) {
+            sp_render::forget_unread(&name);
+        } else {
             return;
         }
-        sp_render::forget_unread(&name);
         if let Some(on) = self.announcing.as_ref().filter(|on| on.item == Some(id)) {
             sp_render::read_ahead(&on.shown.slide);
+            self.refresh_preview(false);
         }
     }
 

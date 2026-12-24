@@ -622,6 +622,24 @@ pub fn stand_in(file: &str, picture: &Picture) {
     }
 }
 
+/// A file that was read has changed: what is kept of it is let go, and a reading of it under way is not
+/// kept when it comes. `small`, made from the file as it is now, is drawn until it has been read again.
+/// Nothing for a file nobody has drawn, or one a video's picture is shown in place of.
+pub fn read_anew(file: &str, small: &Picture) {
+    let Some(Ok(mut kept)) = KEPT.get().map(timed_lock) else { return };
+    let copy = small_name(file);
+    let known =
+        [file, &copy].into_iter().any(|name| kept.pictures.contains_key(name) || kept.reading.contains_key(name));
+    if !known || kept.live.contains(file) {
+        return;
+    }
+    kept.remove(file);
+    for pending in [file, &copy, &window_full_name(file)] {
+        kept.reading.remove(pending);
+    }
+    kept.insert(&copy, Some(small.clone()));
+}
+
 /// A number for a painting on the processor that draws pictures: the copies made ready for it and for
 /// the one before are not let go for room.
 pub(crate) fn next_painting() -> u64 {
@@ -1038,6 +1056,45 @@ mod tests {
         assert_eq!(picture_at("wide-on-a-drive", 1920.0).map(|drawn| drawn.width()), Some(1280));
         forget_unread("wide-on-a-drive");
         assert_eq!(picture_kept("wide-on-a-drive"), Some(true));
+    }
+
+    /// A picture whose file has changed since it was read (it was still being copied) is drawn from the
+    /// small copy handed over with that, and read again; what a reading begun before gives isn't kept.
+    #[test]
+    fn a_file_that_has_changed_is_read_anew() {
+        let _screen = SCREEN_TEST.lock().unwrap();
+        let within = Duration::from_secs(5);
+        const FILE: &str = "wide-half-copied";
+        set_picture_loader(wide_picture);
+        let new = square(4).unwrap();
+        read_anew("wide-never-drawn", &new);
+        assert_eq!(picture_kept("wide-never-drawn"), None);
+        let width = || picture_at(FILE, 1920.0).map(|drawn| drawn.width());
+        assert_eq!(width(), Some(1280));
+        assert_eq!(picture_at(FILE, 300.0).map(|drawn| drawn.width()), Some(SMALL_SIDE));
+        read_anew(FILE, &new);
+        assert_eq!(picture_kept(FILE), None, "to be read again");
+        assert_eq!(picture_at(FILE, 300.0).map(|drawn| drawn.width()), Some(4), "the new copy meanwhile");
+
+        // One being read as it changes: that reading isn't kept, and another is asked for.
+        let slide = sp_model::Slide::new(vec![sp_model::Object::image(FILE.to_owned(), "Half".to_owned(), 16, 9)]);
+        let (reading, finish) = hold_read(FILE);
+        read_ahead(&slide);
+        reading.recv_timeout(within).expect("it is being read");
+        read_anew(FILE, &new);
+        assert!(!coming(FILE), "what is being read isn't waited for");
+        let (again, finish_again) = hold_read(FILE);
+        read_ahead(&slide);
+        finish.send(()).unwrap();
+        again.recv_timeout(within).expect("it is read once more");
+        assert_eq!(picture_kept(FILE), None, "the reading begun before isn't kept");
+        finish_again.send(()).unwrap();
+        let began = Instant::now();
+        while picture_kept(FILE).is_none() {
+            assert!(began.elapsed() < within, "never read again");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(width(), Some(1280));
     }
 
     static ASKED: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());

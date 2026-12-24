@@ -385,6 +385,9 @@ pub struct BinPictures {
     last_stamp: u64,
     /// Each item's file as it was when its small copy was last read, or refused.
     files: HashMap<Uuid, Stamp>,
+    /// Items whose file has changed since a small copy of it was made, until that is taken in
+    /// ([`BinPictures::take_changed`]).
+    changed: HashSet<Uuid>,
     /// The size each video's pictures are stored in (see [`Read::stored`]).
     stored: HashMap<Uuid, (u32, u32)>,
     small_coming: HashSet<Uuid>,
@@ -427,6 +430,7 @@ impl BinPictures {
             stamps: HashMap::new(),
             last_stamp: 0,
             files: HashMap::new(),
+            changed: HashSet::new(),
             stored: HashMap::new(),
             small_coming: HashSet::new(),
             full: Vec::new(),
@@ -450,6 +454,12 @@ impl BinPictures {
     /// Whether an item had a small copy before its last one came, so that was its file read anew.
     pub fn had_small(&self, id: Uuid) -> bool {
         self.had_small.contains(&id)
+    }
+
+    /// Whether an item's file isn't the one it was when it was read before, as its new small copy has
+    /// shown: said once.
+    pub fn take_changed(&mut self, id: Uuid) -> bool {
+        self.changed.remove(&id)
     }
 
     /// An item's small copy, once it is there.
@@ -636,6 +646,7 @@ impl BinPictures {
             stamp.wanted.let_go();
         }
         self.files.remove(&id);
+        self.changed.remove(&id);
         self.stored.remove(&id);
         self.small_changes += u64::from(self.small.remove(&id).is_some());
         self.had_small.remove(&id);
@@ -788,8 +799,13 @@ impl BinPictures {
         match read.want {
             Want::Small => {
                 self.small_coming.remove(&id);
-                // The same file as the one its kept full-size picture was read from (its drive was away).
-                let same = read.file.is_some() && self.files.get(&id).copied() == read.file;
+                // Another file than the one read before, even if what came between was refused.
+                let before = self.files.get(&id).copied();
+                if before.is_some() && read.file.is_some() && before != read.file {
+                    self.changed.insert(id);
+                }
+                // The same one: its drive was away, and its kept full-size picture is still good.
+                let same = before.is_some() && read.file.is_some() && !self.changed.contains(&id);
                 self.files.extend(read.file.map(|file| (id, file)));
                 self.stored.extend(read.stored.map(|size| (id, size)));
                 match read.result {
@@ -915,6 +931,35 @@ mod tests {
         assert!(read(&mut pictures), "its file was read anew");
         pictures.forget(id);
         assert!(!read(&mut pictures), "it left the bin, and is there again");
+    }
+
+    /// A file that has changed since it was read is told from the same one read again, also when a reading
+    /// between the two was refused; and a full-size picture is kept only for the same file.
+    #[test]
+    fn a_file_that_has_changed_is_told_from_the_same_one_read_again() {
+        let mut pictures = quiet();
+        let id = Uuid::new_v4();
+        let read = |pictures: &mut BinPictures, len: u64| {
+            pictures.read(id, Path::new("/no/such/picture.png"));
+            let stamp = pictures.stamps[&id].at;
+            let file = serde_json::from_value(serde_json::json!({"len": len, "changed": 1})).unwrap();
+            let (result, length, stored) = (Ok((picture(4), false)), None, None);
+            let read = Read { id, stamp, want: Want::Small, result, length, file: Some(file), stored, gone: false };
+            pictures.arrived(read);
+            (pictures.full_kept().len(), pictures.take_changed(id))
+        };
+        assert_eq!(read(&mut pictures, 5), (0, false), "read for the first time");
+        let stamp = pictures.stamps[&id].at;
+        pictures.keep_full(id, picture(8), stamp);
+        assert_eq!(read(&mut pictures, 5), (1, false), "its drive was away");
+        pictures.read(id, Path::new("/no/such/picture.png"));
+        let stamp = pictures.stamps[&id].at;
+        let file = serde_json::from_value(serde_json::json!({"len": 9, "changed": 1})).unwrap();
+        let (result, length, stored) = (Err(String::new().into()), None, None);
+        pictures.arrived(Read { id, stamp, want: Want::Small, result, length, file: Some(file), stored, gone: false });
+        assert_eq!(pictures.full_kept().len(), 1, "refused, what there is stays");
+        assert_eq!(read(&mut pictures, 9), (0, true), "another file");
+        assert_eq!(read(&mut pictures, 9), (0, false), "said once");
     }
 
     fn picture(side: u32) -> Picture {

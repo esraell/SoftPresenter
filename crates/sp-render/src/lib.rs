@@ -37,7 +37,7 @@ pub use pictures::{
 };
 pub use pictures::{
     draw_kept_only, forget_picture, forget_unread, is_value_key, is_web_key, keep_pictures_for, keep_value_pictures,
-    lock_waits, picture_kept, read_ahead, read_it_later, set_picture_loader, set_small_picture_loader,
+    lock_waits, picture_kept, read_ahead, read_anew, read_it_later, set_picture_loader, set_small_picture_loader,
     set_window_picture_waker, show_picture, show_picture_if_gone, shown_picture, stand_in, value_key, web_key,
     with_async_pictures,
 };
