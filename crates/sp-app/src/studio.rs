@@ -14328,8 +14328,13 @@ pub mod tests {
                     let [_, stage] = preview_switch_words();
                     let head: Vec<String> =
                         preview_head_words().iter().map(|(words, _)| words.to_uppercase()).collect();
-                    let stage =
-                        drawn.iter().find(|(said, _)| *said == stage).unwrap_or_else(|| panic!("{what}: {stage}")).1;
+                    // (The top bar's key of the stage says the same word further up, and a tab further down.)
+                    let stage = drawn
+                        .iter()
+                        .filter(|(said, rect)| *said == stage && rect.max.y < layers[0].min.y)
+                        .max_by(|(_, one), (_, other)| one.min.y.total_cmp(&other.min.y))
+                        .unwrap_or_else(|| panic!("{what}: {stage}"))
+                        .1;
                     assert!(stage.max.x <= clear.max.x - RIGHT_INSET, "{what}: the switch ends at {stage:?}");
                     if narrow {
                         let (_, said_at) = drawn
