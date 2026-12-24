@@ -18179,7 +18179,7 @@ mod tests {
         for item in &items[1..] {
             state.files.no_picture(&item.path, Unavailable::Unreadable);
         }
-        state.files.checked(&items[3].path, crate::media_check::Marks::default());
+        state.files.check_gave_up(&items[3].path);
         for language in crate::i18n::Language::ALL {
             crate::i18n::with_language(language, || {
                 let ctx = egui::Context::default();

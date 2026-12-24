@@ -1340,8 +1340,7 @@ impl crate::App {
                         if let Some(said) = self.media_check.said.remove(&path) {
                             state.notices.withdraw(&said);
                         }
-                        let unread = crate::media::is_video(&path)
-                            && state.files.unavailable(&path) == Some(crate::media::Unavailable::Unreadable);
+                        let unread = crate::media::is_video(&path) && state.files.picture_refused(&path);
                         let unread = self.show.media().iter().find(|item| unread && item.path == path);
                         // Once: read and refused again, it is let be.
                         if let Some(item) = unread
@@ -1358,7 +1357,7 @@ impl crate::App {
                     if let Some(said) = self.media_check.said.remove(&path) {
                         state.notices.withdraw(&said);
                     }
-                    state.files.checked(&path, Marks::default());
+                    state.files.check_gave_up(&path);
                 }
                 Found::Quiet(path, now) => {
                     if let Some(item) = self.show.media().iter().find(|item| item.path == path) {

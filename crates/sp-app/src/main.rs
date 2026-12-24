@@ -6087,7 +6087,7 @@ impl App {
             .show
             .media()
             .iter()
-            .filter(|item| files.unavailable(&item.path) == Some(media::Unavailable::Unreadable))
+            .filter(|item| files.picture_refused(&item.path))
             .map(|item| (item.id, item.path.clone()))
             .collect();
         for (id, path) in again {
