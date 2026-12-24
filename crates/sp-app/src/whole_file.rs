@@ -47,6 +47,42 @@ use std::sync::Mutex;
 use crate::i18n::{t, tf};
 use crate::outside::{self, Stamp};
 
+/// The most read of one of the app's own files (a settings file, a list, the media bin, a theme): some
+/// 100,000 media bin items or playlist items, where a large church has a few thousand. A file over
+/// it is told of, stays as it is, and isn't saved over ([`leave_unread`]).
+pub const LARGEST_OWN: u64 = 64 * 1024 * 1024;
+
+/// A file's bytes, `most` at the most, however long it says it is: a larger one isn't read, and the
+/// error (`FileTooLarge`) says so in the language set. What is no file (a pipe, a device), which may
+/// never end, isn't opened.
+pub fn read_most(path: &Path, most: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let too_large = || {
+        let said = tf(
+            "notices.reason.too_large",
+            "the file is too large: more than {n} MB",
+            &[("n", &crate::i18n::count(most.div_ceil(1024 * 1024)))],
+        );
+        std::io::Error::new(std::io::ErrorKind::FileTooLarge, said)
+    };
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() && !meta.is_dir() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    if meta.is_file() && meta.len() > most {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    // (It may grow while it is read.)
+    std::fs::File::open(path)?.take(most.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > most { Err(too_large()) } else { Ok(bytes) }
+}
+
+/// The same of a file of text.
+pub fn read_text_most(path: &Path, most: u64) -> std::io::Result<String> {
+    String::from_utf8(read_most(path, most)?).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 /// Which settings file it is, which says what the operator is told when it can't be read or
 /// saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -241,10 +277,19 @@ pub fn tell(notices: &mut crate::notices::Notices, unread: impl IntoIterator<Ite
 /// app isn't allowed to open: `Ok(None)`, said only in the log (see the module's notes). One that is
 /// there and neither read nor kept aside is never saved over this run ([`refuses`]).
 pub fn read<T>(path: &Path, what: What, parse: impl FnOnce(&str) -> Result<T, String>) -> Result<Option<T>, Unread> {
+    read_within(path, what, LARGEST_OWN, parse)
+}
+
+fn read_within<T>(
+    path: &Path,
+    what: What,
+    most: u64,
+    parse: impl FnOnce(&str) -> Result<T, String>,
+) -> Result<Option<T>, Unread> {
     let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
     // From before it is read: a file changed meanwhile isn't taken for the one read.
     let stamp = outside::stamp(path);
-    let bytes = match std::fs::read(path) {
+    let bytes = match read_most(path, most) {
         Ok(bytes) => {
             note_seen(path, stamp.map(|stamp| stamp.holding(&bytes)));
             bytes
@@ -408,7 +453,7 @@ pub fn keep_changed_elsewhere(path: &Path, what: What, ours: &[u8]) {
     if now.is_none() || outside::same(now, last) {
         return;
     }
-    let (theirs, copied) = match std::fs::read(path) {
+    let (theirs, copied) = match read_most(path, LARGEST_OWN) {
         Ok(theirs) if theirs == ours || last.is_some_and(|last| last.held(&theirs)) => {
             note_seen(path, now.map(|now| now.holding(&theirs)));
             return;
@@ -809,6 +854,43 @@ pub fn flush_folder(folder: &Path) {
 pub mod tests {
     use super::*;
     use crate::notices::{Kind, Notices};
+
+    #[test]
+    fn a_file_over_the_limit_is_not_read() {
+        let dir = TestDir::new("read-most");
+        let path = dir.0.join("Long.txt");
+        std::fs::write(&path, "12345").unwrap();
+        assert_eq!(read_most(&path, 5).unwrap(), b"12345");
+        let refused = read_text_most(&path, 4).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::FileTooLarge);
+        assert_eq!(refused.to_string(), "the file is too large: more than 1 MB");
+        assert_eq!(read_most(&dir.0.join("gone"), 4).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert!(read_most(&dir.0, 4).is_err(), "a folder");
+        // A device that never ends.
+        #[cfg(unix)]
+        assert!(read_most(Path::new("/dev/zero"), 4).is_err());
+    }
+
+    /// A church's own file over the limit is told of, stays where and as it is, and no save goes over it.
+    #[test]
+    fn a_settings_file_over_the_limit_is_told_and_never_saved_over() {
+        let dir = TestDir::new("own-too-large");
+        let path = dir.0.join("media.json");
+        std::fs::write(&path, "[1, 2, 3]").unwrap();
+        let read = |most| read_within(&path, What::MediaList, most, |text| Ok(text.len()));
+        assert_eq!(read(9), Ok(Some(9)));
+        let unread = read(8).unwrap_err();
+        let told = unread.told();
+        assert!(told.contains("media bin") && told.contains("too large") && told.contains("won't save over"), "{told}");
+        assert!(refuses(&path));
+        let writer = crate::writer::Writer::start(|| {});
+        writer.write(settings_save(path.clone(), What::MediaList, b"[]".to_vec()));
+        writer.drain();
+        assert!(matches!(writer.finished().as_slice(), [crate::writer::Done::NotRead { .. }]));
+        assert_eq!(std::fs::read(&path).unwrap(), b"[1, 2, 3]", "as it was");
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1, "and where it was");
+        read_since(&path);
+    }
 
     /// Writes a save as the library's writer does, and waits for it to be written.
     pub fn written(save: crate::writer::Save) {

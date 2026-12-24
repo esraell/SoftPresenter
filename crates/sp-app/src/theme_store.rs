@@ -201,6 +201,10 @@ fn settle(themes: &mut [Theme], note: &str) -> (usize, Vec<usize>) {
 }
 
 fn load_from(folder: &Path) -> Vec<Theme> {
+    load_within(folder, crate::whole_file::LARGEST_OWN)
+}
+
+fn load_within(folder: &Path, most: u64) -> Vec<Theme> {
     let mut themes = vec![Theme::builtin()];
     let files = std::fs::read_dir(folder).ok();
     for path in files.into_iter().flatten().flatten().map(|entry| entry.path()) {
@@ -208,7 +212,18 @@ fn load_from(folder: &Path) -> Vec<Theme> {
         if path.extension().is_none_or(|ext| ext != "sptheme" && ext != "pctheme") {
             continue;
         }
-        let read = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| Theme::from_json(&text));
+        let text = crate::whole_file::read_text_most(&path, most);
+        if let Err(e) = &text
+            && e.kind() == std::io::ErrorKind::FileTooLarge
+        {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            crate::whole_file::say(tf(
+                "notices.theme.unreadable",
+                "The theme {name} could not be read: {error}",
+                &[("name", &name), ("error", &e.to_string())],
+            ));
+        }
+        let read = text.map_err(|e| e.to_string()).and_then(|text| Theme::from_json(&text));
         match read {
             // The built-in theme's own file takes its place.
             Ok(theme) if theme.id.is_nil() => themes[0] = theme,
@@ -475,6 +490,27 @@ mod tests {
         writer.drain();
         assert!(matches!(writer.finished().as_slice(), [crate::writer::Done::NotRead { .. }]));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), cut_short, "left as it was");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// One over the limit too, and it is told of.
+    #[test]
+    fn a_theme_file_over_the_limit_is_told_and_never_saved_over() {
+        let folder = std::env::temp_dir().join(format!("softpresenter-test-theme-large-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let theme = Theme { id: Uuid::new_v4(), name: "Alpha".to_owned(), ..Theme::builtin() };
+        let (file, json) = (folder.join(format!("{}.sptheme", theme.id)), theme.to_json());
+        std::fs::write(&file, &json).unwrap();
+        assert_eq!(load_within(&folder, json.len() as u64).len(), 2, "as large as may be");
+        assert!(!crate::whole_file::refuses(&file));
+        assert_eq!(load_within(&folder, json.len() as u64 - 1), vec![Theme::builtin()]);
+        assert!(crate::whole_file::refuses(&file));
+        let id = theme.id.to_string();
+        let told = crate::whole_file::tests::take_unsaid_of(|said| said.contains(&id));
+        assert!(matches!(told.as_slice(), [said] if said.contains("too large")), "{told:?}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), json, "left as it was");
+        crate::whole_file::read_since(&file);
         let _ = std::fs::remove_dir_all(&folder);
     }
 

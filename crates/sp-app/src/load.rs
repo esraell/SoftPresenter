@@ -64,10 +64,7 @@ impl Unreadable {
     /// What can be found of a song file that couldn't be read: its title and id from what of
     /// its text is JSON (a song from a newer version, say), else from its file's name.
     pub fn of(path: &Path, reason: String) -> Unreadable {
-        let text = std::fs::metadata(path)
-            .ok()
-            .filter(|meta| meta.len() <= LARGEST_SONG_FILE * 4)
-            .and_then(|_| std::fs::read_to_string(path).ok());
+        let text = crate::whole_file::read_text_most(path, LARGEST_SONG_FILE * 4).ok();
         let json: Option<serde_json::Value> = text.and_then(|text| serde_json::from_str(&text).ok());
         let said = |key: &str| json.as_ref().and_then(|json| json.get(key)?.as_str().map(str::trim).map(str::to_owned));
         let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
@@ -758,6 +755,28 @@ fn too_large(name: &str) -> String {
     tf("notices.import.too_large", "{name} is too large to be a song.", &[("name", name)])
 }
 
+/// The bytes of a file a song comes in, `most` at the most; why not, as a sentence.
+fn read_to_import(path: &Path, name: &str, most: u64) -> Result<Vec<u8>, String> {
+    crate::whole_file::read_most(path, most).map_err(|e| match e.kind() {
+        std::io::ErrorKind::FileTooLarge => too_large(name),
+        _ => unreadable(name, &e.to_string()),
+    })
+}
+
+/// The words in a file named to `sp`, called `shown` in the reply when it can't be read (in English, as
+/// every reply is).
+pub(crate) fn words_for_a_command(file: &str, shown: &str) -> Result<String, String> {
+    words_within(file, shown, LARGEST_SONG_FILE)
+}
+
+fn words_within(file: &str, shown: &str, most: u64) -> Result<String, String> {
+    match crate::whole_file::read_most(Path::new(file), most) {
+        Ok(bytes) => Ok(decode_text(&bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => Err(format!("{shown} is too large to be a song.")),
+        Err(e) => Err(format!("Could not read {shown}: {e}")),
+    }
+}
+
 /// The title a file's name gives its song when the file says none: its name without the ending,
 /// with underscores as spaces when it has no spaces of its own, else "Untitled".
 fn title_from_name(path: &Path) -> String {
@@ -776,12 +795,8 @@ fn title_from_name(path: &Path) -> String {
 fn import_pro(path: &Path) -> Result<ImportedFile, NotImported> {
     let name = file_name(path);
     let unreadable = |error: &str| unreadable(&name, error);
-    let size = std::fs::metadata(path).map_err(|e| unreadable(&e.to_string()))?.len();
-    if size > LARGEST_PRO_FILE as u64 {
-        return Err(too_large(&name).into());
-    }
     let stem = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-    let bytes = std::fs::read(path).map_err(|e| unreadable(&e.to_string()))?;
+    let bytes = read_to_import(path, &name, LARGEST_PRO_FILE as u64)?;
     let empty = |said: String| NotImported { said, empty: true };
     let document = sp_model::read_pro_document(&bytes, &stem).map_err(|reason| match reason {
         Reason::NoSlides => empty(tf("notices.import.empty_no_slides", "{name} is empty: it has no slides.", &[("name", &name)])),
@@ -845,7 +860,7 @@ fn import_other(path: &Path, mode: SongTextMode) -> Result<ImportedFile, String>
     }
     // The file's name is the song's title.
     let title = title_from_name(path);
-    let read = || std::fs::read(path).map_err(|e| unreadable(&e.to_string()));
+    let read = || read_to_import(path, &name, LARGEST_SONG_FILE);
     let text = if has_extension(path, RICH_TEXT_ENDING) {
         rtf_to_text(&read()?)
     } else if DOCUMENT_ENDINGS.iter().any(|ending| has_extension(path, ending)) {
@@ -1014,7 +1029,12 @@ pub(crate) fn read_text<L>(
     }
     let looked = look(&file);
     let mut text = String::with_capacity(meta.len() as usize);
-    std::io::Read::read_to_string(&mut file, &mut text).map_err(system)?;
+    // (It may grow while it is read.)
+    let mut most = std::io::Read::take(&mut file, LARGEST_SONG_FILE * 4 + 1);
+    std::io::Read::read_to_string(&mut most, &mut text).map_err(system)?;
+    if text.len() as u64 > LARGEST_SONG_FILE * 4 {
+        return Err(NotRead::TooLarge);
+    }
     let stamp = crate::outside::stamp_of(&meta).map(|stamp| stamp.just_read(text.as_bytes()));
     Ok(((text, stamp), looked))
 }
@@ -1201,6 +1221,18 @@ fn load_one(path: &Path, songs: &mut Vec<Loaded>, problems: &mut Vec<String>) {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn a_file_too_large_to_be_a_song_is_not_read() {
+        let dir = crate::whole_file::tests::TestDir::new("song-too-large");
+        let path = dir.0.join("Harbour.txt");
+        std::fs::write(&path, "12345").unwrap();
+        assert_eq!(super::read_to_import(&path, "Harbour.txt", 5).unwrap(), b"12345");
+        let refused = super::read_to_import(&path, "Harbour.txt", 4).unwrap_err();
+        assert_eq!(refused, "Harbour.txt is too large to be a song.");
+        let file = path.to_str().unwrap();
+        assert_eq!(super::words_within(file, "Harbour.txt", 5).unwrap(), "12345");
+        assert_eq!(super::words_within(file, "Harbour.txt", 4).unwrap_err(), refused);
+    }
 
     /// A library song file that can't be read is never left out: it comes back with its title
     /// and id (from its text when that is JSON, as a newer version's is, else from its file's

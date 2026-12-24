@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::i18n::{tf, tn};
+use crate::whole_file::LARGEST_OWN;
 use serde_json::Value;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -53,8 +54,6 @@ const TIDIED: [&str; 2] = ["Images", "Media"];
 const OWN_ENDINGS: [&str; 5] = ["json", "sppres", "pcpres", "sptheme", "pctheme"];
 /// A file of another kind larger than this is not read for names; none of the app's are.
 const LARGEST_OTHER: u64 = 16 * 1024 * 1024;
-/// One of the app's own files larger than this can't be read, and stops the tidy.
-const LARGEST_OWN: u64 = 64 * 1024 * 1024;
 /// How deep into folders inside the library the reading goes.
 const DEEPEST: usize = 12;
 
@@ -646,6 +645,13 @@ fn read_file(library: &Path, path: &Path, names: &mut Names) -> Result<(), Strin
             let bytes = std::fs::read(path).map_err(|e| failed(format!("could not be read ({e})")))?;
             note_ids(&bytes, &mut names.ids);
             Ok(())
+        }
+        // A video's, say, which names nothing. One of names (all JSON) stops the tidy: what it names stays.
+        Kind::Leftover if meta.len() > LARGEST_OWN => {
+            let mut first = [0];
+            let read = std::fs::File::open(path).and_then(|mut file| std::io::Read::read_exact(&mut file, &mut first));
+            read.map_err(|e| failed(format!("could not be read ({e})")))?;
+            if matches!(first, [b'{' | b'[']) { Err(failed("is too large to read".to_owned())) } else { Ok(()) }
         }
         Kind::Leftover => {
             let bytes = std::fs::read(path).map_err(|e| failed(format!("could not be read ({e})")))?;

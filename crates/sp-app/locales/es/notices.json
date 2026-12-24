@@ -48,6 +48,7 @@
   "notices.reason.read_only": "el disco es de solo lectura",
   "notices.reason.in_use": "otro programa tiene abierto el archivo",
   "notices.reason.kept_most": "ya se conservan {n} copias",
+  "notices.reason.too_large": "el archivo es demasiado grande: más de {n} MB",
   "notices.reason.not_read": "el archivo no se pudo leer al abrir SoftPresenter, así que no se sobrescribirá hasta que SoftPresenter se vuelva a abrir",
   "notices.new_library.name": "Biblioteca nueva",
   "notices.save.libraries": "No se pudieron guardar las bibliotecas: {error}",

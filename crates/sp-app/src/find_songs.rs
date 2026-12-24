@@ -1675,8 +1675,8 @@ fn folder_source(
 
 /// Whether a `.txt` holds a song: small, and its words read as one (`load::reads_as_song`).
 fn text_reads_as_song(path: &Path) -> bool {
-    let small = std::fs::metadata(path).is_ok_and(|meta| meta.len() <= LARGEST_TEXT);
-    small && std::fs::read(path).is_ok_and(|bytes| load::reads_as_song(&sp_model::decode_text(&bytes)))
+    crate::whole_file::read_most(path, LARGEST_TEXT)
+        .is_ok_and(|bytes| load::reads_as_song(&sp_model::decode_text(&bytes)))
 }
 
 /// A song read again to import: the song, the file it came from, and, for a song document of

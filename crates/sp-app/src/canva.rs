@@ -1523,8 +1523,7 @@ pub fn old_jobs(places: &Places) -> Vec<OldJob> {
         let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|entry| entry.path()).collect();
         paths.sort();
         for path in paths {
-            let small = std::fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() < 256 * 1024);
-            let Some(bytes) = std::fs::read(&path).ok().filter(|_| small) else { continue };
+            let Ok(bytes) = crate::whole_file::read_most(&path, 256 * 1024) else { continue };
             if bytes.windows(10).any(|w| w == b"canva_sync" || w == b"canva-sync") {
                 let label = if *kind == OldKind::Plugin { None } else { plist_label(&bytes) };
                 found.push(OldJob { kind: *kind, path, label });
@@ -1640,9 +1639,10 @@ fn import_old(places: &Places) -> Result<Imported, String> {
                 .to_owned(),
         );
     }
-    let creds = std::fs::read_to_string(places.old_script.join("creds.env")).map_err(|_| {
-        t("integrations.canva.old.creds_unreadable", "The old script's creds.env couldn't be read.").to_owned()
-    })?;
+    let creds =
+        crate::whole_file::read_text_most(&places.old_script.join("creds.env"), LARGEST_REPLY).map_err(|_| {
+            t("integrations.canva.old.creds_unreadable", "The old script's creds.env couldn't be read.").to_owned()
+        })?;
     let value = |name: &str| {
         creds.lines().map(str::trim).filter(|line| !line.starts_with('#')).find_map(|line| {
             let (key, value) = line.split_once('=')?;
@@ -1656,7 +1656,7 @@ fn import_old(places: &Places) -> Result<Imported, String> {
         )
         .to_owned());
     };
-    let tokens: serde_json::Value = std::fs::read(places.old_script.join("tokens.json"))
+    let tokens: serde_json::Value = crate::whole_file::read_most(&places.old_script.join("tokens.json"), LARGEST_REPLY)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .ok_or(t("integrations.canva.old.tokens_unreadable", "The old script's tokens.json couldn't be read."))?;

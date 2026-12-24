@@ -48,6 +48,7 @@
   "notices.reason.read_only": "der Datenträger ist schreibgeschützt",
   "notices.reason.in_use": "ein anderes Programm hat die Datei geöffnet",
   "notices.reason.kept_most": "es gibt schon {n} Kopien davon",
+  "notices.reason.too_large": "die Datei ist zu groß: mehr als {n} MB",
   "notices.reason.not_read": "die Datei konnte beim Start von SoftPresenter nicht gelesen werden, deshalb wird sie erst nach einem Neustart von SoftPresenter wieder überschrieben",
   "notices.new_library.name": "Neue Bibliothek",
   "notices.save.libraries": "Die Bibliotheken konnten nicht gespeichert werden: {error}",

@@ -48,6 +48,7 @@
   "notices.reason.read_only": "диск доступний лише для читання",
   "notices.reason.in_use": "файл відкрито в іншій програмі",
   "notices.reason.kept_most": "копій уже збережено: {n}",
+  "notices.reason.too_large": "файл завеликий: понад {n} МБ",
   "notices.reason.not_read": "файл не вдалося прочитати під час запуску SoftPresenter, тож його не буде перезаписано до наступного запуску",
   "notices.new_library.name": "Нова бібліотека",
   "notices.save.libraries": "Не вдалося зберегти бібліотеки: {error}",
