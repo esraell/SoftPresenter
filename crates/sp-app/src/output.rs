@@ -9726,9 +9726,13 @@ impl Output {
         // While other screens fade, one not shown now is owed once the fade has ended.
         let pace = if self.fading.is_some() { Pace::Step } else { Pace::Whole };
         let until = self.windows_until();
+        let now = Instant::now();
         for index in 0..self.targets.len() {
             let target = &self.targets[index];
-            let has_picture = target.debt.owes() && !target.debt.unpainted();
+            // (Not one whose next try is still to come: two windows given nothing would wake each
+            // other, each trying at the pace of both.)
+            let has_picture =
+                target.debt.owes() && !target.debt.unpainted() && target.debt.again_at().is_none_or(|at| at <= now);
             let close_due = target.close != target.close_shown && target.close_tries < CLOSE_TRIES;
             if !(close_due || has_picture || target.passed_over.is_some()) || target.fade.is_some() {
                 continue;
@@ -11990,6 +11994,8 @@ mod tests {
         std::thread::sleep(debt::DRAW_AGAIN_AFTER);
         assert!(output.draw_again_if_due());
         assert!(!output.preview_debts[0].owes());
+        // As when the last source goes.
+        output.draw(false);
         assert!(!output.ndi_debt.owes() && output.ndi_debt.told().is_none());
     }
 

@@ -6053,6 +6053,13 @@ fn an_announcement_refused_leaves_the_one_playing_and_a_clear_takes_it_off() {
         copy.ok(clear);
         assert!(copy.status()["announcements"].is_null(), "{clear:?}: {}", copy.status());
     }
+    // A macro says which step can't be shown and why, each time it is run.
+    for _ in 0..2 {
+        let ran = copy.ok(&["macro", "run", "Picture"]);
+        let nothing = &ran.data["did_nothing"][0];
+        assert_eq!(nothing["step"], 1, "{}", ran.text);
+        assert!(nothing["why"].as_str().is_some_and(|why| why.contains("isn't on this computer")), "{}", ran.text);
+    }
     // Refused again while it plays, itself: said, and it isn't said to play anew.
     copy.ok(&["announce", "Notices"]);
     copy.ok(&["slide", "disable", "Notices", "1"]);
@@ -17487,7 +17494,7 @@ fn a_picture_asked_for_that_cant_be_read_leaves_the_screens_as_they_were() {
 fn a_macro_or_media_playlist_is_done_though_its_picture_cant_be_read() {
     let Some(run) = Run::new("a_macro_or_media_playlist_is_done_though_its_picture_cant_be_read") else { return };
     write_png(&run.file("Blue.png"), [30, 90, 200]);
-    let slow = ["Slow 1.png", "Slow 2.png"];
+    let slow = ["Slow 1.png", "Slow 2.png", "Slow 3.png"];
     for name in slow {
         let broken = [&b"\x89PNG\r\n\x1a\n"[..], &[7u8; 4096]].concat();
         std::fs::write(run.file(name), broken).expect("a broken picture");
@@ -17507,6 +17514,9 @@ fn a_macro_or_media_playlist_is_done_though_its_picture_cant_be_read() {
         assert_eq!(done.data["media"], "not_read");
         assert!(!copy.status()["message"].is_null(), "the message is up{}", run.context());
     });
+    // The picture that was refused has left the bin: run again, the macro still says so.
+    let again = copy.ok(&["macro", "run", "Opening"]);
+    assert_eq!(again.data["did_nothing"][0]["step"], 1, "{}", again.text);
     std::thread::scope(|scope| {
         copy.ok(&["media-playlist", "new", "Loop"]);
         adding(scope, &run, &slow[1..]);
@@ -17516,6 +17526,16 @@ fn a_macro_or_media_playlist_is_done_though_its_picture_cant_be_read() {
         assert!(done.text.contains("Playing the media playlist Loop."), "{}{}", done.text, run.context());
         assert!(done.text.contains("Slow 2.png: could not be opened"), "{}{}", done.text, run.context());
         copy.wait_for("the playlist to go on", Duration::from_secs(20), |status| status["media"] == "Blue.png");
+    });
+    // One with nothing it can show doesn't play, and isn't said to.
+    copy.ok(&["media-playlist", "stop"]);
+    copy.ok(&["clear"]);
+    std::thread::scope(|scope| {
+        copy.ok(&["media-playlist", "new", "Alone"]);
+        adding(scope, &run, &slow[2..]);
+        copy.ok(&["media-playlist", "add", slow[2], "to", "Alone"]);
+        copy.refused(&["media-playlist", "play", "Alone"], "Slow 3.png: could not be opened");
+        assert!(copy.status()["media_playlist"].is_null(), "{}{}", copy.status(), run.context());
     });
     copy.quit().assert_clean(&run);
 }

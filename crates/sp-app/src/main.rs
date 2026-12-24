@@ -5552,6 +5552,14 @@ impl App {
         Ok(())
     }
 
+    /// Starts a playing media playlist again, the item it was to show having turned out not to be
+    /// one it can. With no other it stops, and isn't said to play any more.
+    fn play_again_without_it(&mut self, id: Uuid) {
+        if self.play_media_playlist(id).is_err() {
+            self.stop_media_playlist();
+        }
+    }
+
     /// The next item in a playing media playlist, in the same order as the next advance.
     fn next_in_media_cycle(&self) -> Option<&MediaItem> {
         let cycle = self.media_cycle.as_ref().filter(|cycle| self.show.live_media() == Some(cycle.shown))?;
@@ -5825,11 +5833,7 @@ impl App {
         let text = format!("{name}: {why}");
         applog::event("media", &format!("{name} is still being read after {seconds} s: it is waited for no more"));
         for held in &mut self.held_adding {
-            if next.is_some() {
-                held.wait_no_longer(kept.id);
-            } else {
-                held.refused(kept.id, &text);
-            }
+            held.refused(kept.id, &text);
         }
         if let Some(running) = self.running.as_mut() {
             running.home_state.pictures_given_up.insert(kept.id);
@@ -5872,10 +5876,8 @@ impl App {
         if self.show.media().iter().any(|item| item.id == id) {
             return;
         }
-        if let Some(playlist) = playlist.filter(|id| self.media_cycle.as_ref().is_some_and(|c| c.playlist == *id))
-            && self.play_media_playlist(playlist).is_err()
-        {
-            self.stop_media_playlist();
+        if let Some(playlist) = playlist.filter(|id| self.media_cycle.as_ref().is_some_and(|c| c.playlist == *id)) {
+            self.play_again_without_it(playlist);
         }
         // (Unless what the playlist went on to has taken its place.)
         if self.picture_show_kept.as_ref().is_some_and(|kept| kept.id == id) {
@@ -9093,15 +9095,17 @@ impl App {
         let output_test = self.output_test_due.take();
         // (A reply held for its pictures tells the state as it is once they have been read.)
         let stated = changed && wants_state;
-        let mut picture = self.picture_reply_due.take().filter(|_| reply.ok);
+        let picture = self.picture_reply_due.take().filter(|_| reply.ok);
+        let mut picture = picture.map(|id| (id, self.did_besides(args, id)));
         // A page isn't kept waiting: its next command (Next) comes after this reply.
-        if from.is_some() && picture.take().is_some() {
-            reply = control::adding::still_read(reply, control::adding::does_more(args));
+        if from.is_some()
+            && let Some((_, besides)) = picture.take()
+        {
+            reply = control::adding::still_read(reply, besides != control::adding::Besides::Nothing);
         }
-        if let Some(picture) = picture {
-            let more = control::adding::does_more(args);
+        if let Some((picture, besides)) = picture {
             let (args, from) = (args.to_vec(), from.map(str::to_owned));
-            self.hold_picture_reply(picture, reply, more, stated, move |reply: control::Reply| {
+            self.hold_picture_reply(picture, reply, besides, stated, move |reply: control::Reply| {
                 log_command(&args, from.as_deref(), reply.ok);
                 send(reply);
             });
@@ -10468,7 +10472,7 @@ impl App {
                             }
                             refresh |= self.delete_from_bin(vec![index]);
                             if let Some(playlist) = playing {
-                                let _ = self.play_media_playlist(playlist);
+                                self.play_again_without_it(playlist);
                             }
                         }
                         // (Told once the tile and the file have gone, so both are gone when it looks.)
@@ -10479,7 +10483,7 @@ impl App {
                     // tried again (`tick_short_pictures`).
                     if self.bin_pictures.short(id).is_some() {
                         if let Some(playlist) = playing.filter(|_| never_read) {
-                            let _ = self.play_media_playlist(playlist);
+                            self.play_again_without_it(playlist);
                         }
                         continue;
                     }
@@ -10507,7 +10511,7 @@ impl App {
                             self.apply(vec![Command::Clear(sp_engine::Layer::Media)]);
                         }
                         if let Some(playlist) = playing {
-                            let _ = self.play_media_playlist(playlist);
+                            self.play_again_without_it(playlist);
                         }
                     }
                 }

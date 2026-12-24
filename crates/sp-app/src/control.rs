@@ -5955,12 +5955,16 @@ impl crate::App {
         let ids: Vec<sp_model::Uuid> = state.macros.iter().map(|m| m.id).collect();
         let at = find_by_id("macro", &names, &ids, &rest(args, 2))?;
         let actions = state.macros[at].actions.clone();
-        // A step whose thing is gone does nothing: said, not passed over in silence.
-        let lost: Vec<(usize, String)> = actions
+        // A step whose thing is gone, or can't be shown now, does nothing: said, not passed over in
+        // silence.
+        let lost: Vec<(usize, String, Option<String>)> = actions
             .iter()
             .enumerate()
-            .filter(|(_, action)| !self.step_finds_its_thing(action))
-            .map(|(at, action)| (at + 1, self.action_words(action)))
+            .filter_map(|(at, action)| {
+                let why = self.step_refused(action);
+                let lost = why.is_some() || !self.step_finds_its_thing(action);
+                lost.then(|| (at + 1, self.action_words(action), why))
+            })
             .collect();
         let steps = actions.len();
         self.with_state(|state| state.run_later(actions, true));
@@ -5974,16 +5978,37 @@ impl crate::App {
                 format!("Ran {} of the {steps} steps of the macro {}. {}", steps - gone, names[at], self.live_words())
             }
         };
-        for (step, does) in &lost {
+        for (step, does, why) in &lost {
             text.push_str(&format!("\nStep {step} did nothing: {does}."));
+            if let Some(why) = why {
+                text.push_str(&format!(" {why}"));
+            }
         }
         let mut reply = Reply::done(text);
         if !lost.is_empty() {
-            let steps: Vec<_> =
-                lost.iter().map(|(step, does)| serde_json::json!({"step": step, "does": does})).collect();
+            let steps: Vec<_> = lost
+                .iter()
+                .map(|(step, does, why)| match why {
+                    Some(why) => serde_json::json!({"step": step, "does": does, "why": why}),
+                    None => serde_json::json!({"step": step, "does": does}),
+                })
+                .collect();
             reply.put("did_nothing", serde_json::json!(steps));
         }
         Ok(reply)
+    }
+
+    /// Why the picture or video a step shows can't be shown now, if it can't: a file that is
+    /// missing or can't be read, or an NDI source that can't be received.
+    fn step_refused(&self, step: &sp_model::ShowAction) -> Option<String> {
+        use sp_model::{Announced, ShowAction};
+        let state = &self.running.as_ref()?.home_state;
+        let item = |id: &sp_model::Uuid| self.show.media().iter().find(|item| item.id == *id);
+        match step {
+            ShowAction::Media { id } => crate::media_refusal(state, item(id)?),
+            ShowAction::Announce { what: Announced::Media { id } } => state.media_refusal(item(id)?),
+            _ => None,
+        }
     }
 
     /// Whether what a step acts on is there: a message, prop, timer, song, picture or video, media

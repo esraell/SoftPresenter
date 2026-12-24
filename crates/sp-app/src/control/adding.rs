@@ -25,9 +25,27 @@ enum Waited {
     LetGo,
 }
 
-/// Sends a reply, given what became of its pictures, and the state now for a reply that tells it
-/// (`data.state`).
-type Send = Box<dyn FnOnce(Refusals, Waited, Option<serde_json::Value>)>;
+/// What a command did besides showing the picture its reply waits for.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Besides {
+    Nothing,
+    /// A macro's other steps.
+    Steps,
+    /// It started this media playlist, which goes on to its next.
+    Plays(Uuid),
+}
+
+/// What became of a reply's pictures, for the one that sends it.
+struct Ended {
+    refused: Refusals,
+    waited: Waited,
+    /// The command is done all the same: it did more than show the picture.
+    done: bool,
+    /// The state now, for a reply that tells it (`data.state`).
+    state: Option<serde_json::Value>,
+}
+
+type Send = Box<dyn FnOnce(Ended)>;
 
 /// A reply waiting for pictures to be read.
 pub(crate) struct Held {
@@ -35,6 +53,7 @@ pub(crate) struct Held {
     refused: Refusals,
     /// The picture it says is shown, if it does.
     shows: Option<Uuid>,
+    besides: Besides,
     until: Instant,
     /// Its reply tells the state after the change, as it is when it is sent.
     stated: bool,
@@ -46,15 +65,6 @@ impl Held {
     pub(crate) fn refused(&mut self, id: Uuid, problem: &str) {
         if self.waiting.contains(&id) && !self.refused.iter().any(|(told, _)| *told == id) {
             self.refused.push((id, problem.to_owned()));
-        }
-    }
-
-    /// Sends the reply as it is, if it is about this picture being shown: a media playlist has gone on
-    /// from it.
-    pub(crate) fn wait_no_longer(&mut self, id: Uuid) {
-        if self.shows == Some(id) {
-            self.shows = None;
-            self.waiting.clear();
         }
     }
 }
@@ -119,7 +129,7 @@ pub(crate) fn being_read() -> Reply {
 }
 
 /// The same, with what the command's own `reply` told beside its words; and with its words too,
-/// where it did more ([`does_more`]).
+/// where it did `more` ([`Besides`]).
 pub(crate) fn still_read(reply: Reply, more: bool) -> Reply {
     let mut said = being_read();
     if more {
@@ -127,13 +137,6 @@ pub(crate) fn still_read(reply: Reply, more: bool) -> Reply {
     }
     carry(&mut said, reply, &[]);
     said
-}
-
-/// Whether a command does more than show one picture, so that it is done though the picture isn't
-/// shown: a macro has its other steps, a media playlist goes on to its next.
-pub(crate) fn does_more(args: &[String]) -> bool {
-    crate::commands::resolve::resolve(args)
-        .is_some_and(|parsed| matches!(parsed.spec.id, "macro.run" | "media-playlist.play"))
 }
 
 /// The reply of a command that did more: that its picture isn't on the screens comes first, as a
@@ -173,22 +176,18 @@ fn told(mut reply: Reply, state: Option<serde_json::Value>) -> Reply {
 }
 
 /// The reply to a command that showed a picture still being read, once it is known what became of
-/// it: a `problem` if it couldn't be read. A command that did `more` is done all the same.
-fn picture_reply(
-    reply: Reply,
-    problem: Option<String>,
-    waited: Waited,
-    more: bool,
-    state: Option<serde_json::Value>,
-) -> Reply {
+/// it.
+fn picture_reply(reply: Reply, ended: Ended) -> Reply {
+    let Ended { refused, waited, done, state } = ended;
+    let problem = refused.into_iter().next().map(|(_, problem)| problem);
     const LET_GO: &str =
         "The picture isn't shown: before it had been read, something else was asked for or the media was cleared.";
     let reply = match (problem, waited) {
-        (Some(problem), _) if more => beside(reply, &problem, "not_read"),
+        (Some(problem), _) if done => beside(reply, &problem, "not_read"),
         (Some(problem), _) => return Reply::failed(problem),
         (None, Waited::Read) => reply,
-        (None, Waited::TooLong) => still_read(reply, more),
-        (None, Waited::LetGo) if more => beside(reply, LET_GO, "not_shown"),
+        (None, Waited::TooLong) => still_read(reply, done),
+        (None, Waited::LetGo) if done => beside(reply, LET_GO, "not_shown"),
         // (Nothing of what the command's own reply told: it isn't so any more.)
         (None, Waited::LetGo) => Reply::with(LET_GO, serde_json::json!({"media": "not_shown"})),
     };
@@ -206,38 +205,45 @@ impl crate::App {
         send: impl FnOnce(Reply) + 'static,
     ) {
         let waiting = added.files.iter().filter_map(|(_, reading)| *reading).collect();
-        let send = move |refused: Refusals, _, state| {
-            send(match added.reply(&refused) {
+        let send = move |ended: Ended| {
+            send(match added.reply(&ended.refused) {
                 Ok(mut late) => {
-                    carry(&mut late, first, &refused);
-                    told(late, state)
+                    carry(&mut late, first, &ended.refused);
+                    told(late, ended.state)
                 }
                 Err(problem) => Reply::failed(problem),
             });
         };
         let until = Instant::now() + COMMAND_WAITS;
         let send = Box::new(send);
-        self.held_adding.push(Held { waiting, refused: Vec::new(), shows: None, until, stated, send });
+        let besides = Besides::Nothing;
+        self.held_adding.push(Held { waiting, refused: Vec::new(), shows: None, besides, until, stated, send });
+    }
+
+    /// What the command just carried out did besides asking for this picture.
+    pub(crate) fn did_besides(&self, args: &[String], picture: Uuid) -> Besides {
+        if crate::commands::resolve::resolve(args).is_some_and(|parsed| parsed.spec.id == "macro.run") {
+            return Besides::Steps;
+        }
+        let shows = |at: usize| self.show.media().get(at).is_some_and(|item| item.id == picture);
+        let cycle = self.media_cycle.as_ref().filter(|cycle| shows(cycle.shown));
+        cycle.map_or(Besides::Nothing, |cycle| Besides::Plays(cycle.playlist))
     }
 
     /// Holds the reply to a command that shows a picture still being read, until it is known
-    /// whether it could be. `more`: the command did more than that ([`does_more`]). `stated`: with
-    /// the state then.
+    /// whether it could be. `stated`: with the state then.
     pub(crate) fn hold_picture_reply(
         &mut self,
         id: Uuid,
         reply: Reply,
-        more: bool,
+        besides: Besides,
         stated: bool,
         send: impl FnOnce(Reply) + 'static,
     ) {
-        let send = move |refused: Refusals, waited, state| {
-            let problem = refused.into_iter().next().map(|(_, problem)| problem);
-            send(picture_reply(reply, problem, waited, more, state));
-        };
+        let send = move |ended: Ended| send(picture_reply(reply, ended));
         let until = Instant::now() + COMMAND_WAITS;
         let (waiting, shows, send) = (vec![id], Some(id), Box::new(send));
-        self.held_adding.push(Held { waiting, refused: Vec::new(), shows, until, stated, send });
+        self.held_adding.push(Held { waiting, refused: Vec::new(), shows, besides, until, stated, send });
     }
 
     /// Sends the replies whose pictures have all been read, or whose time is up (all of them as
@@ -257,8 +263,13 @@ impl crate::App {
                 (quitting || now >= held.until).then_some(Waited::TooLong)
             };
             if let Some(waited) = waited {
+                let done = match held.besides {
+                    Besides::Nothing => false,
+                    Besides::Steps => true,
+                    Besides::Plays(id) => self.media_cycle.as_ref().is_some_and(|cycle| cycle.playlist == id),
+                };
                 let state = held.stated.then(|| self.state_now());
-                (held.send)(held.refused, waited, state);
+                (held.send)(Ended { refused: held.refused, waited, done, state });
             } else {
                 self.held_adding.push(held);
             }
@@ -276,25 +287,27 @@ mod tests {
     /// picture. A command that only shows the picture did nothing then.
     #[test]
     fn a_command_that_did_more_than_show_a_picture_is_done_without_it() {
-        let args = |typed: &str| typed.split(' ').map(str::to_owned).collect::<Vec<_>>();
-        assert!(does_more(&args("macro run Opening")) && does_more(&args("media-playlist play Loop")));
-        assert!(!does_more(&args("media show 2")) && !does_more(&args("playlist go 1")));
         let first = || Reply::with("Ran the macro Opening.", serde_json::json!({"did_nothing": [1], "changed": [2]}));
         let damaged = || Some("Bad.png: the file is damaged.".to_owned());
-        let state = || Some(serde_json::json!(3));
+        let ended = |problem: Option<String>, waited, done, state: Option<i32>| Ended {
+            refused: problem.map(|problem| (Uuid::new_v4(), problem)).into_iter().collect(),
+            waited,
+            done,
+            state: state.map(|state| serde_json::json!(state)),
+        };
         for (problem, waited, word) in [
             (damaged(), Waited::Read, "not_read"),
             (None, Waited::LetGo, "not_shown"),
             (None, Waited::TooLong, "being_read"),
         ] {
-            let done = picture_reply(first(), problem.clone(), waited, true, state());
+            let done = picture_reply(first(), ended(problem.clone(), waited, true, Some(3)));
             assert!(done.ok && done.text.starts_with("Done, but not all of it is on the screens. "), "{word}");
             assert!(done.text.ends_with("\nRan the macro Opening."), "{word}: {}", done.text);
             assert_eq!(done.data, serde_json::json!({"did_nothing": [1], "changed": [2], "media": word, "state": 3}));
-            let alone = picture_reply(first(), problem, waited, false, state());
+            let alone = picture_reply(first(), ended(problem, waited, false, Some(3)));
             assert!(!alone.text.contains("Ran the macro") && alone.ok == (word != "not_read"), "{word}");
         }
-        let whole = picture_reply(first(), None, Waited::Read, true, None);
+        let whole = picture_reply(first(), ended(None, Waited::Read, true, None));
         assert_eq!((whole.text.as_str(), &whole.data["media"]), ("Ran the macro Opening.", &serde_json::Value::Null));
     }
 
