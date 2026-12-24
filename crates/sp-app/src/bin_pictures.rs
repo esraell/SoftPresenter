@@ -871,6 +871,47 @@ mod tests {
         (0..readers).map(|_| sp_render::AtWork { reader: 0, at: sp_render::AtFile::default() }).collect()
     }
 
+    /// The app looks at both of the bin's sets of readers, and hears of either that can't go on.
+    #[test]
+    fn both_sets_of_readers_are_looked_at() {
+        let pictures = quiet();
+        // This thread stands for readers whose files don't answer.
+        at_file::ask(|| {
+            let mine = at_file::AtFile::mine();
+            let later = Instant::now() + crate::video_wait::limit();
+            for (readers, most) in [(&pictures.small_readers, SMALL_READERS), (&pictures.full_reader, 1)] {
+                let job_behind_them = || {
+                    let mut line = readers.queue.lock().unwrap();
+                    line.at_work = (0..most).map(|_| sp_render::AtWork { reader: 0, at: mine.clone() }).collect();
+                    let (path, stamp) = (PathBuf::from("/x/none.png"), Asked::default());
+                    line.jobs.push_back(Job { id: Uuid::new_v4(), path, want: Want::Small, stamp });
+                };
+                for _ in 0..sp_render::MOST_LEFT {
+                    job_behind_them();
+                    pictures.look_at_readers(later);
+                    // The one in its place does the job, and ends.
+                    let began = Instant::now();
+                    loop {
+                        let line = readers.queue.lock().unwrap();
+                        if line.jobs.is_empty() && line.at_work.iter().all(|reader| reader.at.is(&mine)) {
+                            break;
+                        }
+                        drop(line);
+                        assert!(began.elapsed() < Duration::from_secs(60), "another goes on");
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    assert!(!pictures.stuck(later));
+                }
+                job_behind_them();
+                pictures.look_at_readers(later);
+                assert!(pictures.stuck(later), "no more of them");
+                let mut line = readers.queue.lock().unwrap();
+                line.jobs.clear();
+                line.at_work.clear();
+            }
+        });
+    }
+
     /// A full-size picture read for an item, as a reader hands it back.
     fn full_read(pictures: &BinPictures, id: Uuid, side: u32) -> Read {
         Read {

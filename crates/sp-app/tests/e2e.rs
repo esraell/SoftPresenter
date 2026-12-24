@@ -17698,8 +17698,9 @@ fn a_large_picture_shown_half_copied_is_whole_on_a_slide() {
 }
 
 /// A slide's picture that hasn't been read yet is sharp on the screens though the file of another, put up
-/// just before it (on a slide, or on the Announcements layer), never answers.
-fn a_slides_picture_is_sharp_past_a_file_that_hangs(name: &str, hangs_on_a_slide: bool) {
+/// just before it (on a slide, or on the Announcements layer), never answers, nor do those of `more` others
+/// put on the layer after it.
+fn a_slides_picture_is_sharp_past_a_file_that_hangs(name: &str, hangs_on_a_slide: bool, more: usize) {
     let Some(run) = Run::new(name) else { return };
     write_large_png(&run.file("Slow.png"), [200, 40, 30]);
     // Stripes two pixels wide, which no smaller copy has.
@@ -17719,47 +17720,67 @@ fn a_slides_picture_is_sharp_past_a_file_that_hangs(name: &str, hangs_on_a_slide
             std::fs::write(run.file("slow name"), &names[0]).expect("its name");
         }
     }
+    let more: Vec<String> = (0..more).map(|n| format!("Slow {}.png", n + 2)).collect();
+    for file in &more {
+        write_large_png(&run.file(file), [200, 40, 30]);
+        copy.ok(&["media", "add", &run.file(file).to_string_lossy()]);
+    }
     copy.quit().assert_clean(&run);
 
     let slow = std::fs::read_to_string(run.file("slow name")).unwrap_or_else(|_| "Slow".to_owned());
     let on_screen = run.file("on-screen.png");
     // Testing aids: SOFTPRESENTER_SLOW_FULL_PICTURES has that one file not answer, SOFTPRESENTER_VIDEO_WAIT
     // has the others wait for it for 1 s, and SOFTPRESENTER_CAPTURE_OUTPUT saves the first screen's picture
-    // 15 s after the screens first drew.
+    // 15 s after the screens first drew, or later with more files to put up.
+    let after = (15 + 3 * more.len()).to_string();
     let copy = run.start(&[
         ("SOFTPRESENTER_SLOW_FULL_PICTURES", &format!("600000:{slow}")),
         ("SOFTPRESENTER_VIDEO_WAIT", "1000"),
         ("SOFTPRESENTER_CAPTURE_OUTPUT", &on_screen.to_string_lossy()),
-        ("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER", "15"),
+        ("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER", &after),
     ]);
     if hangs_on_a_slide {
         copy.ok(&["go", "Words", "2"]);
     } else {
         copy.ok(&["announce", "media", "Slow.png"]);
     }
-    // (Time for a reader to be at its file.)
-    std::thread::sleep(Duration::from_secs(1));
+    // (Time for a reader to be at its file; and, with more to come, to be left behind there.)
+    let at_its_file = Duration::from_millis(if more.is_empty() { 1000 } else { 1500 });
+    std::thread::sleep(at_its_file);
+    for file in &more {
+        copy.ok(&["announce", "media", file]);
+        std::thread::sleep(at_its_file);
+    }
     copy.ok(&["go", "Words", "3"]);
     if let Some(screen) = picture_of_the_screen(&run, name, &on_screen) {
         let row: Vec<u8> = (0..screen.width()).map(|x| screen.get_pixel(x, screen.height() / 2).0[1]).collect();
         let edges = row.windows(2).filter(|two| two[0].abs_diff(two[1]) > 60).count();
         assert!(edges > row.len() / 16, "{edges} edges across {} pixels{}", row.len(), run.context());
     }
-    let told = notices_said(&copy);
-    assert!(!told.iter().any(|text| text.contains("answer")), "nothing waits any more: {told:?}");
+    // (With more of them the window's own small pictures may have to wait.)
+    if more.is_empty() {
+        let told = notices_said(&copy);
+        assert!(!told.iter().any(|text| text.contains("answer")), "nothing waits any more: {told:?}");
+    }
     copy.quit().assert_clean(&run);
+}
+
+#[test]
+fn a_slides_picture_is_sharp_past_four_announcements_files_that_hang() {
+    let name = "a_slides_picture_is_sharp_past_four_announcements_files_that_hang";
+    a_slides_picture_is_sharp_past_a_file_that_hangs(name, false, 3);
 }
 
 #[test]
 fn a_slides_picture_is_sharp_past_an_announcements_file_that_hangs() {
     let name = "a_slides_picture_is_sharp_past_an_announcements_file_that_hangs";
-    a_slides_picture_is_sharp_past_a_file_that_hangs(name, false);
+    a_slides_picture_is_sharp_past_a_file_that_hangs(name, false, 0);
 }
 
 #[test]
 fn a_slides_picture_is_sharp_past_another_slides_file_that_hangs() {
     let name = "a_slides_picture_is_sharp_past_another_slides_file_that_hangs";
-    a_slides_picture_is_sharp_past_a_file_that_hangs(name, true);
+    a_slides_picture_is_sharp_past_a_file_that_hangs(name, true, 0);
 }
 
 /// A picture larger than its small copy, put on the Announcements layer when its drive has gone, before the

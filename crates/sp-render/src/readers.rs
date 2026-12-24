@@ -75,7 +75,7 @@ pub trait Reads<J>: Send + Sync + 'static {
     /// Does one job, on a reader's thread, each operation on its file noted ([`ask`]). It doesn't panic.
     fn read(&self, job: J);
 
-    /// Says something in the log.
+    /// Says something in the log. No lock of the readers' is held then: it may take its time.
     fn say(&self, said: &str);
 
     /// One left behind has ended while jobs wait: they are to be looked at ([`Readers::look`]), as
@@ -140,6 +140,17 @@ impl<J: Send + 'static, R: Reads<J>> Readers<J, R> {
     /// Has the jobs waiting read: starts a reader if there is room for one, and one in place of each
     /// whose file hasn't answered. Says when to look again.
     pub fn look(&self, now: Instant) -> Option<Instant> {
+        let (due, said) = self.looked(now)?;
+        for said in said {
+            self.work.say(&said);
+        }
+        due
+    }
+
+    /// [`look`](Readers::look), but for saying what is to be said: the line is let go first, as whoever puts
+    /// a job in it (the screens' thread) never waits for a log.
+    fn looked(&self, now: Instant) -> Option<(Option<Instant>, Vec<String>)> {
+        let mut said = Vec::new();
         let mut line = self.queue.lock().ok()?;
         let mut start = usize::from(!line.jobs.is_empty() && line.at_work.len() < self.most);
         while line.left < MOST_LEFT
@@ -149,7 +160,7 @@ impl<J: Send + 'static, R: Reads<J>> Readers<J, R> {
             line.at_work.remove(at);
             line.left += 1;
             start += 1;
-            self.work.say(&format!("a file hasn't answered: another of the {} goes on", self.name));
+            said.push(format!("a file hasn't answered: another of the {} goes on", self.name));
         }
         for _ in 0..start {
             line.last += 1;
@@ -162,18 +173,18 @@ impl<J: Send + 'static, R: Reads<J>> Readers<J, R> {
                 read_all(&queue, reader, &*work);
             });
             if let Err(e) = started {
-                eprintln!("could not start a {} reader: {e}", self.name);
+                said.push(format!("could not start a reader of the {}: {e}", self.name));
                 line.at_work.retain(|at| at.reader != reader);
             }
         }
         let stuck = self.waits_for_files(&line, now);
         if stuck && !line.said {
-            self.work.say(&format!("{} files haven't answered: the other {} wait", MOST_LEFT + self.most, self.name));
+            said.push(format!("{} files haven't answered: the other {} wait", MOST_LEFT + self.most, self.name));
         }
         line.said = stuck;
         let due =
             line.at_work.iter().map(|reader| reader.at.due(now, self.answers_within)).filter(|due| *due > now).min();
-        due.filter(|_| !line.jobs.is_empty())
+        Some((due.filter(|_| !line.jobs.is_empty()), said))
     }
 
     /// Whether every reader is at work.
@@ -223,6 +234,7 @@ fn read_all<J, R: Reads<J>>(queue: &Mutex<Line<J>>, reader: u64, work: &R) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::OnceLock;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -239,6 +251,8 @@ mod tests {
         read: Sender<u32>,
         said: Arc<Mutex<Vec<String>>>,
         looks: Arc<AtomicUsize>,
+        /// The line, for a test that takes its lock whenever something is said.
+        line: Arc<OnceLock<Arc<Mutex<Line<Job>>>>>,
     }
 
     impl Reads<Job> for Notes {
@@ -256,6 +270,9 @@ mod tests {
         }
 
         fn say(&self, said: &str) {
+            if let Some(line) = self.line.get() {
+                drop(line.lock().unwrap());
+            }
             self.said.lock().unwrap().push(said.to_owned());
         }
 
@@ -270,14 +287,21 @@ mod tests {
         read: Receiver<u32>,
         said: Arc<Mutex<Vec<String>>>,
         looks: Arc<AtomicUsize>,
+        line: Arc<OnceLock<Arc<Mutex<Line<Job>>>>>,
     }
 
     impl Bench {
         fn new() -> Bench {
             let ((begin, begun), (done, read)) = (channel(), channel());
-            let (said, looks) = (Arc::default(), Arc::default());
-            let notes = Notes { begun: begin, read: done, said: Arc::clone(&said), looks: Arc::clone(&looks) };
-            Bench { readers: Readers::new("pictures", 1, WITHIN, notes), begun, read, said, looks }
+            let (said, looks, line) = (Arc::default(), Arc::default(), Arc::default());
+            let notes = Notes {
+                begun: begin,
+                read: done,
+                said: Arc::clone(&said),
+                looks: Arc::clone(&looks),
+                line: Arc::clone(&line),
+            };
+            Bench { readers: Readers::new("pictures", 1, WITHIN, notes), begun, read, said, looks, line }
         }
 
         /// Has a job held up until what this gives is dropped; it has begun.
@@ -337,6 +361,31 @@ mod tests {
         bench.readers.look(later);
         assert_eq!(bench.read.recv_timeout(PATIENCE), Ok(103));
         assert!(!bench.readers.stuck(later));
+    }
+
+    /// Whoever is told what is to be said may look at the readers itself, or take its time (a log on a disk
+    /// that has stalled): the line isn't held meanwhile, so nobody who puts a job in it waits.
+    #[test]
+    fn nothing_is_said_while_the_line_is_held() {
+        let bench = Bench::new();
+        assert!(bench.line.set(Arc::clone(&bench.readers.queue)).is_ok());
+        let (done, looked) = channel();
+        // (On a thread of its own: it would wait for itself for ever.)
+        std::thread::spawn(move || {
+            let mut ends = vec![bench.hold(0, true)];
+            for number in 1..=MOST_LEFT as u32 {
+                let (end, ended) = channel();
+                bench.readers.push(Job(number, Some((ended, true))), false);
+                bench.readers.look(Instant::now() + WITHIN);
+                assert_eq!(bench.begun.recv_timeout(PATIENCE), Ok(number));
+                ends.push(end);
+            }
+            bench.readers.push(Job(100, None), false);
+            bench.readers.look(Instant::now() + WITHIN);
+            let said = bench.said.lock().unwrap().len();
+            let _ = done.send(said);
+        });
+        assert_eq!(looked.recv_timeout(PATIENCE), Ok(MOST_LEFT + 1), "each left behind, and that the others wait");
     }
 
     /// A reader that only takes long (unpacking a large picture, or waiting for its turn to) isn't left
