@@ -17765,6 +17765,7 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
 #[cfg(unix)]
 #[test]
 fn a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_read() {
+    use std::os::unix::fs::PermissionsExt as _;
     const PASSWORD: &str = "a password for this test";
     let name = "a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_read";
     let Some(run) = Run::new(name) else { return };
@@ -17825,10 +17826,14 @@ fn a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_rea
         assert_eq!(copy.status()[shown], "Sent.mkv", "it stays{}", run.context());
         assert!(place() > before + 1.0, "{layer}: and plays on from {before}{}", run.context());
         assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Sent.mkv"]));
-        // Out of the way for the next.
+        // Out of the way for the next. Its file can't be deleted at first, as on Windows while a player has
+        // it open: it goes once it can be.
+        let folder = kept.parent().expect("its folder");
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o555)).expect("its folder's permissions");
         copy.ok(&["clear", "all"]);
         copy.ok(&["media", "delete", "Sent.mkv", "--yes"]);
-        assert!(!kept.exists(), "a file sent goes with its item once nothing shows it");
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).expect("its folder's permissions");
+        wait_until(&run, "the file gone, as its item has", Duration::from_secs(10), || !kept.exists());
     }
     copy.quit().assert_clean(&run);
 }

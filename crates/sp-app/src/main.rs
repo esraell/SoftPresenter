@@ -4515,6 +4515,10 @@ struct App {
     /// couldn't be read since the last notice of them (`say_unread_with_songs`).
     came_with_songs: HashSet<Uuid>,
     unread_with_songs: Vec<String>,
+    /// Files sent from a page to be deleted that another program (or a player letting go of them) has
+    /// open, which Windows doesn't let go meanwhile; and since when (`tick_sent_files`).
+    sent_to_delete: Vec<(std::path::PathBuf, Instant)>,
+    sent_looked: Instant,
     /// The small settings files' saves, handed to the library's writer at most every
     /// `writer::PACE` each, so the window never waits for the disk.
     paced: writer::Paced,
@@ -10724,19 +10728,52 @@ impl App {
     /// Deletes a file sent from a page that nothing shows any more. Not while a bin item still
     /// does, nor while a slide does (a video placed on one is named where it is), nor while it
     /// waits for FFmpeg to be added, and never through a link. A file anywhere else stays.
-    pub(crate) fn delete_sent_file(&self, path: &std::path::Path) {
+    /// One that can't be deleted yet is tried again for a while.
+    pub(crate) fn delete_sent_file(&mut self, path: &std::path::Path) {
+        if let Err(e) = self.try_delete_sent_file(path) {
+            applog::event("media", &format!("could not delete {} yet: {e}", path.display()));
+            if !self.sent_to_delete.iter().any(|(waits, _)| waits == path) {
+                self.sent_looked = Instant::now();
+                self.sent_to_delete.push((path.to_owned(), self.sent_looked));
+            }
+        }
+    }
+
+    /// Tries again to delete the files sent from a page that couldn't be deleted as their items left the
+    /// bin. Says when to look again.
+    fn tick_sent_files(&mut self) -> Option<Instant> {
+        const EVERY: Duration = Duration::from_secs(1);
+        const FOR: Duration = Duration::from_secs(60);
+        if self.sent_to_delete.is_empty() {
+            return None;
+        }
+        let now = Instant::now();
+        if now >= self.sent_looked + EVERY {
+            self.sent_looked = now;
+            for (path, since) in std::mem::take(&mut self.sent_to_delete) {
+                match self.try_delete_sent_file(&path) {
+                    Ok(()) => {}
+                    Err(_) if now < since + FOR => self.sent_to_delete.push((path, since)),
+                    Err(e) => applog::problem("media", &format!("could not delete {}: {e}", path.display())),
+                }
+            }
+        }
+        (!self.sent_to_delete.is_empty()).then(|| self.sent_looked + EVERY)
+    }
+
+    /// Fine too when it is to stay, or has gone already.
+    fn try_delete_sent_file(&self, path: &std::path::Path) -> std::io::Result<()> {
         if !media::uploads_folder().is_some_and(|folder| media::is_sent(path, &folder))
             || self.show.media().iter().any(|item| item.path == path)
             || self.waits_for_ffmpeg(path)
             || self.placed_somewhere(path)
             || !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
         {
-            return;
+            return Ok(());
         }
-        match std::fs::remove_file(path) {
-            Ok(()) => applog::event("media", &format!("deleted {}, sent from a page", path.display())),
-            Err(e) => applog::problem("media", &format!("could not delete {}: {e}", path.display())),
-        }
+        std::fs::remove_file(path)?;
+        applog::event("media", &format!("deleted {}, sent from a page", path.display()));
+        Ok(())
     }
 
     /// Says in the log, at the start, which files sent from pages nothing uses, and how the
@@ -20658,6 +20695,7 @@ impl App {
         let missing_at = self.tick_missing_media();
         // The pictures there was no memory for, tried again now and then.
         let short_at = self.tick_short_pictures();
+        let sent_at = self.tick_sent_files();
         // Videos new to the library, looked at whether they can be played here.
         let checked_at = self.tick_media_check();
         // Songs and themes changed outside the app, as they are found.
@@ -20774,6 +20812,7 @@ impl App {
             (keep_awake_at, "keeping the display awake"),
             (missing_at, "the media bin's missing files"),
             (short_at, "the pictures there was no memory for"),
+            (sent_at, "a file sent from a page to be deleted"),
             (checked_at, "videos to check"),
             (outside_at, "changes made outside"),
         ];
@@ -21824,6 +21863,8 @@ fn main() -> ExitCode {
         unavailable_said: None,
         came_with_songs: HashSet::new(),
         unread_with_songs: Vec::new(),
+        sent_to_delete: Vec::new(),
+        sent_looked: Instant::now(),
         paced: writer::Paced::default(),
         announcing: None,
         announcement_not_started: None,
