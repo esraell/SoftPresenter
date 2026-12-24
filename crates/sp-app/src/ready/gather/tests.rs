@@ -195,6 +195,7 @@ fn the_test_pattern_is_said_to_be_turned_off_where_it_can_be() {
         end_action: sp_model::VideoEnd::Stop,
         in_playlist: false,
         settings: sp_model::VideoSettings::default(),
+        start_past: None,
     });
     in_settings(&state);
 }

@@ -1177,6 +1177,17 @@ impl Engine {
         false
     }
 
+    /// See [`Player::start_past`]. Only FFmpeg finds one.
+    fn start_past(&self) -> Option<f64> {
+        match self {
+            Engine::Ffmpeg(player) => player.start_past(),
+            #[cfg(target_os = "macos")]
+            Engine::System(_) | Engine::SystemOpening(_) => None,
+            #[cfg(test)]
+            Engine::Waiting(engine) => engine.inner.start_past(),
+        }
+    }
+
     /// Whether its sound plays now through the system's player, so the sound's output runs.
     fn plays_sound(&self) -> bool {
         #[cfg(target_os = "macos")]
@@ -1256,6 +1267,13 @@ impl PlaybackRange {
         let start =
             self.starts_at.filter(|start| start.is_finite() && *start >= 0.0 && end.is_none_or(|end| *start < end));
         (start.unwrap_or(0.0), end)
+    }
+
+    /// The points as they are played, `past` being a start point found to be past the video's last
+    /// picture ([`Player::start_past`]): it is as none, as one past the file's end is in
+    /// [`PlaybackRange::bounds`].
+    pub fn played(self, past: Option<f64>) -> PlaybackRange {
+        PlaybackRange { starts_at: self.starts_at.filter(|start| past != Some(*start)), ..self }
     }
 
     pub fn clamp(self, position: f64, duration: Option<f64>) -> f64 {
@@ -1548,9 +1566,20 @@ impl Player {
         Frames::Video(VideoFrames(self.source.clone()))
     }
 
+    /// Its start point, once that was found to be past its last picture (where only its sound goes on,
+    /// or in a file that says no length): it plays from its start then. The point set stays.
+    pub fn start_past(&self) -> Option<f64> {
+        self.engine.start_past()
+    }
+
+    /// The points it plays between: those set, less a start point past its last picture.
+    fn points(&self) -> PlaybackRange {
+        self.range.played(self.start_past())
+    }
+
     pub fn play(&mut self) {
-        if self.ended_at_point || (self.engine.ended() && self.range.starts_at.is_some()) {
-            self.seek(self.range.bounds(self.duration()).0);
+        if self.ended_at_point || (self.engine.ended() && self.points().starts_at.is_some()) {
+            self.seek(self.points().bounds(self.duration()).0);
         }
         self.engine.play();
         self.pace.break_run();
@@ -1568,7 +1597,7 @@ impl Player {
 
     /// Goes to a time, in seconds from the start.
     pub fn seek(&mut self, to: f64) {
-        let to = self.range.clamp(to, self.duration());
+        let to = self.points().clamp(to, self.duration());
         self.ended_at_point = false;
         self.engine.seek(to);
         self.last_position = to;
@@ -1579,9 +1608,9 @@ impl Player {
     /// How far in it is, in seconds.
     pub fn position(&self) -> f64 {
         if self.ended_at_point {
-            return self.range.bounds(self.duration()).1.unwrap_or_else(|| self.engine.position());
+            return self.points().bounds(self.duration()).1.unwrap_or_else(|| self.engine.position());
         }
-        self.range.clamp(self.engine.position(), self.duration())
+        self.points().clamp(self.engine.position(), self.duration())
     }
 
     /// How long it is, once that is known.
@@ -1628,9 +1657,9 @@ impl Player {
             return;
         }
         let position = self.engine.position();
-        let to = range.clamp(position, self.duration());
         let stood = self.ended_at_point || self.engine.ended();
         self.range = range;
+        let to = self.points().clamp(position, self.duration());
         self.ended_at_point = stood;
         self.engine.set_playback_range(range);
         self.set_looping(self.looping);
@@ -1731,7 +1760,7 @@ impl Player {
     /// video that has played to its end starts again from its start.
     fn round_again_if_ended(&mut self) {
         if self.round_meanwhile && (self.ended_at_point || self.engine.ended()) {
-            self.seek(self.range.bounds(self.duration()).0);
+            self.seek(self.points().bounds(self.duration()).0);
             self.engine.play();
             self.pace.break_run();
             self.rounds_meanwhile += 1;
@@ -1784,7 +1813,7 @@ impl Player {
         if self.range == PlaybackRange::default() || self.ended_at_point {
             return wait;
         }
-        let (start, end) = self.range.bounds(self.duration());
+        let (start, end) = self.points().bounds(self.duration());
         let left = end.map(|end| end - self.engine.position());
         let at_point = self.engine.playing() && left.is_some_and(|left| left <= 0.0);
         if self.engine.ended() || at_point {
@@ -1832,7 +1861,7 @@ impl Player {
         // look is handed over at once.
         let went_round = position + 0.25 < self.last_position;
         self.last_position = position;
-        let left = self.range.bounds(self.duration()).1.map(|end| end - position);
+        let left = self.points().bounds(self.duration()).1.map(|end| end - position);
         // One waiting for the sound's output isn't moving yet, and is told to play only from its
         // own tick (below), which a video playing would never reach.
         let playing = self.engine.playing() && !self.engine.waiting_for_output();
