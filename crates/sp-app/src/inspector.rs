@@ -3734,7 +3734,7 @@ fn text_look(
         if let Some(font) = picked {
             recent_fonts::chosen(recent, &font);
             wanted.font_family = font;
-            note_used(ui, "font family");
+            note_chosen(ui, "font family");
         }
         let key = font_menu.id;
         font_menu.hint(t("quickhelp.inspector.font", "Choose the font. Type in its list to find one."));
@@ -3753,7 +3753,7 @@ fn text_look(
             |ui| {
                 for (weight, (key, english)) in WEIGHTS {
                     if ui.selectable_value(&mut wanted.weight, weight, t(key, english)).clicked() {
-                        note_used(ui, "font weight");
+                        note_chosen(ui, "font weight");
                     }
                 }
             },
