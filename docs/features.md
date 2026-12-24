@@ -4756,15 +4756,21 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 
 ## Remote Control
 - **Settings › Phone remote** is five cards in the look of the rest of Settings, every hint a
-  line on the page: **Remote Control** (Turn on Remote Control, greyed with "Set a password
-  first" until there is one; while on, Open with the address in the fixed-width face and Copy,
-  the address by figures under it, on a line of its own where the window is too narrow; and,
+  line on the page. **Connect a phone** first asks for a password, typed once (Show lets it be
+  read), and Turn On keeps it and switches Remote Control on. Then, and at once the next time, a
+  code stands there for the phone's camera, with three short steps beside it: scan it and open the
+  link, go on past the browser's warning, type the password. Under it is the address to type
+  instead, in the fixed-width face with Copy, the address by figures under it, on a line of its
+  own where the window is too narrow. The code holds the computer's address on the network in
+  figures (`https://192.168.1.20:4316`) and nothing else: no password, no key, nothing that works
+  once. It is good while Remote Control is on and that address is right, and a new password
+  doesn't change it. There is no code while Remote Control is off, listens on this computer only,
+  or the computer has no network; the card says which. Then **Connected now**, **Devices
+  remembered**, and **Remote Control**: its switch while it is on, the password (Change Password…
+  opens two fields with Cancel and Change Password; a saved password too short to be safe, in
+  amber, and wrong passwords or pairing codes tried in the last hour, amber from three) and,
   folded under **Port and certificate**, the port with Use, the key fingerprint in two lines and
-  Make a New Certificate); **Password** (Set or Not set yet: once set, one row with Change
-  Password…, which opens the two fields with Cancel and Change Password; with none, the two
-  fields and Set Password; a saved password too short to be safe, in amber, and wrong passwords
-  or pairing codes tried in the last hour, amber from three); **Connected now**; **Devices remembered**;
-  and **Overlays** (further down).
+  Make a New Certificate. **Overlays** is last (further down).
 - **Run the show from another device** on the church's network: a computer, tablet or phone
   opens the address Settings › Phone remote shows (`https://` the computer's address and the
   port, 4316 unless changed; 1024 up) and signs in with a password of at least ten characters.

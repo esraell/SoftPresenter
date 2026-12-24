@@ -338,6 +338,8 @@ pub struct Remote {
     /// What a password being set came to, from its thread.
     password_said: Arc<Mutex<Option<Result<String, String>>>>,
     hashing: bool,
+    /// Remote Control goes on once the password being set is kept ([`Request::FirstPassword`]).
+    on_with_password: bool,
     /// Slides waiting to be drawn for pages, a few at a time.
     asks: asks::Pending,
     thumbs_waiting: VecDeque<ThumbRequest>,
@@ -474,6 +476,7 @@ impl Remote {
             problem: None,
             password_said: Arc::default(),
             hashing: false,
+            on_with_password: false,
             asks: asks::Pending::default(),
             thumbs_waiting: VecDeque::new(),
             thumbs_reading: Vec::new(),
@@ -581,6 +584,12 @@ impl Remote {
         let running = self.running.as_ref().filter(|running| !running.local.ip().is_loopback())?;
         let ip = lan_address().unwrap_or(running.local.ip());
         Some(format!("https://{}{}", host_of(ip), at_port(running.local.port())))
+    }
+
+    /// Where a phone on the network opens the page, for the code in Settings ([`PhoneDoor`]):
+    /// `lan` is the computer's address there ([`lan_address`]).
+    pub fn phone_door(&self, lan: Option<IpAddr>) -> PhoneDoor {
+        self.running.as_ref().map_or(PhoneDoor::Off, |running| phone_door_at(running.local, lan))
     }
 
     pub fn fingerprint(&self) -> Option<&str> {
@@ -1816,6 +1825,35 @@ pub enum RoomDoor {
     Open(String),
 }
 
+/// What the code in Settings › Phone remote holds, or why there is none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PhoneDoor {
+    /// Remote Control is off.
+    #[default]
+    Off,
+    /// It listens on this computer only: no phone reaches it.
+    HereOnly,
+    /// The computer has no address a phone could open.
+    NoNetwork,
+    /// The page's address in figures, which need nothing from the phone, and nothing else: no
+    /// password and no code of any kind. Whoever has it gets to the page that asks for the password.
+    Open(String),
+}
+
+/// [`Remote::phone_door`] for a server at `local`. An address the computer gave itself, as it does
+/// when the network gave it none (169.254/16), is no address for a phone.
+fn phone_door_at(local: std::net::SocketAddr, lan: Option<IpAddr>) -> PhoneDoor {
+    if local.ip().is_loopback() {
+        return PhoneDoor::HereOnly;
+    }
+    let reached =
+        |ip: &IpAddr| !ip.is_loopback() && !ip.is_unspecified() && !matches!(ip, IpAddr::V4(v4) if v4.is_link_local());
+    match lan.filter(reached) {
+        Some(ip) => PhoneDoor::Open(format!("https://{}{}", host_of(ip), at_port(local.port()))),
+        None => PhoneDoor::NoNetwork,
+    }
+}
+
 /// The address a phone opens to join the room: the server's scheme, an address of the computer
 /// (an IPv6 one in brackets, one mapped from IPv4 as its IPv4 figures), its port and the code.
 #[cfg(test)]
@@ -2240,6 +2278,8 @@ impl crate::App {
     /// Switches Remote Control on or off, and says so in the log; with it on, the live preview
     /// is read for pages from the window's own textures.
     pub(crate) fn remote_switch(&mut self, on: bool) -> Result<(), String> {
+        // Switched by hand meanwhile: a password still being set switches nothing afterwards.
+        self.remote.on_with_password = false;
         let bridge = self.remote_bridge();
         self.remote.switch(on, move || bridge)?;
         self.remote_preview_source();
@@ -2616,6 +2656,11 @@ impl crate::App {
                     self.remote.set_password(password);
                     Ok(None)
                 }
+                Request::FirstPassword(password) => {
+                    self.remote.set_password(password);
+                    self.remote.on_with_password = true;
+                    Ok(None)
+                }
                 Request::Forget(id) => {
                     self.remote.forget(&id).map(|_| None).map_err(|problem| forgotten_unsaved(&problem))
                 }
@@ -2646,14 +2691,18 @@ impl crate::App {
                 running.home_window.request_redraw();
             }
         }
-        if let Some(news) = self.remote.password_news()
-            && let Some(running) = self.running.as_mut()
-        {
-            running.home_state.remote.said = Some(match news {
-                Ok(said) => (said, false),
-                Err(problem) => (problem, true),
-            });
-            running.home_window.request_redraw();
+        if let Some(news) = self.remote.password_news() {
+            let switch_on = std::mem::take(&mut self.remote.on_with_password);
+            let said = match news {
+                // The first password: the code to scan stands there now, and says enough.
+                Ok(_) if switch_on => self.remote_switch(true).err().map(|problem| (problem, true)),
+                Ok(said) => Some((said, false)),
+                Err(problem) => Some((problem, true)),
+            };
+            if let Some(running) = self.running.as_mut() {
+                running.home_state.remote.said = said;
+                running.home_window.request_redraw();
+            }
         }
         // Devices forgotten (here, by `sp`, or by signing out on a page), or Remote Control
         // switched off or on, that couldn't be saved:
@@ -2702,6 +2751,7 @@ impl crate::App {
                 port: self.remote.port(),
                 address: self.remote.address(),
                 address_ip: self.remote.address_by_ip(),
+                door: self.remote.phone_door(lan_address()),
                 fingerprint: self.remote.fingerprint().map(str::to_owned),
                 has_password: self.remote.has_password(),
                 password_short: self.remote.password_short(),
@@ -2759,6 +2809,10 @@ pub struct View {
     pub address: Option<String>,
     /// The address as figures, when the one above is by name.
     pub address_ip: Option<String>,
+    /// Whether a phone can open the page, and where: the code's words.
+    pub door: PhoneDoor,
+    /// The code last drawn, by the address it holds.
+    code: Option<(String, Option<sp_render::WaitingCode>)>,
     pub fingerprint: Option<String>,
     pub has_password: bool,
     /// The saved password is shorter than 10 characters (seen when a device signed in).
@@ -2766,6 +2820,8 @@ pub struct View {
     pub hashing: bool,
     pub password: String,
     pub password_again: String,
+    /// The first password is shown as it is typed (Show); its letters are dots otherwise.
+    pub password_shown: bool,
     /// Change Password… was chosen: the two fields show, with Cancel, until it is set or cancelled.
     pub changing: bool,
     pub devices: Vec<auth::Device>,
@@ -2786,6 +2842,7 @@ struct Now {
     port: u16,
     address: Option<String>,
     address_ip: Option<String>,
+    door: PhoneDoor,
     fingerprint: Option<String>,
     has_password: bool,
     password_short: bool,
@@ -2815,6 +2872,7 @@ impl View {
             || self.overlays != now.overlays
             || self.address != now.address
             || self.address_ip != address_ip
+            || self.door != now.door
             || self.fingerprint != now.fingerprint
             || self.has_password != now.has_password
             || self.password_short != now.password_short
@@ -2822,6 +2880,7 @@ impl View {
         self.on = now.on;
         self.address = now.address;
         self.address_ip = address_ip;
+        self.door = now.door;
         self.fingerprint = now.fingerprint;
         self.has_password = now.has_password;
         self.password_short = now.password_short;
@@ -2832,6 +2891,14 @@ impl View {
         self.overlays = now.overlays;
         changed
     }
+
+    /// The code that holds `address`, made once for each address. `None` for one no code holds.
+    fn code_for(&mut self, address: &str) -> Option<&sp_render::WaitingCode> {
+        if self.code.as_ref().is_none_or(|(held, _)| held != address) {
+            self.code = Some((address.to_owned(), crate::room_screen::code_of(address)));
+        }
+        self.code.as_ref()?.1.as_ref()
+    }
 }
 
 /// What Settings › Remote Control asks of the app.
@@ -2840,6 +2907,8 @@ pub enum Request {
     Switch(bool),
     Port(u16),
     Password(String),
+    /// The first password: kept, then Remote Control goes on.
+    FirstPassword(String),
     Forget(String),
     ForgetAll,
     Disconnect(u64),
@@ -2887,9 +2956,10 @@ mod tests {
         assert!(!view.take_in(now.clone()), "nothing new");
         view.port = "43".to_owned();
         type Change = (&'static str, fn(&mut Now));
-        let changes: [Change; 6] = [
+        let changes: [Change; 7] = [
             ("the address", |now| now.address = Some("https://192.0.2.7:4316".to_owned())),
             ("the address as figures", |now| now.address_ip = Some("https://192.0.2.8:4316".to_owned())),
+            ("where a phone opens it", |now| now.door = PhoneDoor::Open("https://192.0.2.8:4316".to_owned())),
             ("the fingerprint", |now| now.fingerprint = Some("AB:CD".to_owned())),
             ("a password", |now| now.has_password = true),
             ("a short password", |now| now.password_short = true),
@@ -2905,6 +2975,28 @@ mod tests {
         now.address_ip = now.address.clone();
         assert!(view.take_in(now.clone()) && view.address_ip.is_none());
         assert!(!view.take_in(now));
+    }
+
+    /// The code in Settings holds the page's address in figures and nothing else: no way in, no
+    /// path. There is none while the remote is off, listens on this computer only, or the
+    /// computer has no address a phone reaches.
+    #[test]
+    fn the_code_in_settings_holds_the_address_alone_and_only_one_a_phone_can_open() {
+        let at = |local: &str, lan: Option<&str>| {
+            phone_door_at(local.parse().unwrap(), lan.map(|ip| ip.parse::<IpAddr>().unwrap()))
+        };
+        assert_eq!(at("0.0.0.0:4316", Some("192.168.1.20")), PhoneDoor::Open("https://192.168.1.20:4316".to_owned()));
+        assert_eq!(at("0.0.0.0:443", Some("10.0.0.7")), PhoneDoor::Open("https://10.0.0.7".to_owned()));
+        assert_eq!(at("127.0.0.1:4316", Some("192.168.1.20")), PhoneDoor::HereOnly);
+        for none in [None, Some("127.0.0.1"), Some("0.0.0.0"), Some("169.254.10.2")] {
+            assert_eq!(at("0.0.0.0:4316", none), PhoneDoor::NoNetwork, "{none:?}");
+        }
+        assert_eq!(PhoneDoor::default(), PhoneDoor::Off);
+        // Made once for an address, and again for another.
+        let mut view = View::default();
+        let first = view.code_for("https://192.168.1.20:4316").cloned().expect("a code");
+        assert_eq!(view.code_for("https://192.168.1.20:4316"), Some(&first));
+        assert_ne!(view.code_for("https://192.168.1.21:4316"), Some(&first));
     }
 
     /// A page's `output add` naming this computer is refused before the app sees it, whatever

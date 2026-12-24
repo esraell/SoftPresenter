@@ -151,6 +151,8 @@
   "quickhelp.remote.disconnect": "Die Verbindung dieses Geräts trennen. Es bleibt gemerkt.",
   "quickhelp.remote.forget": "Dieses Gerät vergessen. Beim nächsten Mal meldet es sich neu an.",
   "quickhelp.remote.set": "Dieses Passwort für die Anmeldung von Handys festlegen.",
+  "quickhelp.remote.show": "Das Passwort beim Tippen anzeigen oder verbergen.",
+  "quickhelp.remote.turn_on": "Dieses Passwort festlegen und die Fernsteuerung einschalten.",
   "quickhelp.reports.copy": "Den Bericht kopieren.",
   "quickhelp.reports.privacy": "Die Datenschutzseite in deinem Browser öffnen.",
   "quickhelp.reports.reset": "Eine neue anonyme Nummer nehmen. Spätere Berichte tragen nur die neue und beschreiben weiterhin diesen Computer.",

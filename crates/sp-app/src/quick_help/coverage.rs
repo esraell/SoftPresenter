@@ -349,6 +349,13 @@ fn cases() -> Vec<(String, Drawn)> {
         let mut state = HomeState::default();
         case(&format!("Settings, {pane:?}"), settings(&show, &mut state, pane));
     }
+    // Phone remote while it is on: the code to scan, the address and the switch.
+    let mut state = HomeState::default();
+    state.remote.on = true;
+    state.remote.has_password = true;
+    state.remote.address = Some("https://church-mac.local:4316".to_owned());
+    state.remote.door = crate::remote::PhoneDoor::Open("https://192.168.1.20:4316".to_owned());
+    case("Settings, PhoneRemote, on", settings(&show, &mut state, Pane::PhoneRemote));
     // Song files: what was found, then its songs to choose from.
     let mut state = HomeState::default();
     state.find_songs.phase = crate::find_songs::Phase::Found;

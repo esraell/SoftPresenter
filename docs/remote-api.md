@@ -50,6 +50,12 @@ under it the address as figures (`https://192.168.1.20:4316`), which works too b
 again whenever the network gives the computer another address. Nothing listens while it is
 off, and switching it off closes every connection.
 
+The code in the pane's first card is for a phone's camera. It holds the address as figures, with
+the port, and nothing more: no path, no password, no pairing or room code. It opens the same page
+as typing the address does, which asks for the password. There is none while Remote Control is
+off, listens on this computer only, or the computer has no address on a network (one it gave
+itself, 169.254/16, counts as none).
+
 The certificate is made on the computer itself the first time Remote Control is switched on:
 ECDSA P-256, for serving (the server-authentication purpose), for 396 days, naming only
 `localhost`, 127.0.0.1 and the computer's own name on its network (`church-mac.local`, the
@@ -70,7 +76,8 @@ operator is told, when the app had read the old one).
 
 ### How a new device trusts it
 
-1. Open the address Settings shows (`https://church-mac.local:4316`).
+1. Open the address Settings shows (`https://church-mac.local:4316`), or scan its code with a
+   phone (the same page, by figures: the browser's warning is then also about the name).
 2. The browser warns that the certificate isn't trusted. Browsers show the certificate's own
    SHA-256 fingerprint, which changes at each renewal, not the key's; to check the key's, from
    a computer on the network (or the browser's own certificate export):

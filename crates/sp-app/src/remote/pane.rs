@@ -1,15 +1,19 @@
-//! Settings › Phone remote, in the cards and rows of the other Settings pages: Remote Control
-//! (switching it on, the address to open, and under Port and certificate the port and the
-//! certificate's fingerprint), the one password, the pages connected now and the devices
-//! remembered. Every hint is a line on the page, never only under the pointer.
+//! Settings › Phone remote, in the cards and rows of the other Settings pages: Connect a phone
+//! (the first password, then the code to scan and the address to type), the pages connected now,
+//! the devices remembered, then Remote Control (switching it off, the password, and under Port and
+//! certificate the port and the certificate's fingerprint). Every hint is a line on the page,
+//! never only under the pointer.
+//!
+//! The code holds the page's address in figures and nothing else ([`PhoneDoor`]): a photo of it
+//! lets nobody in, and it stands only here.
 
 use egui::{FontId, Rect, Sense, pos2, vec2};
 
-use super::{Request, View};
+use super::{PhoneDoor, Request, View};
 use crate::home::settings::parts;
 use crate::i18n::{t, tf, tn};
 use crate::quick_help::Hint;
-use crate::studio::{CARE, Flat, TEXT_FAINT};
+use crate::studio::{CARE, Flat, TEXT, TEXT_DIM, TEXT_FAINT};
 
 /// How long the words for `gone` seconds ago stay right: until the next minute, hour or day.
 fn ago_lasts(gone: u64) -> std::time::Duration {
@@ -53,47 +57,209 @@ pub fn pane(ui: &mut egui::Ui, view: &mut View) {
         let tone = if *problem { crate::cli_install::Tone::Trouble } else { crate::cli_install::Tone::Good };
         parts::said_line(ui, Some((tone, said)), "");
     }
-    remote_card(ui, view);
-    password_card(ui, view);
+    connect_card(ui, view);
     connected_card(ui, view);
     devices_card(ui, view);
+    remote_card(ui, view);
     super::overlays::card(ui, view);
 }
 
-/// Remote Control: Turn on Remote Control (greyed, saying why, until a password is set); while
-/// on, the address to open with Copy; and, folded, the port and the certificate.
+/// Connect a phone: first a password, typed once, with Turn On; while Remote Control is on, the
+/// code a phone scans with what to do in three steps, and the address to type instead. With no
+/// code to show it says why.
+fn connect_card(ui: &mut egui::Ui, view: &mut View) {
+    parts::card(ui, t("remote.connect", "Connect a phone"), "", None, |ui| {
+        if !view.on {
+            if view.hashing && !view.has_password {
+                setting_row(ui);
+            } else if view.has_password {
+                let turn_on = t("remote.connect.turn_on", "Turn On");
+                let note = t("remote.connect.off", "Turn it on, and a code to scan stands here.");
+                let off = t("remote.off", "Remote Control is off.");
+                parts::row(ui, off, note, parts::key_size(ui, turn_on), |ui, place| {
+                    if main_key(ui, place, "remote turn on", turn_on).hint(note).clicked() {
+                        view.request = Some(Request::Switch(true));
+                    }
+                });
+            } else {
+                first_password(ui, view);
+            }
+            return;
+        }
+        match view.door.clone() {
+            PhoneDoor::Open(address) => code_and_steps(ui, view, &address),
+            PhoneDoor::HereOnly => parts::note(
+                ui,
+                t(
+                    "remote.connect.here",
+                    "Remote Control listens on this computer only, so no phone can connect. \u{201c}sp remote listen network\u{201d} lets phones in again.",
+                ),
+            ),
+            PhoneDoor::NoNetwork => parts::note(
+                ui,
+                t(
+                    "remote.connect.no_network",
+                    "This computer has no network, so there is no code to scan. It comes once the computer is connected.",
+                ),
+            ),
+            PhoneDoor::Off => {}
+        }
+        let label = match view.door {
+            PhoneDoor::Open(_) => t("remote.connect.type", "Or type this in its browser"),
+            PhoneDoor::HereOnly => t("remote.open", "Open"),
+            PhoneDoor::NoNetwork | PhoneDoor::Off => return,
+        };
+        if let Some(address) = view.address.clone() {
+            address_row(ui, view, label, &address);
+        }
+    });
+}
+
+/// The one key of the page to press next, in the main look.
+fn main_key(ui: &egui::Ui, place: Rect, salt: &str, words: &str) -> egui::Response {
+    let id = ui.scope_id().with(salt);
+    crate::studio::flat_button(ui, place, id, words, FontId::proportional(12.5), Flat::Main, true)
+}
+
+/// "Setting the password…", while it is being kept.
+fn setting_row(ui: &mut egui::Ui) {
+    let setting = t("remote.password.setting", "Setting the password\u{2026}");
+    parts::row(ui, t("remote.password", "Password"), setting, vec2(0.0, 32.0), |_, _| {});
+}
+
+/// The first password: typed once, so Show lets it be read, and Turn On (or Return) keeps it and
+/// switches Remote Control on. The three stand under the row's words where they don't fit beside.
+fn first_password(ui: &mut egui::Ui, view: &mut View) {
+    let (show, hide) = (t("remote.connect.show", "Show"), t("remote.connect.hide", "Hide"));
+    let turn_on = t("remote.connect.turn_on", "Turn On");
+    let show_size = parts::key_size(ui, show).max(parts::key_size(ui, hide));
+    let turn_on_size = parts::key_size(ui, turn_on);
+    let label = t("remote.connect.choose", "Choose a password");
+    let note = t("remote.connect.choose.note", "At least 10 letters, figures or signs. Every phone types it once.");
+    let mut pressed = false;
+    let mut draw = |ui: &mut egui::Ui, place: Rect| {
+        let show_place = Rect::from_min_size(place.min + vec2(0.0, 1.0), show_size);
+        let words = if view.password_shown { hide } else { show };
+        let hint = t("quickhelp.remote.show", "Show the password as you type it, or hide it.");
+        if parts::key(ui, show_place, ui.scope_id().with("remote password show"), words, false).hint(hint).clicked() {
+            view.password_shown = !view.password_shown;
+        }
+        let last = Rect::from_min_size(pos2(place.max.x - turn_on_size.x, place.min.y + 1.0), turn_on_size);
+        let typed =
+            Rect::from_min_max(pos2(show_place.max.x + 8.0, place.min.y), pos2(last.min.x - 8.0, place.min.y + 32.0));
+        let field = parts::field(ui, typed, &mut view.password, !view.password_shown, "");
+        pressed = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        field.hint(note);
+        let hint = t("quickhelp.remote.turn_on", "Keep this password and switch Remote Control on.");
+        pressed |= main_key(ui, last, "remote password first", turn_on).hint(hint).clicked();
+    };
+    let keys = show_size.x + turn_on_size.x + 16.0;
+    let width = ui.available_width();
+    if width - 16.0 - parts::LABEL_ROOM >= keys + FIELD_WIDTH {
+        parts::row(ui, label, note, vec2(keys + FIELD_WIDTH, 32.0), draw);
+    } else {
+        parts::row(ui, label, note, vec2(0.0, 0.0), |_, _| {});
+        let (line, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
+        let wide = width.min(keys + FIELD_WIDTH + 120.0);
+        draw(ui, Rect::from_min_max(pos2(line.max.x - wide, line.min.y), line.max));
+        ui.add_space(12.0);
+    }
+    if pressed {
+        turn_on_with_password(view);
+    }
+    parts::note(
+        ui,
+        t(
+            "remote.connect.then",
+            "Then a code to scan stands here. The phone has to be on the same network as this computer.",
+        ),
+    );
+}
+
+/// The code on its white plate, and what to do with it in three steps beside it.
+fn code_and_steps(ui: &mut egui::Ui, view: &mut View, address: &str) {
+    const BESIDE: f32 = 24.0;
+    const NUMBER: f32 = 20.0;
+    const BETWEEN: f32 = 12.0;
+    let Some(code) = view.code_for(address) else { return };
+    let steps = [
+        (
+            t("remote.connect.scan", "Scan the code with the phone\u{2019}s camera, and open the link"),
+            t("remote.connect.network", "The phone has to be on the same network as this computer."),
+        ),
+        (
+            t("remote.connect.warning", "Go on past the browser\u{2019}s warning"),
+            t(
+                "remote.connect.warning.why",
+                "It comes because this computer made its own certificate. The phone may word it as \u{201c}not private\u{201d}.",
+            ),
+        ),
+        (
+            t("remote.connect.password", "Type the password"),
+            t("remote.connect.remembered", "The phone is remembered until you forget it here."),
+        ),
+    ];
+    let width = ui.available_width();
+    let room = (width - CODE - BESIDE - NUMBER).max(80.0);
+    let set = steps.map(|(what, why)| {
+        let what = parts::lines(ui, what, crate::studio::semibold(13.0), TEXT, room, 18.0);
+        let why = parts::lines(ui, why, FontId::proportional(12.5), TEXT_FAINT, room, 18.0);
+        (what, why)
+    });
+    let tall = set.iter().map(|(what, why)| what.size().y + why.size().y).sum::<f32>() + BETWEEN * 2.0;
+    let (place, _) = ui.allocate_exact_size(vec2(width, CODE.max(tall) + 18.0), Sense::hover());
+    let middle = place.min.y + 4.0 + CODE.max(tall) / 2.0;
+    paint_code(ui, code, pos2(place.min.x + CODE / 2.0, middle));
+    let left = place.min.x + CODE + BESIDE;
+    let mut top = middle - tall / 2.0;
+    for (at, (what, why)) in set.into_iter().enumerate() {
+        let number = parts::one_line(ui, &(at + 1).to_string(), crate::studio::fixed_semibold(13.0), TEXT_DIM, NUMBER);
+        ui.painter().galley(pos2(left, top + (18.0 - number.size().y) / 2.0), number, TEXT_DIM);
+        let (what_tall, why_tall) = (what.size().y, why.size().y);
+        ui.painter().galley(pos2(left + NUMBER, top), what, TEXT);
+        ui.painter().galley(pos2(left + NUMBER, top + what_tall), why, TEXT_FAINT);
+        top += what_tall + why_tall + BETWEEN;
+    }
+}
+
+/// How large the code's white plate is.
+const CODE: f32 = 198.0;
+
+/// A code on its white plate, `middle` its middle, with four modules of white round it as a
+/// camera asks. Its modules are whole pixels of the screen, so none is blurred or wider.
+fn paint_code(ui: &egui::Ui, code: &sp_render::WaitingCode, middle: egui::Pos2) {
+    ui.painter().rect_filled(Rect::from_center_size(middle, vec2(CODE, CODE)), 10.0, egui::Color32::WHITE);
+    let pixels = ui.ctx().pixels_per_point();
+    let across = code.modules();
+    let module = (CODE * pixels / (across + 8) as f32).floor().max(1.0) / pixels;
+    let whole = |at: f32| (at * pixels).round() / pixels;
+    let half = module * across as f32 / 2.0;
+    let corner = pos2(whole(middle.x - half), whole(middle.y - half));
+    let mut dark = egui::Mesh::default();
+    for y in 0..across {
+        for x in (0..across).filter(|x| code.dark(*x, y)) {
+            let at = corner + vec2(x as f32, y as f32) * module;
+            dark.add_colored_rect(Rect::from_min_size(at, vec2(module, module)), egui::Color32::BLACK);
+        }
+    }
+    ui.painter().add(egui::Shape::mesh(dark));
+}
+
+/// Remote Control: its switch while it is on (off, Connect a phone has the key), the password
+/// once there is one, and, folded, the port and the certificate.
 fn remote_card(ui: &mut egui::Ui, view: &mut View) {
     parts::card(ui, t("remote.title", "Remote Control"), "", None, |ui| {
-        let can_switch = view.has_password || view.on;
-        let note = if can_switch {
-            t(
-                "remote.about",
-                "Run the show from another computer, a tablet or a phone on the church's network: open the address below in its browser and sign in with the password. Each device is remembered until you forget it here.",
-            )
-        } else {
-            t("remote.on.disabled", "Set a password first")
-        };
-        let label = t("remote.turn_on", "Turn on Remote Control");
-        let key = |ui: &mut egui::Ui, place: Rect| {
-            let id = ui.scope_id().with("remote on");
-            let words = if view.on { t("settings.on", "On") } else { t("settings.off", "Off") };
-            let look = if view.on { Flat::On } else { Flat::Plain };
-            // Greyed, taking no clicks, until there is a password, as before.
-            crate::studio::flat_button(ui, place, id, words, FontId::proportional(12.5), look, can_switch)
-                .hint(note)
-                .clicked()
-        };
-        let mut clicked = false;
-        if can_switch {
-            parts::row(ui, label, note, parts::on_off_size(ui), |ui, place| clicked = key(ui, place));
-        } else {
-            parts::row_greyed(ui, label, note, parts::on_off_size(ui), |ui, place| clicked = key(ui, place));
+        if view.on {
+            let note = t("remote.off.note", "Off closes every page at once.");
+            let label = t("remote.turn_on", "Turn on Remote Control");
+            parts::row(ui, label, note, parts::on_off_size(ui), |ui, place| {
+                if parts::on_off(ui, place, ui.scope_id().with("remote on"), true).hint(note).clicked() {
+                    view.request = Some(Request::Switch(false));
+                }
+            });
         }
-        if clicked {
-            view.request = Some(Request::Switch(!view.on));
-        }
-        if let Some(address) = view.address.clone() {
-            address_row(ui, view, &address);
+        if view.has_password {
+            password(ui, view);
         }
         parts::fold(ui, "remote more", t("remote.more", "Port and certificate"), folded_open(), |ui| {
             port_row(ui, view);
@@ -108,10 +274,10 @@ fn folded_open() -> bool {
     crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_PREFERENCES").is_some_and(|page| page == "remote-more")
 }
 
-/// Open: the address in the fixed-width face with Copy; the address by figures as its line.
+/// `label`, then the address in the fixed-width face with Copy; the address by figures as its line.
 /// Where the address and Copy don't fit beside the row's words, the address goes on a line of its
 /// own under them, whole.
-fn address_row(ui: &mut egui::Ui, view: &View, address: &str) {
+fn address_row(ui: &mut egui::Ui, view: &View, label: &str, address: &str) {
     let copy = t("remote.copy", "Copy");
     let key = parts::key_size(ui, copy);
     let font = crate::studio::fixed_semibold(12.5);
@@ -136,7 +302,7 @@ fn address_row(ui: &mut egui::Ui, view: &View, address: &str) {
     };
     let mut copied = false;
     let control = if beside { vec2(whole.x + 8.0 + key.x, 30.0) } else { key };
-    parts::row(ui, t("remote.open", "Open"), &note, control, |ui, place| {
+    parts::row(ui, label, &note, control, |ui, place| {
         if beside {
             tag(ui, Rect::from_min_size(place.min + vec2(0.0, 3.0), whole), font.clone());
         }
@@ -203,40 +369,32 @@ fn certificate(ui: &mut egui::Ui, view: &mut View) {
     });
 }
 
-/// The one password: Set or Not set yet. Once set, one row with Change Password…; with none, or
-/// changing, the two fields and Set Password (or Cancel and Change Password); "Setting the
-/// password…" while it is kept; a saved one too short to be safe, and wrong ones tried lately.
-fn password_card(ui: &mut egui::Ui, view: &mut View) {
-    let state = if view.has_password {
-        t("remote.password.is_set", "Set")
+/// The password once there is one: a row with Change Password…, or, changing, the two fields with
+/// Cancel and Change Password; "Setting the password…" while it is kept; a saved one too short
+/// to be safe, and wrong ones tried lately.
+fn password(ui: &mut egui::Ui, view: &mut View) {
+    if view.password_short {
+        short_warning(ui);
+    }
+    let forgets = t("remote.password.forgets", "A new password forgets every device: each signs in again with it.");
+    if view.hashing {
+        setting_row(ui);
+    } else if view.changing {
+        password_fields(ui, view, forgets);
     } else {
-        t("remote.password.not_set", "Not set yet")
-    };
-    parts::card(ui, t("remote.password", "Password"), state, None, |ui| {
-        if view.has_password && view.password_short {
-            short_warning(ui);
-        }
-        let forgets = t("remote.password.forgets", "A new password forgets every device: each signs in again with it.");
-        if view.hashing {
-            let setting = t("remote.password.setting", "Setting the password\u{2026}");
-            parts::row(ui, t("remote.password", "Password"), setting, vec2(0.0, 32.0), |_, _| {});
-        } else if view.has_password && !view.changing {
-            let change = t("remote.password.change_open", "Change Password\u{2026}");
-            parts::row(ui, t("remote.password", "Password"), forgets, parts::key_size(ui, change), |ui, place| {
-                if parts::key(ui, place, ui.scope_id().with("remote password change"), change, false)
-                    .hint(forgets)
-                    .clicked()
-                {
-                    view.changing = true;
-                }
-            });
-        } else {
-            password_fields(ui, view, forgets);
-        }
-        if view.wrong > 0 {
-            parts::coloured_note(ui, &wrong_words(view.wrong), if view.wrong >= 3 { CARE } else { TEXT_FAINT });
-        }
-    });
+        let change = t("remote.password.change_open", "Change Password\u{2026}");
+        parts::row(ui, t("remote.password", "Password"), forgets, parts::key_size(ui, change), |ui, place| {
+            if parts::key(ui, place, ui.scope_id().with("remote password change"), change, false)
+                .hint(forgets)
+                .clicked()
+            {
+                view.changing = true;
+            }
+        });
+    }
+    if view.wrong > 0 {
+        parts::coloured_note(ui, &wrong_words(view.wrong), if view.wrong >= 3 { CARE } else { TEXT_FAINT });
+    }
 }
 
 /// How many wrong tries came in the last hour, under the password: wrong pairing codes are
@@ -262,78 +420,67 @@ fn short_warning(ui: &mut egui::Ui) {
     parts::coloured_note(ui, &words, CARE);
 }
 
-/// The password typed twice, then, on a line of their own at the right, Cancel (while changing
-/// one) and Set Password or Change Password, the one main key.
+/// The new password typed twice, then, on a line of their own at the right, Cancel and Change
+/// Password, the one main key.
 fn password_fields(ui: &mut egui::Ui, view: &mut View, forgets: &str) {
-    let (label, note) = if view.has_password {
-        (t("remote.password.new", "New password"), forgets)
-    } else {
-        (
-            t("remote.password", "Password"),
-            t(
-                "remote.password.before",
-                "Set a password before switching Remote Control on: at least 10 letters, figures or signs.",
-            ),
-        )
-    };
     let size = vec2(FIELD_WIDTH, 32.0);
-    parts::row(ui, label, note, size, |ui, place| {
-        parts::field(ui, place, &mut view.password, true, "").hint(note);
+    parts::row(ui, t("remote.password.new", "New password"), forgets, size, |ui, place| {
+        parts::field(ui, place, &mut view.password, true, "").hint(forgets);
     });
     parts::row(ui, t("remote.password.again", "Again"), "", size, |ui, place| {
         parts::field(ui, place, &mut view.password_again, true, "")
             .hint(t("quickhelp.remote.again", "The same password again, to be sure it was typed right."));
     });
-    let set = if view.has_password {
-        t("remote.password.change", "Change Password")
-    } else {
-        t("remote.password.set", "Set Password")
-    };
+    let set = t("remote.password.change", "Change Password");
     let cancel = t("remote.password.cancel", "Cancel");
     let set_size = parts::key_size(ui, set);
     let cancel_size = parts::key_size(ui, cancel);
     let width = ui.available_width();
     let (line, _) = ui.allocate_exact_size(vec2(width, set_size.y), Sense::hover());
     let set_place = Rect::from_min_size(pos2(line.max.x - set_size.x, line.min.y), set_size);
-    let font = FontId::proportional(12.5);
-    let pressed = crate::studio::flat_button(
-        ui,
-        set_place,
-        ui.scope_id().with("remote password set"),
-        set,
-        font,
-        Flat::Main,
-        true,
-    )
-    .hint(t("quickhelp.remote.set", "Keep this password for phones signing in."))
-    .clicked();
-    if view.has_password {
-        let cancel_place = Rect::from_min_size(pos2(set_place.min.x - 8.0 - cancel_size.x, line.min.y), cancel_size);
-        if parts::key(ui, cancel_place, ui.scope_id().with("remote password cancel"), cancel, false)
-            .hint(t("quickhelp.remote.cancel", "Keep the password as it was."))
-            .clicked()
-        {
-            view.changing = false;
-            view.password.clear();
-            view.password_again.clear();
-        }
+    let pressed = main_key(ui, set_place, "remote password set", set)
+        .hint(t("quickhelp.remote.set", "Keep this password for phones signing in."))
+        .clicked();
+    let cancel_place = Rect::from_min_size(pos2(set_place.min.x - 8.0 - cancel_size.x, line.min.y), cancel_size);
+    if parts::key(ui, cancel_place, ui.scope_id().with("remote password cancel"), cancel, false)
+        .hint(t("quickhelp.remote.cancel", "Keep the password as it was."))
+        .clicked()
+    {
+        view.changing = false;
+        view.password.clear();
+        view.password_again.clear();
     }
     ui.add_space(12.0);
     if pressed {
-        set_password(view);
+        change_password(view);
     }
 }
 
-/// Asks for the password typed, when the two agree and it is long enough; otherwise says why not.
-fn set_password(view: &mut View) {
-    if view.password != view.password_again {
-        view.said = Some((t("remote.password.differ", "The two passwords differ.").to_owned(), true));
-    } else if view.password.chars().count() < super::auth::SHORTEST_PASSWORD {
+/// Whether the password typed is long enough; otherwise says that it isn't.
+fn long_enough(view: &mut View) -> bool {
+    let enough = view.password.chars().count() >= super::auth::SHORTEST_PASSWORD;
+    if !enough {
         view.said = Some((
             t("remote.password.too_short", "A password needs at least 10 letters, figures or signs.").to_owned(),
             true,
         ));
-    } else {
+    }
+    enough
+}
+
+/// Asks for the first password to be kept and Remote Control switched on, when it is long enough.
+fn turn_on_with_password(view: &mut View) {
+    if long_enough(view) {
+        view.request = Some(Request::FirstPassword(std::mem::take(&mut view.password)));
+        view.password_shown = false;
+    }
+}
+
+/// Asks for the password typed, when the two agree and it is long enough; otherwise says why not.
+fn change_password(view: &mut View) {
+    if view.password != view.password_again {
+        view.said = Some((t("remote.password.differ", "The two passwords differ.").to_owned(), true));
+    } else if long_enough(view) {
         view.request = Some(Request::Password(std::mem::take(&mut view.password)));
         view.password_again.clear();
         view.changing = false;
@@ -486,6 +633,7 @@ mod tests {
             has_password: true,
             address: Some("https://church-mac.local:4316".to_owned()),
             address_ip: Some("https://192.168.1.20:4316".to_owned()),
+            door: PhoneDoor::Open("https://192.168.1.20:4316".to_owned()),
             fingerprint: Some(vec!["3F"; 32].join(":")),
             pages: vec![super::super::server::Page {
                 id: 7,
@@ -506,43 +654,106 @@ mod tests {
         words.iter().any(|(said, _)| said == wanted)
     }
 
+    /// The first look: a password asked for once, Turn On beside it, and no code. Turn On keeps
+    /// the password and asks for the remote to go on; too short a one is said and asks nothing.
     #[test]
-    fn phone_remote_is_four_cards_and_says_a_password_comes_first() {
+    fn phone_remote_begins_with_a_password_typed_once_and_turn_on() {
         let ctx = crate::studio::tests::styled();
         let mut view = view();
         let words = drawn(&ctx, &mut view, 740.0, vec![]);
-        for title in ["Remote Control", "Password", "Connected now", "Devices remembered"] {
-            assert!(has(&words, title), "{title}");
-        }
-        assert!(has(&words, "Turn on Remote Control"));
-        assert!(has(&words, "Set a password first"), "said on the page, not only under the pointer");
-        assert!(has(&words, "NOT SET YET"));
-        assert!(has(&words, "Set Password") && !has(&words, "Cancel"), "nothing to cancel before the first");
+        let cards = ["Connect a phone", "Connected now", "Devices remembered", "Remote Control", "Overlays"];
+        let tops = cards.map(|title| {
+            words.iter().find(|(said, _)| said == title).unwrap_or_else(|| panic!("{title}: {words:?}")).1.min.y
+        });
+        assert!(tops.is_sorted(), "in this order: {tops:?}");
+        assert!(has(&words, "Choose a password") && has(&words, "Show") && has(&words, "Turn On"));
         assert!(has(&words, "Remote Control is off."));
         assert!(has(&words, "None yet: a device is remembered when it signs in."));
-        assert!(!has(&words, "Open"), "no address while off");
+        for not_yet in ["Again", "Password", "Turn on Remote Control", "Type the password", "Open"] {
+            assert!(!has(&words, not_yet), "{not_yet}");
+        }
         // The port and the certificate are folded away.
         assert!(has(&words, "Port and certificate") && !has(&words, "Port"));
-        // The key takes no clicks until there is a password, as before (the first Off: the
-        // Overlays card under it has one of its own).
-        let words = drawn(&ctx, &mut view, 740.0, vec![]);
-        let at = words.iter().find(|(said, _)| said == "Off").map(|(_, rect)| rect.center()).expect("Off");
-        let press = |pressed| egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        drawn(&ctx, &mut view, 740.0, vec![egui::Event::PointerMoved(at), press(true)]);
-        drawn(&ctx, &mut view, 740.0, vec![press(false)]);
+        assert_eq!(code_modules(&ctx, &mut view), 0, "no code before the password");
+        click(&ctx, &mut view, "Turn On");
         assert_eq!(view.request, None);
+        assert_eq!(view.said.take().map(|said| said.1), Some(true), "too short is said, as a problem");
+        // Show lets it be read, and says Hide then; typed out of sight it is dots.
+        view.password = "lanterns-on-the-harbour".to_owned();
+        assert!(!has(&drawn(&ctx, &mut view, 740.0, vec![]), "lanterns-on-the-harbour"));
+        click(&ctx, &mut view, "Show");
+        let words = drawn(&ctx, &mut view, 740.0, vec![]);
+        assert!(has(&words, "lanterns-on-the-harbour") && has(&words, "Hide") && !has(&words, "Show"));
+        click(&ctx, &mut view, "Turn On");
+        assert_eq!(view.request.take(), Some(Request::FirstPassword("lanterns-on-the-harbour".to_owned())));
+        assert!(view.password.is_empty() && !view.password_shown, "it isn't kept here once asked");
+        // While it is being kept, and then off with a password: one key turns it on.
+        view.hashing = true;
+        assert!(has(&drawn(&ctx, &mut view, 740.0, vec![]), "Setting the password\u{2026}"));
+        view.hashing = false;
+        view.has_password = true;
+        assert!(!has(&drawn(&ctx, &mut view, 740.0, vec![]), "Choose a password"));
+        click(&ctx, &mut view, "Turn On");
+        assert_eq!(view.request.take(), Some(Request::Switch(true)));
+        assert_eq!(code_modules(&ctx, &mut view), 0, "no code while it is off");
+    }
+
+    /// How many dark modules of a code the page draws.
+    fn code_modules(ctx: &egui::Context, view: &mut View) -> usize {
+        fn walk(shape: &egui::Shape) -> usize {
+            match shape {
+                egui::Shape::Mesh(mesh) if mesh.vertices.iter().all(|at| at.color == egui::Color32::BLACK) => {
+                    mesh.indices.len() / 6
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().map(walk).sum(),
+                _ => 0,
+            }
+        }
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(740.0, 3000.0))),
+            ..egui::RawInput::default()
+        };
+        let output = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| pane(ui, view));
+        });
+        let modules = output.shapes.iter().map(|clipped| walk(&clipped.shape)).sum();
+        output.drop_without_applying_deltas();
+        modules
+    }
+
+    /// While it is on the code stands in the first card, all of it, with three steps beside it.
+    /// It is the code of the address in figures: nothing on the page that lets anyone in is in
+    /// it. With no address a phone could open there is no code, and the card says which.
+    #[test]
+    fn the_code_holds_the_address_and_without_one_the_card_says_why() {
+        let ctx = crate::studio::tests::styled();
+        let mut view = View { password: "lanterns-on-the-harbour".to_owned(), ..busy() };
+        let words = drawn(&ctx, &mut view, 740.0, vec![]);
+        for said in ["Go on past the browser\u{2019}s warning", "Type the password", "Or type this in its browser"] {
+            assert!(has(&words, said), "{said}");
+        }
+        let held = crate::room_screen::code_of("https://192.168.1.20:4316").expect("a code");
+        let dark = (0..held.modules()).flat_map(|y| (0..held.modules()).map(move |x| (x, y)));
+        let dark = dark.filter(|(x, y)| held.dark(*x, *y)).count();
+        assert_eq!(code_modules(&ctx, &mut view), dark);
+        assert_eq!(view.code_for("https://192.168.1.20:4316"), Some(&held));
+        for (door, why) in [
+            (PhoneDoor::HereOnly, "Remote Control listens on this computer only"),
+            (PhoneDoor::NoNetwork, "This computer has no network"),
+        ] {
+            view.door = door;
+            let words = drawn(&ctx, &mut view, 740.0, vec![]);
+            assert!(words.iter().any(|(said, _)| said.starts_with(why)), "{why}");
+            assert!(!has(&words, "Type the password"), "{why}");
+            assert_eq!(code_modules(&ctx, &mut view), 0, "{why}");
+        }
     }
 
     #[test]
     fn the_overlays_card_switches_the_pages_on_for_this_computer_and_pairs_a_browser_source() {
         use super::super::overlays::{Ask, CardView};
         let ctx = crate::studio::tests::styled();
-        // Off, with Remote Control off: its switch, and how another computer comes in.
+        // Off, with Remote Control off: its switch (the page's one Off), and how another computer comes in.
         let mut view = view();
         let words = drawn(&ctx, &mut view, 740.0, vec![]);
         for said in
@@ -591,9 +802,9 @@ mod tests {
         let ctx = crate::studio::tests::styled();
         let mut view = View { password_short: true, wrong: 3, ..busy() };
         let words = drawn(&ctx, &mut view, 740.0, vec![]);
-        assert!(has(&words, "Open") && has(&words, "https://church-mac.local:4316") && has(&words, "Copy"));
+        assert!(has(&words, "https://church-mac.local:4316") && has(&words, "Copy"));
         assert!(words.iter().any(|(said, _)| said.starts_with("By address: https://192.168.1.20:4316.")));
-        assert!(has(&words, "SET") && has(&words, "Change Password\u{2026}"));
+        assert!(has(&words, "Turn on Remote Control") && has(&words, "Change Password\u{2026}"));
         assert!(words.iter().any(|(said, _)| said.starts_with("The saved password is shorter than 10 characters")));
         assert!(has(&words, "3 wrong passwords or pairing codes were tried in the last hour."));
         assert!(has(&words, "DISCONNECT CLOSES A PAGE; THE DEVICE STAYS REMEMBERED"));
@@ -646,7 +857,7 @@ mod tests {
     #[test]
     fn phone_remote_password_fields_take_what_is_typed() {
         let ctx = crate::studio::tests::styled();
-        let mut view = view();
+        let mut view = View { changing: true, ..busy() };
         let words = drawn(&ctx, &mut view, 740.0, vec![]);
         let again = words.iter().find(|(said, _)| said == "Again").map(|(_, rect)| rect.center().y).expect("Again");
         // The field is at the row's right end, inside the card's margin.
@@ -662,6 +873,21 @@ mod tests {
         drawn(&ctx, &mut view, 740.0, vec![egui::Event::Text("harbour".to_owned())]);
         assert_eq!(view.password_again, "harbour");
         assert!(view.password.is_empty());
+        // The first password's field, between Show and Turn On.
+        let mut view = super::tests::view();
+        let words = drawn(&ctx, &mut view, 740.0, vec![]);
+        let place = |wanted: &str| words.iter().find(|(said, _)| said == wanted).expect(wanted).1;
+        let at = egui::pos2((place("Show").max.x + place("Turn On").min.x) / 2.0, place("Turn On").center().y);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        drawn(&ctx, &mut view, 740.0, vec![egui::Event::PointerMoved(at), press(true)]);
+        drawn(&ctx, &mut view, 740.0, vec![press(false)]);
+        drawn(&ctx, &mut view, 740.0, vec![egui::Event::Text("lanterns-on-the-harbour".to_owned())]);
+        assert_eq!(view.password, "lanterns-on-the-harbour");
     }
 
     #[test]
@@ -704,6 +930,17 @@ mod tests {
                     again.min.y,
                     note.max.y
                 );
+                // The code's steps stand beside it, clear of its plate and of the address under it.
+                let scan = t("remote.connect.scan", "Scan the code with the phone\u{2019}s camera, and open the link");
+                let last = t("remote.connect.remembered", "The phone is remembered until you forget it here.");
+                let (scan, last) = (place(scan).expect("step 1"), place(last).expect("step 3"));
+                assert!(scan.min.x >= 18.0 + CODE, "{language:?}: {scan:?}");
+                assert!(last.max.y <= address.min.y, "{language:?}: {last:?} over {address:?}");
+                // Before there is a password: its field and two keys, and what comes then.
+                let mut first = super::tests::view();
+                for (words, rect) in super::tests::drawn(&ctx, &mut first, 490.0, vec![]) {
+                    assert!(rect.max.x <= 490.5, "{language:?}: \u{201c}{words}\u{201d} ends at {}", rect.max.x);
+                }
             });
         }
     }

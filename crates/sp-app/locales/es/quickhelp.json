@@ -151,6 +151,8 @@
   "quickhelp.remote.disconnect": "Cerrar la conexión de este dispositivo. Sigue recordado.",
   "quickhelp.remote.forget": "Olvidar este dispositivo. La próxima vez vuelve a iniciar sesión.",
   "quickhelp.remote.set": "Guardar esta contraseña para que los teléfonos inicien sesión con ella.",
+  "quickhelp.remote.show": "Mostrar la contraseña mientras la escribes, u ocultarla.",
+  "quickhelp.remote.turn_on": "Guardar esta contraseña y activar el control remoto.",
   "quickhelp.reports.copy": "Copiar el informe.",
   "quickhelp.reports.privacy": "Abrir la página de privacidad en el navegador.",
   "quickhelp.reports.reset": "Empezar un nuevo identificador anónimo. Los informes siguientes llevan solo el nuevo y siguen describiendo este ordenador.",

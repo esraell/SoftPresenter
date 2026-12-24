@@ -549,6 +549,8 @@ routes! {
         RemoteRequest::Switch(_) => Remote, Command("remote.switch");
         RemoteRequest::Port(_) => Remote, Command("remote.port");
         RemoteRequest::Password(_) => Remote, Command("remote.password");
+        // part: `remote password`, then `remote on`.
+        RemoteRequest::FirstPassword(_) => Remote, Command("remote.password");
         RemoteRequest::Forget(_) => Remote, Command("remote.forget");
         RemoteRequest::ForgetAll => Remote, Command("remote.forget");
         RemoteRequest::Disconnect(_) => Remote, Command("remote.disconnect");
@@ -1040,6 +1042,7 @@ mod tests {
             R::Switch(true),
             R::Port(4316),
             R::Password("a password".to_owned()),
+            R::FirstPassword("a password".to_owned()),
             R::Forget("a device".to_owned()),
             R::ForgetAll,
             R::Disconnect(1),

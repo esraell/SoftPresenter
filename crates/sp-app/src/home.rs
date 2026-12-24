@@ -3613,6 +3613,7 @@ impl HomeState {
     }
 
     fn leave_settings_page(&mut self) {
+        self.remote.password_shown = false;
         if self.preferences_pane == Pane::Screens {
             self.identify = false;
             self.screen_details_open = false;
