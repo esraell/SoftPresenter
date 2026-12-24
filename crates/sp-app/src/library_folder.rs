@@ -217,7 +217,8 @@ fn make_copy(old: &Path, new: &Path, copy: &Path) -> Result<Vec<String>, String>
     if changed > 0 {
         done.push(format!("pointed the paths in {changed} files at the new place"));
     }
-    done.extend(crate::song_ids::settle(copy, false));
+    let mut songs = crate::song_pack::SongFiles::at(&copy.join("Songs"), None);
+    done.extend(crate::song_ids::settle(copy, false, &mut songs));
     std::fs::write(copy.join(MARKER), MARKER_TEXT).map_err(could_not)?;
     std::fs::remove_file(copy.join(COPYING)).map_err(could_not)?;
     Ok(done)
