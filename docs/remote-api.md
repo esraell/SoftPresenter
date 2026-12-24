@@ -1754,6 +1754,7 @@ only: a source's name never becomes a path, and no picture of it is sent.
      "coming": {"id", "name"},
      "video": {"name", "playing", "loop", "mute", "duration_ms", "started_at", "position_ms",
                "end_action", "goes_on", "starts_at", "ends_at", "volume"},
+     "input": {"id", "state": "waiting|showing|none", "since", "volume"},
      "ndi_muted": false,
      "media_playlist": {"id", "name", "step", "since", "advance_at"},
      "announcements": {"words", "step", "item", "since", "on_slide_screens"}}
@@ -1771,6 +1772,15 @@ while a media playlist runs the video. `goes_on` is whether Next is pressed for 
 `next`, true, unless its own item is the one open at the computer or Next went on from it already,
 when it is only taken off, as with `clear`. `ends_at` can be null while the file opens.
 `media.ndi_muted` is the live NDI input's mute setting, or `null` without an NDI mute setting.
+
+`input` says whether the video input on the media layer (`showing`) gives a picture: `waiting`
+until its first one, for at most two seconds; `showing` while it has one, whether the audience
+screens are on or not; `none` when none came in that time, or when it was sending and stopped. A picture that comes later makes
+it `showing` again. `since` is when its first picture came, on the app's clock in Unix milliseconds,
+and `null` unless it is `showing`. `volume` is the level (0–100) it plays at, the one videos have. It is `null` with no
+video input there, and for a camera or capture card that no screen or preview shows, which isn't
+opened then. An app that doesn't send `input` knows nothing a page may say: show no lamp, no time
+and no "Live" for it. An input not on the media layer has no state: a page is sent only its name.
 
 **`audio`** — `{"track", "track_id", "playing", "paused", "length_ms", "started_at",
 "position_ms", "volume" (0–100), "mute", "shuffle", "through", "loop", "crossfade" (seconds)}`.

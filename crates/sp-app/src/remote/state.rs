@@ -904,10 +904,25 @@ impl crate::App {
                 "on_slide_screens": on.on_slide_screens,
             })
         });
+        // Its time counts from its first picture, and only while it has one.
+        let input = self.live_input_signal().map(|(id, signal)| {
+            let since = self
+                .ndi_media_since
+                .as_ref()
+                .filter(|counting| counting.item == id && signal == crate::video_inputs::PageSignal::Showing)
+                .map(|counting| counting.since);
+            json!({
+                "id": id,
+                "state": signal.word(),
+                "since": since.map(|since| self.remote.clock.ms(since)),
+                "volume": level,
+            })
+        });
         json!({
             "showing": showing.map(|(id, name)| json!({"id": id, "name": name})),
             "coming": coming,
             "video": video,
+            "input": input,
             "ndi_muted": self.live_ndi_item().and_then(|item| item.ndi.as_ref()).map(|ndi| ndi.muted),
             "media_playlist": media_playlist,
             "announcements": announcements,

@@ -475,6 +475,12 @@ impl MediaWait {
         self.0.as_ref().is_some_and(|(_, wait)| wait.keeps())
     }
 
+    /// Whether `source`, on the Media layer, may still give its first picture in time: the limit
+    /// hasn't passed, or its wait hasn't begun (it was put there a moment ago).
+    pub(crate) fn waits_for(&self, source: &str) -> bool {
+        self.0.as_ref().is_none_or(|(name, wait)| name != source || wait.keeps())
+    }
+
     pub fn check(
         &mut self,
         now: Instant,
@@ -2175,6 +2181,38 @@ mod tests {
         assert!(wait.check(later, |source| inputs.ready_for_screens(source), &mut notices));
         assert!(!wait.keeps());
         sp_render::forget_ndi(source);
+    }
+
+    /// What a page is told of the input on the Media layer, from its Show to its return after a
+    /// stop: waiting, no picture in time, a late picture, no picture once it stopped, and showing.
+    #[test]
+    fn a_page_is_told_whether_the_input_on_the_media_layer_has_a_picture() {
+        use crate::video_inputs::{PageSignal, Signal};
+
+        let (source, start) = ("PC (Page)", Instant::now());
+        let mut notices = crate::notices::Notices::default();
+        let mut wait = MediaWait::default();
+        let told = |wait: &MediaWait, stopped: bool, picture: bool| {
+            let stopped = if stopped { vec![source.to_owned()] } else { Vec::new() };
+            let view = NdiView { sources: vec![source.to_owned()], stopped, looked: true, ..NdiView::default() };
+            PageSignal::of(Signal::of(&view, source, picture), wait.waits_for(source)).word()
+        };
+        assert_eq!(told(&wait, false, false), "waiting", "just put there");
+        wait.select(Some("PC (Before)"), start, &mut notices);
+        assert_eq!(told(&wait, false, false), "waiting", "another's wait says nothing of it");
+        wait.select(Some(source), start, &mut notices);
+        assert_eq!(told(&wait, false, false), "waiting");
+        assert!(wait.check(start + FIRST_PICTURE_LIMIT, |_| false, &mut notices));
+        assert_eq!(told(&wait, false, false), "none", "no picture came in time");
+        assert_eq!(told(&wait, true, false), "none");
+        assert!(wait.check(start + FIRST_PICTURE_LIMIT * 2, |_| true, &mut notices));
+        assert_eq!(told(&wait, false, true), "showing", "a late picture");
+        assert_eq!(told(&wait, true, true), "none", "it stopped, its last picture kept or not");
+        assert_eq!(told(&wait, true, false), "none");
+        assert_eq!(told(&wait, false, true), "showing", "and came back");
+        // NDI gone from the computer while it waits: no picture will come.
+        let view = NdiView { not_installed: true, ..NdiView::default() };
+        assert_eq!(PageSignal::of(Signal::of(&view, source, false), true).word(), "none");
     }
 
     #[test]
