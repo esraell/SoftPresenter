@@ -1308,14 +1308,15 @@ impl crate::App {
         let files = &mut running.home_state.files;
         let unreadable = files.unavailable(path) == Some(crate::media::Unavailable::Unreadable);
         let failed = files.forget_failure(path);
-        if unreadable {
-            if crate::media::is_video(path) {
-                self.media_check.now(path);
-            } else if let Some(item) = self.show.media().iter().find(|item| item.path == path)
-                && !self.bin_pictures.reading(item.id)
-            {
-                self.bin_pictures.read(item.id, path);
-            }
+        if crate::media::is_video(path) {
+            // Also one that only failed as it played: its check may have marked it, though its tile has
+            // the picture of before.
+            self.media_check.now(path);
+        } else if unreadable
+            && let Some(item) = self.show.media().iter().find(|item| item.path == path)
+            && !self.bin_pictures.reading(item.id)
+        {
+            self.bin_pictures.read(item.id, path);
         }
         if failed {
             self.refresh_output();
