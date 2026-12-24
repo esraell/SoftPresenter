@@ -1289,12 +1289,20 @@ fn within_its_pictures(from: f64, start_point: f64, end: Option<f64>, pictures: 
     end.map_or(from, |end| from.min((end - last_pictures(fps)).max(start_point)))
 }
 
-/// Whether a run from `from` that gave no picture, FFmpeg having said nothing, began past the
-/// video's last one: at the end of its pictures, or, in a file that doesn't say how long they are,
-/// anywhere, once the video has given pictures (`gave_before`). A run from the video's start (its
-/// start point) that gives none is a video that can't play.
-fn began_past_its_pictures(from: f64, start_point: f64, pictures: Option<f64>, fps: f64, gave_before: bool) -> bool {
-    from > start_point && pictures.map_or(gave_before, |length| from > length - 2.0 * last_pictures(fps))
+/// Whether a run from `from` begins at the end of its video's pictures, where the file says how long
+/// they are.
+fn begins_at_their_end(from: f64, pictures: Option<f64>, fps: f64) -> bool {
+    pictures.is_some_and(|length| from > length - 2.0 * last_pictures(fps))
+}
+
+/// Whether a run that gave no picture, begun later than its video's start (`later`), is the video at
+/// its end: it began past the last picture, or in one that stands for the rest of the video, as in a
+/// screen recording. FFmpeg, saying `said`, named nothing wrong, and the video has given pictures
+/// before; at the end of its pictures (`near_end`) one of the two is enough, as its last ones may be
+/// damaged. A run from the video's start (its start point) that gives none is a video that can't play.
+fn is_at_its_end(later: bool, near_end: bool, gave_before: bool, said: &str) -> bool {
+    let nothing_wrong = named_nothing_wrong(said);
+    later && if near_end { nothing_wrong || gave_before } else { nothing_wrong && gave_before }
 }
 
 /// Whether FFmpeg, in a run that gave no picture, named nothing wrong (`said`, its first line): that
@@ -3837,7 +3845,9 @@ impl Direct {
         let picture_out_v = picture_out.clone();
         let later = from > start_point;
         let gave_before = self.first.get().is_some();
-        let past = began_past_its_pictures(from, start_point, self.info.pictures, fps, gave_before);
+        let near_end = begins_at_their_end(from, self.info.pictures, fps);
+        // How long its last picture stands, for a run that begins in it.
+        let left = end.map(|end| end - from);
         if let Some((colours, own)) = decoded_here {
             let run_of = chip::ChipRun {
                 hardware_failed,
@@ -3854,6 +3864,7 @@ impl Direct {
                 sound_drives,
                 from,
                 later,
+                left,
                 start: self.info.start,
                 limit,
                 looping,
@@ -4126,10 +4137,13 @@ impl Direct {
                             hardware_failed.store(true, Ordering::Relaxed);
                             return;
                         }
-                        // Begun past its last picture, it is at its end, as if it had played there:
-                        // that says nothing of the chip's decoder or scaler.
+                        // Begun past its last picture, or in it, it is at its end, as if it had played
+                        // there: that says nothing of the chip's decoder or scaler. (Where the scaler
+                        // said itself that it failed, the run is made again without it.)
                         let said = first_error.lock().map(|first| first.clone()).unwrap_or_default();
-                        let mut at_its_end = shown == 0 && past && named_nothing_wrong(&said);
+                        let at_its_end = shown == 0
+                            && is_at_its_end(later, near_end, gave_before, &said)
+                            && scale_start.as_deref().and_then(scale_failure).is_none();
                         if shown == 0 && !at_its_end && !stop_v.load(Ordering::Relaxed) {
                             if let Some(start) = &scale_start {
                                 if !stop_v.load(Ordering::Relaxed) {
@@ -4160,18 +4174,12 @@ impl Direct {
                                 ran_out.store(true, Ordering::Relaxed);
                                 return;
                             }
-                            if !(later && gave_before && named_nothing_wrong(&said)) {
-                                let first =
-                                    if said.is_empty() { "it could not decode the video".to_owned() } else { said };
-                                if let Ok(mut problem) = problem.lock() {
-                                    *problem = Some(unplayable(&name, &first));
-                                }
-                                ended_v.store(!looping, Ordering::Relaxed);
-                                return;
+                            let first = if said.is_empty() { "it could not decode the video".to_owned() } else { said };
+                            if let Ok(mut problem) = problem.lock() {
+                                *problem = Some(unplayable(&name, &first));
                             }
-                            // No chip in it now, and it has played before: its last picture stands
-                            // for the rest of the video, as in a screen recording.
-                            at_its_end = true;
+                            ended_v.store(!looping, Ordering::Relaxed);
+                            return;
                         }
                         if at_its_end && !stop_v.load(Ordering::Relaxed) {
                             // (No picture is waited for any more: see `drm_retry_needed`.)
@@ -4193,6 +4201,7 @@ impl Direct {
                         // The clock (and the sound) can still have part of the last frame left. And a
                         // video paused on its last picture, or moved there paused, has not played to
                         // its end: it has once it plays on.
+                        let limit = if at_its_end { left } else { limit };
                         while !stop_v.load(Ordering::Relaxed)
                             && (clock_v.paused()
                                 || limit.is_some_and(|limit| clock_v.elapsed().is_none_or(|elapsed| elapsed < limit)))
@@ -8053,8 +8062,8 @@ mod tests {
     }
 
     /// Where a video that doesn't loop is started when it is moved to its end: on its last two
-    /// pictures, before its end point or its pictures' end, however few it has a second; and which
-    /// runs that give no picture began past the last.
+    /// pictures, before its end point or its pictures' end, however few it has a second; a run from
+    /// there begins at their end.
     #[test]
     fn a_place_past_the_last_picture_is_the_last_picture() {
         let near = |at: f64, wanted: f64| assert!((at - wanted).abs() < 1e-9, "{at}, not {wanted}");
@@ -8067,17 +8076,27 @@ mod tests {
         near(within_its_pictures(9.99, 9.99, Some(12.0), Some(10.0), 25.0), 9.99);
         for fps in [1.0, 10.0, 25.0, 60.0] {
             let end = within_its_pictures(100.0, 0.0, Some(100.0), Some(90.0), fps);
-            assert!(began_past_its_pictures(end, 0.0, Some(90.0), fps, false), "at {end}, {fps} a second");
-            assert!(!began_past_its_pictures(45.0, 0.0, Some(90.0), fps, true), "in the middle");
+            assert!(begins_at_their_end(end, Some(90.0), fps), "at {end}, {fps} a second");
+            assert!(!begins_at_their_end(45.0, Some(90.0), fps), "in the middle");
+            assert!(!begins_at_their_end(1000.0, None, fps), "no length said");
         }
-        assert!(began_past_its_pictures(40.0, 0.0, None, 25.0, true), "no length said, pictures given before");
-        assert!(!began_past_its_pictures(40.0, 0.0, None, 25.0, false), "no length said, and none given");
-        assert!(!began_past_its_pictures(0.0, 0.0, None, 25.0, true), "from its start");
-        assert!(!began_past_its_pictures(9.99, 9.99, Some(10.0), 25.0, true), "from its start point");
+    }
+
+    /// Which runs that give no picture are their video at its end: begun near it, one that has played
+    /// or of which FFmpeg says nothing wrong; begun elsewhere, only one of which both are true.
+    #[test]
+    fn a_run_without_a_picture_is_the_end_only_of_a_video_that_plays() {
         let nothing = "[out#0/rawvideo @ 0x1] Nothing was written into output file, because at least one of its \
                        streams received no packets.";
         assert!(named_nothing_wrong("") && named_nothing_wrong(nothing));
-        assert!(!named_nothing_wrong("clip.mkv: Invalid data found when processing input"));
+        let wrong = "clip.mkv: Invalid data found when processing input";
+        assert!(!named_nothing_wrong(wrong));
+        assert!(is_at_its_end(true, true, false, "") && is_at_its_end(true, true, true, nothing));
+        assert!(is_at_its_end(true, true, true, wrong), "its last pictures are damaged");
+        assert!(!is_at_its_end(true, true, false, wrong), "it has given no picture, and FFmpeg says why");
+        assert!(is_at_its_end(true, false, true, ""), "its last picture stands long, or it says no length");
+        assert!(!is_at_its_end(true, false, true, wrong) && !is_at_its_end(true, false, false, ""));
+        assert!(!is_at_its_end(false, true, true, ""), "from its start");
     }
 
     /// Looks at a player until `done` says so, or for 20 s; returns the number of the newest

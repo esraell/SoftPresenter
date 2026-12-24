@@ -110,6 +110,8 @@ pub(super) struct ChipRun {
     pub(super) from: f64,
     /// It begins later than the video's start (its start point).
     pub(super) later: bool,
+    /// How long after its beginning the video's pictures end, where the file says.
+    pub(super) left: Option<f64>,
     /// The file's own time of its start (ffprobe's `start_time`).
     pub(super) start: f64,
     pub(super) limit: Option<f64>,
@@ -345,15 +347,16 @@ impl Pictures {
         drop(decoder);
         // The reader stops at its next unit, and FFmpeg once its pipe is closed.
         drop(units);
-        let ChipRun { hardware_failed, refused, stop, ended, ran_out, clock, limit, looping, own, later, .. } =
+        let ChipRun { hardware_failed, refused, stop, ended, ran_out, clock, limit, looping, own, later, left, .. } =
             self.run;
+        let begun_past = matches!(end, End::Past);
         if stop.load(Ordering::Relaxed) {
             return;
         }
         let shown = match end {
             End::Stopped => return,
-            // Begun past its last picture, it is at its end, as if it had played there: the picture
-            // on the screens is its last, and what is left of its sound, and its time, go on.
+            // Begun past its last picture, or in it, it is at its end, as if it had played there:
+            // what is left of its sound, and its time, go on.
             End::Past if later && !looping => {
                 self.run.picture_out.store(true, Ordering::Release);
                 if !self.run.sound_drives {
@@ -395,6 +398,7 @@ impl Pictures {
         }
         // The clock (and the sound) can still have part of the last picture left. And a video
         // paused on its last picture, or moved there paused, has ended only once it plays on.
+        let limit = if begun_past { left } else { limit };
         while !stop.load(Ordering::Relaxed)
             && (clock.paused() || limit.is_some_and(|limit| clock.elapsed().is_none_or(|elapsed| elapsed < limit)))
         {
