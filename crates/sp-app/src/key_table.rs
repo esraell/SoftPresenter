@@ -938,7 +938,8 @@ impl KeyStyle {
 /// - `Double`: a click on a slide of the item on screen (any slide of the song or passage up)
 ///   puts it on screen, so the song is gone through with one click; a click on a slide of any
 ///   other item only picks it, for Enter, and a double-click (both clicks on that slide) puts it
-///   on screen. Keys, the phone remote and `sp` are the same either way.
+///   on screen. Keys, the phone remote and `sp` are the same either way. The verses of the remote
+///   page's Bible at a computer's width follow it (`slide_click` in the state's `app` part).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlideClick {
     One,

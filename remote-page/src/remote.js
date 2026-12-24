@@ -175,11 +175,14 @@ const remoteSays = r => !r.ok ? (r.text || 'SoftPresenter said no.')
 // A press (anything not `quiet`) says when it was pressed (`at`, else now), on the app's clock: the app refuses one that comes too late.
 // `parts`: the parts of the state the press counts on, as this page shows them (docs/remote-api.md, `expect`): changed since, it is refused.
 // (Or what they were at an earlier moment, as remoteSeen gave it.) A change is a press too, but remoteChange says what comes of it.
+// Something is pressed: what was pressed before it and still waits for its turn is dropped (a Next, see step; a verse clicked and
+// still looked up, see brShow in bible-remote.js), so that a Clear, say, is never followed by it.
+const remotePressed = () => { REMOTE.stepAgain = 0; phBDrop(); };
 const remoteSeen = parts => ({ version: REMOTE.version, epoch: REMOTE.epoch, parts });
 function remoteSend(args, how, at = Date.now(), ask, parts) {
   const quiet = !!how && how !== 'change', expect = Array.isArray(parts) ? remoteSeen(parts) : parts;
   REMOTE.sent.push(args);
-  if (!quiet) REMOTE.stepAgain = 0;      // pressed after a Next that waits: see step
+  if (!quiet) remotePressed();
   return new Promise(resolve => {
     const ws = REMOTE.socket;
     if (!ws || ws.readyState !== 1) return resolve({ ok: false, text: 'Not connected to SoftPresenter.' });
@@ -585,13 +588,20 @@ remoteWrap('step', (orig, dir, at = Date.now()) => {
   // past a slide tapped since, or put words up after a Clear.
   if (REMOTE.stepping) { if (REMOTE.overdue.size) return refuse(NO_ANSWER_SAID); REMOTE.stepAgain = dir; REMOTE.stepAgainAt = at; return; }
   REMOTE.lastStep = Date.now();
-  const aim = REMOTE.away ? null : aimOf(state.openItem), up = remoteUp();
-  const done = () => { if (REMOTE.stepping !== done) return; REMOTE.stepping = REMOTE.stepped = null; const again = REMOTE.stepAgain; REMOTE.stepAgain = 0; if (!again) return; if (Date.now() - REMOTE.stepAgainAt > LATE) return refuse(NO_ANSWER_SAID); REMOTE.lastStep = 0; step(again, REMOTE.stepAgainAt); };      // one that waited too long is too late here as well
-  REMOTE.stepping = done;
-  remoteSend([dir > 0 ? 'next' : 'previous', ...(aim || [])], false, at).then(r => {
-    if (!r.ok || (r.data && r.data.at_end) || remoteUp() !== up) return done();      // nothing moved, or its change came before its answer
-    REMOTE.stepped = () => { if (remoteUp() !== up) done(); }; setTimeout(done, 500); });      // its change comes right after its answer (remoteApply): one that moves what is on screen, not any change of the live part; if none does, nothing it did shows
+  const aim = REMOTE.away ? null : aimOf(state.openItem), settle = remoteHold();
+  remoteSend([dir > 0 ? 'next' : 'previous', ...(aim || [])], false, at).then(r => settle(r));
 });
+// What is on its way to the screens holds the Next pressed behind it, until the function given back is called with the app's
+// answer. drop: nothing went up, so the Next that waited isn't sent either.
+function remoteHold() {
+  const up = remoteUp();
+  const done = () => { if (REMOTE.stepping !== done) return; REMOTE.stepping = REMOTE.stepped = null; const again = REMOTE.stepAgain; REMOTE.stepAgain = 0; if (!again) return; if (Date.now() - REMOTE.stepAgainAt > LATE) return refuse(NO_ANSWER_SAID); REMOTE.lastStep = 0; step(again, REMOTE.stepAgainAt); };      // one that waited too long is too late here as well
+  REMOTE.stepping = done; REMOTE.stepped = null;
+  return (r, drop) => { if (REMOTE.stepping !== done) return;
+    if (drop) REMOTE.stepAgain = 0;
+    if (!r.ok || (r.data && r.data.at_end) || remoteUp() !== up) return done();      // nothing moved, or its change came before its answer
+    REMOTE.stepped = () => { if (remoteUp() !== up) done(); }; setTimeout(done, 500); };      // its change comes right after its answer (remoteApply): one that moves what is on screen, not any change of the live part; if none does, nothing it did shows
+}
 // What the audience sees of the slides and pictures, as far as a step can change it
 const remoteUp = () => { const P = REMOTE.parts, L = P.live || {}, on = L.live || {}, M = P.media || {}; return JSON.stringify([L.live_item, on.id, on.song, on.slide, L.build, (M.showing || {}).id, (M.media_playlist || {}).id, (M.announcements || {}).item]); };
 remoteWrap('clear', (orig, layer) => { remoteSend(['clear', layer || 'all']); if (layer === 'messages' && state.stageMsg) remoteSend(['stage', 'message', 'clear']); });      // the stage's message has its own command (the app session, 15 December)

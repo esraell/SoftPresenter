@@ -4718,10 +4718,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   shows passages by the same rules and with the same mark as on a phone. A reference is looked up on
   Enter or **Look Up**; a book's name alone opens its first chapter, and other words are searched for
   (`bible search`), each verse found opening on a click. The passage is picked out in its whole
-  chapter, as a page or as slides. A click on a verse, or on its key at the left, looks that verse up, Shift-click the
-  verses up to it, and neither puts anything on screen: **Show** does, and the key set to Show Selected.
-  With nothing on screen, Space and Page Down show the passage open too, with its mark; the arrows, Previous and the Next key
-  on the page put nothing up, and no key starts the item open in Service. A phone's Bible page has the same rules. The left column has the books,
+  chapter, as a page or as slides. A click on a verse puts it on screen, as at the computer: one
+  click, or, with Settings › Keys' Show a slide with on A Double-Click, a double-click, or one click while
+  that passage is on screen. The verse is looked up first and goes up by the mark of that look-up, and
+  only if it still reads as it did under the pointer; if not, it is opened to be read. Only a plain click
+  does it: a drag, a press held longer than 0.8 seconds, a click with ⌘ or Control, one that closes a menu or brings the
+  window to the front, or one no pointer made, only looks the verse up. Shift-click looks up the verses
+  from the one open to it, and the verse keys at the left only look up. **Show** puts the passage open
+  on screen, and so does the key set to Show Selected. With nothing on screen, Space and Page Down do
+  too; the arrows, Previous and the Next key on the page (dim then) put nothing up, and no key
+  starts the item open in Service. A Next pressed before the app has answered a Show waits for the
+  answer and goes on from the passage, or is dropped if the app refuses it, and a key held down puts the passage
+  up and stays there. Except for the click on a verse, a phone's Bible page has the same rules. The left column has the books,
   chapters and verses as keys or lists, named in the language of the passage, or the history
   (`bible history`). **Add to Playlist** puts the passage in the playlist in front, a right-click in
   another; the words are looked up once more first, and if they name another passage by then, nothing

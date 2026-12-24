@@ -61,7 +61,7 @@ const roomLoginAt = () => REMOTE_MODE === 'app' ? '/login' : 'login.html';
 const PH_TABS = PH3 ? [['remote', 'Remote'], ['playlist', 'Service'], ['live', 'Screen']] : [['slides', 'Slides'], ['playlist', 'Playlist'], ['media', 'Media'], ['live', 'Live']];
 const phNavOf = t => document.body.classList.contains('ph-set') ? 'live' : PH3 && (t === 'slides' || t === 'media' || t === 'import' || t === 'bible') ? 'playlist' : t;
 const PH_HOME = PH3 ? 'remote' : 'slides';
-const phGo = t => { if (t !== 'slides' && typeof phWordsOff === 'function') phWordsOff(); requestAnimationFrame(() => { if (typeof phFree === 'function') phFree(); }); state.phTab = t; document.body.dataset.ph = t; document.body.classList.remove('nav-open'); for (const b of document.querySelectorAll('.ph-nav button')) { const on = b.dataset.a === 'phTab:' + phNavOf(t); b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); } };
+const phGo = t => { if (t !== 'slides' && typeof phWordsOff === 'function') phWordsOff(); requestAnimationFrame(() => { if (typeof phFree === 'function') phFree(); }); state.phTab = t; document.body.dataset.ph = t; phBDim(); document.body.classList.remove('nav-open'); for (const b of document.querySelectorAll('.ph-nav button')) { const on = b.dataset.a === 'phTab:' + phNavOf(t); b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); } };
 A.phTab = ([t]) => { if (document.body.classList.contains('ph-set')) phSetLeave(); if (t === 'bible') return A.phBible(); if (t === 'live' && state.phTab === 'live' && state.phSec) return A.phBack(); phGo(t); };
 // PROPOSED, 15 December (the owner, asked what the phone still lacked to run a Room box by itself: "ok add those fix them").
 // Reordering and removing a service's items, editing a slide's words, and the Bible, each as a phone page of its own. None of
@@ -203,16 +203,25 @@ const phBOpen = () => phBRemote() && (state.mode === 'bible' || (state.mode === 
 // Nothing is on screen, and no Show is on its way: what Next would start then is the Service's open item (step, in remote.js). As at the
 // computer (HomeState::bible_step, pick_key), Space and what a clicker sends put the passage open here up, by Show with its mark;
 // the arrows, Previous and the Next key on the page put nothing up.
+// A key pressed there while nothing is up, or while a Show waits for its answer, acts once: its repeats do nothing until it is let
+// go, or a Space held a moment too long would put the passage up and run on through the chapter.
+const phBRepeats = e => { if (!e) return false; const m = phBR(); if (!e.repeat) m.held = phBOpen() && (!state.on || !!m.sent); return e.repeat && !!m.held; };
+// Next is dim while all it does is say to press Show
+const phBDim = () => document.body.classList.toggle('next-held', phBOpen() && !state.on);
 const phBIdle = () => phBOpen() && !state.on && !phBR().sent, PH_B_HELD = 'Look up a passage and press Show to put it on screen.';
 const phBReady = () => { const m = phBR(); return !!m.found && !m.want && !m.hold && phBTyped() === m.found.passage; };
 const phBSay = (m, why) => { m.why = why; m.off = REMOTE.status !== 'on'; };      // off: said for want of a connection, so it goes once there is one
+const phBNew = (m, why) => { m.why = why; m.hold = true; setTimeout(() => { m.hold = false; phBRedraw(); }, PH_B_HOLD); };
 const phBMind = m => { if (m.off && REMOTE.status === 'on') { m.off = false; m.why = ''; } };
 // again: why the page looks it up by itself, said beside what comes. words: words to find in the verses (bible search), not a reference
 const phBLeave = () => { const f = phBField(); if (f) f.blur(); };
-function phBAsk(ref, again = '', words = false) {
+// show: the wish to put it up as soon as it is found (a verse clicked: brShow), told once whether it was. It belongs to this one
+// look-up: another in its place, or anything pressed meanwhile (remotePressed), ends it.
+const phBTell = (w, found) => { const show = w && w.show; if (!show) return; w.show = null; show(found); }, phBDrop = () => phBTell(phBR().want, false);
+function phBAsk(ref, again = '', words = false, show = null) {
   if (again && $('hint')) $('hint').classList.remove('on');      // said on the page itself, not over the tabs as well
-  const m = phBR(), f = phBField(), w = m.want = { ref, again, words }; m.why = ''; phBSet(ref); phBRedraw();      // the field keeps the keyboard until something is found: in a look-up that fails, ← then moves in what was typed and not on the screens
-  setTimeout(() => { if (m.want !== w) return; m.want = null; phBSay(m, NO_ANSWER_SAID); phBRedraw(); }, NO_ANSWER);
+  phBDrop(); const m = phBR(), w = m.want = { ref, again, words, show }; m.why = ''; phBSet(ref); phBRedraw();      // the field keeps the keyboard until something is found: in a look-up that fails, ← then moves in what was typed and not on the screens
+  setTimeout(() => { if (m.want !== w) return; m.want = null; phBTell(w, false); phBSay(m, NO_ANSWER_SAID); phBRedraw(); }, NO_ANSWER);
   phBSend(m);
 }
 function phBSend(m) {
@@ -220,21 +229,27 @@ function phBSend(m) {
   remoteSend(['bible', w.words ? 'search' : 'text', w.ref], true).then(r => { m.wire = false;
     if (!m.want) return;      // given up on
     if (m.want.ref !== w.ref || m.want.words !== w.words) return phBSend(m);      // another was asked for meanwhile: its turn
-    m.want = null; const d = r.ok && r.data;
+    const asked = m.want; m.want = null; const d = r.ok && r.data, found = !!d && Array.isArray(d.slides) && d.slides.length > 0;
     if (w.words) { if (Array.isArray(d) && d.length) m.hits = { words: w.ref, verses: d }, phBTyped() === w.ref && phBLeave(); else phBSay(m, r.text || 'Nothing found'); return phBRedraw(); }
-    if (d && Array.isArray(d.slides) && d.slides.length) { const passage = d.passage || w.ref;
+    if (found) { const passage = d.passage || w.ref;
       if (phBTyped() === w.ref) { phBSet(passage); phBLeave(); } m.hits = null;      // unless something else is being typed
       m.found = { ref: w.ref, mark: d.mark, passage, bibles: d.bibles || [], slides: d.slides }; m.recent = [{ ref: w.ref, passage }, ...m.recent.filter(x => x.passage !== passage && x.ref !== w.ref)].slice(0, 5);
-      if (w.again) { m.why = w.again; m.hold = true; setTimeout(() => { m.hold = false; phBRedraw(); }, PH_B_HOLD); } }
+      if (w.again) phBNew(m, w.again); }
     else phBSay(m, !r.ok && r.text ? r.text : `Nothing was found for “${w.ref}”. Type a book, a chapter and a verse.`);      // the passage open stays open
-    phBRedraw(); if (state.mode !== 'bible') $('phBible').scrollTop = 0; });
+    phBRedraw(); if (state.mode !== 'bible') $('phBible').scrollTop = 0; phBTell(asked, found); });
 }
 A.phBLook = ([n]) => { const past = n ? phBR().recent[+n] : null, ref = past ? past.ref : phBTyped(); if (!ref) return; if (!past && state.mode === 'bible') brLook(ref); else phBAsk(ref); };
-// The one key that sends --show. As with a slide tapped (go, in remote.js), a Next pressed before the app answers already means the
-// passage, and is aimed as before if it wasn't put up.
-A.phBShow = () => { if (!phBReady()) return; const m = phBR(), f = m.found; m.why = ''; phBRedraw(); state.cue = null; remoteOpen('shown'); const sent = m.sent = {}, over = () => { if (m.sent === sent) m.sent = null; };
-  return remoteSend(['bible', f.ref, '--show', '--expect', f.mark]).then(r => { if (r.ok) return setTimeout(over, 500); over(); remoteOpen('');
-    if (r.code === 'changed' && m.found === f && phBReady()) phBAsk(f.ref, r.text); }); };      // the words now name something else: it is shown here, never put up
+// What sends --show: the key Show, and a verse clicked on the wide page (brShow). As with a slide tapped (go, in remote.js), a Next
+// pressed before the app answers already means the passage: it waits for the answer and goes on from there, and is dropped if the
+// passage wasn't put up. settle: the wait begun when a verse was clicked, before its look-up; at: when that was.
+function phBHold() { const m = phBR(), sent = m.sent = {}, settle = remoteHold(), over = () => { if (m.sent === sent) m.sent = null; };
+  REMOTE.stepAgain = 0; return r => { settle(r, !r.ok); if (r.ok) setTimeout(over, 500); else over(); }; }
+function phBPut(settle, at = Date.now()) { if (!phBReady()) return settle && settle({ ok: false });
+  const m = phBR(), f = m.found, behind = settle ? [REMOTE.stepAgain, REMOTE.stepAgainAt] : [0, 0]; settle = settle || phBHold(); m.why = ''; phBRedraw(); state.cue = null; remoteOpen('shown');
+  const sent = remoteSend(['bible', f.ref, '--show', '--expect', f.mark], false, at); [REMOTE.stepAgain, REMOTE.stepAgainAt] = behind;      // a Next pressed since the click still waits
+  return sent.then(r => { if (!r.ok) remoteOpen(''); settle(r);
+    if (r.code === 'changed' && m.found === f && phBReady()) phBAsk(f.ref, r.text); }); }      // the words now name something else: it is shown here, never put up
+A.phBShow = () => phBPut();
 A.phBAgain = () => { const m = phBR(); m.want = m.hits = null; m.why = ''; phBSet(m.found.passage); phBRedraw(); };
 // Its key says where it goes, as ‹ Service does: "Back" is Prev's word in German, Russian and Ukrainian, and Prev changes the screens.
 A.phBBack = () => { const m = phBR(); m.found = null; m.why = ''; phBibleDraw(); };
@@ -380,7 +395,7 @@ A.phImpGo = () => { const m = phImp(), take = m.rows.filter(r => r.pick); if (!t
 function phFree() { const first = [document.querySelector('.top-mid .findwrap'), document.querySelector('.top-right')].filter(e => e && e.offsetParent).map(e => e.getBoundingClientRect().left); if (first.length) document.body.style.setProperty('--ph-free', Math.max(0, Math.min(...first) - 18) + 'px'); }
 addEventListener('resize', phFree);
 function phRemoteDraw() {
-  phFree();
+  phFree(); phBDim();
   phRoomDraw(); document.body.classList.toggle('role-buttons', pageRole() === 'buttons');
   document.body.classList.toggle('ph-app', typeof REMOTE !== 'undefined' && !!REMOTE.on);      // on the remote page what the app cannot take from a page yet is not shown at all
   document.body.classList.toggle('rm-box', typeof REMOTE !== 'undefined' && atBox());      // at a Room box a few of those are taken, and show
@@ -491,7 +506,8 @@ function runKeyAction(does, e) {
   const took = () => { if (e) e.preventDefault(); return true; }, front = () => state.src.type === 'pl' ? playlist() : DOC.playlists[0];
   if (does === 'nothing') return took();      // set to do nothing: not a letter, not anything else
   if (does === 'find') { took(); $('find').focus(); return true; }
-  if (does === 'next') { took(); if (phBIdle() && e && !/^Arrow/.test(e.key)) { if (!e.repeat) phBReady() ? A.phBShow() : step(1); return true; } step(1); return true; }
+  if ((does === 'next' || does === 'previous') && phBRepeats(e)) return took();
+  if (does === 'next') { took(); if (phBIdle() && e && !/^Arrow/.test(e.key) && phBReady()) A.phBShow(); else step(1); return true; }
   if (does === 'previous') { took(); step(-1); return true; }
   if (does === 'clearAll') { took(); state.picked = { deck: null, set: [] }; clear('all'); return true; }
   if (KEY_CLEARS[does]) { took(); clear(KEY_CLEARS[does]); return true; }

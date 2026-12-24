@@ -64,7 +64,7 @@ Try 390 × 844 and 430 × 932 (iPhones), 375 × 667 (a small iPhone), and 360 ×
 | `src/live.js` | The right column: what is on screen, the layers, the tabs (Timers, Messages, Props…), and the phone's bottom bar |
 | `src/main.js` | Clicks, typing and keys, most of the phone view, and the start |
 | `src/remote.js` | The link to the app, and the stand-in that plays it |
-| `src/bible-remote.js` | The Bible at a computer's width, with the app behind it. Finding and Show are the phone's, in `src/main.js` |
+| `src/bible-remote.js` | The Bible at a computer's width, with the app behind it. Finding and Show are the phone's, in `src/main.js`; a verse clicked goes up by `brShow()`, by the app's own Show a slide with (`slide_click`) |
 | `src/remote-lang.js`, `src/remote-words.js` | The page in the app's language |
 | `src/settings.js`, `src/bible.js`, `src/edit.js`, `src/setup.js`, `src/logos.js`, `src/drag.js`, `src/files.js`, `src/data.js` | The rest of the window. Much of it waits for the app to take changes from a page |
 | `src/login.html`, `src/login.js` | The sign-in page |

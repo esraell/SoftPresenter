@@ -240,6 +240,7 @@ input[type=range] { accent-color: var(--ink); width: 110px; }
 .transport { padding: 12px 10px 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
 .tbtn { height: 56px; font-weight: 650; font-size: 15px; display: flex; align-items: center; justify-content: center; gap: 9px; }
 .tbtn.nextbtn { background: var(--ink); color: var(--panel); box-shadow: 0 2px 0 var(--key-edge), 0 0 0 1px var(--ink); }
+body.next-held .tbtn.nextbtn { background: linear-gradient(var(--key-hi), var(--key)); color: var(--faint); box-shadow: 0 2px 0 var(--key-edge), 0 0 0 1px var(--line); }      /* the Bible page with nothing on screen: Next only says to press Show */
 .pos { display: none; }
 .upnext { grid-column: 1 / -1; display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 11px; align-items: center; padding: 7px; background: var(--well); border-radius: var(--r-key); margin-top: 2px; }
 .upnext .thumb { border-radius: 5px; }

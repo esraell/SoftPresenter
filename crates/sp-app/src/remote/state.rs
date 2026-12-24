@@ -95,6 +95,14 @@ pub fn app_part(language: Language) -> Value {
     json!({"language": language.code(), "format": crate::i18n::number_format(language)})
 }
 
+/// The app's own part as pages are sent it: [`app_part`], and what puts a slide on screen with the
+/// pointer (Settings › Keys' Show a slide with), which a page follows and can't set here.
+fn app_part_with(language: Language, click: crate::key_table::SlideClick) -> Value {
+    let mut part = app_part(language);
+    part["slide_click"] = json!(click.code());
+    part
+}
+
 /// What a page counts the slides of the playlist's passages by: its number goes up when they may be
 /// others than it has read (`BiblePage::slides_changed`), and only then.
 pub fn passages_part(bible: &crate::home::BiblePage) -> Value {
@@ -494,8 +502,10 @@ impl crate::App {
     /// while nothing they are made of has changed since they were last published.
     fn remote_parts(&mut self, slow: &[&'static str]) -> Vec<(&'static str, String)> {
         let live_item = self.item_live_number();
+        // Before the window is there, the one with which a click alone shows nothing.
+        let click = self.running.as_ref().map_or(crate::key_table::SlideClick::Double, |r| r.home_state.slide_click());
         let mut parts = vec![
-            ("app", app_part(crate::i18n::current())),
+            ("app", app_part_with(crate::i18n::current(), click)),
             ("live", self.remote_live(live_item)),
             ("playlist", self.remote_playlist(live_item)),
             ("passages", self.running.as_ref().map_or(Value::Null, |r| passages_part(&r.home_state.bible))),
@@ -1432,6 +1442,37 @@ mod tests {
         );
         assert_eq!(app_part(Language::Russian)["format"]["quote_open"], "\u{ab}");
         assert_eq!(app_part(Language::Ukrainian)["language"], "uk");
+    }
+
+    #[test]
+    fn the_app_part_says_what_puts_a_slide_on_screen_and_is_sent_again_when_that_changes() {
+        use super::super::policy::{Role, part_for, part_open};
+        use crate::key_table::{KeyStyle, SlideClick};
+        for (click, code) in [(SlideClick::One, "one"), (SlideClick::Double, "double")] {
+            let mut part = app_part_with(Language::English, click);
+            assert_eq!(part["slide_click"], code);
+            part.as_object_mut().unwrap().remove("slide_click");
+            assert_eq!(part, app_part(Language::English), "and nothing else of the keys");
+        }
+        // The setting as the window has it: the key layout's until the person chooses.
+        let mut state = crate::home::HomeState::default();
+        let part = |state: &crate::home::HomeState| app_part_with(Language::English, state.slide_click());
+        assert_eq!(part(&state)["slide_click"], "one");
+        state.keys.set_style(KeyStyle::SoftProjector);
+        assert_eq!(part(&state)["slide_click"], "double");
+        let mut hub = super::super::hub::Hub::new("e".to_owned());
+        hub.publish(vec![("app", part(&state).to_string()), ("timers", "[]".to_owned())]);
+        let before = hub.version();
+        state.choose_slide_click(SlideClick::One);
+        assert!(hub.publish(vec![("app", part(&state).to_string()), ("timers", "[]".to_owned())]));
+        let changed = hub.since("e", before).unwrap();
+        assert_eq!(changed.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["app"]);
+        // Every role that is sent the state is sent it, as it is.
+        let text: std::sync::Arc<str> = part(&state).to_string().into();
+        for role in [Role::Control, Role::Buttons, Role::Room, Role::Read] {
+            assert!(part_open(role, "app"), "{role:?}");
+            assert_eq!(part_for(role, "app", text.clone()), text, "{role:?}");
+        }
     }
 
     fn first_playlist(services: &Services) -> Value {
