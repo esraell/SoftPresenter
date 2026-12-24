@@ -436,9 +436,17 @@ that and the delimiter after each picture, 60 pictures in are 60 pictures out wi
 still open, and the newest picture is out about 8 ms after it went in (1080p, this Mac). The
 helper's tests feed the last picture with none after it and require it out.
 
-So the command is: `ffmpeg -flags low_delay -probesize 32 -analyzeduration 0
--f h264 -i pipe:0 -an -sn -dn -threads 1 -vf scale=W:H -pix_fmt rgba -f rawvideo pipe:1`
-(`-f hevc` for HEVC; RGBA because the renderer's door takes it), with
+Later the pictures' own times had to come through FFmpeg too: counted on the way in and out,
+they came out wrong whenever many waited inside or FFmpeg left one out. So each coded picture is
+a packet of an IVF stream (12 bytes in front of it: its length and its number, which also makes
+the delimiter needless), and a filter has FFmpeg say each decoded picture's number on standard
+error before the picture is written.
+
+So the command is: `ffmpeg -flags low_delay -probesize 32 -analyzeduration 0 -c:v h264 -f ivf -copyts
+-i pipe:0 -an -sn -dn -threads 1 -fps_mode passthrough -enc_time_base -1
+-vf scale=W:H,metadata=mode=add:key=sp:value=1,metadata=mode=print:key=sp:direct=1:file=pipe\\:2
+-pix_fmt rgba -f rawvideo pipe:1` (`-c:v hevc` for HEVC, whose mark FFmpeg's IVF reader doesn't know; RGBA because
+the renderer's door takes it), with
 the format always named and never guessed, and W and H taken from the kind-1 packet and capped
 at 1920×1080. A new kind-1 packet with another size ends that child and starts the next; the
 key frame that always follows it is the new child's first picture.

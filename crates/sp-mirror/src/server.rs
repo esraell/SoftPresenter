@@ -1032,8 +1032,7 @@ fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
                 let taken = match way {
                     Way::Decoded(decoder) => decoder.feed(&annex_b, head.stamp),
                     Way::Coded { first, lost } => {
-                        // (The mark of a picture's end is for FFmpeg's reader.)
-                        let unit = &annex_b[..annex_b.len() - stream::delimiter(settings.codec).len()];
+                        let unit = annex_b.as_slice();
                         if lost.is_some() && !stream::is_whole(unit) {
                             dropped += 1;
                         } else {

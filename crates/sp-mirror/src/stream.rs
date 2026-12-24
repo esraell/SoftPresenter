@@ -145,15 +145,6 @@ pub fn settings(header: &Header, payload: &[u8]) -> Option<Settings> {
     Some(Settings { codec, width, height, parameter_sets: sets })
 }
 
-/// The access unit delimiter written after every picture, so FFmpeg's reader knows the picture
-/// has ended without waiting for the next one.
-pub fn delimiter(codec: Codec) -> &'static [u8] {
-    match codec {
-        Codec::H264 => &[0, 0, 0, 1, 0x09, 0xf0],
-        Codec::Hevc => &[0, 0, 0, 1, 0x46, 0x01, 0x50],
-    }
-}
-
 /// Whether an H.264 access unit (start codes) is a whole picture, made from no other: one a
 /// decoder can start at.
 pub fn is_whole(unit: &[u8]) -> bool {
@@ -161,8 +152,7 @@ pub fn is_whole(unit: &[u8]) -> bool {
 }
 
 /// Turns a decrypted picture (NAL units, each behind its length as four big-endian bytes) into
-/// start-code form in `out`, followed by a delimiter. A sender's own delimiters are left out,
-/// so there is exactly one after each picture. `false`, with `out` left empty, when the lengths
+/// start-code form in `out`. A sender's own delimiters are left out. `false`, with `out` left empty, when the lengths
 /// do not add up or a unit's first bit is set, as when decryption went wrong.
 pub fn annex_b(codec: Codec, payload: &[u8], out: &mut Vec<u8>) -> bool {
     out.clear();
@@ -198,7 +188,6 @@ pub fn annex_b(codec: Codec, payload: &[u8], out: &mut Vec<u8>) -> bool {
         out.clear();
         return false;
     }
-    out.extend_from_slice(delimiter(codec));
     true
 }
 
@@ -319,7 +308,7 @@ pub mod tests {
     }
 
     #[test]
-    fn a_picture_becomes_start_codes_with_one_delimiter_after_it() {
+    fn a_picture_becomes_start_codes_without_delimiters() {
         let mut payload = Vec::new();
         for unit in [&[0x09_u8, 0xf0][..], &[0x06, 5], &[0x65, 1, 2, 3]] {
             payload.extend((unit.len() as u32).to_be_bytes());
@@ -327,14 +316,14 @@ pub mod tests {
         }
         let mut out = vec![9, 9];
         assert!(annex_b(Codec::H264, &payload, &mut out));
-        assert_eq!(out, [0, 0, 0, 1, 0x06, 5, 0, 0, 0, 1, 0x65, 1, 2, 3, 0, 0, 0, 1, 0x09, 0xf0]);
+        assert_eq!(out, [0, 0, 0, 1, 0x06, 5, 0, 0, 0, 1, 0x65, 1, 2, 3]);
         let mut payload = Vec::new();
         for unit in [&[0x46_u8, 0x01, 0x50][..], &[0x26, 1, 7]] {
             payload.extend((unit.len() as u32).to_be_bytes());
             payload.extend(unit);
         }
         assert!(annex_b(Codec::Hevc, &payload, &mut out));
-        assert_eq!(out, [0, 0, 0, 1, 0x26, 1, 7, 0, 0, 0, 1, 0x46, 0x01, 0x50]);
+        assert_eq!(out, [0, 0, 0, 1, 0x26, 1, 7]);
     }
 
     #[test]
@@ -387,7 +376,7 @@ pub mod tests {
             }
             let codec = if next() % 2 == 0 { Codec::H264 } else { Codec::Hevc };
             let _ = annex_b(codec, &payload, &mut out);
-            assert!(out.len() <= payload.len() + 8);
+            assert!(out.len() <= payload.len());
         }
     }
 

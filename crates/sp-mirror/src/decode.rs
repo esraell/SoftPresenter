@@ -1,12 +1,16 @@
 //! Decoding: an FFmpeg child for each size of picture a sender sends, and handing the newest
 //! decoded picture to SoftPresenter on standard output.
 //!
-//! FFmpeg is told exactly what it reads (`-f h264` or `-f hevc`, never guessed), and no word of
-//! its command line comes from a sender: only the codec, and two numbers worked out here.
+//! FFmpeg is told exactly what it reads (`-f ivf`, and the codec's name, never guessed), and no
+//! word of its command line comes from a sender: only the codec, and two numbers worked out here.
+//!
+//! Each picture carries its number through FFmpeg, so the sender's time for it is always its
+//! own, however many wait inside and whichever FFmpeg leaves out: IVF puts a time of our
+//! choosing in front of each coded picture (its number), and FFmpeg writes the number of each
+//! decoded picture on its standard error before it writes the picture ([`numbers`]).
 //!
 //! Two things keep the newest picture from waiting for the next one (docs/airplay-plan.md has
-//! the measurements): an access unit delimiter is written after every picture
-//! ([`crate::stream::annex_b`]), so FFmpeg's reader knows the picture has ended; and FFmpeg's
+//! the measurements): each is a packet of its own, whose length FFmpeg knows; and FFmpeg's
 //! raw-video writer is given one thread (`-threads 1` as an *output* option), because with more
 //! it keeps each picture until the next arrives.
 
@@ -15,7 +19,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::late::{HeldUp, Lateness};
@@ -113,8 +117,13 @@ pub fn chip_takes(settings: &Settings) -> bool {
         && settings.height.is_multiple_of(2)
 }
 
-/// FFmpeg's command line for a stream. Everything is fixed but the codec, the size shown and
-/// which of the two kinds of picture comes out.
+/// One step of the pictures' numbers is a thirtieth of a second, as the IVF header has it and as
+/// FFmpeg is told: only so do they come back as they went in. (Written out: the word for "as the
+/// stream has it" was `-1` up to FFmpeg 8, and 9 refuses that.)
+const STEPS_A_SECOND: u32 = 30;
+
+/// FFmpeg's command line for a stream. Everything is fixed but the codec, the size shown and which of
+/// the two kinds of picture comes out.
 pub fn ffmpeg_args(codec: Codec, width: u32, height: u32, kind: Kind) -> Vec<String> {
     let mut args: Vec<String> = [
         "-hide_banner",
@@ -126,8 +135,12 @@ pub fn ffmpeg_args(codec: Codec, width: u32, height: u32, kind: Kind) -> Vec<Str
         "32",
         "-analyzeduration",
         "0",
-        "-f",
+        // (Its reader of IVF doesn't know HEVC by its mark.)
+        "-c:v",
         codec.name(),
+        "-f",
+        "ivf",
+        "-copyts",
         "-i",
         "pipe:0",
         "-an",
@@ -136,21 +149,61 @@ pub fn ffmpeg_args(codec: Codec, width: u32, height: u32, kind: Kind) -> Vec<Str
         "-threads",
         "1",
         // Each picture once, as it comes: never one doubled or left out to keep a rate the
-        // stream claims, which would also put the pictures' times beside the wrong ones.
+        // stream claims.
         "-fps_mode",
         "passthrough",
-        "-vf",
+        "-enc_time_base",
     ]
     .iter()
     .map(|word| (*word).to_owned())
     .collect();
+    args.extend([format!("1:{STEPS_A_SECOND}"), "-vf".to_owned()]);
     let (scale, format) = match kind {
         Kind::Nv12 => (format!("scale={width}:{height}:out_color_matrix=bt709:out_range=tv"), "nv12"),
         _ => (format!("scale={width}:{height}"), "rgba"),
     };
-    args.push(scale);
+    args.push(format!("{scale},{NUMBERED}"));
     args.extend(["-pix_fmt", format, "-f", "rawvideo", "pipe:1"].iter().map(|word| (*word).to_owned()));
     args
+}
+
+/// Has FFmpeg say each picture's number as the picture leaves for its writer, a line in one piece
+/// (`direct`) on standard error: `frame:0 pts:7 pts_time:0.233`. (It says so of pictures that
+/// have a mark, so they are given one. These filters are in every FFmpeg from 5 on.)
+const NUMBERED: &str = "metadata=mode=add:key=sp:value=1,metadata=mode=print:key=sp:direct=1:file=pipe\\\\:2";
+
+/// The number in such a line, `-1` when the picture came out without one. FFmpeg may be in the
+/// middle of another line when it writes one.
+fn number(line: &[u8]) -> Option<i64> {
+    let line = String::from_utf8_lossy(line);
+    let after = &line[line.rfind("frame:")?..];
+    let pts = after.split_once(" pts:")?.1.split_once(" pts_time:")?.0.trim_end();
+    if pts == "NOPTS" { Some(-1) } else { pts.parse().ok() }
+}
+
+/// What stands in front of the whole stream, as IVF has it: the codec, the size, and what one
+/// step of the pictures' numbers is worth.
+fn ivf_header(settings: &Settings) -> [u8; 32] {
+    let mut header = [0_u8; 32];
+    header[..4].copy_from_slice(b"DKIF");
+    header[6] = 32;
+    header[8..12].copy_from_slice(match settings.codec {
+        Codec::H264 => b"H264",
+        Codec::Hevc => b"HEVC",
+    });
+    header[12..14].copy_from_slice(&(settings.width.min(0xffff) as u16).to_le_bytes());
+    header[14..16].copy_from_slice(&(settings.height.min(0xffff) as u16).to_le_bytes());
+    header[16..20].copy_from_slice(&STEPS_A_SECOND.to_le_bytes());
+    header[20..24].copy_from_slice(&1_u32.to_le_bytes());
+    header
+}
+
+/// What stands in front of each picture: its length and its number.
+fn ivf_picture(len: u32, number: i64) -> [u8; 12] {
+    let mut header = [0_u8; 12];
+    header[..4].copy_from_slice(&len.to_le_bytes());
+    header[4..].copy_from_slice(&number.to_le_bytes());
+    header
 }
 
 struct Picture {
@@ -349,27 +402,40 @@ impl Pictures {
     }
 }
 
-/// The pictures FFmpeg has been given and has not given back: the sender's time for each, and
-/// when it was handed over. FFmpeg gives them back in order, one for one (`low_delay`, and a
-/// mirrored screen has no pictures shown out of order); a raw stream has no place for a time.
+/// The pictures FFmpeg has been given and has not given back, by their numbers: the sender's
+/// time for each, and when it was handed over.
 #[derive(Default)]
-struct Given(VecDeque<(u64, Instant)>);
+struct Given {
+    next: i64,
+    waiting: VecDeque<(i64, u64, Instant)>,
+}
 
 impl Given {
-    /// More than this many waiting means FFmpeg left some out (it could not decode them): the
-    /// oldest go, so the times stay beside their pictures.
-    const MOST: usize = 32;
+    /// More than ever wait inside FFmpeg: only a sender whose pictures can't be decoded comes to
+    /// this. One forgotten has no time then, and never another's.
+    const MOST: usize = 4096;
 
-    fn give(&mut self, stamp: u64) {
-        if self.0.len() >= Self::MOST {
-            self.0.pop_front();
+    /// The number of a picture about to be handed over.
+    fn give(&mut self, stamp: u64) -> i64 {
+        let number = self.next;
+        self.next += 1;
+        if self.waiting.len() >= Self::MOST {
+            self.waiting.pop_front();
         }
-        self.0.push_back((stamp, Instant::now()));
+        self.waiting.push_back((number, stamp, Instant::now()));
+        number
     }
 
-    /// The time of the picture that just came back, and how long it took.
-    fn back(&mut self) -> (u64, Duration) {
-        self.0.pop_front().map_or((0, Duration::ZERO), |(stamp, at)| (stamp, at.elapsed()))
+    /// The time of the picture that came back as `number`, and how long it took. FFmpeg gives
+    /// them back in order (a mirrored screen has none shown out of order), so those before it
+    /// were left out: it could not decode them.
+    fn back(&mut self, number: i64) -> (u64, Duration) {
+        while let Some((of, stamp, at)) = self.waiting.pop_front_if(|(of, ..)| *of <= number) {
+            if of == number {
+                return (stamp, at.elapsed());
+            }
+        }
+        (0, Duration::ZERO)
     }
 }
 
@@ -405,6 +471,8 @@ pub struct Decoder {
     threads: Vec<std::thread::JoinHandle<()>>,
     alive: Arc<AtomicBool>,
     given: Arc<Mutex<Given>>,
+    /// The codec's parameter sets, until the first picture has taken them along.
+    sets: Vec<u8>,
     pub width: u32,
     pub height: u32,
 }
@@ -441,6 +509,7 @@ impl Decoder {
         let alive = Arc::new(AtomicBool::new(true));
         let given = Arc::new(Mutex::new(Given::default()));
         let mut threads = Vec::new();
+        let (said, numbers) = mpsc::channel();
         if let Some(mut stdout) = stdout {
             let (alive, given) = (alive.clone(), given.clone());
             let started = Instant::now();
@@ -462,8 +531,12 @@ impl Decoder {
                             started.elapsed().as_millis()
                         ));
                     }
-                    let ((stamp, took), newer) =
-                        given.lock().map(|mut given| (given.back(), !given.0.is_empty())).unwrap_or_default();
+                    // (FFmpeg says it before it writes the picture. None comes once it has gone.)
+                    let Ok(number) = numbers.recv() else { break };
+                    let ((stamp, took), newer) = given
+                        .lock()
+                        .map(|mut given| (given.back(number), !given.waiting.is_empty()))
+                        .unwrap_or_default();
                     held.note(took);
                     if slow.came(took, Instant::now()) {
                         behind.store(true, Ordering::Relaxed);
@@ -482,12 +555,17 @@ impl Decoder {
             }));
         }
         if let Some(stderr) = stderr {
-            threads.push(std::thread::spawn(move || say_ffmpeg_lines(stderr)));
+            threads.push(std::thread::spawn(move || {
+                read_ffmpeg_lines(stderr, |line| match number(line) {
+                    Some(number) => said.send(number).is_ok(),
+                    None => line.ends_with(b"sp=1\n"),
+                });
+            }));
         }
         if let Some(stdin) = stdin.as_mut() {
-            stdin.write_all(&settings.parameter_sets)?;
+            stdin.write_all(&ivf_header(settings))?;
         }
-        Ok(Decoder { child, stdin, threads, alive, given, width, height })
+        Ok(Decoder { child, stdin, threads, alive, given, sets: settings.parameter_sets.clone(), width, height })
     }
 
     /// Gives FFmpeg a picture, with the sender's time for it. `false` when FFmpeg has stopped.
@@ -495,13 +573,12 @@ impl Decoder {
         if !self.alive.load(Ordering::Relaxed) {
             return false;
         }
-        if let Ok(mut given) = self.given.lock() {
-            given.give(stamp);
-        }
-        match self.stdin.as_mut() {
-            Some(stdin) => stdin.write_all(bytes).and_then(|()| stdin.flush()).is_ok(),
-            None => false,
-        }
+        let (Some(stdin), Ok(mut given)) = (self.stdin.as_mut(), self.given.lock()) else { return false };
+        let number = given.give(stamp);
+        drop(given);
+        let sets = std::mem::take(&mut self.sets);
+        let head = ivf_picture((sets.len() + bytes.len()) as u32, number);
+        [&head[..], &sets, bytes].iter().try_for_each(|part| stdin.write_all(part)).and_then(|()| stdin.flush()).is_ok()
     }
 }
 
@@ -518,21 +595,32 @@ impl Drop for Decoder {
 
 /// Passes on the first few things FFmpeg says, cleaned and cut, and reads the rest away.
 pub fn say_ffmpeg_lines(stderr: impl Read) {
+    read_ffmpeg_lines(stderr, |_| false);
+}
+
+/// The same, but for the lines that were meant for `ours`. (It is read to its end: an FFmpeg
+/// nobody listens to stands still.)
+fn read_ffmpeg_lines(stderr: impl Read, mut ours: impl FnMut(&[u8]) -> bool) {
     use std::io::BufRead;
+    /// Of a line that doesn't end, this much is kept: one of ours may still come at its end.
+    const LONGEST: usize = 4096;
     let mut said = 0;
-    let mut reader = std::io::BufReader::new(stderr.take(1 << 20));
+    let mut reader = std::io::BufReader::new(stderr);
     let mut line = Vec::new();
-    loop {
-        line.clear();
-        match reader.by_ref().take(512).read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
+    while reader.by_ref().take(512).read_until(b'\n', &mut line).is_ok_and(|read| read > 0) {
+        if !line.ends_with(b"\n") && line.len() < LONGEST {
+            continue;
         }
-        if said < 12 {
+        if !line.ends_with(b"\n") {
+            line.drain(..LONGEST - 512);
+            continue;
+        }
+        if !ours(&line) && said < 12 {
             said += 1;
             let text = String::from_utf8_lossy(&line);
             crate::events::log(format!("FFmpeg: {}", crate::events::clean_to(&text, 200, "(nothing)")));
         }
+        line.clear();
     }
 }
 
@@ -545,21 +633,43 @@ mod tests {
         let args = ffmpeg_args(Codec::Hevc, 498, 1080, Kind::Rgba);
         let at = |word: &str| args.iter().position(|arg| arg == word).unwrap();
         // The format is named, before the input.
-        assert_eq!(args[at("-f") + 1], "hevc");
+        assert_eq!((args[at("-f") + 1].as_str(), args[at("-c:v") + 1].as_str()), ("ivf", "hevc"));
+        assert!(at("-c:v") < at("-i"));
         assert!(at("-f") < at("-i"));
         assert_eq!(args[at("-i") + 1], "pipe:0");
         // One thread for the raw-video writer, after the input: the held picture's cure.
         assert!(at("-threads") > at("-i"));
         assert_eq!(args[at("-threads") + 1], "1");
-        assert_eq!(args[at("-vf") + 1], "scale=498:1080");
+        assert_eq!(args[at("-vf") + 1], format!("scale=498:1080,{NUMBERED}"));
+        assert_eq!(args[at("-enc_time_base") + 1], "1:30", "as the header says; FFmpeg 9 refuses -1");
         assert_eq!(&args[args.len() - 3..], ["-f", "rawvideo", "pipe:1"]);
-        assert_eq!(ffmpeg_args(Codec::H264, 16, 16, Kind::Rgba)[at("-f") + 1], "h264");
         // Nothing but fixed words and the two numbers.
-        assert!(args.iter().all(|arg| arg.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_=:".contains(&b))));
+        assert!(args.iter().all(|arg| arg.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_=:,\\".contains(&b))));
         // For a display's plane: two planes in the colours the app is told they are in.
         let planes = ffmpeg_args(Codec::H264, 1280, 720, Kind::Nv12);
-        assert!(planes.contains(&"scale=1280:720:out_color_matrix=bt709:out_range=tv".to_owned()));
+        assert!(planes.contains(&format!("scale=1280:720:out_color_matrix=bt709:out_range=tv,{NUMBERED}")));
         assert!(planes.contains(&"nv12".to_owned()) && !planes.contains(&"rgba".to_owned()));
+    }
+
+    #[test]
+    fn a_pictures_number_is_read_from_whatever_ffmpeg_says_around_it() {
+        assert_eq!(number(b"frame:0    pts:7       pts_time:0.233333\n"), Some(7));
+        assert_eq!(number(b"[h264 @ 0x1] error whframe:12   pts:123456  pts_time:4115.2\n"), Some(123_456));
+        assert_eq!(number(b"frame:0 pts:NOPTS   pts_time:NOPTS\n"), Some(-1));
+        for other in [&b"sp=1\n"[..], b"pts:7 frame:1\n", b"frame:9 pts:5\n", b""] {
+            assert_eq!(number(other), None);
+        }
+        // A line longer than any is kept, then a number at its end, then more than a megabyte.
+        let mut all = vec![b'x'; 9000];
+        all.extend(b"frame:1    pts:42      pts_time:1.4\n");
+        (0..70_000).for_each(|_| all.extend(b"some error message\n"));
+        all.extend(b"frame:2    pts:43      pts_time:1.43\n");
+        let mut numbers = Vec::new();
+        read_ffmpeg_lines(&all[..], |line| {
+            numbers.extend(number(line));
+            true
+        });
+        assert_eq!(numbers, [42, 43]);
     }
 
     #[test]
@@ -575,12 +685,18 @@ mod tests {
     #[test]
     fn a_pictures_time_stays_with_it_and_a_slow_computer_is_noticed_once() {
         let mut given = Given::default();
-        given.give(5);
-        given.give(6);
-        assert_eq!((given.back().0, given.back().0, given.back().0), (5, 6, 0));
-        (0..100).for_each(|n| given.give(n));
-        assert_eq!(given.0.len(), Given::MOST);
-        assert_eq!(given.back().0, 100 - Given::MOST as u64);
+        assert_eq!((given.give(50), given.give(60)), (0, 1));
+        assert_eq!((given.back(0).0, given.back(1).0, given.back(2).0), (50, 60, 0));
+        // Any number may wait inside, and any be left out: the time is the picture's own.
+        (2..4000).for_each(|n| assert_eq!(given.give(n * 10), n as i64));
+        assert_eq!(given.back(2).0, 20);
+        assert_eq!((given.back(3000).0, given.waiting.len()), (30_000, 999));
+        assert_eq!((given.back(2999).0, given.back(-1).0, given.back(3001).0), (0, 0, 30_010));
+        // A sender whose pictures never come out does not fill the memory.
+        for n in 0..10_000 {
+            given.give(n);
+        }
+        assert_eq!((given.waiting.len(), given.back(3002).0), (Given::MOST, 0));
         let start = Instant::now();
         let late = Duration::from_millis(500);
         let mut slow = Behind::default();

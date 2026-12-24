@@ -720,6 +720,32 @@ fn a_sender_that_goes_silent_is_let_go_within_seconds() {
     drop((sender, video));
 }
 
+/// FFmpeg leaves out what it can't decode, in the middle of a moving picture: every picture
+/// after has its own time straight away, not that of one before.
+#[test]
+fn pictures_that_cannot_be_decoded_do_not_shift_the_others_times() {
+    let helper = Helper::start(false, Some(need_ffmpeg!()));
+    let mut sender = Sender::connect(helper.control);
+    let (ekey, key) = sender.begin(5);
+    sender.setup_session(&ekey, "A phone");
+    assert_eq!(sender.answer().unwrap().0, 200);
+    let port = sender.setup_streams(77);
+    let mut video = VideoOut::connect(port, &key, 77);
+    let clip = wide();
+    video.settings(&clip);
+    for round in 0..3 {
+        for picture in &clip.pictures {
+            video.picture(picture);
+            let shown = helper.pictures.recv_timeout(WAIT).unwrap();
+            assert_eq!(shown.stamp, stamp(video.sent - 1).1, "round {round}");
+        }
+        // A picture's first byte, and nothing of one behind it.
+        (0..40).for_each(|_| video.picture(&[vec![0x41, 0xff, 0xff, 0xff]]));
+    }
+    // None of those came out as a picture.
+    assert!(helper.pictures.recv_timeout(Duration::from_millis(300)).is_err());
+}
+
 /// The first picture's time on the sender's clock, where a test gives them their real times.
 const FIRST: u64 = 50_000_000_000;
 
@@ -752,6 +778,7 @@ fn through_a_stall(ffmpeg: PathBuf, kind: &str, hold: impl FnOnce(&Helper)) -> V
     std::thread::sleep(Duration::from_millis(500));
     let came: Vec<Shown> = helper.pictures.try_iter().collect();
     assert_eq!(came.last().unwrap().stamp / 1_000_000, (FIRST + 239 * 1_000_000_000 / 30) / 1_000_000, "the last one");
+    assert!(came[0].stamp >= FIRST && came.windows(2).all(|two| two[0].stamp < two[1].stamp), "each its own time");
     while let Ok(event) = helper.events.try_recv() {
         println!("    {event}");
     }
