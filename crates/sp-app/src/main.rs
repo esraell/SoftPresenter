@@ -7387,6 +7387,16 @@ impl App {
     fn refuse_box_video(&mut self, path: &std::path::Path, problem: String) {
         applog::event("video", &format!("could not play {} in a box on the slide: {problem}", path.display()));
         self.keep_failure(path, problem, true);
+        // What is wrong with the file is found out now, though another video plays.
+        self.media_check.placed(path);
+    }
+
+    /// The files that are up: the items shown on either layer, and the videos in boxes.
+    pub(crate) fn files_up(&self) -> Vec<std::path::PathBuf> {
+        let on_layers = followed::OnLayer::BOTH.into_iter().filter_map(|layer| self.shown_on(layer));
+        let on_layers = on_layers.map(|item| item.path.clone());
+        let boxes = self.box_videos_up();
+        on_layers.chain(boxes.iter().filter_map(|(file, _)| images::resolve(file))).collect()
     }
 
     /// Lets go of the failures to play of files no longer up, on either layer or in a box, so they are
@@ -7395,10 +7405,7 @@ impl App {
         if !self.running.as_ref().is_some_and(|running| running.home_state.files.any_failure()) {
             return;
         }
-        let on_layers = followed::OnLayer::BOTH.into_iter().filter_map(|layer| self.shown_on(layer));
-        let on_layers = on_layers.map(|item| item.path.clone());
-        let boxes = self.box_videos_up();
-        let up: Vec<_> = on_layers.chain(boxes.iter().filter_map(|(file, _)| images::resolve(file))).collect();
+        let up = self.files_up();
         // (Their tiles lose the mark, whoever asked.)
         if let Some(running) = self.running.as_mut()
             && running.home_state.files.forget_failures_but(&up)
@@ -11191,9 +11198,9 @@ impl App {
             }
             // Its file was read anew, so it may be another than the one that was checked.
             if let Arrived::Small(id) | Arrived::Refused(id, ..) = &arrived
-                && let Some(item) = self.show.media().iter().find(|item| item.id == *id)
+                && let Some(path) = self.show.media().iter().find(|item| item.id == *id).map(|item| item.path.clone())
             {
-                self.media_check.again(&item.path);
+                self.check_read_anew(&path, matches!(arrived, Arrived::Refused(..)));
             }
             match arrived {
                 Arrived::Full(id) => {

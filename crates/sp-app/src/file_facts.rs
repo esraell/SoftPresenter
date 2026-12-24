@@ -131,6 +131,11 @@ impl FileFacts {
         self.put(path, |facts| &mut facts.copying, false);
     }
 
+    /// Whether its check has answered, for the file as it was then.
+    pub fn checked_before(&self, path: &Path) -> bool {
+        self.of.get(path).is_some_and(|facts| facts.check.is_some())
+    }
+
     /// Whether its check found that this video plays here.
     pub fn plays(&self, path: &Path) -> bool {
         is_video(path) && self.of.get(path).is_some_and(|facts| facts.plays)
