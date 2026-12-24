@@ -19,14 +19,22 @@ use serde_json::{Map, Value};
 
 use crate::carried::{CarriedFile, CarriedSong, LeftKind};
 use crate::pro_file::frame_of;
-use crate::reading::{MOST_IN_ORDER, MOST_SLIDES, MOST_TEXT, PartNames, Tally, base_name, one_line, short_name};
+use crate::reading::{
+    MOST_IN_ORDER, MOST_SLIDES, MOST_TEXT, PartNames, Tally, base_name, detail, one_line, short_name,
+};
 use crate::{
     AS_SUNG, Arrangement, Group, NoWords, Object, ObjectKind, Presentation, Reason, Role, Slide, SlideRect, TextStyle,
     Uuid, group_color, parse_song_text, year_and_publisher,
 };
 
-/// The most values a file has: with each a few dozen bytes in memory, however small in the file.
+/// The most values a file has, and the most of them that are objects: one with a single field takes
+/// some 600 bytes in memory, however small it is in the file.
 const MOST_VALUES: usize = 1_000_000;
+const MOST_OBJECTS: usize = 500_000;
+/// The most boxes all of a song's slides have.
+const MOST_BOXES_IN_ALL: usize = 5_000;
+/// The longest id a song is known by.
+const LONGEST_ID: usize = 200;
 /// The most orders a song has, and the most text boxes a slide.
 const MOST_LAYOUTS: usize = 50;
 const MOST_BOXES: usize = 100;
@@ -48,20 +56,27 @@ pub fn begins_as_json_show(head: &str) -> bool {
 
 /// Reads a song from its file's text. `key` names it in its library, unless the file has its id;
 /// `file_title` is its title when the file gives none. An error is about the file: damaged, or not
-/// such a song.
-pub fn read_json_show(text: &str, key: &str, file_title: &str, names: PartNames) -> Result<CarriedSong, Reason> {
+/// such a song. Once `until` says to stop, what it gives is no song and isn't to be used.
+pub fn read_json_show(
+    text: &str,
+    key: &str,
+    file_title: &str,
+    names: PartNames,
+    until: &dyn Fn() -> bool,
+) -> Result<CarriedSong, Reason> {
     let value = json_value(text)?;
     let (key, show) = match value.as_array().map(Vec::as_slice) {
-        Some([Value::String(id), show]) if !id.trim().is_empty() => (id.as_str(), show),
+        Some([Value::String(id), show]) if !id.trim().is_empty() && id.len() <= LONGEST_ID => (id.as_str(), show),
         _ => (key, &value),
     };
-    let with = With { categories: None, names };
+    let with = With { categories: None, names, until };
     song_in(show, key, file_title, &with, &mut Room::default()).ok_or(Reason::DocumentDamaged)
 }
 
-/// A file's JSON, held to [`MOST_VALUES`].
+/// A file's JSON, held to [`MOST_VALUES`] and [`MOST_OBJECTS`].
 pub(crate) fn json_value(text: &str) -> Result<Value, Reason> {
-    if text.bytes().filter(|byte| matches!(byte, b',' | b'[' | b'{')).count() > MOST_VALUES {
+    let count = |signs: &[u8]| text.bytes().filter(|byte| signs.contains(byte)).count();
+    if count(b",[{") > MOST_VALUES || count(b"{") > MOST_OBJECTS {
         return Err(Reason::DocumentTooLarge);
     }
     // (serde_json refuses values nested deeper than 128.)
@@ -73,6 +88,8 @@ pub(crate) struct With<'a> {
     /// The categories songs are in, by their ids, where the file has them: a song's library.
     pub categories: Option<&'a Value>,
     pub names: PartNames<'a>,
+    /// Whether to stop.
+    pub until: &'a dyn Fn() -> bool,
 }
 
 /// How many slides and how much text the songs of one file may still come to.
@@ -99,7 +116,8 @@ fn read_show(show: &Fields, key: &str, file_title: &str, with: &With, room: &mut
     let slides = show.get("slides").and_then(Value::as_object).unwrap_or(&empty);
     let mut tally = Tally::default();
     let category = show.get("category").map(said).unwrap_or_default();
-    let library = with.categories.and_then(|all| all.get(category.as_str())?.get("name")).map(said);
+    let library =
+        with.categories.and_then(|all| all.get(category.as_str())?.get("name")).map(|name| short_name(&said(name)));
     let library = library.filter(|name| !name.is_empty());
     for (name, value) in show {
         match name.as_str() {
@@ -127,15 +145,18 @@ fn read_show(show: &Fields, key: &str, file_title: &str, with: &With, room: &mut
         }
     }
     let mut song = parse_song_text("", "");
-    let mut title = show.get("name").map(said).unwrap_or_default();
+    let mut title = detail_in(show, "name", &mut tally);
     details(show, &mut song, &mut title, &mut tally);
     if title.is_empty() {
-        title = one_line(file_title);
+        title = detail(file_title, &mut tally);
     }
     song.title.clone_from(&title);
 
     let mut making = Making {
         slides,
+        children: slides.iter().map(|(id, slide)| (id.as_str(), children_of(slide))).collect(),
+        drawn: HashMap::new(),
+        until: with.until,
         tally,
         song,
         made: HashMap::new(),
@@ -144,6 +165,7 @@ fn read_show(show: &Fields, key: &str, file_title: &str, with: &With, room: &mut
         boxes: Vec::new(),
         sounds: HashSet::new(),
         has_words: false,
+        objects: 0,
         most: Room { slides: MOST_SLIDES.min(room.slides), text: MOST_TEXT.min(room.text) },
         count: 0,
         text: 0,
@@ -196,7 +218,7 @@ fn name_groups(song: &mut Presentation, kinds: &[Option<&'static str>], names: P
 fn details(show: &Fields, song: &mut Presentation, title: &mut String, tally: &mut Tally) {
     let empty = Fields::new();
     let meta = show.get("meta").and_then(Value::as_object).unwrap_or(&empty);
-    let detail = |name: &str| meta.get(name).map(said).unwrap_or_default();
+    let mut detail = |name: &str| detail_in(meta, name, tally);
     let (year, owner) = year_and_publisher(&detail("copyright"));
     let copyright = &mut song.copyright;
     copyright.artist = detail("artist");
@@ -204,8 +226,8 @@ fn details(show: &Fields, song: &mut Presentation, title: &mut String, tally: &m
     copyright.publisher = detail("publisher");
     copyright.year = detail("year");
     copyright.ccli_song = detail("CCLI").chars().filter(char::is_ascii_digit).take(20).collect();
-    // The composer is an author of the song, as in the other songs read.
     let composer = detail("composer");
+    // The composer is an author of the song, as in the other songs read.
     if copyright.author.is_empty() {
         copyright.author = composer;
     } else if !composer.is_empty() && composer != copyright.author {
@@ -223,7 +245,7 @@ fn details(show: &Fields, song: &mut Presentation, title: &mut String, tally: &m
         match name.as_str() {
             "artist" | "author" | "composer" | "publisher" | "copyright" | "year" | "CCLI" => {}
             "title" => {
-                let other = said(value);
+                let other = detail_in(meta, name, tally);
                 if title.is_empty() {
                     *title = other;
                 } else if !other.is_empty() && other != *title {
@@ -234,6 +256,19 @@ fn details(show: &Fields, song: &mut Presentation, title: &mut String, tally: &m
             // The song's number, and details of the person's own.
             _ => tally.add(LeftKind::Notes, usize::from(filled(value))),
         }
+    }
+}
+
+/// A detail as a line of text; one that is neither text nor a number is counted.
+fn detail_in(from: &Fields, name: &str, tally: &mut Tally) -> String {
+    match from.get(name) {
+        Some(Value::String(text)) => detail(text, tally),
+        Some(Value::Number(number)) => number.to_string(),
+        Some(other) => {
+            unknown(name, other, tally);
+            String::new()
+        }
+        None => String::new(),
     }
 }
 
@@ -252,9 +287,22 @@ struct Use<'a> {
 /// Where a slide is in the song: its group, and its place in that. One can be in many groups.
 type Places<'a> = HashMap<&'a str, Vec<(usize, usize)>>;
 
+/// A slide as it was made for the first part it is in, to be copied for the others.
+struct Drawn {
+    slide: Slide,
+    /// The file of each picture, by its place among the slide's boxes.
+    files: Vec<(usize, CarriedFile)>,
+    /// What it adds to what the song holds.
+    text: usize,
+}
+
 /// A song being made of a show's slides.
 struct Making<'a> {
     slides: &'a Fields,
+    /// The slides that go on from each: listed once, as a list may be long and named often.
+    children: HashMap<&'a str, Vec<&'a str>>,
+    drawn: HashMap<&'a str, Drawn>,
+    until: &'a dyn Fn() -> bool,
     tally: Tally,
     song: Presentation,
     /// The part each slide begins, by the slide's id.
@@ -270,6 +318,7 @@ struct Making<'a> {
     most: Room,
     count: usize,
     text: usize,
+    objects: usize,
 }
 
 impl<'a> Making<'a> {
@@ -298,7 +347,7 @@ impl<'a> Making<'a> {
             }
         }
         // The parts no layout shows, after the others; then slides that are only each other's.
-        let children: HashSet<&str> = self.slides.values().flat_map(children_of).collect();
+        let children: HashSet<&str> = self.children.values().flatten().copied().collect();
         let slides = self.slides;
         for only_first in [true, false] {
             for id in slides.keys() {
@@ -334,12 +383,16 @@ impl<'a> Making<'a> {
                     let all = list(value);
                     self.tally.add(LeftKind::Cut, all.len().saturating_sub(MOST_IN_ORDER));
                     for slide in all.iter().take(MOST_IN_ORDER) {
+                        if uses.len() >= MOST_USES {
+                            self.tally.add(LeftKind::Cut, 1);
+                            break;
+                        }
                         let id = slide.get("id").and_then(Value::as_str).unwrap_or_default();
                         shown.push(id);
                         uses.push(self.showing(id, Some(slide), at));
                         // What the slides that go on from it have in this place, by their ids.
                         let others = slide.get("children");
-                        for child in self.slides.get(id).map(children_of).unwrap_or_default() {
+                        for child in self.children.get(id).cloned().unwrap_or_default() {
                             if uses.len() >= MOST_USES {
                                 self.tally.add(LeftKind::Cut, 1);
                                 break;
@@ -393,17 +446,21 @@ impl<'a> Making<'a> {
         if let Some(group) = self.made.get(id) {
             return Ok(Some(*group));
         }
+        // (Nothing is done with what has been made once it is to stop.)
+        if (self.until)() {
+            return Err(NoWords::TooLong);
+        }
         let Some(first) = self.slides.get(id) else { return Ok(None) };
         let at = self.song.groups.len();
         self.places.entry(id).or_default().push((at, 0));
-        let mut slides = vec![self.slide(first, false)?];
-        for child in children_of(first) {
+        let mut slides = vec![self.slide(id, first, false)?];
+        for child in self.children.get(id).cloned().unwrap_or_default() {
             let Some(slide) = self.slides.get(child) else {
                 self.tally.named(LeftKind::Unknown, "children");
                 continue;
             };
             self.places.entry(child).or_default().push((at, slides.len()));
-            slides.push(self.slide(slide, true)?);
+            slides.push(self.slide(child, slide, true)?);
         }
         let field = |name: &str| short_name(first.get(name).and_then(Value::as_str).unwrap_or_default());
         let (written, global) = (field("group"), field("globalGroup"));
@@ -418,11 +475,38 @@ impl<'a> Making<'a> {
         Ok(Some(made))
     }
 
-    fn slide(&mut self, slide: &'a Value, is_child: bool) -> Result<Slide, NoWords> {
+    /// A slide for a part: made the first time, and copied for each part after that, so a slide many
+    /// parts share is read and counted once.
+    fn slide(&mut self, id: &'a str, slide: &'a Value, is_child: bool) -> Result<Slide, NoWords> {
         self.count += 1;
         if self.count > self.most.slides {
             return Err(NoWords::TooLong);
         }
+        let Some(drawn) = self.drawn.get(id) else {
+            let (text, boxes) = (self.text, self.boxes.len());
+            let made = self.draw(slide, is_child)?;
+            let place = |id: Uuid| made.objects.iter().position(|object| object.id == id);
+            let files = self.boxes.get(boxes..).unwrap_or_default().iter();
+            let files = files.filter_map(|(id, file)| Some((place(*id)?, file.clone()))).collect();
+            self.drawn.insert(id, Drawn { slide: made.clone(), files, text: self.text - text });
+            return Ok(made);
+        };
+        self.text += drawn.text;
+        self.objects += drawn.slide.objects.len();
+        if self.text > self.most.text || self.objects > MOST_BOXES_IN_ALL {
+            return Err(NoWords::TooLong);
+        }
+        let mut again = Slide { id: Uuid::new_v4(), ..drawn.slide.clone() };
+        again.objects.iter_mut().for_each(|object| object.id = Uuid::new_v4());
+        for (at, file) in &drawn.files {
+            if let Some(object) = again.objects.get(*at) {
+                self.boxes.push((object.id, file.clone()));
+            }
+        }
+        Ok(again)
+    }
+
+    fn draw(&mut self, slide: &'a Value, is_child: bool) -> Result<Slide, NoWords> {
         let mut made = Slide::new(Vec::new());
         let mut size = [f64::from(crate::SLIDE_WIDTH), f64::from(crate::SLIDE_HEIGHT)];
         for (field, value) in fields(slide) {
@@ -471,12 +555,16 @@ impl<'a> Making<'a> {
         self.has_words |= main.is_some();
         for (at, (words, item)) in boxes.into_iter().enumerate() {
             let object = match words {
-                None => self.picture(item, size),
+                None => self.picture(item, size)?,
                 Some(words) if Some(at) == main => Some(Object::text(Role::primary(), words)),
                 Some(words) if Some(at) == translation => Some(Object::text(Role::translation(), words)),
                 Some(words) => Some(words_in_place(words, item, size)),
             };
             made.objects.extend(object);
+        }
+        self.objects += made.objects.len();
+        if self.objects > MOST_BOXES_IN_ALL {
+            return Err(NoWords::TooLong);
         }
         Ok(made)
     }
@@ -507,30 +595,44 @@ impl<'a> Making<'a> {
                     _ => unknown(field, value, &mut self.tally),
                 }
             }
+            self.weigh("\n")?;
             for piece in line.get("text").map(list).unwrap_or_default() {
                 for (field, value) in fields(piece) {
                     if !matches!(field.as_str(), "value" | "style" | "customType" | "sourceDynamicKey") {
                         unknown(field, value, &mut self.tally);
                     }
                 }
-                let value = piece.get("value").and_then(Value::as_str).unwrap_or_default();
-                self.weigh(value)?;
-                words.push_str(value);
+                self.write(piece, "value", &mut words)?;
             }
             words.push('\n');
         }
-        // A box can hold a list in place of lines.
-        if words.trim().is_empty() {
-            let points = item.get("list").and_then(|points| points.get("items"));
-            for point in points.map(list).unwrap_or_default() {
-                let text = point.get("text").and_then(Value::as_str).unwrap_or_default();
-                self.weigh(text)?;
-                words.push_str(text);
+        // A box can hold a list in place of lines; one beside them doesn't come.
+        let points = item.get("list").and_then(|points| points.get("items")).map(list).unwrap_or_default();
+        if !words.trim().is_empty() {
+            self.tally.add(LeftKind::Boxes, usize::from(!points.is_empty()));
+        } else {
+            for point in points {
+                self.weigh("\n")?;
+                self.write(point, "text", &mut words)?;
                 words.push('\n');
             }
         }
         let lines: Vec<String> = words.trim().lines().map(one_line).collect();
         Ok(Some(lines.join("\n")).filter(|words| !words.is_empty()))
+    }
+
+    /// Adds a piece of text to the words, as it is written; a number is written out.
+    fn write(&mut self, piece: &Value, field: &str, words: &mut String) -> Result<(), NoWords> {
+        match piece.get(field) {
+            Some(Value::String(text)) => {
+                self.weigh(text)?;
+                words.push_str(text);
+            }
+            Some(Value::Number(number)) => words.push_str(&number.to_string()),
+            Some(other) => unknown(field, other, &mut self.tally),
+            None => {}
+        }
+        Ok(())
     }
 
     /// Counts what a box has besides its words or its picture.
@@ -559,18 +661,20 @@ impl<'a> Making<'a> {
     }
 
     /// A box with a picture or video: the box, with its file named beside the song.
-    fn picture(&mut self, item: &Value, size: [f64; 2]) -> Option<Object> {
-        let path = path_of(item, "src").filter(|_| item.get("type").and_then(Value::as_str) == Some("media"))?;
+    fn picture(&mut self, item: &Value, size: [f64; 2]) -> Result<Option<Object>, NoWords> {
+        let path = path_of(item, "src").filter(|_| item.get("type").and_then(Value::as_str) == Some("media"));
+        let Some(path) = path else { return Ok(None) };
+        self.weigh(path)?;
         let name = short_name(base_name(path));
         let object = Object { frame: Some(place(item, size)), ..Object::image(String::new(), name.clone(), 16, 9) };
         let looping = item.get("loop").is_some_and(filled);
         self.boxes.push((object.id, CarriedFile { path: PathBuf::from(path), name, looping }));
-        Some(object)
+        Ok(Some(object))
     }
 
-    /// Adds text to what the song holds.
+    /// Adds text to what the song holds, its spaces and empty lines too: they take room as well.
     fn weigh(&mut self, text: &str) -> Result<(), NoWords> {
-        self.text += text.trim().len();
+        self.text += text.len();
         if self.text > self.most.text { Err(NoWords::TooLong) } else { Ok(()) }
     }
 }
@@ -748,8 +852,13 @@ fn resolution(value: &Value) -> Option<[f64; 2]> {
 
 fn has_broken_letters(song: &Presentation) -> bool {
     let broken = |text: &str| text.contains(char::REPLACEMENT_CHARACTER);
-    let mut objects = song.groups.iter().flat_map(|group| &group.slides).flat_map(|slide| &slide.objects);
-    broken(&song.title) || objects.any(|object| matches!(&object.kind, ObjectKind::Text { text, .. } if broken(text)))
+    let of = &song.copyright;
+    let in_slide = |slide: &Slide| {
+        slide.notes.as_deref().is_some_and(broken)
+            || slide.objects.iter().any(|object| matches!(&object.kind, ObjectKind::Text { text, .. } if broken(text)))
+    };
+    [&song.title, &of.artist, &of.author, &of.publisher].iter().any(|text| broken(text))
+        || song.groups.iter().any(|group| broken(&group.name) || group.slides.iter().any(in_slide))
 }
 
 /// The ids of the slides that go on from this one, each once.

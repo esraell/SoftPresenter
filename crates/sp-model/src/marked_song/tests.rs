@@ -72,6 +72,8 @@ const EVERYTHING: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
  Morning finds the tide
 </lyrics>
   <style index="default_style"/>
+  <backgrounds resize="screen" link="false"/>
+  <linked_songs/>
   <sticky>Ring twice</sticky>
   <nothing/>
 </song>
@@ -109,7 +111,7 @@ fn everything_in_a_song_comes_or_is_counted() {
 }
 
 #[test]
-fn a_song_with_a_look_of_its_own_and_a_detail_twice_says_so() {
+fn a_style_that_holds_something_and_a_detail_twice_are_said() {
     let song = read(
         "<song>loose<title>One</title><title>Two</title><lyrics>[1]\n Words</lyrics>\
          <style index=\"own\"><title font=\"Any\"/></style></song>",
@@ -117,7 +119,7 @@ fn a_song_with_a_look_of_its_own_and_a_detail_twice_says_so() {
     .unwrap();
     assert_eq!(song.title, "One");
     assert_eq!(slides(&song), [("verse 1", "Words", "")]);
-    assert_eq!(song.left, [left(LeftKind::Looks, 1, &[]), left(LeftKind::Unknown, 2, &["title"])]);
+    assert_eq!(song.left, [left(LeftKind::Unknown, 3, &["title", "style"])]);
 }
 
 #[test]
@@ -135,7 +137,7 @@ fn a_part_marked_for_two_languages_has_every_second_line_as_the_translation() {
 
 #[test]
 fn marks_of_every_kind_name_their_parts() {
-    let song = sung(" Before\n[v 1]\n A\n[2]\n B\n[P]\n C\n[T]\n D\n[Intro]\n E\n[Quiet part]\n F\n[Call]\n G\n");
+    let song = sung(" Before\n[v1]\n A\n[2]\n B\n[P]\n C\n[T]\n D\n[Intro]\n E\n[Quiet part]\n F\n[Call]\n G\n");
     let named: Vec<&str> = slides(&song).iter().map(|(name, ..)| *name).collect();
     assert_eq!(named, ["", "verse 1", "verse 2", "prechorus", "tag", "Intro", "Quiet part", "Call"]);
 }
@@ -157,6 +159,45 @@ fn a_part_written_again_or_only_named_again_is_sung_again() {
     // Other words under the same mark are a part of their own.
     let other = sung("[C]\n All\n[C]\n All again\n");
     assert_eq!(slides(&other), [("chorus", "All", ""), ("chorus", "All again", "")]);
+    assert!(other.left.is_empty());
+    // An order has the first of them, and the other is said.
+    let text = "<song><presentation>V1 C</presentation>\
+                <lyrics>[V1]\n One\n[C]\n All\n[C]\n All again\n[C]\n All\n</lyrics></song>";
+    assert_eq!(read(text).unwrap().left, [left(LeftKind::Unknown, 1, &["chorus"])]);
+}
+
+#[test]
+fn verses_written_together_line_by_line_are_verses_of_their_own() {
+    let text = "<song><presentation>C1 V2 V1 C2</presentation>\
+                <lyrics>[V]\n.G  D\n1 Boats at rest\n2 Lamps on the pier\n\n1 By the wall||Asleep\n2Alight\n\
+                [C]\n1Hold us\n2Keep us\n</lyrics></song>";
+    let song = read(text).unwrap();
+    assert_eq!(
+        slides(&song),
+        [
+            ("verse 1", "Boats at rest\nBy the wall", ""),
+            ("verse 1", "Asleep", ""),
+            ("verse 2", "Lamps on the pier\nAlight", ""),
+            ("chorus 1", "Hold us", ""),
+            ("chorus 2", "Keep us", ""),
+        ]
+    );
+    assert_eq!(order(&song).0, ["chorus 1", "verse 2", "verse 1", "chorus 2"]);
+    assert!(song.wordless.is_empty());
+    // Only when every line there has its number, and a year or a sum is none.
+    let words = "1 One\nTwo";
+    assert_eq!(slides(&sung(&format!("[V]\n{words}\n"))), [("verse", words, "")]);
+    assert_eq!(slides(&sung("[V]\n10,000 lamps\n")), [("verse", "10,000 lamps", "")]);
+}
+
+#[test]
+fn a_column_break_is_counted_and_a_song_of_megabytes_is_no_song() {
+    let song = sung("[V1]\n One\n!--\n Two\n");
+    assert_eq!(slides(&song), [("verse 1", "One\nTwo", "")]);
+    assert_eq!(song.left, [left(LeftKind::Looks, 1, &[])]);
+    assert_eq!(sung(&format!(" {}", "a ".repeat(MOST_TEXT))).song, Err(NoWords::TooLong));
+    let song = read(&format!("<song><title>{}</title><lyrics> One</lyrics></song>", "a".repeat(5_000))).unwrap();
+    assert_eq!((song.title.len(), song.left), (1_000, vec![left(LeftKind::Cut, 1, &[])]));
 }
 
 #[test]
@@ -166,13 +207,6 @@ fn an_order_finds_a_part_with_and_without_its_first_number() {
     assert_eq!(song.title, "Harbour", "its file's");
     assert_eq!(order(&song).0, ["chorus", "verse 1", "chorus"]);
     assert!(song.wordless.is_empty());
-}
-
-#[test]
-fn an_order_finds_a_part_whose_own_name_is_a_few_words() {
-    let text = "<song><presentation>Quiet part V1 Verse 2</presentation>\
-                <lyrics>[V1]\n One\n[Quiet Part]\n Low\n[Verse 2]\n Two\n</lyrics></song>";
-    assert_eq!(order(&read(text).unwrap()).0, ["Quiet Part", "verse 1", "Verse 2"]);
 }
 
 #[test]

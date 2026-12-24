@@ -13,7 +13,9 @@ use sp_model::carried::{
 };
 use sp_model::{NoWords, Reason};
 
-use super::library_folder::{add, entries, files_in, is_folder, is_kind, may_be_library, no_words, unknown};
+use super::library_folder::{
+    add, entries, files_in, is_folder, is_kind, may_be_library, no_words, still_there, unknown,
+};
 use super::marked_song::{self, LARGEST, read_whole, song_at, title_of};
 use super::{Refused, Why, file_name, unreadable};
 use crate::find_songs::marks;
@@ -31,11 +33,12 @@ pub fn is_one(path: &Path) -> bool {
         return false;
     }
     let Some(songs) = songs_of(path) else { return false };
-    if songs != path && !is_folder(&path.join(SETS)) {
+    if songs != path && named(path, SETS).is_none() {
         return false;
     }
     let mut folders = vec![songs];
-    folders.extend(entries(&folders[0]).filter(|entry| is_kind(entry, true)).take(FIRST).map(|entry| entry.path()));
+    let inside = entries(&folders[0]).filter(|entry| is_kind(entry, true)).take(FIRST);
+    folders.extend(inside.filter(|entry| !marks(entry).cloud).map(|entry| entry.path()));
     let mut files = folders.iter().flat_map(|folder| entries(folder)).filter(|entry| is_kind(entry, false)).take(FIRST);
     files.any(|entry| !marks(&entry).cloud && marked_song::is_one(&entry.path()))
 }
@@ -45,16 +48,18 @@ pub fn is_one(path: &Path) -> bool {
 pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Carried)) -> Result<(), Refused> {
     let refused = |why: Why| Refused { said: unreadable(&file_name(path), &why.words()), why };
     let songs = songs_of(path).ok_or_else(|| refused(Why::Reader(Reason::DocumentDamaged)))?;
-    std::fs::read_dir(&songs).map_err(|error| refused(Why::System(error.to_string())))?;
     let mut left: Vec<LeftBehind> = Vec::new();
     // Each song by the name of its file, which is how a set names it; `None` for a name that
     // songs in two folders have.
     let mut by_name: HashMap<String, Option<(String, String)>> = HashMap::new();
-    for file in files_in(&songs, MOST_CARRIED_SONGS, until, &mut left) {
+    for file in files_in(&songs, MOST_CARRIED_SONGS, until, &mut left).map_err(refused)? {
         if until() {
             return Ok(());
         }
         let song = if file.cloud {
+            no_words(&file, NoWords::Missing)
+        } else if std::fs::metadata(&file.path).is_err() {
+            still_there(&songs).map_err(refused)?;
             no_words(&file, NoWords::Missing)
         } else if !marked_song::is_one(&file.path) {
             add(&mut left, unknown(&file.path));
@@ -65,7 +70,10 @@ pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Car
                 Ok(None) => return Ok(()),
                 Err(Why::Reader(Reason::DocumentTooLarge)) => no_words(&file, NoWords::TooLong),
                 Err(Why::Reader(_)) => no_words(&file, NoWords::Damaged),
-                Err(_) => no_words(&file, NoWords::Missing),
+                Err(_) => {
+                    still_there(&songs).map_err(refused)?;
+                    no_words(&file, NoWords::Missing)
+                }
             }
         };
         by_name
@@ -76,15 +84,25 @@ pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Car
     }
 
     let song_named = |name: &str| by_name.get(&name.to_lowercase()).cloned().flatten();
-    let sets = path.join(SETS);
-    let sets = if is_folder(&sets) { files_in(&sets, MOST_CARRIED_PLAYLISTS, until, &mut left) } else { Vec::new() };
+    let sets = match named(path, SETS) {
+        Some(sets) => files_in(&sets, MOST_CARRIED_PLAYLISTS, until, &mut left).map_err(refused)?,
+        None => {
+            // (There, and only in the cloud.)
+            if folder_in(path, SETS).is_some() {
+                add(&mut left, unknown(&path.join(SETS)));
+            }
+            Vec::new()
+        }
+    };
     for file in sets {
         if until() {
             return Ok(());
         }
         let bytes = if file.cloud { None } else { read_whole(&file.path, LARGEST, until).ok().flatten() };
         let read = bytes.and_then(|bytes| {
-            sp_model::read_marked_set(&sp_model::decode_text(&bytes), &title_of(&file.path), &song_named).ok()
+            // (With letters that can't be read, its songs wouldn't be found by their names.)
+            let text = Some(sp_model::decode_xml(&bytes)).filter(|text| !text.contains(char::REPLACEMENT_CHARACTER))?;
+            sp_model::read_marked_set(&text, &title_of(&file.path), &song_named).ok()
         });
         match read {
             Some((set, stays)) => {
@@ -103,12 +121,22 @@ pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Car
 
 /// The folder of songs: the one named so in `path`, else `path` when it has that name.
 fn songs_of(path: &Path) -> Option<PathBuf> {
-    let inside = path.join(SONGS);
-    if is_folder(&inside) {
+    if let Some(inside) = named(path, SONGS) {
         return Some(inside);
     }
     let is_it = path.file_name().is_some_and(|name| name.eq_ignore_ascii_case(SONGS)) && is_folder(path);
     is_it.then(|| path.to_owned())
+}
+
+/// The folder of that name in `path`, in any case; none for a link, or for one only in the cloud:
+/// looking in it would fetch its list.
+fn named(path: &Path, name: &str) -> Option<PathBuf> {
+    folder_in(path, name).filter(|found| !marks(found).cloud).map(|found| found.path())
+}
+
+fn folder_in(path: &Path, name: &str) -> Option<std::fs::DirEntry> {
+    let mut entries = std::fs::read_dir(path).ok()?.flatten();
+    entries.find(|entry| entry.file_name().eq_ignore_ascii_case(name) && is_kind(entry, true))
 }
 
 #[cfg(test)]
@@ -126,7 +154,7 @@ mod tests {
     fn library(name: &str) -> Tree {
         let tree = Tree::new(name);
         for (place, title) in
-            [("Songs/Harbour", "Quiet Harbour"), ("Songs/Hymns/Tide", "Tide"), ("Songs/Hymns/Old/Tide", "Old Tide")]
+            [("Songs/Harbour", "Quiet Harbour"), ("Songs/Tide", "Tide"), ("Songs/Hymns/Old/Tide", "Old Tide")]
         {
             tree.write(place, &song(title));
         }
@@ -169,7 +197,7 @@ mod tests {
             [
                 ("Broken", None, "Broken", Some(NoWords::Damaged)),
                 ("Harbour", None, "Quiet Harbour", None),
-                ("Hymns/Tide", Some("Hymns"), "Tide", None),
+                ("Tide", None, "Tide", None),
                 ("Hymns/Old/Tide", Some("Old"), "Old Tide", None),
             ]
         );
@@ -181,9 +209,29 @@ mod tests {
             arrangement: None,
         };
         // Two songs have the second name, and none the third: neither is guessed at.
-        assert_eq!(set.items, [item("Harbour", "Quiet Harbour"), item("Tide", "Tide"), item("Gone", "Gone")]);
+        assert_eq!(set.items, [item("Harbour", "Quiet Harbour"), item("/Tide", "Tide"), item("/Gone", "Gone")]);
         let names = vec!["readme.txt".to_owned(), "Cut".to_owned()];
         assert_eq!(left, &LeftBehind { kind: LeftKind::Unknown, count: 2, names });
+    }
+
+    #[test]
+    fn a_drive_taken_out_midway_and_a_set_with_broken_letters_say_so() {
+        let tree = library("marked-library-gone");
+        tree.write(
+            "Sets/Broken",
+            b"<set><slide_groups><slide_group name=\"\xcc\xe8\" type=\"song\"/></slide_groups></set>",
+        );
+        let all = read(&tree.0);
+        assert_eq!(all.iter().filter(|thing| matches!(thing, Carried::Playlist(_))).count(), 1);
+        let Some(Carried::Left(left)) = all.last() else { panic!("{all:?}") };
+        assert!(left.names.contains(&"Broken".to_owned()), "{left:?}");
+        let mut given = 0;
+        let gone = read_each(&tree.0, &|| false, &mut |_| {
+            given += 1;
+            std::fs::remove_dir_all(tree.0.join("Songs")).unwrap();
+        });
+        assert_eq!(given, 1);
+        assert!(matches!(gone.unwrap_err().why, Why::System(_)));
     }
 
     #[test]
@@ -193,7 +241,7 @@ mod tests {
         read_each(&tree.0, &|| songs.get() == 3, &mut |_| songs.set(songs.get() + 1)).unwrap();
         assert_eq!(songs.get(), 3);
         let mut left = Vec::new();
-        assert_eq!(files_in(&tree.0.join("Songs"), 2, &|| false, &mut left).len(), 2);
+        assert_eq!(files_in(&tree.0.join("Songs"), 2, &|| false, &mut left).unwrap().len(), 2);
         assert_eq!(left, [LeftBehind { kind: LeftKind::Cut, count: 3, names: Vec::new() }]);
     }
 

@@ -17,7 +17,7 @@ use crate::carried::{
 };
 use crate::json_show::{Room, With, fields, filled, how_many, json_value, list, path_of, said, song_in, unknown};
 use crate::reading::{PartNames, Tally, base_name, short_name};
-use crate::{NoWords, Reason, decode_text};
+use crate::{NoWords, Reason, decode_unicode};
 
 /// The file of a zipped project that has its JSON.
 const DATA: &str = "data.json";
@@ -40,7 +40,7 @@ pub fn read_json_project(
     each: &mut dyn FnMut(Carried),
 ) -> Result<(), Reason> {
     let zipped = is_zip(bytes);
-    let text = if zipped { unpacked(bytes)? } else { decode_text(bytes) };
+    let text = if zipped { unpacked(bytes)? } else { decode_unicode(bytes) };
     let file = json_value(&text)?;
     drop(text);
     let project = file.get("project").filter(|project| project.is_object()).ok_or(Reason::DocumentDamaged)?;
@@ -50,7 +50,7 @@ pub fn read_json_project(
     let listed: HashMap<&str, String> = items.iter().rev().map(|item| (id_of(item), name_of(item))).collect();
     let mut tally = Tally::default();
     let mut room = Room::default();
-    let with = With { categories: file.get("categories"), names };
+    let with = With { categories: file.get("categories"), names, until };
     for (at, (id, show)) in file.get("shows").into_iter().flat_map(fields).enumerate() {
         if until() {
             return Ok(());
@@ -61,6 +61,9 @@ pub fn read_json_project(
         }
         let title = listed.get(id.as_str()).filter(|name| !name.is_empty()).cloned().unwrap_or_else(|| short_name(id));
         let song = song_in(show, id, &title, &with, &mut room).unwrap_or_else(|| no_song(id, title));
+        if until() {
+            return Ok(());
+        }
         each(Carried::Song(Box::new(song)));
     }
     let playlist = playlist_of(&file, project, file_title, &mut tally);
@@ -81,7 +84,7 @@ fn unpacked(bytes: &[u8]) -> Result<String, Reason> {
         &LIMITS,
         |name| name == DATA,
         |_, data, _| {
-            text.get_or_insert_with(|| decode_text(&data));
+            text.get_or_insert_with(|| decode_unicode(&data));
             Ok(())
         },
     );

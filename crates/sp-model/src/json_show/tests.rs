@@ -11,7 +11,7 @@ fn names(kind: &'static str, number: Option<u32>) -> String {
 }
 
 fn try_read(text: &str) -> Result<CarriedSong, Reason> {
-    read_json_show(text, "Harbour.show", "Harbour", &names)
+    read_json_show(text, "Harbour.show", "Harbour", &names, &|| false)
 }
 
 fn read(value: &Value) -> CarriedSong {
@@ -350,6 +350,99 @@ fn files_made_to_hold_up_the_reader_are_refused() {
         long.insert(format!("part {at}"), json!({ "children": ["child"], "items": [words("One")] }));
     }
     assert_eq!(read(&json!({ "slides": long })).song, Err(NoWords::TooLong));
+    let objects = format!("[{}0]", "{\"a\":{}},".repeat(MOST_OBJECTS / 2 + 1));
+    assert_eq!(refused(&objects), Reason::DocumentTooLarge);
+}
+
+/// A song of `parts` parts that each go on with this one slide.
+fn shared(child: Value, parts: usize) -> Value {
+    let mut slides = Fields::new();
+    slides.insert("child".to_owned(), child);
+    for at in 0..parts {
+        slides.insert(format!("part {at}"), json!({ "children": ["child"] }));
+    }
+    json!({ "slides": slides })
+}
+
+#[test]
+fn empty_lines_and_spaces_weigh_as_they_are_copied() {
+    let lines = [json!([words("a")["lines"][0]]), json!(vec![0; 90_000]), json!([words("b")["lines"][0]])];
+    let lines: Vec<Value> = lines.iter().flat_map(|some| some.as_array().unwrap().clone()).collect();
+    let empty = json!({ "items": [{ "lines": lines }] });
+    assert_eq!(read(&shared(empty.clone(), 100)).song, Err(NoWords::TooLong));
+    assert!(read(&shared(empty, 10)).song.is_ok());
+    let spaces = slide("", &format!("a{}b", " ".repeat(50_000)));
+    assert_eq!(read(&shared(spaces, 100)).song, Err(NoWords::TooLong));
+}
+
+#[test]
+fn a_song_has_so_many_boxes_and_their_paths_weigh() {
+    let picture = |path: &str| json!({ "type": "media", "src": path });
+    let mut boxes = vec![picture("/Sea.jpg"); MOST_BOXES - 1];
+    boxes.push(words("One"));
+    assert_eq!(read(&shared(json!({ "items": boxes }), 60)).song, Err(NoWords::TooLong));
+    let long = picture(&"a".repeat(LONGEST_PATH));
+    assert_eq!(read(&shared(json!({ "items": [words("One"), long, long] }), 600)).song, Err(NoWords::TooLong));
+    let song = read(&shared(json!({ "items": [words("One"), long] }), 3));
+    let made = song.song.unwrap();
+    // Each copy has boxes of its own, each with its file.
+    let mut ids: Vec<Uuid> = song.boxes.iter().map(|(id, _)| *id).collect();
+    let on_slides = made.groups.iter().map(|group| group.slides[1].objects[1].id).collect::<Vec<_>>();
+    assert_eq!(ids, on_slides);
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 3);
+}
+
+#[test]
+fn a_long_list_of_children_shown_over_and_over_is_followed_so_far() {
+    let children: Vec<String> = (0..60_000).map(|at| format!("gone {at}")).collect();
+    let slides = json!({ "a": { "group": "Verse", "children": children, "items": [words("One")] } });
+    let mut song = shown(slides, &["a"; MOST_IN_ORDER]);
+    for at in 0..MOST_LAYOUTS - 1 {
+        song["layouts"][format!("more {at}")] = song["layouts"]["one"].clone();
+    }
+    let started = std::time::Instant::now();
+    let song = read(&song);
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    // One for each layout: its showings past the most followed.
+    assert_eq!(song.left[0].kind, LeftKind::Cut);
+    // A slide many parts share is read once, so what it has is counted once.
+    let counted = shared(json!({ "items": [words("One"), { "type": "camera" }] }), 5);
+    assert_eq!(read(&counted).left, [left(LeftKind::Cameras, 1, &[])]);
+}
+
+#[test]
+fn a_stop_is_asked_for_at_each_part() {
+    let asked = std::cell::Cell::new(0);
+    let until = || {
+        asked.set(asked.get() + 1);
+        asked.get() > 3
+    };
+    let song = shared(slide("", "One"), 100).to_string();
+    let song = read_json_show(&song, "", "", &names, &until).unwrap();
+    assert!(song.song.is_err());
+    assert_eq!(asked.get(), 4, "nothing more is made");
+}
+
+#[test]
+fn broken_letters_anywhere_and_details_of_other_kinds_are_said() {
+    let one = json!({ "a": slide("Verse", "One") });
+    let mut author = shown(one.clone(), &["a"]);
+    author["meta"] = json!({ "author": "Мир\u{fffd}" });
+    assert_eq!(read(&author).song, Err(NoWords::Letters));
+    let mut notes = shown(one.clone(), &["a"]);
+    notes["slides"]["a"]["notes"] = json!("\u{fffd}");
+    assert_eq!(read(&notes).song, Err(NoWords::Letters));
+    let mut other = shown(one, &["a"]);
+    other["meta"] = json!({ "author": ["One", "Two"], "artist": "a".repeat(5_000) });
+    other["slides"]["a"]["items"] =
+        json!([{ "lines": [{ "text": [{ "value": 7 }, { "value": [1] }] }], "list": { "items": [{ "text": "x" }] } }]);
+    let song = read(&other);
+    assert_eq!(slides(&song), [("verse", "7", "")]);
+    assert_eq!(song.song.as_ref().unwrap().copyright.artist.len(), 1_000);
+    let left = song.left.iter().map(|left| (left.kind, left.count)).collect::<Vec<_>>();
+    assert_eq!(left, [(LeftKind::Boxes, 1), (LeftKind::Cut, 1), (LeftKind::Unknown, 2)]);
 }
 
 #[test]

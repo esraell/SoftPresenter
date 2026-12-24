@@ -53,7 +53,7 @@ pub use pro_file::{
     LARGEST_PRO_FILE, ProBox, ProCheck, ProDocument, ProFolder, ProKind, ProLeftOut, ProMedia, ProShows,
     read_pro_document, read_pro_file,
 };
-pub use reading::PartNames;
+pub use reading::{PartNames, decode_unicode, decode_xml};
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]
 pub use reason::one_of_each as reasons_one_of_each;

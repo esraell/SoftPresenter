@@ -13,7 +13,7 @@ use super::{Refused, Why, file_name, has_extension, openlyrics, title_from_name,
 /// How much of a file is read to tell what it is: the lyrics begin well within it, after a song's
 /// title and details.
 const FIRST_READ: u64 = 64 * 1024;
-/// The largest file read. A song comes to a few kilobytes; one may have its own background in it.
+/// The largest file read. A song comes to a few kilobytes.
 pub(super) const LARGEST: u64 = 16 * 1024 * 1024;
 
 /// Whether a file's name has an ending. The files are named after their songs, and a title may have
@@ -38,17 +38,12 @@ pub fn is_one(path: &Path) -> bool {
     head_of(path, FIRST_READ).is_some_and(|head| sp_model::begins_as_marked_song(&head))
 }
 
-/// The text of a file's first `length` bytes; `None` when it can't be read.
+/// The text of a file's first `length` bytes, to tell by its signs what it is: letters of an older
+/// encoding, or one cut in two at the end, aren't read. `None` when the file can't be.
 pub(super) fn head_of(path: &Path, length: u64) -> Option<String> {
     let mut head = Vec::new();
     std::fs::File::open(path).ok()?.take(length).read_to_end(&mut head).ok()?;
-    // A letter cut in two at the end isn't a sign of an older encoding.
-    if let Err(cut) = std::str::from_utf8(&head)
-        && cut.error_len().is_none()
-    {
-        head.truncate(cut.valid_up_to());
-    }
-    Some(sp_model::decode_text(&head))
+    Some(sp_model::decode_unicode(&head))
 }
 
 /// The song in the file, handed to `each`, unless `until` says to stop.
@@ -66,7 +61,7 @@ pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Car
 /// The song in the file, by `key` in its library; `None` once `until` says to stop.
 pub(super) fn song_at(path: &Path, key: &str, until: &dyn Fn() -> bool) -> Result<Option<CarriedSong>, Why> {
     let Some(bytes) = read_whole(path, LARGEST, until)? else { return Ok(None) };
-    let text = sp_model::decode_text(&bytes);
+    let text = sp_model::decode_xml(&bytes);
     let mut song =
         sp_model::read_marked_song(&text, key, &title_of(path), &openlyrics::part_name).map_err(Why::Reader)?;
     if let Ok(song) = &mut song.song {
@@ -140,13 +135,36 @@ mod tests {
     }
 
     #[test]
-    fn a_letter_cut_in_two_where_the_first_look_ends_changes_nothing() {
+    fn a_letter_cut_in_two_where_the_first_look_ends_changes_no_other() {
         let tree = Tree::new("marked-song-cut");
-        for shift in 0..2 {
-            let words = "ж".repeat(FIRST_READ as usize);
-            let song = format!("<song><title>{}</title><lyrics> {words}</lyrics></song>", "a".repeat(shift));
-            assert!(is_one(&tree.write("Long", song.as_bytes())), "{shift}");
-        }
+        let path = tree.write("Long", "жжж".as_bytes());
+        assert_eq!(head_of(&path, 5).unwrap(), "жж\u{fffd}");
+    }
+
+    #[test]
+    fn a_song_comes_in_the_encoding_it_names_or_says_its_letters_cant_be_read() {
+        let tree = Tree::new("marked-song-letters");
+        // "Мир" in Windows-1251, among more plain letters than a guess would take for Russian.
+        let song = |encoding: &str, words: &[u8]| {
+            let mut song = format!("<?xml version=\"1.0\" encoding=\"{encoding}\"?>\n").into_bytes();
+            song.extend_from_slice(b"<song><title>Light</title><author>A. Writer</author><lyrics>[V1]\n Peace ");
+            song.extend_from_slice(words);
+            song.extend_from_slice(b"\n</lyrics></song>");
+            let path = tree.write("Light", &song);
+            assert!(is_one(&path), "{encoding}");
+            let all = read(&path).unwrap();
+            let [Carried::Song(song)] = all.as_slice() else { panic!("{all:?}") };
+            let words = |song: &sp_model::Presentation| {
+                song.groups[0].slides[0].text_for(&sp_model::Role::primary()).map(str::to_owned)
+            };
+            song.song.as_ref().map(words).map_err(|why| *why)
+        };
+        assert_eq!(song("windows-1251", b"\xcc\xe8\xf0"), Ok(Some("Peace Мир".to_owned())));
+        assert_eq!(song("ISO-8859-1", b"fa\xe7ade"), Ok(Some("Peace façade".to_owned())));
+        assert_eq!(song("windows-1250", b"p\xedse\xf2"), Err(sp_model::NoWords::Letters));
+        assert_eq!(song("windows-1250", b"plain"), Ok(Some("Peace plain".to_owned())));
+        // One damaged byte in a song in UTF-8.
+        assert_eq!(song("UTF-8", b"\xd0\x9c\xd0\xb8\xff"), Err(sp_model::NoWords::Letters));
     }
 
     #[test]

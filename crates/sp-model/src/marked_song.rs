@@ -3,11 +3,13 @@
 //! space begins a line of words, a full stop a line of chords and a semicolon a remark; `||` in
 //! the words begins another slide and `|` another line. In a part whose mark ends in L (`[V1L]`)
 //! every second line of words is in the other language. `presentation` is the order of singing
-//! ("V1 C V2 C").
+//! ("V1 C V2 C"). Under a mark without a number, lines that each begin with one are the verses of
+//! those numbers, written together line by line.
 //!
-//! All of it is from what is published for people who use or write such files: the format's page
-//! and the guide of the program it comes from, and the manual of another program that keeps its
-//! songs the same way (the semicolon, `|` and the L). No program's code was used.
+//! All of it is from what is published: the format's page and the guide of the program it comes
+//! from, the manual of another program that keeps its songs the same way (the semicolon, `|`, the L
+//! and the column break), and how public hymn books in this form are written (marks in small
+//! letters, `C` and `C1` for one part, the numbered lines).
 //!
 //! The file isn't trusted: its XML is read within limits ([`song_xml`]), and so are its slides and
 //! its order. Every element is either read here or counted as left behind, and a line that begins
@@ -19,7 +21,8 @@ use roxmltree::Node;
 
 use crate::carried::{CarriedSong, LeftKind};
 use crate::reading::{
-    MOST_IN_ORDER, MOST_SLIDES, PartNames, Tally, holds_something, one_line, short_name, song_xml, text_in,
+    MOST_IN_ORDER, MOST_SLIDES, MOST_TEXT, PartNames, Tally, detail, holds_something, one_line, short_name, song_xml,
+    text_in,
 };
 use crate::{
     AS_SUNG, Arrangement, CHORUS_AFTER_EACH_VERSE, Group, NoWords, Object, Presentation, Reason, Role, Slide, Uuid,
@@ -70,12 +73,14 @@ pub fn read_marked_song(text: &str, key: &str, file_title: &str, names: PartName
         }
     }
     let Some(lyrics) = said.lyrics.take() else { return Err(Reason::DocumentDamaged) };
-    let mut title = one_line(&said.title);
+    let mut title = detail(&said.title, &mut tally);
     if title.is_empty() {
-        title = one_line(file_title);
+        title = detail(file_title, &mut tally);
     }
-    let texts = [&said.title, &said.author, &said.copyright, &lyrics];
-    let made = if texts.iter().any(|text| text.contains(char::REPLACEMENT_CHARACTER)) {
+    let texts = [&said.title, &said.author, &said.copyright, &said.order, &lyrics];
+    let made = if lyrics.len() > MOST_TEXT {
+        Err(NoWords::TooLong)
+    } else if texts.iter().any(|text| text.contains(char::REPLACEMENT_CHARACTER)) {
         Err(NoWords::Letters)
     } else {
         song_of(&said, &title, &lyrics, names, &mut tally)
@@ -131,13 +136,16 @@ fn read_element(node: Node, said: &mut Said, tally: &mut Tally) -> Result<(), Re
             tally.add(LeftKind::Chords, usize::from(filled));
             return Ok(());
         }
-        "hymn_number" | "aka" | "theme" | "alttheme" | "user1" | "user2" | "user3" | "tempo" | "timesig" => {
+        "hymn_number" | "aka" | "theme" | "alttheme" | "user1" | "user2" | "user3" | "tempo" | "timesig"
+        | "time_sig" => {
             tally.add(LeftKind::Notes, usize::from(filled));
             return Ok(());
         }
-        // Every song names a style; one with elements in it has a look of its own.
-        "style" => {
-            tally.add(LeftKind::Looks, usize::from(node.children().any(|child| child.is_element())));
+        // Songs have these with settings alone, which say nothing of the song itself.
+        "style" | "backgrounds" | "linked_songs" => {
+            if node.children().any(|child| child.is_element()) || filled {
+                tally.named(LeftKind::Unknown, name);
+            }
             return Ok(());
         }
         _ => {
@@ -198,7 +206,6 @@ fn known(lower: &str) -> Option<(&'static str, Option<u32>)> {
         [('v', "verse"), ('c', "chorus"), ('b', "bridge"), ('p', "prechorus"), ('t', "tag")];
     let lettered = KINDS.iter().find_map(|(letter, kind)| Some((*kind, lower.strip_prefix(*letter)?)));
     let (kind, digits) = lettered.unwrap_or(("verse", lower));
-    let digits = digits.trim_start();
     if digits.is_empty() {
         return lettered.map(|(kind, _)| (kind, None));
     }
@@ -250,10 +257,28 @@ impl Part {
     }
 }
 
+/// What a line has between its brackets, when it is a mark. (One may have a space before it, but
+/// nothing after it.)
+fn mark_in(line: &str) -> Option<&str> {
+    let inside = line.trim().strip_prefix('[')?.strip_suffix(']')?;
+    (!inside.contains(['[', ']'])).then_some(inside)
+}
+
+/// The verse a line of several written together is of, and its words.
+fn numbered(line: &str) -> Option<(u32, &str)> {
+    let number = line.chars().next()?.to_digit(10).filter(|number| *number > 0)?;
+    let words = line.get(1..)?;
+    (!words.starts_with(|c: char| c.is_ascii_digit())).then_some((number, words))
+}
+
 /// The parts of the lyrics, in the order they are written.
 fn parts_of(lyrics: &str, tally: &mut Tally) -> Result<Vec<Part>, NoWords> {
     let mut parts: Vec<Part> = Vec::new();
-    for line in lyrics.lines().filter(|line| !line.trim().is_empty()) {
+    // Where the verses written together begin among the parts, their kind, and whether their second
+    // lines are in the other language.
+    let mut together: Option<(usize, &'static str, bool)> = None;
+    let lines: Vec<&str> = lyrics.lines().filter(|line| !line.trim().is_empty()).collect();
+    for (at, line) in lines.iter().copied().enumerate() {
         match line.chars().next() {
             Some('.') => {
                 tally.add(LeftKind::Chords, 1);
@@ -263,16 +288,40 @@ fn parts_of(lyrics: &str, tally: &mut Tally) -> Result<Vec<Part>, NoWords> {
                 tally.add(LeftKind::Notes, 1);
                 continue;
             }
+            // A break between columns on paper.
+            _ if line.trim_start().starts_with("!--") => {
+                tally.add(LeftKind::Looks, 1);
+                continue;
+            }
             _ => {}
         }
-        // (A mark may have a space before it, but nothing after it.)
-        let mark = line.trim().strip_prefix('[').and_then(|rest| rest.strip_suffix(']'));
-        if let Some(inside) = mark.filter(|inside| !inside.contains(['[', ']'])) {
+        if let Some(inside) = mark_in(line) {
             if parts.len() >= MOST_SLIDES {
                 return Err(NoWords::TooLong);
             }
             let (mark, two_languages) = Mark::of(inside);
-            parts.push(Part::new(mark, inside, two_languages));
+            let under = lines[at + 1..].iter().take_while(|line| mark_in(line).is_none());
+            let mut words = under.filter(|line| !line.starts_with(['.', ';'])).peekable();
+            let each_numbered = words.peek().is_some() && words.all(|line| numbered(line).is_some());
+            together = match mark {
+                Mark::Known(kind, None) if each_numbered => Some((parts.len(), kind, two_languages)),
+                _ => {
+                    parts.push(Part::new(mark, inside, two_languages));
+                    None
+                }
+            };
+            continue;
+        }
+        if let Some((first, kind, two_languages)) = together
+            && let Some((number, words)) = numbered(line)
+        {
+            let mark = Mark::Known(kind, Some(number));
+            let place = parts[first..].iter().position(|part| part.mark == mark).map(|place| first + place);
+            let place = place.unwrap_or(parts.len());
+            if place == parts.len() {
+                parts.push(Part::new(mark, "", two_languages));
+            }
+            parts[place].take(words)?;
             continue;
         }
         if parts.is_empty() {
@@ -310,8 +359,8 @@ fn song_of(
         Mark::Own(_) => section_name(written).unwrap_or_else(|| written.to_owned()),
     };
     let mut song = parse_song_text(title, "");
-    let (year, publisher) = year_and_publisher(&one_line(&said.copyright));
-    song.copyright.author = one_line(&said.author);
+    let (year, publisher) = year_and_publisher(&detail(&said.copyright, tally));
+    song.copyright.author = detail(&said.author, tally);
     song.copyright.year = year;
     song.copyright.publisher = publisher;
     song.copyright.ccli_song = said.ccli.chars().filter(char::is_ascii_digit).take(20).collect();
@@ -344,29 +393,28 @@ fn song_of(
         song.groups.push(group);
     }
 
+    // (Spaces part the names in files; the program's guide to its remote commands has commas.)
     let mut order: Vec<Uuid> = Vec::new();
     let named: Vec<&str> =
         said.order.split(|c: char| c == ',' || c.is_whitespace()).filter(|name| !name.is_empty()).collect();
-    let mut rest = &named[..named.len().min(MOST_IN_ORDER)];
-    tally.add(LeftKind::Cut, named.len() - rest.len());
-    while let Some(name) = rest.first() {
-        // (A mark of the person's own may be a few words: the longest name a part has.)
-        let own = (2..=rest.len().min(4)).rev().find_map(|words| {
-            let mark = Mark::Own(short_name(&rest[..words].join(" ")).to_lowercase());
-            Some((words, *groups.get(&mark)?))
-        });
-        if let Some((words, group)) = own {
-            order.push(group);
-            rest = &rest[words..];
-            continue;
-        }
+    tally.add(LeftKind::Cut, named.len().saturating_sub(MOST_IN_ORDER));
+    for name in named.into_iter().take(MOST_IN_ORDER) {
         let (mark, _) = Mark::of(name);
         let meant = || mark.meant().and_then(|mark| groups.get(&mark));
         match groups.get(&mark).or_else(meant) {
             Some(group) => order.push(*group),
             None => wordless.push(name_of(&mark, &short_name(name))),
         }
-        rest = &rest[1..];
+    }
+    // An order names a part by its mark: of two parts with one mark and other words, it has the
+    // first, and the other is in the song without being sung.
+    if !order.is_empty() {
+        for part in parts.iter().filter(|part| !part.slides.is_empty()) {
+            let sung = groups.get(&part.mark);
+            if same.get(&(&part.mark, part.slides.as_slice())) != sung {
+                tally.named(LeftKind::Unknown, &name_of(&part.mark, &part.written));
+            }
+        }
     }
     let mut seen = HashSet::new();
     wordless.retain(|name| !name.is_empty() && seen.insert(name.clone()));

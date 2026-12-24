@@ -13,7 +13,7 @@ use crate::carried::{CarriedItem, CarriedPlaylist, LeftBehind, LeftKind, MOST_CA
 use crate::reading::{Tally, holds_something, short_name, song_xml, text_in};
 
 /// Reads a set from its file's text: the playlist, and what of it stays behind. `file_title` is
-/// its name when the file gives none. `song_named` gives the key and the title of the one song of
+/// its name. `song_named` gives the key and the title of the one song of
 /// that name; `None` for a song that isn't there, or for a name more than one has.
 pub fn read_marked_set(
     text: &str,
@@ -26,12 +26,8 @@ pub fn read_marked_set(
         return Err(Reason::DocumentDamaged);
     }
     let mut tally = Tally::default();
-    let mut name = short_name(root.attribute("name").unwrap_or_default());
-    if name.is_empty() {
-        name = short_name(file_title);
-    }
-    attributes(root, &["name"], &mut tally);
-    let mut playlist = CarriedPlaylist { name, ..CarriedPlaylist::default() };
+    attributes(root, &[], &mut tally);
+    let mut playlist = CarriedPlaylist { name: short_name(file_title), ..CarriedPlaylist::default() };
     for part in root.children().filter(|child| child.is_element()) {
         if part.tag_name().name() != "slide_groups" {
             other(part, &mut tally);
@@ -70,7 +66,8 @@ fn read_item(item: Node, song_named: &dyn Fn(&str) -> Option<(String, String)>, 
     let name = if named.is_empty() { title } else { short_name(named) };
     match item.attribute("type").unwrap_or_default().trim() {
         "song" => {
-            let (key, title) = song_named(named).unwrap_or_else(|| (named.to_owned(), name));
+            // (No song's key begins with a slash: one that isn't found is nobody's.)
+            let (key, title) = song_named(named).unwrap_or_else(|| (format!("/{named}"), name));
             CarriedItem::Song { key, title, arrangement: None }
         }
         "scripture" => CarriedItem::Passage(name),
@@ -101,14 +98,14 @@ mod tests {
     use super::*;
 
     const SET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
-<set name="Утро">
+<set stage="left">
   <slide_groups>
     <slide_group name="Welcome" type="custom" seconds="10" loop="true">
       <title>Welcome</title><subtitle></subtitle><notes>Smile</notes>
       <slides><slide><body>Good morning</body></slide></slides>
     </slide_group>
     <slide_group name="Harbour" type="song"/>
-    <slide_group name="Not Here" type="song" seconds="0" loop="false" stage="left"/>
+    <slide_group name="Not Here" type="song" seconds="0" loop="false" dim="3"/>
     <slide_group name="" type="scripture">
       <title>John 3:16</title><slides><slide><body>words</body></slide></slides><notes/>
     </slide_group>
@@ -130,13 +127,13 @@ mod tests {
             title: title.to_owned(),
             arrangement: None,
         };
-        assert_eq!(playlist.name, "Утро");
+        assert_eq!(playlist.name, "Sunday");
         assert_eq!(
             playlist.items,
             [
                 CarriedItem::Other("Welcome".to_owned()),
                 song("Sea/Harbour", "Quiet Harbour"),
-                song("Not Here", "Not Here"),
+                song("/Not Here", "Not Here"),
                 CarriedItem::Passage("John 3:16".to_owned()),
                 CarriedItem::Other("Sea".to_owned()),
             ]
@@ -151,13 +148,13 @@ mod tests {
             [
                 kind(LeftKind::Playback, 2, &[]),
                 kind(LeftKind::Notes, 1, &[]),
-                kind(LeftKind::Unknown, 4, &["Welcome", "stage", "dial", "Sea"]),
+                kind(LeftKind::Unknown, 5, &["stage", "Welcome", "dim", "dial", "Sea"]),
             ]
         );
     }
 
     #[test]
-    fn a_set_without_a_name_has_its_files_and_a_long_one_is_cut() {
+    fn a_long_set_is_cut_and_other_xml_is_refused() {
         let items = "<slide_group name='Harbour' type='song'/>".repeat(MOST_CARRIED_ITEMS + 2);
         let (playlist, left) = read(&format!("<set><slide_groups>{items}</slide_groups></set>")).unwrap();
         assert_eq!((playlist.name.as_str(), playlist.items.len()), ("Sunday", MOST_CARRIED_ITEMS));

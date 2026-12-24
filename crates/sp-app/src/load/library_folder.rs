@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use sp_model::NoWords;
 use sp_model::carried::{CarriedSong, LeftBehind, LeftKind};
 
-use super::file_name;
 use super::marked_song::title_of;
-use crate::find_songs::marks;
+use super::{Why, file_name};
+use crate::find_songs::{Marks, marks};
 
 /// How many folders deep a library is looked through, and the most files and folders looked at.
 const DEEPEST: usize = 8;
@@ -50,30 +50,63 @@ pub(super) struct File {
 
 /// The files in a folder and the folders in it, each folder's by name, and at most `most` of
 /// them; those past that, and folders too deep or not to be looked in, are counted in `left`.
-pub(super) fn files_in(root: &Path, most: usize, until: &dyn Fn() -> bool, left: &mut Vec<LeftBehind>) -> Vec<File> {
+/// None once `until` says to stop. An error when the folder itself can't be looked in, or is gone.
+pub(super) fn files_in(
+    root: &Path,
+    most: usize,
+    until: &dyn Fn() -> bool,
+    left: &mut Vec<LeftBehind>,
+) -> Result<Vec<File>, Why> {
+    files_marked(root, most, until, left, &marks)
+}
+
+/// [`files_in`], with what the system says of each file and folder from `marks`.
+fn files_marked(
+    root: &Path,
+    most: usize,
+    until: &dyn Fn() -> bool,
+    left: &mut Vec<LeftBehind>,
+    marks: &dyn Fn(&std::fs::DirEntry) -> Marks,
+) -> Result<Vec<File>, Why> {
     let mut files = Vec::new();
     let mut looked_at = 0;
     let mut cut = 0;
     let mut folders: Vec<(PathBuf, Vec<String>)> = vec![(root.to_owned(), Vec::new())];
     while let Some((folder, inside)) = folders.pop() {
-        if until() {
-            break;
-        }
-        if std::fs::read_dir(&folder).is_err() {
-            add(left, unknown(&folder));
-            continue;
-        }
-        let mut found: Vec<std::fs::DirEntry> = entries(&folder).take(MOST_LOOKED_AT - looked_at + 1).collect();
-        if found.len() > MOST_LOOKED_AT - looked_at {
-            found.pop();
-            cut += 1;
-        }
-        looked_at += found.len();
-        found.sort_by_key(std::fs::DirEntry::file_name);
-        let mut deeper = Vec::new();
-        for entry in found {
+        let mut found = Vec::new();
+        // (A folder that can't be looked in is one entry that can't be read.)
+        let (entries, unread) = match std::fs::read_dir(&folder) {
+            Ok(entries) => (Some(entries), None),
+            Err(error) => (None, Some(Err(error))),
+        };
+        for entry in entries.into_iter().flatten().chain(unread) {
+            if until() {
+                return Ok(Vec::new());
+            }
+            let Ok(entry) = entry else {
+                still_there(root)?;
+                add(left, unknown(&folder));
+                break;
+            };
             let name = entry.file_name().to_string_lossy().into_owned();
-            if is_kind(&entry, true) {
+            let marks = marks(&entry);
+            if name.starts_with('.') || marks.hidden {
+                continue;
+            }
+            if looked_at >= MOST_LOOKED_AT {
+                cut += 1;
+                break;
+            }
+            looked_at += 1;
+            found.push((name, entry, marks));
+        }
+        found.sort_by(|(one, ..), (other, ..)| one.cmp(other));
+        let mut deeper = Vec::new();
+        for (name, entry, marks) in found {
+            if is_kind(&entry, true) && marks.cloud {
+                // Looking in it would fetch its list.
+                add(left, unknown(&entry.path()));
+            } else if is_kind(&entry, true) {
                 if inside.len() >= DEEPEST {
                     cut += 1;
                 } else {
@@ -88,7 +121,7 @@ pub(super) fn files_in(root: &Path, most: usize, until: &dyn Fn() -> bool, left:
                     path: entry.path(),
                     key: [inside.as_slice(), &[name]].concat().join("/"),
                     folders: inside.clone(),
-                    cloud: marks(&entry).cloud,
+                    cloud: marks.cloud,
                 });
             }
         }
@@ -97,7 +130,13 @@ pub(super) fn files_in(root: &Path, most: usize, until: &dyn Fn() -> bool, left:
     if cut > 0 {
         add(left, LeftBehind { kind: LeftKind::Cut, count: cut, names: Vec::new() });
     }
-    files
+    Ok(files)
+}
+
+/// An error when a library's folder can't be looked in any more: its drive was taken out, say. What
+/// it had is then not told file by file as missing.
+pub(super) fn still_there(root: &Path) -> Result<(), Why> {
+    std::fs::read_dir(root).map(|_| ()).map_err(|error| Why::System(error.to_string()))
 }
 
 /// A song whose file can't be read, by its file's name.
@@ -137,6 +176,7 @@ pub(super) fn add(all: &mut Vec<LeftBehind>, more: LeftBehind) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::find_songs::tests::Tree;
 
     #[test]
     fn a_drive_and_the_persons_own_folder_are_not_one_library() {
@@ -146,5 +186,50 @@ mod tests {
         if let Some(own) = own {
             assert!(!may_be_library(&own) && may_be_library(&own.join("Songs")));
         }
+    }
+
+    fn found(
+        root: &Path,
+        until: &dyn Fn() -> bool,
+        marks: &dyn Fn(&std::fs::DirEntry) -> Marks,
+    ) -> (Vec<String>, Vec<LeftBehind>) {
+        let mut left = Vec::new();
+        let files = files_marked(root, 100, until, &mut left, marks).unwrap();
+        (files.into_iter().map(|file| file.key).collect(), left)
+    }
+
+    #[test]
+    fn a_folder_only_in_the_cloud_is_not_looked_in_and_one_too_deep_is_cut() {
+        let tree = Tree::new("library-folder");
+        tree.write("Here/One", b"1");
+        tree.write("Cloud/Two", b"2");
+        tree.write(&format!("{}Three", "Deep/".repeat(DEEPEST + 1)), b"3");
+        let marks = |entry: &std::fs::DirEntry| Marks { hidden: false, cloud: entry.file_name() == "Cloud" };
+        let (files, left) = found(&tree.0, &|| false, &marks);
+        assert_eq!(files, ["Here/One"]);
+        let kind = |kind, names: &[&str]| LeftBehind {
+            kind,
+            count: 1,
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        assert_eq!(left, [kind(LeftKind::Unknown, &["Cloud"]), kind(LeftKind::Cut, &[])]);
+    }
+
+    #[test]
+    fn a_stop_is_asked_for_at_each_file_listed_and_a_folder_that_is_gone_says_so() {
+        let tree = Tree::new("library-folder-stop");
+        for at in 0..20 {
+            tree.write(&format!("{at}"), b"1");
+        }
+        let looked = std::cell::Cell::new(0);
+        let marks = |_: &std::fs::DirEntry| {
+            looked.set(looked.get() + 1);
+            Marks { hidden: false, cloud: false }
+        };
+        let (files, _) = found(&tree.0, &|| looked.get() == 3, &marks);
+        assert!(files.is_empty());
+        assert_eq!(looked.get(), 3);
+        let gone = files_in(&tree.0.join("gone"), 100, &|| false, &mut Vec::new());
+        assert!(matches!(gone.err(), Some(Why::System(_))));
     }
 }
