@@ -20,6 +20,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sp_model::Uuid;
 
+use crate::load::NotRead;
+use crate::outside::{self, Stamp};
+use crate::song_pack::SongFiles;
+
 /// The folder, inside the library, where `settle` keeps a copy of each file it changes.
 pub const BACKUP_FOLDER: &str = "Backup before song ids";
 
@@ -97,10 +101,14 @@ type Done = Vec<String>;
 /// Changes the old song names in `folder`'s files to ids, and gives a song file whose id another
 /// file already has (a copy made in the Finder) an id of its own. With `backup`, a copy of each
 /// file is kept in `BACKUP_FOLDER` before it is first changed. Returns what was done.
-pub fn settle(folder: &Path, backup: bool) -> Done {
+/// The songs are those `texts` lists, and the ones the index doesn't know are read through it: it
+/// keeps them for the library's own reading.
+pub fn settle(folder: &Path, backup: bool, texts: &mut SongFiles) -> Done {
     let mut done = Done::new();
     let mut keeper = Keeper { folder: folder.to_path_buf(), backup, done: Vec::new() };
-    let (mut files, listed) = song_files(folder, backup);
+    let mut files: Vec<SongFile> =
+        texts.listed().enumerate().map(|(at, (path, stamp))| SongFile::new(at, path, stamp)).collect();
+    let listed = texts.whole();
     let index_path = folder.join(INDEX_FILE);
     let mut index = if !backup {
         Err("settling a library copy")
@@ -110,11 +118,11 @@ pub fn settle(folder: &Path, backup: bool) -> Done {
         SongIndex::read(&index_path)
     };
     let cached = index.as_ref().map_err(|&why| why).and_then(|index| {
-        let indexed = index.fill(&mut files);
+        let indexed = index.fill(&mut files, texts);
         let copies = duplicates(&files);
         // A new file can win an id under the usual rules. Start from disk in that case,
         // before changing the id of an indexed file.
-        if copies.iter().any(|&(copy, _)| files[copy].value.is_none()) {
+        if copies.iter().any(|&(copy, _)| !files[copy].read) {
             return Err("an indexed song needs a new id");
         }
         Ok((copies, indexed))
@@ -124,23 +132,21 @@ pub fn settle(folder: &Path, backup: bool) -> Done {
             crate::applog::event("start", &format!("song index not used: {why}"));
         }
         index = Err(why);
-        for file in &mut files {
-            file.read();
-        }
+        read_files(files.iter_mut().filter(|file| !file.read), texts);
         (duplicates(&files), 0)
     });
     if backup {
         let read = files.len() - indexed;
         crate::applog::event("start", &format!("song ids: {read} files read, {indexed} taken from the index"));
     }
-    let songs = settle_song_ids(&mut files, copies, &mut keeper, &mut done);
+    let songs = settle_song_ids(&mut files, copies, texts, &mut keeper, &mut done);
     // Whether this start converts files from before songs were found by id. The preferences and
     // macros say no version, so a name there that can't be matched is said only on such a start,
     // not on every start after.
     let services = folder.join("services.json");
     let old_services = read_json(&services).is_some_and(|v| v.get("version").and_then(Value::as_u64).unwrap_or(1) < 2);
     let old_libraries = read_json(&folder.join("libraries.json")).is_some_and(|v| v.is_array());
-    let old_songs = files.iter().any(|file| file.value.as_ref().is_some_and(needs_song_actions));
+    let old_songs = files.iter().any(|file| file.old_actions.is_some());
     let converting = old_services || old_libraries || old_songs;
 
     // Playlists.
@@ -207,10 +213,10 @@ pub fn settle(folder: &Path, backup: bool) -> Done {
     // with such an action is written as version 2, which an older build refuses rather than
     // misreads.
     for file in &mut files {
-        if let Some(mut value) = file.value.take().filter(needs_song_actions) {
+        if let Some(mut value) = file.old_actions.take() {
             song_actions(&mut value, &songs, "slide action", true, &mut done);
             value["version"] = Value::from(2);
-            file.rewrite(value, &mut keeper, &mut done);
+            file.rewrite(value, texts, &mut keeper, &mut done);
         }
     }
     if backup && listed {
@@ -305,22 +311,22 @@ fn song_actions(value: &mut Value, songs: &Songs, name: &str, say_missing: bool,
     }
 }
 
+/// How a song file was, for the index to tell whether it changed.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-struct FileStamp {
+pub(crate) struct FileStamp {
     size: u64,
     modified: Duration,
 }
 
 impl FileStamp {
-    fn new(meta: Metadata) -> Option<Self> {
-        if !meta.is_file() || meta.len() > MAX_JSON_BYTES {
-            return None;
-        }
-        Some(Self { size: meta.len(), modified: meta.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()? })
+    pub(crate) fn new(meta: &Metadata) -> Option<Self> {
+        let modified = meta.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+        meta.is_file().then(|| Self::of(meta.len(), modified))?
     }
 
-    fn at(path: &Path) -> Option<Self> {
-        Self::new(fs::symlink_metadata(path).ok()?)
+    /// Of a file of this size, written this long after 1970.
+    pub(crate) fn of(size: u64, modified: Duration) -> Option<Self> {
+        (size <= MAX_JSON_BYTES).then_some(Self { size, modified })
     }
 }
 
@@ -394,19 +400,18 @@ impl SongIndex {
         Ok(index)
     }
 
-    fn fill(&self, files: &mut [SongFile]) -> usize {
+    fn fill(&self, files: &mut [SongFile], texts: &mut SongFiles) -> usize {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok();
         let mut indexed = 0;
-        for file in files {
+        for file in &mut *files {
             if let Some(entry) = file.name().and_then(|name| self.songs.get(name))
                 && Some(entry.stamp) == file.index_stamp(now)
             {
                 file.song = Some(entry.song.clone());
                 indexed += 1;
-            } else {
-                file.read();
             }
         }
+        read_files(files.iter_mut().filter(|file| file.song.is_none()), texts);
         indexed
     }
 
@@ -441,14 +446,26 @@ impl SongIndex {
 }
 
 struct SongFile {
+    /// Its place in [`SongFiles::listed`].
+    at: usize,
     path: PathBuf,
+    /// For the index: how it was as it was listed, then when it held what is known of its song.
+    /// `None` for one that may have changed since.
     stamp: Option<FileStamp>,
+    /// How it was when it held the text this start read of it, or wrote.
+    was: Option<Stamp>,
     song: Option<SongSummary>,
-    /// Present only for files opened this start.
-    value: Option<Value>,
+    /// Whether it was read at this start, not taken from the index.
+    read: bool,
+    /// All it holds, when its "go to song" actions are from before songs were found by id.
+    old_actions: Option<Value>,
 }
 
 impl SongFile {
+    fn new(at: usize, path: &Path, stamp: Option<FileStamp>) -> SongFile {
+        SongFile { at, path: path.to_path_buf(), stamp, was: None, song: None, read: false, old_actions: None }
+    }
+
     fn name(&self) -> Option<&str> {
         self.path.file_name()?.to_str()
     }
@@ -458,20 +475,23 @@ impl SongFile {
         self.stamp.filter(|stamp| stamp.modified <= now)
     }
 
-    fn read(&mut self) {
-        self.value = read_json(&self.path);
-        self.song = self.value.as_ref().and_then(SongSummary::new);
-        // Keep the stamp from before the read only if the file still matches it.
-        if self.stamp.is_some() && self.stamp != FileStamp::at(&self.path) {
+    fn rewrite(&mut self, value: Value, texts: &mut SongFiles, keeper: &mut Keeper, done: &mut Done) -> bool {
+        // Unless it is surely as it was read, `value` may not be what it holds any more: it is left
+        // for the next start.
+        let as_read = self.was.is_some_and(|was| {
+            outside::same(outside::stamp(&self.path), Some(was)) && was.still_holds(&self.path).unwrap_or(false)
+        });
+        if !as_read {
+            done.push(format!("{} may have changed since it was read; left as it was", file_name(&self.path)));
             self.stamp = None;
+            return false;
         }
-    }
-
-    fn rewrite(&mut self, value: Value, keeper: &mut Keeper, done: &mut Done) -> bool {
         if let Some(written) = keeper.write(&self.path, &value, done) {
+            texts.written(self.at);
+            self.was = written.was;
             self.song = SongSummary::new(&value);
             self.stamp = written.stamp;
-            self.value = Some(value);
+            self.old_actions = needs_song_actions(&value).then_some(value);
             true
         } else {
             // Try again from disk next time, including any migration that could not be saved.
@@ -481,28 +501,32 @@ impl SongFile {
     }
 }
 
-/// Lists the song files in name order. A directory read error leaves whatever could be listed
-/// available for the full pass.
-fn song_files(folder: &Path, stamps: bool) -> (Vec<SongFile>, bool) {
-    let mut files = Vec::new();
-    let entries = match fs::read_dir(folder.join("Songs")) {
-        Ok(entries) => entries,
-        Err(error) => return (files, error.kind() == io::ErrorKind::NotFound),
-    };
-    let mut listed = true;
-    for entry in entries {
-        let Ok(entry) = entry else {
-            listed = false;
-            continue;
+/// Reads `files`, by several threads when they are many: each start of a library whose index is
+/// missing or old waits for this, and on Windows it is each file's first opening that takes long.
+fn read_files<'a>(files: impl Iterator<Item = &'a mut SongFile>, texts: &mut SongFiles) {
+    let mut files: Vec<&mut SongFile> = files.collect();
+    let at: Vec<usize> = files.iter().map(|file| file.at).collect();
+    let read = texts.read_each(&at, |path, text| {
+        let (value, was, too_large): (Option<Value>, _, _) = match text {
+            Ok((text, was)) => (serde_json::from_str(text).ok(), was, false),
+            // Too large to be read as a song, it still says its id here.
+            Err(NotRead::TooLarge) => (read_json(path), None, true),
+            Err(_) => (None, None, false),
         };
-        let path = entry.path();
-        if crate::load::is_song_file(&path) {
-            let stamp = stamps.then(|| FileStamp::new(entry.metadata().ok()?)).flatten();
-            files.push(SongFile { path, stamp, song: None, value: None });
-        }
+        let song = value.as_ref().and_then(SongSummary::new);
+        // For the index, only if the file is still as it was then (and is no link to another).
+        let now = fs::symlink_metadata(path).ok();
+        let still = was.is_some() && outside::same(now.as_ref().and_then(outside::stamp_of), was);
+        let stamp = now.filter(|_| still).and_then(|meta| FileStamp::new(&meta));
+        (song, value.filter(|value| !too_large && needs_song_actions(value)), was, stamp)
+    });
+    for (file, (song, old_actions, was, stamp)) in files.iter_mut().zip(read) {
+        file.read = true;
+        file.song = song;
+        file.old_actions = old_actions;
+        file.was = was;
+        file.stamp = stamp;
     }
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    (files, listed)
 }
 
 /// For each duplicate, its position and the position of the file that keeps the id. The file
@@ -555,18 +579,26 @@ pub(crate) fn copys_id(song: Uuid, copy: &Path) -> Uuid {
     Uuid::from_bytes(id)
 }
 
-fn settle_song_ids(files: &mut [SongFile], copies: Vec<(usize, usize)>, keeper: &mut Keeper, done: &mut Done) -> Songs {
+fn settle_song_ids(
+    files: &mut [SongFile],
+    copies: Vec<(usize, usize)>,
+    texts: &mut SongFiles,
+    keeper: &mut Keeper,
+    done: &mut Done,
+) -> Songs {
     if !copies.is_empty() {
         let mut ids: HashSet<Uuid> = files.iter().filter_map(|file| file.song.as_ref()?.identity().ok()).collect();
-        for (copy, kept) in copies {
-            let Some(mut value) = files[copy].value.clone() else { continue };
+        let at: Vec<usize> = copies.iter().map(|&(copy, _)| files[copy].at).collect();
+        let values: Vec<Option<Value>> = texts.read_each(&at, |_, text| serde_json::from_str(text.ok()?.0).ok());
+        for ((copy, kept), value) in copies.into_iter().zip(values) {
+            let Some(mut value) = value else { continue };
             let song = files[kept].song.as_ref().and_then(|song| song.identity().ok());
             let mut fresh = song.map_or_else(Uuid::new_v4, |song| copys_id(song, &files[copy].path));
             while !ids.insert(fresh) {
                 fresh = Uuid::new_v4();
             }
             value["id"] = Value::String(fresh.to_string());
-            if files[copy].rewrite(value, keeper, done) {
+            if files[copy].rewrite(value, texts, keeper, done) {
                 done.push(format!(
                     "{} had the same id as {}; it now has an id of its own",
                     file_name(&files[copy].path),
@@ -600,29 +632,22 @@ fn small_json_text(path: &Path) -> Option<String> {
     if !meta.is_file() || meta.len() > MAX_JSON_BYTES {
         return None;
     }
-    #[cfg(test)]
-    if crate::load::is_song_file(path) {
-        SONG_READS.with(|reads| reads.set(reads.get() + 1));
-    }
     fs::read_to_string(path).ok()
-}
-
-#[cfg(test)]
-thread_local! {
-    static SONG_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 struct Written {
     stamp: Option<FileStamp>,
+    was: Option<Stamp>,
 }
 
 fn write_safely(path: &Path, text: impl AsRef<[u8]>, keep_stamp: bool) -> io::Result<Written> {
     let partial = path.with_extension("ids-part");
     let result = fs::write(&partial, text).and_then(|()| {
         // Stamp the file we wrote, in case something replaces it after the rename.
-        let stamp = keep_stamp.then(|| FileStamp::at(&partial)).flatten();
+        let meta = keep_stamp.then(|| fs::symlink_metadata(&partial).ok()).flatten();
         fs::rename(&partial, path)?;
-        Ok(Written { stamp })
+        let (stamp, was) = (meta.as_ref().and_then(FileStamp::new), meta.as_ref().and_then(outside::stamp_of));
+        Ok(Written { stamp, was })
     });
     if result.is_err() {
         let _ = fs::remove_file(&partial);
@@ -655,7 +680,7 @@ impl Keeper {
         }
         let mut text = serde_json::to_string_pretty(value).unwrap_or_default();
         text.push('\n');
-        match write_safely(path, text, self.backup && crate::load::is_song_file(path)) {
+        match write_safely(path, text, crate::load::is_song_file(path)) {
             Ok(written) => {
                 self.done.push(format!("rewrote {}", file_name(path)));
                 Some(written)
@@ -671,6 +696,12 @@ impl Keeper {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::load::opened;
+
+    /// A start's, by itself.
+    fn settle(folder: &Path, backup: bool) -> Done {
+        super::settle(folder, backup, &mut SongFiles::at(&folder.join("Songs"), None))
+    }
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("sp-song-ids-{name}-{}", std::process::id()));
@@ -748,9 +779,43 @@ mod tests {
     }
 
     fn settle_reads(folder: &Path) -> usize {
-        SONG_READS.with(|reads| reads.set(0));
+        let songs = folder.join("Songs");
+        opened::take(&songs);
         settle(folder, true);
-        SONG_READS.with(std::cell::Cell::get)
+        opened::take(&songs)
+    }
+
+    /// A start without an index opens each song file once, for its id and for its song (a copy it
+    /// gives an id of its own is read again as written).
+    #[test]
+    fn a_first_start_opens_each_song_file_once() {
+        const SONGS: usize = 300;
+        let folder = temp("once");
+        let songs = folder.join("Songs");
+        let id = |n: usize| Uuid::from_u128(n as u128 + 1);
+        for n in 0..SONGS {
+            song(&folder, &format!("{}.sppres", id(n)), &id(n).to_string(), &format!("Song {n}"), "");
+        }
+        song(&folder, "copy.sppres", &id(7).to_string(), "Song 7", "");
+        for place in [None, Some(folder.join("songs-at-start.cache"))] {
+            opened::take(&songs);
+            let _ = fs::remove_file(folder.join(INDEX_FILE));
+            let mut texts = SongFiles::at(&songs, place.as_deref());
+            super::settle(&folder, true, &mut texts);
+            assert_eq!(opened::take(&songs), SONGS + 1);
+            let start = texts.songs();
+            // Only the first start rewrote the copy.
+            assert_eq!(opened::take(&songs), usize::from(place.is_none()));
+            let ids: HashMap<Uuid, &str> =
+                start.songs.iter().map(|loaded| (loaded.song.id, loaded.song.title.as_str())).collect();
+            assert_eq!((start.songs.len(), ids.len(), start.unreadable.len()), (SONGS + 1, SONGS + 1, 0));
+            assert_eq!(ids.get(&copys_id(id(7), Path::new("copy.sppres"))), Some(&"Song 7"));
+            for n in 0..SONGS {
+                assert_eq!(ids.get(&id(n)), Some(&format!("Song {n}").as_str()));
+            }
+            assert_eq!(start.next.is_some(), place.is_some(), "the texts are kept for the packed copy");
+        }
+        fs::remove_dir_all(folder).unwrap();
     }
 
     fn two_songs(name: &str) -> PathBuf {
@@ -999,6 +1064,37 @@ mod tests {
         assert!(kept.join("Songs").join(format!("{RIVER}.sppres")).is_file());
         assert!(!kept.join("Songs").join(format!("{HILLS}.sppres")).exists());
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Its date can't be in the index, and it is changed to ids as any other.
+    #[test]
+    fn a_song_dated_before_1970_has_its_actions_changed_to_ids() {
+        let folder = old_library("before-1970");
+        let path = folder.join("Songs").join(format!("{RIVER}.sppres"));
+        set_modified(&path, SystemTime::UNIX_EPOCH - Duration::from_secs(86_400));
+        let done = settle(&folder, true);
+        let river = read(path);
+        assert_eq!((&river["version"], &river["slides_extra"][0]["key"]), (&Value::from(2), &Value::from(HILLS)));
+        assert!(done.iter().any(|line| line == &format!("rewrote {RIVER}.sppres")), "{done:?}");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A file is written only when it is known to be as it was read, and what is left is said.
+    #[test]
+    fn a_song_file_with_no_stamp_to_go_by_is_not_written() {
+        let folder = two_songs("no-stamp");
+        let path = folder.join("Songs/river.sppres");
+        let held = read(path.clone());
+        let mut texts = SongFiles::at(&folder.join("Songs"), None);
+        let (mut keeper, mut done) = (Keeper { folder: folder.clone(), backup: true, done: Vec::new() }, Vec::new());
+        let mut file = SongFile::new(1, &path, None);
+        assert!(!file.rewrite(serde_json::json!({"id": HILLS}), &mut texts, &mut keeper, &mut done));
+        assert_eq!(read(path.clone()), held);
+        assert_eq!(done, ["river.sppres may have changed since it was read; left as it was"]);
+        file.was = outside::stamp(&path);
+        assert!(file.rewrite(serde_json::json!({"id": HILLS}), &mut texts, &mut keeper, &mut done));
+        assert_eq!(read(path)["id"], HILLS);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

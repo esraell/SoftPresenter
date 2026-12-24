@@ -235,7 +235,7 @@ pub(crate) trait System: Send + Sync + 'static {
     fn access(&self, _try_one: bool) -> Access {
         Access::Unknown
     }
-    /// Has the system ask the person, where it hasn't yet: once, ever.
+    /// Has the system ask the person, where it hasn't yet: once, ever. ([`answered`] once they have.)
     fn ask(&self) {}
     fn devices(&self) -> Vec<Device>;
     fn open(&self, device: &Device) -> Result<Box<dyn Source>, Problem>;
@@ -390,6 +390,21 @@ pub fn access(ask: bool, try_one: bool) -> Access {
         }
         system.access(try_one)
     })
+}
+
+static ANSWERED: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Has `tell` called, on any thread, each time the person has answered the system's question about
+/// the cameras. (The first call counts.)
+pub fn when_answered(tell: impl Fn() + Send + Sync + 'static) {
+    let _ = ANSWERED.set(Box::new(tell));
+}
+
+/// The person has answered.
+pub(crate) fn answered() {
+    if let Some(tell) = ANSWERED.get() {
+        tell();
+    }
 }
 
 /// The device a saved input means among those `found`: the one with its id; or, when none has

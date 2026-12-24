@@ -12,7 +12,15 @@ const MB: u64 = 1024 * 1024;
 
 /// Bounds for tests: what a computer has free isn't looked at.
 fn bounds(pixels: u64, memory: u64) -> Bounds {
-    Bounds { pixels, side: u32::MAX, memory, free: || None, first: false, wanted: Wanted::default() }
+    Bounds {
+        pixels,
+        side: u32::MAX,
+        memory,
+        free: || None,
+        first: false,
+        wanted: Wanted::default(),
+        answers_within: Duration::from_secs(600),
+    }
 }
 
 fn read(bytes: &[u8], max_side: u32) -> Result<Picture, Refused> {
@@ -293,6 +301,77 @@ fn a_large_picture_no_longer_wanted_does_not_wait_for_its_turn() {
     assert_eq!(heard.recv_timeout(Duration::from_secs(60)), Ok(("bin", true)));
     screens.join().unwrap();
     bin.join().unwrap();
+}
+
+/// The turn, or none if it hasn't come within a minute.
+fn turn_in_time(bounds: &Bounds) -> Option<Turn> {
+    let wanted = bounds.wanted.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(60));
+        wanted.let_go();
+    });
+    turn(LARGE + 1, bounds).unwrap()
+}
+
+/// A drive that goes while a large picture is read from it doesn't keep the turn from the next. If its
+/// file answers after all, it waits for the turn again, and ending gives up only its own.
+#[test]
+fn a_large_picture_whose_file_never_answers_loses_its_turn_to_the_next() {
+    let within = Duration::from_millis(300);
+    let any = move || Bounds { answers_within: within, ..bounds(MOST_PIXELS, MOST_MEMORY) };
+    let (said, heard) = mpsc::channel();
+    let (answers, answer) = mpsc::channel::<()>();
+    let hangs = std::thread::spawn(move || {
+        let _turn = turn(LARGE + 1, &any()).unwrap();
+        said.send("has it").unwrap();
+        at_file::ask(|| answer.recv().unwrap());
+        take_turn_back().unwrap();
+        said.send("has it again").unwrap();
+    });
+    assert_eq!(heard.recv_timeout(Duration::from_secs(60)), Ok("has it"));
+    let second = turn_in_time(&any());
+    assert!(second.is_some(), "its turn never came");
+    answers.send(()).unwrap();
+    assert!(heard.recv_timeout(within * 3).is_err(), "two at once");
+    drop(second);
+    assert_eq!(heard.recv_timeout(Duration::from_secs(60)), Ok("has it again"));
+    hangs.join().unwrap();
+    assert!(turn(LARGE + 1, &any()).unwrap().is_some(), "and it gives it back");
+}
+
+/// One that ends while the turn it lost is another's doesn't end that one's.
+#[test]
+fn a_turn_lost_ends_without_the_next_ones() {
+    let any = move || Bounds { answers_within: Duration::from_millis(100), ..bounds(MOST_PIXELS, MOST_MEMORY) };
+    let (said, heard) = mpsc::channel();
+    let (ends, end) = mpsc::channel::<()>();
+    let hangs = std::thread::spawn(move || {
+        let turn = turn(LARGE + 1, &any()).unwrap();
+        said.send(()).unwrap();
+        at_file::ask(|| end.recv().unwrap());
+        drop(turn);
+    });
+    heard.recv_timeout(Duration::from_secs(60)).expect("its turn never came");
+    let second = turn_in_time(&any()).expect("its turn never came");
+    ends.send(()).unwrap();
+    hangs.join().unwrap();
+    assert_eq!(line().holder.as_ref().map(|holder| holder.turn), Some(second.0));
+}
+
+/// A picture that only takes long to unpack keeps its turn, however long the next waits.
+#[test]
+fn a_large_picture_that_only_takes_long_keeps_its_turn() {
+    let any = move || Bounds { answers_within: Duration::from_millis(50), ..bounds(MOST_PIXELS, MOST_MEMORY) };
+    let held = turn(LARGE + 1, &any()).unwrap();
+    let (said, heard) = mpsc::channel();
+    let next = std::thread::spawn(move || {
+        let _turn = turn(LARGE + 1, &any()).unwrap();
+        said.send(()).unwrap();
+    });
+    assert!(heard.recv_timeout(Duration::from_millis(500)).is_err(), "two at once");
+    drop(held);
+    heard.recv_timeout(Duration::from_secs(60)).expect("its turn never came");
+    next.join().unwrap();
 }
 
 /// One let go while it is unpacked ends at its next row: long before the last of them.

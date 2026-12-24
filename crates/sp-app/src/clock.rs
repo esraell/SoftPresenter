@@ -8,10 +8,24 @@
 //! clock is drawn with what was last read; nothing waits for the reading.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use sp_model::{ClockFormat, ClockHours};
+
+/// How long after a second or a minute of the wall clock begins the window is drawn for it: a
+/// little late rather than early, for a drawing before it would show the old figures and have to
+/// ask for another at once.
+pub const LATE: Duration = Duration::from_millis(5);
+
+/// How long after `now` the window is drawn for a clock of hours and minutes: [`LATE`] after the
+/// next minute begins, so never at once, whatever the time. The time is asked anew at every
+/// drawing, so a clock set anew, daylight saving or a computer that slept are right again at the
+/// next one, a minute later at most.
+pub fn until_next_minute(now: jiff::civil::Time) -> Duration {
+    let into = Duration::new(u64::from(now.second().unsigned_abs()), now.subsec_nanosecond().unsigned_abs());
+    Duration::from_secs(60).saturating_sub(into) + LATE
+}
 
 /// A time of day and the computer's choice of 12- or 24-hour time for linked clocks.
 #[derive(Clone, Copy, Debug)]
@@ -399,6 +413,8 @@ pub struct SystemClock {
     reading: Arc<AtomicBool>,
     asked: Option<Instant>,
     in_front: bool,
+    /// The window the clock is drawn in, once it has been: drawn again when a reading is done.
+    window: Arc<OnceLock<egui::Context>>,
 }
 
 /// A 12-hour clock until the computer's setting is known.
@@ -408,15 +424,35 @@ fn initial_form() -> TimeForm {
 
 impl Default for SystemClock {
     fn default() -> Self {
-        Self { form: initial_form(), read: Arc::default(), reading: Arc::default(), asked: None, in_front: false }
+        Self {
+            form: initial_form(),
+            read: Arc::default(),
+            reading: Arc::default(),
+            asked: None,
+            in_front: false,
+            window: Arc::default(),
+        }
     }
 }
 
 impl SystemClock {
+    /// One that writes the time in this form (for tests, which read nothing of the computer).
+    #[cfg(test)]
+    pub fn answered(form: TimeForm) -> SystemClock {
+        SystemClock { form, ..SystemClock::default() }
+    }
+
     /// The way to write the time as last known, without reading the computer's setting (for a
     /// time written somewhere other than the clock).
     pub fn known(&self) -> &TimeForm {
         &self.form
+    }
+
+    /// The window the clock is drawn in: a reading that ends after this has it drawn again, so
+    /// what was read shows at once. Told before [`SystemClock::form`] is asked, which takes in a
+    /// reading that ended before.
+    pub fn drawn_in(&self, window: &egui::Context) {
+        self.window.get_or_init(|| window.clone());
     }
 
     /// The way to write the time now. Called as the window is drawn (`in_front` says whether it
@@ -433,13 +469,16 @@ impl SystemClock {
         // Tests draw the window too; they read nothing of the computer they run on.
         if due && !cfg!(test) && !self.reading.swap(true, Ordering::SeqCst) {
             self.asked = Some(Instant::now());
-            let (read, reading) = (self.read.clone(), self.reading.clone());
+            let (read, reading, window) = (self.read.clone(), self.reading.clone(), self.window.clone());
             let spawned = std::thread::Builder::new().name("clock setting".to_owned()).spawn(move || {
                 let found = read_system();
                 if let (Some(found), Ok(mut read)) = (found, read.lock()) {
                     *read = Some(found);
                 }
                 reading.store(false, Ordering::SeqCst);
+                if let Some(window) = window.get() {
+                    window.request_repaint();
+                }
             });
             if spawned.is_err() {
                 self.reading.store(false, Ordering::SeqCst);

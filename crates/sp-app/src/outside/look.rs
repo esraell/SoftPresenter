@@ -16,7 +16,8 @@
 //!   disk or a synced folder away) says nothing of its files.
 //! - A song file whose name changed only in upper and lower case is gone under its old name, though
 //!   most disks of Macs and Windows still answer to that name: the folder's list has the new one.
-//! - A look that takes long (a slow network disk) makes the next one wait longer ([`next_in`]).
+//! - A look that takes long (a library of thousands of songs, a slow network disk) makes the next
+//!   one wait longer ([`next_in`]): up to ten seconds for a look of up to 50 ms.
 //!   Nothing ever waits for this thread, at quit neither.
 //!
 //! What becomes of a change is decided on the window's thread (`outside_changes.rs`).
@@ -37,6 +38,18 @@ pub const SETTLED: Duration = Duration::from_secs(1);
 /// A look takes at most one part in this many of the thread's time.
 const SHARE: u32 = 200;
 
+/// A look takes at most one part in this many while that puts the next one no further off than
+/// [`UNHURRIED`]: a library of thousands of songs on a quick disk, whose look takes 10 to 20 ms.
+/// At one part in [`SHARE`] such a look came every 2 to 4 seconds and took half a hundredth of
+/// a processor for as long as the app ran (16 ms every 3.2 s with 6,000 songs on a Windows PC,
+/// where the whole app at rest took 1.1 hundredths).
+const LIGHT_SHARE: u32 = 500;
+
+/// The longest the lighter share ([`LIGHT_SHARE`]) puts the next look off. A change made
+/// outside is found this much later at most, plus [`SETTLED`]; a look so slow that [`SHARE`]
+/// alone puts the next one further off than this (50 ms and more) comes as it did.
+const UNHURRIED: Duration = Duration::from_secs(10);
+
 /// How many times a file the system won't give (another program holds it) is asked for again
 /// before it is said to be unreadable.
 const TRIES: u8 = 30;
@@ -44,9 +57,13 @@ const TRIES: u8 = 30;
 /// How long reading files again ([`Look::read_again`]) goes on at one look; the rest wait for the next.
 const READING: Duration = Duration::from_millis(50);
 
-/// How long after a look that took `took` the next one comes.
+/// How long after a look that took `took` the next one comes: `every`, or longer for a look
+/// that cost more, so that looking takes one part in [`LIGHT_SHARE`] of the time up to
+/// [`UNHURRIED`] between looks, and one part in [`SHARE`] beyond. Looks asked for more often
+/// than the usual [`EVERY`] (a test's, a few milliseconds apart) are paced as they always were.
 fn next_in(every: Duration, took: Duration) -> Duration {
-    every.max(took.saturating_mul(SHARE))
+    let light = if every >= EVERY { took.saturating_mul(LIGHT_SHARE).min(UNHURRIED) } else { Duration::ZERO };
+    every.max(took.saturating_mul(SHARE)).max(light)
 }
 
 /// A file found different from how the app last saw it.
@@ -659,8 +676,35 @@ mod tests {
 
     #[test]
     fn a_slow_disk_is_looked_at_less_often() {
-        assert_eq!(next_in(EVERY, Duration::from_millis(5)), EVERY);
+        assert_eq!(next_in(EVERY, Duration::from_millis(4)), EVERY);
         assert_eq!(next_in(EVERY, Duration::from_secs(1)), Duration::from_secs(200));
+    }
+
+    /// A library of thousands of songs, whose look takes 10 to 20 ms, was looked at every 2 to 4
+    /// seconds: half a hundredth of a processor for as long as the app ran. It is looked at
+    /// for a fifth of a hundredth, never more than ten seconds apart; a small library is looked
+    /// at every two seconds as before, and a disk so slow that its looks were further apart
+    /// than ten seconds already is looked at as often as it was.
+    #[test]
+    fn a_large_library_is_looked_at_for_a_fifth_of_a_hundredth_of_the_time() {
+        let ms = Duration::from_millis;
+        // 6,000 songs on the Windows test computer: 14 ms, every 2.8 s before.
+        assert_eq!(next_in(EVERY, ms(14)), ms(7000));
+        assert_eq!(next_in(EVERY, ms(10)), ms(5000));
+        // A few hundred songs: every two seconds.
+        assert_eq!(next_in(EVERY, ms(1)), EVERY);
+        assert_eq!(next_in(EVERY, ms(4)), EVERY);
+        // Never further off than ten seconds on account of the lighter share.
+        assert_eq!(next_in(EVERY, ms(30)), UNHURRIED);
+        assert_eq!(next_in(EVERY, ms(50)), UNHURRIED);
+        // Slower looks than that come as they did.
+        assert_eq!(next_in(EVERY, ms(100)), Duration::from_secs(20));
+        // A test's looks, asked for more often than the usual, are paced as they were, however
+        // slow the computer it runs on.
+        assert_eq!(next_in(ms(100), Duration::ZERO), ms(100));
+        assert_eq!(next_in(ms(20), ms(2)), ms(400));
+        assert_eq!(next_in(ms(200), ms(5)), Duration::from_secs(1));
+        assert_eq!(next_in(ms(200), ms(14)), ms(2800));
     }
 
     /// What a look costs, for the interval: `cargo test --release -p sp-app the_cost_of_a_look --

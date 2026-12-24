@@ -1103,6 +1103,136 @@ fn shared_box_planes_match_rows_in_two_painters() {
     assert_eq!(on_processor.take_left_to_gpu(), Some(sp_render::NotDrawn::OnGpu));
 }
 
+/// A slide with one picture box in its middle that shows the picture kept under `file`, for the
+/// tests of a video playing in a box.
+fn box_slide(file: &str) -> Slide {
+    let mut object = Object::image(file.to_owned(), "Video".to_owned(), 16, 9);
+    object.frame = Some(sp_model::SlideRect { x: 400.0, y: 160.0, w: 700.0, h: 700.0 });
+    object.kind = ObjectKind::image(file.to_owned(), None, sp_model::ImageFit::Fill);
+    Slide::new(vec![object])
+}
+
+/// The pixel in the middle of [`box_slide`]'s box as this painter draws the slide now, small.
+fn seen_in_box(painter: &mut Painter, slide: &Slide) -> [u8; 4] {
+    let (device, queue) = gpu();
+    let (w, h) = (192, 108);
+    let target = target_texture(device, w, h);
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let scene = build_scene(&mut Fonts::bundled_only(), Some(slide), &Theme::builtin(), w, h).scene;
+    painter.paint(device, queue, &scene, &view, w, h).expect("paint");
+    pixel(&read_pixels(device, queue, &target).expect("read back"), w, 75, 51)
+}
+
+/// One picture of a video, all of one grey, as planes, made the picture a box shows: written
+/// into `last`'s texture when it fits it (`Painter::picture_from_planes_again`).
+fn grey_box_picture(
+    painter: &mut Painter,
+    (width, height): (u32, u32),
+    grey: u8,
+    last: Option<&sp_render::Picture>,
+) -> sp_render::Picture {
+    use sp_render::{YuvChroma, YuvColours, YuvMatrix, YuvPlanes};
+    let (device, queue) = gpu();
+    let (cw, ch) = YuvPlanes::chroma_size(width, height);
+    let luma = vec![grey; width as usize * height as usize];
+    let chroma = vec![128u8; cw as usize * ch as usize * 2];
+    let planes = YuvPlanes {
+        width,
+        height,
+        luma: &luma,
+        luma_row: width as usize,
+        chroma: YuvChroma::Interleaved(&chroma),
+        chroma_row: cw as usize * 2,
+        colours: YuvColours { matrix: YuvMatrix::Bt709, full_range: false },
+    };
+    painter.picture_from_planes_again(device, queue, &planes, last).expect("a picture")
+}
+
+/// Whether a pixel drawn is that grey of a video, as the GPU turns it into colours.
+fn is_video_grey(seen: [u8; 4], grey: u8) -> bool {
+    let colours = sp_render::YuvColours { matrix: sp_render::YuvMatrix::Bt709, full_range: false };
+    seen[..3].iter().zip(colours.rgb(grey, 128, 128)).all(|(seen, want)| seen.abs_diff(want) <= 2)
+}
+
+/// A video playing in a box: a hundred pictures of it go into one texture, each of two boxes
+/// has its own, every painter on the device draws the newest each time, and a picture of
+/// another size gets a texture of its own without touching the one before.
+#[test]
+fn a_box_videos_pictures_go_into_one_texture_and_the_newest_is_drawn() {
+    let (device, _) = gpu();
+    let mut output = Painter::new(device).expect("output painter");
+    let mut thumbs = Painter::new(device).expect("thumbnail painter");
+    let (one, two) = ("box-again-one.mkv", "box-again-two.mkv");
+    let (slide_one, slide_two) = (box_slide(one), box_slide(two));
+    let size = (8, 4);
+
+    let first = grey_box_picture(&mut output, size, 40, None);
+    let other_first = grey_box_picture(&mut output, size, 240, None);
+    assert!(!first.same_as(&other_first), "two boxes never share a picture");
+    let (mut last, mut other) = (first.clone(), other_first.clone());
+    for picture in 1..=100u8 {
+        let (grey, other_grey) = (40 + picture, 240 - picture);
+        last = grey_box_picture(&mut output, size, grey, Some(&last));
+        other = grey_box_picture(&mut output, size, other_grey, Some(&other));
+        assert!(last.same_as(&first), "picture {picture} of the first box went into another texture");
+        assert!(other.same_as(&other_first), "picture {picture} of the second box went into another texture");
+        if picture % 25 == 0 {
+            sp_render::show_picture(one, last.clone());
+            sp_render::show_picture(two, other.clone());
+            for painter in [&mut output, &mut thumbs] {
+                let (seen_one, seen_two) = (seen_in_box(painter, &slide_one), seen_in_box(painter, &slide_two));
+                assert!(is_video_grey(seen_one, grey), "picture {picture}: the first box shows {seen_one:?}");
+                assert!(is_video_grey(seen_two, other_grey), "picture {picture}: the second box shows {seen_two:?}");
+            }
+        }
+    }
+
+    // The video's size changes as it plays: a texture of its own, and the picture before goes
+    // on showing its own last pixels.
+    let smaller = grey_box_picture(&mut output, (4, 2), 90, Some(&last));
+    assert!(!smaller.same_as(&last));
+    sp_render::show_picture(one, smaller.clone());
+    assert!(is_video_grey(seen_in_box(&mut output, &slide_one), 90));
+    assert!(is_video_grey(seen_in_box(&mut thumbs, &slide_one), 90));
+    sp_render::show_picture(one, last.clone());
+    assert!(is_video_grey(seen_in_box(&mut thumbs, &slide_one), 140), "the picture before kept its pixels");
+    // And back: the smaller picture's texture is the one written now.
+    let back = grey_box_picture(&mut output, (4, 2), 100, Some(&smaller));
+    assert!(back.same_as(&smaller));
+
+    // A picture of copied pixels has no texture to write into: a new picture is made.
+    let rows = sp_render::Picture::from_rgba(8, 4, vec![255; 8 * 4 * 4]).expect("a picture");
+    assert!(!grey_box_picture(&mut output, size, 60, Some(&rows)).same_as(&rows));
+    sp_render::forget_picture(one);
+    sp_render::forget_picture(two);
+}
+
+/// What writing a box video's pictures into one texture saves the renderer: with a new picture
+/// for each, it keeps the ones before until its texture of pictures has no room, which grows
+/// for them; with one picture written again and again it stays as small as one picture needs, in
+/// a painter that has drawn nothing else (two other large pictures make it grow just the same).
+#[test]
+fn a_box_videos_pictures_leave_the_texture_of_pictures_no_larger_than_one_needs() {
+    let (device, _) = gpu();
+    let size = (1920, 1080);
+    let side_after = |file: &str, again: bool| {
+        let mut painter = Painter::new(device).expect("painter");
+        let slide = box_slide(file);
+        let mut last: Option<sp_render::Picture> = None;
+        for picture in 0..8u8 {
+            let made = grey_box_picture(&mut painter, size, 60 + picture, last.as_ref().filter(|_| again));
+            sp_render::show_picture(file, made.clone());
+            assert!(is_video_grey(seen_in_box(&mut painter, &slide), 60 + picture), "picture {picture}");
+            last = Some(made);
+        }
+        sp_render::forget_picture(file);
+        painter.pictures_texture_side()
+    };
+    let (each_new, written_again) = (side_after("box-side-new.mkv", false), side_after("box-side-again.mkv", true));
+    assert!(written_again <= 2048, "one 1920 x 1080 picture needs 2048, not {written_again}");
+    assert!(each_new > written_again, "a new picture each time grew it to {each_new}; written again, {written_again}");
+}
+
 #[test]
 fn a_text_background_is_drawn_behind_the_lines_or_across_the_box() {
     use sp_model::{LineFill, ObjectKind, Rgba};

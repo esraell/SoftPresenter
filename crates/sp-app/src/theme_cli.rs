@@ -409,8 +409,9 @@ impl crate::App {
         let Some(running) = self.running.as_mut() else { return Reply::failed("The app isn't ready.") };
         let ctx = running.egui_ctx.clone();
         // Its end wakes the app's loop, as a songbook's does: the window's next drawing takes the
-        // download in and the job ends then (`--wait`, `job N`). The toolkit alone wakes nothing
-        // here, and a look at the job (which changes nothing shown) has the window drawn no more.
+        // download in and the job ends then (`--wait`, `job N`). (The toolkit asks the loop only
+        // for the first drawing wanted since the window was last laid out, and a screens-only copy
+        // never lays it out: so the event is sent too.)
         running.home_state.bible.downloads.start(bible.id, bible.checksum, move || {
             ctx.request_repaint();
             if let Some(waker) = waker {

@@ -28,7 +28,8 @@ use super::perform::{Outcome, Plan, Refusal, Run, Step};
 use super::resolve::Parsed;
 use crate::home::HomeState;
 use crate::i18n::{t, tf, tn};
-use crate::removed::GoneSongs;
+use crate::put_song::{Change as SongChange, Kind, Who};
+use crate::removed::{Gone, GoneSongs};
 use crate::service_cli::{chooser_destination, parse_transition, split_at_word, transition_words};
 
 /// The song and library rows' two halves.
@@ -60,7 +61,7 @@ pub(crate) trait Shelf {
     /// does (`App::find_song`): whether it was read again.
     fn read_again(&mut self, at: usize) -> bool;
     /// A song changed through the window's own change for it.
-    fn put(&mut self, at: usize, put: Put);
+    fn put(&mut self, at: usize, put: Put) -> Result<(), String>;
     /// A song deleted, as the window deletes it.
     fn delete(&mut self, at: usize);
     /// SoftPresenter's version of a song saved over its file (`App::keep_song`): its title.
@@ -109,7 +110,7 @@ impl Shelf for crate::App {
         self.freshen(at, false)
     }
 
-    fn put(&mut self, at: usize, put: Put) {
+    fn put(&mut self, at: usize, put: Put) -> Result<(), String> {
         match put {
             Put::Title(title) => {
                 self.with_state(|state| state.pending_title = Some((at, title)));
@@ -134,11 +135,14 @@ impl Shelf for crate::App {
                 self.with_state(|state| state.song_loop_request = Some(at));
                 self.handle_song_loop();
             }
-            Put::Song(song) => self.change_song(at, Arc::unwrap_or_clone(song)),
+            Put::Song(song) => {
+                self.put_song(&SongChange::new(at, song, Kind::Slides), Who::Command)?;
+            }
             Put::Words(song) => {
-                self.put_song_as_edited(at, Arc::unwrap_or_clone(song));
+                self.put_song(&SongChange::new(at, song, Kind::Words), Who::Command)?;
             }
         }
+        Ok(())
     }
 
     fn delete(&mut self, at: usize) {
@@ -164,10 +168,10 @@ pub(crate) enum Put {
     Details(sp_model::Copyright),
     /// Loop to First Slide switched over.
     Loop,
-    /// The song as changed from the command line (`App::change_song`).
+    /// The song as changed from the command line (`put_song::Kind::Slides`).
     Song(Arc<Presentation>),
     /// The song with other words, as Edit Words puts them: a slide of it on screen changes there
-    /// only with Live Edit on (`App::put_song_as_edited`).
+    /// only with Live Edit on (`put_song::Kind::Words`).
     Words(Arc<Presentation>),
 }
 
@@ -1326,15 +1330,6 @@ pub(crate) fn apply_on(shelf: &mut impl Shelf, planned: Planned, command: &str) 
                 .ok_or_else(|| refused("That song is gone.".to_owned()))?;
             // Read again from its file: the change is worked out from what was read.
             let built = if same_song(&now, found) { *built } else { build(shelf, at, &now, &edit).map_err(refused)? };
-            // The slide may have been opened there since the plan was made.
-            if let Some(after) = &built.after {
-                leaves_the_editor(shelf, at, &edit, after).map_err(refused)?;
-                if matches!(edit, Edit::Words { .. } | Edit::File { .. })
-                    && let Some(state) = shelf.state_mut()
-                {
-                    state.picks_keep_words(at, &now, after);
-                }
-            }
             let on_screen = built.data["on_screen"].as_str() == Some("when_shown");
             let kept = on_screen && matches!(edit, Edit::Words { .. } | Edit::File { .. });
             let looping = match edit {
@@ -1342,7 +1337,7 @@ pub(crate) fn apply_on(shelf: &mut impl Shelf, planned: Planned, command: &str) 
                 _ => None,
             };
             if let Some(put) = built.put {
-                shelf.put(at, put);
+                shelf.put(at, put).map_err(refused)?;
             }
             if matches!(edit, Edit::UseNewer) {
                 let line = format!("{} took the newer version from the song catalog", built.title);
@@ -1586,7 +1581,7 @@ mod tests {
 
         /// As the window's own changes make them (`App::handle_songs` and the rest): a theme or
         /// transition the song has already leaves it as it is; Loop switches it over.
-        fn put(&mut self, at: usize, put: Put) {
+        fn put(&mut self, at: usize, put: Put) -> Result<(), String> {
             let song = self.show.presentations()[at].clone();
             let changed = match put {
                 Put::Title(title) => Some(Presentation { title, ..(*song).clone() }),
@@ -1598,13 +1593,16 @@ mod tests {
                 Put::Loop => Some(Presentation { loops: !song.loops, ..(*song).clone() }),
                 Put::Song(changed) => Some(Arc::unwrap_or_clone(changed)),
                 Put::Words(changed) => {
-                    self.show.edit_presentation(at, changed, self.state.live_edit);
+                    let change = SongChange::new(at, changed, Kind::Words);
+                    crate::put_song::put_by_a_command(&mut self.show, &mut self.state, &change)?;
                     None
                 }
             };
             if let Some(changed) = changed {
-                crate::slide_cli::put_following(&mut self.show, at, changed);
+                let change = SongChange::new(at, changed, Kind::Slides);
+                crate::put_song::put_by_a_command(&mut self.show, &mut self.state, &change)?;
             }
+            Ok(())
         }
 
         fn delete(&mut self, at: usize) {

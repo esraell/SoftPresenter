@@ -483,7 +483,7 @@ code up, so the address the QR code opens spends nothing:
        Origin: https://192.168.1.20:4316
        Content-Type: application/json
 
-       {"code": "kP3x…"}
+       {"code": "K7M2-Q9XW"}
 
    With scripts off, the page's **Join** button sends the same as a form
    (`application/x-www-form-urlencoded`, `code=…`).
@@ -552,7 +552,7 @@ Room isn't sent (each screen's output, the displays).
   to a room phone nor added by one.
 - **Refused**, with "A phone joined to the room can't use “WORDS”; sign in with the password for
   that." (in the app's language), the words up to the one that makes it the admin's:
-  - **settings:** `settings set` (`settings reset` and the language are refused to every page;
+  - **settings:** `settings set` (the language is refused to every page;
     the main theme's end of song look, `end_look_…=`, and the church's languages,
     `church_languages=`, are settings keys too, so they are the admin's alike),
     `bible language`, `theme main`, `macro startup`, `voxlive look … key=value` (saved to

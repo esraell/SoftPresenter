@@ -34,6 +34,7 @@ use crate::i18n::{t, tf};
 use crate::images::Imported;
 use crate::object_cli::{HELD_OFF_SCREENS, Opened, Place, look_up, steady_box_ids};
 use crate::props::Prop;
+use crate::put_song::{Change as SongChange, Kind, SlideId, Who};
 use crate::removed::{ObjectsOf, Removed};
 use crate::slide_cli::object_name;
 
@@ -63,8 +64,9 @@ pub(crate) trait Desk {
     /// (`App::find_song`): whether it was read again.
     fn read_again(&mut self, at: usize) -> bool;
     /// The changed objects put back where they are kept, as their editor puts them, with one
-    /// step for Undo; what the reply says of the screens.
-    fn put(&mut self, place: Place, after: After) -> Option<&'static str>;
+    /// step for Undo; what the reply says of the screens. Refused when that would take away what is
+    /// being edited at the computer.
+    fn put(&mut self, place: Place, after: After) -> Result<Option<&'static str>, String>;
 }
 
 impl Desk for crate::App {
@@ -100,13 +102,22 @@ impl Desk for crate::App {
         self.freshen(at, false)
     }
 
-    fn put(&mut self, place: Place, after: After) -> Option<&'static str> {
+    fn put(&mut self, place: Place, after: After) -> Result<Option<&'static str>, String> {
         match (place, after) {
             (Place::Slide { song, slide }, After::Song(changed)) => {
                 let live = self.show.live() == Some(sp_engine::SlideRef { presentation: song, slide });
-                let shown = self.put_song_as_edited(song, Arc::unwrap_or_clone(changed));
-                (live && !shown).then_some(HELD_OFF_SCREENS)
+                let shown = self.put_song(&SongChange::new(song, changed, Kind::Objects), Who::Command)?;
+                Ok((live && !shown).then_some(HELD_OFF_SCREENS))
             }
+            (place, after) => Ok(self.put_beside_songs(place, after)),
+        }
+    }
+}
+
+impl crate::App {
+    /// The changed objects of a prop, a template or a stage layout put back ([`Desk::put`]).
+    fn put_beside_songs(&mut self, place: Place, after: After) -> Option<&'static str> {
+        match (place, after) {
             (Place::Prop { at }, After::Prop(now)) => {
                 let running = self.running.as_mut()?;
                 let live = put_prop(&mut running.home_state, at, *now)?;
@@ -116,7 +127,7 @@ impl Desk for crate::App {
             (Place::Template { theme, template }, After::Template(now)) => {
                 let theme_id = self.themes.get(theme)?.id;
                 let was = std::mem::replace(self.themes[theme].templates.get_mut(template)?, (*now).clone());
-                self.with_state(|state| state.removed.push(template_step(theme_id, was, *now)));
+                self.with_state(|state| state.removed.push(template_step(theme_id, None, was, *now)));
                 let live = self.show.live().is_some();
                 // As the Theme Editor's changes: kept off a slide on screen until the next.
                 self.versions_saved(&[theme], None);
@@ -138,25 +149,16 @@ const TEMPLATE_ON_SCREEN: &str = "A slide is on screen: the screens show the cha
 
 /// A prop's objects as changed, put in its place; an editor open on it shows them. Whether it is
 /// on screen, or `None` when it is gone.
-fn put_prop(state: &mut HomeState, at: usize, now: Slide) -> Option<bool> {
-    let prop = state.props.get_mut(at)?;
-    let (id, name, was) = (prop.id, prop.name.clone(), std::mem::replace(&mut prop.slide, now.clone()));
-    state.props_changed = true;
-    let open_there = state
-        .editing
-        .as_ref()
-        .filter(|draft| draft.at.presentation == crate::props::PROP_SLOT && draft.at.slide == at)
-        .cloned();
-    if let Some(open) = open_there {
-        state.editing = crate::studio::prop_draft(state, at).map(|draft| draft.going_on(&open));
-    }
+pub(crate) fn put_prop(state: &mut HomeState, at: usize, now: Slide) -> Option<bool> {
+    let was = state.redesign_prop(at, now.clone(), false)?;
+    let (id, name) = (state.props[at].id, state.props[at].name.clone());
     let of = Box::new(ObjectsOf::Prop { prop: id, was: Box::new(was), now: Box::new(now) });
     state.removed.push(Removed::Objects { name, of });
     Some(state.props_live.iter().any(|(shown, _)| shown.id == id))
 }
 
 /// A stage layout's objects as changed, put in its place (`stage_editor::put`).
-fn put_stage(state: &mut HomeState, at: usize, now: ThemeTemplate) {
+pub(crate) fn put_stage(state: &mut HomeState, at: usize, now: ThemeTemplate) {
     let Some(was) = state.stage_layouts.get(at).cloned() else { return };
     let name = was.name.clone();
     let of = ObjectsOf::StageLayout { layout: was.id, was: Box::new(was), now: Box::new(now.clone()) };
@@ -165,9 +167,9 @@ fn put_stage(state: &mut HomeState, at: usize, now: ThemeTemplate) {
 }
 
 /// The step Undo takes back a template's change by.
-fn template_step(theme: Uuid, was: ThemeTemplate, now: ThemeTemplate) -> Removed {
+pub(crate) fn template_step(theme: Uuid, set: Option<Uuid>, was: ThemeTemplate, now: ThemeTemplate) -> Removed {
     let name = now.name.clone();
-    let of = ObjectsOf::Template { theme, set: None, was: Box::new(was), now: Box::new(now) };
+    let of = ObjectsOf::Template { theme, set, was: Box::new(was), now: Box::new(now) };
     Removed::Objects { name, of: Box::new(of) }
 }
 
@@ -947,7 +949,7 @@ pub(crate) fn apply_on(desk: &mut impl Desk, planned: Planned) -> Outcome {
     }
     // It may have been picked there since the plan was made.
     keeps_open_box(desk, &built).map_err(refused)?;
-    Ok(put(desk, built))
+    put(desk, built).map_err(refused)
 }
 
 /// No plan brings in a picture (see [`plan_on`]).
@@ -956,18 +958,18 @@ fn no_picture(_: &MediaItem) -> Result<Imported, String> {
 }
 
 /// A change worked out, put in place, and its reply.
-fn put(desk: &mut impl Desk, built: Built) -> Reply {
+fn put(desk: &mut impl Desk, built: Built) -> Result<Reply, String> {
     let mut reply = Reply::with(built.text, built.data);
     if let Some(thing) = built.thing {
         reply.changed(thing);
     }
     if let Some(after) = built.after
-        && let Some(screens) = desk.put(built.opened.place, after)
+        && let Some(screens) = desk.put(built.opened.place, after)?
     {
         reply.text.push(' ');
         reply.text.push_str(screens);
     }
-    reply
+    Ok(reply)
 }
 
 /// Whether a thing is as it was found.
@@ -1010,13 +1012,91 @@ fn moved(desk: &impl Desk, planned: &Planned) -> Option<Refusal> {
 }
 
 /// `object add TARGET media ITEM [key=value…]`, which isn't on plan: the target opened (its song
-/// read again first if its file changed outside the app), the picture copied into the app's
-/// pictures, and the object put.
+/// read again first if its file changed outside the app), and the object put once its picture is in
+/// the app's pictures ([`crate::bringing`]): the reply waits for that. A mistake is told at once.
 pub(crate) fn add_media(app: &mut crate::App, words: &[String]) -> Result<Reply, String> {
-    let asked = asked_of("add", words)?;
+    let mut asked = asked_of("add", words)?;
     let opened = app.open_objects(asked.target.clone())?;
-    let built = build(app, opened, &asked, crate::images::import_from_bin)?;
-    Ok(put(app, built))
+    let (place, of) = (opened.place, opened.title.clone());
+    // Worked out with a stand-in first, which says what is wrong with the words and which item it is.
+    let mut item = None;
+    build(app, opened, &asked, |found| {
+        item = Some(found.clone());
+        let name = found.name.clone();
+        Ok(Imported { file: String::new(), name: name.clone(), file_name: Some(name), width: 16, height: 9 })
+    })?;
+    let item = item.ok_or_else(|| usage_of("add"))?;
+    // A video stays where it is: with its shape known, it goes in now.
+    if crate::media::is_video(&item.path)
+        && let Some(video) = app.video_as_linked(&item)
+    {
+        let opened = app.open_objects(asked.target.clone())?;
+        let built = build(app, opened, &asked, |_| Ok(video))?;
+        return put(app, built);
+    }
+    // It goes where it was asked for by the ids of that, whatever they are called or numbered then.
+    let slide = pin(app, &mut asked.target, place)?;
+    let by = app.history.by.clone();
+    let job = app.bringing.start(
+        vec![item.name.clone()],
+        move || crate::images::bring(&item.path, Some(&item.name)),
+        move |app, job, brought| {
+            let made = brought.and_then(|brought| {
+                app.take_pending_edit();
+                app.take_theme_edit();
+                app.changed_by(by, |app| {
+                    let gone = || format!("{of} is gone, so nothing was added.");
+                    let song = match (&mut asked.target, slide) {
+                        (Target::Slide { slide: number, .. }, Some(id)) => {
+                            let state = app.running.as_ref().map(|running| &running.home_state);
+                            let at = id.place(&app.show, state).ok_or_else(gone)?;
+                            *number = (at.slide + 1).to_string();
+                            Some(at.presentation)
+                        }
+                        _ => None,
+                    };
+                    let opened = look_up(app, asked.target.clone(), song).map_err(|_| gone())?;
+                    let built = build(app, opened, &asked, |_| Ok(brought.picture().clone()))?;
+                    let reply = put(app, built)?;
+                    brought.keep();
+                    Ok(reply)
+                })
+            });
+            if let Some(running) = app.running.as_ref() {
+                running.home_window.request_redraw();
+            }
+            app.answer_brought(job, made);
+        },
+    );
+    app.bringing.reply_due = Some(crate::bringing::Due::copy(job));
+    Ok(crate::bringing::being_copied())
+}
+
+/// Names a target by the ids of what is at `place`; for a slide, which has no id to be typed, gives
+/// it.
+fn pin(desk: &impl Desk, target: &mut Target, place: Place) -> Result<Option<SlideId>, String> {
+    let ready = "The app isn't ready.";
+    match (target, place) {
+        (Target::Slide { .. }, Place::Slide { song, slide }) => {
+            let song = desk.show().presentations().get(song).ok_or("That song is gone.")?;
+            let (_, slide) = song.slide(slide).ok_or("No such slide.")?;
+            return Ok(Some(SlideId { song: song.id, slide: slide.id }));
+        }
+        (Target::Prop { prop }, Place::Prop { at }) => {
+            *prop = desk.state().ok_or(ready)?.props.get(at).ok_or("That prop is gone.")?.id.to_string();
+        }
+        (Target::Template { theme, template }, Place::Template { theme: at, template: index }) => {
+            let found = desk.themes().get(at).ok_or("That theme is gone.")?;
+            *theme = found.id.to_string();
+            *template = found.templates.get(index).ok_or("That template is gone.")?.id.to_string();
+        }
+        (Target::StageLayout { layout }, Place::Stage { at }) => {
+            let layouts = &desk.state().ok_or(ready)?.stage_layouts;
+            *layout = layouts.get(at).ok_or("That stage layout is gone.")?.id.to_string();
+        }
+        _ => {}
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -1073,24 +1153,25 @@ mod tests {
             true
         }
 
-        fn put(&mut self, place: Place, after: After) -> Option<&'static str> {
+        fn put(&mut self, place: Place, after: After) -> Result<Option<&'static str>, String> {
             match (place, after) {
                 (Place::Slide { song, slide }, After::Song(changed)) => {
                     let live = self.show.live() == Some(SlideRef { presentation: song, slide });
-                    let shown = self.show.edit_presentation(song, changed, self.state.live_edit).slides;
-                    (live && !shown).then_some(HELD_OFF_SCREENS)
+                    let change = SongChange::new(song, changed, Kind::Objects);
+                    let shown = crate::put_song::put_by_a_command(&mut self.show, &mut self.state, &change)?;
+                    Ok((live && !shown).then_some(HELD_OFF_SCREENS))
                 }
                 (Place::Prop { at }, After::Prop(now)) => {
-                    put_prop(&mut self.state, at, *now).expect("the prop").then_some(PROP_ON_SCREEN)
+                    Ok(put_prop(&mut self.state, at, *now).expect("the prop").then_some(PROP_ON_SCREEN))
                 }
                 (Place::Template { theme, template }, After::Template(now)) => {
                     let was = std::mem::replace(&mut self.themes[theme].templates[template], (*now).clone());
-                    self.state.removed.push(template_step(self.themes[theme].id, was, *now));
-                    self.show.live().is_some().then_some(TEMPLATE_ON_SCREEN)
+                    self.state.removed.push(template_step(self.themes[theme].id, None, was, *now));
+                    Ok(self.show.live().is_some().then_some(TEMPLATE_ON_SCREEN))
                 }
                 (Place::Stage { at }, After::Stage(now)) => {
                     put_stage(&mut self.state, at, *now);
-                    None
+                    Ok(None)
                 }
                 other => panic!("{other:?}"),
             }

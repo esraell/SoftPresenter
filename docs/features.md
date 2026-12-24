@@ -140,28 +140,29 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   typed. A box in Edit without a name of its own is listed by its first line of words and is
   renamed from its own name. Return or a click elsewhere keeps it; Escape puts the old name back.
 - **Songs and themes changed outside the app** (in a text editor, by a script or an agent, by a
-  synced folder) come in by themselves within a few seconds, and so do song and theme files added
-  to the library's folders; a song also comes in at once when it is opened or named in an `sp`
-  command. The folders are looked at every two seconds on a thread of their own (`outside/look.rs`),
-  less often on a slow disk, and a file is taken once it has stayed the same for a second and reads
-  properly; one that can't be read changes nothing. A song whose file is deleted stays in the
-  library and in every playlist until SoftPresenter starts again: a few gone are asked about (Keep
-  mine writes the file again), and when more go at once, or the whole folder does, a disk or synced
-  folder is taken to be away and nothing is asked. A song file renamed is still the same song,
-  also when a sync tool adds the new name before it deletes the old one: a new file of a song already
-  here waits ten seconds before it comes in as a copy, with an id of its own. The app never saves over a song or theme file changed since it read it: it asks,
-  with **Reload** (the file's version) or **Keep mine** (SoftPresenter's written over it), as a
-  question in the notices (the NOTICES key's lamp turns amber, with "?"; the list never opens by
-  itself), and for a song also in an amber-tinted strip under its title bar in the Service view:
-  "This song was changed outside SoftPresenter. Read it again from its file, or keep
-  SoftPresenter's version?". A song on screen, being edited, or holding changes not saved is
-  never swapped unasked, nor is a theme drawing one of those; the question offers it instead. Answered in either place, it goes,
-  and the answer is noted in the list. File › Reload Songs from Their Files (`sp song reload`) reads
-  every changed song and theme again and adds song files put in the Songs folder (a copy of one
-  already there gets an id of its own). `sp song reload SONG [--now]` and `sp song keep SONG` do
-  the same for one song, and `sp songs` marks a song whose file changed. Quitting with a change
-  that couldn't be saved keeps SoftPresenter's version in the library's "Not saved" folder, so
-  neither version is lost.
+  synced folder) come in by themselves within some seconds, and so do song and theme files added to
+  the library's folders; a song also comes in at once when it is opened or named in an `sp` command.
+  The folders are looked at every two seconds on a thread of their own (`outside/look.rs`), less
+  often with thousands of songs (up to ten seconds apart) or on a slow disk, and a file is taken
+  once it has stayed the same for a second and reads properly; one that can't be read changes
+  nothing. A song whose file is deleted stays in the library and in every playlist until
+  SoftPresenter starts again: a few gone are asked about (Keep mine writes the file again), and when
+  more go at once, or the whole folder does, a disk or synced folder is taken to be away and nothing
+  is asked. A song file renamed is still the same song, also when a sync tool adds the new name
+  before it deletes the old one: a new file of a song already here waits ten seconds before it comes
+  in as a copy, with an id of its own. The app never saves over a song or theme file changed since
+  it read it: it asks, with **Reload** (the file's version) or **Keep mine** (SoftPresenter's
+  written over it), as a question in the notices (the NOTICES key's lamp turns amber, with "?"; the
+  list never opens by itself), and for a song also in an amber-tinted strip under its title bar in
+  the Service view: "This song was changed outside SoftPresenter. Read it again from its file, or
+  keep SoftPresenter's version?". A song on screen, being edited, or holding changes not saved is
+  never swapped unasked, nor is a theme drawing one of those; the question offers it instead.
+  Answered in either place, it goes, and the answer is noted in the list. File › Reload Songs from
+  Their Files (`sp song reload`) reads every changed song and theme again and adds song files put in
+  the Songs folder (a copy of one already there gets an id of its own). `sp song reload SONG
+  [--now]` and `sp song keep SONG` do the same for one song, and `sp songs` marks a song whose file
+  changed. Quitting with a change that couldn't be saved keeps SoftPresenter's version in the
+  library's "Not saved" folder, so neither version is lost.
 - **A save that fails is tried again** (`writer::Retries`). When a file can't be written
   (another program holds it for a moment: a virus scanner, a sync tool, the search indexer),
   whether a song, a theme, a settings file, the playlists, the libraries, the media bin or the
@@ -1469,8 +1470,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   (its still, or nothing), the next item goes on, and the notices name it and the playlist,
   once however many rounds it doesn't play (taken back once it plays on a later turn). After a
   whole round in which nothing played, the playlist stops going round, on the last item, and a
-  notice says none of its videos would play. Known, to be fixed: a media playlist on the
-  Announcements layer still waits for good on a video of it that never starts or can't play.
+  notice says none of its videos would play. A media playlist on the Announcements layer does
+  the same, and there goes round again by itself once one of its files has been put right. On
+  either layer a video that failed says so on its tile while it is up, and asking for it again
+  has it tried anew (on the Announcements layer at once; the Media layer says first why it failed).
 - **Announcements layer**: anything that loops can play on it, over the slides and media and
   under props and messages, until it is cleared. **Play on Announcements Layer** is in the
   right-click (and ⋯) menu of a song, a picture or video in the media bin, a picture, video or
@@ -1559,6 +1562,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   is being typed in.
   A song's menu has Loop to First Slide, for a loop of announcements (`sp song loop SONG on|off`). Undo and Redo (Command-Z, Shift-Command-Z) step back through
   these changes in the Service view and on the Bible page, and the audience stays on the same slide;
+  a group renamed and a slide added with Add Slide are steps too;
   what was deleted takes its turn in the same order.
 - **Greyed, not refused:** a control that can't do anything now is greyed, and its hover says why, so
   there is nothing to refuse. Undo and Redo (the buttons under the slides, in the stage layout editor and the
@@ -1847,8 +1851,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   shown. As space runs out, the count goes first, and the
   minus sign stays visible on a timer that has run over. Point at the timer with Quick Help on,
   or when the readout is cut short, to see every running timer and its time. Beside it is the
-  clock in a black window (12- or 24-hour as the computer is set, with no AM or PM), the
-  NOTICES key, the AUDIENCE and STAGE keys (each a lamp, the name and ON or OFF: on, the lamp
+  clock in a black window (hours and minutes, 12- or 24-hour as the computer is set, with no
+  AM or PM), the NOTICES key, the AUDIENCE and STAGE keys (each a lamp, the name and ON or OFF: on, the lamp
   and ON are green and the key's face has a green tint), a `?` (Quick Help, the lighter grey
   while it is on; its own hint says how to switch it on, or, while it is on, off) and Settings.
   Every piece of the bar is 32 points tall on one line: the views are a slider whose chosen
@@ -3428,8 +3432,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   frame in a fifth to a quarter of the time it took, and one scaled to a card's other size
   (720p, a 4K mode) in about a third.
 - **The operator's window is drawn only when what it shows changes.** With nothing moving it is
-  drawn once a second, as the clock turns; the displays are looked at again a second after the
-  window last looked, without drawing it, and it is drawn then only if they changed. A playing
+  drawn once a minute, as the clock in the top bar turns, and once a second while a timer
+  runs; the displays are looked at every second (on a Mac, which says itself when they change,
+  every five) without drawing it, and it is drawn then only if they changed. A playing
   video's new pictures draw it for the Program preview, but not in the Edit view, which has no
   preview.
 - **How smoothly a video plays is in the log.** As a video behind the words opens, the log says
@@ -4330,6 +4335,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   folder holds only files sent from pages, and deleting one's item from the media bin (from the
   page, the room's phone, the window or `sp`) deletes the file too, so a box run from a phone
   doesn't fill up. A file anywhere else stays where it is when its item is deleted.
+  Deleted from the bin, an item leaves the media playlists it was put in too, so another file sent
+  later under the same name isn't in them until somebody puts it there.
 - **NDI sources from the phone.** Add Video Input on the page lists the NDI sources on the
   network, by name, and adds the one chosen to the media bin, as the window's list does. A
   camera or capture card on the computer is added at the computer.
@@ -4419,8 +4426,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   playlist's item on screen; `"role": "control"` there lets keys do what a page with editing
   may, but never set up the outputs). The first-generation decks (the first Stream Deck, the Mini) are not spoken to. An
   account that isn't root needs the udev rule in `packaging/linux/udev/`. A test copy and a
-  quiet run open no real deck. Not yet: the `deck` commands from `sp`, a page editor in the
+  quiet run open no real deck. `sp deck` lists the decks and sets a key, the page and the
+  brightness ([cli.md](cli.md#a-stream-deck)); Settings shows the decks and their keys, with
+  the brightness, a switch for each deck and Reset. Not yet: a page editor in the
   window, a key lit by a live value, and the Neo's and the +'s other controls.
+- **Overlay pages for a streaming program.** The app serves web pages with a clear background for a
+  browser source: the slide's words, the song's title and credits, what is next, a timer, a live
+  value, the message, a corner mark, or several of them in one page. **Settings › Phone remote ›
+  Overlays › On this computer** (or `sp remote overlays on`) serves them to programs on this
+  computer only, with no password, and is off until switched on. A browser source on another
+  computer uses Remote Control's address and is paired once with a code. A church's own pages go
+  in the `overlays` folder in the data folder
+  ([remote-api.md](remote-api.md#overlay-pages)).
 
 ## AI assistants (MCP)
 
@@ -4514,6 +4531,24 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `trouble`, with a reason code) and whether VoxLive, TimelyChurch and Canva are connected and
   syncing; a screen's health changing is said as an event
   ([remote-api.md](remote-api.md#the-state-part-by-part)). A room phone isn't sent either.
+
+## A sound desk and a video switcher
+
+- **An ATEM.** Settings › Integrations › ATEM connects to a Blackmagic ATEM switcher by its
+  address. Its page shows the model, the video standard, whether its keyer suits SoftPresenter's
+  fill and key, and whether the graphics are on air; `sp atem` also says what is on program and
+  preview. The switcher is only read until a kind of action (a cut, a keyer, a macro, the stream)
+  is allowed there or with `sp atem allow`.
+- **An Allen & Heath CQ.** Settings › Integrations › Mixer holds the desk's one control
+  connection, so no other program can use it meanwhile, and shows the channels' mutes and levels.
+  Nothing is sent until its kind is allowed, and never a level above the ceiling (0 dB unless
+  changed).
+- **Mics follow the camera.** With both connected, a cut to a camera can open its mics and close
+  the others. Connecting, or switching the rule on, sends nothing until the next cut, and a mute
+  changed on the desk in the last ten seconds is left alone.
+- Both are off until given an address. On another computer with the same library they stay off
+  until somebody connects there. See
+  [the command line guide](cli.md#a-sound-desk-and-a-video-switcher).
 
 ## From the command line
 - Preparing a service from the command line, as the window does it: `playlist new|rename|delete|

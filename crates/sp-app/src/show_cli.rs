@@ -241,7 +241,10 @@ impl crate::App {
                 (song, self.show.presentations().get(song).map_or(0, |song| song.slide_count()))
             }
             Item::Passage(saved) => {
-                let at = crate::item_slide_for_a_command(&mut self.show, state, saved, &title, number)?.presentation;
+                let at = self
+                    .show
+                    .beside_songs(|show| crate::item_slide_for_a_command(show, state, saved, &title, number))?
+                    .presentation;
                 (at, self.show.presentations().get(at).map_or(0, |passage| passage.slide_count()))
             }
             Item::Media { .. } | Item::MediaPlaylist { .. } if number != 1 => {
@@ -295,7 +298,7 @@ impl crate::App {
         };
         let (count, shown) = (passage.slide_count(), passage.title.clone());
         let asked = running.home_state.bible.asked_slides(slot);
-        crate::place_passage(&mut self.show, slot, passage, asked);
+        self.show.beside_songs(|show| crate::place_passage(show, slot, passage, asked));
         if !(1..=count).contains(&number) {
             return Err(format!("{shown} has {count} slides; there is no slide {number}."));
         }

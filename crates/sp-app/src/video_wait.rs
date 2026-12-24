@@ -251,6 +251,22 @@ pub fn not_started(name: &str, limit: Duration) -> String {
     text
 }
 
+/// What the operator is told, naming the video, when a media playlist goes on from it as its first
+/// picture hasn't come within `limit`.
+pub fn skipped(name: &str, playlist: &str, limit: Duration) -> String {
+    let seconds = limit.as_secs_f64().round().max(1.0) as u64;
+    let said = crate::i18n::tn(
+        "notices.media.video_not_started_skipped",
+        seconds,
+        "this video hasn\u{2019}t started after {n} second, so the media playlist \u{201c}{playlist}\u{201d} \
+         goes on to its next item.",
+        "this video hasn\u{2019}t started after {n} seconds, so the media playlist \u{201c}{playlist}\u{201d} \
+         goes on to its next item.",
+        &[("playlist", playlist)],
+    );
+    format!("{name}: {said}")
+}
+
 /// Whether a web page box's wait is over before the limit: it has drawn, or it couldn't be
 /// loaded (no network, a refused address), so it never will.
 pub fn web_page_ready(has_picture: bool, failed: bool) -> bool {

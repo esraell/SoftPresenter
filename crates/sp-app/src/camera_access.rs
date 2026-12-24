@@ -13,7 +13,6 @@
 //! Where whoever manages the computer refuses it, that is said, with no key. (Windows gives the
 //! same error for that, and its page says who decides.)
 
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use egui::{Align, Color32, FontId, Rect, pos2, vec2};
@@ -115,7 +114,18 @@ pub struct Help {
     restart: Option<Restart>,
     open: bool,
     looking: bool,
+    /// Another look was asked for while one was made.
+    again: bool,
+    looks: Looks,
     window_was_open: bool,
+}
+
+/// The looks at the system's answer, by their numbers in `bringing`.
+#[derive(Debug, Default)]
+struct Looks {
+    last: Option<u64>,
+    /// The replies that tell what a look finds.
+    replies: Vec<(u64, Reply)>,
 }
 
 /// What a receiver's state says of the permission: nothing where the state has another cause.
@@ -186,6 +196,8 @@ impl Help {
                     used: self.used,
                     can_restart: self.can_restart,
                     looking: self.looking,
+                    again: self.again,
+                    looks: std::mem::take(&mut self.looks),
                     window_was_open: self.window_was_open,
                     ..Help::default()
                 };
@@ -450,31 +462,48 @@ fn settings_page() -> Option<&'static str> {
     }
 }
 
-/// What the last look off the window's thread found, and whether it was made as the window came
-/// to the front.
-static LOOKED: Mutex<Option<(Access, bool)>> = Mutex::new(None);
-
 impl crate::App {
     /// Looks at the system's answer on a thread of its own; the loop then takes it in
-    /// ([`App::tick_camera`]). `ask`: the system asks the person first, where it never has.
+    /// ([`App::camera_looked`]). `ask`: the system asks the person first, where it never has.
     pub(crate) fn look_at_camera(&mut self, ask: bool, front: bool) {
-        let waker = self.waker.clone();
         let Some(running) = self.running.as_mut() else { return };
         let help = &mut running.home_state.camera;
-        if !sp_capture::possible() || (help.looking && !ask) {
+        if !sp_capture::possible() {
+            return;
+        }
+        if help.looking && !ask {
+            help.again = true;
             return;
         }
         help.looking = true;
         let try_one = help.blocked();
-        let started = std::thread::Builder::new().name("camera-access".to_owned()).spawn(move || {
-            let access = sp_capture::access(ask, try_one);
-            *LOOKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((access, front));
-            if let Some(waker) = waker {
-                let _ = waker.send_event(crate::AppEvent::CameraLooked);
-            }
-        });
-        if started.is_err() {
-            running.home_state.camera.looking = false;
+        let look = self.bringing.start(
+            Vec::new(),
+            move || Ok(sp_capture::access(ask, try_one)),
+            move |app, look, access| app.camera_looked(look, access.unwrap_or_default(), front),
+        );
+        help.looks.last = Some(look);
+    }
+
+    /// A look at the system's answer is back: `front`, one made as the window came to the front.
+    fn camera_looked(&mut self, look: u64, access: Access, front: bool) {
+        let Some(running) = self.running.as_mut() else { return };
+        let help = &mut running.home_state.camera;
+        // (One that asks doesn't wait for another: the last is what counts.)
+        help.looking = help.looks.last != Some(look);
+        help.can_restart = crate::move_app::running_app().is_some();
+        help.looked(access, front, Instant::now());
+        let replies = &mut help.looks.replies;
+        let reply = replies.iter().position(|(of, _)| *of == look).map(|at| replies.remove(at).1);
+        let reply = reply.map(|reply| say_in(reply, help));
+        let again = !help.looking && std::mem::take(&mut help.again);
+        running.home_window.request_redraw();
+        self.remote.stir();
+        if let Some(reply) = reply {
+            self.answer_brought(look, Ok(reply));
+        }
+        if again {
+            self.look_at_camera(false, false);
         }
     }
 
@@ -490,13 +519,18 @@ impl crate::App {
         self.look_at_camera(true, false);
     }
 
-    /// A reply about `source` just chosen for a tile, saying how the permission stands if it is a
-    /// camera.
-    pub(crate) fn with_camera_access(&self, reply: Reply, source: &str) -> Reply {
-        match self.running.as_ref().filter(|_| is_capture(source)) {
-            Some(running) => say_in(reply, &running.home_state.camera),
-            None => reply,
+    /// A reply about `source` just chosen for a tile. For a camera it waits for the look made as it
+    /// was chosen ([`App::camera_chosen`]), and says how the permission stands: the first camera
+    /// has the computer ask, and somebody must answer there.
+    pub(crate) fn with_camera_access(&mut self, reply: Reply, source: &str) -> Reply {
+        let Some(running) = self.running.as_mut().filter(|_| is_capture(source)) else { return reply };
+        let help = &mut running.home_state.camera;
+        let now = say_in(reply.clone(), help);
+        if let Some(job) = help.looks.last.filter(|_| help.looking) {
+            help.looks.replies.push((job, reply));
+            self.bringing.reply_due = Some(crate::bringing::Due { job, page_waits: true, late: now.clone() });
         }
+        now
     }
 
     /// The window came to the front: the person may be back from the system's settings.
@@ -509,19 +543,13 @@ impl crate::App {
 
     /// Each time the window's loop comes round: takes in a look, does what a key asked, keeps
     /// the notice, and restarts SoftPresenter if a person said so and the screens are clear.
-    pub(crate) fn tick_camera(&mut self, el: &dyn crate::host::Host) {
+    pub(crate) fn tick_camera(&mut self, el: &dyn crate::host::Host) -> Option<Instant> {
         let up = self.on_screen();
         let quiet = self.quiet() || crate::testing_aids::test_copy();
         let now = Instant::now();
-        let looked = LOOKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-        let Some(running) = self.running.as_mut() else { return };
+        let running = self.running.as_mut()?;
         let state = &mut running.home_state;
         let said = (state.camera.says(), state.notices.asks_about(Waiting::Camera));
-        if let Some((access, front)) = looked {
-            state.camera.looking = false;
-            state.camera.can_restart = crate::move_app::running_app().is_some();
-            state.camera.looked(access, front, now);
-        }
         let notices = &mut state.notices;
         let restart = state.camera.restart_now(up, state.clear_all_asked, now, &mut |words| notices.trouble(words));
         if std::mem::take(&mut state.camera.open)
@@ -545,6 +573,7 @@ impl crate::App {
         let open = state.choosing_input.is_some();
         let opened = open && !std::mem::replace(&mut state.camera.window_was_open, open);
         state.camera.window_was_open = open;
+        let asks_until = state.camera.asking.map(|at| at + ASK_FOR);
         if said != (state.camera.says(), state.notices.asks_about(Waiting::Camera)) {
             running.home_window.request_redraw();
             self.remote.stir();
@@ -555,6 +584,7 @@ impl crate::App {
         if restart {
             self.restart_app(el);
         }
+        asks_until
     }
 
     /// Quits as Quit does and starts this copy again once it has gone, with a newer version the

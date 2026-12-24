@@ -80,7 +80,7 @@ pub use ffmpeg::NO_AV1;
 
 mod behind;
 mod pace;
-pub use pace::{PaceMinute, fps_words, take_pace_totals};
+pub use pace::{PaceMinute, Taken, fps_words, take_pace_totals};
 
 #[cfg(any(target_os = "macos", test))]
 mod gate;
@@ -421,6 +421,30 @@ impl Frames {
                 _ => true,
             },
             Frames::Web(_) | Frames::Live(_) => true,
+        }
+    }
+
+    /// What the screens have done with a playing video's pictures so far. `None` for any other
+    /// source, and while the system's player is still opening the video.
+    pub fn taken_so_far(&self) -> Option<Taken> {
+        self.pace().map(|pace| pace.so_far())
+    }
+
+    /// When a playing video's next picture is due on the screens, by the last one taken and its
+    /// pictures a second. `None` while that isn't known, and for any other source.
+    pub fn next_due(&self) -> Option<std::time::Instant> {
+        self.pace()?.next_due()
+    }
+
+    /// How a playing video's pictures reach the screens; `None` as [`Frames::taken_so_far`] says.
+    fn pace(&self) -> Option<Arc<pace::Pace>> {
+        let Frames::Video(video) = self else { return None };
+        match video.now() {
+            #[cfg(target_os = "macos")]
+            Source::System(frames) => Some(frames.pace()),
+            #[cfg(target_os = "macos")]
+            Source::Opening => None,
+            Source::Ffmpeg(frames) => Some(frames.pace()),
         }
     }
 

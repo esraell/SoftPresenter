@@ -1300,14 +1300,27 @@ impl crate::App {
         self.media_check.at_start.as_ref().map(|(at, _)| (*at).max(now + LOOK_EVERY))
     }
 
+    /// Lets go of a video's failure to play, to have it tried anew where it is up. It is checked anew
+    /// too: it may be another file by now, and its check may have marked the one that failed. True when
+    /// there was a failure.
+    pub(crate) fn let_failure_go(&mut self, path: &Path) -> bool {
+        let Some(running) = self.running.as_mut() else { return false };
+        let failed = running.home_state.files.forget_failure(path);
+        if failed {
+            // (Its tile loses the mark.)
+            running.home_window.request_redraw();
+            self.media_check.now(path);
+        }
+        failed
+    }
+
     /// Someone asked for a file that is refused: whatever was wrong with it, it is looked at again, as
     /// it may be another by now under the same name. Its tile, and what `media show` says, follow once
     /// that is done; one that failed as it played, and is still up, is opened again at once.
     fn look_at_refused_again(&mut self, path: &Path) {
-        let Some(running) = self.running.as_mut() else { return };
-        let files = &mut running.home_state.files;
-        let unreadable = files.unavailable(path) == Some(crate::media::Unavailable::Unreadable);
-        let failed = files.forget_failure(path);
+        let Some(running) = self.running.as_ref() else { return };
+        let unreadable = running.home_state.files.unavailable(path) == Some(crate::media::Unavailable::Unreadable);
+        let failed = self.let_failure_go(path);
         if unreadable {
             if crate::media::is_video(path) {
                 self.media_check.now(path);
@@ -1340,8 +1353,7 @@ impl crate::App {
                         if let Some(said) = self.media_check.said.remove(&path) {
                             state.notices.withdraw(&said);
                         }
-                        let unread = crate::media::is_video(&path)
-                            && state.files.unavailable(&path) == Some(crate::media::Unavailable::Unreadable);
+                        let unread = crate::media::is_video(&path) && state.files.picture_refused(&path);
                         let unread = self.show.media().iter().find(|item| unread && item.path == path);
                         // Once: read and refused again, it is let be.
                         if let Some(item) = unread
@@ -1358,7 +1370,7 @@ impl crate::App {
                     if let Some(said) = self.media_check.said.remove(&path) {
                         state.notices.withdraw(&said);
                     }
-                    state.files.checked(&path, Marks::default());
+                    state.files.check_gave_up(&path);
                 }
                 Found::Quiet(path, now) => {
                     if let Some(item) = self.show.media().iter().find(|item| item.path == path) {
@@ -1371,6 +1383,12 @@ impl crate::App {
                     self.media_check.tell(&told, &mut state.notices);
                 }
             }
+        }
+        // A video asked for on a slide may have waited to hear that it plays without a still.
+        if !self.bringing.stills.is_empty()
+            && let Some(waker) = &self.waker
+        {
+            let _ = waker.send_event(crate::AppEvent::MediaRead);
         }
         if let Some(running) = self.running.as_ref() {
             running.home_window.request_redraw();
@@ -1617,6 +1635,45 @@ mod tests {
             assert_eq!(last_marks(&run.all(QUIET)), Marks::default(), "{load:?}");
             run.end();
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A deck key, a loop or a playlist may ask for the same broken video again and again.
+    #[test]
+    fn a_broken_video_asked_for_many_times_is_read_once() {
+        let dir = folder("asked again");
+        let bad = old_file(&dir, "bad.mp4");
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // The first look waits, as on a drive that doesn't answer.
+        let (answer, answered) = channel::<()>();
+        let answered = std::sync::Mutex::new(answered);
+        let counted = Arc::clone(&reads);
+        let check = move |_: &Path, _: &AtomicBool| {
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                let _ = answered.lock().expect("the answer").recv();
+            }
+            cant(no_decoder())
+        };
+        let run = Run::new(tools(check, 9.0), None);
+        let ask = || run.asks.send(Ask::Now(bad.clone())).expect("asked");
+        for _ in 0..50 {
+            ask();
+        }
+        assert!(run.all(QUIET).is_empty(), "nothing is known of it yet");
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "one look waits for the drive");
+        answer.send(()).expect("the drive answers");
+        assert_eq!(told(&run.all(QUIET)).len(), 1);
+        for _ in 0..50 {
+            ask();
+        }
+        assert!(told(&run.all(QUIET)).is_empty(), "told of once");
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "the same file isn't read again");
+        // Another file under its name is.
+        std::fs::write(&bad, "another one").expect("a file");
+        ask();
+        run.all(QUIET);
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+        run.end();
         let _ = std::fs::remove_dir_all(dir);
     }
 

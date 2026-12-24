@@ -188,8 +188,8 @@ impl Cadence {
     /// What happened is published as soon as the loop has done it, at most every
     /// [`PUBLISH_EVERY`]: something that comes sooner is published when that time comes. A
     /// command's change goes at once, whatever the pace ([`Pass::Command`]). The
-    /// seldom-changing parts go with any publish from a little before their time, so the drawing
-    /// of the window each second for its clock carries them, with no wake of their own. When
+    /// seldom-changing parts go with any publish from a little before their time, so whatever
+    /// happens then (a running timer's second, say) carries them, with no wake of their own. When
     /// nothing happens, the loop wakes for the state only a little after their time, a backstop
     /// for anything changed without stirring the loop, never at the rate of [`PUBLISH_EVERY`]: a
     /// loop that woke for nothing once kept publishing twenty times a second, and woke more than

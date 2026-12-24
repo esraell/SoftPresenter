@@ -185,38 +185,26 @@ pub(crate) fn prop_set_reply(state: &crate::home::HomeState, id: sp_model::Uuid,
     Reply::done(text)
 }
 
-/// `prop set` carried out, `object` giving what a picture chosen is drawn as (it is copied in only
-/// once nothing stands in the way). Refused, with nothing changed, when the picture would take away
-/// what is typed in, picked or renamed of the prop in the editor.
-fn prop_set_on<P>(
+/// `prop set PROP picture=ITEM …` carried out, once the picture is there; `picture` gives it (its file
+/// is kept only then). Refused, with nothing changed, when the picture would take away what is typed
+/// in, picked or renamed of the prop in the editor.
+fn prop_set_to_picture(
     state: &mut crate::home::HomeState,
-    (index, name, clears, picture): PropSettings<P>,
-    object: impl FnOnce(P) -> Result<sp_model::Object, String>,
+    id: sp_model::Uuid,
+    name: Option<String>,
+    clears: Option<Option<u32>>,
+    picture: impl FnOnce() -> crate::images::Imported,
 ) -> Result<Reply, String> {
-    let prop = state.props.get(index).ok_or("That prop is gone.")?;
-    let (id, was) = (prop.id, prop.name.clone());
-    let picture = match picture {
-        Some(picture) => {
-            // The picture becomes all the prop shows: every object it has now goes.
-            state.keeps_box_of_item(id, &was, &sp_model::Slide::new(Vec::new()))?;
-            Some(sp_model::Slide::new(vec![object(picture)?]))
-        }
-        None => None,
-    };
-    let mut said = prop_settled(state, index, name, clears);
-    if let Some(slide) = picture {
-        // A picture chosen is one step for Undo, as the tab's Picture is.
-        let prop = &state.props[index];
-        let step = crate::removed::Removed::PropDesign {
-            prop: id,
-            name: prop.name.clone(),
-            was: Box::new(prop.slide.clone()),
-            now: Box::new(slide.clone()),
-        };
-        state.removed.push(step);
-        state.redesign_prop(index, slide, false);
-        said.push("shows the picture".to_owned());
+    use crate::placing::{Onto, Put, put_media_in};
+    let index = state.props.iter().position(|prop| prop.id == id).ok_or("That prop is gone.")?;
+    let was = state.props[index].name.clone();
+    // The picture becomes all the prop shows: every object it has now goes.
+    state.keeps_box_of_item(id, &was, &sp_model::Slide::new(Vec::new()))?;
+    if put_media_in(state, Onto::WholeProp(id), false, None, || vec![picture()]) != Put::Done {
+        return Err("That prop is gone.".to_owned());
     }
+    let mut said = prop_settled(state, index, name, clears);
+    said.push("shows the picture".to_owned());
     Ok(prop_set_reply(state, id, &was, &said))
 }
 
@@ -384,7 +372,7 @@ impl crate::App {
     /// changed when one setting is wrong. A prop on screen shows the change when it is next shown.
     fn prop_set(&mut self, words: &[String]) -> Result<Reply, String> {
         let named = |typed: &str| self.prop_named(typed);
-        let settings = prop_settings(words, named, |typed| {
+        let (index, name, clears, picture) = prop_settings(words, named, |typed| {
             let media = self.show.media();
             let item = crate::control::find_media(media, typed)?;
             if crate::media::is_video(&media[item].path) {
@@ -393,7 +381,51 @@ impl crate::App {
             Ok(media[item].clone())
         })?;
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        prop_set_on(state, settings, |item| Ok(crate::images::import_from_bin(&item)?.object()))
+        let prop = state.props.get(index).ok_or("That prop is gone.")?;
+        let (id, was) = (prop.id, prop.name.clone());
+        let Some(item) = picture else {
+            let said = prop_settled(state, index, name, clears);
+            return Ok(prop_set_reply(state, id, &was, &said));
+        };
+        state.keeps_box_of_item(id, &was, &sp_model::Slide::new(Vec::new()))?;
+        // Copied into the library while the window goes on: all of it is changed once it is there,
+        // and the reply waits for it.
+        let (called, by) = (item.name.clone(), self.history.by.clone());
+        let job = self.bringing.start(
+            vec![called.clone()],
+            move || crate::images::bring(&item.path, Some(&item.name)),
+            move |app, job, brought| {
+                let set = app.changed_by(by, |app| app.prop_set_with_picture(job, id, name, clears, brought));
+                app.answer_brought(job, set);
+            },
+        );
+        self.with_state(|state| {
+            state.picture_choices.insert(id, job);
+            state.prop_pictures.coming.insert(id, called);
+        });
+        self.bringing.reply_due = Some(crate::bringing::Due::copy(job));
+        Ok(crate::bringing::being_copied())
+    }
+
+    /// `prop set PROP picture=ITEM …` once the picture has come.
+    fn prop_set_with_picture(
+        &mut self,
+        job: u64,
+        id: sp_model::Uuid,
+        name: Option<String>,
+        clears: Option<Option<u32>>,
+        brought: Result<crate::images::Brought, String>,
+    ) -> Result<Reply, String> {
+        let running = self.running.as_mut().ok_or("The app isn't ready.")?;
+        running.home_window.request_redraw();
+        let state = &mut running.home_state;
+        if state.picture_choices.get(&id) != Some(&job) {
+            return Err("Another picture was chosen for the prop meanwhile, so nothing was changed.".to_owned());
+        }
+        state.picture_choices.remove(&id);
+        state.prop_pictures.coming.remove(&id);
+        let brought = brought?;
+        prop_set_to_picture(state, id, name, clears, || brought.keep())
     }
 
     fn prop_new(&mut self, words: &[String]) -> Result<Reply, String> {
@@ -417,26 +449,46 @@ impl crate::App {
         if name.trim().is_empty() {
             return Err(PROP_NEW_USAGE.to_owned());
         }
-        let mut prop = crate::props::Prop::new(name.trim().to_owned());
-        let said = match &picture {
-            Some(path) => {
-                if !crate::media::is_media(path) || crate::media::is_video(path) {
-                    return Err(format!("{} isn't a picture.", path.display()));
-                }
-                let imported = crate::images::import(path)?;
-                let object = imported.object();
-                prop.slide = sp_model::Slide::new(vec![object]);
-                "a picture"
-            }
-            None => "its name in words",
-        };
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        if let Some(taken) = prop_name_taken(state, name.trim()) {
-            return Err(taken);
+        let prop = crate::props::Prop::new(name.trim().to_owned());
+        let Some(path) = picture else { return self.add_new_prop(prop, "its name in words") };
+        if !crate::media::is_media(&path) || crate::media::is_video(&path) {
+            return Err(format!("{} isn't a picture.", path.display()));
         }
+        self.no_prop_called(&prop.name)?;
+        // Copied into the library while the window goes on: the prop is made once it is there, and
+        // the reply waits for it.
+        let file = crate::images::source_file_name(&path).into_iter().collect();
+        let job = self.bringing.start(
+            file,
+            move || crate::images::bring(&path, None),
+            move |app, job, brought| {
+                let made = brought.and_then(|brought| {
+                    app.no_prop_called(&prop.name)?;
+                    let slide = sp_model::Slide::new(vec![brought.keep().object()]);
+                    app.add_new_prop(crate::props::Prop { slide, ..prop }, "a picture")
+                });
+                if let Some(running) = app.running.as_ref() {
+                    running.home_window.request_redraw();
+                }
+                app.answer_brought(job, made);
+            },
+        );
+        self.bringing.reply_due = Some(crate::bringing::Due::copy(job));
+        Ok(crate::bringing::being_copied())
+    }
+
+    fn no_prop_called(&self, name: &str) -> Result<(), String> {
+        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
+        prop_name_taken(state, name).map_or(Ok(()), Err)
+    }
+
+    fn add_new_prop(&mut self, prop: crate::props::Prop, showing: &str) -> Result<Reply, String> {
+        self.no_prop_called(&prop.name)?;
+        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+        let said = prop_made(&prop.name, showing);
         state.props.push(prop);
         state.props_changed = true;
-        Ok(Reply::done(prop_made(name.trim(), said)))
+        Ok(Reply::done(said))
     }
 
     /// One step of a macro, as words: the slide-action vocabulary.
@@ -687,28 +739,31 @@ mod tests {
             props: ["Logo", "Banner"].into_iter().map(|name| Prop::new(name.to_owned())).collect(),
             ..Default::default()
         };
-        let typed = state.props[1].slide.objects[0].id;
-        let picture = || sp_model::Object::text(sp_model::Role::primary(), "The picture");
-        let given = |name: &str| (1, Some(name.to_owned()), None, Some(()));
+        let (id, typed) = (state.props[1].id, state.props[1].slide.objects[0].id);
+        let picture = || crate::images::Imported {
+            file: "picture.png".to_owned(),
+            name: "Picture".to_owned(),
+            file_name: None,
+            width: 16,
+            height: 9,
+        };
+        let sign = || Some("Sign".to_owned());
         let mut draft = crate::studio::prop_draft(&state, 1).expect("open");
         (draft.selected, draft.typing) = (Some(typed), Some(typed));
         state.editing = Some(draft);
         let before = state.props.clone();
-        let why = prop_set_on(&mut state, given("Sign"), |()| panic!("the picture is copied in")).expect_err("typing");
+        let why = prop_set_to_picture(&mut state, id, sign(), None, || panic!("the file is kept")).expect_err("typing");
         assert!(why.contains("is being edited at the computer"), "{why}");
         assert_eq!((&state.props, state.removed.len()), (&before, 0), "nothing changed, the name neither");
         assert_eq!(state.editing.as_ref().and_then(|draft| draft.typing), Some(typed), "still typing");
 
-        let named: PropSettings<()> = (1, Some("Sign".to_owned()), None, None);
-        assert!(prop_set_on(&mut state, named, |()| Ok(picture())).is_ok());
+        assert_eq!(prop_settled(&mut state, 1, sign(), None), ["now called Sign"]);
         assert_eq!(state.editing.as_ref().and_then(|draft| draft.typing), Some(typed), "still typing");
 
         if let Some(draft) = state.editing.as_mut() {
             (draft.selected, draft.typing) = (None, None);
         }
-        assert!(prop_set_on(&mut state, given("Sign"), |()| Err("no such file".to_owned())).is_err());
-        assert_eq!(state.props[1].slide, before[1].slide, "a picture that can't be read changes nothing");
-        assert!(prop_set_on(&mut state, given("Sign"), |()| Ok(picture())).is_ok());
+        assert!(prop_set_to_picture(&mut state, id, sign(), None, picture).is_ok());
         let shown = state.editing.as_ref().map(|draft| draft.slide.objects.len());
         assert_eq!((shown, state.removed.len()), (Some(1), 1));
         assert_ne!(state.props[1].slide.objects[0].id, typed);

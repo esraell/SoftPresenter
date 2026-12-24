@@ -126,7 +126,7 @@ fn ask() {
         return;
     }
     let Some(video) = video() else { return };
-    let answered = RcBlock::new(|_granted: Bool| {});
+    let answered = RcBlock::new(|_granted: Bool| crate::answered());
     // SAFETY: asks the person, with a block that needs nothing kept alive; the app's Info.plist
     // says why (`says_why`, looked at by `access`), without which the system would end the app.
     unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(video, &answered) };
@@ -285,7 +285,12 @@ struct Open {
     copy_needed: Arc<AtomicBool>,
     fallback: Option<&'static str>,
     stop: Arc<AtomicBool>,
+    /// When it was last looked at whether the app may still use it.
+    allowed_at: Instant,
 }
+
+/// How often an open device looks at whether the app may still use it.
+const ALLOWED_EVERY: Duration = Duration::from_secs(1);
 
 fn open(id: &str) -> Result<Open, Problem> {
     // SAFETY: the calls below are AVFoundation's own way to read one device: each takes live
@@ -336,6 +341,7 @@ fn open(id: &str) -> Result<Open, Problem> {
             copy_needed: Arc::new(AtomicBool::new(false)),
             fallback,
             stop: Arc::new(AtomicBool::new(false)),
+            allowed_at: Instant::now(),
         })
     }
 }
@@ -428,6 +434,14 @@ impl Source for Open {
     fn read(&mut self, on: &mut dyn FnMut(&Picture<'_>)) -> Read {
         if self.stop.load(Ordering::Relaxed) {
             return Read::Gone;
+        }
+        // The permission can be taken back while it is open, which AVFoundation doesn't tell: the
+        // pictures stop, or go on black.
+        if self.allowed_at.elapsed() >= ALLOWED_EVERY {
+            self.allowed_at = Instant::now();
+            if let Some(problem) = access().problem() {
+                return Read::Failed(problem);
+            }
         }
         let taken = match self.pictures.recv_timeout(WAIT) {
             Ok(taken) => taken,

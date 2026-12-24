@@ -130,9 +130,7 @@ impl crate::App {
         let running = self.running.as_mut().ok_or("The app isn't ready.")?;
         let state = &mut running.home_state;
         let changed = state.mcp.set_live_lock(on);
-        for number in state.mcp.take_ended_asks(Instant::now()) {
-            state.notices.settle(crate::outside::Waiting::Agent(number));
-        }
+        crate::mcp::confirm::settle_notices(state, Instant::now());
         running.home_window.request_redraw();
         let text = match (on, changed) {
             (true, true) => {
@@ -152,12 +150,7 @@ impl crate::App {
         let ended = state.mcp.stop();
         // The questions assistants asked end with it, and come out of the window's list, with the
         // notices that said who had full control.
-        for number in state.mcp.take_ended_asks(Instant::now()) {
-            state.notices.settle(crate::outside::Waiting::Agent(number));
-        }
-        for words in state.mcp.take_withdrawn() {
-            state.notices.withdraw_warning(&words);
-        }
+        crate::mcp::confirm::settle_notices(state, Instant::now());
         running.home_window.request_redraw();
         let text = if ended {
             "Full control ended for every AI assistant; the level is back to the one chosen before it."
@@ -306,21 +299,19 @@ impl crate::App {
         for when in plan.take {
             let Some(back) = self.history.lift(when) else { break };
             let label = self.history.undo.last().map(|(step, _, _)| self.undo_label(step)).unwrap_or_default();
-            // Not taken when it would delete what is open in the editor.
-            if let Some(crate::ShowStep::Removed(step)) = self.history.undo.last().map(|(step, _, _)| step)
-                && let Err(said) = self.undo_leaves_open(step, false)
-            {
-                self.history.put_back(back);
-                (stopped, why, code) = (Some(label), Some(said), Code::EditingAtComputer);
-                break;
-            }
             match self.step_show(false, true) {
                 Some(Ok(())) => {
                     taken = true;
                     undone.push(label);
                 }
+                // It would take away what is open in the editor: still there, back in its place.
+                Some(Err(crate::NotStepped::Waits(said))) => {
+                    self.history.put_back(back);
+                    (stopped, why, code) = (Some(label), Some(said), Code::EditingAtComputer);
+                    break;
+                }
                 // Taken all the same, as Undo takes a step it can't carry out.
-                Some(Err(said)) => {
+                Some(Err(crate::NotStepped::CouldNot(said))) => {
                     taken = true;
                     (stopped, why) = (Some(label), Some(said));
                     break;

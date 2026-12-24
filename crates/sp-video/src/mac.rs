@@ -1057,6 +1057,10 @@ impl Frames {
         self.zero_copy.store(false, Ordering::Relaxed);
     }
 
+    pub(crate) fn pace(&self) -> Arc<crate::pace::Pace> {
+        self.pace.clone()
+    }
+
     /// The picture to show now, if there is a new one since the last was taken.
     pub fn next(&self) -> Option<Frame> {
         let (buffer, when) = self.newest()?;
@@ -1103,6 +1107,7 @@ impl Frames {
     /// was kept because it couldn't go to the GPU), with its time in the video and when it was
     /// due on screen, when the system says.
     fn newest(&self) -> Option<(Retained<CVPixelBuffer>, Due)> {
+        self.pace.looked();
         if let Some(Parked(buffer, when)) = self.parked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
         {
             return self.in_range(when).then_some((buffer, when));

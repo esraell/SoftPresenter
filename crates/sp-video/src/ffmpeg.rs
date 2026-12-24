@@ -1161,12 +1161,18 @@ fn info_from(json: &serde_json::Value) -> Option<Info> {
     })
 }
 
-/// FFmpeg or ffprobe, to be started without a console window. SoftPresenter is a window
-/// program on Windows, and a console program it starts would otherwise open a black window of
-/// its own on the operator's screen, every time a video plays.
+/// The largest picture FFmpeg may unpack: a little more than the largest video there is (15,360 by
+/// 8,640). FFmpeg goes by what a file holds and not by its name, so a picture of any size named as a
+/// video would be unpacked whole, and several at once.
+const MOST_PIXELS: [&str; 2] = ["-max_pixels", "134217728"];
+
+/// FFmpeg or ffprobe, as the app starts each of them: told the largest picture it may unpack
+/// ([`MOST_PIXELS`], which counts for the first file named after it), and without a console window.
+/// SoftPresenter is a window program on Windows, and a console program it starts would otherwise
+/// open a black window of its own on the operator's screen, every time a video plays.
 fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
-    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut command = Command::new(program);
+    command.args(MOST_PIXELS);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -3180,6 +3186,7 @@ impl Frames {
     /// that come as planes (a player opened to lend them) are only lent, by
     /// [`Frames::next_with`]: this takes them and gives nothing.
     pub fn next(&self) -> Option<Frame> {
+        self.pace.looked();
         let (decoded, counted) = {
             let mut slot = self.slot.lock().ok()?;
             (slot.frame.take()?, std::mem::take(&mut slot.frame_out))
@@ -3195,9 +3202,14 @@ impl Frames {
         })
     }
 
+    pub(crate) fn pace(&self) -> Arc<crate::pace::Pace> {
+        self.pace.clone()
+    }
+
     /// Lends the newest picture, as [`crate::Frames::next_with`] says; its room is then filled
     /// with a later picture, not let go.
     pub fn next_with<R>(&self, show: impl FnOnce(Lending<'_>) -> R) -> Option<R> {
+        self.pace.looked();
         let (decoded, counted) = {
             let mut slot = self.slot.lock().ok()?;
             (slot.frame.take()?, std::mem::take(&mut slot.frame_out))
@@ -5466,7 +5478,7 @@ mod tests {
                 hardware,
                 (0.0, true, None),
             );
-            let mut expected = prefix.to_vec();
+            let mut expected = [&MOST_PIXELS[..], prefix].concat();
             let threads = threads_above_1080(hardware, false).map(|threads| threads.to_string());
             if let Some(threads) = threads.as_deref().filter(|_| !on_chip && info.stored.1 > MAX_H) {
                 expected.extend(["-threads", threads]);
@@ -5509,6 +5521,8 @@ mod tests {
         assert_eq!(
             command.get_args().map(|arg| arg.to_str().unwrap()).collect::<Vec<_>>(),
             [
+                "-max_pixels",
+                "134217728",
                 "-hwaccel",
                 "d3d11va",
                 "-hwaccel_output_format",
@@ -5937,8 +5951,8 @@ mod tests {
         };
         let software = args("hevc", None, false);
         let hardware = args("hevc", None, true);
-        assert_eq!(hardware[..2], ["-hwaccel", "drm"]);
-        assert_eq!(&hardware[2..], software.as_slice());
+        assert_eq!(hardware[2..4], ["-hwaccel", "drm"]);
+        assert_eq!([&hardware[..2], &hardware[4..]].concat(), software);
         assert!(software.iter().any(|arg| arg == "-i"));
         assert!(!software.iter().any(|arg| arg == "-hwaccel"));
         assert_eq!(args("h264", None, true), software);
@@ -6702,15 +6716,21 @@ mod tests {
         assert!(decoder_failed_before(&memory, hd), "the first kept stay");
     }
 
+    /// Whether the FFmpeg here has one of the decoders `named`. (The app's own builds are made with
+    /// few, and not the same few for every system.)
+    fn decodes_with(named: &[&str]) -> bool {
+        tool("ffmpeg").is_some_and(|ffmpeg| {
+            let said = Command::new(ffmpeg).args(["-hide_banner", "-decoders"]).output().expect("FFmpeg runs");
+            // (A line each: what it can do, its name, and what it is.)
+            let said = String::from_utf8_lossy(&said.stdout).into_owned();
+            said.lines().filter_map(|line| line.split_whitespace().nth(1)).any(|name| named.contains(&name))
+        })
+    }
+
     /// An AV1 clip, written to a folder of the test's own; `None` (said) where the FFmpeg here
     /// can't decode AV1 on the processor. The clips in `testdata` are test patterns FFmpeg drew.
     fn av1_video(test: &str, clip: &[u8]) -> Option<(PathBuf, PathBuf)> {
-        let decodes = tool("ffmpeg").is_some_and(|ffmpeg| {
-            let said = Command::new(ffmpeg).args(["-hide_banner", "-decoders"]).output().expect("FFmpeg runs");
-            let said = String::from_utf8_lossy(&said.stdout).into_owned();
-            said.contains("libdav1d") || said.contains("libaom-av1")
-        });
-        if !decodes {
+        if !decodes_with(&["libdav1d", "libaom-av1"]) {
             crate::skipped(&format!("no FFmpeg that decodes AV1 on the processor here: {test} wasn't checked"));
             return None;
         }
@@ -7000,6 +7020,29 @@ mod tests {
         fn ended(&self) -> bool {
             matches!(self.does, Does::EndsAfter(most) if self.gave >= most) || self.finished && self.times.is_empty()
         }
+    }
+
+    /// A picture as large as the largest allowed is read from a file named as a video, and one a row
+    /// higher is not: it is said to be unreadable, not unfinished. (Pictures of one bit a pixel, so that
+    /// neither takes much memory where this fails.)
+    #[test]
+    fn a_picture_past_the_largest_video_is_not_unpacked_by_ffmpeg() {
+        const MOST: &[u8] = include_bytes!("../testdata/most-pixels.png");
+        const PAST: &[u8] = include_bytes!("../testdata/past-most-pixels.png");
+        // (The Windows package's reads none.)
+        if !decodes_with(&["png"]) || tool("ffprobe").is_none() {
+            return crate::skipped("no FFmpeg that reads a PNG here: a picture past the largest wasn't checked");
+        }
+        let dir = std::env::temp_dir().join(format!("softpresenter-most-pixels-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            measuring::first_picture(&path, &AtomicBool::new(false))
+        };
+        assert_eq!(first("most.mp4", MOST), Ok(()));
+        assert_eq!(first("past.mp4", PAST), Err(crate::check::Why::Unreadable));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Three seconds of video played with a decoder of the computer's own that `does` so: how

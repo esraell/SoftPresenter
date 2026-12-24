@@ -20,6 +20,7 @@ mod bible_language;
 mod bible_page;
 mod bible_store;
 mod bin_pictures;
+mod bringing;
 mod bundle;
 mod camera_access;
 mod cant_open;
@@ -32,6 +33,7 @@ mod cli_install;
 mod cli_timing;
 mod clock;
 mod close_button;
+mod coming_in;
 mod commands;
 mod control;
 mod convert;
@@ -58,6 +60,7 @@ mod host;
 mod i18n;
 mod icons;
 mod images;
+mod import_ahead;
 mod inspector;
 mod integrations;
 mod interface_size;
@@ -108,12 +111,14 @@ mod pack;
 mod pack_keep;
 mod picture_reading;
 mod pictures;
+mod placing;
 #[cfg(target_os = "linux")]
 mod planes;
 mod pptx;
 mod private_folder;
 mod pro_media;
 mod props;
+mod put_song;
 mod quick_help;
 mod recent_fonts;
 mod remote;
@@ -205,7 +210,9 @@ use crate::displays::{DisplayInfo, choose_output};
 use crate::editor::EditDraft;
 use crate::home::{HomeState, ThumbOf, home_ui};
 use crate::key_table::{ActionGroup, KeyAction, KeyTable, Pressed, ShowKey};
+use crate::output::next_picture::Next;
 use crate::output::{Frame, OutputHandle, OutputMsg};
+use crate::put_song::{Change, Kind, SongShow, Who};
 use crate::screens::Placed;
 use crate::thumbs::Thumbs;
 
@@ -354,6 +361,24 @@ fn media_for_screens<V, F, M: Clone>(
     }
 }
 
+/// How long a file is, and when it was written: another of the same name differs in one of them.
+type FileThen = (u64, std::time::SystemTime);
+
+/// [`FileThen`] of a plain file; none for a link, a folder or nothing.
+fn file_then(path: &std::path::Path) -> Option<FileThen> {
+    let meta = std::fs::symlink_metadata(path).ok().filter(std::fs::Metadata::is_file)?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+/// A file sent from a page that couldn't be deleted yet, as it was then: tried again at `next`, `wait`
+/// after the last time.
+struct SentFile {
+    path: std::path::PathBuf,
+    then: FileThen,
+    next: Instant,
+    wait: Duration,
+}
+
 /// Waits, a second at most, until the video players let go have ended their FFmpeg, as the
 /// app quits; the log says if some hadn't.
 fn wait_for_videos_let_go() {
@@ -410,6 +435,47 @@ impl Reloaded {
 /// The shortest time between two drawings of a window for an animation: one refresh of a
 /// 60 Hz screen.
 const FRAME: Duration = Duration::from_micros(16_667);
+
+/// How often the window is drawn, or the loop looks, for a testing aid that waits for its turn.
+const AID_LOOKS_EVERY: Duration = Duration::from_millis(250);
+
+/// How many drawings of the window the testing aids switched on wait for, the first thing they
+/// do being done some drawings after the start (`draw_home`, `work_pass`): none in a copy
+/// without them.
+fn frames_awaited() -> u32 {
+    static FRAMES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *FRAMES.get_or_init(|| {
+        let set = |name: &str, frames: u32| if testing_aids::set(name) { frames } else { 0 };
+        let capture_set = |name: &str, frames: u32| if testing_aids::capture_set(name) { frames } else { 0 };
+        // Testing aids: SOFTPRESENTER_MENU chooses its first item at the sixth drawing, then one
+        // every four; the others wait as many drawings as said here.
+        let menu = testing_aids::var("SOFTPRESENTER_MENU").map_or(0, |ids| {
+            let items = u32::try_from(ids.split(',').count()).unwrap_or(0);
+            items.saturating_mul(4).saturating_add(6)
+        });
+        [
+            menu,
+            set("SOFTPRESENTER_HOVER", 2),
+            set("SOFTPRESENTER_OPEN_DIALOG", 5),
+            set("SOFTPRESENTER_NOTICES", 5),
+            set("SOFTPRESENTER_EDIT", 8),
+            set("SOFTPRESENTER_DROP", 12),
+            capture_set("SOFTPRESENTER_PREVIEW", 5),
+            capture_set("SOFTPRESENTER_CAPTURE_MEDIA_PLAYLIST", 5),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0)
+    })
+}
+
+/// Testing aid: how many seconds after the start SOFTPRESENTER_TERMINATE_AFTER has macOS
+/// terminate the app (`App::pass`).
+#[cfg(target_os = "macos")]
+fn terminate_after() -> Option<f32> {
+    static AFTER: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *AFTER.get_or_init(|| testing_aids::var("SOFTPRESENTER_TERMINATE_AFTER").and_then(|s| s.trim().parse::<f32>().ok()))
+}
 
 /// The id of the sample song the app starts with.
 const SAMPLE_SONG_ID: Uuid = Uuid::from_u128(0x7361_6d70_6c65_5f73_6f6e_6700_0000_0001);
@@ -924,6 +990,24 @@ struct ShowHistory {
     by: By,
 }
 
+/// Why a step of the history was not carried out, in words for the person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NotStepped {
+    /// It would take away what is being edited at the computer: the step is still there to be taken.
+    Waits(String),
+    /// It can't be done any more (what was deleted has changed since): the step is gone from the
+    /// list, so the one before it can be taken.
+    CouldNot(String),
+}
+
+impl NotStepped {
+    fn words(self) -> String {
+        match self {
+            Self::Waits(why) | Self::CouldNot(why) => why,
+        }
+    }
+}
+
 /// One step of the app's history.
 enum ShowStep {
     /// A song's place, and the song as it was (or, to redo, as it was before the undo).
@@ -934,8 +1018,10 @@ enum ShowStep {
 
 impl ShowHistory {
     /// Keeps a song as it is before a change, and drops what could be redone.
-    fn remember(&mut self, index: usize, song: Arc<sp_model::Presentation>) {
+    /// The number the step has from now on, taken back and done again too.
+    fn remember(&mut self, index: usize, song: Arc<sp_model::Presentation>) -> u64 {
         self.keep(ShowStep::Song(index, song));
+        self.next - 1
     }
 
     /// Keeps something just deleted, to put back, and drops what could be redone.
@@ -966,9 +1052,9 @@ impl ShowHistory {
         self.redo.retain(keep);
     }
 
-    /// Drops every step of songs being deleted for good, and takes their items out of the steps
-    /// that hold others too. `places` are where their items are in each playlist now.
-    fn forget_songs(&mut self, gone: &removed::GoneSongs, places: &[removed::TheirPlaces]) {
+    /// Drops every step of what goes for good (songs deleted, files the media bin turned away), and takes
+    /// their items out of the steps that hold others too. `places` are where their items are in each playlist now.
+    fn forget_gone(&mut self, gone: &impl removed::Gone, places: &[removed::TheirPlaces]) {
         for (steps, redo) in [(&mut self.undo, false), (&mut self.redo, true)] {
             // The newest is taken back (or done again) first.
             let mut places = places.to_vec();
@@ -977,8 +1063,8 @@ impl ShowHistory {
                 .rev()
                 .filter_map(|(mut step, when, by)| {
                     let keep = match &mut step {
-                        ShowStep::Song(at, _) => !gone.has(*at),
-                        ShowStep::Removed(removed) => removed.forget_songs(gone, &mut places, redo),
+                        ShowStep::Song(at, _) => !gone.has_song(*at),
+                        ShowStep::Removed(removed) => removed.forget_gone(gone, &mut places, redo),
                     };
                     keep.then_some((step, when, by))
                 })
@@ -986,6 +1072,51 @@ impl ShowHistory {
             kept.reverse();
             *steps = kept;
         }
+    }
+
+    /// Whether a step holds an item that names what goes for good.
+    fn names(&self, gone: &impl removed::Gone) -> bool {
+        self.undo
+            .iter()
+            .chain(&self.redo)
+            .any(|(step, ..)| matches!(step, ShowStep::Removed(removed) if removed.names(gone)))
+    }
+
+    /// Takes a file whose item is deleted from the media bin for good out of the steps that put files back
+    /// in a media playlist. `places` is where it was in each until now (`media::leave_playlists`).
+    fn forget_media(&mut self, file: &std::path::Path, places: &HashMap<Uuid, usize>) {
+        for (steps, redo) in [(&mut self.undo, false), (&mut self.redo, true)] {
+            // The newest is taken back (or done again) first.
+            let mut places = places.clone();
+            let mut kept: Vec<_> = std::mem::take(steps)
+                .into_iter()
+                .rev()
+                .filter_map(|(mut step, when, by)| {
+                    let keep = match &mut step {
+                        ShowStep::Song(..) => true,
+                        ShowStep::Removed(removed) => removed.forget_media(file, &mut places, redo),
+                    };
+                    keep.then_some((step, when, by))
+                })
+                .collect();
+            kept.reverse();
+            *steps = kept;
+        }
+    }
+
+    /// Whether Undo or Redo can bring back an object that shows this file: a hundred steps of each at most.
+    fn shows_file(&self, path: &std::path::Path) -> bool {
+        self.undo.iter().chain(&self.redo).any(|(step, ..)| match step {
+            ShowStep::Song(_, song) => song.slides().any(|(_, slide)| images::on_slide(slide, path)),
+            ShowStep::Removed(removed) => removed.shows_file(path),
+        })
+    }
+
+    /// Whether the song's step of this number ([`remember`](Self::remember)) is one to take back (or,
+    /// with `redo`, to do again).
+    fn has_song_step(&self, redo: bool, step: u64) -> bool {
+        let steps = if redo { &self.redo } else { &self.undo };
+        steps.iter().any(|(kept, when, _)| matches!(kept, ShowStep::Song(..)) && *when == step)
     }
 
     /// Where the history is now, for [`forget_before`](Self::forget_before).
@@ -1021,8 +1152,13 @@ impl ShowHistory {
 
     /// The song the next undo (or redo) would change, when it changes a song.
     fn peek(&self, redo: bool) -> Option<usize> {
+        self.peek_song(redo).map(|(index, _)| index)
+    }
+
+    /// The same, with the song as that step would make it.
+    fn peek_song(&self, redo: bool) -> Option<(usize, &Arc<sp_model::Presentation>)> {
         match if redo { self.redo.last() } else { self.undo.last() } {
-            Some((ShowStep::Song(index, _), _, _)) => Some(*index),
+            Some((ShowStep::Song(index, song), _, _)) => Some((*index, song)),
             _ => None,
         }
     }
@@ -1104,10 +1240,13 @@ impl ShowHistory {
 enum AppEvent {
     Menu(String),
     LivePreview,
+    /// The operator's window's next picture, which a drawing stopped waiting for, has come on
+    /// the window's own thread (`surface_setup`): the window is drawn.
+    WindowPicture,
     /// The background check of the interfaces NDI could use has finished.
     NdiNetwork,
-    /// The look at whether the cameras may be used has its answer (`camera_access`).
-    CameraLooked,
+    /// The person has answered the system's question about the cameras (`camera_access`).
+    CameraAnswered,
     /// (Boxed: a request is the largest of the events by far.)
     Control(Box<control::Incoming>),
     /// Something Remote Control's server asks of the main thread: a command from a page (carried
@@ -1149,6 +1288,9 @@ enum AppEvent {
     /// ended on its thread: the window's next drawing takes it in, and `finish_bible_jobs`, after
     /// it, ends its job.
     BibleDownloaded,
+    /// A thread asked the toolkit to draw the window again: what it was doing is done, and the
+    /// window's next drawing takes it in (`repaints::wake_from_other_threads`).
+    DrawAgain,
     /// A search for songs on the computer found something, or its import read some songs (see
     /// `find_songs_cli`).
     FindSongs,
@@ -1193,8 +1335,9 @@ impl AppEvent {
         match self {
             AppEvent::Menu(_) => "Menu",
             AppEvent::LivePreview => "LivePreview",
+            AppEvent::WindowPicture => "WindowPicture",
             AppEvent::NdiNetwork => "NdiNetwork",
-            AppEvent::CameraLooked => "CameraLooked",
+            AppEvent::CameraAnswered => "CameraAnswered",
             AppEvent::Control(_) => "Control",
             AppEvent::Remote(_) => "Remote",
             AppEvent::Mirror => "Mirror",
@@ -1213,6 +1356,7 @@ impl AppEvent {
             AppEvent::CatalogDone => "CatalogDone",
             AppEvent::SongbookDone => "SongbookDone",
             AppEvent::BibleDownloaded => "BibleDownloaded",
+            AppEvent::DrawAgain => "DrawAgain",
             AppEvent::FindSongs => "FindSongs",
             AppEvent::OutsideFound => "OutsideFound",
             AppEvent::Saved => "Saved",
@@ -1675,15 +1819,8 @@ struct BibleWork {
     kind: Option<String>,
 }
 
-/// A song pack written or read, or a song bundle read, on a thread of its own, for the app to
-/// finish. A bundle carries where its songs go, and the library named after the folder it was
-/// in, if any.
+/// A song pack written or read on a thread of its own, for the app to finish.
 enum PackJob {
-    /// A song bundle chosen or dropped with other files, opened for its import batch.
-    Import {
-        key: PathBuf,
-        result: Box<Result<file_import::OpenedBundle, String>>,
-    },
     Wrote {
         job: u64,
         result: Result<String, String>,
@@ -1696,13 +1833,6 @@ enum PackJob {
     },
     /// The songs a pack is to go over are copied (`pack_keep`): it can come in.
     Kept(Box<pack_keep::Waiting>),
-    Bundle {
-        job: u64,
-        result: Box<Result<bundle::Opened, bundle::Refused>>,
-        path: PathBuf,
-        to: SongsTo,
-        library: Option<String>,
-    },
 }
 
 /// Where songs being imported go, besides the Songs folder: by default, the library shown (or,
@@ -1783,18 +1913,30 @@ pub(crate) fn put_in_playlist(
     spot: &PlaylistSpot,
     mut items: Vec<service::Item>,
 ) -> Option<String> {
-    let mut seen = Vec::new();
-    items.retain(|item| {
-        let first = !seen.iter().any(|have: &service::Item| have.same_as(item));
-        seen.push(item.clone());
-        first
+    // (Songs, which can be thousands, are looked up by their keys: a song is the same by its key.)
+    let (mut keys, mut seen) = (HashSet::new(), Vec::new());
+    items.retain(|item| match item {
+        service::Item::Song { key, .. } => keys.insert(key.clone()),
+        _ => {
+            let first = !seen.iter().any(|have: &service::Item| have.same_as(item));
+            seen.push(item.clone());
+            first
+        }
     });
     let at = spot.found_in(&state.services).filter(|_| !items.is_empty())?;
     let (shown, front) = (shown_where_dropped(state, spot), state.services.front_at());
     let open = state.services.chosen;
+    let song = |item: &service::Item| match item {
+        service::Item::Song { key, .. } => Some(key.clone()),
+        _ => None,
+    };
+    let there: HashSet<String> = state.services.list[at].items.iter().filter_map(song).collect();
     let again: Vec<String> = items
         .iter()
-        .filter(|item| state.services.place_of(at, item).is_some())
+        .filter(|item| match item {
+            service::Item::Song { key, .. } => there.contains(key),
+            _ => state.services.place_of(at, item).is_some(),
+        })
         .map(|item| item.title().to_owned())
         .collect();
     let count = items.len();
@@ -2003,12 +2145,35 @@ fn delete_songs(
     history: &mut ShowHistory,
     gone: &[usize],
 ) -> Option<Command> {
+    use removed::Gone;
     state.take_songs_away(show, gone, |show, state| {
         let songs = removed::GoneSongs::new(show, state, gone);
         let places = songs.places_in(&state.services);
-        history.forget_songs(&songs, &places);
+        history.forget_gone(&songs, &places);
         state.delete_songs(gone, &places);
     })
+}
+
+/// Takes files the media bin turned away out of every playlist of the service, and out of the steps Undo
+/// and Redo hold, so neither brings back an item whose file was never let into the bin.
+fn turn_away(state: &mut home::HomeState, history: &mut ShowHistory, turned_away: &[Uuid]) {
+    use removed::Gone;
+    let gone = removed::GoneMedia(turned_away);
+    let places = gone.places_in(&state.services);
+    // (A step whose playlist can't be told any more can't be taken once it has been through this.)
+    if places.iter().any(|list| !list.at.is_empty()) || history.names(&gone) {
+        history.forget_gone(&gone, &places);
+    }
+    for (at, removed::TheirPlaces { at: places, .. }) in places.iter().enumerate() {
+        if places.is_empty() {
+            continue;
+        }
+        state.services.remove_items(at, places);
+        if at == state.services.current {
+            state.item_picks = home::ItemPicks::default();
+            state.items_moved(|place| service::place_after_taking_out(place, places));
+        }
+    }
 }
 
 /// What was read for an import from `path`, with the library named after its folder (or
@@ -2020,11 +2185,16 @@ enum SongRead {
     Bundle { opened: bundle::Opened, path: PathBuf, library: Option<String> },
 }
 
-/// The largest picture or video a song document shows that is copied into the library as its
-/// song comes in. The copy is made on the window's thread, so a larger one (a long video) is
-/// shown from where it is, and the notice says so, rather than hold the window up while it
-/// copies.
-const MOST_COPIED: u64 = 300 * 1024 * 1024;
+/// Which library a song being imported goes into.
+#[derive(Clone, Copy)]
+struct IntoLibrary {
+    /// The one named (or none), for a folder's songs too.
+    chosen: Option<Option<Uuid>>,
+    /// The one shown as the import was asked for, for songs of no folder.
+    shown: Option<Uuid>,
+    /// A song that is here already isn't put into one (Settings › Song files' Find).
+    only_new: bool,
+}
 
 /// What a song being taken in brings with it: the pictures and videos of the bundle being
 /// taken in that its slides show (and the song as read from the bundle), or those a song
@@ -2084,8 +2254,6 @@ struct Imported {
     decks: Vec<String>,
     /// What each song pack opened brought in (or that it is being opened).
     packs: Vec<String>,
-    /// Song bundles being read on a thread of their own.
-    opening: Vec<String>,
     /// What a bundle's song came without (pictures or videos missing or left out).
     notes: Vec<String>,
     /// The libraries named after folders the songs went into.
@@ -2095,6 +2263,8 @@ struct Imported {
     first: Option<usize>,
     /// Every song imported or found here already, by its place, in order.
     landed: Vec<usize>,
+    /// Those of them that came in now.
+    came: Vec<usize>,
     /// The playlist they were added to.
     playlist: Option<String>,
     /// The library a drop on it put them into.
@@ -2102,12 +2272,16 @@ struct Imported {
     /// Pictures and videos brought into the media bin from bundles.
     pictures: usize,
     videos: usize,
+    /// Whether it has said that it copied as much as one import may.
+    copy_told: bool,
     /// How many files couldn't be read, and what the log says of each (its size and what its
     /// first bytes look like), by the sentence said of it.
     refused: usize,
     /// How many of those were empty: nothing in them comes across.
     empty: usize,
     kinds: HashMap<String, String>,
+    /// For a command: the library just before the songs came in.
+    before: Option<control::revs::Before>,
 }
 
 impl Imported {
@@ -2141,15 +2315,8 @@ fn unreadable_here() -> &'static str {
 
 /// The log's line for an import: the songs that came in, from how many files, how long it took
 /// and how many files couldn't be read (and how many of those were empty); then any songs the
-/// library had already and files still being read.
-fn imported_line(
-    songs: usize,
-    files: usize,
-    ms: u128,
-    (refused, empty): (usize, usize),
-    here: usize,
-    reading: usize,
-) -> String {
+/// library had already.
+fn imported_line(songs: usize, files: usize, ms: u128, (refused, empty): (usize, usize), here: usize) -> String {
     let n = |count: usize, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
     let mut line = format!(
         "imported {} from {} in {ms} ms ({} not imported",
@@ -2162,9 +2329,6 @@ fn imported_line(
     }
     if here > 0 {
         line.push_str(&format!(", {} already in the library", n(here, "song", "songs")));
-    }
-    if reading > 0 {
-        line.push_str(&format!(", {} still being read", n(reading, "file", "files")));
     }
     line.push(')');
     line
@@ -2191,10 +2355,6 @@ fn file_drop_pointer(window: &Window, ctx: &egui::Context, listening: &file_drop
     let inner = window.inner_position().ok()?;
     Some(file_drop::window_point(screen, (inner.x, inner.y), window.scale_factor(), ctx.pixels_per_point()))
 }
-
-/// A song pack is read at once (the reply waits for it) when its file is no bigger than this;
-/// a larger one, which holds videos, is read on a thread of its own.
-const PACK_READ_AT_ONCE: u64 = 64 * 1024 * 1024;
 
 /// What a theme calls its templates, in order.
 fn template_names(theme: &Theme) -> Vec<(Uuid, String)> {
@@ -3392,6 +3552,18 @@ struct DisplaysSeen {
 impl DisplaysSeen {
     /// How long what was seen is used before the system is asked again.
     const KEPT_FOR: Duration = Duration::from_secs(1);
+
+    /// When the loop next looks at the displays by itself, after a pass that used what was seen
+    /// at `seen_at` without asking: no later than `planned`, and no later than the look that
+    /// comes every `every` (`DISPLAYS_LOOK_EVERY`) would be had it been made then. Where the
+    /// system says when the displays change (a Mac, five seconds), a list used again within
+    /// those seconds asks for no look sooner: a drawing of the operator's window brought the
+    /// next look to a second after the last one, so while it was drawn each second (as it is
+    /// for a running timer) the displays were asked about every second though the backstop is
+    /// five. Elsewhere `every` is as long as the list is kept, and nothing changes.
+    fn look_again_at(planned: Instant, seen_at: Instant, every: Duration) -> Instant {
+        planned.min(seen_at + Self::KEPT_FOR.max(every))
+    }
 }
 
 /// The displays the operator works on, by their place in `monitors`: the one the home window is
@@ -3586,7 +3758,9 @@ fn says_window_in_use(event: &WindowEvent) -> bool {
 
 /// A window drawn with the interface toolkit, and what is needed to draw one frame in it.
 struct UiTarget<'a> {
-    surface: &'a wgpu::Surface<'static>,
+    /// The window's surface, and its next picture, asked for as its system has it: on a Mac on
+    /// a thread of the window's own (see `surface_setup`).
+    next: &'a mut surface_setup::WindowPictures,
     /// How the surface is set up. A frame is drawn only while it is set up at the size the
     /// frame is made for (see `surface_setup`).
     set_up: &'a mut surface_setup::SetUp,
@@ -3609,7 +3783,7 @@ fn paint_ui(
     target: UiTarget<'_>,
     mut full: egui::FullOutput,
 ) -> (Vec<egui::ClippedPrimitive>, egui_wgpu::ScreenDescriptor, repaints::PaintTimes) {
-    let UiTarget { surface, set_up, renderer, ctx, label, offscreen, captured } = target;
+    let UiTarget { next: pictures, set_up, renderer, ctx, label, offscreen, captured } = target;
     let mut times = repaints::PaintTimes::default();
     let mut step = Instant::now();
     let mut lap = |into: &mut Duration| {
@@ -3635,17 +3809,55 @@ fn paint_ui(
     // Nor is a surface asked that kept this thread waiting for its last picture, until it is
     // due again: the window isn't being shown (see `surface_setup`).
     let ask = offscreen.is_none() && set_up.drawable() && set_up.may_ask(Instant::now());
+    // The window's next picture is waited for a short while at most
+    // (`surface_setup::Pictures::take`): whatever keeps it, the keys, `sp`, the phone remote and
+    // the screens' next slide don't wait behind it. One that hasn't come is looked for at each
+    // later drawing without waiting, and the window is drawn again when it comes: on a Mac its
+    // own thread says so (`AppEvent::WindowPicture`), elsewhere this thread looks between its
+    // other work (`Pictures::look_again`).
+    let next = ask.then(|| {
+        slow_drawing_testing_aid(true);
+        match pictures.take(Instant::now()) {
+            Next::Came(came) => {
+                let picture = surface_setup::is_picture(&came);
+                let (next, took) = came;
+                let timed_out = matches!(next, Some(wgpu::CurrentSurfaceTexture::Timeout));
+                surface_setup::asked(set_up, timed_out, took, Instant::now());
+                // Longer than a drawing waits, and not this thread's wait any more: said, so
+                // the log still tells how long the window stood still. (Only of a picture: a
+                // window that is covered was given none.)
+                if let Some(late) = pictures.was_late(Instant::now()).filter(|_| picture) {
+                    surface_setup::came_late(late, Instant::now());
+                }
+                // (One that timed out is asked for again in its own time: `asked`.)
+                if !picture && !timed_out {
+                    pictures.given_none();
+                }
+                Some(next)
+            }
+            Next::NotYet => {
+                if let Some(late) = pictures.still_late(Instant::now()) {
+                    applog::event("window", &surface_setup::still_late_words(late));
+                }
+                None
+            }
+        }
+    });
+    lap(&mut times.acquire);
+    // Asked for and still to come: this drawing is laid out and not drawn.
+    let still_to_come = matches!(next, Some(None));
+    let next = next.flatten();
     // What the frame is drawn with (its triangles) goes to the GPU only for a frame that may be
-    // drawn: into the window, when its surface is asked, or into a capture's picture. A surface
-    // asked for its next picture waits until the GPU has got through the pictures before it,
-    // which keeps a window's drawings to the pace of the GPU; a surface left alone waits for
-    // nothing, and its window may still be drawn many times a second. Handed over at each of
-    // those drawings, the triangles piled up on a computer that draws with its processor
-    // (Windows' WARP) faster than it got through them, 1.6 GB more in 15 seconds of a window
-    // drawn all the time, in front of the screens' own work on the same GPU; and quitting,
-    // which lets the window's surface go only once the GPU is done, took more than three
-    // minutes.
-    let hand_over = ask || captured;
+    // drawn: into the window, when its surface gave a picture or said why there is none, or
+    // into a capture's picture. A surface asked for its next picture waits until the GPU has
+    // got through the pictures before it, which keeps a window's drawings to the pace of the
+    // GPU; a surface left alone waits for nothing, nor does a drawing whose picture is still to
+    // come, and the window may still be laid out many times a second. Handed over at each of
+    // those, the triangles piled up on a computer that draws with its processor (Windows'
+    // WARP) faster than it got through them, 1.6 GB more in 15 seconds of a window drawn all
+    // the time, in front of the screens' own work on the same GPU; and quitting, which lets
+    // the window's surface go only once the GPU is done, took more than three minutes.
+    let hand_over = (ask && !still_to_come) || captured;
     let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
     let extra = if hand_over {
         renderer.update_buffers(&gpu.device, &gpu.queue, &mut encoder, &jobs, &screen)
@@ -3653,22 +3865,9 @@ fn paint_ui(
         Vec::new()
     };
     lap(&mut times.upload);
-    let next = ask.then(|| {
-        slow_drawing_testing_aid(true);
-        // Testing aid: SOFTPRESENTER_WINDOW_NOT_SHOWN (see `surface_setup::not_shown_aid`).
-        if surface_setup::not_shown_aid() {
-            Some(wgpu::CurrentSurfaceTexture::Timeout)
-        } else {
-            output::next_texture(surface)
-        }
-    });
-    lap(&mut times.acquire);
-    if ask {
-        let timed_out = matches!(next, Some(Some(wgpu::CurrentSurfaceTexture::Timeout)));
-        surface_setup::asked(set_up, timed_out, times.acquire, Instant::now());
-    }
     let frame = match next {
-        // Drawn off the window (only into the capture's own picture), or not set up.
+        // Drawn off the window (only into the capture's own picture), not set up, left alone
+        // for now, or its picture still to come.
         None => None,
         Some(Some(wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame))) => {
             set_up.answered();
@@ -3721,6 +3920,7 @@ fn paint_ui(
         repaints::presented();
         start_steps::first_frame();
         surface_setup::race_aid_drew(screen.size_in_pixels);
+        surface_setup::resize_aid_drew(screen.size_in_pixels);
     } else if hand_over || !full.textures_delta.set.is_empty() {
         // No frame to draw into (the window is hidden or covered). The interface's data for
         // this frame, or its textures' changes, have already been handed to the GPU queue, and
@@ -3741,11 +3941,12 @@ fn paint_ui(
 }
 
 /// Everything that exists once the windows are open.
-/// The operator's window's own parts, which a screens-only copy has none of: its surface, how
-/// that is set up (see `surface_setup`), and what the interface toolkit keeps of the window (its
-/// input, and the clipboard, which on a Wayland desktop has a thread of its own).
+/// The operator's window's own parts, which a screens-only copy has none of: its surface with
+/// its next picture, how that surface is set up (see `surface_setup`), and what the interface
+/// toolkit keeps of the window (its input, and the clipboard, which on a Wayland desktop has a
+/// thread of its own).
 struct HomeParts {
-    surface: wgpu::Surface<'static>,
+    next: surface_setup::WindowPictures,
     set_up: surface_setup::SetUp,
     egui_state: egui_winit::State,
 }
@@ -3815,6 +4016,8 @@ struct Running {
     preview: Option<egui::TextureId>,
     /// When it was last looked whether NDI is installed.
     ndi_checked: Option<Instant>,
+    /// At that look, whether a runtime counts was still being found out: looked again soon.
+    ndi_unsure: bool,
     /// The displays as last asked of the system (see `sync_screens`).
     displays_seen: Option<DisplaysSeen>,
     /// The times the system said the displays changed, as the log was told of them.
@@ -3863,6 +4066,8 @@ struct Running {
     /// The library version the playlists last took their song titles from.
     playlist_song_version: u64,
     next_repaint: Option<Instant>,
+    /// The notices as the window last showed them, or was last asked to (see `pass`).
+    notices_shown: notices::Shown,
     /// The Edit view's picture of the slide being edited, and the words it was drawn from.
     canvas: Option<egui::TextureId>,
     canvas_for: Option<(sp_engine::SlideRef, Slide)>,
@@ -4181,6 +4386,8 @@ struct App {
     /// While `sp song new` or `sp song import … --library NAME|none` runs: the library its songs
     /// (a folder's included) go into, or none ([`App::library_for_new`]).
     import_library_override: Option<Option<Uuid>>,
+    /// Counts Undo and Redo of the sample backgrounds: one put back late isn't, once taken away again.
+    samples_turn: u64,
     /// Files dropped on the window, waiting until all of one drop have come, and where the
     /// pointer was at the drop (see `finish_drop`).
     dropped: Vec<PathBuf>,
@@ -4283,7 +4490,7 @@ struct App {
     commanding: bool,
     /// The jobs an AI assistant started (a Bible download), so the log says how each ended.
     mcp_jobs: mcp::Jobs,
-    show: Show,
+    show: SongShow,
     /// The file each song came from, in the show's order; `None` for the bundled sample.
     sources: Vec<Option<PathBuf>>,
     /// The presentations kept for Bible passages: the Bible page's two, then the two for those
@@ -4303,6 +4510,8 @@ struct App {
     /// The playlist each deck being made goes into too (it was dropped on it), by its file.
     decks_to: HashMap<PathBuf, PlaylistSpot>,
     file_imports: Vec<file_import::Batch>,
+    /// The imports whose songs are coming into the library, the first of them now.
+    coming_in: std::collections::VecDeque<coming_in::ComingIn>,
     /// The name typed in the New window for the slides made from one file chosen there, by the
     /// file: the presentation takes it in place of the file's name.
     decks_named: HashMap<PathBuf, String>,
@@ -4313,6 +4522,10 @@ struct App {
     /// The media items' pictures, by item: a small copy of each for the window, and the
     /// full-size pictures of the item on screen and a few others for the screens.
     bin_pictures: bin_pictures::BinPictures,
+    /// Files being brought into the library, and what each is for (`bringing.rs`).
+    bringing: bringing::Bringing,
+    /// The piece of that work which makes the next backdrop, while it is copied.
+    backdrop_coming: Option<u64>,
     /// The Backdrop's picture, read on a thread of its own (`backdrop.rs`).
     backdrop_reader: backdrop::Reader,
     /// The backdrop the screens' thread was last told to draw, with its Size: none while none
@@ -4406,10 +4619,6 @@ struct App {
     /// The library's copies of the pictures and videos song documents brought in this run, by
     /// the file each was copied from, so a file many songs show is copied once.
     document_copies: HashMap<std::path::PathBuf, std::path::PathBuf>,
-    /// How much the import under way may still copy into the library (see
-    /// `bundle::MOST_COPIED_AT_ONCE`), and whether it has said it reached that.
-    copy_left: u64,
-    copy_told: bool,
     /// The pages of web page boxes: those on screen, and those loaded ahead (see `WebBox`).
     web_pages: Vec<WebBox>,
     /// Opening errors by page key. A box with a translated refusal can try again when reopened.
@@ -4427,6 +4636,8 @@ struct App {
     /// ready (`show_kept_ndi`), unless the item changes or goes, or something else is shown on
     /// the Media layer, or it is cleared, meanwhile.
     ndi_show_kept: Option<(Uuid, sp_model::NdiMedia)>,
+    /// What was said of pictures that wait for files that don't answer.
+    pictures_wait_said: Option<&'static str>,
     /// The video on the Media layer whose own time in the media playlist is up, since it was opened: it
     /// goes on without its sound until the next item is there.
     video_had_its_time: Option<Uuid>,
@@ -4488,15 +4699,19 @@ struct App {
     /// For each of those layers, the wait for a file lined up to follow its video to give its
     /// first picture, and what the operator was told when it didn't (see `video_wait::LinedUp`).
     lined_up_wait: [video_wait::LinedUp; 2],
+    /// The video on the Media layer that hadn't started in time when its media playlist was stopped, by its
+    /// media bin item: it isn't opened again while it stays up, unless it is asked for again.
+    video_given_up: Option<Uuid>,
     /// The videos the operator was told this computer doesn't keep up with: once each while the app
     /// runs.
     videos_behind: std::collections::HashSet<std::path::PathBuf>,
     /// What the operator was told of videos a playing media playlist went on from because no
-    /// picture came in time, by their media bin item: taken back once that item plays.
-    skipped_videos: HashMap<Uuid, String>,
-    /// How many items in a row the playing media playlist has gone on from without any of them
-    /// playing (videos that wouldn't): a whole round of them, and it stops going round.
-    cycle_failed: usize,
+    /// picture came in time, by their media bin item and that playlist: each layer may play one of its
+    /// own. Taken back once the item plays there, or has left the playlist.
+    skipped_videos: HashMap<(Uuid, Uuid), String>,
+    /// For each of those layers, the videos in a row the media playlist on it has gone on from as they
+    /// wouldn't play: a whole round of them, and it stops going round.
+    rounds_failed: [media::FailedRound; 2],
     /// The media playlists read at the start, handed to the window's state once it is made.
     media_playlists: Vec<media::Playlist>,
     /// The settings files the start couldn't read, kept aside (`whole_file`): told in the notices
@@ -4515,6 +4730,9 @@ struct App {
     /// couldn't be read since the last notice of them (`say_unread_with_songs`).
     came_with_songs: HashSet<Uuid>,
     unread_with_songs: Vec<String>,
+    /// Files sent from a page to be deleted that another program (or a player letting go of them) has
+    /// open, which Windows doesn't let go meanwhile (`tick_sent_files`).
+    sent_to_delete: Vec<SentFile>,
     /// The small settings files' saves, handed to the library's writer at most every
     /// `writer::PACE` each, so the window never waits for the disk.
     paced: writer::Paced,
@@ -4819,6 +5037,12 @@ impl App {
         // Windows' OpenGL: a wait for its one context longer than a second goes in the log.
         #[cfg(windows)]
         wgpu::hal::gles::tell_long_context_waits(long_context_wait);
+        #[cfg(any(windows, target_os = "linux"))]
+        wgpu::hal::patience::tell_left_behind(|| {
+            let what = "A window was closed while its next picture was still to come: what it was drawn with is \
+                        left until SoftPresenter quits";
+            applog::event("gpu", what);
+        });
         let software_first = self.software_first;
         let mut context = if software_first { RenderContext::software_first() } else { RenderContext::new() };
         start_steps::mark("graphics instance made");
@@ -5002,6 +5226,13 @@ impl App {
         let egui_ctx = egui::Context::default();
         studio::apply_style(&egui_ctx);
         repaints::watch(&egui_ctx);
+        if let Some(waker) = self.waker.clone().map(std::sync::Mutex::new) {
+            repaints::wake_from_other_threads(&egui_ctx, move || {
+                if let Ok(waker) = waker.lock() {
+                    let _ = waker.send_event(AppEvent::DrawAgain);
+                }
+            });
+        }
         // The window's surface, set up, and what the interface toolkit keeps of the window (its
         // input, its clipboard): none for a screens-only copy.
         let home_parts = match (home_surface, &home_window) {
@@ -5033,6 +5264,16 @@ impl App {
                 let set_up = surface_setup::SetUp::new(home_config, longest_side, Instant::now(), |config| {
                     surface_setup::set_up(&gpu.device, &surface, config)
                 });
+                // The window's pictures are asked for through this from here on (see
+                // `surface_setup`): on a Mac on a thread of the window's own, which has the
+                // window drawn when a picture a drawing stopped waiting for has come.
+                let came = self.waker.clone().map(|waker| {
+                    let came: Box<dyn Fn() + Send> = Box::new(move || {
+                        let _ = waker.send_event(AppEvent::WindowPicture);
+                    });
+                    came
+                });
+                let next = surface_setup::window_pictures(surface, came);
                 start_steps::mark("window's surface configured");
                 let egui_state = egui_winit::State::new(
                     egui_ctx.clone(),
@@ -5042,7 +5283,7 @@ impl App {
                     None,
                     Some(gpu.device.limits().max_texture_dimension_2d as usize),
                 );
-                Some(HomeParts { surface, set_up, egui_state })
+                Some(HomeParts { next, set_up, egui_state })
             }
             _ => None,
         };
@@ -5142,6 +5383,7 @@ impl App {
             zoom_watch: interface_size::Watch::default(),
             picture_scale: 1.0,
             ndi_checked: None,
+            ndi_unsure: false,
             displays_seen: None,
             displays_said: applog::Sparing::new(displays::CHANGES_SAID_EVERY),
             display_facts: Vec::new(),
@@ -5206,6 +5448,7 @@ impl App {
             },
             playlist_song_version: self.show.version(),
             next_repaint: None,
+            notices_shown: notices::Shown::default(),
             canvas: None,
             canvas_for: None,
             canvas_look: None,
@@ -5428,6 +5671,21 @@ impl App {
         let _ = std::fs::remove_file(&file);
     }
 
+    /// When the loop looks again for the testing aids that act by themselves at a time, or once a
+    /// file is there; nothing in a copy without one.
+    fn testing_aids_look_again(&self) -> Option<Instant> {
+        // Testing aid: SOFTPRESENTER_OPEN_ITEM_WHEN (`open_item_asked_by_a_test`).
+        let file = testing_aids::set("SOFTPRESENTER_OPEN_ITEM_WHEN").then(|| Instant::now() + AID_LOOKS_EVERY);
+        #[cfg(target_os = "macos")]
+        let terminate = terminate_after()
+            .filter(|_| !self.terminate_asked)
+            .and_then(|after| Duration::try_from_secs_f32(after).ok())
+            .and_then(|after| self.started.checked_add(after));
+        #[cfg(not(target_os = "macos"))]
+        let terminate: Option<Instant> = None;
+        file.into_iter().chain(terminate).min()
+    }
+
     /// Goes on to the next slide when the one on screen has been there as long as it asks.
     fn tick_advance(&mut self) {
         // A box that follows a main computer steps nothing of its own show by itself: the main's
@@ -5498,7 +5756,7 @@ impl App {
             }
             return Err(why);
         };
-        self.cycle_failed = 0;
+        self.rounds_failed[followed::OnLayer::Media as usize].start_over();
         if let Some(running) = self.running.as_mut() {
             running.home_state.media_playing = Some(id);
             running.home_window.request_redraw();
@@ -5557,26 +5815,74 @@ impl App {
         }
     }
 
-    /// Whether `layer` itself has a player for this media bin item. A file's failure to play is one
-    /// record, wherever it failed (the other layer, a box on a slide or on a stage screen): it says
-    /// nothing of a player that has the file open already and plays on.
-    fn layer_plays(&self, layer: followed::OnLayer, item: Uuid) -> bool {
+    /// The media bin item that `layer` itself shows.
+    fn shown_on(&self, layer: followed::OnLayer) -> Option<&MediaItem> {
         match layer {
-            followed::OnLayer::Media => self.video.as_ref().is_some_and(|(id, _)| *id == item),
+            followed::OnLayer::Media => self.show.live_media().and_then(|at| self.show.media().get(at)),
             followed::OnLayer::Announcements => {
-                self.announcing.as_ref().is_some_and(|on| on.item == Some(item) && on.video.is_some())
+                let shown = self.announcing.as_ref()?.item?;
+                self.show.media().iter().find(|item| item.id == shown)
             }
         }
     }
 
-    /// Whether a media playlist on `layer` goes past this item: its file is missing or can't be read, or
-    /// playing it failed and the layer doesn't play it. (One that failed on the Media layer itself is
-    /// still the item shown until the playlist goes on from it: a whole round of those stops it.)
+    /// Whether `layer`'s own player for this media bin item has given a picture: it plays on from the
+    /// file it has open, though the file has gone or its still can't be read.
+    fn layer_shows_video(&self, layer: followed::OnLayer, item: Uuid) -> bool {
+        match layer {
+            followed::OnLayer::Media => {
+                self.video.as_ref().is_some_and(|(id, player)| *id == item && player.gave_picture())
+            }
+            followed::OnLayer::Announcements => (self.announcing.as_ref())
+                .filter(|on| on.item == Some(item))
+                .and_then(|on| on.video.as_ref())
+                .is_some_and(sp_video::Player::gave_picture),
+        }
+    }
+
+    /// Whether a media playlist on `layer` goes past this item: its file is missing or can't be read
+    /// and the layer doesn't show its video already, or playing it failed and it isn't what the layer shows.
+    /// (A file's failure to play is one record, wherever it failed: a player of the layer's own that has
+    /// the file open already plays on, and one that failed on the layer itself is still the item shown
+    /// until the playlist goes on from it: a whole round of those stops it.)
     fn playlist_goes_past(&self, state: &home::HomeState, item: &MediaItem, layer: followed::OnLayer) -> bool {
-        let shown = self.show.live_media().and_then(|at| self.show.media().get(at));
-        let failed_there = layer == followed::OnLayer::Media && shown.is_some_and(|shown| shown.id == item.id);
-        state.files.unavailable(&item.path).is_some()
-            || state.files.failed_to_play(&item.path) && !failed_there && !self.layer_plays(layer, item.id)
+        let shown = self.shown_on(layer).is_some_and(|shown| shown.id == item.id);
+        state.files.unavailable(&item.path).is_some() && !self.layer_shows_video(layer, item.id)
+            || state.files.failed_to_play(&item.path) && !shown
+    }
+
+    /// Stop, from the operator: what is on the screens stays up, and what the playlist was still to put
+    /// there doesn't come any more: its picture still being read, or its video that hasn't started in
+    /// time. What was said of either is taken back.
+    fn stop_media_playlist_as_asked(&mut self) {
+        let shown = self.media_cycle.as_ref().map(|cycle| cycle.shown);
+        self.stop_media_playlist();
+        if let Some(running) = self.running.as_mut()
+            && let Some(asked) = running.home_state.asked_picture.take_if(|asked| asked.playlist.is_some())
+        {
+            applog::event("media", "the picture the media playlist asked for isn't shown any more");
+            if let Some(told) = &asked.wait.notice {
+                running.home_state.notices.withdraw(told);
+            }
+            running.home_window.request_redraw();
+            if asked.clear_after {
+                self.take_ended_video_off();
+            }
+        }
+        if shown.is_some()
+            && shown == self.show.live_media()
+            && self.video_wait.as_ref().is_some_and(video_wait::FirstPicture::overdue)
+            && let Some((id, _)) = self.video.take()
+        {
+            applog::event("video", "the media playlist's video that hasn't started isn't waited for any more");
+            self.video_given_up = Some(id);
+            self.end_video_wait();
+            if let Some(running) = self.running.as_mut() {
+                running.home_state.video_live = None;
+                running.home_window.request_redraw();
+            }
+            self.refresh_output();
+        }
     }
 
     /// The media bin places of a media playlist's files, in its order (as its view shows them), for
@@ -5669,6 +5975,7 @@ impl App {
         let mut keeping = None;
         let live = self.show.live_media();
         let mut waits_for = None;
+        let mut open_again = false;
         // The ended video a picture waited for was to replace is still up, and what was asked for
         // instead can't be shown.
         let mut ended_stays = false;
@@ -5709,6 +6016,7 @@ impl App {
                     waits_for = Some((item.id, item.name.clone(), item.path.clone()));
                     return false;
                 }
+                open_again |= live == Some(*at) && self.video_given_up == Some(item.id);
                 true
             })
             .collect();
@@ -5717,6 +6025,10 @@ impl App {
         }
         if let Some(item) = look_at.and_then(|at| self.show.media().get(at)) {
             running.home_state.asked_for_refused(item);
+        }
+        // A video that is up and isn't waited for any more: asked for again, it is opened again.
+        if open_again {
+            self.video_given_up = None;
         }
         if let Some(why) = refused {
             running.home_state.notices.refuse(why);
@@ -6060,7 +6372,21 @@ impl App {
         if self.backdrop_reader.again().is_some_and(|at| at <= now) {
             self.sync_backdrop();
         }
-        self.bin_pictures.next_short().into_iter().chain(self.backdrop_reader.again()).min()
+        // Files that don't answer keep no reader from the others; if too many don't, it is said.
+        let readers_at = self.bin_pictures.look_at_readers(now);
+        let told = self.bin_pictures.stuck_told(now);
+        if told != self.pictures_wait_said
+            && let Some(running) = self.running.as_mut()
+        {
+            if let Some(old) = std::mem::replace(&mut self.pictures_wait_said, told) {
+                running.home_state.notices.withdraw(old);
+            }
+            if let Some(new) = told {
+                running.home_state.notices.lasting_trouble(new);
+            }
+            running.home_window.request_redraw();
+        }
+        self.bin_pictures.next_short().into_iter().chain(self.backdrop_reader.again()).chain(readers_at).min()
     }
 
     /// Has the bin's items that couldn't be read read again (FFmpeg has just come, so a video
@@ -6072,7 +6398,7 @@ impl App {
             .show
             .media()
             .iter()
-            .filter(|item| files.unavailable(&item.path) == Some(media::Unavailable::Unreadable))
+            .filter(|item| files.picture_refused(&item.path))
             .map(|item| (item.id, item.path.clone()))
             .collect();
         for (id, path) in again {
@@ -6111,21 +6437,134 @@ impl App {
         self.remote_bin_changed();
     }
 
-    /// Whether the media playlist playing goes on from the video on screen if it won't play: it
-    /// shows that video, has other items to go on to, and it wouldn't be the last of a whole
-    /// round that wouldn't play (where the playlist stops going round instead,
-    /// `none_would_play`). With `now`, only once the video has been up as long as a picture,
-    /// when it goes on at once.
-    fn cycle_goes_on_from_video(&self, now: bool) -> bool {
-        let Some(cycle) = self.media_cycle.as_ref() else { return false };
-        let (items, all) = (self.playlist_media(cycle.playlist), self.playlist_media_all(cycle.playlist));
+    /// Whether the media playlist playing on `layer` goes on from the video it shows if that won't
+    /// play: it has other items to go on to, and it wouldn't be the last of a whole round that
+    /// wouldn't play (where the playlist stops going round instead, `say_none_would_play`). With
+    /// `now`, only once the video has been up as long as a picture, when it goes on at once.
+    fn playlist_goes_on_from_video(&self, layer: followed::OnLayer, now: bool) -> bool {
+        let (playlist, at, shown, since) = match layer {
+            followed::OnLayer::Media => {
+                let Some(cycle) = self.media_cycle.as_ref() else { return false };
+                if self.show.live_media() != Some(cycle.shown) {
+                    return false;
+                }
+                (cycle.playlist, cycle.at, cycle.shown, cycle.since)
+            }
+            followed::OnLayer::Announcements => {
+                let Some(on) = self.announcing.as_ref() else { return false };
+                let announcements::Announce::MediaPlaylist(playlist) = on.what else { return false };
+                let shown = on.item.and_then(|item| self.show.media().iter().position(|have| have.id == item));
+                let Some(shown) = shown else { return false };
+                (playlist, on.at, shown, on.since)
+            }
+        };
+        let (items, all) = match layer {
+            followed::OnLayer::Media => (self.playlist_media(playlist), self.playlist_media_all(playlist)),
+            followed::OnLayer::Announcements => {
+                (self.announcement_playlist_media(playlist, false), self.announcement_playlist_media(playlist, true))
+            }
+        };
+        let round = media::Round { items: &items, all: &all, at, shown };
         // One switched off while it is up isn't counted, so it never ends the round.
-        let counts = media::Round { items: &items, all: &all, at: cycle.at, shown: cycle.shown }.counts_toward_round();
-        self.show.live_media() == Some(cycle.shown)
-            && self.show.media().get(cycle.shown).is_some_and(|item| media::is_video(&item.path))
-            && self.playlist_has_others(cycle.playlist, cycle.shown)
-            && (!counts || self.cycle_failed + 1 < items.len())
-            && (!now || cycle.since.elapsed() >= Duration::from_secs_f32(PICTURE_SECONDS))
+        self.show.media().get(shown).is_some_and(|item| media::is_video(&item.path))
+            && round.others()
+            && (!round.counts_toward_round() || self.rounds_failed[layer as usize].would_go_on(items.len()))
+            && (!now || since.elapsed() >= Duration::from_secs_f32(PICTURE_SECONDS))
+    }
+
+    /// Whether the video a media playlist shows on `layer`, this media bin item, won't play: the layer
+    /// has no player for it (it failed), or no picture of it has come within the most a first picture
+    /// is waited for (`video_wait`).
+    fn video_wont_play(&self, layer: followed::OnLayer, item: Uuid) -> bool {
+        let (player, wait) = match layer {
+            followed::OnLayer::Media => {
+                let playing = self.video.as_ref().filter(|(id, _)| *id == item);
+                (playing.map(|(_, player)| player), self.video_wait.as_ref())
+            }
+            followed::OnLayer::Announcements => {
+                let on = self.announcing.as_ref().filter(|on| on.item == Some(item));
+                (on.and_then(|on| on.video.as_ref()), on.and_then(|on| on.first_picture.as_ref()))
+            }
+        };
+        player.is_none_or(|player| !player.ended() && wait.is_some_and(video_wait::FirstPicture::overdue))
+    }
+
+    /// The media playlist `playlist` goes on from a video of it (the item `item`) that gave no picture
+    /// in time: said once however many turns it doesn't start (an entry already in the list, seen or
+    /// not, isn't raised again), and taken back only once the item plays (`video_starts_after_all`) or has
+    /// left the playlist (`forget_skipped_gone`), as it stays true when the playlist goes on.
+    fn say_video_skipped(
+        &mut self,
+        log: &str,
+        playlist: Uuid,
+        item: Uuid,
+        name: &str,
+        (waited, limit): (Duration, Duration),
+    ) {
+        let Some(running) = self.running.as_ref() else { return };
+        let playlists = &running.home_state.media_playlists;
+        let skipped = (item, playlist);
+        let playlist = playlists.iter().find(|p| p.id == playlist).map(|p| p.name.clone()).unwrap_or_default();
+        applog::event(
+            log,
+            &format!(
+                "no picture of {name} came in {:.1} s, the most a video's first picture is waited for: the media \
+                 playlist {playlist} goes on to its next item",
+                waited.as_secs_f64()
+            ),
+        );
+        let text = video_wait::skipped(name, &playlist, limit);
+        // (In other words than before: the playlist has another name.)
+        if self.skipped_videos.get(&skipped).is_some_and(|before| *before != text) {
+            self.take_back_skipped(|said| said == skipped);
+        }
+        self.skipped_videos.insert(skipped, text.clone());
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.notices.lasting_trouble(text);
+        }
+    }
+
+    /// An item a media playlist went on from before (`say_video_skipped`) plays now, in `playlist` or by
+    /// itself: what was said of it there, or of it anywhere, is over. (In another playlist it may still
+    /// start too late, on the other layer: what was said of it there stays.)
+    fn video_starts_after_all(&mut self, log: &str, item: Uuid, playlist: Option<Uuid>, name: &str) {
+        let over = |(of, by): (Uuid, Uuid)| of == item && playlist.is_none_or(|playlist| playlist == by);
+        if self.take_back_skipped(over) {
+            applog::event(log, &format!("{name} plays now: the notice that it hadn't started is taken back"));
+        }
+    }
+
+    /// What was said of videos that have left the bin, or the playlist it was said of, is over, and
+    /// nothing more is kept of them. At each change of either.
+    fn forget_skipped_gone(&mut self) {
+        let Some(running) = self.running.as_ref().filter(|_| !self.skipped_videos.is_empty()) else { return };
+        let playlists = &running.home_state.media_playlists;
+        let there = |&(item, by): &(Uuid, Uuid)| {
+            let item = self.show.media().iter().find(|have| have.id == item);
+            item.is_some_and(|item| playlists.iter().any(|playlist| playlist.id == by && playlist.has(&item.path)))
+        };
+        let gone: Vec<(Uuid, Uuid)> = self.skipped_videos.keys().copied().filter(|skipped| !there(skipped)).collect();
+        self.take_back_skipped(|skipped| gone.contains(&skipped));
+    }
+
+    /// Lets go of what was said of the skipped videos (a media bin item, and its playlist) that are
+    /// `over`, and takes their notices back. True when there were any.
+    fn take_back_skipped(&mut self, over: impl Fn((Uuid, Uuid)) -> bool) -> bool {
+        let mut said = Vec::new();
+        self.skipped_videos.retain(|skipped, text| {
+            let over = over(*skipped);
+            if over {
+                said.push(std::mem::take(text));
+            }
+            !over
+        });
+        if let Some(running) = self.running.as_mut() {
+            // (Two playlists of one name say the same: one notice, for as long as it holds for either.)
+            for text in said.iter().filter(|text| !self.skipped_videos.values().any(|still| still == *text)) {
+                running.home_state.notices.withdraw(text);
+            }
+        }
+        !said.is_empty()
     }
 
     /// Whether a media playlist playing shows the media on screen (and so comes back to it each
@@ -6174,7 +6613,7 @@ impl App {
     /// told once.
     fn none_would_play(&mut self, playlist: Uuid) {
         self.stop_media_playlist();
-        self.cycle_failed = 0;
+        self.rounds_failed[followed::OnLayer::Media as usize].start_over();
         self.say_none_would_play("media", playlist);
     }
 
@@ -6263,12 +6702,7 @@ impl App {
             // picture.
             let shown_id = self.show.media().get(shown).map(|item| item.id);
             let ended = self.video.as_ref().is_some_and(|(_, player)| player.ended());
-            let overdue = self.video.as_ref().is_some_and(|(id, _)| Some(*id) == shown_id)
-                && self.video_wait.as_ref().is_some_and(video_wait::FirstPicture::overdue);
-            let refused = (self.show.media().get(shown)).is_some_and(|item| {
-                self.failed_to_play(&item.path) && !self.layer_plays(followed::OnLayer::Media, item.id)
-            });
-            let wont_play = !ended && (overdue || refused);
+            let wont_play = shown_id.is_some_and(|id| self.video_wont_play(followed::OnLayer::Media, id));
             // Its own time counts while it is seen playing: from its first picture on the
             // screens, not while paused or waiting for the sound's output, and only with another
             // item to go on to.
@@ -6305,8 +6739,9 @@ impl App {
             // A whole round of items that wouldn't play: it stops going round, on the last of
             // them, and says so once. A video switched off while it is up is no longer in the
             // round: it isn't counted, so the playlist goes on to those that are on.
-            self.cycle_failed = if wont_play && round.counts_toward_round() { self.cycle_failed + 1 } else { 0 };
-            if self.cycle_failed >= items.len() {
+            let failed = wont_play && round.counts_toward_round();
+            let counted = &mut self.rounds_failed[followed::OnLayer::Media as usize];
+            if counted.done(failed, items.len()) != media::AfterItem::GoesOn {
                 self.none_would_play(id);
                 return None;
             }
@@ -6630,7 +7065,9 @@ impl App {
         // One that said it can't play isn't opened again while it stays on screen: each try
         // runs FFmpeg's prober, and the screens would be told something new each time.
         let failed = live.as_ref().is_some_and(|item| self.failed_to_play(&item.path));
-        if self.video.is_none() && failed {
+        // (Nor is one given up as its playlist was stopped.)
+        self.video_given_up = self.video_given_up.filter(|id| live.as_ref().is_some_and(|item| item.id == *id));
+        if self.video.is_none() && (failed || self.video_given_up.is_some()) {
             return;
         }
         if self.video.as_ref().map(|(id, _)| *id) == live.as_ref().map(|item| item.id) {
@@ -6698,7 +7135,7 @@ impl App {
             }
             Err(problem) => {
                 applog::event("video", &format!("could not open {}: {problem}", item.path.display()));
-                self.refuse_video(&item.path, problem);
+                self.refuse_video(followed::OnLayer::Media, &item.path, problem);
             }
         }
     }
@@ -6707,48 +7144,62 @@ impl App {
         self.running.as_ref().is_some_and(|running| running.home_state.files.failed_to_play(path))
     }
 
-    /// The video on the media layer can't be played, by the system or by FFmpeg: kept, with why, so
+    /// The video that `layer` shows can't be played, by the system or by FFmpeg: kept, with why, so
     /// it isn't opened again while it stays up and a playing media playlist goes on from it
-    /// (`tick_media_cycle`); and the operator is told.
-    fn refuse_video(&mut self, path: &std::path::Path, problem: String) {
+    /// (`tick_media_cycle`, `tick_announcements`); and the operator is told.
+    fn refuse_video(&mut self, layer: followed::OnLayer, path: &std::path::Path, problem: String) {
         // A file just taken out of a followed folder: the layer goes on to what is left (see
         // `followed`), with nothing to tell the operator.
         if self.gone_from_followed_folder(path) {
             return;
         }
+        // A media playlist comes back to it every round: said once.
+        let in_playlist = match layer {
+            followed::OnLayer::Media => self.playlist_shows_live_media(),
+            followed::OnLayer::Announcements => {
+                let what = self.announcing.as_ref().map(|on| on.what);
+                matches!(what, Some(announcements::Announce::MediaPlaylist(_)))
+            }
+        };
+        self.keep_failure(path, problem, in_playlist);
+    }
+
+    /// Puts it in the file's record that playing it failed, and tells the operator: the one way, for a
+    /// video on either layer or in a box. `once` for one that is come back to, and tried each time.
+    fn keep_failure(&mut self, path: &std::path::Path, problem: String, once: bool) {
         // FFmpeg missing: fetched again where it can be, and said so.
         let problem = self.video_problem(path, problem);
-        let in_playlist = self.playlist_shows_live_media();
         let Some(running) = self.running.as_mut() else { return };
         running.home_state.files.play_failed(path, problem.clone());
-        // A media playlist comes back to it every round: said once.
-        if in_playlist {
+        if once {
             running.home_state.notices.lasting_trouble(problem);
         } else {
             running.home_state.notices.trouble(problem);
         }
+        running.home_window.request_redraw();
     }
 
     /// The same for a video in a box on a slide, which comes back with its slide: said once.
     fn refuse_box_video(&mut self, path: &std::path::Path, problem: String) {
         applog::event("video", &format!("could not play {} in a box on the slide: {problem}", path.display()));
-        let problem = self.video_problem(path, problem);
-        let Some(running) = self.running.as_mut() else { return };
-        running.home_state.files.play_failed(path, problem.clone());
-        running.home_state.notices.lasting_trouble(problem);
+        self.keep_failure(path, problem, true);
     }
 
-    /// Lets go of the failures to play of files no longer up, on the media layer or in a box, so they
-    /// are tried again when they are next shown.
+    /// Lets go of the failures to play of files no longer up, on either layer or in a box, so they are
+    /// tried again when they are next shown.
     fn forget_failures_gone(&mut self) {
         if !self.running.as_ref().is_some_and(|running| running.home_state.files.any_failure()) {
             return;
         }
-        let live = self.show.live_media().and_then(|at| self.show.media().get(at)).map(|item| item.path.clone());
+        let on_layers = followed::OnLayer::BOTH.into_iter().filter_map(|layer| self.shown_on(layer));
+        let on_layers = on_layers.map(|item| item.path.clone());
         let boxes = self.box_videos_up();
-        let up: Vec<_> = live.into_iter().chain(boxes.iter().filter_map(|(file, _)| images::resolve(file))).collect();
-        if let Some(running) = self.running.as_mut() {
-            running.home_state.files.forget_failures_but(&up);
+        let up: Vec<_> = on_layers.chain(boxes.iter().filter_map(|(file, _)| images::resolve(file))).collect();
+        // (Their tiles lose the mark, whoever asked.)
+        if let Some(running) = self.running.as_mut()
+            && running.home_state.files.forget_failures_but(&up)
+        {
+            running.home_window.request_redraw();
         }
     }
 
@@ -7794,7 +8245,8 @@ impl App {
                 if let Some(running) = self.running.as_mut() {
                     places = WindowPlaces::take(&mut running.home_state);
                 }
-                let gone = follow_voxlive_item(&mut self.show, self.voxlive_slot, item, &mut places);
+                let gone =
+                    self.show.beside_songs(|show| follow_voxlive_item(show, self.voxlive_slot, item, &mut places));
                 if let Some(running) = self.running.as_mut() {
                     places.give_back(&mut running.home_state);
                     running.thumbs.forget(voxlive::ITEM_ID);
@@ -7936,7 +8388,7 @@ impl App {
             self.end_video_wait();
             return Change::Nothing;
         }
-        let goes_on = self.cycle_goes_on_from_video(false);
+        let goes_on = self.playlist_goes_on_from_video(followed::OnLayer::Media, false);
         let Some((item, player)) = self.video.as_ref() else { return Change::Nothing };
         let Some(wait) = self.video_wait.as_mut() else { return Change::Nothing };
         let now = Instant::now();
@@ -7944,60 +8396,19 @@ impl App {
         if change == Change::Nothing {
             return change;
         }
-        // An item a playlist went on from before has played now: what was said of it is over.
-        if player.problem().is_none()
-            && matches!(change, Change::Came | Change::CameLate)
-            && let Some(said) = self.skipped_videos.remove(item)
-        {
-            applog::event(
-                "video",
-                &format!("{} plays now: the notice that it hadn't started is taken back", file_name(player.path())),
-            );
-            if let Some(running) = self.running.as_mut() {
-                running.home_state.notices.withdraw(&said);
-            }
+        let (item, name, problem) = (*item, file_name(player.path()), player.problem().is_some());
+        let (waited_for, limit) = (wait.waited(now), wait.limit());
+        if !problem && matches!(change, Change::Came | Change::CameLate) {
+            let playlist = self.media_cycle.as_ref().filter(|cycle| self.show.live_media() == Some(cycle.shown));
+            self.video_starts_after_all("video", item, playlist.map(|cycle| cycle.playlist), &name);
         }
         if change == Change::Came {
             return change;
         }
-        let name = file_name(player.path());
-        let waited = format!("{:.1} s", wait.waited(now).as_secs_f64());
+        let waited = format!("{:.1} s", waited_for.as_secs_f64());
         if change == Change::GaveUp && goes_on {
-            let playlist = self
-                .media_cycle
-                .as_ref()
-                .and_then(|cycle| {
-                    let running = self.running.as_ref()?;
-                    running.home_state.media_playlists.iter().find(|p| p.id == cycle.playlist).map(|p| p.name.clone())
-                })
-                .unwrap_or_default();
-            applog::event(
-                "video",
-                &format!(
-                    "no picture of {name} came in {waited}, the most a video's first picture is waited for: the media \
-                     playlist {playlist} goes on to its next item"
-                ),
-            );
-            let seconds = wait.limit().as_secs_f64().round().max(1.0) as u64;
-            let text = format!(
-                "{name}: {}",
-                crate::i18n::tn(
-                    "notices.media.video_not_started_skipped",
-                    seconds,
-                    "this video hasn\u{2019}t started after {n} second, so the media playlist \u{201c}{playlist}\u{201d} \
-                     goes on to its next item.",
-                    "this video hasn\u{2019}t started after {n} seconds, so the media playlist \u{201c}{playlist}\u{201d} \
-                     goes on to its next item.",
-                    &[("playlist", &playlist)],
-                )
-            );
-            // Not taken back as the playlist goes on (it stays true), only once the item plays.
-            let item = *item;
-            self.skipped_videos.insert(item, text.clone());
-            // Said once however many turns it doesn't start: an entry already in the list, seen
-            // or not, isn't raised again (until it has been taken back).
-            if let Some(running) = self.running.as_mut() {
-                running.home_state.notices.lasting_trouble(text);
+            if let Some(playlist) = self.media_cycle.as_ref().map(|cycle| cycle.playlist) {
+                self.say_video_skipped("video", playlist, item, &name, (waited_for, limit));
             }
         } else if change == Change::GaveUp {
             applog::event(
@@ -8008,13 +8419,15 @@ impl App {
                      goes on opening it, and its pictures go on screen if they come"
                 ),
             );
-            let text = video_wait::not_started(&name, wait.limit());
-            wait.notice = Some(text.clone());
+            let text = video_wait::not_started(&name, limit);
+            if let Some(wait) = self.video_wait.as_mut() {
+                wait.notice = Some(text.clone());
+            }
             if let Some(running) = self.running.as_mut() {
                 running.home_state.notices.trouble(text);
             }
         } else {
-            let said = if player.problem().is_some() {
+            let said = if problem {
                 format!(
                     "FFmpeg said why {name} can't play {waited} after it was asked for, after the screens stopped \
                      waiting"
@@ -8026,7 +8439,8 @@ impl App {
                 )
             };
             applog::event("video", &said);
-            if let (Some(text), Some(running)) = (wait.notice.take(), self.running.as_mut()) {
+            let told = self.video_wait.as_mut().and_then(|wait| wait.notice.take());
+            if let (Some(text), Some(running)) = (told, self.running.as_mut()) {
                 running.home_state.notices.withdraw(&text);
             }
         }
@@ -8066,7 +8480,8 @@ impl App {
         let change = self.look_at_first_picture();
         // A media playlist playing goes on to its next item from one that never started
         // (`tick_media_cycle`, straight after): the screens go there, not to its still first.
-        let goes_on = change == video_wait::Change::GaveUp && self.cycle_goes_on_from_video(true);
+        let goes_on =
+            change == video_wait::Change::GaveUp && self.playlist_goes_on_from_video(followed::OnLayer::Media, true);
         if kept && !goes_on && (change != video_wait::Change::Nothing || self.video_wait.is_none()) {
             self.refresh_output();
         }
@@ -8147,7 +8562,7 @@ impl App {
                     }
                     Err(problem) => {
                         running.home_state.video_live = None;
-                        self.refuse_video(&item.path, problem);
+                        self.refuse_video(followed::OnLayer::Media, &item.path, problem);
                     }
                 }
                 return Some(Instant::now() + Duration::from_millis(100));
@@ -8161,7 +8576,7 @@ impl App {
             // it is opened.
             let path = self.show.media().iter().find(|item| item.id == id).map(|item| item.path.clone());
             if let Some(path) = path {
-                self.refuse_video(&path, problem);
+                self.refuse_video(followed::OnLayer::Media, &path, problem);
             }
             return None;
         }
@@ -9144,6 +9559,14 @@ impl App {
                 log_command(&args, from.as_deref(), reply.ok);
                 send(reply);
             });
+        } else if let Some(due) =
+            self.bringing.reply_due.take().filter(|due| reply.ok && (from.is_none() || due.page_waits))
+        {
+            let (args, from) = (args.to_vec(), from.map(str::to_owned));
+            self.bringing.hold(due, stated, move |reply: control::Reply| {
+                log_command(&args, from.as_deref(), reply.ok);
+                send(reply);
+            });
         } else if let Some(adding) = self.adding_reply_due.take() {
             let (args, from) = (args.to_vec(), from.map(str::to_owned));
             self.hold_media_add(adding, reply, stated, move |reply: control::Reply| {
@@ -9405,7 +9828,7 @@ impl App {
         let state = &mut running.home_state;
         let service::Item::Passage(saved) = state.services.front().items.get(item)?.clone() else { return None };
         if !open_it {
-            let (slot, count) = item_place_for_a_command(&mut self.show, state, &saved)?;
+            let (slot, count) = self.show.beside_songs(|show| item_place_for_a_command(show, state, &saved))?;
             return Some(sp_engine::SlideRef { presentation: slot, slide: if last { count - 1 } else { 0 } });
         }
         state.bible.open_saved(&saved, live, home::SlidesOf::Passage);
@@ -9416,7 +9839,7 @@ impl App {
             return None;
         }
         let asked = state.bible.asked_slides(slot);
-        place_passage(&mut self.show, slot, passage, asked);
+        self.show.beside_songs(|show| place_passage(show, slot, passage, asked));
         Some(sp_engine::SlideRef { presentation: slot, slide: if last { count - 1 } else { 0 } })
     }
 
@@ -9461,6 +9884,7 @@ impl App {
         // Whether the screens still keep what they showed for the video's first picture.
         self.look_at_first_picture();
         self.sync_slide_video();
+        self.sync_announcement_video();
         self.sync_web_pages();
         // VoxLive's live page just gone on the screens and not drawn yet (it is opened anew
         // each time it goes on them): the screens keep the slide they showed until it has, or
@@ -9974,8 +10398,17 @@ impl App {
         let route = file_drop::route(files, target);
         // Pictures first and songs last, so that what is said about the songs stays in sight.
         let mut media_to = route.media_playlist;
-        for path in &route.media {
-            self.add_dropped_media(path, &mut media_to);
+        if self.running.as_ref().is_some_and(|running| running.home_state.editing.is_some()) {
+            for path in &route.media {
+                applog::event("editor", &format!("dropped {} on the slide", path.display()));
+            }
+            if !route.media.is_empty() {
+                self.bring_to_the_editor(route.media.clone(), None);
+            }
+        } else {
+            for path in &route.media {
+                self.add_dropped_media(path, &mut media_to);
+            }
         }
         for path in &route.bibles {
             self.install_bible(path);
@@ -9985,7 +10418,7 @@ impl App {
         }
         if !route.slides.is_empty() {
             let to = self.songs_to(route.slides_to.as_ref());
-            self.import_songs_to(&route.slides, &to);
+            self.import_songs_to(&route.slides, &to, |_, _| {});
         }
         if !route.songs.is_empty() {
             let mut to = self.songs_to(route.songs_to.as_ref());
@@ -9996,7 +10429,7 @@ impl App {
             {
                 to.dropped = Some(running.home_state.dropped_songs.start());
             }
-            self.import_songs_to(&route.songs, &to);
+            self.import_songs_to(&route.songs, &to, |_, _| {});
         }
     }
 
@@ -10017,25 +10450,11 @@ impl App {
         }
     }
 
-    /// A picture or video dropped on the window: in the editor (a song's or a theme's), onto the
-    /// slide or the layout, as Media… puts it there; else into the media bin, and into the
-    /// playlist it was dropped on (`to`: the playlist, and the item it goes after, moved on past
-    /// it for the next).
+    /// A picture or video dropped on the window goes into the media bin, and into the playlist it
+    /// was dropped on (`to`: the playlist, and the item it goes after, moved on past it for the
+    /// next). In the editor (a song's or a theme's) it goes onto the slide or the layout instead,
+    /// as Media… puts it there ([`App::bring_to_the_editor`]).
     fn add_dropped_media(&mut self, path: &std::path::Path, to: &mut Option<(usize, Option<usize>)>) {
-        if let Some(running) = self.running.as_mut()
-            && running.home_state.editing.is_some()
-        {
-            let state = &mut running.home_state;
-            match images::import(path) {
-                Ok(imported) => {
-                    applog::event("editor", &format!("dropped {} on the slide", path.display()));
-                    state.picture_to_add.push(imported);
-                }
-                Err(problem) => state.notices.trouble(problem),
-            }
-            running.home_window.request_redraw();
-            return;
-        }
         if self.add_media_file(path).is_err() {
             return;
         }
@@ -10263,6 +10682,12 @@ impl App {
             }
             self.show.add_media(item);
             self.added_by_hand.insert(id);
+            // A file sent from a page that is new to the bin is in no playlist yet: one that names it means
+            // a deleted file of the same name, left there by an earlier build. (One a followed folder lists
+            // was only waiting to come back.)
+            if media::sent_here(path) && !self.listed_by_a_folder(path) {
+                self.leave_media_playlists(&[path.to_owned()]);
+            }
             applog::event("media", &format!("added {} (its picture is read on a reader)", path.display()));
             if let Some(running) = self.running.as_mut() {
                 running.home_state.drop_hover = false;
@@ -10332,40 +10757,33 @@ impl App {
         waiting.then_some(id)
     }
 
-    /// Files added by hand that couldn't be read leave the playlists they were put in while they
-    /// were being read: they were never let into the bin.
-    fn turn_away_from_playlists(&mut self, turned_away: &[(Uuid, std::path::PathBuf)]) {
+    /// Files added by hand that couldn't be read leave the playlists of the service they were put in while
+    /// they were being read: they were never let into the bin. (They leave the media playlists as they
+    /// leave the bin: see `delete_from_bin`.)
+    fn turn_away_from_playlists(&mut self, turned_away: &[Uuid]) {
+        // What was just deleted goes in the history first, to forget them too.
+        self.keep_removed();
         let Some(running) = self.running.as_mut() else { return };
-        let state = &mut running.home_state;
-        for (id, path) in turned_away {
-            for playlist in &mut state.media_playlists {
-                if playlist.folder.is_none() && playlist.has(path) {
-                    playlist.toggle(path);
-                }
-            }
-            for at in 0..state.services.list.len() {
-                let places: Vec<usize> = (state.services.list[at].items.iter().enumerate())
-                    .filter(|(_, item)| matches!(item, service::Item::Media { id: media, .. } if media == id))
-                    .map(|(place, _)| place)
-                    .collect();
-                if !places.is_empty() {
-                    state.services.remove_items(at, &places);
-                    if at == state.services.current {
-                        state.item_picks = home::ItemPicks::default();
-                        state.items_moved(|place| service::place_after_taking_out(place, &places));
-                    }
-                }
-            }
-        }
-        self.save_media_list();
+        turn_away(&mut running.home_state, &mut self.history, turned_away);
     }
 
-    /// Which of these are files added by hand that couldn't be read, with where each is. Their
+    /// Whether an item's video is on the Media or Announcements layer and has given pictures: whatever is
+    /// found out about its file, it can be played.
+    fn video_plays(&self, id: Uuid) -> bool {
+        let live = self.show.live_media().and_then(|index| self.show.media().get(index));
+        live.is_some_and(|item| item.id == id) && self.layer_shows_video(followed::OnLayer::Media, id)
+            || self.layer_shows_video(followed::OnLayer::Announcements, id)
+    }
+
+    /// Which of these are files added by hand that couldn't be read. Their
     /// reasons are kept for the replies waiting for them (`answer_adding`).
-    fn turned_away(&mut self, arrived: &[bin_pictures::Arrived]) -> Vec<(Uuid, std::path::PathBuf)> {
+    fn turned_away(&mut self, arrived: &[bin_pictures::Arrived]) -> Vec<Uuid> {
         let mut turned_away = Vec::new();
         for arrived in arrived {
             let bin_pictures::Arrived::Refused(id, problem, gone) = arrived else { continue };
+            if self.video_plays(*id) {
+                continue;
+            }
             // (One the bin had that there was no memory for just then is still being read, for a reply.)
             if self.added_by_hand.contains(id) || self.bin_pictures.short(*id).is_none() {
                 for held in &mut self.held_adding {
@@ -10379,7 +10797,7 @@ impl App {
                 // (Not one a page sent, which is refused: see `take_media_read`.)
                 && (*gone || !media::is_video(&item.path) || self.upload_waits(*id))
             {
-                turned_away.push((*id, item.path.clone()));
+                turned_away.push(*id);
             }
         }
         turned_away
@@ -10396,7 +10814,6 @@ impl App {
         }
         let live = self.show.live_media().and_then(|index| self.show.media().get(index)).map(|item| item.id);
         let (mut refresh, mut preview, mut added) = (false, false, false);
-        // (Out of the playlists first: a file a page sent goes only once nothing uses it.)
         let turned_away = self.turned_away(&arrived);
         if !turned_away.is_empty() {
             self.turn_away_from_playlists(&turned_away);
@@ -10469,11 +10886,8 @@ impl App {
                         applog::event("media", "an item missing from the bin's files is back");
                     }
                     // Read anew, it may be another file than the one that failed as it played.
-                    if let Some(running) = self.running.as_mut()
-                        && let Some(item) = self.show.media().iter().find(|item| item.id == id)
-                    {
-                        refresh |= running.home_state.files.forget_failure(&item.path);
-                    }
+                    let path = self.show.media().iter().find(|item| item.id == id).map(|item| item.path.clone());
+                    refresh |= path.is_some_and(|path| self.let_failure_go(&path));
                     // The screens take a new small copy only while it stands in for the full one.
                     if live == Some(id) {
                         refresh |= !self.bin_pictures.screens_have_full();
@@ -10483,6 +10897,14 @@ impl App {
                 }
                 // A video's tile shows its length.
                 Arrived::Length(id, length) => self.note_media_length(id, length),
+                // Its still couldn't be read, or its file is gone, while it plays: it plays on, and so does
+                // its media playlist. It isn't marked, which would take it out of the round, and one a page
+                // sent keeps its file: the page is told it was added, as it can be played.
+                Arrived::Refused(id, ..) if self.video_plays(id) => {
+                    self.added_by_hand.remove(&id);
+                    self.upload_read(id, None);
+                    applog::event("media", "the still of a video on the screens couldn't be read: it plays on");
+                }
                 // (The reader logged why it was refused.)
                 Arrived::Refused(id, problem, gone) => {
                     let never_read = self.bin_pictures.small(id).is_none();
@@ -10534,6 +10956,15 @@ impl App {
                             && let Some(item) = self.show.media().get(index)
                         {
                             self.unread_with_songs.push(item.name.clone());
+                        }
+                        // A video its check has played can be shown without its still: it stays up, and
+                        // its media playlist goes on.
+                        let shows = self.running.as_ref().is_some_and(|running| {
+                            let item = self.show.media().get(index);
+                            item.is_some_and(|item| running.home_state.files.unavailable(&item.path).is_none())
+                        });
+                        if shows {
+                            continue;
                         }
                         // On screen already (asked for before its file was found to be missing,
                         // at the start): taken off, as the item leaving the bin took it off. Another
@@ -10612,9 +11043,10 @@ impl App {
     }
 
     /// Whether a slide of the library, the slide being edited, a theme, a prop or a stage layout
-    /// shows this file as an object of its own.
+    /// shows this file as an object of its own, or Undo, Redo or Paste can bring back one that does. (These
+    /// go with the app: a file kept for them alone is named by the next start's log, `say_left_uploads`.)
     pub(crate) fn placed_somewhere(&self, path: &std::path::Path) -> bool {
-        let on = |slide: &Slide| slide.objects.iter().any(|object| images::shows_file(object, path));
+        let on = |slide: &Slide| images::on_slide(slide, path);
         // Themes, layouts and props are few: looked for in all they keep, a theme's versions too.
         // Compared as they are written, with the path as it is in JSON.
         let written = serde_json::to_string(&path.to_string_lossy()).unwrap_or_default();
@@ -10623,31 +11055,44 @@ impl App {
             || kept(serde_json::to_string(&self.themes))
             || self.running.as_ref().is_some_and(|running| {
                 let state = &running.home_state;
-                state.editing.as_ref().is_some_and(|draft| on(&draft.slide))
+                state.editing.as_ref().is_some_and(|draft| on(&draft.slide) || draft.steps_show_file(path))
                     || state.props.iter().any(|prop| on(&prop.slide))
                     || kept(serde_json::to_string(&state.stage_layouts))
+                    || state.copied_shows_file(path)
             })
+            || self.history.shows_file(path)
+            || self.pending_removed().iter().any(|step| step.shows_file(path))
     }
 
     /// Deletes items of the media bin by their places, and keeps the bin's list. A picture or
     /// video sent from a page is the bin's own (`media::UPLOADS`): its file goes with it, so a box
     /// run from a phone doesn't fill up. Both ways a tile goes come here: deleted by a person,
-    /// and added by hand but unreadable. True when that took media off the screens.
+    /// and added by hand but unreadable. Nothing puts an item back, so its file leaves the media playlists
+    /// arranged by hand too: another of the same name, sent later, isn't in them until somebody puts it
+    /// there. Not one a followed folder still lists, which comes back at the next look.
+    /// True when that took media off the screens.
     fn delete_from_bin(&mut self, mut items: Vec<usize>) -> bool {
         // From the last to the first, so each place still names the same item.
         items.sort_unstable();
         items.dedup();
         let mut media_changed = false;
-        let mut files = Vec::new();
+        let (mut files, mut gone) = (Vec::new(), Vec::new());
         for index in items.into_iter().rev() {
             if let Some(item) = self.show.media().get(index) {
                 applog::event("media", &format!("deleted {} from the bin", item.path.display()));
-                if !self.followed_items.contains(&item.id) {
+                let brought = self.followed_items.contains(&item.id);
+                if !brought {
                     files.push(item.path.clone());
+                }
+                // (A sent file added by hand goes with its item, so no folder brings it back.)
+                let comes_back = self.listed_by_a_folder(&item.path) && (brought || !media::sent_here(&item.path));
+                if !comes_back {
+                    gone.push(item.path.clone());
                 }
             }
             media_changed |= self.remove_bin_item(index);
         }
+        self.leave_media_playlists(&gone);
         self.save_media_list();
         for path in files {
             self.delete_sent_file(&path);
@@ -10655,22 +11100,82 @@ impl App {
         media_changed
     }
 
+    /// Files whose items are deleted from the bin for good leave the media playlists arranged by hand, and
+    /// the steps of Undo and Redo that would put them back there.
+    fn leave_media_playlists(&mut self, gone: &[PathBuf]) {
+        self.keep_removed();
+        let Some(running) = self.running.as_mut() else { return };
+        for file in gone {
+            let places = media::leave_playlists(&mut running.home_state.media_playlists, file);
+            self.history.forget_media(file, &places);
+        }
+    }
+
     /// Deletes a file sent from a page that nothing shows any more. Not while a bin item still
     /// does, nor while a slide does (a video placed on one is named where it is), nor while it
     /// waits for FFmpeg to be added, and never through a link. A file anywhere else stays.
-    pub(crate) fn delete_sent_file(&self, path: &std::path::Path) {
-        if !media::uploads_folder().is_some_and(|folder| media::is_sent(path, &folder))
+    /// One that can't be deleted yet is tried again for a while, and once as the app quits. If the
+    /// app ends before, the file stays, and the next start's log names it (`say_left_uploads`).
+    pub(crate) fn delete_sent_file(&mut self, path: &std::path::Path) {
+        self.sent_to_delete.retain(|file| file.path != path);
+        let Some(then) = file_then(path) else { return };
+        if let Err(e) = self.try_delete_sent_file(path, then) {
+            applog::event("media", &format!("could not delete {} yet: {e}", path.display()));
+            let wait = Duration::from_secs(1);
+            self.sent_to_delete.push(SentFile { path: path.to_owned(), then, next: Instant::now() + wait, wait });
+        }
+    }
+
+    /// Whether this file is one of those tried again.
+    pub(crate) fn deletes_later(&self, path: &std::path::Path) -> bool {
+        self.sent_to_delete.iter().any(|file| file.path == path)
+    }
+
+    /// Tries again to delete the files sent from a page that couldn't be deleted as their items left the
+    /// bin: after 1, 2, 4, 8, 16 and 32 seconds, a minute in all, as each try may look through the whole
+    /// library on the window's thread. Says when to look again.
+    fn tick_sent_files(&mut self) -> Option<Instant> {
+        const LONGEST: Duration = Duration::from_secs(32);
+        let now = Instant::now();
+        let (due, later): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.sent_to_delete).into_iter().partition(|file| now >= file.next);
+        self.sent_to_delete = later;
+        for mut file in due {
+            let Err(e) = self.try_delete_sent_file(&file.path, file.then) else { continue };
+            if file.wait >= LONGEST {
+                applog::problem("media", &format!("could not delete {}: {e}", file.path.display()));
+                continue;
+            }
+            file.wait *= 2;
+            file.next = now + file.wait;
+            self.sent_to_delete.push(file);
+        }
+        self.sent_to_delete.iter().map(|file| file.next).min()
+    }
+
+    /// The last try, as the app quits, once its players have let their files go.
+    fn delete_sent_files_left(&mut self) {
+        for file in std::mem::take(&mut self.sent_to_delete) {
+            if let Err(e) = self.try_delete_sent_file(&file.path, file.then) {
+                applog::problem("media", &format!("could not delete {}: {e}", file.path.display()));
+            }
+        }
+    }
+
+    /// Fine too when it is to stay, has gone already, or is another file by now, of the same name. (The
+    /// look through the library comes last: it is the long one.)
+    fn try_delete_sent_file(&self, path: &std::path::Path, then: FileThen) -> std::io::Result<()> {
+        if !media::sent_here(path)
             || self.show.media().iter().any(|item| item.path == path)
             || self.waits_for_ffmpeg(path)
+            || file_then(path) != Some(then)
             || self.placed_somewhere(path)
-            || !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
         {
-            return;
+            return Ok(());
         }
-        match std::fs::remove_file(path) {
-            Ok(()) => applog::event("media", &format!("deleted {}, sent from a page", path.display())),
-            Err(e) => applog::problem("media", &format!("could not delete {}: {e}", path.display())),
-        }
+        std::fs::remove_file(path)?;
+        applog::event("media", &format!("deleted {}, sent from a page", path.display()));
+        Ok(())
     }
 
     /// Says in the log, at the start, which files sent from pages nothing uses, and how the
@@ -10698,9 +11203,9 @@ impl App {
     /// bin items by their place (the media playlist playing, the items picked out) along with
     /// it. True when that took media off the screens.
     fn remove_bin_item(&mut self, index: usize) -> bool {
-        let Some((id, path)) = self.show.media().get(index).map(|item| (item.id, item.path.clone())) else {
-            return false;
-        };
+        let Some(item) = self.show.media().get(index).cloned() else { return false };
+        let (id, path) = (item.id, item.path.clone());
+        self.stand_ins_of_gone_item(&item);
         // One waited for on the screens: the wait ends at the next look (`tick_asked_picture`).
         if self.asked_picture().is_some_and(|asked| asked.id == id) {
             for held in &mut self.held_adding {
@@ -10766,6 +11271,7 @@ impl App {
         if let Some(running) = self.running.as_mut() {
             running.home_state.media_playlists_changed = false;
         }
+        self.forget_skipped_gone();
         match self.media_list_save() {
             Ok(save) => {
                 self.writer.write(save);
@@ -10782,13 +11288,6 @@ impl App {
     fn media_list_save(&self) -> Result<writer::Save, String> {
         let playlists = self.running.as_ref().map(|r| r.home_state.media_playlists.clone()).unwrap_or_default();
         media::list_to_save(&media::List::from_bin(self.show.media(), playlists, &self.followed_items))
-    }
-
-    /// Keeps a song as it is now, so the change about to be made to it can be undone.
-    fn remember_for_undo(&mut self, index: usize) {
-        if let Some(song) = self.show.presentations().get(index).cloned() {
-            self.history.remember(index, song);
-        }
     }
 
     /// Undoes the last change made to a song in the Service view, or redoes the last one undone.
@@ -10838,10 +11337,6 @@ impl App {
             self.edit_song = editing;
         }
         let Some(redo) = state.song_undo.take() else { return };
-        // The slide being edited, when it is a song's (a template, a prop or a stage layout is
-        // never followed as one).
-        let followed =
-            (editing.is_some()).then(|| state.editing.as_ref().map(|draft| (draft.at, draft.slide.id))).flatten();
         // The step the editor took: it is the newest of the other list now.
         let taken = if redo { state.edit_steps.last() } else { state.edit_redo.last() }.copied();
         // Something deleted from one of the Edit view's lists: put back (or deleted again),
@@ -10861,15 +11356,8 @@ impl App {
             }
             return;
         }
-        // A change to a song's slides; only a song's slide being edited is followed (a template,
-        // a prop or a stage layout never is).
-        if followed.is_none() {
-            self.undo_show(redo);
-            return;
-        }
+        // A change to a song, its slide being edited following it (`put_song`).
         self.undo_show(redo);
-        // The slide being edited is found again where the change left it.
-        self.follow_edited_slide(followed, followed.map_or(0, |(at, _)| at.slide));
     }
 
     fn pending_removed(&self) -> &[removed::Removed] {
@@ -10912,31 +11400,20 @@ impl App {
         }
     }
 
-    /// A change of a song's slides made from the Edit view goes in its undo order.
-    fn note_song_step(&mut self) {
-        if let Some(running) = self.running.as_mut()
-            && running.home_state.editing.is_some()
-        {
-            running.home_state.edit_steps.push(home::EditStep::Song);
-            running.home_state.edit_redo.clear();
-        }
-    }
-
     fn undo_show(&mut self, redo: bool) {
         // Something deleted, when it was the last change: put back (or deleted again), with no
         // notice, as it is there to see; a notice only says why it couldn't be.
-        if let Some(Err(why)) = self.step_show(redo, false)
+        if let Some(Err(not)) = self.step_show(redo, false)
             && let Some(running) = self.running.as_mut()
         {
-            running.home_state.notices.refuse(why);
+            running.home_state.notices.refuse(not.words());
         }
     }
 
-    /// Takes the next undo (or redo) step of the history: `None` when none was taken, else
-    /// whether it could be (a deletion whose things have changed since can't be put back; the
-    /// step is taken all the same). `by_command`: asked for from outside the window
+    /// Takes the next undo (or redo) step of the history: `None` when there was none, else whether
+    /// it was taken, or why not ([`NotStepped`]). `by_command`: asked for from outside the window
     /// ([`Self::undo_removed`]).
-    fn step_show(&mut self, redo: bool, by_command: bool) -> Option<Result<(), String>> {
+    fn step_show(&mut self, redo: bool, by_command: bool) -> Option<Result<(), NotStepped>> {
         self.keep_removed();
         if self.history.removed_next(redo) {
             let done = self.undo_removed(redo, by_command);
@@ -10951,23 +11428,11 @@ impl App {
             }
             return done.map(|done| done.map(|_| ()));
         }
-        let current = self.history.peek(redo).and_then(|index| self.show.presentations().get(index).cloned())?;
-        let was = current.clone();
-        let (index, song) = self.history.step(redo, current)?;
-        let changes = self.show.replace_presentation_following(index, song);
-        if !self.unsaved.contains(&index) {
-            self.unsaved.push(index);
-        }
-        self.save_unsaved();
-        if let Some(running) = self.running.as_mut() {
-            running.home_state.picks_follow_step(&was, &self.show, index, by_command);
-            running.thumbs.clear_except(&mut running.egui_renderer, |_| false);
-            running.home_window.request_redraw();
-        }
-        if changes.slides {
-            self.refresh_output();
-        }
-        Some(Ok(()))
+        let (index, song) = self.history.peek_song(redo).map(|(index, song)| (index, song.clone()))?;
+        self.show.presentations().get(index)?;
+        let who = if by_command { Who::Command } else { Who::Here };
+        let put = self.put_song(&Change::new(index, song, Kind::Step { redo }), who);
+        Some(put.map(|_| ()).map_err(NotStepped::Waits))
     }
 
     /// Whether an undo (or redo) asked for from outside the window may take this step: refused
@@ -10984,13 +11449,13 @@ impl App {
         &mut self,
         redo: bool,
         by_command: bool,
-    ) -> Option<Result<(removed::Removed, Vec<String>), String>> {
+    ) -> Option<Result<(removed::Removed, Vec<String>), NotStepped>> {
         // The step isn't taken when it would delete what is open in the editor.
         if by_command
             && let Some(next) = self.history.peek_removed(redo)
             && let Err(why) = self.undo_leaves_open(next, redo)
         {
-            return Some(Err(why));
+            return Some(Err(NotStepped::Waits(why)));
         }
         let removed = self.history.step_removed(redo)?;
         // An import whose songs a playlist or library lists now can't be undone; the step is
@@ -10998,7 +11463,7 @@ impl App {
         if let removed::Removed::Import(added) = &removed
             && let Some(why) = self.import_undo_refused(added, redo)
         {
-            return Some(Err(why));
+            return Some(Err(NotStepped::CouldNot(why)));
         }
         let mut stayed = Vec::new();
         if let removed::Removed::Import(added) = &removed {
@@ -11010,7 +11475,7 @@ impl App {
                 .collect();
             // All of them stay: nothing is undone, which is said as any refused step is.
             if matches!(&**added, file_import::Added::AllSongs(all) if !all.is_empty() && all.len() == stayed.len()) {
-                return Some(Err(removed::stayed_words(&stayed)));
+                return Some(Err(NotStepped::CouldNot(removed::stayed_words(&stayed))));
             }
         }
         let done = if removed.in_a_theme() {
@@ -11024,7 +11489,7 @@ impl App {
             let state = &mut self.running.as_mut()?.home_state;
             if by_command { removed.redo_by_command(state, !redo) } else { removed.redo(state, !redo) }
         };
-        Some(if done { Ok((removed, stayed)) } else { Err(removed.changed_since()) })
+        Some(if done { Ok((removed, stayed)) } else { Err(NotStepped::CouldNot(removed.changed_since())) })
     }
 
     /// Turns a song's looping on or off, from its menu.
@@ -11041,34 +11506,15 @@ impl App {
         // Dragging the duration or turning the direction of the song's own transition is one
         // step to undo, not one for each frame of the drag.
         let same_kind = matches!((song.transition, transition), (Some(was), Some(now)) if was.kind == now.kind);
-        if !(same_kind && self.history.peek_own() == Some(index)) {
-            self.history.remember(index, song.clone());
-        }
         let changed = sp_model::Presentation { transition, ..(*song).clone() };
-        self.show.replace_presentation(index, Arc::new(changed));
-        if !self.unsaved.contains(&index) {
-            self.unsaved.push(index);
-        }
-        // Written once the changes pause, not on every frame of a drag.
-        self.unsaved_since = Some(Instant::now());
-        if let Some(running) = self.running.as_ref() {
-            running.home_window.request_redraw();
-        }
+        self.put_own_song(&Change::new(index, changed, Kind::Detail { runs_on: same_kind }));
     }
 
     fn handle_song_loop(&mut self) {
         let Some(index) = self.running.as_mut().and_then(|r| r.home_state.song_loop_request.take()) else { return };
         let Some(song) = self.show.presentations().get(index).cloned() else { return };
         let changed = sp_model::Presentation { loops: !song.loops, ..(*song).clone() };
-        self.history.remember(index, song);
-        self.show.replace_presentation(index, Arc::new(changed));
-        if !self.unsaved.contains(&index) {
-            self.unsaved.push(index);
-        }
-        self.save_unsaved();
-        if self.show.live().is_some_and(|live| live.presentation == index) {
-            self.refresh_output();
-        }
+        self.put_own_song(&Change::new(index, changed, Kind::Order { runs_on: false }));
     }
 
     /// Keeps a song's arrangements as changed in the Service view, and the one it is played in.
@@ -11080,36 +11526,14 @@ impl App {
         };
         let Some(song) = self.show.presentations().get(index).cloned() else { return };
         let changed = sp_model::Presentation { arrangements, arrangement: chosen, ..(*song).clone() };
-        if changed == *song {
-            return;
-        }
         // Typing an arrangement's name is one step to undo, not one for each letter.
         let only_named = |a: &sp_model::Presentation, b: &sp_model::Presentation| {
             a.arrangement == b.arrangement
                 && a.arrangements.len() == b.arrangements.len()
                 && a.arrangements.iter().zip(&b.arrangements).all(|(x, y)| x.id == y.id && x.groups == y.groups)
         };
-        let renaming = only_named(&changed, &song) && self.history.peek_own() == Some(index);
-        if !renaming {
-            self.history.remember(index, song);
-        }
-        let changes = self.show.replace_presentation(index, Arc::new(changed));
-        if !self.unsaved.contains(&index) {
-            self.unsaved.push(index);
-        }
-        // An arrangement's name being typed is written once typing pauses; anything else at once.
-        if renaming {
-            self.unsaved_since = Some(Instant::now());
-        } else {
-            self.save_unsaved();
-        }
-        if let Some(running) = self.running.as_ref() {
-            running.home_window.request_redraw();
-        }
-        // The stage screens show the next slide in the new order.
-        if changes.slides {
-            self.refresh_output();
-        }
+        let runs_on = only_named(&changed, &song);
+        self.put_own_song(&Change::new(index, changed, Kind::Order { runs_on }));
     }
 
     /// Gives a song a theme of its own, or puts it back on the songs theme.
@@ -11118,21 +11542,8 @@ impl App {
             return;
         };
         let Some(song) = self.show.presentations().get(index).cloned() else { return };
-        if song.theme == id {
-            return;
-        }
         let changed = sp_model::Presentation { theme: id, ..(*song).clone() };
-        self.remember_for_undo(index);
-        self.show.edit_presentation(index, Arc::new(changed), false);
-        if !self.unsaved.contains(&index) {
-            self.unsaved.push(index);
-        }
-        self.save_unsaved();
-        if let Some(running) = self.running.as_mut() {
-            running.thumbs.clear_except(&mut running.egui_renderer, |_| false);
-            running.canvas_for = None;
-            running.home_window.request_redraw();
-        }
+        self.put_own_song(&Change::new(index, changed, Kind::Theme));
     }
 
     /// Gives a song the copyright details typed in its Info pop-over.
@@ -11142,12 +11553,7 @@ impl App {
         };
         let Some(song) = self.show.presentations().get(index).cloned() else { return };
         let changed = sp_model::Presentation { copyright: details, ..(*song).clone() };
-        self.history.remember(index, song.clone());
-        self.show.replace_presentation(index, Arc::new(changed));
-        if !self.unsaved.contains(&index) {
-            self.unsaved.push(index);
-        }
-        self.unsaved_since = Some(Instant::now());
+        self.put_own_song(&Change::new(index, changed, Kind::Detail { runs_on: false }));
     }
 
     /// Done in Edit Words: the words typed go in their song. If the song's words were changed some
@@ -11184,22 +11590,7 @@ impl App {
         let mut rebuilt = song.reflowed(text);
         // Words edited as text: the chorus is sung after each verse (`chorus_after.rs`).
         rebuilt.follow_parts_as_text(&home::chorus_after_name());
-        if rebuilt == *song {
-            return;
-        }
-        self.history.remember(index, song.clone());
-        let changes = self.show.edit_presentation(index, Arc::new(rebuilt), false);
-        if !self.unsaved.contains(&index) {
-            self.unsaved.push(index);
-        }
-        self.save_unsaved();
-        if changes.slides {
-            self.refresh_output();
-        }
-        if let Some(running) = self.running.as_mut() {
-            running.thumbs.clear_except(&mut running.egui_renderer, |_| false);
-            running.home_window.request_redraw();
-        }
+        self.put_own_song(&Change::new(index, rebuilt, Kind::EditWords));
     }
 
     /// Puts words typed in Edit Words and never finished with Done in their song, as Done does,
@@ -11230,7 +11621,7 @@ impl App {
         }
         let mut state = self.running.as_mut().map(|running| &mut running.home_state);
         let picked = state.as_ref().map(|state| (state.picked_songs.clone(), state.song_anchor, state.picking));
-        let (at, _) = duplicate_song(&mut self.show, state.as_deref_mut(), words.song, None)?;
+        let (at, _) = self.show.beside_songs(|show| duplicate_song(show, state.as_deref_mut(), words.song, None))?;
         if let (Some(state), Some(picked)) = (state, picked) {
             (state.picked_songs, state.song_anchor, state.picking) = picked;
         }
@@ -11239,7 +11630,7 @@ impl App {
         typed.follow_parts_as_text(&home::chorus_after_name());
         typed.catalog = None;
         let (id, title) = (typed.id, typed.title.clone());
-        self.show.replace_presentation(at, Arc::new(typed));
+        self.put_own_song(&Change::new(at, typed, Kind::Unseen));
         self.sources.push(song_ids::library_path(id));
         self.unsaved.push(at);
         applog::event(
@@ -11255,44 +11646,26 @@ impl App {
     /// Asks for a file to add or replace in the editor, or adds the chosen media bin item.
     fn handle_picture_request(&mut self) {
         let Some(running) = self.running.as_mut() else { return };
-        // What is chosen goes to the theme or slide open now, if it is still open then
-        // (`dialogs`).
-        if std::mem::take(&mut running.home_state.theme_picture_request) {
-            let Some(theme) = dialogs::theme_asked(running.home_state.theme_edit.as_ref()) else { return };
-            let window = dialogs::Files::new(
-                dialogs::Choose::File,
+        if let Some(id) = running.home_state.bin_picture_request.take() {
+            self.add_bin_item_to_the_editor(id);
+        }
+        // What is chosen goes to what is open now, whatever is open then (`placing`).
+        let Some(asked) = self.picture_asked_for() else { return };
+        let (title, filter, endings) = if asked.is_for_a_theme() {
+            (
                 crate::i18n::t("notices.dialog.theme_picture", "Choose a Picture for the Theme"),
+                crate::i18n::t("notices.dialog.filter.pictures", "Pictures"),
+                &media::PICTURES[..],
             )
-            .filter(crate::i18n::t("notices.dialog.filter.pictures", "Pictures"), &media::PICTURES);
-            self.ask(dialogs::For::ThemePicture { theme }, dialogs::Window::Files(window));
-            return;
-        }
-        let state = &mut running.home_state;
-        if let Some(id) = state.bin_picture_request.take()
-            && state.editing.is_some()
-            && let Some(item) = self.show.media().iter().find(|item| item.id == id)
-        {
-            let still = self.bin_pictures.small(id);
-            match images::for_the_editor(item, still, || state.media_refusal(item)) {
-                Ok(picture) => state.picture_to_add.push(picture),
-                Err(problem) => state.notices.trouble(problem),
-            }
-            running.home_window.request_redraw();
-        }
-        let draft = state.editing.as_ref().map(|editing| editing.serial);
-        let replace = state.replace_picture_request.take().filter(|(serial, _)| Some(*serial) == draft);
-        if !std::mem::take(&mut state.picture_request) && replace.is_none() {
-            return;
-        }
-        let window = dialogs::Files::new(
-            dialogs::Choose::File,
-            crate::i18n::t("notices.dialog.picture_or_video", "Choose a Picture or Video"),
-        )
-        .filter(crate::i18n::t("notices.dialog.filter.media", "Pictures and Videos"), &media::PICTURE_ENDINGS);
-        self.ask(
-            dialogs::For::SlidePicture { draft, replace: replace.map(|(_, object)| object) },
-            dialogs::Window::Files(window),
-        );
+        } else {
+            (
+                crate::i18n::t("notices.dialog.picture_or_video", "Choose a Picture or Video"),
+                crate::i18n::t("notices.dialog.filter.media", "Pictures and Videos"),
+                &media::PICTURE_ENDINGS[..],
+            )
+        };
+        let window = dialogs::Files::new(dialogs::Choose::File, title).filter(filter, endings);
+        self.ask(dialogs::For::Picture(asked), dialogs::Window::Files(window));
     }
 
     /// A media playlist follows a folder (or none): its files come and go with the folder's.
@@ -11314,7 +11687,7 @@ impl App {
         match request {
             // A refusal is said in the window.
             MediaRequest::PlayPlaylist(Some(id)) => drop(self.play_media_playlist(id)),
-            MediaRequest::PlayPlaylist(None) => self.stop_media_playlist(),
+            MediaRequest::PlayPlaylist(None) => self.stop_media_playlist_as_asked(),
             MediaRequest::WatchFolder(id, true) => {
                 let window = dialogs::Files::new(
                     dialogs::Choose::Folder,
@@ -11411,7 +11784,7 @@ impl App {
                 self.ask(dialogs::For::LocateMedia { item: id }, dialogs::Window::Files(window));
             }
             MediaRequest::AddSamples => {
-                if let Err(problem) = self.add_sample_backgrounds()
+                if let Err(problem) = self.add_sample_backgrounds(|_, _, _| {})
                     && let Some(running) = self.running.as_mut()
                 {
                     running.home_state.notices.refuse(problem);
@@ -11473,37 +11846,35 @@ impl App {
     /// moment later (see `save_unsaved`). The output is left alone unless Live Edit is on, so
     /// editing never changes what the audience sees by surprise.
     fn apply_edit(&mut self, at: sp_engine::SlideRef, slide: Slide) {
-        let Some(song) = self.show.presentations().get(at.presentation).cloned() else {
+        let Some(song) = self.show.presentations().get(at.presentation) else { return };
+        // By its id: its song may have changed since it was drawn.
+        let Some(place) = song.place_of_slide(slide.id, at.slide) else {
+            applog::event("editor", "a change to a slide its song no longer has was let go");
             return;
         };
-        let slide_id = slide.id;
-        let Some(edited) = song.with_slide(at.slide, slide) else {
-            return;
-        };
-        // A change made in the Service view can be undone there. The Edit view keeps its own steps;
-        // the Service view's steps for the song from before it opened are dropped, so they can't
-        // undo its edits. Its own changes of the song's slides (moves, pastes) are kept.
-        if self.running.as_ref().is_some_and(|r| r.home_state.editing.is_none()) {
-            self.remember_for_undo(at.presentation);
-        } else {
-            self.history.forget_before(at.presentation, self.edit_mark);
-        }
-        let live_edit = self.running.as_ref().is_some_and(|running| running.home_state.live_edit);
-        let changes = self.show.edit_presentation(at.presentation, Arc::new(edited), live_edit);
-        if !self.unsaved.contains(&at.presentation) {
-            self.unsaved.push(at.presentation);
-        }
-        self.unsaved_since = Some(Instant::now());
-        if let Some(running) = self.running.as_mut() {
-            running.thumbs.forget(slide_id);
-            running.home_window.request_redraw();
-        }
-        if changes.slides {
-            self.refresh_output();
-        }
+        let Some(edited) = song.with_slide(place, slide) else { return };
         // The song is written once the changes pause for a second (not on every letter typed
         // or every frame of a drag, each a whole file written on this thread), on leaving the
         // Edit view, and on quitting.
+        self.put_own_song(&Change::new(at.presentation, edited, Kind::Slide));
+    }
+
+    /// Makes a change that a command asked for a while ago, as whoever sent it made it: for the
+    /// history, which lets each undo their own.
+    pub(crate) fn changed_by<T>(&mut self, by: By, change: impl FnOnce(&mut App) -> T) -> T {
+        self.keep_removed();
+        let now = std::mem::replace(&mut self.history.by, by);
+        let done = change(self);
+        self.keep_removed();
+        self.history.by = now;
+        done
+    }
+
+    /// Puts the editor's last change in its song, if it isn't there yet.
+    pub(crate) fn take_pending_edit(&mut self) {
+        if let Some((at, slide)) = self.running.as_mut().and_then(|r| r.home_state.pending_edit.take()) {
+            self.apply_edit(at, slide);
+        }
     }
 
     /// Writes every song and theme changed to its file (by way of the library's writer, which
@@ -11996,10 +12367,14 @@ impl App {
         if look == "refuse" {
             let Ok(mut last) = LAST_REFUSAL.lock() else { return };
             let due = frames >= 5 && last.is_none_or(|at| at.elapsed() >= Duration::from_secs(2));
-            if due && let Some(running) = self.running.as_mut() {
+            let Some(running) = self.running.as_mut() else { return };
+            if due {
                 *last = Some(Instant::now());
                 running.home_state.notices.refuse("Press Enter to put the picked verse on screen.");
                 running.home_window.request_redraw();
+            }
+            if let Some(again) = last.map(|at| at + Duration::from_secs(2)) {
+                repaints::wake_at(&mut running.next_repaint, again, repaints::Timer::Toolkit);
             }
             return;
         }
@@ -12187,19 +12562,14 @@ impl App {
 
     /// Puts a version of a song from its file (`file`) in place of the app's: what was not saved
     /// goes, as does its undo history. The editor open on it and the slides picked out stay on the
-    /// same slides ([`home::HomeState::song_read_again`]). A version that is just what the app has
+    /// same slides ([`Kind::File`]). A version that is just what the app has
     /// changes nothing there, and the undo history stays. Returns its title.
     fn take_version(&mut self, index: usize, song: Arc<sp_model::Presentation>, file: PathBuf) -> String {
         let key = song_ids::key_for(Some(&file), song.id, &song.title);
         let title = song.title.clone();
         let had = self.show.presentations().get(index).cloned();
-        let changes = self.show.replace_presentation_following(index, song);
+        self.put_own_song(&Change::new(index, song, Kind::File));
         self.sources[index] = Some(file);
-        // (`None` when it is as the app had it.)
-        let was = had.as_ref().filter(|had| self.show.presentations().get(index) != Some(*had));
-        if was.is_some() {
-            self.history.forget(index);
-        }
         self.unsaved.retain(|at| *at != index);
         self.held_songs.retain(|at| *at != index);
         if let Some(running) = self.running.as_mut() {
@@ -12215,13 +12585,7 @@ impl App {
             if let Some(song) = self.show.presentations().get(index) {
                 state.words_follow(index, || sp_model::to_song_text(song));
             }
-            if let Some(was) = was {
-                state.song_read_again(was, &self.show, index);
-            }
             running.home_window.request_redraw();
-        }
-        if changes.slides {
-            self.refresh_output();
         }
         title
     }
@@ -12411,28 +12775,19 @@ impl App {
         let mut changed = false;
         let mut on_screen = None;
         for version in versions {
-            let index = match version.replace(&mut self.show, &state.removed_songs) {
-                Ok(index) => index,
-                Err(load::WrittenBlocked::Changed) => {
-                    changed = true;
-                    continue;
+            let removed = self.running.as_ref().map_or(&[][..], |running| running.home_state.removed_songs.as_slice());
+            match version.place(&self.show, removed) {
+                Ok((index, song)) => {
+                    self.put_own_song(&Change::new(index, song, Kind::Imported));
+                    replaced += 1;
                 }
-                Err(load::WrittenBlocked::OnScreen(version)) => {
-                    on_screen = Some(version);
-                    continue;
-                }
-            };
-            self.unsaved.push(index);
-            state.picked_slides.retain(|at| at.presentation != index);
-            if state.editing.as_ref().is_some_and(|draft| draft.at.presentation == index) {
-                state.editing = None;
-                state.edit_steps.clear();
-                state.edit_redo.clear();
+                Err(load::WrittenBlocked::Changed) => changed = true,
+                Err(load::WrittenBlocked::OnScreen(version)) => on_screen = Some(version),
             }
-            replaced += 1;
         }
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
         if replaced > 0 {
-            running.thumbs.clear_except(&mut running.egui_renderer, |_| false);
             state.notices.info(crate::i18n::tf(
                 "notices.import.read_as_written",
                 "Imported as written: {count}",
@@ -12449,9 +12804,6 @@ impl App {
             state.notices.retry_as_written(version);
         }
         running.home_window.request_redraw();
-        if replaced > 0 {
-            self.save_unsaved();
-        }
     }
 
     /// On quitting: the changes held back because their files changed outside the app are
@@ -12667,15 +13019,10 @@ impl App {
         ))
     }
 
-    /// Writes a planned pack: at once when it holds no videos, else on a thread of its own (the
-    /// window says when it is done). Returns what was done, or is being done.
-    fn write_pack(&mut self, export: pack::Export, to: PathBuf) -> Result<String, String> {
-        if export.videos.is_empty() {
-            let said = export.write(&to)?;
-            applog::event("pack", &said);
-            return Ok(said);
-        }
-        let size = pack::size_words(export.video_bytes());
+    /// Writes a planned pack on a thread of its own; the window says when it is done. Returns
+    /// what is being done.
+    fn write_pack(&mut self, export: pack::Export, to: PathBuf) -> String {
+        let size = (!export.videos.is_empty()).then(|| pack::size_words(export.video_bytes()));
         let (tx, waker) = (self.pack_tx.clone(), self.waker.clone());
         let name = to.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let job = self.start_job();
@@ -12685,11 +13032,18 @@ impl App {
                 let _ = waker.send_event(AppEvent::PackDone);
             }
         });
-        Ok(crate::i18n::tf(
-            "notices.pack.writing",
-            "Writing {name}, with its videos ({size}); the window says when it is done.",
-            &[("name", &name), ("size", &size)],
-        ))
+        match size {
+            Some(size) => crate::i18n::tf(
+                "notices.pack.writing",
+                "Writing {name}, with its videos ({size}); the window says when it is done.",
+                &[("name", &name), ("size", &size)],
+            ),
+            None => crate::i18n::tf(
+                "notices.pack.writing_songs",
+                "Writing {name}; the window says when it is done.",
+                &[("name", &name)],
+            ),
+        }
     }
 
     /// Makes a song pack from the window: asks whether to put the videos in (with their size)
@@ -12746,16 +13100,9 @@ impl App {
         self.ask(dialogs::For::ExportVideos { export: Box::new(export), file }, dialogs::Window::Question(question));
     }
 
-    /// Opens a song pack: at once when it is small (and returns what came in), else on a thread
-    /// of its own (and returns that it is under way). `same` says what to do with songs the
+    /// Opens a song pack on a thread of its own, and returns that it is under way. `same` says what to do with songs the
     /// library has already; `None` asks. Songs go into `library`, if one is named.
-    fn open_pack(
-        &mut self,
-        path: PathBuf,
-        same: Option<pack::Same>,
-        library: Option<Uuid>,
-        now: bool,
-    ) -> pack_keep::Step {
+    fn open_pack(&mut self, path: PathBuf, same: Option<pack::Same>, library: Option<Uuid>) -> pack_keep::Step {
         use pack_keep::Step::Done;
         let Some(dir) = bible_store::data_dir() else {
             return Done(Err(
@@ -12763,35 +13110,22 @@ impl App {
             ));
         };
         let staging = dir.join(format!(".opening-pack-{}", Uuid::new_v4()));
-        let small = std::fs::metadata(&path).is_ok_and(|meta| meta.len() <= PACK_READ_AT_ONCE);
-        if now || small || self.running.is_none() {
-            return match pack::open(&path, &staging) {
-                // Some of its songs are here already: the window asks what to do with them, and
-                // the songs come in with the answer.
-                Ok(opened) if let Some(already) = self.pack_songs_to_ask(&opened, same) => {
-                    let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                    self.ask_pack_same(opened, library, None, already);
-                    Done(Ok(crate::i18n::tf(
-                        "notices.pack.opening",
-                        "Opening {name}; the window says when its songs are in.",
-                        &[("name", &name)],
-                    )))
-                }
-                Ok(opened) => {
-                    let step = self.bring_in_pack(opened, same, library, None);
-                    let (Done(Ok(said) | Err(said)) | pack_keep::Step::Copying(said)) = &step;
-                    applog::event("pack", said);
-                    step
-                }
-                Err(problem) => {
-                    let _ = std::fs::remove_dir_all(&staging);
-                    applog::event("pack", &problem);
-                    Done(Err(problem))
-                }
+        let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        // With no window yet, there is nothing to keep going.
+        if self.running.is_none() {
+            let opened = pack::open(&path, &staging).inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(&staging);
+            });
+            let step = match opened {
+                Ok(opened) => self.bring_in_pack(opened, same, library, None),
+                Err(problem) => Done(Err(problem)),
             };
+            if let Done(Ok(said) | Err(said)) = &step {
+                applog::event("pack", said);
+            }
+            return step;
         }
         let (tx, waker) = (self.pack_tx.clone(), self.waker.clone());
-        let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let job = self.start_job();
         std::thread::spawn(move || {
             let result = pack::open(&path, &staging);
@@ -12856,16 +13190,7 @@ impl App {
     /// Finishes the song packs written or read on threads of their own since the last look.
     fn finish_packs(&mut self) {
         while let Ok(done) = self.pack_rx.try_recv() {
-            // A bundle's songs are said as any import's are (`say_imported`), once.
-            let mut said_already = false;
             let (job, result) = match done {
-                PackJob::Import { key, result } => {
-                    if let Some(entry) = self.file_imports.iter_mut().find_map(|batch| batch.pending(&key)) {
-                        *entry = file_import::Entry::Bundle(result);
-                    }
-                    self.finish_file_imports();
-                    continue;
-                }
                 PackJob::Wrote { job, result } => (job, result),
                 PackJob::Opened { job, result, same, library } => match *result {
                     // Some of its songs are here already: the job ends with the answer.
@@ -12881,45 +13206,21 @@ impl App {
                 },
                 PackJob::Kept(waiting) => {
                     if let Some((job, result)) = self.pack_songs_copied(*waiting) {
-                        self.pack_finished(job, result, false);
+                        self.pack_finished(job, result);
                     }
                     continue;
                 }
-                PackJob::Bundle { job, result, path, to, library } => match *result {
-                    Ok(opened) => {
-                        let mut done = Imported::default();
-                        self.start_copying();
-                        self.take_songs(vec![SongRead::Bundle { opened, path, library }], &to, &mut done);
-                        let said = self.say_imported(&done);
-                        said_already = true;
-                        (job, if done.landed.is_empty() { Err(said) } else { Ok(said) })
-                    }
-                    Err(refused) => {
-                        // The window is told the sentence; the log also why, as an import's
-                        // line says it.
-                        let kind =
-                            applog::file_kind::with_cause(applog::file_kind::of(&path), refused.cause.as_deref());
-                        let logged = applog::file_kind::noted(&refused.said, kind.as_deref());
-                        applog::event("songs", &format!("not imported: {logged}"));
-                        (job, Err(refused.said))
-                    }
-                },
             };
-            self.pack_finished(Some(job), result, said_already);
+            self.pack_finished(Some(job), result);
         }
     }
 
-    /// Says how a song pack's job went: in the log, to `job N`, and (unless it has been said)
-    /// in the window.
-    fn pack_finished(&mut self, job: Option<u64>, result: Result<String, String>, said_already: bool) {
+    /// Says how a song pack's job went: in the log, to `job N`, and in the window.
+    fn pack_finished(&mut self, job: Option<u64>, result: Result<String, String>) {
         applog::event("pack", result.as_ref().unwrap_or_else(|problem| problem));
-        if let Some((_, kept)) = job.and_then(|job| self.jobs.iter_mut().find(|(have, _)| *have == job)) {
-            *kept = Some(result.clone());
-        }
+        self.finish_job(job, result.clone());
         if let Some(running) = self.running.as_mut() {
-            if !said_already {
-                running.home_state.notices.outcome(result);
-            }
+            running.home_state.notices.outcome(result);
             running.home_window.request_redraw();
         }
     }
@@ -12972,7 +13273,7 @@ impl App {
             }
             // Read by the bin's readers, as for one added by hand. A video that can't be played here
             // comes in all the same, marked, and is told of.
-            if !media::is_video(&path) && !media::picture_opens_here(&path) {
+            if !media::is_video(&path) && !brought.picture_opens(&path) {
                 return None;
             }
             let mut name = entry.name.clone();
@@ -13002,6 +13303,7 @@ impl App {
         same: Option<pack::Same>,
         library: Option<Uuid>,
         kept: &pack_keep::Kept,
+        mut brought: pack::Brought,
     ) -> Result<String, String> {
         let Some(dir) = bible_store::data_dir() else {
             return Err(crate::i18n::t("notices.no_library_folder", "Could not find the library folder.").to_owned());
@@ -13053,7 +13355,6 @@ impl App {
         let macros: Vec<Uuid> =
             self.running.as_ref().map_or_else(Vec::new, |r| r.home_state.macros.iter().map(|m| m.id).collect());
         let mut media_seen = PackMedia::default();
-        let mut brought = pack::Brought::default();
         let mut themes_in: HashMap<Uuid, Uuid> = HashMap::new();
         let mut new_themes = 0;
         let mut lost_actions = 0;
@@ -13175,8 +13476,7 @@ impl App {
                         }
                     }
                     None => {
-                        self.show.replace_presentation(index, Arc::new(song));
-                        self.unsaved.push(index);
+                        self.put_own_song(&Change::new(index, song, Kind::Imported));
                         replaced.push(title);
                     }
                 },
@@ -13442,13 +13742,9 @@ impl App {
             && let Some(song) = self.show.presentations().get(index)
         {
             let renamed = sp_model::Presentation { title, ..(**song).clone() };
-            self.history.remember(index, song.clone());
-            self.show.replace_presentation(index, Arc::new(renamed));
-            if !self.unsaved.contains(&index) {
-                self.unsaved.push(index);
-            }
-            self.unsaved_since = Some(Instant::now());
+            self.put_own_song(&Change::new(index, renamed, Kind::Detail { runs_on: false }));
         }
+        let Some(running) = self.running.as_mut() else { return };
         // A group renamed in the editor: its name changes, and its colour with it.
         if let Some((index, group, name)) = running.home_state.pending_group_name.take()
             && let Some(song) = self.show.presentations().get(index)
@@ -13459,33 +13755,21 @@ impl App {
             renamed.groups[group].name = name;
             // The arrangement that sings the chorus after each verse follows the new name.
             renamed.follow_parts_from(song);
-            let ids: Vec<Uuid> = renamed.groups[group].slides.iter().map(|slide| slide.id).collect();
-            self.history.forget(index);
-            self.show.replace_presentation(index, Arc::new(renamed));
-            if !self.unsaved.contains(&index) {
-                self.unsaved.push(index);
-            }
-            self.unsaved_since = Some(Instant::now());
-            for id in ids {
-                running.thumbs.forget(id);
-            }
-            running.home_window.request_redraw();
+            self.put_own_song(&Change::new(index, renamed, Kind::Group));
         }
+        let Some(running) = self.running.as_mut() else { return };
         // A slide added at the end of a song in the editor: it is made, and opened to edit.
         if let Some(index) = running.home_state.add_slide.take()
             && let Some(song) = self.show.presentations().get(index)
         {
             let (longer, slide) = song.with_slide_added();
-            self.history.forget(index);
-            self.show.replace_presentation(index, Arc::new(longer));
-            if !self.unsaved.contains(&index) {
-                self.unsaved.push(index);
+            self.put_own_song(&Change::new(index, longer, Kind::Slides));
+            if let Some(running) = self.running.as_mut() {
+                let at = sp_engine::SlideRef { presentation: index, slide };
+                running.home_state.editing = EditDraft::of(&self.show, at);
             }
-            self.unsaved_since = Some(Instant::now());
-            let at = sp_engine::SlideRef { presentation: index, slide };
-            running.home_state.editing = EditDraft::of(&self.show, at);
-            running.home_window.request_redraw();
         }
+        let Some(running) = self.running.as_mut() else { return };
         let Some(asked) = running.home_state.new_song_request.take() else {
             return;
         };
@@ -13580,31 +13864,31 @@ impl App {
         (state.unfinished() && state.opens_made_song(song)).then(|| home::not_opened(self.remote_call, begun))
     }
 
-    /// Imports songs from files and folders, as the File menu and the import button do (see
-    /// [`App::import_songs_to`]). Returns the titles imported, a plain sentence for each file
-    /// that wasn't, and what is being made into slides or opened in the background.
-    fn import_songs(&mut self, paths: &[PathBuf]) -> (Vec<String>, Vec<String>, Vec<String>) {
-        let mut done = self.import_songs_to(paths, &SongsTo::default());
-        done.decks.append(&mut done.packs);
-        (done.titles, done.problems, done.decks)
-    }
-
     /// Imports songs from files and folders, as the File menu, a drop on the window and
     /// `sp song import` do. Each song goes into the Songs folder; a folder's songs go into a
     /// library named after it (made if there isn't one), and other songs into the library
     /// shown, if any, unless `to` names the library; `to` may also name a playlist they are
     /// added to. Each song in a song bundle comes in, in the bundle's order, and the pictures
-    /// and videos they show into the library's Media folder and the media bin; a large bundle is
-    /// read on a thread of its own, and its songs come in when it has been. The first song's
+    /// and videos they show into the library's Media folder and the media bin. The files are read
+    /// on a thread of their own (`import_ahead`), and `then` has what the import did. The first song's
     /// slides are shown, unless they were dropped on a playlist that isn't the one open in the
     /// left column ([`shown_where_dropped`]), or no playlist was named and the list in the left
     /// column isn't a library that shows it ([`home::HomeState::opens_made_song`]). A song the
     /// library already has, word for word under the same title, isn't added again (it still goes
     /// into the library or playlist named). The window's notice says what happened.
-    fn import_songs_to(&mut self, paths: &[PathBuf], to: &SongsTo) -> Imported {
-        let _stall = stall::inside(stall::Doing::Importing);
-        let started = Instant::now();
-        self.start_copying();
+    fn import_songs_to(&mut self, paths: &[PathBuf], to: &SongsTo, then: impl FnOnce(&mut App, Imported) + 'static) {
+        let (songs, done) = self.start_decks(paths, to);
+        if songs.is_empty() {
+            self.say_imported(&done);
+            then(self, done);
+        } else {
+            self.read_songs(songs, to.clone(), done, move |app, _, done| then(app, done));
+        }
+    }
+
+    /// Starts opening the song packs of an import and making slides of what becomes slides, and
+    /// gives the files and folders of songs left to read, with what is to be said so far.
+    fn start_decks(&mut self, paths: &[PathBuf], to: &SongsTo) -> (Vec<PathBuf>, Imported) {
         let mut done = Imported::default();
         // PDFs, presentation files and folders of pictures become slides, made on threads of
         // their own. A presentation file needs a program on this Mac that opens it.
@@ -13629,7 +13913,7 @@ impl App {
         let mut songs = Vec::new();
         for path in paths {
             if pack::is_pack(path) {
-                match self.open_pack(path.clone(), None, self.library_for(to), false).said() {
+                match self.open_pack(path.clone(), None, self.library_for(to)).said() {
                     Ok(said) => done.packs.push(said),
                     Err(problem) => done.problems.push(problem),
                 }
@@ -13673,76 +13957,7 @@ impl App {
                 songs.push(path.clone());
             }
         }
-        self.import_song_documents(&songs, to, started, done)
-    }
-
-    fn import_song_documents(
-        &mut self,
-        songs: &[PathBuf],
-        to: &SongsTo,
-        started: Instant,
-        mut done: Imported,
-    ) -> Imported {
-        let files = load::files_to_import(songs);
-        // Each file is one song, but a songbook (SoftProjector's) is many, each going into a
-        // library named after its songbook.
-        let mut read: Vec<SongRead> = Vec::new();
-        for (path, library) in &files {
-            let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            if load::is_songbook(path) {
-                match load::import_songbook(path) {
-                    Ok(book) => {
-                        read.extend(book.songs.into_iter().map(|(song, book)| SongRead::Song {
-                            song: Ok(song),
-                            path: path.clone(),
-                            library: book.or_else(|| library.clone()),
-                        }));
-                        // What the operator should know of it is said with the problems.
-                        read.extend(book.cautions.into_iter().map(|caution| SongRead::Song {
-                            song: Err(caution),
-                            path: path.clone(),
-                            library: None,
-                        }));
-                    }
-                    Err(problem) => {
-                        done.refuse(&problem, path);
-                        read.push(SongRead::Song { song: Err(problem), path: path.clone(), library: None });
-                    }
-                }
-                continue;
-            }
-            if bundle::is_bundle(path) {
-                if let Some(opened) = self.open_bundle(path, to, library.clone(), &mut done) {
-                    read.push(opened);
-                }
-                continue;
-            }
-            let song = if load::is_song_file(path) {
-                load::read_song_file(path)
-                    .map(load::ImportedFile::words)
-                    .map_err(|reason| load::NotImported::from(format!("{name}: {reason}")))
-            } else {
-                load::import_document_with(path, to.text_mode)
-            };
-            let (path, library) = (path.clone(), library.clone());
-            read.push(match song {
-                Ok(read) => SongRead::Document { read, path, library },
-                Err(refused) => {
-                    done.refuse(&refused.said, &path);
-                    done.empty += usize::from(refused.empty);
-                    SongRead::Song { song: Err(refused.said), path, library }
-                }
-            });
-        }
-        self.take_songs(read, to, &mut done);
-        let here = done.problems.iter().filter(|problem| problem.ends_with(already())).count();
-        let ms = started.elapsed().as_millis();
-        applog::event(
-            "songs",
-            &imported_line(done.titles.len(), files.len(), ms, (done.refused, done.empty), here, done.opening.len()),
-        );
-        self.say_imported(&done);
-        done
+        (songs, done)
     }
 
     /// The library songs imported go into, by what `to` says: the one it names (or none), else
@@ -13755,52 +13970,6 @@ impl App {
     pub(crate) fn library_for_new(&self) -> Option<Uuid> {
         self.import_library_override
             .unwrap_or_else(|| self.running.as_ref().and_then(|running| running.home_state.library_shown))
-    }
-
-    /// Opens a song bundle to import: at once when it is small (and returns it, to be taken in
-    /// with the other songs), else on a thread of its own, whose songs come in when it has been
-    /// read (see [`App::finish_packs`]).
-    fn open_bundle(
-        &mut self,
-        path: &std::path::Path,
-        to: &SongsTo,
-        library: Option<String>,
-        done: &mut Imported,
-    ) -> Option<SongRead> {
-        let Some(dir) = bible_store::data_dir() else {
-            done.problems
-                .push(crate::i18n::t("notices.no_library_folder", "Could not find the library folder.").to_owned());
-            return None;
-        };
-        // Beside the song packs being opened, so a folder left by a crash is tidied with theirs.
-        let staging = dir.join(format!(".opening-pack-{}", Uuid::new_v4()));
-        let small = std::fs::metadata(path).is_ok_and(|meta| meta.len() <= PACK_READ_AT_ONCE);
-        if small || self.running.is_none() {
-            return match bundle::open(path, &staging) {
-                Ok(opened) => Some(SongRead::Bundle { opened, path: path.to_owned(), library }),
-                Err(refused) => {
-                    let _ = std::fs::remove_dir_all(&staging);
-                    done.refuse_because(&refused.said, path, refused.cause.as_deref());
-                    done.problems.push(refused.said);
-                    None
-                }
-            };
-        }
-        let (tx, waker) = (self.pack_tx.clone(), self.waker.clone());
-        let job = self.start_job();
-        let (path, to) = (path.to_owned(), to.clone());
-        done.opening.push(path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()));
-        std::thread::spawn(move || {
-            let result = bundle::open(&path, &staging);
-            if result.is_err() {
-                let _ = std::fs::remove_dir_all(&staging);
-            }
-            let _ = tx.send(PackJob::Bundle { job, result: Box::new(result), path, to, library });
-            if let Some(waker) = waker {
-                let _ = waker.send_event(AppEvent::PackDone);
-            }
-        });
-        None
     }
 
     /// The songs an import looks for a song being imported in, with their places: all but the
@@ -13823,116 +13992,22 @@ impl App {
         self.show.presentations().iter().map(|s| s.id).collect()
     }
 
-    /// Takes in the songs read for an import (see [`App::import_songs_to`]), noting in `done`
-    /// what came in, what was here already and what couldn't come.
-    fn take_songs(&mut self, read: Vec<SongRead>, to: &SongsTo, done: &mut Imported) {
-        // What the library has, looked up once rather than song by song.
-        let mut ids = self.import_ids();
-        let mut have: HashMap<(String, String), usize> =
-            self.import_compares_with().iter().map(|(at, s)| (import_key(s), *at)).collect();
-        let chosen_library = to.library.or(self.import_library_override);
-        if let Some(Some(id)) = to.library {
-            done.library = self.running.as_ref().and_then(|r| {
-                r.home_state.libraries.iter().find(|library| library.id == id).map(|library| library.name.clone())
-            });
-        }
-        for read in read {
-            match read {
-                SongRead::Song { song: Ok(song), path, library } => {
-                    self.take_song(
-                        song,
-                        &path,
-                        &library,
-                        None,
-                        &[],
-                        chosen_library,
-                        (&mut have, &mut ids),
-                        false,
-                        done,
-                    );
-                }
-                SongRead::Song { song: Err(problem), .. } => done.problems.push(problem),
-                SongRead::Document { read, path, library } => {
-                    let from = read_import_layout(read.shown.as_ref(), read.as_written);
-                    self.take_song(
-                        read.song,
-                        &path,
-                        &library,
-                        from,
-                        &read.other_keys,
-                        chosen_library,
-                        (&mut have, &mut ids),
-                        false,
-                        done,
-                    );
-                }
-                SongRead::Bundle { opened, path, library } => {
-                    // Its songs one after another, in its order, sharing its pictures and videos.
-                    let mut bringing = Bringing { opened: &opened, placed: bundle::Placed::new(), failed: Vec::new() };
-                    for read in &opened.songs {
-                        let from = Some(Bring::Bundle(&mut bringing, read));
-                        self.take_song(
-                            read.song.clone(),
-                            &path,
-                            &library,
-                            from,
-                            &[],
-                            chosen_library,
-                            (&mut have, &mut ids),
-                            false,
-                            done,
-                        );
-                    }
-                    // What the bundle left out, said once for it.
-                    let mut lost = opened.left_out.clone();
-                    lost.extend(bringing.failed);
-                    if !lost.is_empty() {
-                        for each in &lost {
-                            applog::event("songs", &format!("left out of {}: {each}", file_name(&path)));
-                        }
-                        const NAMED: usize = 10;
-                        let more = lost.len().saturating_sub(NAMED);
-                        lost.truncate(NAMED);
-                        let more = if more > 0 {
-                            crate::i18n::tf(
-                                "notices.bundle.more_in_log",
-                                " and {n} more (see the log)",
-                                &[("n", &crate::i18n::count(more as u64))],
-                            )
-                        } else {
-                            String::new()
-                        };
-                        done.notes.push(match opened.songs.as_slice() {
-                            [one] => crate::i18n::tf(
-                                "notices.bundle.left_out_song",
-                                "{title}: left out of the bundle: {list}{more}.",
-                                &[("title", &one.song.title), ("list", &lost.join(", ")), ("more", &more)],
-                            ),
-                            _ => crate::i18n::tf(
-                                "notices.bundle.left_out",
-                                "Left out of {file}: {list}{more}.",
-                                &[("file", &file_name(&path)), ("list", &lost.join(", ")), ("more", &more)],
-                            ),
-                        });
-                    }
-                    // Its own folder goes once its songs are in (or aren't coming).
-                    let _ = std::fs::remove_dir_all(&opened.staging);
-                }
-            }
-        }
-        let mut shown = self.add_imported_to_playlist(to, done);
+    /// Puts the songs that came in by an import where `to` says besides the library, and opens the
+    /// first of them, noting in `done` what it did.
+    fn put_where_asked(&mut self, to: &SongsTo, done: &mut Imported) {
+        let mut in_sight = self.add_imported_to_playlist(to, done);
         // With no playlist for them to go into, only in the library listed, when it shows them.
         if to.playlist.is_none()
             && let (Some(first), Some(running)) = (done.first, self.running.as_ref())
         {
-            shown = running.home_state.opens_made_song(first);
+            in_sight = running.home_state.opens_made_song(first);
         }
         // A download that ended in the background leaves the window as the operator has it, and
         // so do songs dropped on a playlist that isn't the one open in the left column: they are
         // in it now, and the notice says so. Songs a page or `sp` asked for aren't opened over
         // something unfinished in the window; the reply says so.
         let kept = to.by_command && self.running.as_ref().is_some_and(|running| running.home_state.unfinished());
-        if to.quiet || !shown || kept {
+        if to.quiet || !in_sight || kept {
             return;
         }
         if let Some(at) = done.first {
@@ -13958,9 +14033,9 @@ impl App {
         library: &Option<String>,
         from: Option<Bring>,
         other_keys: &[(String, String)],
-        chosen_library: Option<Option<Uuid>>,
+        into: IntoLibrary,
         (have, ids): (&mut HashMap<(String, String), usize>, &mut std::collections::HashSet<Uuid>),
-        only_new: bool,
+        brought: &mut pack::Brought,
         done: &mut Imported,
     ) {
         // A song from another program's file comes in tidied, before it is looked for in the
@@ -13984,10 +14059,12 @@ impl App {
             // A song in two of the folders imported goes into both their libraries; one dropped
             // on a library goes into it. Settings › Song files' Find brings only new songs into
             // the library of their songbook (`only_new`).
-            if !only_new && let Some(running) = self.running.as_mut() {
+            if !into.only_new
+                && let Some(running) = self.running.as_mut()
+            {
                 let state = &mut running.home_state;
                 if let Some(key) = state.song_keys.get(at).cloned() {
-                    let into = state.libraries.iter_mut().find(|l| match chosen_library {
+                    let into = state.libraries.iter_mut().find(|l| match into.chosen {
                         Some(chosen) => Some(l.id) == chosen,
                         None => library.as_ref().is_some_and(|name| l.name == *name),
                     });
@@ -14008,11 +14085,11 @@ impl App {
         // The pictures and videos it shows come into the library, and its slides show them.
         let as_written = match from {
             Some(Bring::Bundle(bringing, read)) => {
-                self.bring_bundle_media(&mut song, bringing, read, done);
+                self.bring_bundle_media(&mut song, bringing, read, brought, done);
                 None
             }
             Some(Bring::Document(shown)) => {
-                self.bring_document_media(&mut song, shown, done);
+                self.bring_document_media(&mut song, shown, brought, done);
                 None
             }
             Some(Bring::AsWritten(written)) => Some(load::as_imported(*written, path)),
@@ -14027,9 +14104,10 @@ impl App {
         have.insert(look, index);
         done.first.get_or_insert(index);
         done.landed.push(index);
+        done.came.push(index);
         if let Some(running) = self.running.as_mut() {
             let state = &mut running.home_state;
-            let into = match (library, chosen_library) {
+            let into = match (library, into.chosen) {
                 // `--library NAME|none` on the command line, or a drop on a library, decides for a
                 // folder's songs too.
                 (_, Some(chosen)) => chosen.and_then(|id| state.libraries.iter().position(|l| l.id == id)),
@@ -14046,7 +14124,7 @@ impl App {
                     };
                     Some(at)
                 }
-                (None, None) => state.library_shown.and_then(|id| state.libraries.iter().position(|l| l.id == id)),
+                (None, None) => into.shown.and_then(|id| state.libraries.iter().position(|l| l.id == id)),
             };
             if let Some(at) = into {
                 state.libraries[at].songs.push(key);
@@ -14065,25 +14143,19 @@ impl App {
         song: &mut sp_model::Presentation,
         bringing: &mut Bringing,
         read: &bundle::Song,
+        brought: &mut pack::Brought,
         done: &mut Imported,
     ) {
         let title = song.title.clone();
         if let Some(dir) = bible_store::data_dir() {
-            let mut brought = pack::Brought::default();
-            // Its files are moved from the bundle's own folder; one that has to be copied
-            // instead counts against what the import may copy.
-            brought.copy_left = Some(self.copy_left);
+            brought.over_the_total = false;
             // Items added to the bin, pictures and videos.
             let mut added = (0, 0);
             let (show, pictures, came) = (&mut self.show, &mut self.bin_pictures, &mut self.came_with_songs);
             let (opened, placed) = (bringing.opened, &mut bringing.placed);
-            let failed = bundle::bring(song, &read.slides, opened, placed, &dir, &mut brought, |path, staged| {
+            let failed = bundle::bring(song, &read.slides, opened, placed, &dir, brought, |path, staged| {
                 if let Some(have) = show.media().iter().find(|item| item.path == path) {
                     return Some(have.id);
-                }
-                // As for a song pack's: a video that can't be played here comes in, marked.
-                if !media::is_video(path) && !media::picture_opens_here(path) {
-                    return None;
                 }
                 let mut item = MediaItem::new(staged.name.clone(), path.to_owned());
                 item.looping = staged.looping;
@@ -14102,7 +14174,6 @@ impl App {
             if added != (0, 0) {
                 self.save_media_list();
             }
-            self.copy_left = brought.copy_left.unwrap_or(self.copy_left);
             if brought.over_the_total {
                 self.say_copy_total(done);
             }
@@ -14122,7 +14193,7 @@ impl App {
     }
 
     /// Brings in what a song document's slides show (`shown`, as read with `song`), each file
-    /// copied into the library's Media folder as a bundle's are (see [`App::library_copy`]): the
+    /// copied into the library's Media folder as a bundle's are (`import_ahead`): the
     /// picture or video behind each slide into the media bin (the bin's own item when it has the
     /// copy already), read on the bin's readers; and each picture or video in a box pointed at
     /// its copy. A file that isn't on this computer is kept as the document names it, marked
@@ -14133,23 +14204,22 @@ impl App {
         &mut self,
         song: &mut sp_model::Presentation,
         shown: &pro_media::Shown,
+        brought: &mut pack::Brought,
         done: &mut Imported,
     ) {
         let dir = bible_store::data_dir().map(|dir| dir.join("Media"));
-        let mut room =
-            dir.as_deref().and_then(pack::free_space).map_or(u64::MAX, |free| free.saturating_sub(pack::KEEP_FREE));
-        let mut brought = pack::Brought::default();
         let mut not_copied: Vec<String> = Vec::new();
         let mut not_copied_seen = std::collections::HashSet::new();
         let mut over_the_total = false;
         // Where a file the document shows is used from: its copy in the library, else where it is.
         let mut copy_of = |app: &mut App, found: &pro_media::Found| -> (std::path::PathBuf, bool) {
-            let copy = dir
-                .as_deref()
-                .filter(|_| found.there)
-                .and_then(|dir| app.library_copy(found, dir, &mut room, &mut brought));
-            match copy {
-                Some(copy) => (copy, true),
+            brought.over_the_total = false;
+            let dir = dir.as_deref().filter(|_| found.there);
+            match dir.and_then(|dir| brought.placed(&found.path, dir).flatten()) {
+                Some(copy) => {
+                    app.document_copies.insert(found.path.clone(), copy.clone());
+                    (copy, true)
+                }
                 None => {
                     // Past the import's most: said once for the import, not for each file.
                     if brought.over_the_total {
@@ -14283,53 +14353,10 @@ impl App {
         done.videos += added.1;
     }
 
-    /// The library's own copy of a picture or video a song document shows, in its Media folder
-    /// (`dir`): copied there as a bundle's files are put there (`bundle::place_file`), never
-    /// moved or changed, within [`MOST_COPIED`] and the room left on the disk (`room`, less what
-    /// is copied); or the file there already with the same contents, or the copy made of it
-    /// earlier in this run. `None` when it can't be, or it is a link.
-    fn library_copy(
-        &mut self,
-        found: &pro_media::Found,
-        dir: &std::path::Path,
-        room: &mut u64,
-        brought: &mut pack::Brought,
-    ) -> Option<std::path::PathBuf> {
-        brought.over_the_total = false;
-        let size = std::fs::symlink_metadata(&found.path).ok().filter(|meta| meta.is_file())?.len();
-        let made =
-            self.document_copies.get(&found.path).filter(|copy| std::fs::metadata(copy).is_ok_and(|m| m.len() == size));
-        if let Some(copy) = made {
-            return Some(copy.clone());
-        }
-        if size > MOST_COPIED || size > *room {
-            return None;
-        }
-        let before = (brought.pictures, brought.videos);
-        brought.copy_left = Some(self.copy_left);
-        let copy = bundle::place_file(&found.path, &found.name, found.video, dir, brought, bundle::Placing::Copy);
-        self.copy_left = brought.copy_left.unwrap_or(self.copy_left);
-        let copy = copy?;
-        if (brought.pictures, brought.videos) != before {
-            *room = room.saturating_sub(size);
-        }
-        self.document_copies.insert(found.path.clone(), copy.clone());
-        Some(copy)
-    }
-
-    /// An import starts: it may copy up to `bundle::MOST_COPIED_AT_ONCE` into the library, and
-    /// what an earlier one's copies left part written in the Media folder goes.
-    fn start_copying(&mut self) {
-        (self.copy_left, self.copy_told) = (bundle::MOST_COPIED_AT_ONCE, false);
-        if let Some(dir) = bible_store::data_dir() {
-            bundle::tidy_copying(&dir.join("Media"));
-        }
-    }
-
     /// Says once an import, in `done`'s notes, that it copied as much as it may and shows the
     /// rest from where they are.
     fn say_copy_total(&mut self, done: &mut Imported) {
-        if std::mem::replace(&mut self.copy_told, true) {
+        if std::mem::replace(&mut done.copy_told, true) {
             return;
         }
         applog::event("songs", "copied the most an import copies; the rest are shown from where they are");
@@ -14360,10 +14387,10 @@ impl App {
             .iter()
             .filter_map(|&at| Some(service::Item::song(state.song_keys.get(at)?.clone(), songs.get(at)?.title.clone())))
             .collect();
-        let landed = match to.dropped {
+        let landed = home::keeping_open(state, to.quiet, |state| match to.dropped {
             Some(drop) => put_dropped_in_playlist(state, spot, items, drop),
             None => SongsLanded::Put(put_in_playlist(state, spot, items)),
-        };
+        });
         match landed {
             SongsLanded::Put(name) => {
                 if let Some(name) = name {
@@ -14395,7 +14422,7 @@ impl App {
                 &[("n", &crate::i18n::count(many.len() as u64))],
             ),
         };
-        let busy = !done.decks.is_empty() || !done.opening.is_empty() || !done.packs.is_empty();
+        let busy = !done.decks.is_empty() || !done.packs.is_empty();
         // Several songs here already (a bundle's, say) are said together.
         let all_here = done.problems.len() > 1 && done.problems.iter().all(|problem| problem.ends_with(already()));
         let said = match (done.titles.as_slice(), done.problems.as_slice()) {
@@ -14497,15 +14524,6 @@ impl App {
                 "notices.import.making_slides",
                 "Making slides from {names}\u{2026}",
                 &[("names", &done.decks.join(", "))],
-            ));
-        }
-        if !done.opening.is_empty() {
-            words.push(crate::i18n::tn(
-                "notices.import.opening",
-                done.opening.len() as u64,
-                "Opening {names}; the window says when its songs are in.",
-                "Opening {names}; the window says when their songs are in.",
-                &[("names", &done.opening.join(", "))],
             ));
         }
         let text = words.join(" ");
@@ -14759,7 +14777,11 @@ impl App {
     /// as the notices do.
     fn import_songs_chosen(&mut self, paths: &[PathBuf]) {
         let mark = self.running.as_ref().map_or(0, |r| r.home_state.notices.mark());
-        self.import_songs(paths);
+        self.import_songs_to(paths, &SongsTo::default(), move |app, _| app.setup_says_songs(mark));
+    }
+
+    /// The first-start setup says what the notices said since `mark` of the songs imported.
+    fn setup_says_songs(&mut self, mark: u64) {
         if let Some(running) = self.running.as_mut() {
             let said = running.home_state.notices.said_since(mark).map(str::to_owned);
             if let Some(setup) = running.home_state.setup.as_mut() {
@@ -15034,6 +15056,38 @@ impl App {
         }
     }
 
+    /// Takes the open theme as the Theme Editor has changed it, if it has since this was last asked.
+    pub(crate) fn take_theme_edit(&mut self) {
+        let Some(edit) = self.running.as_mut().and_then(|running| running.home_state.theme_edit.as_mut()) else {
+            return;
+        };
+        let (changed, index) = (std::mem::take(&mut edit.changed), edit.index);
+        if changed {
+            let theme = edit.theme.clone();
+            self.hold_theme_for_output(index);
+            // In the main theme, another template for Bible slides (one marked, or the one
+            // marked removed) points the translations at its boxes, as when one is chosen.
+            let bible_id = |theme: &Theme| theme.templates.get(theme.bible_template_index()).map(|t| t.id);
+            let bible_template_gone =
+                index == self.songs_theme && self.themes.get(index).and_then(bible_id) != bible_id(&theme);
+            if let Some(slot) = self.themes.get_mut(index) {
+                *slot = theme;
+            }
+            if !self.themes_unsaved.contains(&index) {
+                self.themes_unsaved.push(index);
+            }
+            self.unsaved_since = Some(Instant::now());
+            self.themes_changed();
+            // The template Bible slides used was deleted: the translations are pointed at
+            // the boxes of the one that took its place, as when a template is chosen.
+            if bible_template_gone && let Some(running) = self.running.as_mut() {
+                running.home_state.bible.assign_boxes();
+            }
+            // The theme is written once the changes pause for a second, on leaving the editor,
+            // and on quitting.
+        }
+    }
+
     /// Carries out what the Theme menu, Bible Options and the Theme Editor asked for this frame.
     pub(crate) fn handle_themes(&mut self) {
         use home::ThemeRequest;
@@ -15204,34 +15258,10 @@ impl App {
         };
         // Asked to leave, or its draft gone without that (`HomeState::theme_editor_is_left`).
         let leave = running.home_state.theme_editor_is_left();
-        let Some(edit) = running.home_state.theme_edit.as_mut() else {
+        if running.home_state.theme_edit.is_none() {
             return;
-        };
-        let (changed, index) = (std::mem::take(&mut edit.changed), edit.index);
-        if changed {
-            let theme = edit.theme.clone();
-            self.hold_theme_for_output(index);
-            // In the main theme, another template for Bible slides (one marked, or the one
-            // marked removed) points the translations at its boxes, as when one is chosen.
-            let bible_id = |theme: &Theme| theme.templates.get(theme.bible_template_index()).map(|t| t.id);
-            let bible_template_gone =
-                index == self.songs_theme && self.themes.get(index).and_then(bible_id) != bible_id(&theme);
-            if let Some(slot) = self.themes.get_mut(index) {
-                *slot = theme;
-            }
-            if !self.themes_unsaved.contains(&index) {
-                self.themes_unsaved.push(index);
-            }
-            self.unsaved_since = Some(Instant::now());
-            self.themes_changed();
-            // The template Bible slides used was deleted: the translations are pointed at
-            // the boxes of the one that took its place, as when a template is chosen.
-            if bible_template_gone && let Some(running) = self.running.as_mut() {
-                running.home_state.bible.assign_boxes();
-            }
-            // The theme is written once the changes pause for a second, on leaving the editor,
-            // and on quitting.
         }
+        self.take_theme_edit();
         if leave {
             if let Some(running) = self.running.as_mut() {
                 running.home_state.leave_theme_editor();
@@ -15404,10 +15434,10 @@ impl App {
         // Whether NDI is installed, looked at again every few seconds (a few file checks), so
         // installing it while the app runs is noticed; soon while a runtime's check is being
         // found out (on a Mac every runtime's signature is), so NDI found at the start is not late.
-        let again =
-            if ndi_download::trust::finding_out() { Duration::from_millis(250) } else { Duration::from_secs(3) };
+        let again = if running.ndi_unsure { Duration::from_millis(250) } else { Duration::from_secs(3) };
         if running.ndi_checked.is_none_or(|at| at.elapsed() >= again) {
             let found = sp_ndi::installed();
+            running.ndi_unsure = ndi_download::trust::finding_out();
             if running.ndi_checked.is_none() || found != running.home_state.ndi_available {
                 applog::event("ndi", if found { "the NDI runtime was found" } else { "the NDI runtime was not found" });
             }
@@ -15417,8 +15447,16 @@ impl App {
             }
             // (A made-up state shown for a picture says for itself whether NDI is here.)
             let found = running.home_state.ndi_download.demo_found().unwrap_or(found);
+            // Found or gone at a look the loop made (`look_at_displays`), with no drawing: shown.
+            if running.home_state.ndi_available != found {
+                running.home_window.request_redraw();
+            }
             running.home_state.ndi_available = found;
             running.ndi_checked = Some(Instant::now());
+        }
+        // While a runtime is being found out, the loop looks again soon by itself.
+        if running.ndi_unsure {
+            running.displays_look_at = running.displays_look_at.min(Instant::now() + Duration::from_millis(250));
         }
         // On a Mac before macOS 13 (which NDI 6 doesn't run on), NDI wanted here and not found
         // is fetched and installed by itself: wanted for a screen sent over NDI, a source on
@@ -15481,8 +15519,9 @@ impl App {
             // another display) is never left until something else happens. That look is the
             // loop's (`look_at_displays`), which draws nothing unless it finds a difference:
             // drawing the window again for it drew a window that shows the clock twice a second.
-            let due = seen.at + DisplaysSeen::KEPT_FOR;
-            running.displays_look_at = running.displays_look_at.min(due);
+            // (No sooner than the loop's own looks come: `DisplaysSeen::look_again_at`.)
+            running.displays_look_at =
+                DisplaysSeen::look_again_at(running.displays_look_at, seen.at, DISPLAYS_LOOK_EVERY);
         }
         // Automatic screens given a display, and old display names made new, saved so. Not in a
         // screens-only copy: a box's screen left to choose for itself keeps filling its first
@@ -16293,6 +16332,7 @@ impl App {
             drawn: u32,
             matching: u32,
             rounds_done: u32,
+            drew_said: bool,
         }
         static AID: std::sync::Mutex<Option<Aid>> = std::sync::Mutex::new(None);
         let Some(asked) = testing_aids::var("SOFTPRESENTER_RESIZE_AID") else { return };
@@ -16305,8 +16345,29 @@ impl App {
         let config = parts.set_up.size();
         let Ok(mut guard) = AID.lock() else { return };
         // Starts after the first few frames, once the window has settled.
-        let aid = guard.get_or_insert(Aid { step: 0, at: Instant::now(), drawn: 0, matching: 0, rounds_done: 0 });
+        let aid = guard.get_or_insert(Aid {
+            step: 0,
+            at: Instant::now(),
+            drawn: 0,
+            matching: 0,
+            rounds_done: 0,
+            drew_said: false,
+        });
         if wanted.stays.is_some_and(|(rounds, _)| aid.rounds_done >= rounds) {
+            // Said once, when a frame has been drawn into the window at its size after the
+            // last resize, so a test knows the window is still given pictures and draws them.
+            if !aid.drew_said
+                && let Some((at, size)) = surface_setup::resize_aid_drawn()
+                && at > aid.at
+                && size == [inner.width, inner.height]
+            {
+                aid.drew_said = true;
+                let said = format!(
+                    "Testing aid: the operator's window was drawn at its window's size after its resizes, {}x{}",
+                    size[0], size[1]
+                );
+                applog::event("window", &said);
+            }
             return;
         }
         if frames < 10 || wanted.stays.is_some_and(|(_, after)| applog::since_start() < after) {
@@ -16365,6 +16426,11 @@ impl App {
         let width = from + (to - from) * fraction;
         let size = winit::dpi::LogicalSize::new(width, 700.0);
         let _ = window.request_inner_size(size);
+        // The next step comes by itself: a size the window has already, or isn't given (a display
+        // too narrow for it), brings no event, and nothing else has the window drawn soon.
+        if let Some(next) = aid.at.checked_add(Duration::from_millis(50)) {
+            repaints::wake_at(&mut running.next_repaint, next, repaints::Timer::Toolkit);
+        }
     }
 
     /// Sets the home window's interface size from the setting and the window's size in points,
@@ -16494,7 +16560,7 @@ impl App {
         } = running;
         // A screens-only copy has no window to lay out and draw: what is above is all it does
         // (`windowless_pass`).
-        let (Some(window), Some(HomeParts { surface: home_surface, set_up: home_set_up, egui_state })) =
+        let (Some(window), Some(HomeParts { next: home_next, set_up: home_set_up, egui_state })) =
             (home_window.window(), home_parts.as_mut())
         else {
             return Vec::new();
@@ -16535,15 +16601,34 @@ impl App {
         if home_resize.is_none() && home_set_up.due(window_size, Instant::now()) {
             *home_resize = Some((inner, Instant::now().checked_sub(SETTLE).unwrap_or_else(Instant::now)));
         }
+        let hidden = running.home_occluded || window.is_minimized() == Some(true);
+        home_next.hidden(hidden, surface_setup::is_picture);
         if let Some((size, changed)) = *home_resize {
             let settled = changed.elapsed() >= SETTLE;
             let size = (size.width, size.height);
             if !*home_resize_held_back || settled {
                 let configuring = Instant::now();
-                // Not yet its turn after a failure: kept, and looked at again at the next drawing.
-                if !home_set_up.behind(size) || home_set_up.due(size, configuring) {
-                    home_set_up
-                        .follow(size, configuring, |config| surface_setup::set_up(&gpu.device, home_surface, config));
+                // A picture that came late is of the set-up before: let go just before the
+                // set-up that makes that safe, as the screens' thread does, and what it was is
+                // kept for the log.
+                let gone = |came: surface_setup::WindowPicture| {
+                    let picture = surface_setup::is_picture(&came);
+                    (matches!(came.0, Some(wgpu::CurrentSurfaceTexture::Timeout)), picture, came.1)
+                };
+                let followed = home_next.follow(home_set_up, size, configuring, gone, |surface, config| {
+                    surface_setup::set_up(&gpu.device, surface, config)
+                });
+                // Otherwise it is not yet its turn after a failure, or (on a Mac) a picture is
+                // still on its way on the window's own thread, which has the surface until it
+                // comes: the new size is kept, and looked at again at the next drawing. The
+                // picture's coming asks for that drawing.
+                if let surface_setup::Followed::Done(let_go) = followed {
+                    if let Some((timed_out, picture, took)) = let_go {
+                        surface_setup::asked(home_set_up, timed_out, took, configuring);
+                        if let Some(late) = home_next.was_late(configuring).filter(|_| picture) {
+                            surface_setup::came_late(late, configuring);
+                        }
+                    }
                     if settled {
                         *home_resize_held_back = false;
                     } else if configuring.elapsed() > LIVE_RESIZE_WAIT {
@@ -16578,10 +16663,6 @@ impl App {
         thumbs.begin_frame();
         thumbs.set_timers(&running.home_state.timers);
         running.home_state.bible.keep_read_ahead();
-        // The output gone (not taken away for quitting) is trouble, said once.
-        if running.output.as_ref().is_some_and(OutputHandle::is_finished) {
-            running.home_state.output_has_stopped();
-        }
         let mut commands = take_off_commands(&mut running.home_state, running.output.as_ref());
         // How far the preview's fade has got: the same time and easing as the output's.
         let seconds = running.home_state.dissolve_seconds();
@@ -16643,6 +16724,7 @@ impl App {
         let canvas = running.canvas;
         let home_state = &mut running.home_state;
         home_state.preview_painted = false;
+        let notices_before = home_state.notices.shown();
         repaints::laying_out();
         let laying_out = Instant::now();
         let mut full = egui_ctx.run_ui(raw_input, |ui| {
@@ -16730,6 +16812,7 @@ impl App {
         });
         steps.layout = laying_out.elapsed();
         repaints::laid_out(egui_ctx, steps.layout);
+        running.notices_shown = notices_before.drawn(home_state.notices.shown());
         egui_state.handle_platform_output(window, std::mem::take(&mut full.platform_output));
 
         let delay = full.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
@@ -16745,11 +16828,13 @@ impl App {
         // a second while the preview fades.
         let delay = delay.max(FRAME);
         // Testing aid: redraw continuously, to check that memory stays flat under load.
-        let delay = if testing_aids::set("SOFTPRESENTER_STRESS") { Duration::ZERO } else { delay };
+        // (Not while the window's picture is still to come: nothing paces the drawings then.)
+        let delay =
+            if testing_aids::set("SOFTPRESENTER_STRESS") && !home_next.waiting() { Duration::ZERO } else { delay };
         repaints::wake_after(&mut running.next_repaint, delay, why);
 
         let target = UiTarget {
-            surface: home_surface,
+            next: home_next,
             set_up: home_set_up,
             renderer: egui_renderer,
             ctx: egui_ctx,
@@ -16758,10 +16843,19 @@ impl App {
             captured: self.options.capture_home.is_some(),
         };
         let (jobs, screen, times) = paint_ui(gpu, target, full);
+        // Nothing was shown: the drawing made when the picture comes needn't wait for a refresh.
+        if home_next.waiting() {
+            running.home_paced.at_once();
+        }
         // A surface still to be set up (a set-up lost, or a picture it refused) has the window
         // drawn again when its next try is due, never sooner than a frame from now.
-        if let Some(at) = home_set_up.next_try(window_size, Instant::now()) {
+        // (Not while a picture is on its way on the window's own thread: it asks for the drawing.)
+        if let Some(at) = home_next.next_try(home_set_up, window_size, Instant::now()) {
             repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Settling);
+        }
+        // "Covered", asked for before the window was shown again: asked afresh.
+        if home_next.asks_afresh() {
+            repaints::wake_at(&mut running.next_repaint, Instant::now() + FRAME, repaints::Timer::NotShown);
         }
         // A surface left alone because the window isn't being shown has the window drawn again
         // when it is next asked for a picture, so the window is up to date once it is shown.
@@ -16799,6 +16893,12 @@ impl App {
 
         // Testing aid: show a slide, let the thumbnails fill in, then save what was drawn.
         running.frames += 1;
+        // Testing aids that act some drawings after the start: the window is drawn until then,
+        // though nothing on it changes.
+        if running.frames < frames_awaited() {
+            let again = Instant::now() + AID_LOOKS_EVERY;
+            repaints::wake_at(&mut running.next_repaint, again, repaints::Timer::Toolkit);
+        }
         // Testing aid: SOFTPRESENTER_OPEN_DIALOG=add-media opens the media bin's Add window a few
         // frames in, as a click on Add does, to see that the app goes on while it is open.
         if running.frames == 5
@@ -17439,8 +17539,12 @@ impl App {
                 }
                 // Testing aid: put a picture from a file on the slide, as Picture… does.
                 if let Some(path) = std::env::var_os("SOFTPRESENTER_CAPTURE_PICTURE") {
-                    match images::import(std::path::Path::new(&path)) {
-                        Ok(picture) => running.home_state.picture_to_add.push(picture),
+                    // (Read here and now: the run draws its picture and ends.)
+                    match images::bring(std::path::Path::new(&path), None) {
+                        Ok(picture) => {
+                            let picture = picture.keep();
+                            running.home_state.change_draft(|slide| editor::put_picture(slide, &picture));
+                        }
                         Err(problem) => eprintln!("{problem}"),
                     }
                 }
@@ -17627,44 +17731,10 @@ impl App {
         // Slides moved to another place: the slide on screen, the one being edited and the ones
         // picked out follow them.
         if let SlideRequest::Move { slides, to, after } = &request {
-            let Some((moved, new_of_old)) = song.with_slides_moved(slides, *to, *after) else { return };
-            self.remember_for_undo(at.presentation);
-            self.note_song_step();
-            self.show.replace_presentation(at.presentation, Arc::new(moved));
-            self.show.slides_reordered(at.presentation, &new_of_old);
-            if !self.unsaved.contains(&at.presentation) {
-                self.unsaved.push(at.presentation);
-            }
-            self.save_unsaved();
-            // What comes next has changed, for the stage screens.
-            self.refresh_output();
-            if let Some(running) = self.running.as_mut() {
-                let state = &mut running.home_state;
-                let follow = |place: &mut sp_engine::SlideRef| {
-                    if place.presentation == at.presentation
-                        && let Some(new) = new_of_old.get(place.slide)
-                    {
-                        place.slide = *new;
-                    }
-                };
-                if let Some(draft) = state.editing.as_mut() {
-                    follow(&mut draft.at);
-                }
-                state.picked_slides.iter_mut().for_each(follow);
-                if let Some(selected) = state.selected_slide.as_mut() {
-                    follow(selected);
-                }
-                running.home_window.request_redraw();
-            }
+            let Some((moved, _)) = song.with_slides_moved(slides, *to, *after) else { return };
+            self.put_own_song(&Change::new(at.presentation, moved, Kind::Slides));
             return;
         }
-        // The slide being edited in this song, if one is: where it is and which it is, so the
-        // editor stays on it wherever the change puts it.
-        let followed = self.running.as_ref().and_then(|running| {
-            let state = &running.home_state;
-            let draft = state.editing.as_ref().filter(|_| state.theme_edit.is_none())?;
-            (draft.at.presentation == at.presentation).then_some((draft.at, draft.slide.id))
-        });
         // Several slides: from the last to the first, so each place still names the same slide.
         if let SlideRequest::DeleteMany(slides) = &request {
             let mut slides = slides.clone();
@@ -17680,32 +17750,17 @@ impl App {
             if changed.slide_count() == song.slide_count() {
                 return;
             }
-            self.remember_for_undo(at.presentation);
-            self.note_song_step();
-            let mut changes = self.show.replace_presentation(at.presentation, Arc::new(changed));
-            for slide in slides.iter().rev() {
-                changes.slides |= self.show.slides_shifted(at.presentation, *slide, false).slides;
-            }
-            if !self.unsaved.contains(&at.presentation) {
-                self.unsaved.push(at.presentation);
-            }
-            self.save_unsaved();
-            if changes.slides {
-                self.refresh_output();
-            }
+            self.put_own_song(&Change::new(at.presentation, changed, Kind::Slides));
             if let Some(running) = self.running.as_mut() {
                 running.home_state.selected_slide = None;
                 running.home_window.request_redraw();
             }
-            // The slide being edited deleted: the one now in its place opens.
-            let instead = followed.map_or(0, |(open, _)| home::place_after_deleting(open.slide, &slides));
-            self.follow_edited_slide(followed, instead);
             return;
         }
-        let (changed, shift) = match &request {
-            SlideRequest::DeleteMany(_) | SlideRequest::Move { .. } => (None, None),
+        let changed = match &request {
+            SlideRequest::DeleteMany(_) | SlideRequest::Move { .. } => None,
             SlideRequest::PasteAfter(slides) | SlideRequest::AddAfter(slides) => {
-                (song.with_slides_after(at.slide, slides), Some(true))
+                song.with_slides_after(at.slide, slides)
             }
             SlideRequest::InsertMedia { items, after } => {
                 if self.app_made(at.presentation) || items.is_empty() {
@@ -17717,100 +17772,64 @@ impl App {
                     applog::event("slides", &format!("{why}: nothing added"));
                     return;
                 }
-                // Pictures are brought into the library; a video is only linked to its bin item,
-                // nothing of it read here. One that can't be added is said, and the rest go in.
-                let media = self.show.media();
-                let dropped = items.iter().filter_map(|index| media.get(*index));
-                let (slides, problems) = images::dropped_media_slides(dropped, images::import_from_bin);
                 applog::event(
                     "slides",
                     &format!(
-                        "{} from the media bin dropped {} slide {} of a song of {}: {} slides made, {} could not be",
+                        "{} from the media bin dropped {} slide {} of a song of {}",
                         items.len(),
                         if *after { "after" } else { "before" },
                         at.slide + 1,
                         song.slide_count(),
-                        slides.len(),
-                        problems.len()
                     ),
                 );
-                if !problems.is_empty()
-                    && let Some(running) = self.running.as_mut()
-                {
-                    for problem in problems {
-                        running.home_state.notices.trouble(problem);
-                    }
-                    running.home_window.request_redraw();
+                // Pictures are brought into the library first, elsewhere; then the slides go in
+                // together (`InsertSlides`). A video is only linked to its bin item: at once when
+                // there are only those.
+                let media = self.show.media();
+                let dropped: Vec<MediaItem> = items.iter().filter_map(|index| media.get(*index)).cloned().collect();
+                if !dropped.iter().all(images::stays_linked) {
+                    self.bring_dropped_slides(dropped, at, *after);
+                    return;
                 }
+                let (slides, _) = images::dropped_media_slides(dropped.into_iter().map(|item| (item, None)));
+                self.insert_media_slides(at, slides, *after);
+                return;
+            }
+            SlideRequest::InsertSlides { slides, after } => {
+                applog::event("slides", &format!("{} slides made of media bin items", slides.len()));
                 if slides.is_empty() {
                     return;
                 }
-                (song.with_slides_beside(at.slide, &slides, *after), None)
+                song.with_slides_beside(at.slide, slides, *after)
             }
-            SlideRequest::Group(slides, name) => (song.with_group_over(slides, name), None),
+            SlideRequest::Group(slides, name) => song.with_group_over(slides, name),
             SlideRequest::Edit(edits) => {
                 let mut changed = Some((*song).clone());
                 for (place, slide) in edits {
                     changed = changed.and_then(|song| song.with_slide(*place, slide.clone()));
                 }
-                // Their pictures are made again.
-                if let Some(running) = self.running.as_mut() {
-                    for (_, slide) in edits {
-                        running.thumbs.forget(slide.id);
-                    }
-                }
-                (changed, None)
+                changed
             }
         };
         let Some(changed) = changed else { return };
-        self.remember_for_undo(at.presentation);
-        self.note_song_step();
+        // A slide of this song is open in the editor.
+        let editing = self.running.as_ref().is_some_and(|running| {
+            let state = &running.home_state;
+            state.theme_edit.is_none()
+                && state.editing.as_ref().is_some_and(|draft| draft.at.presentation == at.presentation)
+        });
         let inserted = match &request {
-            SlideRequest::InsertMedia { after, .. } => {
+            SlideRequest::InsertSlides { after, .. } => {
                 Some((at.slide + usize::from(*after), changed.slide_count() - song.slide_count()))
             }
             _ => None,
         };
-        let mut changes = if inserted.is_some() {
-            self.show.replace_presentation_following(at.presentation, Arc::new(changed))
-        } else {
-            self.show.replace_presentation(at.presentation, Arc::new(changed))
-        };
-        // As many places taken as slides were pasted.
-        let added = match &request {
-            SlideRequest::PasteAfter(slides) | SlideRequest::AddAfter(slides) => slides.len(),
-            _ => 1,
-        };
-        match shift {
-            Some(false) => changes.slides |= self.show.slides_shifted(at.presentation, at.slide, false).slides,
-            Some(true) => {
-                for _ in 0..added {
-                    changes.slides |= self.show.slides_shifted(at.presentation, at.slide + 1, true).slides;
-                }
-            }
-            None => {}
-        }
-        if !self.unsaved.contains(&at.presentation) {
-            self.unsaved.push(at.presentation);
-        }
-        self.save_unsaved();
-        // Not for a group changed in the editor with Live Edit off: see the function.
-        let (editing, live_edit) = self
-            .running
-            .as_ref()
-            .map_or((false, false), |running| (running.home_state.editing.is_some(), running.home_state.live_edit));
-        if changes.slides && home::slide_request_redraws_screens(&request, editing, live_edit) {
-            self.refresh_output();
-        }
+        let kind = if matches!(request, SlideRequest::Group(..)) { Kind::Group } else { Kind::Slides };
+        self.put_own_song(&Change::new(at.presentation, changed, kind));
         if let Some(running) = self.running.as_mut() {
             let state = &mut running.home_state;
             state.selected_slide = None;
             if let Some((first, count)) = inserted {
-                for picked in &mut state.picked_slides {
-                    if picked.presentation == at.presentation && picked.slide >= first {
-                        picked.slide += count;
-                    }
-                }
                 if state.picked.as_ref().is_some_and(|picked| picked.at.presentation == at.presentation) {
                     state.picked = None;
                 }
@@ -17823,22 +17842,22 @@ impl App {
             }
             running.home_window.request_redraw();
         }
-        match (&request, followed, self.running.as_mut()) {
-            // The Edit view's Add and Copy: the first slide made opens.
-            (SlideRequest::AddAfter(_), Some(_), Some(running)) => {
-                let made = sp_engine::SlideRef { slide: at.slide + 1, ..at };
-                running.home_state.editing = EditDraft::of(&self.show, made);
-                running.home_state.picked_slides.clear();
-            }
-            _ => self.follow_edited_slide(followed, followed.map_or(0, |(open, _)| open.slide)),
+        // The Edit view's Add and Copy: the first slide made opens.
+        if let (SlideRequest::AddAfter(_), true, Some(running)) = (&request, editing, self.running.as_mut()) {
+            let made = sp_engine::SlideRef { slide: at.slide + 1, ..at };
+            running.home_state.editing = EditDraft::of(&self.show, made);
+            running.home_state.picked_slides.clear();
         }
     }
 
-    /// The slide being edited, found again by its id after its song's slides changed: `followed`
-    /// is where it was and which it is. Gone, the slide now at `instead` (or the last) opens.
-    fn follow_edited_slide(&mut self, followed: Option<(sp_engine::SlideRef, Uuid)>, instead: usize) {
-        if let (Some((at, id)), Some(running)) = (followed, self.running.as_mut()) {
-            running.home_state.editor_follows_step(&self.show, at, id, instead);
+    /// Puts slides made of media bin items beside the one at `at`, as one step for Undo.
+    pub(crate) fn insert_media_slides(&mut self, at: sp_engine::SlideRef, slides: Vec<Slide>, after: bool) {
+        let Some(running) = self.running.as_mut() else { return };
+        // (One asked for by a click meanwhile isn't lost: it goes next.)
+        let next = running.home_state.slide_request.replace((at, home::SlideRequest::InsertSlides { slides, after }));
+        self.handle_slide_request();
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.slide_request = next;
         }
     }
 
@@ -17863,7 +17882,7 @@ impl App {
         // to the library's writer before the libraries and playlists that name it are written),
         // and it opens, unless the song on screen stays open.
         let state = self.running.as_mut().map(|running| &mut running.home_state);
-        let Some((at, opens)) = duplicate_song(&mut self.show, state, index, item) else { return };
+        let Some((at, opens)) = self.show.beside_songs(|show| duplicate_song(show, state, index, item)) else { return };
         let path = song_ids::library_path(self.show.presentations()[at].id);
         if let Some(folder) = path.as_ref().and_then(|path| path.parent()) {
             let _ = std::fs::create_dir_all(folder);
@@ -17916,7 +17935,8 @@ impl App {
         self.unsaved.retain(|at| !gone.contains(at));
         let Some(running) = self.running.as_mut() else { return };
         running.home_window.request_redraw();
-        if let Some(opens) = delete_songs(&mut self.show, &mut running.home_state, &mut self.history, &gone) {
+        let (state, history) = (&mut running.home_state, &mut self.history);
+        if let Some(opens) = self.show.beside_songs(|show| delete_songs(show, state, history, &gone)) {
             self.apply(vec![opens]);
         }
     }
@@ -17978,8 +17998,13 @@ impl App {
             .props_live
             .iter()
             .filter_map(|(prop, since)| prop.auto_clear.map(|after| *since + Duration::from_secs(u64::from(after))));
-        let timer_tick = state.timers.iter().filter_map(|timer| timer.next_tick(now));
-        if let Some(at) = timer_tick.chain(message_end).chain(props_end).min() {
+        let timer_tick = state
+            .timers
+            .iter()
+            .any(timers::Timer::running)
+            .then(|| timers::next_change(&state.timers, now, when::into_day(when::now().time())))
+            .flatten();
+        if let Some(at) = timer_tick.into_iter().chain(message_end).chain(props_end).min() {
             repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Readout);
         }
         // The screen the output thread draws the preview for, as that screen draws it: the
@@ -18852,6 +18877,12 @@ impl App {
             feeding.stop_and_wait();
         }
         self.media_check.quit();
+        // A picture still being copied doesn't come: said at the next start, which also clears away
+        // what is left of one cut short.
+        // Nor do the songs of an import that aren't in the library yet.
+        let mut lost = self.stop_coming_in();
+        lost.extend(self.bringing.let_go());
+        self.with_state(|state| state.pictures_lost.extend(lost));
         // Whether anything is on the screens as the quit begins, before they close: a newer
         // version goes in at quit only if not.
         self.updates_at_quit_begin();
@@ -18955,6 +18986,7 @@ impl App {
         self.remote.stop_announcing();
         reports::wait_saved();
         wait_for_videos_let_go();
+        self.delete_sent_files_left();
         // No turn of the event loop is left: WebView2's browsers get their moment here.
         #[cfg(windows)]
         sp_video::web::shutdown_windows();
@@ -19140,6 +19172,7 @@ impl App {
         // FFmpeg's programs end with their players (let go without waiting, see
         // `sp_video::wait_for_players_let_go`): waited for here, briefly, so none outlives the app.
         wait_for_videos_let_go();
+        self.delete_sent_files_left();
         // A newer version the operator said yes to goes in once the app has gone.
         self.install_update_at_quit();
         // All done: nothing is left for `exiting` to do.
@@ -19240,9 +19273,7 @@ impl App {
             applog::event("editor", &format!("Testing aid: {said}"));
             running.home_window.request_redraw();
         }
-        if let Some((at, slide)) = self.running.as_mut().and_then(|r| r.home_state.pending_edit.take()) {
-            self.apply_edit(at, slide);
-        }
+        self.take_pending_edit();
         self.run_actions();
         self.tick_advance();
         self.handle_audio();
@@ -19260,13 +19291,14 @@ impl App {
         self.handle_media_request();
         self.handle_backdrop_request();
         self.handle_picture_request();
+        self.handle_prop_pictures();
         self.handle_bible_file_request();
         self.handle_song_request();
         // A Bible passage just looked up goes into its slot. It is never the slot on
         // screen, so the output is untouched.
         if let Some((slot, passage)) = self.running.as_mut().and_then(|r| r.home_state.bible.pending.take()) {
             let asked = self.running.as_ref().and_then(|r| r.home_state.bible.asked_slides(slot));
-            place_passage(&mut self.show, slot, passage, asked);
+            self.show.beside_songs(|show| place_passage(show, slot, passage, asked));
             // A slide of a playlist's passage clicked goes on screen once the passage is in
             // its place. (A verse double-clicked in the Bible view goes on by Enter, below.)
             let go_live = self.running.as_mut().and_then(|r| r.home_state.bible.go_live.take());
@@ -19414,13 +19446,14 @@ impl App {
                 self.unread.extend(unread);
                 running.home_state.bible.history = history;
                 // The language a session of the Bible view starts in, read once on a thread.
-                running.home_state.bible.system_language.start();
+                running.home_state.bible.system_language.start(&running.egui_ctx);
                 // The Bibles in use, read on a thread of their own, not as the Bible view opens.
                 running.home_state.bible.read_ahead();
                 self.bible_page_saved = running.home_state.bible.choices();
                 let (prefs, unread) = service::load_prefs();
                 self.unread.extend(unread);
                 running.home_state.apply_prefs(&prefs);
+                placing::say_what_quitting_lost(&mut running.home_state);
                 self.settle_own_songs(&mut running.home_state.own_songs);
                 // The copies of pictures that are the backdrop no longer (changed, removed, or
                 // not kept past the last quit) are deleted.
@@ -19820,7 +19853,17 @@ impl App {
                 return;
             }
             AppEvent::LivePreview => String::new(),
-            AppEvent::NdiNetwork | AppEvent::CameraLooked => return,
+            AppEvent::WindowPicture => {
+                if let Some(running) = &self.running {
+                    running.home_window.request_redraw_for(|| repaints::Why::LatePicture);
+                }
+                return;
+            }
+            AppEvent::NdiNetwork => return,
+            AppEvent::CameraAnswered => {
+                self.look_at_camera(false, false);
+                return;
+            }
             AppEvent::DeckDone => {
                 self.handle_decks();
                 return;
@@ -19841,7 +19884,7 @@ impl App {
                 self.tick_free_songbooks();
                 return;
             }
-            AppEvent::BibleDownloaded => {
+            AppEvent::BibleDownloaded | AppEvent::DrawAgain => {
                 if let Some(running) = &self.running {
                     running.home_window.request_redraw();
                 }
@@ -19876,6 +19919,11 @@ impl App {
             }
             AppEvent::MediaRead => {
                 self.take_media_read();
+                if self.take_brought() {
+                    // The screens and the pages hear of it now, as after a command.
+                    self.sync_screens_and_show_notices(el);
+                    self.publish_remote_after_command();
+                }
                 return;
             }
             AppEvent::SlidePictureRead(file) => {
@@ -20236,6 +20284,9 @@ impl App {
         if let WindowEvent::Occluded(occluded) = &event {
             repaints::occlusion_changed(*occluded);
             running.home_occluded = *occluded;
+            if let Some(parts) = running.home_parts.as_mut() {
+                parts.next.hidden(*occluded, surface_setup::is_picture);
+            }
             if *occluded && let Some(output) = &running.output {
                 output.show_preview_in_window(false);
             }
@@ -20247,6 +20298,12 @@ impl App {
             && let Some(parts) = running.home_parts.as_mut()
         {
             parts.set_up.stirred();
+        }
+        // The window moved, perhaps to another display, which changes where the operator works
+        // and so which displays the screens may fill: looked at within a second, as it always
+        // was, where the loop's own looks are further apart (a Mac).
+        if matches!(event, WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. }) {
+            running.displays_look_at = running.displays_look_at.min(Instant::now() + DisplaysSeen::KEPT_FOR);
         }
         // A key pressed while what the window was given before it may change where it goes, and
         // is still waiting to be drawn: the window draws it first, here, within the event (as a
@@ -20447,16 +20504,10 @@ impl App {
         // Testing aid: SOFTPRESENTER_TERMINATE_AFTER=<seconds> has macOS terminate the app that
         // many seconds after it started, the way the Dock's Quit, a log-out, a restart and a
         // shut-down do (never through the app's own Quit), so that what the app does then can
-        // be tried without a pointer. On a Mac only; read once, and looked at each time the loop
-        // waits (once a second at least).
+        // be tried without a pointer. On a Mac only; read once, and the loop wakes for it
+        // (`testing_aids_look_again`).
         #[cfg(target_os = "macos")]
-        if !self.terminate_asked && {
-            static AFTER: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-            *AFTER.get_or_init(|| {
-                testing_aids::var("SOFTPRESENTER_TERMINATE_AFTER").and_then(|s| s.trim().parse::<f32>().ok())
-            })
-        }
-        .is_some_and(|after| self.started.elapsed().as_secs_f32() >= after)
+        if !self.terminate_asked && terminate_after().is_some_and(|after| self.started.elapsed().as_secs_f32() >= after)
         {
             self.terminate_asked = true;
             applog::event("quit", "Testing aid: asking macOS to terminate the app, as the Dock's Quit does");
@@ -20511,7 +20562,7 @@ impl App {
         // Whether anything is on the screens, for the updater; Update and Restart; the daily check.
         self.updates_tick(el);
         // Whether the cameras may be used: its one notice, and what its keys asked.
-        self.tick_camera(el);
+        let camera_at = self.tick_camera(el);
         // What the library's writer has written since (its stamps), and what it couldn't; once it
         // is idle, Windows is no longer told the app is saving.
         self.finish_saves();
@@ -20524,6 +20575,12 @@ impl App {
         self.windowless_pass(el);
         // A take-off wakes the loop even when the operator's window isn't drawing.
         if let Some(running) = self.running.as_mut() {
+            // Nor does the output's end (its thread wakes the loop as it gives up: `hold`): gone,
+            // and not taken away for quitting, it is trouble, said once. The window is drawn for
+            // the notice below, whatever it shows.
+            if running.output.as_ref().is_some_and(OutputHandle::is_finished) {
+                running.home_state.output_has_stopped();
+            }
             let commands = take_off_commands(&mut running.home_state, running.output.as_ref());
             if !commands.is_empty() {
                 self.apply(commands);
@@ -20534,6 +20591,7 @@ impl App {
         // slide's actions, or a message that leaves by itself must not wait for it.
         self.run_actions();
         self.open_item_asked_by_a_test();
+        self.put_by_a_test();
         self.tick_advance();
         self.say_if_newer_installed();
         if let Some(running) = self.running.as_ref() {
@@ -20566,6 +20624,12 @@ impl App {
         let catalog_at = self.tick_catalog();
         let songbooks_at = self.tick_free_songbooks();
         let find_at = self.tick_find_songs();
+        let (coming_at, came_in) = self.tick_coming_in();
+        if came_in {
+            // The screens and the pages hear of it now, as after a command.
+            self.sync_screens_and_show_notices(el);
+            self.publish_remote_after_command();
+        }
         self.count_song_report_use();
         let timelychurch_at = self.tick_timelychurch();
         let keychain_at = self.tick_keychain_notices();
@@ -20592,6 +20656,7 @@ impl App {
         let missing_at = self.tick_missing_media();
         // The pictures there was no memory for, tried again now and then.
         let short_at = self.tick_short_pictures();
+        let sent_at = self.tick_sent_files();
         // Videos new to the library, looked at whether they can be played here.
         let checked_at = self.tick_media_check();
         // Songs and themes changed outside the app, as they are found.
@@ -20631,6 +20696,7 @@ impl App {
         // `room attach` replies sent once each attach has its answer.
         let rooms_at = self.tick_rooms(false);
         let adding_replies_at = self.answer_adding(false);
+        let copying_replies_at = self.tick_bringing();
         // Remote Control: what Settings asked, the state for pages (when something has happened,
         // at most twenty times a second, only while one is connected) and the slides they asked
         // to see.
@@ -20648,15 +20714,42 @@ impl App {
         // AirPlay: what Settings asked, what the receiving program said, and a still
         // screen's picture kept from fading.
         let mirror_at = self.tick_mirror();
+        let testing_at = self.testing_aids_look_again();
         let Some(running) = self.running.as_mut() else {
             return;
         };
+        // An assistant's question answered, ended or out of time leaves the notices, and so does
+        // what said an assistant has full control, once it is over: here, whether or not the
+        // window is drawn.
+        let asks_at = mcp::confirm::settle_notices(&mut running.home_state, Instant::now());
+        // A notice raised, taken back or seen since the window last showed them, by whatever this
+        // pass or an event did: drawn once for each change. (Noted as it is asked for, not as it
+        // is drawn, so a window that isn't drawn, minimised or covered, isn't asked at each pass.)
+        let notices_now = running.home_state.notices.shown();
+        if running.notices_shown != notices_now {
+            running.notices_shown = notices_now;
+            running.home_window.request_redraw();
+        }
         // The interface asks to be drawn again after a delay (animations); otherwise sleep
         // until then, or until a save is due.
         if running.next_repaint.is_some_and(|at| at <= Instant::now()) {
             running.next_repaint = None;
             running.home_window.request_redraw_for(|| repaints::Why::Timer(repaints::timer()));
         }
+        // Where the window's thread looks for the window's late picture itself, it looks again
+        // here, and the window is drawn once it has come.
+        let looked = running
+            .home_parts
+            .as_mut()
+            .map_or(surface_setup::LookedAgain::NotNeeded, |parts| parts.next.look_again(Instant::now()));
+        let picture_at = match looked {
+            surface_setup::LookedAgain::NotNeeded => None,
+            surface_setup::LookedAgain::Came => {
+                running.home_window.request_redraw();
+                None
+            }
+            surface_setup::LookedAgain::NotYet(at) => Some(at),
+        };
         // Once thumbnails and previews have stopped being drawn, their painter gives back the
         // GPU memory a heavy slide made it take.
         let thumbs_rest_at = running.thumbs.rest_when_settled(Instant::now());
@@ -20666,6 +20759,7 @@ impl App {
         let wake = [
             (running.next_repaint, "the window's next drawing"),
             (pass_at, "the work of the window's drawing, with no window"),
+            (picture_at, "the window's late picture"),
             (thumbs_rest_at, "the thumbnails' painter resting"),
             (save_at, "saving"),
             (values_at, "live values"),
@@ -20684,6 +20778,7 @@ impl App {
             (catalog_at, "the song catalog"),
             (songbooks_at, "songbooks"),
             (find_at, "finding songs"),
+            (coming_at, "songs coming in"),
             (timelychurch_at, "TimelyChurch"),
             (keychain_at, "saved sign-ins"),
             (audio_at, "audio"),
@@ -20698,6 +20793,7 @@ impl App {
             (mixer_replies_at, "mixer replies"),
             (rooms_at, "room attaches"),
             (adding_replies_at, "replies about pictures being read"),
+            (copying_replies_at, "replies about pictures being copied"),
             (remote_at, "Remote Control"),
             (room_at, "the room's waiting screen"),
             (streamdeck_at, "a Stream Deck's keys"),
@@ -20708,8 +20804,12 @@ impl App {
             (keep_awake_at, "keeping the display awake"),
             (missing_at, "the media bin's missing files"),
             (short_at, "the pictures there was no memory for"),
+            (sent_at, "a file sent from a page to be deleted"),
             (checked_at, "videos to check"),
             (outside_at, "changes made outside"),
+            (camera_at, "the camera's question"),
+            (asks_at, "assistants' questions"),
+            (testing_at, "a testing aid"),
         ];
         let soonest = wake.into_iter().filter_map(|(at, name)| at.map(|at| (at, name))).min_by_key(|(at, _)| *at);
         let now = Instant::now();
@@ -21259,10 +21359,15 @@ fn main() -> ExitCode {
     // once, in whichever library folder is in use, and a song file copied in the Finder is given
     // an id of its own. The index lets this step reuse ids for unchanged files. Its time is
     // said in the log (`start_steps`). Not for a list of the displays.
-    let settled = if options.list_displays {
-        Vec::new()
-    } else {
-        bible_store::data_dir().map(|dir| song_ids::settle(&dir, true)).unwrap_or_default()
+    // The songs made in the app are kept in its Songs folder; they are always loaded (below). Each
+    // file is opened once, for this step or for its song. Of a large library, the text of each file
+    // not changed since comes from one packed copy. (A list of the displays leaves that copy alone.)
+    let pack = if options.list_displays { None } else { song_pack::place() };
+    let mut own =
+        bible_store::data_dir().map(|dir| (song_pack::SongFiles::at(&dir.join("Songs"), pack.as_deref()), dir));
+    let settled = match &mut own {
+        Some((files, dir)) if !options.list_displays => song_ids::settle(dir, true, files),
+        _ => Vec::new(),
     };
     start_steps::mark("song ids settled");
     // Not for a list of the displays, which may run beside the copy running on this folder: what
@@ -21308,6 +21413,8 @@ fn main() -> ExitCode {
     // Picture objects on slides are read from the app's Images folder.
     sp_render::set_picture_loader(images::load);
     sp_render::set_small_picture_loader(images::load_at);
+    // How much is kept of them follows this computer's memory.
+    sp_render::keep_pictures_for(picture_reading::memory_in_all());
     // Large font files are mapped from private copies in the app's caches folder.
     sp_render::copy_large_fonts_into_caches();
     // The operator's window draws a placeholder for a web page box with no picture yet; the
@@ -21338,11 +21445,8 @@ fn main() -> ExitCode {
         songs.into_iter().map(|loaded| (loaded.song, Some(loaded.path))).collect()
     };
     let (mut songs, mut sources): (Vec<_>, Vec<_>) = songs.into_iter().unzip();
-    // The songs made in the app are kept in its Songs folder; they are always loaded.
-    // Of a large library, the text of each file not changed since comes from one packed copy.
-    // (A list of the displays leaves that copy alone.)
-    let pack = if options.list_displays { None } else { song_pack::place() };
-    let own = bible_store::data_dir().map(|dir| song_pack::load(&dir.join("Songs"), pack.as_deref()));
+    // The library's own songs, from the files listed above.
+    let own = own.map(|(files, _)| files.songs());
     let song_pack::Start { songs: mut made_here, unreadable: unreadable_songs, next } = own.unwrap_or_default();
     if let Some(next) = next {
         next.write_soon();
@@ -21564,7 +21668,8 @@ fn main() -> ExitCode {
         }
     }
     start_steps::mark("command socket started");
-    let show = Show::new(songs.into_iter().map(Arc::new).collect());
+    let made = [&bible_slots[..], &[voxlive_slot], &catalog_slots].concat();
+    let show = SongShow::new(Show::new(songs.into_iter().map(Arc::new).collect()), made);
     start_steps::mark("show made");
     let song_history =
         if options.list_displays { song_report::History::default() } else { song_report::History::at_start() };
@@ -21586,6 +21691,44 @@ fn main() -> ExitCode {
             }
         })
     };
+    // The person's answer to the system's question about the cameras is looked at as it comes: the
+    // window may not be told that it came to the front again.
+    {
+        let proxy = std::sync::Mutex::new(waker.clone());
+        sp_capture::when_answered(move || {
+            if let Ok(proxy) = proxy.lock() {
+                let _ = proxy.send_event(AppEvent::CameraAnswered);
+            }
+        });
+    }
+    // A file brought into the library wakes it too. What copies cut short left there goes first.
+    let bringing = {
+        let proxy = std::sync::Mutex::new(waker.clone());
+        let mut bringing = bringing::Bringing::new(move || {
+            if let Ok(proxy) = proxy.lock() {
+                let _ = proxy.send_event(AppEvent::MediaRead);
+            }
+        });
+        if !options.list_displays
+            && let Some(images) = images::folder()
+        {
+            let start = std::time::SystemTime::now();
+            let clear = move || {
+                images::clear_cut_short(&images);
+                if let Some(library) = images.parent() {
+                    bundle::tidy_copying(&library.join("Media"), start);
+                }
+                Ok(())
+            };
+            bringing.start(Vec::new(), clear, |_, _, _| {});
+        }
+        bringing
+    };
+    // The computer's names, that the window asks for: a program says them on a Mac.
+    let _ = std::thread::Builder::new().name("computer's name".to_owned()).spawn(|| {
+        mirror::default_name();
+        remote::cert::own_name();
+    });
     start_steps::mark("picture readers started");
     let voxlive = {
         let proxy = std::sync::Mutex::new(waker.clone());
@@ -21636,6 +21779,7 @@ fn main() -> ExitCode {
         packs_asked: control::PacksAsked::default(),
         run_word: Uuid::new_v4().simple().to_string(),
         import_library_override: None,
+        samples_turn: 0,
         dropped: Vec::new(),
         drop_pointer: None,
         drop_came: None,
@@ -21691,10 +21835,13 @@ fn main() -> ExitCode {
         decks_resumed: false,
         decks_to: HashMap::new(),
         file_imports: Vec::new(),
+        coming_in: std::collections::VecDeque::new(),
         decks_named: HashMap::new(),
         decks_by_command: std::collections::HashSet::new(),
         deck_drops: file_drop::DeckDrops::default(),
         bin_pictures,
+        bringing,
+        backdrop_coming: None,
         backdrop_reader,
         backdrop_sent: None,
         room_screen: room_screen::Kept::default(),
@@ -21724,15 +21871,15 @@ fn main() -> ExitCode {
         video_opening_said: false,
         slide_videos: Vec::new(),
         document_copies: HashMap::new(),
-        copy_left: bundle::MOST_COPIED_AT_ONCE,
-        copy_told: false,
         web_pages: Vec::new(),
         web_refused: HashMap::new(),
         web_traced: None,
         ndi: ndi_in::Inputs::default(),
         ndi_wanted: false,
         ndi_show_kept: None,
+        pictures_wait_said: None,
         video_had_its_time: None,
+        video_given_up: None,
         picture_reply_due: None,
         ndi_network: ndi_network::Check::default(),
         ndi_media_thumbnails: std::collections::HashMap::new(),
@@ -21758,6 +21905,7 @@ fn main() -> ExitCode {
         unavailable_said: None,
         came_with_songs: HashSet::new(),
         unread_with_songs: Vec::new(),
+        sent_to_delete: Vec::new(),
         paced: writer::Paced::default(),
         announcing: None,
         announcement_not_started: None,
@@ -21785,7 +21933,7 @@ fn main() -> ExitCode {
         lined_up_wait: Default::default(),
         videos_behind: std::collections::HashSet::new(),
         skipped_videos: HashMap::new(),
-        cycle_failed: 0,
+        rounds_failed: Default::default(),
         unsaved_since: None,
         was_editing: false,
         theme: Arc::new(themes[songs_theme].clone()),
@@ -21858,6 +22006,7 @@ fn main() -> ExitCode {
         app.gear.start();
     }
     app.start_outside_look();
+    bringing::this_is_the_windows_thread();
     #[cfg(target_os = "linux")]
     if let Some((own_loop, ..)) = on_planes {
         own_loop.run(&mut app);
@@ -21916,6 +22065,29 @@ fn kept_ndi_at(media: &[MediaItem], (id, kept): &(Uuid, sp_model::NdiMedia)) -> 
 
 #[cfg(test)]
 mod tests {
+    /// A pass that uses the list of displays it already has (every drawing of the operator's
+    /// window does, one each second while a timer runs) asks for no look at the displays
+    /// sooner than the loop's own looks come: on a Mac, where the system says when they change
+    /// and the loop looks every five seconds, each such pass brought the next look to a second
+    /// after the last, so the loop woke for the displays every second. Where the loop looks
+    /// every second anyway (Windows, Linux), the look still comes a second after the list was
+    /// seen.
+    #[test]
+    fn a_list_of_displays_used_again_brings_no_look_sooner_than_the_loops_own() {
+        use std::time::{Duration, Instant};
+        let seen_at = Instant::now();
+        let (second, five) = (Duration::from_secs(1), Duration::from_secs(5));
+        let planned = seen_at + five;
+        assert_eq!(super::DisplaysSeen::look_again_at(planned, seen_at, five), planned, "a Mac: not a second on");
+        assert_eq!(super::DisplaysSeen::look_again_at(seen_at + five, seen_at, second), seen_at + second);
+        // A look already due sooner stays where it is (the window was moved: `window_event`).
+        let soon = seen_at + Duration::from_millis(300);
+        assert_eq!(super::DisplaysSeen::look_again_at(soon, seen_at, five), soon);
+        // A list seen a while ago and used again never puts the look off.
+        let later = seen_at + Duration::from_secs(4);
+        assert_eq!(super::DisplaysSeen::look_again_at(later + five, seen_at, five), seen_at + five);
+    }
+
     /// Two kept in "Not saved" under one name in the same second (songs with the same title, or
     /// themes) are both there, each with its own words.
     #[test]
@@ -22879,23 +23051,23 @@ mod tests {
     #[test]
     fn the_logs_line_for_an_import_counts_songs_and_files_each_in_its_own_words() {
         assert_eq!(
-            super::imported_line(3095, 1, 170, (0, 0), 0, 0),
+            super::imported_line(3095, 1, 170, (0, 0), 0),
             "imported 3095 songs from 1 file in 170 ms (0 files not imported)"
         );
         assert_eq!(
-            super::imported_line(1, 3, 12, (1, 0), 0, 0),
+            super::imported_line(1, 3, 12, (1, 0), 0),
             "imported 1 song from 3 files in 12 ms (1 file not imported)"
         );
         assert_eq!(
-            super::imported_line(0, 2, 40, (0, 0), 3095, 1),
-            "imported 0 songs from 2 files in 40 ms (0 files not imported, 3095 songs already in the library, 1 file still being read)"
+            super::imported_line(0, 2, 40, (0, 0), 3095),
+            "imported 0 songs from 2 files in 40 ms (0 files not imported, 3095 songs already in the library)"
         );
         assert_eq!(
-            super::imported_line(4, 1, 9, (0, 0), 1, 0),
+            super::imported_line(4, 1, 9, (0, 0), 1),
             "imported 4 songs from 1 file in 9 ms (0 files not imported, 1 song already in the library)"
         );
         assert_eq!(
-            super::imported_line(21, 34, 80, (13, 13), 0, 0),
+            super::imported_line(21, 34, 80, (13, 13), 0),
             "imported 21 songs from 34 files in 80 ms (13 files not imported, 13 of them empty)"
         );
     }
@@ -23311,6 +23483,31 @@ mod tests {
     }
 
     #[test]
+    fn the_history_knows_a_video_its_steps_can_bring_back() {
+        let video = std::env::temp_dir().join("Clip.mp4");
+        let object = sp_model::Object::image(video.to_string_lossy().into_owned(), "Clip".to_owned(), 16, 9);
+        let bare = Arc::new(sp_model::parse_song_text("A", "One\n"));
+        let mut with = (*bare).clone();
+        with.groups[0].slides[0].objects.push(object);
+        let with = Arc::new(with);
+        let mut history = ShowHistory::default();
+        history.remember(0, bare.clone());
+        assert!(!history.shows_file(&video));
+        // The video taken off the slide: Undo has it, and once undone, only the slide itself.
+        history.remember(0, with.clone());
+        assert!(history.shows_file(&video) && !history.shows_file(&video.with_file_name("Other.mp4")));
+        history.step(false, bare.clone());
+        assert!(!history.shows_file(&video));
+        // Its placing undone: Redo has it.
+        history.step(false, with);
+        assert!(history.shows_file(&video));
+        history.clear_redo();
+        let prop = props::Prop { slide: bare.slide(0).unwrap().1.clone(), ..props::Prop::new("Logo".to_owned()) };
+        history.remember_removed(removed::Removed::Prop { at: 0, prop });
+        assert!(!history.shows_file(&video));
+    }
+
+    #[test]
     fn what_was_deleted_takes_its_turn_in_the_one_history() {
         let a = Arc::new(sp_model::parse_song_text("A", "One\n"));
         let removed = removed::Removed::Items(removed::RemovedItems {
@@ -23342,6 +23539,39 @@ mod tests {
         // Forgetting a song's steps leaves the deletes' steps.
         history.forget(0);
         assert!(history.removed_next(false));
+    }
+
+    /// A picture put in a playlist while it was being read, and taken out again, doesn't come back with
+    /// Undo once it couldn't be read; what was deleted before it was put in still goes where it was.
+    #[test]
+    fn undo_brings_back_no_picture_the_media_bin_turned_away() {
+        let header = |name: &str| service::Item::Header { name: name.to_owned() };
+        let bad = Uuid::new_v4();
+        let picture = service::Item::Media { id: bad, name: "bad.png".to_owned() };
+        let mut state = home::HomeState::default();
+        for item in [header("One"), picture.clone(), header("Two"), picture, header("Three")] {
+            state.services.add(item);
+        }
+        let mut history = ShowHistory::default();
+        // The first copy of the picture is deleted alone, then the second with the heading after it.
+        for places in [&[1][..], &[2, 3]] {
+            state.take_out_items(0, places);
+            for removed in std::mem::take(&mut state.removed) {
+                history.remember_removed(removed);
+            }
+        }
+        // Undone, the picture is in the playlist again as it is turned away.
+        assert!(history.step_removed(false).expect("a step").redo(&mut state, true));
+        let titles = |state: &home::HomeState| {
+            state.services.front().items.iter().map(|item| item.title().to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(titles(&state), ["One", "Two", "bad.png", "Three"]);
+        turn_away(&mut state, &mut history, &[bad]);
+        assert_eq!(titles(&state), ["One", "Two", "Three"]);
+        assert!(!history.removed_next(false), "the picture was all that step held");
+        let redo = history.step_removed(true).expect("the heading's step");
+        assert!(redo.redo(&mut state, false));
+        assert_eq!(titles(&state), ["One", "Two"], "Redo takes the heading out, from where it is now");
     }
 
     #[test]
@@ -23393,11 +23623,18 @@ mod tests {
         }
         // The picture as the library would keep it; the video is never read.
         let kept = |item: &MediaItem| {
-            assert!(!media::is_video(&item.path), "{} is read", item.name);
             let name = item.name.clone();
-            Ok(images::Imported { file: name.clone(), name: name.clone(), file_name: Some(name), width: 16, height: 9 })
+            let kept = images::Imported {
+                file: name.clone(),
+                name: name.clone(),
+                file_name: Some(name),
+                width: 16,
+                height: 9,
+            };
+            (!images::stays_linked(item)).then(|| Ok(images::Brought::from(kept)))
         };
-        let (added, problems) = images::dropped_media_slides(show.media(), kept);
+        let (added, problems) =
+            images::dropped_media_slides(show.media().iter().map(|item| (item.clone(), kept(item))));
         assert!(problems.is_empty());
         for count in 1..=added.len() {
             let changed = Arc::new(song.with_slides_beside(1, &added[..count], false).unwrap());
@@ -25713,14 +25950,11 @@ mod tests {
         let (at, asked) = keyboard.state.slide_request.take().expect("Duplicate asked for");
         assert_eq!(at, sp_engine::SlideRef { presentation: 0, slide: 0 });
         let home::SlideRequest::PasteAfter(copies) = asked else { panic!("{asked:?}") };
-        // The copy put in as the app puts it (`handle_slide_request`): the slide on screen moves
-        // down one place and is still the one on screen.
+        // The copy put in as the door puts it: the slide on screen moves down one place and is still
+        // the one on screen.
         let song = keyboard.show.presentations()[0].clone();
         let made = song.with_slides_after(at.slide, &copies).expect("put in");
-        keyboard.show.replace_presentation(0, Arc::new(made));
-        for _ in 0..copies.len() {
-            keyboard.show.slides_shifted(0, at.slide + 1, true);
-        }
+        keyboard.show.put_presentation(0, Arc::new(made));
         assert_eq!(keyboard.live(), Some((0, 2)));
         assert_eq!(keyboard.show.presentations()[0].slide(2).map(|(_, slide)| slide.id), on_screen);
     }

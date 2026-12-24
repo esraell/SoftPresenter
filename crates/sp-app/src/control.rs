@@ -457,7 +457,7 @@ pub struct Reply {
 }
 
 /// What came of the song packs in a command that names several files, for its reply.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct PacksAsked {
     /// What was said of the packs brought in (or refused) at once, and whether any came in.
     done: Vec<String>,
@@ -471,8 +471,12 @@ pub(crate) struct PacksAsked {
 }
 
 impl PacksAsked {
+    fn is_empty(&self) -> bool {
+        self.done.is_empty() && self.going.is_empty()
+    }
+
     fn add_to(self, reply: &mut Reply) {
-        if self.done.is_empty() && self.going.is_empty() {
+        if self.is_empty() {
             return;
         }
         let ok = self.ok || (reply.ok && !self.alone);
@@ -1062,6 +1066,22 @@ fn adds_media(args: &[String]) -> bool {
         && args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("add"))
 }
 
+/// What is answered once work on a thread of its own is done (`bringing`): `backdrop set`, `prop
+/// new`, `prop set … picture=`, `object add … media` and `media samples`, whose pictures are
+/// copied first, `song import`, whose files are read first, and
+/// `media input add|set`, which waits to hear whether the camera may be used.
+fn waits_for_work(args: &[String]) -> bool {
+    let words: Vec<String> = args.iter().map(|word| word.to_lowercase()).collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["backdrop", "set", ..] | ["prop", "new", ..] | ["media", "input", "add" | "set", ..] => true,
+        ["song", "import", ..] | ["media", "samples", ..] => true,
+        ["prop", "set", rest @ ..] => rest.iter().any(|word| word.starts_with("picture=")),
+        ["object", "add", rest @ ..] => rest.contains(&"media"),
+        _ => false,
+    }
+}
+
 fn shows_media(args: &[String]) -> bool {
     args.first().is_some_and(|word| word.eq_ignore_ascii_case("media"))
         && args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("show"))
@@ -1211,7 +1231,11 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
                 }
                 // With room, a thread waits for the result. Audio also has an immediate reply
                 // when there is no room to wait.
-                _ if waits_for_audio(&request.args) || shows_media(&request.args) || adds_media(&request.args) => {
+                _ if waits_for_audio(&request.args)
+                    || shows_media(&request.args)
+                    || adds_media(&request.args)
+                    || waits_for_work(&request.args) =>
+                {
                     let audio = waits_for_audio(&request.args);
                     let (count, limit) =
                         if audio { (&waiting.audio, MOST_WAITING_FOR_AUDIO) } else { (&waiting.media, MOST_WAITING) };
@@ -3349,6 +3373,44 @@ pub(crate) fn numbered(names: &[String]) -> String {
     names.iter().enumerate().map(|(at, name)| format!("{:>3}. {name}", at + 1)).collect::<Vec<_>>().join("\n")
 }
 
+/// What `songs` says of the songs `listed` (each one's place in the show, and its title).
+/// `waiting` says whether one is changed outside the app: it asks the disk, so it is asked once
+/// for each song.
+fn songs_reply(
+    listed: &[(usize, String)],
+    songs: &[Arc<sp_model::Presentation>],
+    waiting: impl FnMut(usize) -> bool,
+) -> Reply {
+    let waiting: Vec<bool> = listed.iter().map(|(at, _)| *at).map(waiting).collect();
+    let names: Vec<String> = listed
+        .iter()
+        .zip(&waiting)
+        .map(
+            |((_, title), waiting)| {
+                if *waiting { format!("{title} (changed outside SoftPresenter)") } else { title.clone() }
+            },
+        )
+        .collect();
+    // As data, each song has its place in this list and its stable id: what `go`, `slides` and
+    // `slide` take in place of the title, and what a playlist item's `id` is.
+    let data: Vec<serde_json::Value> = listed
+        .iter()
+        .zip(&waiting)
+        .enumerate()
+        .map(|(place, ((at, title), waiting))| {
+            let song = songs.get(*at);
+            serde_json::json!({
+                "number": place + 1,
+                "title": title,
+                "id": song.map(|song| song.id),
+                "rev": song.map(revs::song_rev),
+                "changed_outside": waiting,
+            })
+        })
+        .collect();
+    Reply::with(numbered(&names), serde_json::json!(data))
+}
+
 /// Words joined back up, for names with spaces typed without quotes.
 fn rest(args: &[String], from: usize) -> String {
     args.get(from..).map(|words| words.join(" ")).unwrap_or_default()
@@ -3559,6 +3621,7 @@ impl crate::App {
         self.output_test_due = None;
         self.adding_reply_due = None;
         forget_noted();
+        self.bringing.reply_due = None;
         let word = args.first().map(|w| w.to_lowercase()).unwrap_or_default();
         // A row carried out by plan and apply goes to `App::perform`, whoever sent it, once the
         // order it was read in is checked below, before any arm here (`commands::perform`).
@@ -3884,8 +3947,10 @@ impl crate::App {
         if !videos {
             export.leave_out_videos();
         }
-        let said = self.write_pack(export, to)?;
-        Ok(Reply::done(said))
+        // Without videos it is soon written: `sp` waits for it by itself.
+        let soon = export.videos.is_empty();
+        let said = self.write_pack(export, to);
+        Ok(if soon { Reply::with(said, serde_json::json!({ "wait": true })) } else { Reply::done(said) })
     }
 
     /// `job N`: how a song pack written or opened in the background went, or that it is still
@@ -4768,32 +4833,7 @@ impl crate::App {
                     .as_ref()
                     .is_some_and(|r| r.home_state.notices.asks_about(crate::outside::Waiting::Song(at)))
         };
-        let listed = self.listed_songs();
-        let names: Vec<String> = listed
-            .iter()
-            .map(
-                |(at, title)| {
-                    if waiting(*at) { format!("{title} (changed outside SoftPresenter)") } else { title.clone() }
-                },
-            )
-            .collect();
-        // As data, each song has its place in this list and its stable id: what `go`, `slides` and
-        // `slide` take in place of the title, and what a playlist item's `id` is.
-        let data: Vec<serde_json::Value> = listed
-            .iter()
-            .enumerate()
-            .map(|(place, (at, title))| {
-                let song = self.show.presentations().get(*at);
-                serde_json::json!({
-                    "number": place + 1,
-                    "title": title,
-                    "id": song.map(|song| song.id),
-                    "rev": song.map(revs::song_rev),
-                    "changed_outside": waiting(*at),
-                })
-            })
-            .collect();
-        Reply::with(numbered(&names), serde_json::json!(data))
+        songs_reply(&self.listed_songs(), self.show.presentations(), waiting)
     }
 
     /// `themes --ids` and `themes --rev`: the names, and each theme's number, id and revision
@@ -4920,7 +4960,9 @@ impl crate::App {
                 let Some(crate::service::Item::Passage(saved)) = state.services.front().items.get(item).cloned() else {
                     return Err(format!("Could not open {title}."));
                 };
-                Some(crate::item_slide_for_a_command(&mut self.show, state, &saved, &title, number)?.presentation)
+                let at =
+                    self.show.beside_songs(|show| crate::item_slide_for_a_command(show, state, &saved, &title, number));
+                Some(at?.presentation)
             }
             (Some(crate::running::Stop::Media(Some(_)) | crate::running::Stop::MediaPlaylist(true)), Some(n))
                 if n != 1 =>
@@ -5775,34 +5817,20 @@ impl crate::App {
                         Err(problem) => done.problem(adding::named(&name, &problem)),
                     }
                 }
-                let reply = done.reply(&[])?;
+                let reply = done.reply(&[], &[])?;
                 self.adding_reply_due = Some(done).filter(adding::Added::being_read);
                 Ok(reply)
             }
             Some("samples") => {
                 self.only_at_the_computer(crate::remote::policy::AtComputer::Samples)?;
-                let added = self.add_sample_backgrounds()?;
-                let names: Vec<&str> = added.items.iter().map(|item| item.name.as_str()).collect();
-                let playlist = self
-                    .running
-                    .as_ref()
-                    .and_then(|r| r.home_state.media_playlists.iter().find(|p| p.id == added.playlist))
-                    .map(|p| p.name.clone())
-                    .unwrap_or_default();
-                let skipped = crate::samples::needing_ffmpeg(self.show.media());
-                let mut text = format!(
-                    "Added {} sample background{} to the media bin, in the playlist {playlist}.",
-                    names.len(),
-                    if names.len() == 1 { "" } else { "s" }
-                );
-                if !skipped.is_empty() {
-                    text.push_str(&format!(
-                        "\nNot added: {}. It is a video, and FFmpeg isn't on this computer. {}",
-                        skipped.join(", "),
-                        crate::media::ffmpeg_advice()
-                    ));
-                }
-                Ok(Reply::with(text, serde_json::json!({"added": names, "playlist": playlist, "skipped": skipped})))
+                let job = self.add_sample_backgrounds(|app, job, added| {
+                    let reply = app.samples_reply(&added);
+                    app.answer_brought(job, Ok(reply));
+                })?;
+                let late =
+                    Reply::done("The sample backgrounds are still being copied. They go in as soon as they have been.");
+                self.bringing.reply_due = Some(crate::bringing::Due { job, page_waits: true, late: late.clone() });
+                Ok(late)
             }
             // `media --ids`: each with its id too (`#ID` names it) and whether it is a picture,
             // a video or an input; the names as they were beside.
@@ -6020,7 +6048,7 @@ impl crate::App {
         let item = |id: &sp_model::Uuid| self.show.media().iter().find(|item| item.id == *id);
         match step {
             ShowAction::Media { id } => state.media_refusal(item(id)?),
-            ShowAction::Announce { what: Announced::Media { id } } => state.media_refusal(item(id)?),
+            ShowAction::Announce { what: Announced::Media { id } } => state.announcement_refusal(item(id)?),
             _ => None,
         }
     }
@@ -6235,8 +6263,11 @@ impl crate::App {
         // are made from the translations chosen there.
         let (_, saved, title) = state.bible.passage_typed(&reference)?;
         // Its first verse goes on screen, among its chapter's slides when they were made.
-        let first =
-            if show_it { Some(crate::place_for_a_command(&mut self.show, state, &reference, remote)?) } else { None };
+        let first = if show_it {
+            Some(self.show.beside_songs(|show| crate::place_for_a_command(show, state, &reference, remote))?)
+        } else {
+            None
+        };
         let added = match list {
             Some(list) => {
                 let name = state.services.list[list].name.clone();
@@ -6268,7 +6299,7 @@ impl crate::App {
         if let Some(typed) = state.reference_in_the_way() {
             return Err(crate::home::not_opened(remote, Some(typed)));
         }
-        crate::page_passage_for_a_command(&mut self.show, state, reference)?;
+        self.show.beside_songs(|show| crate::page_passage_for_a_command(show, state, reference))?;
         // Testing aid: SOFTPRESENTER_REFERENCE_TYPED=<text> leaves this in the page's field, as if
         // the operator had begun to type the next reference there.
         if let Some(typed) = crate::testing_aids::var("SOFTPRESENTER_REFERENCE_TYPED") {
@@ -6360,7 +6391,7 @@ impl crate::App {
                         return Err(format!("There is no file {}.", path.display()));
                     }
                     let before = self.last_job.take();
-                    let said = self.open_pack(path, Some(same), library, false).said();
+                    let said = self.open_pack(path, Some(same), library).said();
                     let came_in = said.is_ok();
                     any_in |= came_in;
                     let said = said.unwrap_or_else(|problem| problem);
@@ -6389,99 +6420,168 @@ impl crate::App {
                     return Ok(Reply::done(""));
                 }
                 let to = crate::SongsTo { deck_as, text_mode, by_command: true, ..crate::SongsTo::default() };
-                let (done, placed) = if options.any() {
-                    self.import_into(&paths, &options, to)?
-                } else {
-                    (self.import_songs_to(&paths, &to), None)
-                };
-                let (imported, problems, decks) = (&done.titles, &done.problems, &done.decks);
-                let mut busy: Vec<String> = Vec::new();
-                if !decks.is_empty() {
-                    busy.push(format!(
-                        "Making slides from {}; each appears in the song list when it is done.",
-                        decks.join(", ")
-                    ));
+                let (to, place) = if options.any() { self.import_into(&paths, &options, to)? } else { (to, None) };
+                let (songs, done) = self.start_decks(&paths, &to);
+                if songs.is_empty() {
+                    self.say_imported(&done);
+                    return self.import_reply(&done, place, &into_words);
                 }
-                // A large song bundle is read in the background; `sp job` says when it is in.
-                if !done.opening.is_empty() {
-                    busy.push(format!(
-                        "Opening {}; its songs come in when it has been read.",
-                        done.opening.join(", ")
-                    ));
-                }
-                let data = serde_json::json!({
-                    "imported": imported,
-                    "problems": problems,
-                    "making": decks,
-                    "opening": done.opening,
-                    "notes": done.notes,
-                    "pictures": done.pictures,
-                    "videos": done.videos,
+                // Read on a thread of their own; the reply waits for them (`bringing`), and when
+                // that takes long, `sp` waits for the job.
+                let mut asked = std::mem::take(&mut self.packs_asked);
+                let packs = asked.clone();
+                let before = self.last_job.take();
+                let number = self.start_job();
+                self.last_job = before;
+                let job = self.read_songs(songs, to, done, move |app, job, mut done| {
+                    let before = done.before.take();
+                    let mut result = app.import_reply(&done, place, &into_words);
+                    if let (Ok(reply), Some(before)) = (&mut result, before) {
+                        app.name_changes(before, reply);
+                    }
+                    let said = result.as_ref().map(|reply| reply.text.clone()).map_err(Clone::clone);
+                    app.finish_job(Some(number), said);
+                    // (Not to be said twice: the import has said in the window how it went.)
+                    if app.bringing.is_waited_for(job) {
+                        let mut reply = result.unwrap_or_else(|why| refusal_of(why, "song"));
+                        packs.add_to(&mut reply);
+                        app.answer_brought(job, Ok(reply));
+                    }
                 });
-                if imported.is_empty() {
-                    if !busy.is_empty() {
-                        let mut text = busy.join("\n");
-                        for problem in problems.iter().take(10) {
-                            text.push_str(&format!("\n{problem}"));
-                        }
-                        if let Some(placed) = &placed {
-                            text.push_str(&format!("\n{placed}"));
-                        }
-                        return Ok(Reply::with(text, data));
-                    }
-                    return Err(if problems.is_empty() {
-                        "Nothing was imported.".to_owned()
-                    } else {
-                        // Songs here already, and what a bundle left out.
-                        problems.iter().chain(&done.notes).cloned().collect::<Vec<_>>().join("\n")
-                    });
-                }
-                // The text names the first few; the data lists them all.
-                const NAMED: usize = 10;
-                let mut text = match imported.as_slice() {
-                    [one] => format!("Imported {one}{into_words}."),
-                    many if many.len() <= NAMED => {
-                        format!("Imported {} songs{into_words}: {}.", many.len(), many.join(", "))
-                    }
-                    many => format!(
-                        "Imported {} songs{into_words}: {}, and {} more.",
-                        many.len(),
-                        many[..NAMED].join(", "),
-                        many.len() - NAMED
-                    ),
+                let reading = "The songs are still being read; they come in when they have been.";
+                let run = &self.run_word;
+                let late = if asked.is_empty() {
+                    Reply::with(
+                        format!("{reading} (job {number}; sp job {number} says how it went)"),
+                        serde_json::json!({ "job": number, "run": run, "wait": true }),
+                    )
+                } else {
+                    asked.going.push(reading.to_owned());
+                    asked.jobs.push(number);
+                    let mut late = Reply::with("", serde_json::json!({ "run": run }));
+                    asked.alone = true;
+                    asked.add_to(&mut late);
+                    late
                 };
-                // A bundle's pictures and videos, and what its songs came without.
-                let things: Vec<String> = [(done.pictures, "picture"), (done.videos, "video")]
-                    .into_iter()
-                    .filter(|(n, _)| *n > 0)
-                    .map(|(n, what)| format!("{n} {what}{}", if n == 1 { "" } else { "s" }))
-                    .collect();
-                if !things.is_empty() {
-                    text.push_str(&format!("\nBrought {} into the media bin.", things.join(" and ")));
-                }
-                for note in &done.notes {
-                    text.push_str(&format!("\n{note}"));
-                }
-                for problem in problems.iter().take(NAMED) {
-                    text.push_str(&format!("\n{problem}"));
-                }
-                if problems.len() > NAMED {
-                    text.push_str(&format!("\n…and {} more not imported (see the log).", problems.len() - NAMED));
-                }
-                for line in busy {
-                    text.push_str(&format!("\n{line}"));
-                }
-                if let Some(placed) = placed {
-                    text.push_str(&format!("\n{placed}"));
-                }
-                if let Some(said) = done.first.and_then(|first| self.said_not_opened(first)) {
-                    text.push_str(&format!("\n{said}"));
-                }
-                Ok(Reply::with(text, data))
+                self.last_job = None;
+                self.bringing.reply_due =
+                    Some(crate::bringing::Due { job, page_waits: true, late: late.clone() });
+                Ok(late)
             }
             _ => Err("song new TITLE [FILE.txt], song import FILE…, song text SONG [FILE], song reload [SONG], song keep SONG, or song delete SONG --yes"
                 .to_owned()),
         }
+    }
+
+    /// What `media samples` says of what it added.
+    fn samples_reply(&self, added: &crate::samples::Added) -> Reply {
+        let names: Vec<&str> = added.items.iter().map(|item| item.name.as_str()).collect();
+        let playlist = self
+            .running
+            .as_ref()
+            .and_then(|r| r.home_state.media_playlists.iter().find(|p| p.id == added.playlist))
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        let skipped = crate::samples::needing_ffmpeg(self.show.media());
+        let mut text = format!(
+            "Added {} sample background{} to the media bin, in the playlist {playlist}.",
+            names.len(),
+            if names.len() == 1 { "" } else { "s" }
+        );
+        if !skipped.is_empty() {
+            text.push_str(&format!(
+                "\nNot added: {}. It is a video, and FFmpeg isn't on this computer. {}",
+                skipped.join(", "),
+                crate::media::ffmpeg_advice()
+            ));
+        }
+        Reply::with(text, serde_json::json!({"added": names, "playlist": playlist, "skipped": skipped}))
+    }
+
+    /// What `song import` says of what came in, put in the playlist asked for.
+    fn import_reply(
+        &mut self,
+        done: &crate::Imported,
+        place: Option<crate::one_step_cli::ImportPlace>,
+        into_words: &str,
+    ) -> Result<Reply, String> {
+        let placed = place.and_then(|place| self.put_at_place(done, place));
+        let (imported, problems, decks) = (&done.titles, &done.problems, &done.decks);
+        let mut busy: Vec<String> = Vec::new();
+        if !decks.is_empty() {
+            busy.push(format!(
+                "Making slides from {}; each appears in the song list when it is done.",
+                decks.join(", ")
+            ));
+        }
+        let data = serde_json::json!({
+            "imported": imported,
+            "problems": problems,
+            "making": decks,
+            "notes": done.notes,
+            "pictures": done.pictures,
+            "videos": done.videos,
+        });
+        if imported.is_empty() {
+            if !busy.is_empty() {
+                let mut text = busy.join("\n");
+                for problem in problems.iter().take(10) {
+                    text.push_str(&format!("\n{problem}"));
+                }
+                if let Some(placed) = &placed {
+                    text.push_str(&format!("\n{placed}"));
+                }
+                return Ok(Reply::with(text, data));
+            }
+            return Err(if problems.is_empty() {
+                "Nothing was imported.".to_owned()
+            } else {
+                // Songs here already, and what a bundle left out.
+                problems.iter().chain(&done.notes).cloned().collect::<Vec<_>>().join("\n")
+            });
+        }
+        // The text names the first few; the data lists them all.
+        const NAMED: usize = 10;
+        let mut text = match imported.as_slice() {
+            [one] => format!("Imported {one}{into_words}."),
+            many if many.len() <= NAMED => {
+                format!("Imported {} songs{into_words}: {}.", many.len(), many.join(", "))
+            }
+            many => format!(
+                "Imported {} songs{into_words}: {}, and {} more.",
+                many.len(),
+                many[..NAMED].join(", "),
+                many.len() - NAMED
+            ),
+        };
+        // A bundle's pictures and videos, and what its songs came without.
+        let things: Vec<String> = [(done.pictures, "picture"), (done.videos, "video")]
+            .into_iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, what)| format!("{n} {what}{}", if n == 1 { "" } else { "s" }))
+            .collect();
+        if !things.is_empty() {
+            text.push_str(&format!("\nBrought {} into the media bin.", things.join(" and ")));
+        }
+        for note in &done.notes {
+            text.push_str(&format!("\n{note}"));
+        }
+        for problem in problems.iter().take(NAMED) {
+            text.push_str(&format!("\n{problem}"));
+        }
+        if problems.len() > NAMED {
+            text.push_str(&format!("\n…and {} more not imported (see the log).", problems.len() - NAMED));
+        }
+        for line in busy {
+            text.push_str(&format!("\n{line}"));
+        }
+        if let Some(placed) = placed {
+            text.push_str(&format!("\n{placed}"));
+        }
+        if let Some(said) = done.first.and_then(|first| self.said_not_opened(first)) {
+            text.push_str(&format!("\n{said}"));
+        }
+        Ok(Reply::with(text, data))
     }
 
     pub(crate) fn song_editing(&self) -> bool {
@@ -6526,7 +6626,7 @@ impl crate::App {
             if let Some(running) = self.running.as_ref() {
                 running.home_window.request_redraw();
             }
-            return done.map(|(removed, stayed)| {
+            return done.map_err(crate::NotStepped::words).map(|(removed, stayed)| {
                 let text = with_language(language, || {
                     let mut change = removed.said(!redo);
                     if !stayed.is_empty() {
@@ -6544,8 +6644,8 @@ impl crate::App {
         let index = self.history.peek(redo).ok_or_else(nothing)?;
         let before = self.show.presentations().get(index).cloned().ok_or("That song is gone.")?;
         // A command's step: nothing is picked for the operator.
-        if let Some(Err(why)) = self.step_show(redo, true) {
-            return Err(why);
+        if let Some(Err(not)) = self.step_show(redo, true) {
+            return Err(not.words());
         }
         let after = self.show.presentations().get(index).cloned().ok_or("That song is gone.")?;
         let text = with_language(language, || {
@@ -6717,6 +6817,38 @@ pub(crate) fn setting_value(field: &serde_json::Value, key: &str, typed: &str) -
 
 #[cfg(test)]
 mod tests {
+    /// `songs` asks the disk about each song's file once, and marks the one that changed in its
+    /// words and in its data.
+    #[test]
+    fn songs_looks_at_each_songs_file_once() {
+        use std::sync::Arc;
+
+        let songs: Vec<Arc<sp_model::Presentation>> = ["River", "A passage", "Harbour"]
+            .into_iter()
+            .map(|title| Arc::new(sp_model::parse_song_text(title, "[Verse 1]\nWords")))
+            .collect();
+        // The second place holds a passage, which isn't listed.
+        let listed = [(0, "River".to_owned()), (2, "Harbour".to_owned())];
+        let mut asked = Vec::new();
+        let reply = super::songs_reply(&listed, &songs, |at| {
+            asked.push(at);
+            at == 2
+        });
+        assert_eq!(asked, [0, 2]);
+        assert!(reply.ok);
+        assert_eq!(reply.text, "  1. River\n  2. Harbour (changed outside SoftPresenter)");
+        let song = |number: usize, at: usize, changed: bool| {
+            serde_json::json!({
+                "number": number,
+                "title": songs[at].title,
+                "id": songs[at].id,
+                "rev": super::song_rev(&songs[at]),
+                "changed_outside": changed,
+            })
+        };
+        assert_eq!(reply.data, serde_json::json!([song(1, 0, false), song(2, 2, true)]));
+    }
+
     #[test]
     fn media_show_reports_a_camera_open_failure() {
         use super::{Reply, capture_show_reply};
