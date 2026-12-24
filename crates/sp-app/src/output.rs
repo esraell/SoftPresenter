@@ -4856,17 +4856,18 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
         };
         let Some(first) = first else {
             // Drawing waits for the screen's next refresh, which paces the fade and the builds.
+            let began = Instant::now();
             if output.fading.is_some() {
                 output.step_fade();
                 // With no window that took the step to wait for (only NDI or DeckLink fade, or
                 // every window minimised), a pause paces the steps, as a covered window's does.
-                output.pause_if_nothing_shown(next_picture::STILL_WAIT);
+                output.pause_if_nothing_shown(next_picture::STILL_WAIT, began);
             } else {
                 output.take_video_picture();
                 output.draw(false);
                 // With no window that took it to wait for (only NDI, or every window
                 // minimised), keep to about the screens' pace.
-                output.pause_if_nothing_shown(Duration::from_millis(16));
+                output.pause_if_nothing_shown(Duration::from_millis(16), began);
             }
             continue;
         };
@@ -8218,9 +8219,11 @@ impl Output {
     /// no screen was shown its picture in it, and says whether it did. A window that takes a
     /// picture waits for its display, which paces the next one; with none (no window at all, or
     /// each minimised or covered) the thread would spin. Never when one screen showed its
-    /// picture: the others cost it nothing.
-    fn pause_if_nothing_shown(&mut self, pause: Duration) -> bool {
-        if self.round.presented {
+    /// picture: the others cost it nothing. What the drawing itself took since `began` (a covered
+    /// window's own short wait, a late window's, a failed drawing's pause) counts towards it.
+    fn pause_if_nothing_shown(&mut self, pause: Duration, began: Instant) -> bool {
+        let pause = pause.saturating_sub(began.elapsed());
+        if self.round.presented || pause.is_zero() {
             return false;
         }
         let pausing = Instant::now();
@@ -12116,10 +12119,14 @@ mod tests {
         let (minimised, shows) = (output.targets[0].id, output.targets[1].id);
         output.resize(minimised, 0, 0);
         output.draw(true);
-        assert!(output.round.presented && !output.pause_if_nothing_shown(Duration::from_millis(1)));
+        assert!(output.round.presented && !output.pause_if_nothing_shown(Duration::from_secs(1), Instant::now()));
         output.resize(shows, 0, 0);
+        let began = Instant::now();
         output.draw(false);
-        assert!(!output.round.presented && output.pause_if_nothing_shown(Duration::from_millis(1)));
+        assert!(!output.round.presented && output.pause_if_nothing_shown(Duration::from_millis(50), Instant::now()));
+        // A drawing that took the pause's time itself is followed by none.
+        std::thread::sleep(Duration::from_millis(2));
+        assert!(!output.pause_if_nothing_shown(Duration::from_millis(1), began));
         output.targets[0].passed_over = Some(Instant::now());
         assert!(!output.targets[0].up_to_date() && output.targets[0].may_be_left_out(Instant::now()));
     }
