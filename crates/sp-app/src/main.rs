@@ -58,6 +58,7 @@ mod followed;
 mod free_songbooks;
 mod free_songbooks_cli;
 mod gear;
+mod gpu_finish;
 mod graphics_lost;
 mod home;
 mod host;
@@ -4001,6 +4002,7 @@ fn primary_of(el: &dyn Host) -> Option<winit::monitor::MonitorHandle> {
 /// Tells the reports and the videos which graphics draw.
 fn tell_of_gpu(chosen: &wgpu::AdapterInfo) {
     reports::gpu_chosen(chosen);
+    gpu_finish::chosen(surface_setup::software_graphics(&chosen.name, chosen.device_type));
     // On Linux, FFmpeg decodes videos with the decoder of the graphics that draw, where it pays
     // (`sp_video::set_drawing_gpu`): the log says which, and for which videos.
     let drawing = sp_video::DrawingGpu {
@@ -4523,6 +4525,7 @@ fn draw_ui(
         lap(&mut times.submit);
         gpu.queue.present(frame);
         lap(&mut times.present);
+        gpu_finish::handed(&gpu.device, &gpu.queue, "the operator's window");
         repaints::presented();
         start_steps::first_frame();
         surface_setup::race_aid_drew(screen.size_in_pixels);
