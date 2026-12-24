@@ -2646,9 +2646,37 @@ struct OverVideo {
 /// The two pictures a fade goes between, for `Output::cache_sides`: the scenes, and the texture
 /// the picture it starts from is painted in already, when there is one (a window's own).
 struct Sides<'a> {
-    from: &'a vello::Scene,
-    painted: Option<&'a wgpu::Texture>,
+    from: Before<'a>,
     to: &'a vello::Scene,
+}
+
+/// The whole picture a fade starts from: its scene, and the texture it is painted in already,
+/// when there is one.
+#[derive(Clone, Copy)]
+struct Before<'a> {
+    scene: &'a vello::Scene,
+    painted: Option<&'a wgpu::Texture>,
+}
+
+impl Before<'_> {
+    /// The picture kept in a texture of its own: copied where it is painted already at this size,
+    /// or painted. Painted on the processor, it is the picture painted before, kept there (or
+    /// painted again from its scene): a copy made on the GPU would have only the GPU hold its
+    /// pixels, and the renderer there paint what is drawn from it.
+    fn cache(
+        self,
+        painter: &mut Painter,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        w: u32,
+        h: u32,
+    ) -> Result<sp_render::CachedSide, sp_render::PaintError> {
+        let painted = self.painted.filter(|_| !painter.paints_on_processor());
+        match painted.filter(|painted| (painted.width(), painted.height()) == (w, h)) {
+            Some(painted) => painter.cache_copy(device, queue, painted),
+            None => painter.cache_whole(device, queue, self.scene, w, h),
+        }
+    }
 }
 
 /// The slide above a playing video, kept in a texture (see `Output::steady_scene`).
@@ -2661,11 +2689,11 @@ struct Steady {
     /// What the part below the slide is drawn from: a fade to another slide draws it once for
     /// both only when the other's is the same.
     under: sp_render::UnderOf,
-    /// What the slide's texture was painted from, never drawn again: it holds the slide's
-    /// pictures, so the pictures kept for slides (`sp_render`'s `pictures.rs`) know them to be
+    /// What the slide's texture was painted from, never drawn again (`lay_steady` asks whether it
+    /// draws anything at all): it holds the slide's pictures, so the pictures kept for slides (`sp_render`'s `pictures.rs`) know them to be
     /// in use for as long as the texture is shown, and don't let them go to make room. It
     /// shares their pixels, and so takes no memory of its own to speak of.
-    _over: vello::Scene,
+    over: vello::Scene,
 }
 
 /// What a window is shown: a scene painted by the renderer, the plain blend of the two sides of
@@ -2678,12 +2706,12 @@ enum Draw<'a> {
     /// plane instead.
     Laid(&'a vello::Scene),
     Blend(&'a sp_render::CachedSide, &'a sp_render::CachedSide, sp_render::Weights),
-    /// (With what lies under both slides, which only a screen on a display's planes asks.)
+    /// (With what lies under both slides, by which it may be shown without the renderer.)
     Over(
         &'a sp_render::CachedSide,
         &'a sp_render::CachedSide,
         sp_render::Weights,
-        #[cfg_attr(not(target_os = "linux"), expect(dead_code))] &'a sp_render::UnderOf,
+        &'a sp_render::UnderOf,
         /// (And, in a dissolve from another video, that video's last picture on a plane of
         /// its own under both: `OverVideo::kept_below`. The step is given it here, since the
         /// fade is out of its screen's hands while one of its steps is shown.)
@@ -3833,8 +3861,15 @@ struct Output {
     steady_before: Vec<Steady>,
     /// What the fade under way has drawn so far, for the log line each fade ends with.
     fade_drawn: Option<FadeDrawn>,
-    /// Blends the textures of a cached fade (see `Draw`).
-    blend: sp_render::FadeBlend,
+    /// Blends the textures of a cached fade (see `Draw`), and lays a slide kept in one over what is
+    /// behind it; `None` where the graphics refuse it: nothing is kept then (`fade_cache` is off).
+    blend: Option<sp_render::FadeBlend>,
+    /// Puts a picture alone behind a slide that stands still into a screen's picture without the
+    /// renderer (`lay_media`); `None` where that is switched off (`media_pass_wanted`), slides
+    /// are painted on the processor or the graphics refuse the pass or `blend`.
+    media_pass: Option<sp_render::MediaPass>,
+    /// What the log was last told of it for each window: the picture's size, and its place.
+    media_pass_said: HashMap<Uuid, ((u32, u32), sp_render::LoneMedia)>,
     /// The NDI sources that are switched on, and the texture their picture is drawn into.
     ndi: Vec<(Uuid, NdiOutput)>,
     /// The screens whose NDI sources send no sound, and the sources being handed the app's
@@ -5445,6 +5480,26 @@ impl Output {
         }) {
             crate::applog::event("output", "Slides are painted on the processor, on a thread of their own");
         }
+        let blend = sp_render::FadeBlend::new(&device)
+            .inspect_err(|why| {
+                crate::applog::problem(
+                    "output",
+                    &format!("The renderer paints every fade and slide whole, as the graphics refuse the blend for them: {why}"),
+                );
+            })
+            .ok();
+        let media_pass = if blend.is_some() && media_pass_wanted() && !painter.paints_on_processor() {
+            sp_render::MediaPass::new(&device)
+                .inspect_err(|why| {
+                    crate::applog::problem(
+                        "output",
+                        &format!("The renderer paints every picture behind a slide, as the graphics refuse the pass for it: {why}"),
+                    );
+                })
+                .ok()
+        } else {
+            None
+        };
         Output {
             painter,
             owed: None,
@@ -5577,11 +5632,13 @@ impl Output {
             taken_off: TakenOff::default(),
             drew_whole: false,
             started_again: false,
-            fade_cache: fade_cache_wanted(),
+            fade_cache: blend.is_some() && fade_cache_wanted(),
             steady: Vec::new(),
             steady_before: Vec::new(),
             fade_drawn: None,
-            blend: sp_render::FadeBlend::new(&device),
+            blend,
+            media_pass,
+            media_pass_said: HashMap::new(),
             started: Instant::now(),
             timing: crate::applog::Timing::new("screen drawings"),
             video_pictures: 0,
@@ -6501,6 +6558,14 @@ fn fade_cache_wanted() -> bool {
         return !matches!(asked.trim().to_ascii_lowercase().as_str(), "0" | "off" | "no" | "false");
     }
     !crate::bible_store::data_dir().is_some_and(|folder| folder.join("fade-cache-off").exists())
+}
+
+/// Whether a picture alone behind a slide that stands still is shown without the renderer
+/// (`Output::lay_media`). SOFTPRESENTER_MEDIA_PASS=0 (or `off`) has the renderer paint every
+/// picture, as it always did: the way back, and to compare the two on one computer.
+fn media_pass_wanted() -> bool {
+    std::env::var("SOFTPRESENTER_MEDIA_PASS")
+        .map_or(true, |asked| !matches!(asked.trim().to_ascii_lowercase().as_str(), "0" | "off" | "no" | "false"))
 }
 
 /// How far in a fade is, from 0 to 1, eased so it starts and ends gently.
@@ -7629,9 +7694,17 @@ impl Output {
         let theme = &content.3;
         // A stage screen's screen pictures show those screens' own pictures of this moment.
         let pictures = self.screen_pictures(id, frame);
+        let capture = self.lent_pictures();
         let fonts = &mut self.fonts;
-        let capture = self
-            .capture_pictures
+        sp_render::with_capture_pictures(capture, || {
+            sp_render::with_screen_pictures(pictures, || build(fonts, &layers, theme))
+        })
+    }
+
+    /// The newest pictures of the cameras, capture cards and mirrored devices on the screens, as
+    /// they are lent to whatever draws them, with how visible each may be at most.
+    fn lent_pictures(&self) -> Vec<(String, Picture, f32)> {
+        self.capture_pictures
             .iter()
             .filter_map(|(source, drawn)| {
                 let picture = drawn.picture.clone()?;
@@ -7645,10 +7718,7 @@ impl Output {
                 let visible = sp_render::ndi_visibility([source]).first().copied().unwrap_or(0.0);
                 capture_frames::shows(source, drawn.device).then(|| (source.clone(), picture, visible))
             })
-            .collect();
-        sp_render::with_capture_pictures(capture, || {
-            sp_render::with_screen_pictures(pictures, || build(fonts, &layers, theme))
-        })
+            .collect()
     }
 
     /// Whether the slide on a screen can be drawn once into a texture and laid over the video
@@ -7673,10 +7743,15 @@ impl Output {
     /// [`Output::steady_allowed_with_picture`], once the frame holds a video (one that is
     /// opening is not in it yet).
     fn steady_allowed_with_video(&self, id: Uuid, frame: &Frame) -> bool {
+        frame.ndi_media.is_none() && self.slide_stands(id, frame) && self.video_under_clear(id, frame)
+    }
+
+    /// Whether nothing on a screen moves but what is behind its slide, on an ordinary audience
+    /// screen that shows it.
+    fn slide_stands(&self, id: Uuid, frame: &Frame) -> bool {
         frame.enabled
             && frame.slide_video.is_empty()
             && frame.ndi.is_empty()
-            && frame.ndi_media.is_none()
             && (self.announced_video().is_none() || self.over_may_move(id))
             && self.overlay.test_pattern.is_none()
             && self.identify.is_empty()
@@ -7684,7 +7759,6 @@ impl Output {
             && !self.dark.contains(&id)
             && !self.is_stage(id)
             && self.key_of(id).is_none()
-            && self.video_under_clear(id, frame)
     }
 
     /// Whether the video in `frame` is shown under the slide of the screen `id` as far as the
@@ -7694,13 +7768,9 @@ impl Output {
     /// multiplied by their alpha: the planes then show the video as it is decoded, under the
     /// slide painted on clear, and a key beside it white where the video is (`output/planes.rs`).
     fn video_under_clear(&self, id: Uuid, frame: &Frame) -> bool {
-        #[cfg(target_os = "linux")]
-        let on_planes = self.targets.iter().any(|target| target.id == id && matches!(target.onto, Onto::Planes(_)));
-        #[cfg(not(target_os = "linux"))]
-        let on_planes = false;
         under_clear(UnderClear {
             see_through: self.see_through(id),
-            on_planes,
+            on_planes: self.on_planes(id),
             edges_covered: self.look_of(id).mask != [0.0; 4],
             stands_in: self.stands_in(frame).is_some(),
         })
@@ -7712,12 +7782,18 @@ impl Output {
     /// again for each picture of the video above that is taken (`over_moved`), painted on that
     /// thread while the video behind goes on. Anywhere else such a screen is drawn whole.
     fn over_may_move(&self, id: Uuid) -> bool {
-        #[cfg(target_os = "linux")]
-        let on_planes = self.targets.iter().any(|target| target.id == id && matches!(target.onto, Onto::Planes(_)));
-        #[cfg(not(target_os = "linux"))]
-        let on_planes = false;
-        let _ = id;
-        on_planes && self.painter.paints_on_worker()
+        self.on_planes(id) && self.painter.paints_on_worker()
+    }
+
+    /// Whether a screen is shown on a display's planes, not in a window.
+    #[cfg(target_os = "linux")]
+    fn on_planes(&self, id: Uuid) -> bool {
+        self.targets.iter().any(|target| target.id == id && matches!(target.onto, Onto::Planes(_)))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn on_planes(&self, _: Uuid) -> bool {
+        false
     }
 
     /// What an audience screen shows while a video plays behind its slide and nothing else has
@@ -7736,9 +7812,47 @@ impl Output {
         self.steady_kept(id, frame, w, h)
     }
 
+    /// The same for a live input on the Media layer (an NDI source, a camera or capture card, a
+    /// mirrored screen), in a window, and only where its picture can then be shown without the
+    /// renderer (`lay_media`): the renderer gains nothing by a second picture to draw. `None` as
+    /// well while the input's picture fades, out as it stops or back in.
+    fn steady_input(&mut self, id: Uuid, frame: &Frame, w: u32, h: u32) -> Option<vello::Scene> {
+        if self.too_slow() || self.fading.is_some() {
+            return None;
+        }
+        let (picture, _) = self.input_alone(id, frame, w, h)?;
+        self.steady_with(picture, id, frame, w, h)
+    }
+
+    /// The live input behind the slide of a screen, where it is all that moves there and its
+    /// pictures can be shown without the renderer: its newest one, at full strength, and what the
+    /// part below the slide is drawn from.
+    fn input_alone(&mut self, id: Uuid, frame: &Frame, w: u32, h: u32) -> Option<(Picture, sp_render::UnderOf)> {
+        let stands = self.media_pass.is_some()
+            && self.fade_cache
+            && frame.ndi_media.is_some()
+            && frame.video.is_none()
+            && self.slide_stands(id, frame)
+            && self.see_through(id).is_none()
+            && !self.on_planes(id);
+        if !stands {
+            return None;
+        }
+        let (picture, under) = self.show_with(id, frame, |_, layers, theme| {
+            (sp_render::input_behind(layers), sp_render::under_of(layers, theme, w, h))
+        });
+        let picture = picture?;
+        under.lone_media((picture.width(), picture.height()))?;
+        Some((picture, under))
+    }
+
     /// `steady_scene` for a screen and a moment it is wanted for.
     fn steady_kept(&mut self, id: Uuid, frame: &Frame, w: u32, h: u32) -> Option<vello::Scene> {
-        let picture = self.video_picture.clone()?;
+        self.steady_with(self.video_picture.clone()?, id, frame, w, h)
+    }
+
+    /// The slide a screen keeps over `picture`, the newest of what plays behind it.
+    fn steady_with(&mut self, picture: Picture, id: Uuid, frame: &Frame, w: u32, h: u32) -> Option<vello::Scene> {
         let at = self.steady.iter().position(|steady| steady.id == id && steady.size == (w, h));
         // A video above the slide has a new picture: the slide kept is of its last one.
         let again = self.over_moved && at.is_some();
@@ -7762,7 +7876,7 @@ impl Output {
             }
             return Some(self.steady[at].side.scene().clone());
         }
-        let kept = self.split_side(For::Screen(id), id, frame, w, h)?;
+        let kept = self.split_with(picture, For::Screen(id), id, frame, w, h)?;
         let scene = kept.side.scene().clone();
         if !again {
             crate::applog::event(
@@ -7781,7 +7895,11 @@ impl Output {
     /// `steady_allowed` passes, whose whole picture is those two parts. `None` with no picture
     /// of the video yet, or when the GPU could not draw the slide into a texture.
     fn split_side(&mut self, what: For, id: Uuid, frame: &Frame, w: u32, h: u32) -> Option<Steady> {
-        let video = self.video_picture.clone()?;
+        self.split_with(self.video_picture.clone()?, what, id, frame, w, h)
+    }
+
+    /// [`Output::split_side`], with `video` the picture that plays behind the slide.
+    fn split_with(&mut self, video: Picture, what: For, id: Uuid, frame: &Frame, w: u32, h: u32) -> Option<Steady> {
         self.say_laid_out(w, h);
         let building = self.held.scene_begins();
         let (parts, under) = self.show_with(id, frame, |fonts, layers, theme| {
@@ -7791,7 +7909,7 @@ impl Output {
         let sp_render::Parts { under: below, over, .. } = parts;
         let side =
             self.cache_with(what, |painter, device, queue| painter.cache_split(device, queue, below, &over, w, h))?;
-        Some(Steady { id, size: (w, h), video, side, under, _over: over })
+        Some(Steady { id, size: (w, h), video, side, under, over })
     }
 
     /// Takes the slide a screen kept over the playing video until the whole drawing under way,
@@ -7826,9 +7944,12 @@ impl Output {
         id: Uuid,
         frame: &Frame,
         from: Option<Steady>,
-        w: u32,
-        h: u32,
+        before: Before<'_>,
+        (w, h): (u32, u32),
     ) -> Option<OverVideo> {
+        if frame.ndi_media.is_some() {
+            return self.sides_over_input(what, id, frame, from, before, (w, h));
+        }
         let from = from?;
         if !fades_over_video(self.over_video_road(id, frame, &from, w, h)) {
             return None;
@@ -7842,6 +7963,46 @@ impl Output {
         let to = self.split_side(what, id, frame, w, h);
         self.caching_fade = false;
         Some(OverVideo { from: from.side, to: to?, kept_below: None })
+    }
+
+    /// The two sides of a fade to a slide over a live input (an NDI source, a camera, a mirrored
+    /// screen), each painted once at most: every step lays the input's newest picture by one pass
+    /// and blends the two over it by another. The fade starts from the slide `kept` over the same
+    /// input, which then moves under both, or else from the whole picture shown `before` (an empty
+    /// screen, a photo), which covers the input by its share. Without this both sides were painted
+    /// at every step: a Dissolve to an input drew 18 pictures a second on an Intel Iris 5100.
+    ///
+    /// `None` when the fade is painted as before: a kind that is no plain sum of its two pictures,
+    /// words that scroll or build, an input with no picture yet or not alone behind the slide
+    /// (`input_alone`), and a picture before in which the input's own picture would stand still
+    /// (a camera's shown before no slide was kept over it).
+    fn sides_over_input(
+        &mut self,
+        what: For,
+        id: Uuid,
+        frame: &Frame,
+        kept: Option<Steady>,
+        before: Before<'_>,
+        (w, h): (u32, u32),
+    ) -> Option<OverVideo> {
+        let plain = sp_render::blend_weights(self.look.kind, 0.5).is_some();
+        if !plain || self.too_slow() || self.scrolling() || self.building() {
+            return None;
+        }
+        let (picture, under) = self.input_alone(id, frame, w, h)?;
+        let kept = kept.filter(|kept| kept.id == id && kept.size == (w, h) && kept.under == under);
+        if kept.is_none() && sp_render::draws_picture(before.scene, &picture) {
+            return None;
+        }
+        self.caching_fade = true;
+        self.panic_aid(PanicPlace::FadeCache);
+        let from = match kept {
+            Some(kept) => Some(kept.side),
+            None => self.cache_with(what, |painter, device, queue| before.cache(painter, device, queue, w, h)),
+        };
+        let to = from.is_some().then(|| self.split_with(picture, what, id, frame, w, h)).flatten();
+        self.caching_fade = false;
+        Some(OverVideo { from: from?, to: to?, kept_below: None })
     }
 
     /// The new picture of a fade: the slide kept over the video, as its texture shows it
@@ -7903,6 +8064,41 @@ impl Output {
             && self.steady_allowed(over.to.id, frame)
     }
 
+    /// Whether a fade goes on over the newest picture of what plays behind its two kept slides
+    /// (`over_holds`). A live input's picture may be another each time: the new slide is given it.
+    fn over_goes_on(&mut self, fade: &mut Fade, frame: &Frame) -> bool {
+        let Some(over) = fade.over.as_mut() else { return false };
+        if !over.to.under.is_input() {
+            return self.over_holds(over, frame);
+        }
+        let (id, (w, h)) = (over.to.id, over.to.size);
+        let Some((picture, _)) = self.input_alone(id, frame, w, h).filter(|(_, under)| *under == over.to.under) else {
+            // It goes on painted from its two slides: the one before keeps the input's last
+            // picture, not the one it had as the fade began. (Nothing of an AirPlay device is
+            // kept once another is let in.)
+            if over.from.is_split() {
+                let airplay = frame.ndi_media.as_deref().is_some_and(crate::ndi_in::is_airplay);
+                let another = airplay && self.input_now(&over.to.under).is_none();
+                let last = over.to.side.under().filter(|_| !another).cloned();
+                over.from.set_under(last.unwrap_or_else(|| over.to.under.without_input()));
+                fade.from = over.from.scene().clone();
+            }
+            return false;
+        };
+        if !over.to.video.same_as(&picture) {
+            let below = self.show_with(id, frame, |_, layers, theme| sp_render::build_under(layers, theme, w, h));
+            over.to.side.set_under(below);
+            over.to.video = picture;
+            fade.to = self.faded_to(None, Some(&*over), (id, w, h), frame);
+        }
+        true
+    }
+
+    /// The newest picture of the live input behind a slide, and whether it is at full strength.
+    fn input_now(&self, of: &sp_render::UnderOf) -> Option<(Picture, bool)> {
+        sp_render::with_capture_pictures(self.lent_pictures(), || of.input_now())
+    }
+
     /// Keeps the slide a fade over a playing video ended at as the slide drawn over each of the
     /// video's pictures from now on (`steady_scene`), so it is not drawn into a texture again.
     fn keep_steady(&mut self, kept: Steady) {
@@ -7919,21 +8115,102 @@ impl Output {
         from: &sp_render::CachedSide,
         to: &sp_render::CachedSide,
         weights: sp_render::Weights,
+        of: &sp_render::UnderOf,
         target: &wgpu::Texture,
         what: For,
     ) -> Result<(), sp_render::PaintError> {
         let (w, h) = (target.width(), target.height());
-        let Some(under) = to.under().filter(|_| self.blend.fits_over(from, to, target)) else {
+        let blend = self.blend.as_ref().filter(|blend| blend.fits_over(from, to, target));
+        let Some(under) = to.under().filter(|_| blend.is_some()) else {
             return Err(sp_render::PaintError::Failed(
                 "the fade's pictures are not the size of what they are drawn into".to_owned(),
             ));
         };
-        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-        self.paint(under, &view, w, h, false, what)?;
+        // (An input may lose its picture between the step's look for new ones and here, as another
+        // AirPlay device is let in: `under` still holds the last one's, which is shown no more.
+        // One that only pauses keeps its picture.)
+        let (behind, bare) = if of.is_input() {
+            match self.input_now(of) {
+                Some((picture, whole)) => (whole.then_some(picture), None),
+                None => (None, Some(of.without_input())),
+            }
+        } else {
+            (self.video_picture.clone(), None)
+        };
+        if !behind.is_some_and(|picture| self.lay_media(&picture, of, target, what)) {
+            let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+            self.paint(bare.as_ref().unwrap_or(under), &view, w, h, false, what)?;
+        }
         let blending = Instant::now();
-        self.blend.draw_over(&self.device, &self.queue, from, to, weights, target);
+        if let Some(blend) = &self.blend {
+            blend.draw_over(&self.device, &self.queue, from, to, weights, target);
+        }
         self.held.since(Part::Paint, what, blending);
         Ok(())
+    }
+
+    /// Puts `picture`, the newest of what plays behind a slide, into `target` with everything
+    /// under and beside it, by one pass and with no renderer (`sp_render::MediaPass`), where
+    /// `of` says that this is all the lower part is: a slide kept in a texture is then laid over
+    /// it by the blend. False, with nothing drawn, for any other lower part, and where the pass
+    /// is not used: the renderer paints it.
+    fn lay_media(&mut self, picture: &Picture, of: &sp_render::UnderOf, target: &wgpu::Texture, what: For) -> bool {
+        // (A device that is lost, or a GPU pretended to be slow: the renderer says so, as it does
+        // for any picture.)
+        let pretending =
+            self.pretend_slow.as_ref().is_some_and(|slow| slow.left > 0 && self.started.elapsed() >= slow.after);
+        if pretending || sp_render::device_lost() {
+            return false;
+        }
+        let Some(at) = of.lone_media((picture.width(), picture.height())) else { return false };
+        let Some(pass) = self.media_pass.as_mut() else { return false };
+        let laying = Instant::now();
+        let laid = pass.draw(&self.device, &self.queue, &self.painter, picture, at, target);
+        self.held.since(Part::Paint, what, laying);
+        let (w, h) = (picture.width(), picture.height());
+        if laid
+            && let For::Window(id) = what
+            && self.media_pass_said.insert(id, ((w, h), at)) != Some(((w, h), at))
+        {
+            let [left, top, wide, high] = at.place;
+            crate::applog::event(
+                "output",
+                &format!(
+                    "The picture behind the slide ({w} x {h}) goes into the window's by one pass, at {left}, {top}, \
+                     {wide} x {high}; the renderer does not paint it"
+                ),
+            );
+        }
+        laid
+    }
+
+    /// Shows the slide a window keeps over what plays behind it (`Draw::Laid`) without the
+    /// renderer: the picture behind by one pass (`lay_media`), and the slide's texture over it by
+    /// another, or by none where the slide draws nothing. False, with the renderer to paint the
+    /// slide's scene, where that can't be.
+    fn lay_steady(&mut self, id: Uuid, target: &wgpu::Texture) -> bool {
+        let size = (target.width(), target.height());
+        if self.media_pass.is_none() || self.see_through(id).is_some() {
+            return false;
+        }
+        let Some(at) = self.steady.iter().position(|steady| steady.id == id && steady.size == size) else {
+            return false;
+        };
+        // (Taken out for as long as it is drawn from.)
+        let kept = self.steady.swap_remove(at);
+        let laid = self.blend.as_ref().is_some_and(|blend| blend.fits_over(&kept.side, &kept.side, target))
+            && self.lay_media(&kept.video, &kept.under, target, For::Window(id));
+        if laid
+            && !sp_render::draws_nothing(&kept.over)
+            && let Some(blend) = &self.blend
+        {
+            let blending = Instant::now();
+            let whole = sp_render::Weights { from: 1.0, to: 0.0, plus: [0.0; 3] };
+            blend.draw_over(&self.device, &self.queue, &kept.side, &kept.side, whole, target);
+            self.held.since(Part::Paint, For::Window(id), blending);
+        }
+        self.steady.push(kept);
+        laid
     }
 
     /// True while the wash over identified screens is still breathing, or the wall test
@@ -9156,7 +9433,7 @@ impl Output {
         if !new_picture && let Some(mut fade) = self.preview_fade.take() {
             // Two slides kept over the video stay as they are, the video moving under them.
             // Any other fade draws both pictures again, the newer one made with this picture.
-            let holds = !whole && fade.over.as_ref().is_some_and(|over| self.over_holds(over, frame));
+            let holds = !whole && self.over_goes_on(&mut fade, frame);
             if !holds {
                 fade.to = self.scene_for(looking, frame, w, h);
                 fade.cache = None;
@@ -9191,12 +9468,13 @@ impl Output {
         match before {
             Some(from) if fades => {
                 let kept = kept.or_else(|| self.take_steady_before(looking, w, h));
-                let over = self.sides_over_video(For::Preview, looking, frame, kept, w, h);
+                let before = Before { scene: &from, painted: None };
+                let over = self.sides_over_video(For::Preview, looking, frame, kept, before, (w, h));
                 let scene = self.faded_to(scene, over.as_ref(), (looking, w, h), frame);
                 let cache = if over.is_some() {
                     None
                 } else {
-                    let sides = Sides { from: &from, painted: None, to: &scene };
+                    let sides = Sides { from: before, to: &scene };
                     self.cache_sides(For::Preview, self.see_through(looking).is_some(), false, sides, w, h)
                 };
                 // Late, and with nothing kept to fade with: every step would paint both slides,
@@ -9284,7 +9562,10 @@ impl Output {
             Draw::Scene(scene) | Draw::Laid(scene) => self.paint(scene, &view, w, h, false, For::Preview),
             Draw::Blend(from, to, weights) => {
                 let blending = Instant::now();
-                let drawn = self.blend.draw(&self.device, &self.queue, from, to, weights, &target);
+                let drawn = self
+                    .blend
+                    .as_ref()
+                    .is_some_and(|blend| blend.draw(&self.device, &self.queue, from, to, weights, &target));
                 self.held.since(Part::Paint, For::Preview, blending);
                 if drawn {
                     Ok(())
@@ -9292,7 +9573,7 @@ impl Output {
                     Err(sp_render::PaintError::Failed("the fade's pictures are not the preview's size".to_owned()))
                 }
             }
-            Draw::Over(from, to, weights, ..) => self.paint_over_video(from, to, weights, &target, For::Preview),
+            Draw::Over(from, to, weights, of, _) => self.paint_over_video(from, to, weights, of, &target, For::Preview),
             // (Never the preview's: its fades keep nothing for a display's planes.)
             Draw::Leave(_, to, _) => self.paint(to.scene(), &view, w, h, false, For::Preview),
         };
@@ -9424,6 +9705,10 @@ impl Output {
         // (Those kept until now are what a fade to the next slide starts from.)
         if which == Which::All {
             self.steady_before = std::mem::take(&mut self.steady);
+            // (The last live input's picture isn't kept after it.)
+            if let Some(pass) = self.media_pass.as_mut().filter(|_| frame.ndi_media.is_none()) {
+                pass.let_go();
+            }
         }
         #[cfg(target_os = "linux")]
         if which == Which::All {
@@ -9512,7 +9797,7 @@ impl Output {
             } else if which == Which::All {
                 None
             } else {
-                self.steady_scene(id, &frame, w, h)
+                self.steady_scene(id, &frame, w, h).or_else(|| self.steady_input(id, &frame, w, h))
             };
             let laid = steady.is_some();
             // (A fade over the video may do without the whole scene: `faded_to`. On a display's
@@ -9558,16 +9843,17 @@ impl Output {
                     };
                     #[cfg(not(target_os = "linux"))]
                     let leaves = None;
+                    let before = Before { scene: &from, painted: painted.as_ref() };
                     let over = match leaves {
                         Some(_) => None,
                         None if follows => None,
-                        None => self.sides_over_video(For::Window(id), id, &frame, kept, w, h),
+                        None => self.sides_over_video(For::Window(id), id, &frame, kept, before, (w, h)),
                     };
                     let scene = self.faded_to(scene, over.as_ref(), (id, w, h), &frame);
                     let cache = if over.is_some() || leaves.is_some() || follows {
                         None
                     } else {
-                        let sides = Sides { from: &from, painted: painted.as_ref(), to: &scene };
+                        let sides = Sides { from: before, to: &scene };
                         // A see-through screen on a display's planes keeps its sides too,
                         // painted on clear: the planes fade them by their alphas.
                         #[cfg(target_os = "linux")]
@@ -9792,7 +10078,7 @@ impl Output {
         w: u32,
         h: u32,
     ) -> Option<(sp_render::CachedSide, sp_render::CachedSide)> {
-        let Sides { from, painted, to } = sides;
+        let Sides { from, to } = sides;
         if !self.sides_kept(see_through) {
             return None;
         }
@@ -9802,24 +10088,17 @@ impl Output {
             self.caching_fade = true;
             let cached = self.cache_with(what, |painter, device, queue| {
                 Ok((
-                    painter.cache_whole_clear(device, queue, from, w, h)?,
+                    painter.cache_whole_clear(device, queue, from.scene, w, h)?,
                     painter.cache_whole_clear(device, queue, to, w, h)?,
                 ))
             });
             self.caching_fade = false;
             return cached;
         }
-        // Painted on the processor, the side the fade starts from is the picture painted
-        // before, kept there (or painted again from its scene): a copy made on the GPU would
-        // have only the GPU hold its pixels, and the renderer there paint what is drawn from it.
-        let painted = painted.filter(|_| !self.painter.paints_on_processor());
         self.caching_fade = true;
         self.panic_aid(PanicPlace::FadeCache);
         let cached = self.cache_with(what, |painter, device, queue| {
-            let old = match painted.filter(|painted| (painted.width(), painted.height()) == (w, h)) {
-                Some(painted) => painter.cache_copy(device, queue, painted)?,
-                None => painter.cache_whole(device, queue, from, w, h)?,
-            };
+            let old = from.cache(painter, device, queue, w, h)?;
             Ok((old, painter.cache_whole(device, queue, to, w, h)?))
         });
         self.caching_fade = false;
@@ -10432,12 +10711,29 @@ impl Output {
         self.overlay.message.as_ref().is_some_and(|(text, _)| crate::messages::has_tokens(text)) || self.links_tick()
     }
 
-    /// True while text on the audience screens scrolls, so it is drawn again at each refresh.
+    /// True while text on the audience screens scrolls, so it is drawn again at each refresh: on
+    /// the slide and in its layout, in the main theme or one of a screen's own, on a prop, or on
+    /// the Announcements layer and in its layout.
     fn scrolling(&self) -> bool {
-        self.frame.enabled
-            && self.overlay.test_pattern.is_none()
-            && (self.frame.slide.as_deref().is_some_and(|slide| sp_render::scrolls(slide, &self.frame.theme))
-                || self.overlay.props.iter().any(|prop| sp_render::scrolls(prop, &self.frame.theme)))
+        if !self.frame.enabled || self.overlay.test_pattern.is_some() {
+            return false;
+        }
+        let whole = |slide: &Slide, theme: &Theme| {
+            sp_render::scrolls(slide, theme) || sp_render::scrolls_in_layout(slide, theme)
+        };
+        let in_theme = |theme: &Theme| {
+            self.overlay.props.iter().any(|prop| sp_render::scrolls(prop, theme))
+                || self.frame.slide.as_deref().is_some_and(|slide| {
+                    let version = self.frame.version.and_then(|id| theme.slide_in_version(slide, id));
+                    whole(version.as_ref().unwrap_or(slide), theme)
+                })
+        };
+        // (One left out of the screens that show slides may still be on a lobby screen.)
+        let announced = self.announcement.as_ref().is_some_and(|shown| {
+            (shown.on_slide_screens || self.looks.iter().any(|(_, look)| shown.shows_on(look)))
+                && whole(&shown.slide, &shown.theme)
+        });
+        announced || in_theme(&self.frame.theme) || self.themes.iter().any(|(_, theme)| in_theme(theme))
     }
 
     /// True when linked text on the audience screens shows the time or a timer (a box showing
@@ -10604,6 +10900,7 @@ impl Output {
             let Some(at) = self.ndi_shown.iter().position(|(have, _)| *have == of) else { continue };
             let (_, from) = self.ndi_shown.swap_remove(at);
             let in_a_window = (0..self.targets.len()).any(|index| self.window_is_ndi_picture(index, of));
+            let before = Before { scene: &from, painted: None };
             // Two slides kept over a playing video fade as a window's do (`sides_over_video`).
             // (A window's own slide of this size and screen is left for the window's fade.)
             let over = if in_a_window {
@@ -10612,7 +10909,7 @@ impl Output {
                 let kept = (handed_on.iter().position(|kept: &Steady| kept.id == of))
                     .map(|at| handed_on.swap_remove(at))
                     .or_else(|| self.take_steady_before(of, w, h));
-                self.sides_over_video(For::Ndi(of), of, frame, kept, w, h)
+                self.sides_over_video(For::Ndi(of), of, frame, kept, before, (w, h))
             };
             // (A window's own is that window's, which is still to be drawn: `finish_ndi_sides`.)
             let to =
@@ -10620,7 +10917,7 @@ impl Output {
             let cache = if in_a_window || over.is_some() {
                 None
             } else {
-                let sides = Sides { from: &from, painted: None, to: &to };
+                let sides = Sides { from: before, to: &to };
                 self.cache_sides(For::Ndi(of), self.see_through(of).is_some(), false, sides, w, h)
             };
             let fade = Fade { from, to, cache, over, leaves: None, waits_for_video: false };
@@ -10659,7 +10956,9 @@ impl Output {
         if self.ndi_fades[at].built != self.video_moves {
             let moves = self.video_moves;
             // Two slides kept over the video stay as they are, the video moving under them.
-            let holds = self.ndi_fades[at].fade.over.as_ref().is_some_and(|over| self.over_holds(over, frame));
+            let mut fading = self.ndi_fades.remove(at);
+            let holds = self.over_goes_on(&mut fading.fade, frame);
+            self.ndi_fades.insert(at, fading);
             if holds {
                 self.ndi_fades[at].built = moves;
             } else {
@@ -10680,7 +10979,8 @@ impl Output {
             // (At its end, the new slide alone over the video, whatever kind the fade was.)
             let ended = sp_render::Weights { from: 0.0, to: 1.0, plus: [0.0; 3] };
             let weights = sp_render::blend_weights(look.kind, amount).filter(|_| amount < 1.0).unwrap_or(ended);
-            let painted = self.paint_over_video(&over.from, &over.to.side, weights, target, For::Ndi(of));
+            let painted =
+                self.paint_over_video(&over.from, &over.to.side, weights, &over.to.under, target, For::Ndi(of));
             self.ndi_fades[at].fade.over = Some(over);
             return painted;
         }
@@ -10691,7 +10991,10 @@ impl Output {
         } else if see_through {
             see_through_transition(look.kind, &fade.from, &fade.to, amount, w, h)
         } else if let Some((from, to, weights)) = fade.blend(look, amount) {
-            let drawn = self.blend.draw(&self.device, &self.queue, from, to, weights, target);
+            let drawn = self
+                .blend
+                .as_ref()
+                .is_some_and(|blend| blend.draw(&self.device, &self.queue, from, to, weights, target));
             self.held.since(Part::Paint, For::Ndi(of), mixing);
             return if drawn {
                 Ok(())
@@ -10988,17 +11291,29 @@ impl Output {
                 // under them by the step below, and nothing of either slide is drawn again.
                 // So do the two pictures of a fade in which the video before goes from its
                 // plane: the new video's first pictures wait for the fade's end.
-                let holds = (self.targets[index].fade.as_ref().and_then(|fade| fade.over.as_ref()))
-                    .is_some_and(|over| self.over_holds(over, &frame))
-                    || self.targets[index].fade.as_ref().is_some_and(|fade| fade.leaves.is_some());
-                if self.targets[index].fade.is_some() && !holds {
+                let Some(mut fade) = self.targets[index].fade.take() else { continue };
+                let holds = self.over_goes_on(&mut fade, &frame) || fade.leaves.is_some();
+                self.targets[index].fade = Some(fade);
+                if !holds {
                     let fresh = self.scene_for(id, &frame, w, h);
                     // On a display's planes, a video that comes in a dissolve goes onto its own
                     // plane at once, under the two pictures of the fade, kept.
                     #[cfg(target_os = "linux")]
                     let over = self.video_comes_on_plane(index, &frame);
                     #[cfg(not(target_os = "linux"))]
-                    let over = None;
+                    let over: Option<OverVideo> = None;
+                    // A live input whose first picture came after the fade began: a window's fade
+                    // goes on over it as one that began with it does. (The preview's and NDI's go on
+                    // painted from their two slides.)
+                    let late = over.is_none() && !drawn.over && frame.ndi_media.is_some();
+                    let fade = self.targets[index].fade.as_ref().filter(|_| late);
+                    let over = match fade.map(|fade| fade.from.clone()) {
+                        Some(from) => {
+                            let before = Before { scene: &from, painted: None };
+                            self.sides_over_input(For::Window(id), id, &frame, None, before, (w, h))
+                        }
+                        None => over,
+                    };
                     if let Some(fade) = self.targets[index].fade.as_mut() {
                         // A video came after the fade began (the sides are cached whole only
                         // while nothing moves): it draws both slides again at each step, as
@@ -11457,21 +11772,28 @@ impl Output {
         let shown_already = on_planes.is_some();
         let view = self.targets[index].texture.create_view(&wgpu::TextureViewDescriptor::default());
         let noted = |painted: Result<(), sp_render::PaintError>| painted.map_err(|e| (Why::of(&e), e.to_string()));
+        let laid = on_planes.is_none() && matches!(draw, Draw::Laid(_)) && {
+            let texture = self.targets[index].texture.clone();
+            self.lay_steady(id, &texture)
+        };
         let painted = match (on_planes, draw) {
             (Some(shown), _) => shown,
+            (None, Draw::Laid(_)) if laid => Ok(()),
             (None, Draw::Scene(scene) | Draw::Laid(scene)) => {
                 noted(self.paint(scene, &view, w, h, see_through.is_some(), For::Window(id)))
             }
             (None, Draw::Blend(from, to, weights)) => {
                 let blending = Instant::now();
-                let drawn = self.blend.draw(&self.device, &self.queue, from, to, weights, &self.targets[index].texture);
+                let drawn = self.blend.as_ref().is_some_and(|blend| {
+                    blend.draw(&self.device, &self.queue, from, to, weights, &self.targets[index].texture)
+                });
                 self.held.since(Part::Paint, For::Window(id), blending);
                 let why = "the fade's pictures are not this window's size";
                 if drawn { Ok(()) } else { Err((Why::Failed, why.to_owned())) }
             }
-            (None, Draw::Over(from, to, weights, ..)) => {
+            (None, Draw::Over(from, to, weights, of, _)) => {
                 let texture = self.targets[index].texture.clone();
-                noted(self.paint_over_video(from, to, weights, &texture, For::Window(id)))
+                noted(self.paint_over_video(from, to, weights, of, &texture, For::Window(id)))
             }
             // The planes would not show the step: the new picture, whole, at once.
             (None, Draw::Leave(_, to, _)) => {
@@ -14487,6 +14809,766 @@ mod tests {
         }
     }
 
+    /// A window's picture now.
+    fn picture_in(output: &Output, index: usize) -> Vec<u8> {
+        read_pixels(&output.device, &output.queue, &output.targets[index].texture).expect("the window's picture")
+    }
+
+    /// A camera or NDI source on the Media layer: once a drawing of its next picture has made the
+    /// slide's texture, its pictures reach a window with nothing painted by the renderer, with
+    /// words over them or none, and look as they do painted. A new slide is painted, once.
+    #[test]
+    fn a_live_inputs_pictures_reach_a_window_without_the_renderer() {
+        let test = "a_live_inputs_pictures_reach_a_window_without_the_renderer";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        if output.media_pass.is_none() || !output.fade_cache {
+            println!("SKIPPED: {test}: the renderer paints every picture here");
+            return;
+        }
+        output.targets = vec![screen_that_refuses(&device, "Hall", [])];
+        output.look = sp_model::Transition::of(sp_model::TransitionKind::Cut);
+        let source = "a live inputs pictures reach a window";
+        output.frame.enabled = true;
+        output.frame.ndi_media = Some(source.to_owned());
+        let came = |shade: u8| {
+            let rgba = [shade, 90, 255 - shade, 255].repeat(64 * 36);
+            sp_render::show_ndi(source, sp_render::Picture::from_rgba(64, 36, rgba).expect("a picture"));
+        };
+        let words = Slide::new(vec![sp_model::Object::text(sp_model::Role::primary(), "Morning light")]);
+        for slide in [None, Some(Arc::new(words))] {
+            let what = if slide.is_some() { "words" } else { "no words" };
+            output.frame.slide = slide;
+            came(10);
+            output.draw(true);
+            output.draw_with(false, Which::Moving);
+            assert_eq!(output.steady.len(), 1, "{what}: the slide is kept");
+            for shade in [60, 120, 240] {
+                came(shade);
+                let paints = output.painter.paints();
+                output.draw_with(false, Which::Moving);
+                assert_eq!(output.painter.paints(), paints, "{what}: nothing is painted");
+                let laid = picture_in(&output, 0);
+                let pass = output.media_pass.take();
+                output.draw_with(false, Which::Moving);
+                assert!(output.painter.paints() > paints, "{what}: painted without the pass");
+                output.media_pass = pass;
+                let painted = picture_in(&output, 0);
+                let far = laid.iter().zip(&painted).map(|(a, b)| a.abs_diff(*b)).max();
+                assert!(far.is_some_and(|far| far <= 3), "{what}: {far:?} away from the renderer's");
+            }
+        }
+        sp_render::forget_ndi(source);
+    }
+
+    /// A window of 64 x 36 showing words over a live input of its own (named `source`), cut in,
+    /// with the slide's texture made; `None`, said, where the renderer paints every picture.
+    fn with_a_live_input(source: &str) -> Option<(Output, wgpu::Device)> {
+        let (mut output, device) = with_no_screens(source)?;
+        if output.media_pass.is_none() || !output.fade_cache {
+            println!("SKIPPED: {source}: the renderer paints every picture here");
+            return None;
+        }
+        output.targets = vec![screen_that_refuses(&device, "Hall", [])];
+        output.look = sp_model::Transition::of(sp_model::TransitionKind::Cut);
+        output.frame.enabled = true;
+        output.frame.ndi_media = Some(source.to_owned());
+        output.frame.slide = Some(slide_saying("Morning light"));
+        input_gives(source, 10);
+        output.draw(true);
+        output.draw_with(false, Which::Moving);
+        assert_eq!(output.steady.len(), 1, "the slide is kept");
+        Some((output, device))
+    }
+
+    fn input_gives(source: &str, shade: u8) {
+        let rgba = [shade, 90, 255 - shade, 255].repeat(64 * 36);
+        sp_render::show_ndi(source, sp_render::Picture::from_rgba(64, 36, rgba).expect("a picture"));
+    }
+
+    fn give_size(target: &mut Target, device: &wgpu::Device, (w, h): (u32, u32)) {
+        (target.config.width, target.config.height) = (w, h);
+        target.texture = target_texture(device, w, h);
+    }
+
+    /// Draws the input's next picture, which paints nothing, and holds every window's picture
+    /// against the one the renderer paints. The windows' pictures.
+    fn laid_as_painted(output: &mut Output, what: &str) -> Vec<Vec<u8>> {
+        let pictures = |output: &Output| (0..output.targets.len()).map(|at| picture_in(output, at)).collect::<Vec<_>>();
+        let paints = output.painter.paints();
+        output.draw_with(false, Which::Moving);
+        assert_eq!(output.painter.paints(), paints, "{what}: nothing is painted");
+        let laid = pictures(output);
+        let pass = output.media_pass.take();
+        output.draw_with(false, Which::Moving);
+        assert!(output.painter.paints() > paints, "{what}: painted without the pass");
+        output.media_pass = pass;
+        for (at, (laid, painted)) in laid.iter().zip(pictures(output)).enumerate() {
+            assert_eq!(laid.len(), painted.len(), "{what}: window {at}");
+            let far = laid.iter().zip(&painted).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(far.is_some_and(|far| far <= 3), "{what}: window {at} is {far:?} away from the renderer's");
+        }
+        laid
+    }
+
+    /// Draws the step a fade over a live input is at now, once with the sides it kept and once
+    /// painted from its two slides: they look the same.
+    fn step_as_painted(output: &mut Output, what: &str) {
+        let paints = output.painter.paints();
+        let at = |output: &Output| output.fading.map_or(1.0, |(began, look)| fade_amount(began, look.duration()));
+        let began = at(output);
+        output.step_fade();
+        assert_eq!(output.painter.paints(), paints, "{what}: nothing is painted");
+        let kept = picture_in(output, 0);
+        let frame = output.frame.clone();
+        let (id, w, h) = (output.targets[0].id, output.targets[0].wide(), output.targets[0].high());
+        let fresh = output.scene_for(id, &frame, w, h);
+        let fade = output.targets[0].fade.as_mut().expect("the fade");
+        let mut over = fade.over.take().expect("over the input");
+        let to = std::mem::replace(&mut fade.to, fresh);
+        // (The slide before, over the picture the new one is over.)
+        if over.from.is_split() {
+            over.from.set_under(over.to.side.under().expect("the input's picture").clone());
+            fade.from = over.from.scene().clone();
+        }
+        output.step_fade();
+        assert!(output.painter.paints() > paints, "{what}: painted from the slides");
+        // (The fade goes on between the two.)
+        let moved = ((at(output) - began) * 255.0).ceil() as u8;
+        let far = kept.iter().zip(&picture_in(output, 0)).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(
+            far.is_some_and(|far| far <= moved.saturating_add(3)),
+            "{what}: {far:?} away, {moved} of it the clock's"
+        );
+        let fade = output.targets[0].fade.as_mut().expect("the fade");
+        (fade.over, fade.to) = (Some(over), to);
+    }
+
+    fn slow_dissolve() -> sp_model::Transition {
+        sp_model::Transition { seconds: 10.0, ..sp_model::Transition::of(sp_model::TransitionKind::Dissolve) }
+    }
+
+    fn put_fade_at(output: &mut Output, seconds: f32) {
+        let (_, look) = output.fading.expect("a fade is under way");
+        output.fading = Some((Instant::now() - Duration::from_secs_f32(seconds), look));
+    }
+
+    /// A Dissolve that puts a live input on an empty screen, and one to the next slide over the
+    /// same input: each side is painted once at most, the steps lay the input's newest picture
+    /// and blend, and the picture looks as it does painted from the slides.
+    #[test]
+    fn a_dissolve_over_a_live_input_paints_each_side_once() {
+        let source = "a_dissolve_over_a_live_input_paints_each_side_once";
+        let Some((mut output, _)) = with_a_live_input(source) else { return };
+        output.frame.ndi_media = None;
+        output.frame.slide = None;
+        output.draw(true);
+        output.look = slow_dissolve();
+        for (what, sides_whole) in [("from an empty screen", true), ("to the next slide", false)] {
+            output.frame.ndi_media = Some(source.to_owned());
+            output.frame.slide = Some(slide_saying(what));
+            input_gives(source, 20);
+            let paints = output.painter.paints();
+            output.draw(true);
+            assert!(output.painter.paints() <= paints + 2, "{what}: each side is painted once at most");
+            let over = output.targets[0].fade.as_ref().and_then(|fade| fade.over.as_ref()).expect("over the input");
+            assert_eq!(over.from.is_split(), !sides_whole, "{what}");
+            for (seconds, shade) in [(1.0, 60), (4.0, 120), (5.0, 180), (8.0, 240)] {
+                input_gives(source, shade);
+                put_fade_at(&mut output, seconds);
+                step_as_painted(&mut output, &format!("{what}, {seconds} s in"));
+            }
+            input_gives(source, 30);
+            put_fade_at(&mut output, 10.0);
+            let paints = output.painter.paints();
+            fade_to_its_end(&mut output);
+            assert_eq!(output.painter.paints(), paints, "{what}: nor is anything painted at its end");
+            assert_eq!(output.steady.len(), 1, "{what}: the slide it went to is kept over the input");
+            input_gives(source, 90);
+            laid_as_painted(&mut output, what);
+        }
+        sp_render::forget_ndi(source);
+    }
+
+    /// An input whose first picture comes during the fade that shows it: from then on the fade
+    /// goes on over it, and one that takes another shape has it painted from the slides again.
+    #[test]
+    fn a_live_input_that_comes_during_a_dissolve_is_laid_from_then_on() {
+        let source = "a_live_input_that_comes_during_a_dissolve_is_laid_from_then_on";
+        let Some((mut output, _)) = with_a_live_input(source) else { return };
+        output.frame.ndi_media = None;
+        output.draw(true);
+        sp_render::forget_ndi(source);
+        output.look = slow_dissolve();
+        output.frame.ndi_media = Some(source.to_owned());
+        output.draw(true);
+        let over = |output: &Output| output.targets[0].fade.as_ref().expect("the fade").over.is_some();
+        assert!(!over(&output), "it has no picture yet");
+        input_gives(source, 60);
+        put_fade_at(&mut output, 3.0);
+        output.step_fade();
+        assert!(over(&output), "its first picture");
+        input_gives(source, 200);
+        put_fade_at(&mut output, 5.0);
+        step_as_painted(&mut output, "once it came");
+        // (Fills the slide, and is cut at its edges: the pass can't lay it.)
+        let square = sp_render::Picture::from_rgba(36, 36, vec![255; 36 * 36 * 4]).expect("a picture");
+        sp_render::show_ndi(source, square);
+        output.step_fade();
+        assert!(!over(&output), "a picture that is cut");
+        sp_render::forget_ndi(source);
+    }
+
+    /// A Dissolve to the next slide over a live input of its own, `seconds` in, with the input's
+    /// newest picture of this shade shown.
+    fn in_a_dissolve_over(source: &str, seconds: f32, shade: u8) -> Option<(Output, wgpu::Device)> {
+        let (mut output, device) = with_a_live_input(source)?;
+        output.look = slow_dissolve();
+        output.frame.slide = Some(slide_saying("The next words"));
+        output.draw(true);
+        input_gives(source, shade);
+        put_fade_at(&mut output, seconds);
+        output.step_fade();
+        assert!(fade_over(&output).is_some(), "over the input");
+        Some((output, device))
+    }
+
+    fn fade_over(output: &Output) -> Option<&OverVideo> {
+        output.targets[0].fade.as_ref().expect("the fade").over.as_ref()
+    }
+
+    /// Whether the first colour of these pixels, in a corner no words reach, is about this one.
+    fn corner_is(pixels: &[u8], want: [u8; 3], far: u8) -> bool {
+        let same = pixels.iter().zip(want).all(|(seen, want)| seen.abs_diff(want) <= far);
+        if !same {
+            println!("{:?} is not {want:?}", &pixels[..3]);
+        }
+        same
+    }
+
+    /// Everything cleared in mid-fade over a live input: the Clear fades from the input's newest
+    /// picture, from textures, and nothing of the input is left at its end.
+    #[test]
+    fn a_clear_in_mid_fade_over_a_live_input_starts_from_its_newest_picture() {
+        let source = "a_clear_in_mid_fade_over_a_live_input_starts_from_its_newest_picture";
+        let Some((mut output, _)) = in_a_dissolve_over(source, 5.0, 200) else { return };
+        (output.frame.ndi_media, output.frame.slide) = (None, None);
+        output.draw(true);
+        assert!(fade_over(&output).is_none());
+        assert!(output.targets[0].fade.as_ref().is_some_and(|fade| fade.cache.is_some()), "from two textures");
+        put_fade_at(&mut output, 0.0);
+        output.step_fade();
+        assert!(corner_is(&picture_in(&output, 0), [200, 90, 55], 6), "the newest picture");
+        put_fade_at(&mut output, 10.0);
+        fade_to_its_end(&mut output);
+        let ended = picture_in(&output, 0);
+        output.draw(false);
+        let far = ended.iter().zip(&picture_in(&output, 0)).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(far.is_some_and(|far| far <= 3), "as drawn with no input at all, but {far:?}");
+        assert!(!corner_is(&ended, [200, 90, 55], 20), "the input is gone");
+        sp_render::forget_ndi(source);
+    }
+
+    /// Next again in mid-fade over a live input: the fade starts from the slide the first was
+    /// going to, in its texture, and only the newest slide is painted.
+    #[test]
+    fn a_second_next_in_mid_fade_over_a_live_input_paints_one_slide() {
+        let source = "a_second_next_in_mid_fade_over_a_live_input_paints_one_slide";
+        let Some((mut output, _)) = in_a_dissolve_over(source, 5.0, 120) else { return };
+        input_gives(source, 180);
+        output.frame.slide = Some(slide_saying("And the last"));
+        let paints = output.painter.paints();
+        output.draw(true);
+        assert!(output.painter.paints() <= paints + 1, "only the newest slide");
+        assert!(fade_over(&output).is_some_and(|over| over.from.is_split()), "from the slide kept over the input");
+        input_gives(source, 240);
+        put_fade_at(&mut output, 4.0);
+        step_as_painted(&mut output, "the second fade");
+        sp_render::forget_ndi(source);
+    }
+
+    /// A live input lost in mid-fade: the fade goes on painted from its slides, and the one before
+    /// keeps the input's last picture, not the one it had as the fade began.
+    #[test]
+    fn a_live_input_lost_in_mid_fade_leaves_its_last_picture_to_the_slide_before() {
+        let source = "a_live_input_lost_in_mid_fade_leaves_its_last_picture_to_the_slide_before";
+        let Some((mut output, _)) = in_a_dissolve_over(source, 3.0, 200) else { return };
+        let last = fade_over(&output).expect("over the input").to.video.clone();
+        sp_render::forget_ndi(source);
+        let paints = output.painter.paints();
+        output.step_fade();
+        assert!(fade_over(&output).is_none() && output.painter.paints() > paints, "painted from the slides");
+        let (from, to) = sides_of_the_fade(&output);
+        assert!(sp_render::draws_picture(&from, &last), "the slide before keeps the last picture");
+        assert!(!sp_render::draws_picture(&to, &last), "the new one has none");
+    }
+
+    /// Another AirPlay device let in during a fade, before the renderer has forgotten the one
+    /// before: no step shows that one's picture any more, and nor does the fade after it.
+    #[test]
+    fn no_step_of_a_fade_shows_an_airplay_device_once_another_is_let_in() {
+        let test = "no_step_of_a_fade_shows_an_airplay_device_once_another_is_let_in";
+        let _turn = capture_frames::AIRPLAY_TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some((mut output, _)) = with_a_live_input(test) else { return };
+        sp_render::forget_ndi(test);
+        capture_frames::next_device();
+        sp_render::forget_mirror();
+        output.frame.ndi_media = Some(sp_model::AIRPLAY_SOURCE.to_owned());
+        output.frame.media_fit = sp_model::ImageFit::Stretch;
+        airplay_picture_comes(235);
+        output.take_video_picture();
+        output.draw(true);
+        output.draw_with(false, Which::Moving);
+        output.look = slow_dissolve();
+        output.frame.slide = Some(slide_saying("The next words"));
+        output.draw(true);
+        put_fade_at(&mut output, 5.0);
+        output.step_fade();
+        assert!(fade_over(&output).is_some_and(|over| over.from.is_split()), "over the device's picture");
+        let shown = picture_in(&output, 0);
+        assert!(shown[0] > 200, "its picture");
+        capture_frames::next_device();
+        output.step_fade();
+        let between = picture_in(&output, 0);
+        assert!(!corner_is(&between, [shown[0], shown[1], shown[2]], 40), "the device before");
+        sp_render::forget_mirror();
+        output.step_fade();
+        assert!(fade_over(&output).is_none(), "its picture is gone");
+        assert!(corner_is(&picture_in(&output, 0), [between[0], between[1], between[2]], 3), "nor afterwards");
+    }
+
+    /// A camera's pictures all go into one texture, and so are one picture to the fade: two slides
+    /// over it fade with the camera moving under both; where the slide before was not kept over
+    /// it, the camera would stand still in it, and the fade is painted from the slides.
+    #[test]
+    fn a_dissolve_over_a_camera_moves_under_both_slides() {
+        let test = "a_dissolve_over_a_camera_moves_under_both_slides";
+        let Some((mut output, device)) = with_a_live_input(test) else { return };
+        sp_render::forget_ndi(test);
+        let source = sp_model::capture_source("usb", "Camera", test);
+        let moving = output.painter.moving_picture(&device, 64, 36, sp_render::PixelOrder::Rgba).expect("a picture");
+        let gives = |output: &mut Output, shade: u8| {
+            let rows = [shade, 90, 255 - shade, 255].repeat(64 * 36);
+            let queue = output.queue.clone();
+            assert!(output.painter.show_rows(&queue, &moving, &rows, 64 * 4));
+            sp_render::note_input_picture(&source, None);
+        };
+        output.frame.ndi_media = Some(source.clone());
+        let drawn = CaptureDrawn { picture: Some(moving.picture()), ..CaptureDrawn::default() };
+        output.capture_pictures.insert(source.clone(), drawn);
+        gives(&mut output, 20);
+        output.draw(true);
+        output.draw_with(false, Which::Moving);
+        assert_eq!(output.steady.len(), 1, "the slide is kept over the camera");
+        output.look = slow_dissolve();
+        output.frame.slide = Some(slide_saying("The next words"));
+        output.draw(true);
+        assert!(fade_over(&output).is_some_and(|over| over.from.is_split()));
+        for (seconds, shade) in [(2.0, 120), (6.0, 240)] {
+            gives(&mut output, shade);
+            put_fade_at(&mut output, seconds);
+            step_as_painted(&mut output, &format!("{seconds} s in"));
+        }
+        put_fade_at(&mut output, 10.0);
+        fade_to_its_end(&mut output);
+        output.steady.clear();
+        output.frame.slide = Some(slide_saying("And the last"));
+        output.draw(true);
+        assert!(fade_over(&output).is_none(), "the slide before was not kept");
+        sp_render::forget_ndi(&source);
+    }
+
+    /// The same fade in a picture for NDI that is no window's: its steps lay the input's newest
+    /// picture, and it goes on painted from the slides once the input is lost.
+    #[test]
+    fn a_dissolve_to_a_live_input_goes_out_over_ndi_without_the_renderer() {
+        let source = "a_dissolve_to_a_live_input_goes_out_over_ndi_without_the_renderer";
+        let Some((mut output, device)) = with_a_live_input(source) else { return };
+        output.look = slow_dissolve();
+        let (of, frame, empty) = (output.targets[0].id, output.frame.clone(), vello::Scene::new());
+        let (w, h) = output.ndi_size(of);
+        input_gives(source, 20);
+        let before = Before { scene: &empty, painted: None };
+        let over = output.sides_over_video(For::Ndi(of), of, &frame, None, before, (w, h)).expect("over the input");
+        let to = over.to.side.scene().clone();
+        let fade = Fade { from: empty, to, cache: None, over: Some(over), leaves: None, waits_for_video: false };
+        output.ndi_fades.push(NdiFade { of, fade, built: output.video_moves, to_come: false });
+        output.fading = Some((Instant::now(), output.look));
+        let target = target_texture(&device, w, h);
+        let paints = output.painter.paints();
+        for (seconds, shade, want) in [(5.0, 200, [100, 45, 28]), (10.0, 240, [240, 90, 15])] {
+            input_gives(source, shade);
+            assert!(output.take_video_picture(), "a new picture");
+            put_fade_at(&mut output, seconds);
+            output.paint_ndi_fade(0, &frame, &target).expect("a step");
+            let pixels = read_pixels(&device, &output.queue, &target).expect("read back");
+            assert!(corner_is(&pixels, want, 8), "{seconds} s in");
+        }
+        assert_eq!(output.painter.paints(), paints, "nothing is painted");
+        sp_render::forget_ndi(source);
+        assert!(output.take_video_picture(), "it is lost");
+        put_fade_at(&mut output, 5.0);
+        output.paint_ndi_fade(0, &frame, &target).expect("a step");
+        assert!(output.ndi_fades[0].fade.over.is_none() && output.painter.paints() > paints, "from the slides");
+    }
+
+    /// Kinds that move or cut a picture are painted from the slides over a live input, as before.
+    #[test]
+    fn a_push_over_a_live_input_is_painted_from_the_slides() {
+        let source = "a_push_over_a_live_input_is_painted_from_the_slides";
+        let Some((mut output, _)) = with_a_live_input(source) else { return };
+        output.look = sp_model::Transition { kind: sp_model::TransitionKind::Push, ..slow_dissolve() };
+        output.frame.slide = Some(slide_saying("The next words"));
+        output.draw(true);
+        assert!(output.targets[0].fade.as_ref().is_some_and(|fade| fade.over.is_none()));
+        sp_render::forget_ndi(source);
+    }
+
+    /// A live input that stops stays whole for `NDI_HOLD`, fades out and is gone, painted by the
+    /// renderer from the fade on; once it gives pictures again they are laid as before.
+    #[test]
+    fn a_live_input_that_stops_fades_out_and_is_laid_again_once_it_is_back() {
+        let source = "a_live_input_that_stops_fades_out_and_is_laid_again_once_it_is_back";
+        let Some((mut output, _)) = with_a_live_input(source) else { return };
+        let (hold, fade) = (sp_render::NDI_HOLD, sp_render::NDI_FADE);
+        let sleep_until = |at: Instant| std::thread::sleep(at.saturating_duration_since(Instant::now()));
+        let draw = |output: &mut Output| {
+            let paints = output.painter.paints();
+            output.draw_with(false, Which::Moving);
+            output.painter.paints() > paints
+        };
+        input_gives(source, 200);
+        let last = Instant::now();
+        let whole = laid_as_painted(&mut output, "its last picture").remove(0);
+        sleep_until(last + hold / 2);
+        let painted = draw(&mut output);
+        // (On a computer that was held up here for as long as that, it may be fading by now.)
+        if last.elapsed() < hold {
+            assert!(!painted, "quiet for a moment: still laid");
+            assert_eq!(picture_in(&output, 0), whole, "and whole");
+        }
+        sleep_until(last + hold + fade / 2);
+        assert!(draw(&mut output), "the renderer fades it");
+        sleep_until(last + hold + fade + Duration::from_millis(100));
+        assert!(draw(&mut output), "gone: the slide is painted without it");
+        let gone = picture_in(&output, 0);
+        output.frame.ndi_media = None;
+        output.draw(false);
+        let far = gone.iter().zip(&picture_in(&output, 0)).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(far.is_some_and(|far| far <= 3), "as with no input at all, but {far:?}");
+        output.frame.ndi_media = Some(source.to_owned());
+        output.draw(false);
+        // Back: it fades in by the renderer, and is then laid.
+        input_gives(source, 60);
+        let back = Instant::now();
+        let painted = draw(&mut output);
+        if back.elapsed() < fade {
+            assert!(painted, "it fades in");
+        }
+        sleep_until(back + fade + Duration::from_millis(50));
+        input_gives(source, 120);
+        output.draw_with(false, Which::Moving);
+        laid_as_painted(&mut output, "back");
+        sp_render::forget_ndi(source);
+    }
+
+    /// The media cleared while a live input gives pictures: its picture is off at once and not
+    /// kept for the pass, and it is laid again when it is shown again.
+    #[test]
+    fn a_live_input_cleared_while_it_gives_pictures_is_gone_and_let_go() {
+        let source = "a_live_input_cleared_while_it_gives_pictures_is_gone_and_let_go";
+        let Some((mut output, _)) = with_a_live_input(source) else { return };
+        input_gives(source, 200);
+        let shown = laid_as_painted(&mut output, "shown").remove(0);
+        assert_eq!(shown[..3], [200, 90, 55], "the input's corner");
+        output.frame.ndi_media = None;
+        output.draw(true);
+        assert!(output.steady.is_empty(), "no slide is kept over it");
+        assert_ne!(picture_in(&output, 0)[..3], shown[..3], "off the screen");
+        // Pictures go on coming: none of them is drawn.
+        input_gives(source, 90);
+        output.draw_with(false, Which::Moving);
+        assert_ne!(picture_in(&output, 0)[..3], [90, 90, 165]);
+        // Shown again and cleared with the very same picture: it had been let go, and is sent anew.
+        let uploads = |output: &Output| output.media_pass.as_ref().expect("the pass").uploads();
+        for _ in 0..2 {
+            let before = uploads(&output);
+            output.frame.ndi_media = Some(source.to_owned());
+            output.draw(true);
+            output.draw_with(false, Which::Moving);
+            assert_eq!(uploads(&output), before + 1, "sent once");
+            laid_as_painted(&mut output, "shown again");
+            assert_eq!(uploads(&output), before + 1, "the same picture is not sent twice");
+            output.frame.ndi_media = None;
+            output.draw(true);
+        }
+        sp_render::forget_ndi(source);
+    }
+
+    /// A message with the time in it over a live input: the drawing for a new second is one of
+    /// every screen, and the pictures after it are laid with the time as it is then.
+    #[test]
+    fn a_message_with_the_time_changes_over_a_laid_live_input() {
+        let source = "a_message_with_the_time_changes_over_a_laid_live_input";
+        let Some((mut output, device)) = with_a_live_input(source) else { return };
+        give_size(&mut output.targets[0], &device, (320, 180));
+        // Not across a minute, which would be another time on the two pictures compared.
+        let into = second_now() % 60;
+        if into >= 45 {
+            std::thread::sleep(Duration::from_secs(61 - into));
+        }
+        // (Twice: the first after that long fades in.)
+        input_gives(source, 200);
+        input_gives(source, 200);
+        output.frame.slide = None;
+        output.overlay.message = Some(("{Clock}".to_owned(), crate::messages::Look::Centre));
+        assert_eq!(video_drawing(true, true, output.audience_ticks()), Which::All, "each second");
+        let mut seen: Vec<Vec<u8>> = Vec::new();
+        // (The same time written two ways stands for two times.)
+        for clock_12 in [true, false] {
+            output.overlay.clock_12 = clock_12;
+            output.draw(false);
+            input_gives(source, 200);
+            output.draw_with(false, Which::Moving);
+            seen.extend(laid_as_painted(&mut output, "the time"));
+        }
+        assert_ne!(seen[0], seen[1], "the new time is shown");
+        output.overlay.message = None;
+        output.draw(false);
+        output.draw_with(false, Which::Moving);
+        assert_ne!(laid_as_painted(&mut output, "the message is gone").remove(0), seen[1]);
+        sp_render::forget_ndi(source);
+    }
+
+    /// A prop put on over a live input, and a live value in it that changes: each is in the
+    /// pictures laid after it, the value without a drawing of every screen.
+    #[test]
+    fn a_prop_and_its_live_value_change_over_a_laid_live_input() {
+        let source = "a_prop_and_its_live_value_change_over_a_laid_live_input";
+        let Some((mut output, device)) = with_a_live_input(source) else { return };
+        give_size(&mut output.targets[0], &device, (320, 180));
+        output.frame.slide = None;
+        output.draw(false);
+        input_gives(source, 10);
+        output.draw_with(false, Which::Moving);
+        let bare = laid_as_painted(&mut output, "no prop").remove(0);
+        output.overlay.live_values = crate::live_values::tests::showing("score", "45");
+        output.overlay.props = vec![Slide::new(vec![linked(sp_model::TextLink::Fields, "{score}")])];
+        output.draw(false);
+        input_gives(source, 10);
+        output.draw_with(false, Which::Moving);
+        let before = laid_as_painted(&mut output, "a prop").remove(0);
+        assert_ne!(bare, before, "the prop is on");
+        output.next_live_values = Some(crate::live_values::tests::showing("score", "72"));
+        output.live_values_after = None;
+        assert!(output.draw_live_value_changes(), "the value is drawn");
+        input_gives(source, 10);
+        output.draw_with(false, Which::Moving);
+        let after = laid_as_painted(&mut output, "another value").remove(0);
+        assert_ne!(before, after, "the new value is shown");
+        sp_render::forget_ndi(source);
+    }
+
+    /// A window made another size while a live input is laid in it: the slide is kept anew at that
+    /// size, beside bars too, and none of the old size is laid.
+    #[test]
+    fn a_window_of_another_size_has_its_live_input_laid_at_that_size() {
+        let source = "a_window_of_another_size_has_its_live_input_laid_at_that_size";
+        let Some((mut output, device)) = with_a_live_input(source) else { return };
+        for size in [(128, 72), (96, 36), (64, 60), (64, 36)] {
+            give_size(&mut output.targets[0], &device, size);
+            input_gives(source, 200);
+            output.draw_with(false, Which::Moving);
+            laid_as_painted(&mut output, &format!("{size:?}"));
+        }
+        // Between two pixels the renderer paints it.
+        give_size(&mut output.targets[0], &device, (90, 50));
+        let paints = output.painter.paints();
+        output.draw_with(false, Which::Moving);
+        assert!(output.painter.paints() > paints);
+        sp_render::forget_ndi(source);
+    }
+
+    /// Two windows of different sizes show one live input: each of its pictures is sent to the
+    /// GPU once for both.
+    #[test]
+    fn two_windows_of_different_sizes_share_one_upload_of_a_live_input() {
+        let source = "two_windows_of_different_sizes_share_one_upload_of_a_live_input";
+        let Some((mut output, device)) = with_a_live_input(source) else { return };
+        let mut second = screen_that_refuses(&device, "Lobby", []);
+        give_size(&mut second, &device, (128, 72));
+        output.targets.push(second);
+        output.draw(true);
+        output.draw_with(false, Which::Moving);
+        assert_eq!(output.steady.len(), 2, "a slide is kept for each");
+        let uploads = |output: &Output| output.media_pass.as_ref().expect("the pass").uploads();
+        for shade in [60, 120, 240] {
+            let before = uploads(&output);
+            input_gives(source, shade);
+            laid_as_painted(&mut output, &format!("shade {shade}"));
+            assert_eq!(uploads(&output), before + 1, "one upload for both windows");
+        }
+        sp_render::forget_ndi(source);
+    }
+
+    /// Where the graphics refuse the blend, the renderer paints a live input's pictures with their
+    /// words, and a fade to the next slide over them, to its end.
+    #[test]
+    fn without_the_blend_a_live_input_and_its_words_are_painted() {
+        let source = "without_the_blend_a_live_input_and_its_words_are_painted";
+        let Some((mut output, _)) = with_a_live_input(source) else { return };
+        input_gives(source, 200);
+        let laid = laid_as_painted(&mut output, "with the blend").remove(0);
+        // (As `Output::new` leaves them.)
+        (output.blend, output.media_pass, output.fade_cache) = (None, None, false);
+        input_gives(source, 200);
+        let paints = output.painter.paints();
+        output.draw_with(false, Which::Moving);
+        assert!(output.painter.paints() > paints, "painted");
+        let far = laid.iter().zip(&picture_in(&output, 0)).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(far.is_some_and(|far| far <= 3), "the words are there: {far:?}");
+        output.look = sp_model::Transition { seconds: 0.1, ..sp_model::Transition::default() };
+        output.frame.slide = Some(slide_saying("Evening"));
+        output.draw(true);
+        assert!(output.fading.is_some(), "a fade");
+        fade_to_its_end(&mut output);
+        assert!(output.targets[0].up_to_date(), "each step was painted");
+        assert_ne!(picture_in(&output, 0), laid, "the new words");
+        sp_render::forget_ndi(source);
+    }
+
+    /// Scrolls the words of the main slide's boxes in every template.
+    fn scrolling_theme(theme: &Theme) -> Arc<Theme> {
+        let mut theme = theme.clone();
+        for style in theme.templates.iter_mut().flat_map(|template| &mut template.boxes) {
+            style.scroll = sp_model::Scroll::Left;
+        }
+        Arc::new(theme)
+    }
+
+    /// Words that scroll over a live input move with each refresh wherever they are: no slide is
+    /// kept over it.
+    fn scrolls_over_a_live_input(source: &str, put_on: impl FnOnce(&mut Output)) {
+        let Some((mut output, _)) = with_a_live_input(source) else { return };
+        assert!(!output.scrolling(), "nothing scrolls yet");
+        put_on(&mut output);
+        assert!(output.scrolling());
+        output.draw(false);
+        for shade in [60, 120] {
+            input_gives(source, shade);
+            let paints = output.painter.paints();
+            output.draw_video();
+            assert!(output.painter.paints() > paints, "painted as it scrolls");
+            assert!(output.steady.is_empty(), "no slide is kept");
+        }
+        output.overlay.test_pattern = Some(crate::props::TestPattern::Grid);
+        assert!(!output.scrolling(), "a test picture is all there is");
+        sp_render::forget_ndi(source);
+    }
+
+    #[test]
+    fn an_announcement_that_scrolls_over_a_live_input_moves() {
+        scrolls_over_a_live_input("an_announcement_that_scrolls_over_a_live_input_moves", |output| {
+            let theme = scrolling_theme(&output.frame.theme);
+            let slide = Arc::new(Slide::new(vec![sp_model::Object::text(sp_model::Role::primary(), "Welcome")]));
+            output.announcement = Some(Announcement { slide, theme, video: None, on_slide_screens: true });
+            assert!(output.scrolling());
+            // Left out of the screens that show slides, it is on none here.
+            if let Some(shown) = &mut output.announcement {
+                shown.on_slide_screens = false;
+            }
+            assert!(!output.scrolling());
+            if let Some(shown) = &mut output.announcement {
+                shown.on_slide_screens = true;
+            }
+        });
+    }
+
+    #[test]
+    fn a_layouts_own_box_that_scrolls_over_a_live_input_moves() {
+        scrolls_over_a_live_input("a_layouts_own_box_that_scrolls_over_a_live_input_moves", |output| {
+            let mut ticker = sp_model::Object::text(sp_model::Role::primary(), "Welcome");
+            ticker.role = None;
+            ticker.text_style_mut().expect("a text").scroll = Some(sp_model::Scroll::Left);
+            let mut theme = (*output.frame.theme).clone();
+            for template in &mut theme.templates {
+                template.objects.push(ticker.clone());
+            }
+            let slide = Slide::new(vec![sp_model::Object::text(sp_model::Role::primary(), "Morning light")]);
+            output.frame.slide = Some(Arc::new(slide));
+            output.frame.theme = Arc::new(theme);
+        });
+    }
+
+    #[test]
+    fn a_screens_own_theme_that_scrolls_over_a_live_input_moves() {
+        scrolls_over_a_live_input("a_screens_own_theme_that_scrolls_over_a_live_input_moves", |output| {
+            let slide = Slide::new(vec![sp_model::Object::text(sp_model::Role::primary(), "Morning light")]);
+            output.frame.slide = Some(Arc::new(slide));
+            assert!(!output.scrolling(), "not in the main theme");
+            output.themes = vec![(output.targets[0].id, scrolling_theme(&output.frame.theme))];
+        });
+    }
+
+    /// Where a live input's picture is not all there is behind a slide that stands still, or the
+    /// screen is no ordinary one, it is drawn whole, as before.
+    #[test]
+    fn a_live_inputs_picture_is_drawn_whole_where_it_is_not_alone_behind_a_still_slide() {
+        use crate::screens::{Alpha, Look};
+        let test = "a_live_inputs_picture_is_drawn_whole_where_it_is_not_alone_behind_a_still_slide";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        if output.media_pass.is_none() || !output.fade_cache {
+            println!("SKIPPED: {test}: the renderer paints every picture here");
+            return;
+        }
+        output.targets = vec![screen_that_refuses(&device, "Hall", [])];
+        let id = output.targets[0].id;
+        let source = "a live input that is not alone";
+        let picture = |w: u32, h: u32| {
+            let rgba = vec![255; (w * h * 4) as usize];
+            sp_render::show_ndi(source, sp_render::Picture::from_rgba(w, h, rgba).expect("a picture"));
+        };
+        let on = Frame { enabled: true, ndi_media: Some(source.to_owned()), ..output.frame.clone() };
+        let kept = |output: &mut Output, frame: &Frame| {
+            output.steady.clear();
+            output.steady_input(id, frame, 64, 36).is_some()
+        };
+        picture(64, 36);
+        assert!(kept(&mut output, &on), "alone");
+        assert!(!kept(&mut output, &Frame { enabled: false, ..on.clone() }), "the screens are off");
+        assert!(!kept(&mut output, &Frame { ndi: vec![source.to_owned()], ..on.clone() }), "a box shows one too");
+        assert!(!kept(&mut output, &Frame { ndi_media: None, ..on.clone() }), "nothing plays");
+        let look = Look::default();
+        for (what, look, may) in [
+            ("covered edges", Look { mask: [40.0; 4], ..look }, true),
+            ("a colour of its own", Look { color: sp_model::Rgba::rgb(9, 9, 9), ..look }, true),
+            ("see-through", Look { see_through: Some(Alpha::Premultiplied), ..look }, false),
+            ("no media layer", Look { media: false, ..look }, false),
+            ("a key", Look { key_of: Some(Uuid::new_v4()), ..look }, false),
+        ] {
+            output.looks = vec![(id, look)];
+            assert_eq!(kept(&mut output, &on), may, "{what}");
+        }
+        output.looks.clear();
+        output.dark = vec![id];
+        assert!(!kept(&mut output, &on), "a dark screen");
+        output.dark.clear();
+        output.stage = vec![(id, output.frame.theme.clone())];
+        assert!(!kept(&mut output, &on), "a stage screen");
+        output.stage.clear();
+        output.fading = Some((Instant::now(), sp_model::Transition::default()));
+        assert!(!kept(&mut output, &on), "a fade is under way");
+        output.fading = None;
+        // A picture of another shape hangs over the slide where it fills it, and is cut there.
+        picture(48, 36);
+        assert!(!kept(&mut output, &on), "cut at the slide's edges");
+        assert!(kept(&mut output, &Frame { media_fit: sp_model::ImageFit::Fit, ..on.clone() }), "shown whole");
+        assert!(kept(&mut output, &Frame { media_fit: sp_model::ImageFit::Stretch, ..on.clone() }), "stretched");
+        // And with the pass switched off, never.
+        output.media_pass = None;
+        assert!(!kept(&mut output, &Frame { media_fit: sp_model::ImageFit::Fit, ..on.clone() }));
+        sp_render::forget_ndi(source);
+    }
+
     /// A picture read while a fade runs: a screen that doesn't fade is drawn with it afterwards.
     #[test]
     fn a_picture_read_in_a_fade_has_the_screens_that_do_not_fade_drawn_after_it() {
@@ -16819,7 +17901,7 @@ mod tests {
         let id = pollster::block_on(cx.device(None)).expect("a GPU");
         let (device, queue) = (&cx.devices[id].device, &cx.devices[id].queue);
         let mut painter = Painter::new(device).expect("painter");
-        let blend = sp_render::FadeBlend::new(device);
+        let blend = sp_render::FadeBlend::new(device).expect("fade blend");
         let mut fonts = Fonts::new();
         let target = target_texture(device, w, h);
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());

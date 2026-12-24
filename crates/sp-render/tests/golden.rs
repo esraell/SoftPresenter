@@ -3298,7 +3298,7 @@ fn the_plain_blend_matches_a_fade_drawn_from_the_slides() {
     let (w, h) = (960, 540);
     let (device, queue) = gpu();
     let mut painter = Painter::new(device).expect("painter");
-    let blend = sp_render::FadeBlend::new(device);
+    let blend = sp_render::FadeBlend::new(device).expect("fade blend");
     let mut fonts = Fonts::bundled_only();
     let theme = outlined_theme();
     let picture = busy_picture(w, h);
@@ -3349,7 +3349,7 @@ fn a_side_copied_from_a_painted_picture_is_the_side_painted_again() {
     let (w, h) = (960, 540);
     let (device, queue) = gpu();
     let mut painter = Painter::new(device).expect("painter");
-    let blend = sp_render::FadeBlend::new(device);
+    let blend = sp_render::FadeBlend::new(device).expect("fade blend");
     let mut fonts = Fonts::bundled_only();
     let theme = outlined_theme();
     let picture = busy_picture(w, h);
@@ -3399,7 +3399,7 @@ fn save_the_middle_of_a_dissolve() {
     let (w, h) = (960, 540);
     let (device, queue) = gpu();
     let mut painter = Painter::new(device).expect("painter");
-    let blend = sp_render::FadeBlend::new(device);
+    let blend = sp_render::FadeBlend::new(device).expect("fade blend");
     let mut fonts = Fonts::bundled_only();
     let theme = outlined_theme();
     let picture = busy_picture(w, h);
@@ -3485,6 +3485,163 @@ fn a_slide_kept_in_a_texture_over_a_changing_picture_matches_the_slide_drawn_who
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A picture behind a slide put on the screen without the renderer (`MediaPass`), with the slide's
+/// texture laid over it, is what the renderer draws of the same layers: a video's texture and a
+/// live input's pixels, blue first and red first, solid and with clear parts, over black and a
+/// theme's colour, with words and with no slide at all. A picture of `size` on a target of
+/// `target`, for the tests below, each named by its `source`.
+fn laid_like_the_renderer(
+    source: &str,
+    size: (u32, u32),
+    fit: sp_model::ImageFit,
+    target: (u32, u32),
+    placement: sp_render::Placement,
+) {
+    let ((pw, ph), (w, h)) = (size, target);
+    let (device, queue) = gpu();
+    let mut painter = Painter::new(device).expect("painter");
+    let mut pass = sp_render::MediaPass::new(device).expect("media pass");
+    let blend = sp_render::FadeBlend::new(device).expect("fade blend");
+    let mut fonts = Fonts::bundled_only();
+    let words = slide("Glory to God in the highest", Some("Слава Богу в вышних"));
+    let coloured = Theme { background: Some(sp_model::Rgba { r: 20, g: 60, b: 140, a: 255 }), ..outlined_theme() };
+    let whole = sp_render::Weights { from: 1.0, to: 0.0, plus: [0.0; 3] };
+    let mut failures = Vec::new();
+    for order in [sp_render::PixelOrder::Rgba, sp_render::PixelOrder::Bgra] {
+        for clear in [false, true] {
+            let mut rows = video_rows(pw, ph, 30);
+            if clear {
+                // Clear in steps across: each value of the fourth byte in turn.
+                for (at, pixel) in rows.chunks_mut(4).enumerate() {
+                    pixel[3] = ((at as u32 % pw) * 255 / pw) as u8;
+                }
+            }
+            let picture = sp_render::Picture::from_rows(pw, ph, &rows, (pw * 4) as usize, order, false);
+            let picture = picture.expect("picture");
+            let moving = painter.moving_picture(device, pw, ph, order).expect("moving picture");
+            assert!(painter.show_rows(queue, &moving, &rows, (pw * 4) as usize));
+            let video = moving.picture();
+            sp_render::show_ndi(source, picture.clone());
+            for (with_words, theme) in
+                [(false, &outlined_theme()), (false, &coloured), (true, &outlined_theme()), (true, &coloured)]
+            {
+                let shown = sp_render::Layers {
+                    media_fit: fit,
+                    slide: with_words.then_some(&words),
+                    placement,
+                    ..Default::default()
+                };
+                let input = sp_render::Layers { ndi_media: Some(source), ..shown };
+                let film = sp_render::Layers { media: Some(&video), ..shown };
+                for (layers, picture) in [(input, &picture), (film, &video)] {
+                    let what = format!(
+                        "{order:?} clear {clear} words {with_words} colour {:?} input {}",
+                        theme.background,
+                        layers.ndi_media.is_some()
+                    );
+                    let drawn = sp_render::build_layers(&mut fonts, &layers, theme, w, h).scene;
+                    let want = paint_to_pixels(&mut painter, &drawn, w, h);
+                    let of = sp_render::under_of(&layers, theme, w, h);
+                    let at = of.lone_media((pw, ph)).unwrap_or_else(|| panic!("alone: {what}"));
+                    let parts = sp_render::build_layer_parts(&mut fonts, &layers, theme, w, h);
+                    assert_eq!(sp_render::draws_nothing(&parts.over), !with_words, "{what}");
+                    let side = painter.cache_split(device, queue, parts.under, &parts.over, w, h).expect("cache");
+                    let target = target_texture(device, w, h);
+                    let paints = painter.paints();
+                    assert!(pass.draw(device, queue, &painter, picture, at, &target), "{what}");
+                    if with_words {
+                        assert!(blend.draw_over(device, queue, &side, &side, whole, &target), "{what}");
+                    }
+                    assert_eq!(painter.paints(), paints, "the renderer drew nothing: {what}");
+                    let got = read_pixels(device, queue, &target).expect("read back");
+                    let (mean, worst, far) = compare(&want, &got, 3);
+                    // (Nearest neighbours, weighed in whole steps by one and not the other.)
+                    if mean > 0.6 || far > 0 {
+                        failures.push(format!("{what}: mean {mean:.4} worst {worst} far {far}"));
+                    }
+                }
+            }
+        }
+    }
+    sp_render::forget_ndi(source);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The same on a screen of 960 x 540 that shows the whole slide.
+fn laid_on_a_screen(source: &str, size: (u32, u32), fit: sp_model::ImageFit) {
+    laid_like_the_renderer(source, size, fit, (960, 540), sp_render::Placement::default());
+}
+
+/// The same on a wall of 960 x 192 that the slide fills, hanging over it.
+fn laid_on_a_wall(source: &str, size: (u32, u32), fit: sp_model::ImageFit) {
+    let placing = sp_model::Placing::Fill(sp_model::Keep::Middle);
+    laid_like_the_renderer(source, size, fit, (960, 192), sp_render::Placement { placing, screen: None });
+}
+
+#[test]
+fn a_picture_laid_at_its_own_size_is_the_one_the_renderer_draws() {
+    laid_on_a_screen("laid at its own size", (960, 540), sp_model::ImageFit::Fit);
+}
+
+#[test]
+fn a_picture_laid_larger_is_the_one_the_renderer_draws() {
+    laid_on_a_screen("laid larger", (480, 270), sp_model::ImageFit::Fit);
+}
+
+#[test]
+fn a_picture_laid_smaller_is_the_one_the_renderer_draws() {
+    laid_on_a_screen("laid smaller", (1920, 1080), sp_model::ImageFit::Fit);
+}
+
+#[test]
+fn a_picture_laid_with_bars_beside_it_is_the_one_the_renderer_draws() {
+    laid_on_a_screen("laid with bars", (720, 540), sp_model::ImageFit::Fit);
+}
+
+#[test]
+fn a_picture_laid_to_fill_is_the_one_the_renderer_draws() {
+    laid_on_a_screen("laid to fill", (640, 360), sp_model::ImageFit::Fill);
+}
+
+#[test]
+fn a_picture_laid_stretched_is_the_one_the_renderer_draws() {
+    laid_on_a_screen("laid stretched", (500, 500), sp_model::ImageFit::Stretch);
+}
+
+#[test]
+fn a_picture_laid_over_a_wall_is_the_one_the_renderer_draws() {
+    laid_on_a_wall("laid over a wall", (480, 96), sp_model::ImageFit::Fill);
+}
+
+#[test]
+fn a_picture_laid_whole_on_a_wall_is_the_one_the_renderer_draws() {
+    laid_on_a_wall("laid whole on a wall", (300, 300), sp_model::ImageFit::Fit);
+}
+
+/// Nothing is laid outside a target, and a moving picture is laid by the painter that made it.
+#[test]
+fn a_picture_is_laid_only_inside_its_target_and_from_its_own_painter() {
+    let (w, h) = (960, 540);
+    let (device, queue) = gpu();
+    let painter = Painter::new(device).expect("painter");
+    let mut pass = sp_render::MediaPass::new(device).expect("media pass");
+    // Outside its target nothing is drawn.
+    let picture = marked(20, 20);
+    let target = target_texture(device, w, h);
+    let outside = sp_render::LoneMedia { place: [w - 10, 0, 20, 20], base: sp_model::Rgba::BLACK };
+    assert!(!pass.draw(device, queue, &painter, &picture, outside, &target));
+    // A moving picture is drawn from the texture of the painter that made it.
+    let mut another = Painter::new(device).expect("painter");
+    let elsewhere = another.moving_picture(device, 20, 20, sp_render::PixelOrder::Rgba).expect("moving picture");
+    let inside = sp_render::LoneMedia { place: [0, 0, 20, 20], base: sp_model::Rgba::BLACK };
+    assert!(another.show_rows(queue, &elsewhere, &[200; 1600], 80));
+    assert!(pass.draw(device, queue, &another, &elsewhere.picture(), inside, &target));
+    let drawn = read_pixels(device, queue, &target).expect("read back");
+    // (200 of 255 solid, over black.)
+    assert!(is_about(pixel(&drawn, w, 10, 10), [157, 157, 157]), "{:?}", pixel(&drawn, w, 10, 10));
+    assert_eq!(pixel(&drawn, w, 21, 10), [0, 0, 0, 255]);
+}
+
 /// A picture of a video, for the tests of slides kept over one: a ramp and squares, lighter by
 /// `shade`.
 fn video_rows(w: u32, h: u32, shade: u8) -> Vec<u8> {
@@ -3515,11 +3672,16 @@ fn a_fade_blended_over_a_changing_picture_matches_the_fade_drawn_from_the_slides
     const MAX_DISSOLVE_MEAN: f64 = 0.035;
     const MAX_FADE_MEAN: f64 = 0.30;
     const MAX_REST_MEAN: f64 = 0.03;
+    // With the video on one side only, every pixel is a fraction of it. A card that rounds the
+    // pass's share to 8 bits is off by a level in up to half the channels where that share isn't a
+    // whole level (0.1, 0.3 and 0.5; an NVIDIA card: 0.25, 0.27 and 0.48). Elsewhere the usual
+    // limits hold, and each channel's own everywhere.
+    const MAX_ONE_SIDE_MEAN: f64 = 0.55;
     const MAX_CHANNEL_DIFFERENCE: u8 = 2;
 
     let (w, h) = (960, 540);
     let (device, queue) = gpu();
-    let blend = sp_render::FadeBlend::new(device);
+    let blend = sp_render::FadeBlend::new(device).expect("fade blend");
     let theme = outlined_theme();
     let first = slide("Glory to God in the highest", Some("Слава Богу в вышних"));
     let second = slide("And on earth peace", Some("И на земле мир"));
@@ -3599,10 +3761,42 @@ fn a_fade_blended_over_a_changing_picture_matches_the_fade_drawn_from_the_slides
                 }
             }
         }
-        // The pass refuses whole pictures and another size, and the plain blend refuses these.
+        // From a whole picture without the video (an empty screen, a photo) to a slide over it.
+        let photo = sp_render::Picture::from_rgba(w, h, video_rows(w, h, 77)).expect("a photo");
+        let empty = sp_render::Layers::default();
+        for (what, layers) in [("an empty screen", empty), ("a photo with words", layers_of(&photo, &first))] {
+            let before = sp_render::build_layers(&mut fonts, &layers, &theme, w, h).scene;
+            assert!(!sp_render::draws_picture(&before, &video) && sp_render::draws_picture(&to, &video), "{what}");
+            let whole_before = painter.cache_whole(device, queue, &before, w, h).expect("cache");
+            for kind in kinds {
+                for step in [0, 1, 3, 5, 8, 10u8] {
+                    let amount = f32::from(step) / 10.0;
+                    assert!(painter.show_rows(queue, &moving, &video_rows(w, h, step * 20), (w * 4) as usize));
+                    let whole = sp_render::transition(kind, Direction::FromLeft, &before, &to, amount, w, h);
+                    let want = paint_to_pixels(&mut painter, &whole, w, h);
+                    let weights = sp_render::blend_weights(kind, amount).expect("a sum of the two");
+                    let under = kept_new.under().expect("a slide kept over a part drawn live");
+                    painter.paint(device, queue, under, &view, w, h).expect("paint");
+                    assert!(blend.draw_over(device, queue, &whole_before, &kept_new, weights, &texture));
+                    let got = read_pixels(device, queue, &texture).expect("read back");
+                    let (mean, worst, far) = compare(&want, &got, MAX_CHANNEL_DIFFERENCE);
+                    let max_mean = match (step, kind) {
+                        (1 | 3 | 5, _) => MAX_ONE_SIDE_MEAN,
+                        (_, TransitionKind::Dissolve) => MAX_DISSOLVE_MEAN,
+                        _ => MAX_FADE_MEAN,
+                    };
+                    if mean > max_mean || far > 0 {
+                        failures.push(format!(
+                            "processor {on_processor} from {what}, {kind:?} at {amount}: mean {mean:.4} worst {worst} far {far}"
+                        ));
+                    }
+                }
+            }
+        }
+        // The pass refuses to go to a whole picture, and another size, and the plain blend refuses these.
         let whole_side = painter.cache_whole(device, queue, &to, w, h).expect("cache");
         let weights = sp_render::blend_weights(TransitionKind::Dissolve, 0.5).expect("weights");
-        assert!(!blend.draw_over(device, queue, &whole_side, &kept_new, weights, &texture));
+        assert!(!blend.draw_over(device, queue, &kept_old, &whole_side, weights, &texture));
         assert!(!blend.draw_over(device, queue, &kept_old, &kept_new, weights, &target_texture(device, w / 2, h / 2)));
         assert!(!blend.draw(device, queue, &kept_old, &kept_new, weights, &texture));
     }
@@ -3620,7 +3814,7 @@ fn sides_sent_late_blend_as_sides_sent_when_painted() {
     use sp_model::TransitionKind;
     let (w, h) = (480, 270);
     let (device, queue) = gpu();
-    let blend = sp_render::FadeBlend::new(device);
+    let blend = sp_render::FadeBlend::new(device).expect("fade blend");
     let theme = outlined_theme();
     let first = slide("Glory to God in the highest", Some("Слава Богу в вышних"));
     let second = slide("And on earth peace", Some("И на земле мир"));
@@ -3677,7 +3871,7 @@ fn fade_step_over_video_cost() {
     use std::time::Instant;
     let (w, h) = (1920, 1080);
     let (device, queue) = gpu();
-    let blend = sp_render::FadeBlend::new(device);
+    let blend = sp_render::FadeBlend::new(device).expect("fade blend");
     let theme = outlined_theme();
     let first =
         slide("Glory to God in the highest, and on earth peace to people of good will", Some("Слава Богу в вышних"));
@@ -4810,7 +5004,7 @@ fn a_painter_on_the_processor_hands_the_gpu_finished_pictures() {
     let from = painter.cache_whole(device, queue, &first, w, h).expect("cache from");
     let to = painter.cache_whole(device, queue, &second, w, h).expect("cache to");
     assert_eq!(painter.processor_paints().0, 4);
-    let blend = sp_render::FadeBlend::new(device);
+    let blend = sp_render::FadeBlend::new(device).expect("fade blend");
     let weights = sp_render::blend_weights(sp_model::TransitionKind::Dissolve, 0.5).expect("a dissolve blends");
     assert!(blend.draw(device, queue, &from, &to, weights, &texture));
     let half = read_pixels(device, queue, &texture).expect("read back");
