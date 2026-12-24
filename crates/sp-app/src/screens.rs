@@ -1003,7 +1003,7 @@ impl RoomHad {
 ///   list's order, an audience screen before a stage screen. One switched off that chooses for
 ///   itself keeps its place among them, so switching it off moves no other's picture;
 /// - the one kept for a screen switched off stays dark while any audience screen that is on has
-///   one. With none, a screen that is on takes it;
+///   one. With none, an audience screen that is on takes it; a stage screen never does;
 /// - an audience screen left to choose for itself never goes without for a stage screen, or the
 ///   box would show no code to join by: with no display free it has the first one.
 fn room_displays(screens: &[Screen], displays: &[DisplayInfo], had: &RoomHad) -> Vec<Option<usize>> {
@@ -1034,7 +1034,7 @@ fn room_displays(screens: &[Screen], displays: &[DisplayInfo], had: &RoomHad) ->
             has[at] = free_display(&has, displays);
             // None free, and the room would see nothing: the one kept for a screen switched off.
             if has[at].is_none()
-                && screen.on
+                && audience(&(at, screen))
                 && !audience_has(&has)
                 && let Some(off) = (0..screens.len()).find(|other| !screens[*other].on && has[*other].is_some())
             {
@@ -2034,6 +2034,28 @@ mod tests {
             place_in_a_room(&screens, &tvs(&["One", "Two"]), &mut had);
             assert_eq!(place_in_a_room(&screens, &tvs(&["Two"]), &mut had)[0], Placed::Fullscreen(0));
             assert_eq!(place_in_a_room(&screens, &tvs(&["Two", "One"]), &mut had)[0], Placed::Fullscreen(1));
+        }
+    }
+
+    /// The hall's only screen switched off: its TV stays dark, not lit with a stage layout.
+    #[test]
+    fn a_stage_screen_never_takes_the_tv_of_a_screen_switched_off() {
+        for output in [Output::Automatic, Output::Display("Hall".to_owned())] {
+            for to in [Output::Automatic, Output::Display("Gone".to_owned())] {
+                let hall = |on| Screen { on, ..screen("Hall", output.clone()) };
+                let stage = || Screen::stage("Stage".to_owned(), to.clone());
+                let one = tvs(&["Hall"]);
+                for screens in [[hall(false), stage()], [stage(), hall(false)]] {
+                    let place = place_in_a_room(&screens, &one, &mut RoomHad::default());
+                    assert!(matches!(&place[..], [Placed::Nothing(_), Placed::Nothing(_)]), "{place:?}");
+                }
+                // On again, and with a TV for each, as ever.
+                let place = place_in_a_room(&[hall(true), stage()], &one, &mut RoomHad::default());
+                assert!(matches!(&place[..], [Placed::Fullscreen(0), Placed::Nothing(_)]), "{place:?}");
+                let both = tvs(&["Hall", "Stage TV"]);
+                let place = place_in_a_room(&[hall(false), stage()], &both, &mut RoomHad::default());
+                assert!(matches!(&place[..], [Placed::Nothing(_), Placed::Fullscreen(1)]), "{place:?}");
+            }
         }
     }
 
