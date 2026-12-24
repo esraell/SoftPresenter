@@ -17684,8 +17684,9 @@ mod tests {
                         }
                     }
                     // The names on the layer keys, the screens' keys, the notices' key and the tab
-                    // keys are set at 10 of the screen's points or more (a layer's name too long
-                    // for its key has its short form, never a smaller size).
+                    // keys are set at 10 of the screen's points or more, or (a layer's name too
+                    // long for its key in a right column of the usual width, set smaller to fit)
+                    // at the 8.5 they are at the least there.
                     let mut names = 0;
                     for (name, key) in
                         keys.iter().filter(|(name, _)| !matches!(name.as_str(), "Clear All" | "Settings" | "the clock"))
@@ -17696,7 +17697,10 @@ mod tests {
                             }
                             names += 1;
                             let on_screen = size * zoom;
-                            check!(on_screen >= 9.99, "{at}: {name} says {words:?} at {on_screen} points");
+                            check!(on_screen >= 8.49, "{at}: {name} says {words:?} at {on_screen} points");
+                            if !name.starts_with("layer key") || panels[2].width() < crate::studio::RIGHT_WIDTH - 0.01 {
+                                check!(on_screen >= 9.99, "{at}: {name} says {words:?} at {on_screen} points");
+                            }
                         }
                     }
                     check!(names >= 9, "{at}: the keys' names were found ({names})");

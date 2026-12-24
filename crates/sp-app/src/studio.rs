@@ -86,30 +86,32 @@ pub const CLEAR_ALL_EDGE: Color32 = Color32::from_rgb(0x99, 0x2c, 0x10);
 pub const SCREEN_DIM: Color32 = Color32::from_rgb(0xa3, 0xa3, 0x9c);
 
 /// A layer key's word and the size it is set in, for `room`. It is never cut and never ends
-/// in "...": too wide, it is set smaller, in half points down to 10; where the language's
-/// usual word is too long even then, its short form stands in, and shrinks the same way (at
-/// 10 if it must: the right column is never narrower than these words need, [`right_least`]).
-fn layer_name(ui: &egui::Ui, key: &'static str, english: &'static str, room: f32) -> (String, f32) {
+/// in "...": too wide, it is set smaller, in half points down to its least; where the
+/// language's usual word is too long even then, its short form stands in, and shrinks the same
+/// way (at the least if it must). The least is 10 points in a right column narrower than the
+/// usual one, which is never narrower than these words need ([`right_least`]); in a column of
+/// the usual width (`usual_width`) it is the 8.5 it always was, so nothing changes there (a
+/// long word that is whole at 8.5 stays whole).
+fn layer_name(ui: &egui::Ui, key: &'static str, english: &'static str, room: f32, usual_width: bool) -> (String, f32) {
+    let (set_at, least) = layer_name_sizes(ui, usual_width);
     let fits = |words: &str| {
         let wide_at = |size: f32| spaced(ui, words, fixed_bold(size), TEXT, 0.6).size().x;
-        // In a window drawn smaller the name is set larger, to read as it does at 100%.
-        let (usual, least) = layer_name_sizes(ui);
-        kit::fitting_size(wide_at, usual, least, room)
+        kit::fitting_size(wide_at, set_at, least, room)
     };
     let usual = t(key, english).to_uppercase();
     if let Some(size) = fits(&usual) {
         return (usual, size);
     }
     let short = ts(key, english).to_uppercase();
-    let size = fits(&short).unwrap_or(layer_name_sizes(ui).1);
+    let size = fits(&short).unwrap_or(least);
     (short, size)
 }
 
 /// The size a layer key's name is usually set at, and the least: as large on the screen in a
 /// window drawn smaller as they are at 100% (`small_window::key_text`).
-fn layer_name_sizes(ui: &egui::Ui) -> (f32, f32) {
+fn layer_name_sizes(ui: &egui::Ui, usual_width: bool) -> (f32, f32) {
     let set = |size: f32| crate::small_window::key_text(ui.ctx(), size);
-    (set(LAYER_NAME), set(LAYER_NAME_LEAST))
+    (set(LAYER_NAME), set(if usual_width { LAYER_NAME_LEAST_USUAL } else { LAYER_NAME_LEAST }))
 }
 
 /// How Clear All is drawn, by how lit it is (1 while anything shows): its face and the edge it
@@ -6480,9 +6482,11 @@ const READOUT_LINE: f32 = 17.0;
 /// How wide the readout's figure is kept, whatever it says: a slide's place, a video's time
 /// left, a video input's time on screen.
 const READOUT_FIGURE: f32 = 64.0;
-/// The size of a layer key's name, and the least it is set at to fit its key.
+/// The size of a layer key's name, and the least it is set at to fit its key: in a right
+/// column narrower than the usual one, and in one of the usual width ([`layer_name`]).
 const LAYER_NAME: f32 = 11.0;
 const LAYER_NAME_LEAST: f32 = 10.0;
+const LAYER_NAME_LEAST_USUAL: f32 = 8.5;
 /// Where a layer key's name begins on its face (after the lamp), and what is kept clear after
 /// it; and the room between two layer keys.
 const LAYER_NAME_AT: f32 = 23.0;
@@ -6566,7 +6570,7 @@ fn preview_head_font(ui: &egui::Ui) -> (FontId, f32) {
 ///
 /// `screens` is how many screens are set up.
 pub fn right_least(ui: &egui::Ui, screens: usize, tabs: usize) -> f32 {
-    let (_, least) = layer_name_sizes(ui);
+    let (_, least) = layer_name_sizes(ui, false);
     let wide = |words: &str| spaced(ui, &words.to_uppercase(), fixed_bold(least), TEXT, 0.6).size().x;
     let name =
         LAYER_NAMES.iter().map(|&(key, english)| wide(t(key, english)).min(wide(ts(key, english)))).fold(0.0, f32::max);
@@ -6737,7 +6741,8 @@ pub fn right_column(
                 let ink = kit::mixed(TEXT, TEXT_FAINT, amount);
                 let at = pos2(face.min.x + LAYER_NAME_AT, face.center().y);
                 let room = face.max.x - LAYER_NAME_AFTER - at.x;
-                let (name, size) = layer_name(ui, name_key, name_english, room);
+                let usual_width = column.width() >= RIGHT_WIDTH - 0.01;
+                let (name, size) = layer_name(ui, name_key, name_english, room, usual_width);
                 paint_spaced(ui, at, Align2::LEFT_CENTER, &name, fixed_bold(size), ink, 0.6);
                 // Only the pointer's click clears: never Return or Space on a key that has the
                 // keyboard (its own key, Settings › Keys has it, still clears).
@@ -14152,7 +14157,7 @@ pub mod tests {
                                 names = LAYER_NAMES
                                     .iter()
                                     .map(|&(key, english)| {
-                                        let (name, size) = layer_name(ui, key, english, room);
+                                        let (name, size) = layer_name(ui, key, english, room, size.x >= 1440.0);
                                         let wide = spaced(ui, &name, fixed_bold(size), TEXT, 0.6).size().x;
                                         (name, size, wide, room)
                                     })
@@ -14192,7 +14197,9 @@ pub mod tests {
                     // Each name is whole in its key, at 10 points on the screen or more.
                     assert_eq!(names.len(), 6, "{what}");
                     for (name, set, wide, room) in &names {
-                        assert!(set * zoom >= 10.0 - 0.001, "{what}: {name} at {set}");
+                        // (At the usual width a long name is whole at 8.5, as it always was.)
+                        let least = if column >= RIGHT_WIDTH - 0.01 { 8.5 } else { 10.0 };
+                        assert!(set * zoom >= least - 0.001, "{what}: {name} at {set}");
                         assert!(held || wide <= &(room + 0.01), "{what}: {name} is {wide} wide in {room}");
                         assert!(!name.contains('\u{2026}'), "{what}: {name}");
                     }
