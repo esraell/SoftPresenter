@@ -680,7 +680,7 @@ mod tests {
 
     /// A card on a computer with nothing of the app's on disk, in a folder of the test's own.
     fn fresh(name: &str) -> NdiDownload {
-        let data = std::env::temp_dir().join(format!("softpresenter-ndi-row-{name}-{}", std::process::id()));
+        let data = crate::test_folder::folder().join(format!("softpresenter-ndi-row-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
         NdiDownload {
             data: Some(data),

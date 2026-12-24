@@ -373,7 +373,7 @@ fn a_switch_this_version_doesnt_know_leaves_the_rest_as_it_was() {
 
 /// An `Atem` with its file in a folder of the test's own, and short waits.
 fn atem(name: &str, log: Log) -> (Atem, std::path::PathBuf) {
-    let folder = std::env::temp_dir().join(format!("sp-atem-{name}-{}", std::process::id()));
+    let folder = crate::test_folder::folder().join(format!("sp-atem-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     let mut atem = Atem::at(Some(folder.join(FILE)), log, Some("here".to_owned()));
     atem.timing = quick();
@@ -839,7 +839,7 @@ fn probe_audio() {
     let [input, option] = change[..] else { panic!("SP_ATEM_PROBE_AUDIO is INPUT on|off|afv") };
     let (input, wanted): (u16, MixOption) = (input.parse().unwrap(), MixOption::from_word(option).unwrap());
     let began = Instant::now();
-    let folder = std::env::temp_dir().join(format!("sp-atem-probe-audio-{}", std::process::id()));
+    let folder = crate::test_folder::folder().join(format!("sp-atem-probe-audio-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     let log: Log = Arc::new(move |line: &str| println!("[{:7.3}] log: {line}", began.elapsed().as_secs_f64()));
     let mut atem = Atem::at(Some(folder.join(FILE)), log, Some("here".to_owned()));

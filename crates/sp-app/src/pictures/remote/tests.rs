@@ -208,7 +208,7 @@ fn failed(state: PictureState) -> Failure {
 
 /// A folder of the test's own, made empty; removed by its exact name at the end.
 fn folder(name: &str) -> PathBuf {
-    let folder = std::env::temp_dir().join(format!("sp-value-pictures-{name}-{}", std::process::id()));
+    let folder = crate::test_folder::folder().join(format!("sp-value-pictures-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     folder
 }

@@ -11,7 +11,7 @@ const DAY: i64 = 24 * 60 * 60;
 
 /// A library in a folder with Cyrillic letters and spaces in its name.
 fn library(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = crate::test_folder::folder().join(format!(
         "sp-safety \u{41c}\u{43e}\u{438} \u{43f}\u{435}\u{441}\u{43d}\u{438} {name}-{}",
         std::process::id()
     ));

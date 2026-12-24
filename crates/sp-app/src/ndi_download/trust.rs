@@ -161,7 +161,8 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!("softpresenter-ndi-trust-{name}-{}", std::process::id()));
+        let folder =
+            crate::test_folder::folder().join(format!("softpresenter-ndi-trust-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         folder

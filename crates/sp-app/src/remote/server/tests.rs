@@ -182,7 +182,7 @@ fn start_test(name: &str) -> Test {
 /// A server with a password set or not (Remote Control asks for one before it switches on, but
 /// the server itself never needs it to let a phone join the room).
 fn start_test_with(name: &str, password: bool) -> Test {
-    let folder = std::env::temp_dir().join(format!("sp-remote-server-{name}-{}", std::process::id()));
+    let folder = crate::test_folder::folder().join(format!("sp-remote-server-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     let mut store = auth::Store::open(&folder);
     if password {

@@ -1732,7 +1732,7 @@ mod tests {
 
     /// A folder of its own for a test.
     fn scratch(name: &str) -> PathBuf {
-        let base = std::env::temp_dir().join(format!("sp-connect-{name}-{}", std::process::id()));
+        let base = crate::test_folder::folder().join(format!("sp-connect-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).expect("a folder");
         std::fs::canonicalize(&base).expect("the folder")

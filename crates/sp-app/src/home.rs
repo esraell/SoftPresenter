@@ -14374,7 +14374,8 @@ mod tests {
         };
         let lines = "GEN 1:1 Words for a test.\nGEN 1:2 More words.\nJOH 3:16 Words for a test.\nJOH 3:17 More words.";
         let bible = sp_bible::Bible::from_verse_lines(info.clone(), lines, str::to_owned);
-        let folder = std::env::temp_dir().join(format!("softpresenter-test-bible-{language}-{}", std::process::id()));
+        let folder =
+            crate::test_folder::folder().join(format!("softpresenter-test-bible-{language}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join(format!("test{language}.spbible"));
         std::fs::write(&path, bible.to_bytes()).unwrap();
@@ -28239,7 +28240,7 @@ mod tests {
     fn a_screen_sent_over_ndi_without_ndi_has_the_key_that_opens_the_install_window() {
         crate::i18n::with_language(crate::i18n::Language::English, || {
             let ctx = egui::Context::default();
-            let data = std::env::temp_dir().join(format!("softpresenter-screens-ndi-{}", std::process::id()));
+            let data = crate::test_folder::folder().join(format!("softpresenter-screens-ndi-{}", std::process::id()));
             let show = Show::new(Vec::new());
             let mut state = HomeState {
                 preferences_open: true,

@@ -1242,7 +1242,7 @@ mod tests {
     /// A home folder of its own for a test, with a program called softpresenter in it.
     #[cfg(unix)]
     fn scratch(name: &str, shell: &str, mac: bool) -> Place {
-        let base = std::env::temp_dir().join(format!("sp-cli-{name}-{}", std::process::id()));
+        let base = crate::test_folder::folder().join(format!("sp-cli-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("home")).expect("a home folder");
         std::fs::create_dir_all(base.join("app")).expect("an app folder");
