@@ -587,6 +587,10 @@ impl SystemOpening {
         0.0
     }
 
+    fn coded(&self) -> Option<(u32, u32, bool)> {
+        None
+    }
+
     fn play(&mut self) {
         self.playing = true;
     }
@@ -788,6 +792,11 @@ impl Engine {
     fn open_with_ffmpeg(path: &Path, lend: Lend, pace: &Arc<pace::Pace>, begin: Begin) -> Result<Engine, String> {
         ffmpeg::Player::open(path, lend == Lend::Planes, pace.clone(), begin)
             .map(|player| Engine::Ffmpeg(Box::new(player)))
+    }
+
+    /// Its pictures' width and height, and whether they are H.264; `None` until it is known.
+    fn coded(&self) -> Option<(u32, u32, bool)> {
+        either!(self, engine => engine.coded())
     }
 
     /// Its pictures a second, as the file says (0 when it doesn't, or FFmpeg hasn't said yet).
@@ -999,6 +1008,29 @@ impl Begin {
     }
 }
 
+/// The copy of a video that a computer plays more easily.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Easier {
+    /// It is larger than 1080p: one at 1080p.
+    At1080p,
+    /// It isn't larger, and isn't H.264, which every computer's chip decodes: one in H.264.
+    AsH264,
+    /// It is H.264 no larger than 1080p already: only a smaller one.
+    Smaller,
+}
+
+impl Easier {
+    fn than(width: u32, height: u32, h264: bool) -> Easier {
+        if u64::from(width) * u64::from(height) > 1920 * 1088 {
+            Easier::At1080p
+        } else if h264 {
+            Easier::Smaller
+        } else {
+            Easier::AsH264
+        }
+    }
+}
+
 /// A video playing, with its sound: through the system's player, or through FFmpeg.
 ///
 /// Another file can be lined up to follow it ([`Player::play_next`]): it is opened at once, so
@@ -1152,6 +1184,12 @@ impl Player {
     /// behind (for twenty seconds of play): said once each time it does.
     pub fn take_behind(&mut self) -> Option<(f64, f64)> {
         self.pace.take_behind()
+    }
+
+    /// The copy of it this computer would play more easily. Asks the file nothing: what it is was
+    /// read as it opened.
+    pub fn easier_copy(&self) -> Easier {
+        self.engine.coded().map_or(Easier::Smaller, |(width, height, h264)| Easier::than(width, height, h264))
     }
 
     pub fn uses_ffmpeg(&self) -> bool {
@@ -1664,6 +1702,10 @@ mod tests {
             self.inner.fps()
         }
 
+        pub(super) fn coded(&self) -> Option<(u32, u32, bool)> {
+            self.inner.coded()
+        }
+
         pub(super) fn play(&mut self) {
             if self.gate.ended() {
                 self.seek(0.0);
@@ -1745,6 +1787,15 @@ mod tests {
             }
             std::thread::sleep(wait.min(Duration::from_millis(5)));
         }
+    }
+
+    #[test]
+    fn a_large_video_is_to_be_saved_at_1080p_and_another_as_h264_unless_it_is() {
+        assert_eq!(Easier::than(3840, 2160, true), Easier::At1080p);
+        assert_eq!(Easier::than(3840, 2160, false), Easier::At1080p);
+        assert_eq!(Easier::than(1920, 1080, false), Easier::AsH264);
+        assert_eq!(Easier::than(1080, 1920, true), Easier::Smaller, "1080p on its side");
+        assert_eq!(Easier::than(1280, 720, true), Easier::Smaller);
     }
 
     /// A video with sound played again after a pause waits for the sound's output, and is told

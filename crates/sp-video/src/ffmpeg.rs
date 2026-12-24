@@ -3404,6 +3404,11 @@ impl Player {
         self.told(|told| told.info.map_or(0.0, |info| info.fps))
     }
 
+    /// Its pictures' width and height, and whether they are H.264; `None` until FFmpeg has said.
+    pub fn coded(&self) -> Option<(u32, u32, bool)> {
+        self.told(|told| told.info.map(|info| (info.width, info.height, info.codec == Codec::H264)))
+    }
+
     /// True once its first picture has come, or it is known that none will (it has a problem).
     pub fn ready(&self) -> bool {
         self.gave_picture() || self.problem().is_some()

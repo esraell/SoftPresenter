@@ -7087,12 +7087,18 @@ impl App {
 
     /// Tells the operator, once for each file while the app runs, that this computer doesn't keep up
     /// with a video on the screens.
-    fn say_video_behind(&mut self, path: &std::path::Path, shown: f64, fps: f64) {
+    fn say_video_behind(&mut self, path: &std::path::Path, (shown, fps): (f64, f64), easier: sp_video::Easier) {
         if !self.videos_behind.insert(path.to_owned()) {
             return;
         }
-        let text = video_wait::behind(&file_name(path), shown, fps);
-        applog::event("video", &text);
+        let name = file_name(path);
+        applog::event(
+            "video",
+            &format!(
+                "{name}: the screens fell behind it for 20 s: {shown:.1} pictures shown a second, {fps:.1} expected"
+            ),
+        );
+        let text = video_wait::behind(&name, easier);
         if let Some(running) = self.running.as_mut() {
             running.home_state.notices.trouble(text);
         }
@@ -7131,11 +7137,11 @@ impl App {
         while let Some(note) = player.take_note() {
             applog::event("video", &note);
         }
-        let behind = player.take_behind().map(|pace| (player.path().to_owned(), pace));
+        let behind = player.take_behind().map(|pace| (player.path().to_owned(), pace, player.easier_copy()));
         let handed = player.take_handed_over();
         let id = *id;
-        if let Some((path, (shown, fps))) = behind {
-            self.say_video_behind(&path, shown, fps);
+        if let Some((path, pace, easier)) = behind {
+            self.say_video_behind(&path, pace, easier);
         }
         match handed {
             Some(Ok(path)) => {

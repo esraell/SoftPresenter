@@ -773,11 +773,11 @@ impl crate::App {
         if let Some(note) = player.take_note() {
             crate::applog::event("announcements", &note);
         }
-        let behind = player.take_behind().map(|pace| (player.path().to_owned(), pace));
+        let behind = player.take_behind().map(|pace| (player.path().to_owned(), pace, player.easier_copy()));
         let handed = player.take_handed_over();
         let problem = player.problem().map(crate::media::player_problem);
-        if let Some((path, (shown, fps))) = behind {
-            self.say_video_behind(&path, shown, fps);
+        if let Some((path, pace, easier)) = behind {
+            self.say_video_behind(&path, pace, easier);
         }
         match handed {
             Some(Ok(path)) => {

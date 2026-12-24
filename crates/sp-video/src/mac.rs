@@ -95,6 +95,24 @@ fn smaller_size(asset: &AVAsset) -> Option<(u32, u32)> {
     crate::smaller_than_wide(size.width, size.height, MAX_VIDEO_WIDTH as f64)
 }
 
+/// The width and height of a file's pictures, and whether they are H.264. Reads the file's header,
+/// as [`smaller_size`] does, and only on that thread.
+fn coded(asset: &AVAsset) -> Option<(u32, u32, bool)> {
+    // SAFETY: reads a static the framework defines.
+    let video = unsafe { AVMediaTypeVideo }?;
+    #[allow(deprecated)]
+    // SAFETY: plain getters on live objects.
+    let track = unsafe { asset.tracksWithMediaType(video).firstObject() }?;
+    // SAFETY: plain getters on a live object.
+    let (size, descriptions) = unsafe { (track.naturalSize(), track.formatDescriptions()) };
+    let description = descriptions.firstObject()?;
+    // SAFETY: every element of a track's format descriptions is a CMFormatDescription, a Core
+    // Foundation object that is also an Objective-C one; it is only read, and kept alive here.
+    let codec = unsafe { (*Retained::as_ptr(&description).cast::<CMFormatDescription>()).media_sub_type() };
+    let h264 = [*b"avc1", *b"avc3"].map(u32::from_be_bytes).contains(&codec);
+    Some((size.width.abs() as u32, size.height.abs() as u32, h264))
+}
+
 /// The four-character codes of the video formats that carry a picture's clear parts: ProRes
 /// 4444 (with and without extra quality), Animation and PNG in a movie.
 const ALPHA_CODECS: [u32; 4] = [
@@ -281,6 +299,8 @@ pub struct Loaded {
     /// Whether its pictures may go to the GPU as they are (see [`track_may_carry_alpha`]).
     zero_copy: bool,
     fps: f64,
+    /// Its pictures' size, and whether they are H.264 (see [`coded`]).
+    coded: Option<(u32, u32, bool)>,
     /// Its length, once read from the file here, so the main thread never asks the player.
     length: Option<f64>,
     /// Whether it has a sound track (see [`output`]).
@@ -315,7 +335,9 @@ impl Loaded {
         // SAFETY: a plain getter on a live asset, whose header has been read just above.
         let length = seconds(unsafe { asset.duration() }).filter(|seconds| *seconds > 0.0);
         let name = shown_name(Path::new(text));
-        Loaded { asset, smaller, zero_copy, fps, length, has_sound, pictures, loses_sound, name, took: began.elapsed() }
+        let coded = coded(&asset);
+        let took = began.elapsed();
+        Loaded { asset, smaller, zero_copy, fps, coded, length, has_sound, pictures, loses_sound, name, took }
     }
 
     /// What the system can't play of it, for FFmpeg to play the file: its pictures, or its sound.
@@ -450,6 +472,8 @@ pub struct Player {
     /// Its pictures a second, and how they reach the screens (see [`crate::pace`]).
     fps: f64,
     pace: Arc<crate::pace::Pace>,
+    /// Its pictures' size, and whether they are H.264.
+    coded: Option<(u32, u32, bool)>,
     looping: bool,
     range: Arc<Mutex<crate::PlaybackRange>>,
     /// Its sound, tapped for the screens that send sound, when there are any (see `tap`).
@@ -589,7 +613,7 @@ impl Player {
     /// The error is a sentence for the operator.
     pub fn finish(loaded: Loaded, pace: Arc<crate::pace::Pace>) -> Result<Player, String> {
         let mtm = MainThreadMarker::new().ok_or("Videos can only be opened on the main thread.")?;
-        let Loaded { asset, smaller, zero_copy, fps, length, has_sound, pictures, name, .. } = loaded;
+        let Loaded { asset, smaller, zero_copy, fps, coded, length, has_sound, pictures, name, .. } = loaded;
         // SAFETY: a live asset, its tracks loaded; the item is made on the main thread, as it
         // must be. Made from this asset (not the file's address, which would make another), so
         // what is read of its tracks below and by the sound's tap is there already.
@@ -646,6 +670,7 @@ impl Player {
             gave_none: None,
             fps,
             pace,
+            coded,
             looping: false,
             range: Arc::default(),
             sound,
@@ -686,6 +711,11 @@ impl Player {
     /// Its pictures a second, as the file says (0 when it doesn't).
     pub fn fps(&self) -> f64 {
         self.fps
+    }
+
+    /// Its pictures' width and height, and whether they are H.264.
+    pub fn coded(&self) -> Option<(u32, u32, bool)> {
+        self.coded
     }
 
     /// Plays it: at once without sound, or once its sound's output is seen running (see
