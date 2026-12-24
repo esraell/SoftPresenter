@@ -253,7 +253,7 @@ impl UnderOf {
     /// where it leaves any, were it the media: asked before a video starts, of what is shown
     /// then. Media that fills the slide hides the Backdrop's picture and the theme's colour,
     /// which are drawn on the slide only, and the Backdrop's colour too where the slide is the
-    /// whole screen; media fitted inside the slide is alone only on black, with no picture.
+    /// whole screen; media fitted inside it is alone only on black, with no picture.
     /// (The theme's own picture and an NDI picture that is the media now are not asked about:
     /// the media takes their place.) A see-through screen's backdrop is clear: nothing is drawn
     /// there, and the media is alone on it as on black (beside it a display plane shows

@@ -408,9 +408,8 @@ impl Show {
         if ndi.source.as_ref() == Some(&source) {
             return Changes::default();
         }
-        let was_airplay = ndi.is_airplay();
         ndi.source = Some(source);
-        if ndi.is_airplay() && !was_airplay {
+        if ndi.is_airplay() {
             item.fit = ndi.first_fit();
         }
         item.name = name;
