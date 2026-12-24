@@ -1488,6 +1488,7 @@ impl crate::App {
                     end_action: media.map_or(VideoEnd::Loop, announcement_end_action),
                     in_playlist: matches!(on.what, Announce::MediaPlaylist(_)),
                     settings: media.map_or_else(Default::default, |have| have.video),
+                    start_past: player.start_past(),
                 }
             });
             Some(Shown { item, video, over_slides: on.on_slide_screens })
