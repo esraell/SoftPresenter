@@ -17402,6 +17402,27 @@ fn page_ask_binds_device_and_song() {
     copy.quit().assert_clean(&run);
 }
 
+/// A page's command that asks first is answered once each time it is sent: with the question, then,
+/// sent again with the yes, with what was done.
+#[test]
+fn a_page_is_answered_once_with_the_question_and_once_with_what_was_done() {
+    let Some(run) = Run::new("a_page_is_answered_once_with_the_question_and_once_with_what_was_done") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "First Hymn", "--words", "The first hymn"]);
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    let replies = |more: Vec<Value>| more.into_iter().filter(|message| message["type"] == "reply").collect::<Vec<_>>();
+    let command = ["song", "delete", "First Hymn", "--yes"];
+    let asked = page.command(&mut socket, 1, &command);
+    assert_eq!((&asked["ok"], &asked["code"]), (&Value::from(false), &Value::from("needs_confirmation")), "{asked}");
+    assert_eq!(replies(page.receive_all(&mut socket)), Vec::<Value>::new(), "nothing after the question");
+    assert!(copy.ok(&["songs"]).text.contains("First Hymn"), "kept until the yes");
+    let done = page.command_with_ask(&mut socket, 2, &command, &asked["data"]["ask"]["token"]);
+    assert_eq!(done["ok"], true, "{done}");
+    assert_eq!(replies(page.receive_all(&mut socket)), Vec::<Value>::new(), "nothing after what was done");
+    assert!(!copy.ok(&["songs"]).text.contains("First Hymn"));
+    copy.quit().assert_clean(&run);
+}
+
 /// Only a page signed in with the password sets up an OSC output, through the server's check and
 /// the app's own, and never one to this computer, by a loopback address or by this computer's own
 /// address on the network; a program paired with editing allowed (Control too) only lists them.

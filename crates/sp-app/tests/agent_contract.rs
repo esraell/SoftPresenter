@@ -492,7 +492,7 @@ fn a_changed_songs_question_answered_reload_leaves_the_slide_in_the_editor() {
     let began = Instant::now();
     let question = loop {
         let listed = copy.ok(&["notices"]).data().clone();
-        let open = copy.sp(&["menu", "SelectAll"]).ok();
+        let open = copy.sp(&["pick", "1"]).text().contains("The Edit view is open");
         let found =
             listed.as_array().into_iter().flatten().find(|notice| notice.to_string().contains("outside:reload"));
         if let (Some(notice), true) = (found, open) {
@@ -5289,6 +5289,46 @@ fn undo_by_session_takes_back_that_sessions_changes_and_leaves_everyone_elses() 
     // B's own is still there to take back.
     copy.ok(&["agents", "undo", &id_b]);
     assert!(names(&copy, "playlists").contains(&"P2".to_owned()));
+    copy.quit();
+}
+
+/// `agents undo` stopped by what is typed in at the computer changes nothing: the assistant's step is
+/// back at its own place among the others', so the person's own Undo takes back the person's change;
+/// with the editor closed the assistant's is taken back.
+#[test]
+fn undo_by_session_puts_back_a_step_the_editor_holds() {
+    let Some(run) = Run::new("undo_by_session_puts_back_a_step_the_editor_holds") else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control_and(&run, &[("SOFTPRESENTER_TYPING_IN", "Typed")]) else { return };
+    copy.ok(&["theme", "duplicate", "1", "as", "Look"]);
+    copy.ok(&["theme", "main", "Look"]);
+    copy.ok(&["message", "new", "M1", "Hello"]);
+    let (token, id) = hello(&copy, "claude-code");
+    let add = ["object", "add", "template", "Look", "1", "text", "Words being typed", "name=Typed"];
+    let added = unhurried(&copy, &token, &add);
+    assert_eq!(added["ok"], true, "{added}{}", run.context());
+    copy.ok(&["message", "delete", "M1"]);
+    let objects = || {
+        let listed = copy.ok(&["object", "list", "template", "Look", "1"]);
+        listed.data()["objects"].as_array().expect("its objects").len()
+    };
+    let (from, count) = (run.log().len(), objects());
+    copy.ok(&["view", "themes"]);
+    wait_for_objects(&run, from, count);
+    let refused = copy.sp(&["agents", "undo", &id]);
+    assert_eq!(refused.reply["code"], "editing_at_computer", "{refused:?}");
+    assert_eq!(objects(), count, "nothing taken back");
+    copy.ok(&["view", "service"]);
+    let began = Instant::now();
+    while !copy.sp(&["pick", "1"]).ok() && copy.sp(&["pick", "1"]).text().contains("The Edit view is open") {
+        assert!(began.elapsed() < Duration::from_secs(20), "the editor never closed{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    copy.ok(&["undo"]);
+    assert!(names(&copy, "messages").contains(&"M1".to_owned()), "the person's own change was the last");
+    assert_eq!(objects(), count, "the assistant's stays");
+    copy.ok(&["agents", "undo", &id]);
+    assert_eq!(objects(), count - 1);
     copy.quit();
 }
 

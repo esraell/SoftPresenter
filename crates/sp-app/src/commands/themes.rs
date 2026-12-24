@@ -997,16 +997,21 @@ fn leaves_open(planned: &Planned, state: &HomeState) -> Result<(), String> {
     }
 }
 
+/// Why a plan isn't carried out after all: the themes changed since it was made, or what it takes
+/// away was opened in the Theme Editor.
+fn refused_since(planned: &Planned, themes: &[Theme], main: usize, state: Option<&HomeState>) -> Option<Refusal> {
+    let on = state.and_then(|state| state.version_switch.version());
+    moved(planned, themes, main, on)
+        .or_else(|| leaves_open(planned, state?).err().map(|text| Refusal::of(text, "theme")))
+}
+
 fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
     let Step::Theme(planned) = plan.step else {
         return Err(Refusal::of(format!("{} isn't a theme plan.", plan.id), "theme"));
     };
-    let on = app.running.as_ref().and_then(|running| running.home_state.version_switch.version());
-    if let Some(refused) = moved(&planned, &app.themes, app.songs_theme, on) {
+    let state = app.running.as_ref().map(|running| &running.home_state);
+    if let Some(refused) = refused_since(&planned, &app.themes, app.songs_theme, state) {
         return Err(refused);
-    }
-    if let Some(running) = app.running.as_ref() {
-        leaves_open(&planned, &running.home_state).map_err(|text| Refusal::of(text, "theme"))?;
     }
     let named = |at: usize| planned.among.get(at).map(|theme| theme.name.clone()).unwrap_or_default();
     match planned.act {
@@ -1359,7 +1364,9 @@ mod tests {
         open(&mut bench, None);
         refused(&bench, "theme template delete Evening 1");
         refused(&bench, "theme delete Evening --yes");
-        assert!(leaves_open(&early, &bench.state).is_err(), "asked again as it is carried out");
+        let since = refused_since(&early, &bench.themes, early.main, Some(&bench.state));
+        let since = since.expect("asked again as it is carried out").0;
+        assert_eq!(since.code.as_deref(), Some("editing_at_computer"), "{}", since.text);
         let Act::Templates(change) = &early.act else { panic!("{early:?}") };
         let step = change.removed.as_ref().expect("a step for Undo");
         assert!(step.leaves_open(&bench.state, &bench.themes, false).is_err(), "a redo");
