@@ -350,6 +350,7 @@ enum Wait {
 /// Where a passage's split comes from.
 enum Source<'a> {
     /// Nothing is split.
+    #[cfg(test)]
     Nowhere,
     /// The thread that measures, waited for so long.
     Thread(&'a mut Splits, Wait),
@@ -367,6 +368,7 @@ pub struct Asking<'a> {
 
 impl<'a> Asking<'a> {
     /// Splits nothing.
+    #[cfg(test)]
     pub fn nothing() -> Asking<'static> {
         Asking { from: Source::Nowhere, missed: false }
     }
@@ -379,6 +381,7 @@ impl<'a> Asking<'a> {
 
     pub fn pieces(&mut self, making: &Making) -> Option<Arc<Vec<Piece>>> {
         let found = match &mut self.from {
+            #[cfg(test)]
             Source::Nowhere => return None,
             Source::Thread(splits, _) if splits.theme.is_none() => return None,
             Source::Thread(splits, wait) => match splits.pieces(making, *wait) {
