@@ -170,32 +170,6 @@ impl Switch {
     }
 }
 
-/// Playlist items set to a version no theme has any more go back to the usual look. Returns
-/// true if any did.
-pub fn forget_in_playlists(services: &mut crate::service::Services, have: impl Fn(Uuid) -> bool) -> bool {
-    let mut changed = false;
-    let gone = |item: &crate::service::Item| item.show_with().is_some_and(|wanted| !have(wanted.version));
-    for list in &mut services.list {
-        if !list.items.iter().any(gone) {
-            continue;
-        }
-        list.edit(|items| {
-            for (item, _) in items {
-                if gone(item)
-                    && let Some(set) = item.show_with_mut()
-                {
-                    *set = None;
-                }
-            }
-        });
-        changed = true;
-    }
-    if changed {
-        services.changed = true;
-    }
-    changed
-}
-
 /// How `version keep` is used.
 pub(crate) const KEEP_USAGE: &str = "version keep on|off";
 
@@ -736,36 +710,23 @@ mod tests {
         assert_eq!(switch.version(), Some(OFFERING));
     }
 
+    /// A playlist item keeps the version it is set to while no theme has it, and shows in the
+    /// usual look; back (Undo), the item shows in it again.
     #[test]
-    fn a_version_no_theme_has_any_more_goes_off_and_items_set_to_it_go_back_to_usual() {
-        let mut switch = Switch::default();
-        switch.use_version(Some(OFFERING), true, None);
-        assert!(!switch.forget_unless(|version| version == OFFERING));
-        assert!(switch.forget_unless(|version| version == COMMUNION));
-        assert_eq!(switch.version(), None);
+    fn a_version_no_theme_has_any_more_goes_off_and_back_it_shows_its_items_again() {
+        let version = |id: Uuid, name: &str| sp_model::Version { id, name: name.to_owned() };
+        let (offering, communion) = (version(OFFERING, "Offering"), version(COMMUNION, "Communion"));
+        let both = [offering, communion.clone()];
         let mut services = crate::service::Services::default();
         let mut song = crate::service::Item::song("a", "A");
         *song.show_with_mut().unwrap() = Some(ShowWith { version: OFFERING, keep: true });
-        let mut other = crate::service::Item::song("b", "B");
-        *other.show_with_mut().unwrap() = Some(ShowWith { version: COMMUNION, keep: false });
-        services.list[0].items = vec![song, other, crate::service::Item::Header { name: "Word".to_owned() }];
-        assert!(forget_in_playlists(&mut services, |version| version == COMMUNION));
-        let left: Vec<Option<ShowWith>> = services.list[0].items.iter().map(|item| item.show_with()).collect();
-        assert_eq!(left, [None, Some(ShowWith { version: COMMUNION, keep: false }), None]);
-        assert!(services.changed);
-        assert!(!forget_in_playlists(&mut services, |_| true));
-    }
-
-    #[test]
-    fn deleting_a_version_keeps_both_copies_of_a_songs_uids() {
-        use crate::service::{Item, Services};
-        let mut services = Services::default();
-        let mut first = Item::song("a", "A");
-        *first.show_with_mut().unwrap() = Some(ShowWith { version: OFFERING, keep: true });
-        services.list[0].items = vec![first, Item::song("b", "B"), Item::song("a", "A")];
-        let before = services.list[0].uids();
-        assert!(forget_in_playlists(&mut services, |_| false));
-        assert_eq!(services.list[0].items[0], services.list[0].items[2]);
-        assert_eq!(services.list[0].uids(), before);
+        services.list[0].items = vec![song];
+        let mut switch = Switch::default();
+        assert!(switch.follow(item(0, 0), &services, &both));
+        assert_eq!(switch.version(), Some(OFFERING));
+        assert!(switch.follow(item(0, 0), &services, &[communion]));
+        assert_eq!(switch.version(), None);
+        assert!(switch.follow(item(0, 0), &services, &both));
+        assert_eq!(switch.version(), Some(OFFERING));
     }
 }

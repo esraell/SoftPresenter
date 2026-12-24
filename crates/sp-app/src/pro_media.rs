@@ -301,6 +301,15 @@ fn stays_here(path: &str, rules: Rules) -> bool {
     }
 }
 
+/// Whether a whole path, from whichever system wrote it, stays on the computer it is opened on,
+/// whichever system that has: one on a Windows drive, or from the root as a Mac's is. So a song
+/// file keeps its paths as it goes between computers of two kinds. What Windows would read as
+/// another start (`/\server`, `/??/…`) is neither.
+pub(crate) fn stays_on_any_computer(path: &str) -> bool {
+    let from_root = || stays_here(path, Rules::Mac) && !matches!(path.as_bytes().get(1), Some(b'\\' | b'?'));
+    stays_here(path, Rules::Windows) || from_root()
+}
+
 /// The parts of a path between its separators, but for empty ones and `.`.
 fn parts<'a>(path: &'a str, separators: &'a [char]) -> impl Iterator<Item = &'a str> + 'a {
     path.split(separators).filter(|part| !part.is_empty() && *part != ".")

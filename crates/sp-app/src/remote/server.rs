@@ -49,6 +49,7 @@ use tokio_rustls::rustls;
 use super::auth;
 use super::hub::{self, Expect, Expectation, Hub};
 use super::policy::{self, Role};
+use super::state::SLOW_PARTS;
 use crate::commands::codes::Code;
 use crate::control::Reply;
 use crate::i18n::{Language, t, tf};
@@ -496,8 +497,9 @@ pub struct Shared {
     connects: Mutex<HashMap<String, Bucket>>,
     /// Requests to `/api/v1/` by each device.
     reads: Mutex<HashMap<String, Bucket>>,
-    /// When the app was last asked to publish for a request to `/api/v1/` (`api::fresh`).
-    refreshed: Mutex<Option<Instant>>,
+    /// When the app last published for a request to `/api/v1/` (`api::fresh`); held while it is
+    /// asked to, so that another request waits for that publish too.
+    refreshed: tokio::sync::Mutex<Option<Instant>>,
     /// The theme versions there are: a picture asked for in any other is drawn in the usual
     /// look, so made-up version ids can't make the app draw again and again.
     versions: Mutex<std::collections::HashSet<Uuid>>,
@@ -565,7 +567,7 @@ impl Shared {
             commands: Mutex::new(Bucket::new(ALL_COMMANDS_A_SECOND, ALL_COMMANDS_A_SECOND * 2.0)),
             connects: Mutex::new(HashMap::new()),
             reads: Mutex::new(HashMap::new()),
-            refreshed: Mutex::new(None),
+            refreshed: tokio::sync::Mutex::new(None),
             versions: Mutex::new(std::collections::HashSet::new()),
             local_name: Mutex::new(None),
             language: AtomicU8::new(0),
@@ -2872,10 +2874,19 @@ struct Registered {
     shared: Arc<Shared>,
     id: u64,
     watching: bool,
-    _reading: crate::showstate::Subscription,
+    reading: crate::showstate::Subscription,
 }
 
 impl Registered {
+    /// Says which parts of the state it is sent (`None`: all of them). True when one of them is a
+    /// seldom-changing one that isn't kept up: what is published of it may be from long ago, and
+    /// the app is asked for it anew before it is sent.
+    fn read_only(&self, parts: Option<&[String]>) -> bool {
+        self.reading.read_only(parts);
+        let wanted = |part: &str| parts.is_none_or(|parts| parts.iter().any(|name| name == part));
+        SLOW_PARTS.into_iter().any(|part| wanted(part) && !self.shared.engine.kept_up(part))
+    }
+
     fn watch(&mut self, on: bool) {
         if on == self.watching {
             return;
@@ -2921,7 +2932,7 @@ fn register(shared: &Arc<Shared>, caller: &Caller, kick: Arc<Kick>) -> Option<Re
     shared.update_page_count(&pages);
     drop(pages);
     let registered =
-        Registered { shared: shared.clone(), id: caller.client, watching: false, _reading: shared.engine.subscribe() };
+        Registered { shared: shared.clone(), id: caller.client, watching: false, reading: shared.engine.subscribe() };
     // Listed first, then looked at: a device forgotten from here on is closed by the forget's
     // own sign-out; one forgotten since its connection was let in is caught now.
     if !shared.remembered(&caller.device) {
@@ -3586,9 +3597,11 @@ async fn take_message(
             if let Some(refused) = take_subscription(shared, state, &message) {
                 return Some(refused);
             }
+            let anew = registered.read_only(state.parts.as_deref());
             // The app publishes the state as it is now, so the first snapshot is fresh; a hello
-            // after that is answered from what was published (it is never more than a moment old).
-            if state.version.is_none() {
+            // after that is answered from what was published (it is never more than a moment old,
+            // but for a part nothing read).
+            if state.version.is_none() || anew {
                 let _ = tokio::time::timeout(Duration::from_secs(2), shared.backend.refresh()).await;
             }
             let resume = message.get("resume").and_then(|resume| {
@@ -3635,9 +3648,13 @@ async fn take_message(
             if let Some(refused) = take_subscription(shared, state, &message) {
                 return Some(refused);
             }
+            let anew = registered.read_only(state.parts.as_deref());
             // After its hello, it is sent the state again as it now asks for it, and the events
             // from now on.
             state.version?;
+            if anew {
+                let _ = tokio::time::timeout(Duration::from_secs(2), shared.backend.refresh()).await;
+            }
             let room = shared.room_name();
             let seq = shared.engine.seq();
             let hub = shared.engine.hub();

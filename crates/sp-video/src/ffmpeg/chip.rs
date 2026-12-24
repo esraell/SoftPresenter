@@ -112,6 +112,8 @@ pub(super) struct ChipRun {
     pub(super) from: f64,
     /// It begins later than the video's start (its start point).
     pub(super) later: bool,
+    /// The video has given pictures before, in a run this one goes on from or another player.
+    pub(super) has_played: bool,
     /// How long after its beginning the video's pictures end, where the file says.
     pub(super) left: Option<f64>,
     /// The file's own time of its start (ffprobe's `start_time`).
@@ -359,7 +361,11 @@ impl Pictures {
             End::Stopped => return,
             // From its start point, or with no picture yet to stand on: a run from its start is to
             // give one.
-            End::Past if !looping && self.run.from > 0.0 && (!later || self.run.first.get().is_none()) => {
+            End::Past
+                if !looping
+                    && self.run.from > 0.0
+                    && (!later || !self.run.has_played && self.run.first.get().is_none()) =>
+            {
                 self.run.none_there.store(true, Ordering::Relaxed);
                 return;
             }

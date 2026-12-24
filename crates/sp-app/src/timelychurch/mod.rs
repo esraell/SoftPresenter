@@ -35,6 +35,7 @@ mod token;
 mod view;
 mod wire;
 
+pub(crate) use app::replace_playlist;
 pub use plan::{PlannedService, distinct_names, from_service, to_follow, to_service};
 pub use song::{fresh_source, make_song};
 pub use store::Files;

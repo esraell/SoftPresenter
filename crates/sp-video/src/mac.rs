@@ -20,15 +20,19 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AllocAnyThread, MainThreadMarker};
 use objc2_av_foundation::{
-    AVAsset, AVAssetImageGenerator, AVMediaCharacteristicContainsAlphaChannel, AVMediaTypeAudio, AVMediaTypeVideo,
-    AVPlayer, AVPlayerActionAtItemEnd, AVPlayerItem, AVPlayerItemStatus, AVPlayerItemVideoOutput, AVURLAsset,
+    AVAsset, AVAssetImageGenerator, AVAssetImageGeneratorApertureModeProductionAperture,
+    AVMediaCharacteristicContainsAlphaChannel, AVMediaTypeAudio, AVMediaTypeVideo, AVPlayer, AVPlayerActionAtItemEnd,
+    AVPlayerItem, AVPlayerItemStatus, AVPlayerItemVideoOutput, AVURLAsset,
 };
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFString, CFURL, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGPDFBox,
     CGPDFDocument, CGPDFPage, kCGColorSpaceSRGB,
 };
-use objc2_core_media::{CMFormatDescription, CMTime, kCMFormatDescriptionExtension_ContainsAlphaChannel, kCMTimeZero};
+use objc2_core_media::{
+    CMFormatDescription, CMTime, CMVideoFormatDescriptionGetDimensions,
+    CMVideoFormatDescriptionGetPresentationDimensions, kCMFormatDescriptionExtension_ContainsAlphaChannel, kCMTimeZero,
+};
 use objc2_core_video::{
     CVGetCurrentHostTime, CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
     CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
@@ -38,13 +42,13 @@ use objc2_core_video::{
 };
 use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
 use objc2_image_io::{
-    CGImageSource, kCGImagePropertyOrientation, kCGImagePropertyPixelHeight, kCGImagePropertyPixelWidth,
-    kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
-    kCGImageSourceThumbnailMaxPixelSize,
+    CGImageSource, kCGImagePropertyDepth, kCGImagePropertyOrientation, kCGImagePropertyPixelHeight,
+    kCGImagePropertyPixelWidth, kCGImageSourceCreateThumbnailFromImageAlways,
+    kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceThumbnailMaxPixelSize,
 };
 
 use crate::gate::Gate;
-use crate::{Frame, Lent, PixelOrder};
+use crate::{Frame, Lent, PixelOrder, Turn};
 
 /// Video pictures wider than this are copied at half size.
 const MAX_VIDEO_WIDTH: usize = 2048;
@@ -83,37 +87,94 @@ fn at_seconds(seconds: f64) -> CMTime {
     unsafe { CMTime::with_seconds(seconds, 600) }
 }
 
-/// The size to ask the system's decoder for when a video is wider than [`MAX_VIDEO_WIDTH`]: its
-/// own divided by a whole number, so its shape stays. `None` for a video no wider than that,
-/// or whose size can't be read (its pictures are then halved as they are taken).
+/// The size to ask the system's decoder for, where its pictures as they are stored won't do: when its
+/// pixels aren't square, as the decoder leaves them so, and when it is wider than [`MAX_VIDEO_WIDTH`]
+/// (see [`crate::asked_size`]). `None` for any other video, or one whose size can't be read (pictures
+/// too wide are then halved as they are taken).
 fn smaller_size(asset: &AVAsset) -> Option<(u32, u32)> {
-    // SAFETY: reads a static the framework defines.
-    let video = unsafe { AVMediaTypeVideo }?;
-    // The newer call that replaces this one answers later, on another thread; this one reads
-    // the file's header now, and can wait on the system for as long as it likes: it is only
-    // ever made on the thread that opens the video (see [`Opening`]), never the main one.
-    #[allow(deprecated)]
-    // SAFETY: plain getters on live objects.
-    let size = unsafe { asset.tracksWithMediaType(video).firstObject()?.naturalSize() };
-    crate::smaller_than_wide(size.width, size.height, MAX_VIDEO_WIDTH as f64)
+    let filed = Filed::read(asset)?;
+    crate::asked_size(filed.stored, filed.square, MAX_VIDEO_WIDTH as f64)
 }
 
-/// The width and height of a file's pictures, and whether they are H.264. Reads the file's header,
-/// as [`smaller_size`] does, and only on that thread.
-fn coded(asset: &AVAsset) -> Option<(u32, u32, bool)> {
+/// How a file's pictures are to be turned, and the size they are shown in, so turned (its natural size
+/// has their pixels square already). The one place the file's turn is read: what is shown, and what is
+/// said of its size, come from here. Reads the file's header, as [`smaller_size`] does, and only on
+/// that thread.
+fn turn_and_size(asset: &AVAsset) -> Option<(Option<Turn>, (u32, u32))> {
     // SAFETY: reads a static the framework defines.
     let video = unsafe { AVMediaTypeVideo }?;
     #[allow(deprecated)]
     // SAFETY: plain getters on live objects.
     let track = unsafe { asset.tracksWithMediaType(video).firstObject() }?;
     // SAFETY: plain getters on a live object.
-    let (size, descriptions) = unsafe { (track.naturalSize(), track.formatDescriptions()) };
-    let description = descriptions.firstObject()?;
-    // SAFETY: every element of a track's format descriptions is a CMFormatDescription, a Core
-    // Foundation object that is also an Objective-C one; it is only read, and kept alive here.
-    let codec = unsafe { (*Retained::as_ptr(&description).cast::<CMFormatDescription>()).media_sub_type() };
-    let h264 = [*b"avc1", *b"avc3"].map(u32::from_be_bytes).contains(&codec);
-    Some((size.width.abs() as u32, size.height.abs() as u32, h264))
+    let (size, turn) = unsafe { (track.naturalSize(), track.preferredTransform()) };
+    let turn = Turn::of(turn.a, turn.b, turn.c, turn.d);
+    let size = (size.width.abs().round() as u32, size.height.abs().round() as u32);
+    Some((turn, turn.map_or(size, |turn| turn.size(size))))
+}
+
+/// The width and height of a file's pictures, and whether they are H.264. Reads the file's header,
+/// as [`smaller_size`] does, and only on that thread.
+fn coded(asset: &AVAsset) -> Option<(u32, u32, bool)> {
+    let Filed { natural, h264, .. } = Filed::read(asset)?;
+    Some((natural.width.abs() as u32, natural.height.abs() as u32, h264))
+}
+
+/// What a file says of its pictures.
+struct Filed {
+    /// The size the system gives the track.
+    natural: CGSize,
+    /// The size its pictures are stored in, and the size the whole of them has with its pixels made
+    /// square: neither turned as the file says, nor cut to the clean part of the picture that some files
+    /// name. (The system's scaler, unless told otherwise, stretches the whole picture to the size asked
+    /// for, so asking for the clean part's size would squeeze the edges into it.)
+    stored: (f64, f64),
+    square: (f64, f64),
+    h264: bool,
+}
+
+impl Filed {
+    /// Reads the file's header, and can wait on the system for as long as it likes: only on the thread
+    /// that opens the video (see [`Opening`]) or checks it, never the main one.
+    fn read(asset: &AVAsset) -> Option<Filed> {
+        // SAFETY: reads a static the framework defines.
+        let video = unsafe { AVMediaTypeVideo }?;
+        // (The newer call that replaces this one answers later, on another thread.)
+        #[allow(deprecated)]
+        // SAFETY: plain getters on live objects.
+        let track = unsafe { asset.tracksWithMediaType(video).firstObject() }?;
+        // SAFETY: plain getters on a live object.
+        let (natural, descriptions) = unsafe { (track.naturalSize(), track.formatDescriptions()) };
+        let description = descriptions.firstObject()?;
+        // SAFETY: every element of a track's format descriptions is a CMFormatDescription, a Core
+        // Foundation object that is also an Objective-C one, and a video track's is a video's; it is
+        // only read, and kept alive here.
+        let (codec, stored, square) = unsafe {
+            let description = &*Retained::as_ptr(&description).cast::<CMFormatDescription>();
+            (
+                description.media_sub_type(),
+                CMVideoFormatDescriptionGetDimensions(description),
+                CMVideoFormatDescriptionGetPresentationDimensions(description, true, false),
+            )
+        };
+        Some(Filed {
+            natural,
+            stored: (stored.width.into(), stored.height.into()),
+            square: (square.width, square.height),
+            h264: [*b"avc1", *b"avc3"].map(u32::from_be_bytes).contains(&codec),
+        })
+    }
+}
+
+/// The size a file's pictures are stored in, before they are turned (see [`coded`]). It reads the file, and
+/// may wait on the system: never on the main thread.
+pub fn stored_size(path: &Path) -> Option<(u32, u32)> {
+    let url = file_url(path).ok()?;
+    objc2::rc::autoreleasepool(|_| {
+        // SAFETY: a valid file URL and no options; an asset may be made and read on any thread.
+        let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
+        coded(&asset).map(|(width, height, _)| (width, height))
+    })
 }
 
 /// How many pictures a file has in these stretches of the video, after the start of each and up to its
@@ -344,12 +405,15 @@ pub struct Loaded {
     /// The file, its tracks loaded: nothing made from it waits on the file any more.
     asset: Retained<AVURLAsset>,
     /// The size to ask the decoder for (see [`smaller_size`]).
-    smaller: Option<(u32, u32)>,
+    pub smaller: Option<(u32, u32)>,
     /// Whether its pictures may go to the GPU as they are (see [`track_may_carry_alpha`]).
     zero_copy: bool,
     fps: f64,
     /// Its pictures' size, and whether they are H.264 (see [`coded`]).
     coded: Option<(u32, u32, bool)>,
+    /// How its pictures are turned as they are taken, and their size then (see [`turn_and_size`]).
+    turn: Option<Turn>,
+    pub shown_size: Option<(u32, u32)>,
     /// Its length, once read from the file here, so the main thread never asks the player.
     length: Option<f64>,
     /// Whether it has a sound track (see [`output`]).
@@ -385,8 +449,23 @@ impl Loaded {
         let length = seconds(unsafe { asset.duration() }).filter(|seconds| *seconds > 0.0);
         let name = shown_name(Path::new(text));
         let coded = coded(&asset);
+        let (turn, shown_size) = turn_and_size(&asset).map_or((None, None), |(turn, size)| (turn, Some(size)));
         let took = began.elapsed();
-        Loaded { asset, smaller, zero_copy, fps, coded, length, has_sound, pictures, loses_sound, name, took }
+        Loaded {
+            asset,
+            smaller,
+            zero_copy,
+            fps,
+            coded,
+            turn,
+            shown_size,
+            length,
+            has_sound,
+            pictures,
+            loses_sound,
+            name,
+            took,
+        }
     }
 
     /// What the system can't play of it, for FFmpeg to play the file: its pictures, or its sound.
@@ -506,6 +585,9 @@ pub struct Player {
     item: Retained<AVPlayerItem>,
     output: Retained<AVPlayerItemVideoOutput>,
     halved: Arc<Mutex<Vec<u8>>>,
+    /// See [`turn_and_size`]; and room for a turned copy, used again for each.
+    turn: Option<Turn>,
+    turned: Arc<Mutex<Vec<u8>>>,
     /// Whether pictures may go to the GPU as they are (see [`Frames::next_texture`]): not for a
     /// video whose format may carry clear parts.
     zero_copy: Arc<AtomicBool>,
@@ -523,6 +605,8 @@ pub struct Player {
     pace: Arc<crate::pace::Pace>,
     /// Its pictures' size, and whether they are H.264.
     coded: Option<(u32, u32, bool)>,
+    /// See [`turn_and_size`].
+    shown_size: Option<(u32, u32)>,
     looping: bool,
     range: Arc<Mutex<crate::PlaybackRange>>,
     /// Its sound, tapped for the screens that send sound, when there are any (see `tap`).
@@ -667,7 +751,9 @@ impl Player {
     /// The error is a sentence for the operator.
     pub fn finish(loaded: Loaded, pace: Arc<crate::pace::Pace>) -> Result<Player, String> {
         let mtm = MainThreadMarker::new().ok_or("Videos can only be opened on the main thread.")?;
-        let Loaded { asset, smaller, zero_copy, fps, coded, length, has_sound, pictures, name, .. } = loaded;
+        let Loaded {
+            asset, smaller, zero_copy, fps, coded, turn, shown_size, length, has_sound, pictures, name, ..
+        } = loaded;
         // SAFETY: a live asset, its tracks loaded; the item is made on the main thread, as it
         // must be. Made from this asset (not the file's address, which would make another), so
         // what is read of its tracks below and by the sound's tap is there already.
@@ -678,7 +764,8 @@ impl Player {
         let key = ns_key(unsafe { kCVPixelBufferPixelFormatTypeKey });
         // A video wider than the screens need is asked for smaller, which the system's decoder
         // makes on the GPU as it decodes: far less work than taking pixels out of each full
-        // picture afterwards, and a smoother picture.
+        // picture afterwards, and a smoother picture. One whose pixels aren't square is asked for
+        // with square ones: everything that shows a picture takes its shape from the size it has.
         let smaller = smaller.map(|(w, h)| (NSNumber::new_u32(w), NSNumber::new_u32(h)));
         let (mut keys, mut values) = (vec![key], vec![format.as_ref() as &AnyObject]);
         // Pictures in memory the GPU can read where it is (an IOSurface, which Metal can
@@ -717,6 +804,8 @@ impl Player {
             item,
             output,
             halved: Arc::default(),
+            turn,
+            turned: Arc::default(),
             zero_copy,
             parked: Arc::default(),
             given: Arc::default(),
@@ -725,6 +814,7 @@ impl Player {
             fps,
             pace,
             coded,
+            shown_size,
             looping: false,
             range: Arc::default(),
             sound,
@@ -742,6 +832,8 @@ impl Player {
         Frames {
             output: self.output.clone(),
             halved: self.halved.clone(),
+            turn: self.turn,
+            turned: self.turned.clone(),
             zero_copy: self.zero_copy.clone(),
             parked: self.parked.clone(),
             pace: self.pace.clone(),
@@ -770,6 +862,10 @@ impl Player {
     /// Its pictures' width and height, and whether they are H.264.
     pub fn coded(&self) -> Option<(u32, u32, bool)> {
         self.coded
+    }
+
+    pub fn shown_size(&self) -> Option<(u32, u32)> {
+        self.shown_size
     }
 
     /// Plays it: at once without sound, or once its sound's output is seen running (see
@@ -1005,6 +1101,10 @@ pub struct Frames {
     output: Retained<AVPlayerItemVideoOutput>,
     /// Room for the half-size copy of a picture too wide, used again for each.
     halved: Arc<Mutex<Vec<u8>>>,
+    /// How its pictures are turned as they are taken: the player hands them over as they are filed.
+    turn: Option<Turn>,
+    /// Room for a turned copy, used again for each.
+    turned: Arc<Mutex<Vec<u8>>>,
     /// True while pictures may go to the GPU without a copy: from the video's format (see
     /// [`track_may_carry_alpha`]), and until one fails to.
     zero_copy: Arc<AtomicBool>,
@@ -1020,6 +1120,11 @@ pub struct Frames {
 }
 
 impl Frames {
+    /// Whether its pictures are turned as they are taken.
+    pub fn turned(&self) -> bool {
+        self.turn.is_some()
+    }
+
     /// The picture the video shows now is given once more by the next call that takes one,
     /// though it was taken before (see [`crate::Frames::lend_again`]).
     pub fn lend_again(&self) {
@@ -1033,7 +1138,7 @@ impl Frames {
     /// or a picture could not be made a texture: that one is kept, and the copy that follows
     /// takes it). The texture holds the picture's pixels
     /// in BGRA order, and keeps the decoder's memory from being used again until the GPU is
-    /// done with it.
+    /// done with it. They lie as they are filed: whoever shows them turns them as it says.
     pub fn next_texture(&self, import: &GpuImport, device: &wgpu::Device) -> GpuNext {
         if !self.zero_copy.load(Ordering::Relaxed) {
             return GpuNext::Unavailable;
@@ -1041,7 +1146,7 @@ impl Frames {
         let Some((buffer, when)) = self.newest() else { return GpuNext::Nothing };
         if let Some(texture) = import.texture(device, &buffer) {
             self.taken(when);
-            return GpuNext::Picture(texture);
+            return GpuNext::Picture(texture, self.turn);
         }
         // From now on this video's pictures are copied, this one first: kept for the next
         // `next_with`, so that a video that is paused shows its picture all the same.
@@ -1067,32 +1172,44 @@ impl Frames {
         self.taken(when);
         let locked = Locked::read(&buffer)?;
         let (bytes, width, height, bytes_per_row) = locked.rows()?;
-        Some(crate::bgra_rows_to_rgba(bytes, width, height, bytes_per_row, MAX_VIDEO_WIDTH))
+        let filed = crate::bgra_rows_to_rgba(bytes, width, height, bytes_per_row, MAX_VIDEO_WIDTH);
+        let Some(turn) = self.turn else { return Some(filed) };
+        let mut rgba = Vec::new();
+        let size = (filed.width as usize, filed.height as usize);
+        let (width, height) = crate::turned_rows(&filed.rgba, size, size.0 * 4, turn, &mut rgba);
+        Some(Frame { width: width as u32, height: height as u32, rgba })
     }
 
     /// Lends the picture to show now, as [`crate::Frames::next_with`] says: the decoder's own
-    /// rows of BGRA pixels while they are held, or a half-size copy of a picture too wide.
+    /// rows of BGRA pixels while they are held, or a half-size copy of a picture too wide, or a
+    /// copy turned as the file says.
     pub fn next_with<R>(&self, show: impl FnOnce(&Lent<'_>) -> R) -> Option<R> {
         let (buffer, when) = self.newest()?;
         self.taken(when);
         let locked = Locked::read(&buffer)?;
         let (bytes, width, height, bytes_per_row) = locked.rows()?;
-        let lend = |bytes, width: usize, height: usize, bytes_per_row| Lent {
-            width: width as u32,
-            height: height as u32,
-            bytes_per_row,
-            bytes,
-            order: PixelOrder::Bgra,
-            opaque: true,
+        let show = |bytes: &[u8], width: usize, height: usize, bytes_per_row: usize| {
+            let lend = |bytes, width: usize, height: usize, bytes_per_row| Lent {
+                width: width as u32,
+                height: height as u32,
+                bytes_per_row,
+                bytes,
+                order: PixelOrder::Bgra,
+                opaque: true,
+            };
+            let Some(turn) = self.turn else { return show(&lend(bytes, width, height, bytes_per_row)) };
+            let mut turned = self.turned.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (width, height) = crate::turned_rows(bytes, (width, height), bytes_per_row, turn, &mut turned);
+            show(&lend(&turned, width, height, width * 4))
         };
         if width <= MAX_VIDEO_WIDTH {
-            return Some(show(&lend(bytes, width, height, bytes_per_row)));
+            return Some(show(bytes, width, height, bytes_per_row));
         }
         // The copy is made into the same room each time; a thread that died holding it left
         // nothing a new copy doesn't replace.
         let mut halved = self.halved.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (width, height) = crate::halved_rows(bytes, width, height, bytes_per_row, &mut halved);
-        (width > 0 && height > 0).then(|| show(&lend(&halved, width, height, width * 4)))
+        (width > 0 && height > 0).then(|| show(&halved, width, height, width * 4))
     }
 
     /// The screens have taken a picture that was due on screen at that time in the video, at
@@ -1218,9 +1335,13 @@ pub fn still(path: &Path, max_side: u32, at: f64) -> Result<Frame, String> {
     // SAFETY: a live asset; the generator may be used on any thread.
     let generator = unsafe { AVAssetImageGenerator::assetImageGeneratorWithAsset(&asset) };
     let side = f64::from(max_side);
-    // SAFETY: plain setters on a live object.
+    // SAFETY: plain setters on a live object; the aperture's name is a constant string the
+    // framework defines.
     unsafe {
         generator.setAppliesPreferredTrackTransform(true);
+        // The whole picture in its own shape, edges too, as `smaller_size` asks of the player:
+        // a still cut to the file's clean part would shrink as the video takes over from it.
+        generator.setApertureMode(Some(AVAssetImageGeneratorApertureModeProductionAperture));
         generator.setMaximumSize(CGSize::new(side, side));
     }
     // The newer call that replaces this one hands the picture back later, on another thread;
@@ -1268,6 +1389,21 @@ pub fn picture_size(path: &Path) -> Result<(u32, u32), String> {
     };
     // The four turns by a quarter, of the eight ways up a camera notes.
     Ok(if turned.is_some_and(|turned| (5..=8).contains(&turned)) { (height, width) } else { (width, height) })
+}
+
+/// How many bits each value of a picture's pixels has (8 for most, 16, 32 for floats), as the system reads
+/// its header. Nothing of the picture is unpacked.
+pub fn picture_depth(path: &Path) -> Option<u32> {
+    let source = picture_source(path).ok()?;
+    // SAFETY: a live source and no options.
+    let about = unsafe { source.properties_at_index(0, None) }?;
+    // SAFETY: CFDictionary and NSDictionary are toll-free bridged; an image's properties are
+    // named by strings.
+    let about: &NSDictionary<NSString, AnyObject> =
+        unsafe { &*std::ptr::from_ref::<CFDictionary>(&about).cast::<NSDictionary<NSString, AnyObject>>() };
+    // SAFETY: the key is a static string the framework defines.
+    let depth = about.objectForKey(unsafe { ns_key(kCGImagePropertyDepth) })?;
+    depth.downcast::<NSNumber>().ok().map(|depth| depth.as_u32())
 }
 
 fn picture_source(path: &Path) -> Result<objc2_core_foundation::CFRetained<CGImageSource>, String> {

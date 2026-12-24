@@ -26,8 +26,9 @@ use super::MAX_VIDEO_WIDTH;
 
 /// What [`super::Frames::next_texture`] found.
 pub enum GpuNext {
-    /// A new picture, as a texture (BGRA).
-    Picture(wgpu::Texture),
+    /// A new picture, as a texture (BGRA) with its pixels as the file has them, and how they are to be
+    /// turned to be shown.
+    Picture(wgpu::Texture, Option<crate::Turn>),
     /// No new picture since the last was taken.
     Nothing,
     /// This video's pictures can't go to the GPU as they are: they are to be copied (see

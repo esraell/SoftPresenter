@@ -4598,6 +4598,7 @@ dependencies = [
 name = "sp-winapi"
 version = "1.0.1"
 dependencies = [
+ "nix",
  "windows 0.62.2",
  "windows-sys 0.61.2",
 ]

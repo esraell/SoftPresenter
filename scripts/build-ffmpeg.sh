@@ -5,13 +5,12 @@
 # README); the Mac and Linux builds are FFmpeg 9.0.2 unchanged.
 #
 # - LGPL: configured without --enable-gpl and without --enable-nonfree, from FFmpeg's own code
-#   and, for the Mac and Windows, dav1d's (BSD 2-clause; on a Linux PC, the hardware decoders'
-#   MIT-licensed libraries, below), so its licence is LGPL 2.1 or later.
-# - For the Mac and Windows, with dav1d, VideoLAN's AV1 decoder, linked in (the Linux build is
-#   without it for now): FFmpeg's own AV1 decoder works only through video hardware that takes
-#   AV1, which Macs before M3, every Intel Mac and many PCs lack. Asked for the hardware
-#   (-hwaccel), FFmpeg still uses its own decoder and the hardware; without it, dav1d decodes on
-#   the processor.
+#   and dav1d's (BSD 2-clause; and, on a Linux PC, the hardware decoders' MIT-licensed libraries,
+#   below), so its licence is LGPL 2.1 or later.
+# - With dav1d, VideoLAN's AV1 decoder, linked in: FFmpeg's own AV1 decoder works only through
+#   video hardware that takes AV1, which Macs before M3, every Intel Mac and many PCs lack.
+#   Asked for the hardware (-hwaccel), FFmpeg still uses its own decoder and the hardware;
+#   without it, dav1d decodes on the processor.
 # - Linked statically, needing nothing but macOS itself.
 # - For both kinds of Mac: built once for Apple silicon (arm64) and once for Intel (x86_64), each
 #   for the oldest macOS the app runs on (MACOSX_DEPLOYMENT_TARGET in .cargo/config.toml), and
@@ -53,9 +52,9 @@
 #   - NVIDIA's NVDEC: built with NVIDIA's codec headers (nv-codec-headers, MIT), downloaded and
 #     checked against their SHA-256 as FFmpeg's source is. FFmpeg opens NVIDIA's own libraries
 #     (libcuda, libnvcuvid) as it runs, where NVIDIA's driver is installed.
-# On a PC FFmpeg's x86 assembly needs nasm (sudo apt install nasm): a build for others to use must
-# not be the slow one. On other processors (arm64) the build has neither: no x86 assembly, and
-# no hardware decoders, so it needs only the C library, zlib and bzip2.
+# On a PC FFmpeg's and dav1d's x86 assembly needs nasm (sudo apt install nasm): a build for others
+# to use must not be the slow one. On other processors (arm64) the build has neither: no x86
+# assembly, and no hardware decoders, so it needs only the C library, zlib and bzip2.
 #
 # JOBS=8 builds with 8 jobs instead of one for each processor.
 set -eu
@@ -75,14 +74,33 @@ NVCODEC_URL="https://github.com/FFmpeg/nv-codec-headers/releases/download/n$NVCO
 DAV1D_VERSION=1.5.4
 DAV1D_SHA256=686616b7c69eb88d44459391ab25cac13b6647a3b288835c5784e71c1514a5c5
 DAV1D_URL="https://downloads.videolan.org/pub/videolan/dav1d/$DAV1D_VERSION/dav1d-$DAV1D_VERSION.tar.xz"
-# What builds dav1d, needed only to build: Meson (Python code) and Ninja (a program for
-# the Mac that builds), the wheels their makers publish on PyPI, with the SHA-256s it gives.
+# What builds dav1d, needed only to build: Meson (Python code) and Ninja (a program for the
+# computer that builds), the wheels their makers publish on PyPI, with the SHA-256s it gives.
 MESON_WHEEL=meson-1.13.1-py3-none-any.whl
 MESON_SHA256=a00d772ab99f1388b360f9641563927261b27856f61d0f34e3efee791967acf7
 MESON_URL="https://files.pythonhosted.org/packages/03/61/c3c6dffe016ccdbb39811912124207cbc184720c37db79fc16536c738038/$MESON_WHEEL"
-NINJA_WHEEL=ninja-1.13.2-py3-none-macosx_10_9_universal2.whl
-NINJA_SHA256=fd82e26c0706ad4ab88e5fdd26f3fab0a987a90f810160f6c322e752c6af298b
-NINJA_URL="https://files.pythonhosted.org/packages/b5/b8/90a9518f2264637084d6199bc20c2f3fb97fefc4c474d277720150c3bd6d/$NINJA_WHEEL"
+case "$(uname -s) $(uname -m)" in
+Darwin*)
+    NINJA_WHEEL=ninja-1.13.2-py3-none-macosx_10_9_universal2.whl
+    NINJA_SHA256=fd82e26c0706ad4ab88e5fdd26f3fab0a987a90f810160f6c322e752c6af298b
+    NINJA_PATH=b5/b8/90a9518f2264637084d6199bc20c2f3fb97fefc4c474d277720150c3bd6d
+    ;;
+"Linux x86_64" | "Linux amd64")
+    NINJA_WHEEL=ninja-1.13.2-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
+    NINJA_SHA256=65a24341b5ac09fcadcc37082660be40a94174e51a937fabf6e2cae26225fa2c
+    NINJA_PATH=6e/53/ebfed7b689c338dd8ebeec9c0730c8d56821292f14e2536e5f3ef1a05744
+    ;;
+"Linux aarch64" | "Linux arm64")
+    NINJA_WHEEL=ninja-1.13.2-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl
+    NINJA_SHA256=d775a5e43e9088f507a6250d57fcf5678eb31268c545feb5064ffeee33735622
+    NINJA_PATH=35/54/7368ce188625e39acc03ee362bb86cc9bfa6ad15e25c50889ae36e2889b3
+    ;;
+*)
+    echo "error: dav1d's build has no Ninja for $(uname -s) $(uname -m)" >&2
+    exit 1
+    ;;
+esac
+NINJA_URL="https://files.pythonhosted.org/packages/$NINJA_PATH/$NINJA_WHEEL"
 platform=${1:-macos}
 # Only the Windows build is patched: each patch changes Windows-only code.
 patch_dir="scripts/ffmpeg-patches/$platform"
@@ -106,8 +124,6 @@ fi
 # The processors a Mac build is for: Apple silicon and Intel.
 MAC_ARCHS="arm64 x86_64"
 
-# The dav1d linked in: none for Linux.
-dav1d_version=$DAV1D_VERSION
 case "$platform" in
 macos)
     out=target/ffmpeg
@@ -123,7 +139,6 @@ linux)
     out=target/ffmpeg-linux
     exe=""
     work=$PWD/target/ffmpeg-build-linux
-    dav1d_version=""
     if [ "$(uname -s)" != Linux ]; then
         echo "error: the Linux FFmpeg is built on Linux" >&2
         exit 1
@@ -153,7 +168,7 @@ built() {
     [ -x "$out/bin/ffmpeg$exe" ] && [ -x "$out/bin/ffprobe$exe" ] && [ "$(cat "$out/VERSION" 2>/dev/null)" = "$VERSION" ] || return 1
     [ -f "$out/PATCHES" ] && [ "$(cat "$out/PATCHES")" = "$patch_sums" ] || return 1
     # A build from before dav1d, or with another version of it, is built again.
-    [ "$(cat "$out/DAV1D" 2>/dev/null)" = "$dav1d_version" ] || return 1
+    [ "$(cat "$out/DAV1D" 2>/dev/null)" = "$DAV1D_VERSION" ] || return 1
     # A Linux build from before the hardware decoders, or with other headers, is built again.
     [ "$platform" != linux ] || [ "$(cat "$out/HARDWARE" 2>/dev/null)" = "$hardware" ] || return 1
     [ "$platform" != macos ] || for_every_mac
@@ -164,17 +179,18 @@ if built; then
 fi
 
 # Meson is Python code; FFmpeg's configure finds dav1d through pkg-config.
-if [ -n "$dav1d_version" ] && ! python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+if ! python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
     echo "error: python3 (3.10 or later) isn't installed; dav1d, FFmpeg's AV1 decoder, is built with it" >&2
     exit 1
 fi
-if [ -n "$dav1d_version" ] && ! command -v pkg-config >/dev/null; then
-    echo "error: pkg-config isn't installed (brew install pkgconf); FFmpeg finds dav1d with it" >&2
+if ! command -v pkg-config >/dev/null; then
+    echo "error: pkg-config isn't installed (brew install pkgconf, or sudo apt install pkg-config); FFmpeg finds dav1d with it" >&2
     exit 1
 fi
-# dav1d's x86 assembly can't be built without it, nor FFmpeg's.
-if [ -n "$dav1d_version" ] && ! command -v nasm >/dev/null; then
-    echo "error: nasm (2.14 or later) isn't installed (brew install nasm); dav1d's and FFmpeg's x86 assembly is built with it" >&2
+# dav1d's x86 assembly can't be built without it, nor FFmpeg's. Only Linux's build for another
+# processor has none.
+if { [ "$platform" != linux ] || [ -n "$pc" ]; } && ! command -v nasm >/dev/null; then
+    echo "error: nasm (2.14 or later) isn't installed (brew install nasm, or sudo apt install nasm); dav1d's and FFmpeg's x86 assembly is built with it" >&2
     exit 1
 fi
 
@@ -246,8 +262,8 @@ from mesonbuild.mesonmain import main
 sys.exit(main())
 PYTHON
 }
-# build_dav1d NAME CROSS_FILE: builds dav1d as a static library, for the computer the cross file
-# describes, into $work/dav1d-NAME/built. 8 and 10 bit (its 16-bit half also does 12),
+# build_dav1d NAME [CROSS_FILE]: builds dav1d as a static library, for this computer or the one the
+# cross file describes, into $work/dav1d-NAME/built. 8 and 10 bit (its 16-bit half also does 12),
 # with its assembly; without its own programs and tests, and with nothing more downloaded.
 build_dav1d() {
     dav1d="$work/dav1d-$1"
@@ -255,7 +271,7 @@ build_dav1d() {
     mkdir -p "$dav1d/src"
     tar -xJf "$dav1d_tarball" -C "$dav1d/src" --strip-components 1
     NINJA="$tools/bin/ninja" python3 -I "$tools/meson/meson.py" setup "$dav1d/build" "$dav1d/src" \
-        --cross-file "$2" --prefix "$dav1d/built" --libdir lib \
+        ${2:+--cross-file "$2"} --prefix "$dav1d/built" --libdir lib \
         --buildtype release --default-library static --wrap-mode nodownload \
         -Dbitdepths=8,16 -Denable_asm=true -Denable_tools=false -Denable_tests=false \
         >"$work/dav1d-$1.log" 2>&1 || { tail -20 "$work/dav1d-$1.log" >&2; exit 1; }
@@ -325,10 +341,6 @@ elif [ "$platform" = linux ]; then
     asm=--disable-x86asm
     hardware_options=""
     if [ -n "$pc" ]; then
-        if ! command -v nasm >/dev/null; then
-            echo "error: nasm isn't installed (sudo apt install nasm); FFmpeg would be built without its x86 assembly" >&2
-            exit 1
-        fi
         asm=--enable-x86asm
         if ! pkg-config --exists libva libva-drm libdrm 2>/dev/null; then
             echo "error: VA-API's and DRM's headers aren't installed (sudo apt install pkg-config libva-dev libdrm-dev)" >&2
@@ -348,12 +360,17 @@ elif [ "$platform" = linux ]; then
         # chip's DRM device (libva-drm, libdrm), and NVIDIA's NVDEC (with CUDA, which it uses).
         hardware_options="--enable-vaapi --enable-libdrm --enable-ffnvcodec --enable-nvdec"
     fi
+    get_dav1d
+    build_dav1d linux
+    # Before any dav1d of this computer's.
+    PKG_CONFIG_PATH="$work/dav1d-linux/built/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+    export PKG_CONFIG_PATH
     # The same choices as the Mac's, without Apple's frameworks. zlib and bzip2 are the
     # system's own (zlib1g-dev and libbz2-dev to build), as on a Mac. Position-independent, and
     # its relocations read-only once loaded (RELRO, bound at start), as Debian builds its own.
     ./configure \
         --enable-static --disable-shared \
-        --disable-autodetect $asm --enable-pic \
+        --disable-autodetect $asm --enable-libdav1d --enable-pic \
         $hardware_options \
         --enable-zlib --enable-bzlib \
         --disable-network --disable-avdevice \
@@ -505,7 +522,7 @@ fi
 # Without dav1d an AV1 video plays only where the video hardware takes it.
 if [ "$platform" = macos ]; then sources=$MAC_ARCHS; else sources=""; fi
 for arch in ${sources:-""}; do
-    if [ -n "$dav1d_version" ] && ! grep -qx '#define CONFIG_LIBDAV1D_DECODER 1' "$work/src${arch:+-$arch}/config_components.h"; then
+    if ! grep -qx '#define CONFIG_LIBDAV1D_DECODER 1' "$work/src${arch:+-$arch}/config_components.h"; then
         echo "error: the FFmpeg build has no dav1d ($work/src${arch:+-$arch})" >&2
         exit 1
     fi
@@ -550,9 +567,6 @@ fi
 # (its own; that of x86inc.asm, in the builds for Intel and AMD processors; and the Alliance for
 # Open Media's patent licence). In SOURCE.txt, so they are wherever the programs are.
 dav1d_note() {
-    [ -n "$dav1d_version" ] || return 0
-    # Two line ends, as in hardware_note.
-    printf '\n\n'
     set -- "$work"/dav1d-*/src
     echo "They decode AV1 with dav1d $DAV1D_VERSION, VideoLAN's AV1 decoder, which is linked into them,"
     echo "built unchanged from the source VideoLAN publishes at"
@@ -584,9 +598,13 @@ $(patched)
 $(described)$(hardware_note)
 
 FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg project. SoftPresenter runs
-these programs as separate programs; no FFmpeg code is built into SoftPresenter itself.$(dav1d_note)
+these programs as separate programs; no FFmpeg code is built into SoftPresenter itself.
+
+$(dav1d_note)
 NOTE
-if [ -n "$dav1d_version" ]; then echo "$dav1d_version" >"$out/DAV1D"; else rm -f "$out/DAV1D"; fi
+echo "$DAV1D_VERSION" >"$out/DAV1D"
+# dav1d's licence by itself, for the Linux package's copyright file.
+if [ "$platform" = linux ]; then cp "$work/dav1d-linux/src/COPYING" "$out/dav1d-COPYING.txt"; fi
 printf '%s\n' "$patch_sums" >"$out/PATCHES"
 if [ "$platform" = linux ]; then echo "$hardware" >"$out/HARDWARE"; fi
 echo "$VERSION" >"$out/VERSION"

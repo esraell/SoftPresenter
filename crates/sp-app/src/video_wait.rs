@@ -135,6 +135,13 @@ impl FirstPicture {
     }
 }
 
+/// Whether the screens are told at once what a look at the video playing changed: its scaling was chosen
+/// by its shape (`fitted`), or their wait for its first picture is over (`settled`). Not when its media
+/// playlist `goes_on` from it, never having started: they go to the next item, not to its still first.
+pub fn tells_screens(fitted: bool, settled: bool, goes_on: bool) -> bool {
+    !goes_on && (fitted || settled)
+}
+
 /// A picture asked for on the Media layer that is still being read (or that this computer hadn't the
 /// memory for just then, and tries again). What is live there stays live, and in the operator's hands,
 /// until it is there: it goes up then, however late, unless something else was asked for or the layer
@@ -172,16 +179,55 @@ impl AskedPicture {
     }
 }
 
-/// What the operator is told, naming the picture, when it is still being read after `limit`.
-pub fn not_read(name: &str, limit: Duration) -> String {
+/// What the operator is told, naming the picture (or the `video` just added, whose tile has none yet),
+/// when it is still being read after `limit`.
+pub fn not_read(name: &str, limit: Duration, video: bool) -> String {
+    use crate::i18n::tn;
     let seconds = limit.as_secs_f64().round().max(1.0) as u64;
-    let why = crate::i18n::tn(
-        "notices.media.picture_not_read",
-        seconds,
-        "this picture is still being read after {n} second. It will show as soon as it has been read.",
-        "this picture is still being read after {n} seconds. It will show as soon as it has been read.",
-        &[],
-    );
+    let why = match video {
+        true => tn(
+            "notices.media.video_not_read",
+            seconds,
+            "this video is still being read after {n} second. It will show as soon as it has been read.",
+            "this video is still being read after {n} seconds. It will show as soon as it has been read.",
+            &[],
+        ),
+        false => tn(
+            "notices.media.picture_not_read",
+            seconds,
+            "this picture is still being read after {n} second. It will show as soon as it has been read.",
+            "this picture is still being read after {n} seconds. It will show as soon as it has been read.",
+            &[],
+        ),
+    };
+    format!("{name}: {why}")
+}
+
+/// The same when the media playlist that asked for it goes on without it.
+pub fn not_read_skipped(name: &str, limit: Duration, video: bool, playlist: &str) -> String {
+    use crate::i18n::tn;
+    let seconds = limit.as_secs_f64().round().max(1.0) as u64;
+    let list = &[("playlist", playlist)];
+    let why = match video {
+        true => tn(
+            "notices.media.video_not_read_skipped",
+            seconds,
+            "this video is still being read after {n} second, so the media playlist \u{201c}{playlist}\u{201d} \
+             goes on to its next item.",
+            "this video is still being read after {n} seconds, so the media playlist \u{201c}{playlist}\u{201d} \
+             goes on to its next item.",
+            list,
+        ),
+        false => tn(
+            "notices.media.picture_not_read_skipped",
+            seconds,
+            "this picture is still being read after {n} second, so the media playlist \u{201c}{playlist}\u{201d} \
+             goes on to its next item.",
+            "this picture is still being read after {n} seconds, so the media playlist \u{201c}{playlist}\u{201d} \
+             goes on to its next item.",
+            list,
+        ),
+    };
     format!("{name}: {why}")
 }
 
@@ -203,20 +249,20 @@ pub fn behind(name: &str, easier: sp_video::Easier) -> String {
     match easier {
         sp_video::Easier::At1080p => tf(
             "notices.media.video_behind_large",
-            "{name}: this computer can\u{2019}t keep up with this video, so it stutters on the screens. Save it \
-             at 1080p and add it again.",
+            "{name}: this computer can\u{2019}t keep up with this video, so it stutters or runs late on the \
+             screens. Save it at 1080p and add it again.",
             name,
         ),
         sp_video::Easier::AsH264 => tf(
             "notices.media.video_behind_format",
-            "{name}: this computer can\u{2019}t keep up with this video, so it stutters on the screens. Save it \
-             as H.264 (.mp4) and add it again.",
+            "{name}: this computer can\u{2019}t keep up with this video, so it stutters or runs late on the \
+             screens. Save it as H.264 (.mp4) and add it again.",
             name,
         ),
         sp_video::Easier::Smaller => tf(
             "notices.media.video_behind_smaller",
-            "{name}: this computer can\u{2019}t keep up with this video, so it stutters on the screens. Close \
-             other programs, or use a smaller video.",
+            "{name}: this computer can\u{2019}t keep up with this video, so it stutters or runs late on the \
+             screens. Close other programs, or use a smaller video.",
             name,
         ),
     }
@@ -384,6 +430,17 @@ mod tests {
         assert_eq!(after[0].1, Change::Came);
         assert!(!wait.keeps() && !wait.overdue());
         assert_eq!(wait.due(began + 5 * SECOND), None, "nothing more to look for");
+    }
+
+    /// A video whose size comes at the very look that gives up on it is passed over by its media
+    /// playlist: the screens aren't told of it, which would show its still for a moment.
+    #[test]
+    fn a_video_passed_over_as_its_size_comes_is_not_shown_first() {
+        for (fitted, settled) in [(true, true), (true, false), (false, true)] {
+            assert!(!tells_screens(fitted, settled, true), "{fitted} {settled}: the playlist goes on");
+            assert!(tells_screens(fitted, settled, false), "{fitted} {settled}: it stays up");
+        }
+        assert!(!tells_screens(false, false, false), "nothing changed");
     }
 
     /// VoxLive's captions put on screen, their live page just opened: the screens keep what they
