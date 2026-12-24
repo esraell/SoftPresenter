@@ -403,7 +403,7 @@
   "notices.outside.reloaded": "{name}: neu aus der Datei geladen.",
   "notices.outside.kept": "{name}: Version von SoftPresenter gespeichert.",
   "notices.words.in_a_copy": "{name} wurde anderswo geändert. Dein eingegebener Text steht in {copy}.",
-  "notices.words.left_out": "Folien von {name} werden zu einer zusammengelegt. Von der späteren entfällt: {things}. „Rückgängig“ bringt es zurück.",
+  "notices.words.left_out": "Folien von {name} werden zu einer zusammengelegt. Von der späteren entfällt: {things}. „Widerrufen“ holt es zurück.",
   "notices.words.left_out.picture": "Bild",
   "notices.words.left_out.boxes": "Textfelder und Formen",
   "notices.words.left_out.look": "Aussehen",
