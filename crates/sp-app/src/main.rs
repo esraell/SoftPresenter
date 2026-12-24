@@ -12471,6 +12471,10 @@ impl App {
                     }
                     continue;
                 }
+                writer::Done::Deleted { path, seq, gone } => {
+                    self.stamps.written(&path, seq, gone.then_some(None));
+                    continue;
+                }
                 writer::Done::ChangedOutside { path, seq } => {
                     self.stamps.written(&path, seq, None);
                     self.stamps.found_other(&path, outside::stamp(&path));
@@ -15007,7 +15011,7 @@ impl App {
                 // Its file goes after its last save is written, never before.
                 let files =
                     [theme_store::file_of(&gone), theme_store::old_file_of(&gone)].into_iter().flatten().collect();
-                self.writer.then(files, move || theme_store::delete(&gone));
+                self.stamps.delete(&self.writer, files, move |_| theme_store::delete(&gone));
                 // Whatever used it falls back to the built-in theme; later themes move up one.
                 let moved = |at: usize| match at.cmp(&index) {
                     std::cmp::Ordering::Less => at,
@@ -17708,7 +17712,7 @@ impl App {
                 && path.starts_with(own)
             {
                 let path = path.clone();
-                self.writer.then(vec![path.clone()], move || {
+                self.stamps.delete(&self.writer, vec![path.clone()], move |_| {
                     if !path.exists() {
                         return Ok(());
                     }

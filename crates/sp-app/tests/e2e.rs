@@ -25329,6 +25329,48 @@ fn a_pack_kept_beside_and_cut_short_by_a_crash_is_told_of_and_goes_on() {
     copy.quit().assert_clean(&run);
 }
 
+/// A song and a theme deleted, and brought back by a pack under the ids they had, are saved like any
+/// new ones: no question of their files, and they are there at the next start. So is the copy Keep
+/// both makes, deleted and made again.
+#[test]
+fn a_song_and_a_theme_deleted_and_brought_back_by_a_pack_are_saved() {
+    let Some(run) = Run::new("a_song_and_a_theme_deleted_and_brought_back_by_a_pack_are_saved") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["theme", "duplicate", "Built-in", "as", "Lampblack"]);
+    copy.ok(&["song", "new", "Lamp", "--words", "A lamp in the window"]);
+    copy.ok(&["song", "theme", "Lamp", "Lampblack"]);
+    let pack = run.file("Lamp.sppack").to_string_lossy().into_owned();
+    copy.ok(&["song", "export", "Lamp", "--to", &pack]);
+    let ids = |copy: &Copy<'_>| -> Vec<String> {
+        let songs = copy.ok(&["songs"]).data;
+        let lamps = songs.as_array().expect("the songs").iter().filter(|song| song["title"] == "Lamp");
+        lamps.map(|song| song["id"].as_str().expect("its id").to_owned()).collect()
+    };
+    let first = ids(&copy);
+    copy.ok(&["song", "import", &pack, "--keep-both"]);
+    let both = ids(&copy);
+    assert_eq!((first.len(), both.len()), (1, 2));
+    // The copy deleted, and made again.
+    let made = both.iter().find(|id| !first.contains(id)).expect("the copy's id");
+    copy.ok(&["song", "delete", made, "--yes"]);
+    copy.ok(&["song", "import", &pack, "--keep-both"]);
+    assert_eq!(ids(&copy).len(), 2);
+    // The first deleted too, and its theme: both come back under their own ids.
+    copy.ok(&["song", "delete", &first[0], "--yes"]);
+    copy.ok(&["theme", "delete", "Lampblack", "--yes"]);
+    copy.ok(&["song", "import", &pack]);
+    let back = ids(&copy);
+    assert!(back.len() == 2 && back.contains(&first[0]), "{back:?}{}", run.context());
+    copy.quit().assert_clean(&run);
+
+    let copy = run.start(&[]);
+    assert_eq!(asked_about_files(&copy), 0, "{}", copy.ok(&["notices"]).text);
+    assert_eq!(ids(&copy).len(), 2, "{}", run.context());
+    assert!(copy.ok(&["themes"]).text.contains("Lampblack"), "{}", run.context());
+    assert!(!run.log().contains("it changed outside"), "{}", run.log());
+    copy.quit().assert_clean(&run);
+}
+
 /// How many of the library's songs have titles that start so.
 fn titles_like(copy: &Copy<'_>, start: &str) -> usize {
     titles(copy).iter().filter(|title| title.starts_with(start)).count()
