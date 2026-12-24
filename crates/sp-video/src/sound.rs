@@ -1316,8 +1316,8 @@ impl<C: Computer> Keeper<C> {
         } else if self.open.as_ref().is_none_or(|open| self.default.is_some() && open.default != self.default) {
             self.reopen("");
         } else {
-            if self.open.as_ref().is_some_and(|open| open.idle >= GONE_LOOKS) {
-                self.kept.stands_still();
+            if let Some(open) = self.open.as_ref().filter(|open| open.idle >= GONE_LOOKS) {
+                self.kept.stands_still(open.chunks);
             }
             self.computer.stays();
         }
@@ -1492,7 +1492,8 @@ struct Turn {
     next: AtomicU64,
     /// The one that has it is to fade out and give it up.
     leaves: AtomicBool,
-    /// How many chunks have been taken by readers.
+    /// Grows with each chunk a reader takes, and as one takes its turn or finds its stream had
+    /// stopped: a stream that has just gone on isn't one that takes nothing.
     chunks: AtomicU64,
     /// The latest reader whose stream has begun to take sound, silent until its turn, and when it
     /// plays the next frame it asks for: in nanoseconds after `epoch`, as `offered_at` is.
@@ -1688,9 +1689,14 @@ impl Kept {
     }
 
     /// The stream takes no sound at all just now: the keeper stands in for it until it does, so
-    /// however long that is, nothing piles up.
-    fn stands_still(&self) {
+    /// however long that is, nothing piles up. Not if it has taken some since `chunks` of them had
+    /// been: it has just gone on, and would be cut off.
+    fn stands_still(&self, chunks: u64) {
         let mut played = self.lock();
+        // It takes sound holding the lock.
+        if self.turn.chunks.load(Ordering::Relaxed) != chunks {
+            return;
+        }
         let id = self.turn.reader.swap(0, Ordering::AcqRel);
         if id != 0 {
             played.level = 0.0;
@@ -1886,6 +1892,7 @@ impl Reader {
         // Taken back since, or not.
         let Some(late) = late() else { return false };
         turn.offered.store(0, Ordering::Relaxed);
+        turn.chunks.fetch_add(1, Ordering::Relaxed);
         turn.reader.store(self.id, Ordering::Release);
         let stopped = late >= DUE_WITHIN;
         if !stopped {
@@ -1930,6 +1937,7 @@ impl Iterator for Reader {
                 // Nothing was heard for as long as it stopped, so it comes in from silence.
                 played.level = 0.0;
                 self.stopped = true;
+                turn.chunks.fetch_add(1, Ordering::Relaxed);
             }
             let gives_up = self.stopped && !turn.away.load(Ordering::Acquire);
             if gives_up || turn.leaves.load(Ordering::Relaxed) {
@@ -2713,7 +2721,7 @@ pub(crate) mod tests {
             let mut played = kept.lock();
             played.at = played.at.checked_sub(stopped).expect("the clock goes back that far");
         }
-        kept.stands_still();
+        kept.stands_still(kept.turn.chunks.load(Ordering::Relaxed));
         for _ in 0..6 {
             kept.stand_in();
         }

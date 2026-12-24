@@ -246,7 +246,7 @@ fn hold<S>(
                 if taken != chunks || kept.turn.offered.load(Ordering::Relaxed) != 0 {
                     (chunks, took) = (taken, Instant::now());
                 } else if took.elapsed() >= KEEPER_LOOKS * GONE_LOOKS {
-                    kept.stands_still();
+                    kept.stands_still(taken);
                 }
             }
             Stands::Closed => {
