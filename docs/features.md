@@ -1037,8 +1037,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   black at its sides, or the backdrop or the theme's colour if there is one; a looping background is no
   exception. Every other video, and every picture, fills the screen. Scaling in the item's menu changes
   it. An item already in the bin keeps the scaling it has, but for a video filmed upright that 1.0.1 or
-  before squashed to the screen's shape on Windows or Linux: it is shown whole, unless it was set to
-  something else than Scale to Fill. A scaling chosen from now on stays.
+  before squashed to the screen's shape (on a Mac, laid on its side): it is shown whole, unless it was set
+  to something else than Scale to Fill. A scaling chosen from now on stays.
   Files in the bin are kept between runs and can be shown behind the words. Delete, or Delete…
   on an item's right-click menu, takes it out of the bin after asking (the file stays where it is).
   The bin keeps a small copy of each picture for its thumbnail and the Program preview; the

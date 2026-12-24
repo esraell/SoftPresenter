@@ -250,9 +250,13 @@ pub fn length(path: &Path) -> Option<f64> {
     ffmpeg::probe_remembered(path).ok()?.0.duration.filter(|seconds| seconds.is_finite() && *seconds > 0.0)
 }
 
-/// The size a video's pictures are stored in, before they are turned or their pixels made square, as
-/// FFmpeg says. It reads the file, unless it was just asked, so it is for a thread that may wait.
+/// The size a video's pictures are stored in, before they are turned: as the system's player reads it if
+/// it can, otherwise as FFmpeg says. It reads the file, so it is for a thread that may wait.
 pub fn stored_size(path: &Path) -> Option<(u32, u32)> {
+    #[cfg(target_os = "macos")]
+    if let Some(size) = mac::stored_size(path) {
+        return Some(size);
+    }
     Some(ffmpeg::probe_remembered(path).ok()?.0.stored)
 }
 

@@ -1767,10 +1767,6 @@ fn a_settings_file_whose_save_fails_is_tried_again_and_kept_in_not_saved_at_quit
 /// the list is: else a scaling whose list was lost would count as decided.
 #[test]
 fn a_failed_save_of_the_videos_scaling_is_told_as_its_own_and_tried_again() {
-    // Not kept on a Mac (`media::SQUASHED_BEFORE`).
-    if cfg!(target_os = "macos") {
-        return;
-    }
     let Some(run) = Run::new("a_failed_save_of_the_videos_scaling_is_told_as_its_own_and_tried_again") else { return };
     let videos = ["First.mp4", "Second.mp4"].map(|name| run.file(name));
     for video in &videos {
@@ -4566,16 +4562,16 @@ fn a_new_upright_video_is_shown_whole_and_the_rest_fills_the_screen() {
         saved["entries"].as_array_mut().expect("the entries").push(entry);
     }
     std::fs::write(&list, saved.to_string()).expect("the list from before");
-    // At the next start each is as it was left. Those from before keep filling the screen on a Mac, where they
-    // did; elsewhere 1.0.1 squashed the turned ones, and they are shown whole now.
+    // At the next start each is as it was left. Of those from before, the turned ones are shown whole now:
+    // 1.0.1 had all of them on the screen, squashed or, on a Mac, on their side.
     let copy = run.start(&[]);
     bin_read(&run);
     std::thread::sleep(Duration::from_secs(1));
     let looping = |item: &str| copy.ok(&["media", "set", item, "loop=on"]).text;
     assert!(looping("phone").contains("filling the screen"), "{}", run.context());
     assert!(looping("tall.mp4").contains("fitted inside the screen"), "{}", run.context());
-    let whole_now = if cfg!(target_os = "macos") { "filling the screen" } else { "fitted inside the screen" };
-    for (old, how) in [("old set", whole_now), ("old.mp4", whole_now), ("old stored", "filling the screen")] {
+    let whole = "fitted inside the screen";
+    for (old, how) in [("old set", whole), ("old.mp4", whole), ("old stored", "filling the screen")] {
         wait_until(&run, "the old ones' sizes to be known", Duration::from_secs(20), || {
             !looping(old).contains("isn't known yet")
         });
@@ -4593,12 +4589,9 @@ fn a_new_upright_video_is_shown_whole_and_the_rest_fills_the_screen() {
     bin_read(&run);
     std::thread::sleep(Duration::from_secs(1));
     let looping = |item: &str| copy.ok(&["media", "set", item, "loop=on"]).text;
-    for (item, how) in [
-        ("old set", "filling the screen"),
-        ("phone", "filling the screen"),
-        ("old.mp4", whole_now),
-        ("tall.mp4", "fitted inside the screen"),
-    ] {
+    for (item, how) in
+        [("old set", "filling the screen"), ("phone", "filling the screen"), ("old.mp4", whole), ("tall.mp4", whole)]
+    {
         assert!(looping(item).contains(how), "{item}{}", run.context());
     }
     copy.quit().assert_clean(&run);

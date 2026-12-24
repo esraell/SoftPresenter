@@ -133,6 +133,17 @@ fn coded(asset: &AVAsset) -> Option<(u32, u32, bool)> {
     Some((size.width.abs() as u32, size.height.abs() as u32, h264))
 }
 
+/// The size a file's pictures are stored in, before they are turned (see [`coded`]). It reads the file, and
+/// may wait on the system: never on the main thread.
+pub fn stored_size(path: &Path) -> Option<(u32, u32)> {
+    let url = file_url(path).ok()?;
+    objc2::rc::autoreleasepool(|_| {
+        // SAFETY: a valid file URL and no options; an asset may be made and read on any thread.
+        let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
+        coded(&asset).map(|(width, height, _)| (width, height))
+    })
+}
+
 /// How many pictures a file has in these stretches of the video, after the start of each and up to its
 /// end, leaving out those nearer to the one before than the eye needs ([`crate::pace::SMOOTH_APART`]).
 /// `None` when the system can't say. It reads the file, and may wait on the system: never on the main

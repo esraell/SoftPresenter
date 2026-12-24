@@ -9860,8 +9860,9 @@ impl App {
 
     /// A new video's size is known, from its still or its player, whichever says it first: its fit is
     /// chosen (`Show::fit_media_by_shape`). One from before 1.0.2 (`fits_before`) keeps what it has,
-    /// unless it was squashed there. Whether that changes what is on the Media layer; `None` when its fit
-    /// was chosen already. The caller saves the list.
+    /// unless it was filmed upright, which 1.0.1 squashed or laid on its side (`media::squashed_upright`).
+    /// Whether that changes what is on the Media layer; `None` when its fit was chosen already, or can't
+    /// be yet. The caller saves the list.
     fn fit_new_video(&mut self, id: Uuid, size: (u32, u32), stored: Option<(u32, u32)>) -> Option<bool> {
         let waits = |item: &MediaItem| item.id == id && item.fit_by_shape && media::is_video(&item.path);
         let index = self.show.media().iter().position(waits)?;
@@ -10024,9 +10025,7 @@ impl App {
     /// The media list was handed over to be written, as save `seq`: which videos' scaling is decided or
     /// chosen in it is kept once it is written, never before (`save_settled_fits`).
     fn note_settled_fits(&mut self, seq: u64) {
-        if media::SQUASHED_BEFORE {
-            self.fits_handed = Some((seq, media::settled_in(&self.media_list(Vec::new()))));
-        }
+        self.fits_handed = Some((seq, media::settled_in(&self.media_list(Vec::new()))));
     }
 
     /// The media list is written: which videos' scaling was decided or chosen in it is kept, when that
@@ -17502,11 +17501,9 @@ impl App {
                 });
             }
         }
-        if media::SQUASHED_BEFORE {
-            self.fits_settled = media::load_settled();
-            let before = pictures_to_load.iter().filter(|entry| media::from_before(entry, &self.fits_settled));
-            self.fits_before = before.map(|entry| entry.id).collect();
-        }
+        self.fits_settled = media::load_settled();
+        let before = pictures_to_load.iter().filter(|entry| media::from_before(entry, &self.fits_settled));
+        self.fits_before = before.map(|entry| entry.id).collect();
         let mut seen = std::collections::HashSet::new();
         for entry in &pictures_to_load {
             let path = &entry.path;
