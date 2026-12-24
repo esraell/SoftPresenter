@@ -529,6 +529,8 @@
   "notices.import.no_words.too_long": "es demasiado larga para ser una canción",
   "notices.import.no_words.letters": "algunos de sus caracteres no se pueden leer",
   "notices.import.no_words.unlisted": "letra que quedó ahí de una canción que ya no está en la lista",
+  "notices.import.no_words.damaged": "su letra está dañada en el archivo",
+  "notices.import.said.unsure_letters": "No es seguro en qué alfabeto están los títulos. Uno de ellos se lee «{example}»: comprueba si es correcto",
   "notices.import.no_title": "Una canción sin título",
   "notices.import.left_more": "y {n} más, todas en Ajustes › Archivos de canciones › Buscar",
   "notices.import.left_out": ["Se dejó fuera {n} canción: {list}.", "Se dejaron fuera {n} canciones: {list}."],

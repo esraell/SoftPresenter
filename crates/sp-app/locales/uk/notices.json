@@ -529,6 +529,8 @@
   "notices.import.no_words.too_long": "задовга для пісні",
   "notices.import.no_words.letters": "деякі її літери не вдалося прочитати",
   "notices.import.no_words.unlisted": "слова, що лишилися від пісні, якої вже немає у списку",
+  "notices.import.no_words.damaged": "її слова у файлі пошкоджено",
+  "notices.import.said.unsure_letters": "Невідомо напевно, якою абеткою записані назви пісень. Одна з них читається як «{example}»: перевірте, чи це правильно",
   "notices.import.no_title": "Пісня без назви",
   "notices.import.left_more": "і ще {n}, усі — у «Налаштування › Файли пісень › Знайти»",
   "notices.import.left_out": ["Не додано {n} пісню: {list}.", "Не додано {n} пісні: {list}.", "Не додано {n} пісень: {list}."],

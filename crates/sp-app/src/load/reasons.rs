@@ -4,6 +4,7 @@
 //! the English ([`Why::english`], and `i18n::english_of` for a sentence already said).
 
 use crate::i18n::{Language, t, tf, tn, with_language};
+use sp_model::carried::Said;
 use sp_model::{Damage, Reason};
 
 /// Why a file of many songs gave none, or a place couldn't be looked in, kept as what it is
@@ -246,6 +247,17 @@ fn damage_words(damage: Damage) -> String {
         Damage::TableOutsideFile => {
             t("notices.import.damage.table_outside_file", "a table starts on a page the file doesn't have").to_owned()
         }
+    }
+}
+
+/// What a reader says of a whole library, in the language set: a whole sentence, without its end.
+pub fn said_words(said: &Said) -> String {
+    match said {
+        Said::UnsureLetters { example } => tf(
+            "notices.import.said.unsure_letters",
+            "It isn\u{2019}t certain which alphabet the titles here are in. One of them reads \u{201c}{example}\u{201d}: check that it is right",
+            &[("example", example)],
+        ),
     }
 }
 

@@ -11,7 +11,7 @@ use sp_model::{
 };
 
 mod reasons;
-pub use reasons::{Why, words as reason_words};
+pub use reasons::{Why, said_words, words as reason_words};
 pub mod openlyrics;
 pub mod song_pair;
 

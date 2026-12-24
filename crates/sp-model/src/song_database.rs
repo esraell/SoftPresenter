@@ -52,6 +52,8 @@ pub enum NoWords {
     Letters,
     /// Words of a song that isn't in the list of songs.
     Unlisted,
+    /// They are damaged in the file, and the song would come out wrong or short.
+    Damaged,
 }
 
 /// One song of the database: its title (empty when it has none), and the song or why it has no

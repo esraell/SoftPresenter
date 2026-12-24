@@ -652,10 +652,8 @@ fn source_row(
     let text_room = if beside { room - right_galley.size().x - 12.0 } else { room };
     let name_galley = parts::lines(ui, &name, semibold(13.5), name_ink, text_room, 18.0);
     let line_galley = parts::lines(ui, &line, FontId::proportional(12.0), TEXT_DIM, text_room, 16.0);
-    let caution_galley = source
-        .caution
-        .as_ref()
-        .map(|caution| parts::lines(ui, caution, FontId::proportional(12.0), CARE, text_room, 16.0));
+    let caution_galley =
+        source.notes().map(|caution| parts::lines(ui, &caution, FontId::proportional(12.0), CARE, text_room, 16.0));
     let caution_height = caution_galley.as_ref().map_or(0.0, |galley| 2.0 + galley.size().y);
     let words_height = name_galley.size().y + 2.0 + line_galley.size().y + caution_height;
     // Under the words: the design's 12 between them and a reason, 4 above counts.
@@ -746,6 +744,7 @@ pub(crate) mod tests {
             twice: 0,
             why: None,
             caution: None,
+            said: Vec::new(),
             cloud: false,
             listed: Vec::new(),
             new: (0..songs.saturating_sub(here) as u64).map(|n| n + songs as u64 * 1000).collect(),
