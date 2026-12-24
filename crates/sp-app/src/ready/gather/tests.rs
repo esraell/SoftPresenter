@@ -292,6 +292,7 @@ fn an_ndi_screen_is_good_only_when_somebody_receives_it() {
 }
 
 /// What is said of these screens, each on or switched off: of an NDI one that is on, somebody receives it.
+/// The theme that comes with the app's own screen for the stream is there, as in the app.
 fn said_of(screens: &[(&Screen, bool)]) -> Facts {
     let show = Show::new(Vec::new());
     let all = screens.iter().map(|(screen, on)| Screen { on: *on, ..(*screen).clone() }).collect();
@@ -303,9 +304,11 @@ fn said_of(screens: &[(&Screen, bool)]) -> Facts {
             (false, false) => (one.id, Health::off("switched_off")),
         })
         .collect();
-    part(&show, &state, |gather| {
+    with(&[Arc::new(Theme::builtin_stream())], |themes| {
+        let mut gather = Gather::new(&show, &state, themes);
         gather.receivers = state.screens.iter().map(|one| (one.id, Receivers::Some)).collect();
         gather.screens(&health, crate::on_screen::OnScreen::NOTHING);
+        gather.facts
     })
 }
 
