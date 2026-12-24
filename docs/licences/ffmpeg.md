@@ -113,11 +113,14 @@ it plays videos wherever `SoftPresenter.exe` is (`crates/sp-app/src/ffmpeg_fetch
 it copies `ffmpeg.exe` and `ffprobe.exe` there from beside the program, with `COPYING.LGPLv2.1`,
 `FFmpeg-LICENSE.md` and `FFmpeg-SOURCE.txt` from `Licences` (as `COPYING.LGPLv2.1`, `LICENSE.md`
 and `SOURCE.txt`), when the programs have the SHA-256s it was built with. Where they aren't beside it, it fetches the same build, published as a zip with the
-project's release `ffmpeg-windows-9.0.2-2` (`ffmpeg-9.0.2-2-windows-x86_64.zip`: `ffmpeg/ffmpeg.exe`,
+project's release `ffmpeg-windows-9.0.2-3` (`ffmpeg-9.0.2-3-windows-x86_64.zip`: the programs of
+`ffmpeg-windows-9.0.2-2` with SoftPresenter's signature added, nothing else changed; `ffmpeg/ffmpeg.exe`,
 `ffmpeg/ffprobe.exe`, `ffmpeg/COPYING.LGPLv2.1`, `ffmpeg/LICENSE.md`, `ffmpeg/SOURCE.txt`, and
 the patches applied, in `ffmpeg/source-patches`),
 checked against its size and SHA-256 before it is unpacked. Either way the licence and the note
-of the source stay with the programs. A new FFmpeg build means a new release, and new
+of the source stay with the programs. A new FFmpeg build means a new release, its two programs
+signed (`scripts/windows-sign.sh --include-pinned`; installed copies refuse an update whose FFmpeg
+is neither the one they know nor signed as SoftPresenter), and new
 constants in that file (the zip's address, size and SHA-256, and the two programs' SHA-256s,
 which must be those of the programs the package carries, or every new package's first start
 fetches the zip instead of copying).
