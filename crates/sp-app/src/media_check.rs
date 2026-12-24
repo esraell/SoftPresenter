@@ -53,6 +53,9 @@ const SETTLE: Duration = Duration::from_secs(3);
 const AGAIN: Duration = Duration::from_secs(10);
 const AGAIN_AT_MOST: Duration = Duration::from_secs(300);
 const TRIES: u32 = 12;
+/// How many of the looks at a file that is being copied are [`SETTLE`] apart; those after are [`AGAIN`]
+/// apart, for as long as it goes on changing.
+const SETTLES: u32 = 4;
 /// How long after the start the library's own videos wait to be checked.
 const AFTER_START: Duration = Duration::from_secs(5);
 /// How often the window compares the library with what was asked about, at most.
@@ -446,6 +449,9 @@ enum Ask {
     /// Someone tried to show it before it was looked at: that comes before anything else, whatever
     /// plays.
     Now(PathBuf),
+    /// Its tile has no picture, as it couldn't be read: only what is found of it brings one, so it is
+    /// looked at whatever plays, in its turn.
+    NoPicture(PathBuf),
     /// A video was on the screens for a while: whether they fell behind on it.
     Played(PathBuf, bool),
 }
@@ -501,6 +507,8 @@ struct Worker {
     with: String,
     changed: bool,
     new: VecDeque<Job>,
+    /// The videos asked about by [`Ask::NoPicture`], until they turn out to play.
+    no_picture: HashSet<PathBuf>,
     library: VecDeque<Job>,
     measure_new: VecDeque<PathBuf>,
     measure_library: VecDeque<PathBuf>,
@@ -513,6 +521,18 @@ struct Worker {
     untold: [Vec<(PathBuf, What)>; 2],
     /// The library's own videos rest for as long as each took.
     rest: Option<Instant>,
+}
+
+/// When a file is looked at again after `tries` looks, and how many that makes; `None` when it is let be.
+/// One that is being copied never is: that can take minutes, and it is over only when the file stays as
+/// it is.
+fn next_look(tries: u32, copied: bool) -> Option<(Duration, u32)> {
+    match copied {
+        true if tries < SETTLES => Some((SETTLE, tries + 1)),
+        true => Some((AGAIN, tries)),
+        false if tries < TRIES => Some(((AGAIN * 2u32.saturating_pow(tries)).min(AGAIN_AT_MOST), tries + 1)),
+        false => None,
+    }
 }
 
 impl Worker {
@@ -569,6 +589,9 @@ impl Worker {
                 self.new.retain(|job| job.path != path);
                 self.new.push_front(Job { asked: true, ..job(false)(path) });
             }
+            Ask::NoPicture(path) => {
+                self.no_picture.insert(path);
+            }
             Ask::Played(path, behind) => {
                 let kept = self.kept.get(&path).filter(|kept| kept.behind != Some(behind) || kept.cant.is_some());
                 if let Some(mut kept) = kept.filter(|kept| Stamp::of(&path) == Some(kept.stamp)).cloned() {
@@ -600,10 +623,15 @@ impl Worker {
     }
 
     /// The first of the new files that may be looked at now: while a video plays, only one that
-    /// someone waits for.
+    /// someone waits for, or whose tile does.
     fn next_new(&self) -> Option<usize> {
         let plays = self.flags.plays.load(Ordering::SeqCst);
-        self.new.iter().position(|job| job.asked || !plays)
+        self.new.iter().position(|job| !plays || self.whatever_plays(job))
+    }
+
+    /// Whether a file is looked at though a video plays.
+    fn whatever_plays(&self, job: &Job) -> bool {
+        job.asked || (!job.library && self.no_picture.contains(&job.path))
     }
 
     /// Does the most pressing thing there is to do; false when there is nothing now.
@@ -677,7 +705,7 @@ impl Worker {
             self.watch(&kept, job);
             return;
         }
-        let stop = match (job.library, job.asked) {
+        let stop = match (job.library, self.whatever_plays(&job)) {
             (true, _) => &self.flags.stop,
             (false, true) => &self.flags.quit,
             (false, false) => &self.flags.plays,
@@ -727,6 +755,9 @@ impl Worker {
             None => format!("{} plays{}", job.path.display(), if silent { ", without its sound" } else { "" }),
         };
         crate::applog::event("video check", &format!("{said} ({:?})", began.elapsed()));
+        if cant.is_none() {
+            self.no_picture.remove(&job.path);
+        }
         let before = self.kept.remove(&job.path).filter(|kept| kept.stamp == stamp);
         let kept = Kept {
             path: job.path.clone(),
@@ -774,14 +805,9 @@ impl Worker {
     /// Looks again later at a file nothing could be said of; `was` is how it was, for one that may
     /// be being copied.
     fn look_again(&mut self, job: Job, was: Option<Stamp>) {
-        if job.tries >= TRIES {
-            return;
-        }
-        let wait = if was.is_some() { SETTLE } else { AGAIN * 2u32.saturating_pow(job.tries) };
-        self.later.push((
-            Instant::now() + wait.min(AGAIN_AT_MOST),
-            Job { tries: job.tries + 1, asked: job.asked && job.tries == 0, was, ..job },
-        ));
+        let Some((wait, tries)) = next_look(job.tries, was.is_some()) else { return };
+        let asked = job.asked && job.tries == 0;
+        self.later.push((Instant::now() + wait, Job { tries, asked, was, ..job }));
     }
 
     /// Goes on looking whether a file that seemed damaged has changed (a copy over a network can
@@ -885,6 +911,8 @@ pub struct Checks {
     said: HashMap<PathBuf, String>,
     /// The videos whose tiles' pictures were read again because they turned out to play.
     read_again: HashSet<PathBuf>,
+    /// The videos whose tiles had no picture at the last look, and wait for their check.
+    no_picture: HashSet<PathBuf>,
 }
 
 impl Checks {
@@ -911,6 +939,7 @@ impl Checks {
                 with: format!("{}, FFmpeg {}", crate::updates::VERSION, ffmpeg_now()),
                 changed: false,
                 new: VecDeque::new(),
+                no_picture: HashSet::new(),
                 library: VecDeque::new(),
                 measure_new: VecDeque::new(),
                 measure_library: VecDeque::new(),
@@ -970,7 +999,7 @@ impl Checks {
     }
 
     /// Whether something is on the screens, or a video plays: nothing is measured then, and no video
-    /// just added is looked at while another `plays`.
+    /// just added is looked at while another `plays` (but for those of [`Worker::whatever_plays`]).
     fn set_busy(&self, busy: bool, plays: bool) {
         if self.flags.quit.load(Ordering::SeqCst) {
             return;
@@ -995,6 +1024,16 @@ impl Checks {
         if !new.is_empty() {
             self.ask(Ask::New(new));
         }
+    }
+
+    /// Asks for the check of those that have no picture on their tiles and wait for it, though a video
+    /// plays: in a service a background does all the time, and a file that was still being copied would
+    /// say that it is being checked until the end of it.
+    fn ask_without_picture(&mut self, now: HashSet<PathBuf>) {
+        for path in now.difference(&self.no_picture) {
+            self.ask(Ask::NoPicture(path.clone()));
+        }
+        self.no_picture = now;
     }
 
     /// Says what is to be told: one video by its name, several of a kind as one notice with how
@@ -1143,6 +1182,11 @@ impl crate::App {
             }
         }
         self.media_check.ask_new(videos);
+        let waits = |item: &&sp_model::MediaItem| {
+            self.running.as_ref().is_some_and(|running| running.home_state.video_unchecked(item))
+        };
+        let waiting = self.show.media().iter().filter(waits).map(|item| item.path.clone()).collect();
+        self.media_check.ask_without_picture(waiting);
         self.media_check.at_start.as_ref().map(|(at, _)| (*at).max(now + LOOK_EVERY))
     }
 
@@ -1266,6 +1310,7 @@ mod tests {
                 with: "1".to_owned(),
                 changed: false,
                 new: VecDeque::new(),
+                no_picture: HashSet::new(),
                 library: VecDeque::new(),
                 measure_new: VecDeque::new(),
                 measure_library: VecDeque::new(),
@@ -1708,6 +1753,60 @@ mod tests {
         assert_eq!(looks(), ["a.mp4", "c.mp4", "a.mp4", "b.mp4"]);
         run.end();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A new video whose tile has no picture is looked at though another plays, as nothing else gives it
+    /// one; the others wait.
+    #[test]
+    fn an_added_video_with_no_picture_is_looked_at_while_another_plays() {
+        let dir = folder("no-picture");
+        let videos: Vec<PathBuf> = ["a.mp4", "b.mp4"].map(|name| old_file(&dir, name)).to_vec();
+        let looked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&looked);
+        let check = move |path: &Path, stop: &AtomicBool| {
+            seen.lock().expect("the list").push(name_of(path));
+            if stop.load(Ordering::SeqCst) { cant(Why::Unfinished) } else { plays() }
+        };
+        let run = Run::new(tools(check, 9.0), None);
+        run.flags.busy.store(true, Ordering::SeqCst);
+        run.flags.plays.store(true, Ordering::SeqCst);
+        run.asks.send(Ask::New(videos.clone())).expect("asked");
+        assert!(run.all(QUIET).is_empty());
+        run.asks.send(Ask::NoPicture(videos[1].clone())).expect("asked");
+        let found = run.all(QUIET);
+        assert_eq!(found, [Found::Video { path: videos[1].clone(), marks: Marks::default() }]);
+        assert_eq!(*looked.lock().expect("the list"), ["b.mp4"]);
+        run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A copy that takes longer than all the looks at a damaged file is still looked at when it is over.
+    #[test]
+    fn a_file_is_looked_at_for_as_long_as_it_is_being_copied() {
+        let mut tries = 0;
+        let mut waited = Duration::ZERO;
+        while waited < Duration::from_secs(1800) {
+            let (wait, after) = next_look(tries, true).expect("it goes on");
+            assert!(wait <= AGAIN);
+            (waited, tries) = (waited + wait, after);
+        }
+        assert!(next_look(tries, false).is_some(), "and is watched after, should the copy only have stood still");
+        assert_eq!(next_look(TRIES, false), None, "a file that stays damaged is let be");
+    }
+
+    /// One marked as damaged, or as having only sound, may have been copied whole since: trying to show
+    /// it has it looked at again. One with no decoder here doesn't change by itself.
+    #[test]
+    fn trying_to_show_a_damaged_video_has_it_looked_at_again() {
+        let item = sp_model::MediaItem::new("a.mp4".to_owned(), PathBuf::from("/a.mp4"));
+        let mut state = crate::home::HomeState::default();
+        state.media_unavailable.insert(item.id, crate::media::Unavailable::Unreadable);
+        for (why, looked_at) in
+            [(Cant::Unreadable, true), (Cant::OnlySound, true), (Cant::NoDecoder("AV1".to_owned()), false)]
+        {
+            state.video_checks.insert(item.path.clone(), Marks { cant: Some(why.clone()), ..Marks::default() });
+            assert_eq!(state.video_to_look_at(&item), looked_at, "{why:?}");
+        }
     }
 
     #[test]

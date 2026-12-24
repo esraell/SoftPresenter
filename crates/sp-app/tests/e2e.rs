@@ -4607,31 +4607,32 @@ fn a_shown_media_playlist_keeps_a_video_that_cant_play_and_not_a_broken_picture(
 }
 
 /// While a video plays on the screens, videos just added aren't checked, so that they don't take the
-/// decoder it needs; one that someone tries to show is, at once, and the others are once it is over.
+/// decoder it needs, and are once it is over; but one that has no picture for its tile is, at once.
 #[test]
-fn videos_added_while_one_plays_are_checked_after_it_but_for_the_one_asked_for() {
-    let name = "videos_added_while_one_plays_are_checked_after_it_but_for_the_one_asked_for";
+fn videos_added_while_one_plays_are_checked_after_it_but_for_one_with_no_picture() {
+    let name = "videos_added_while_one_plays_are_checked_after_it_but_for_one_with_no_picture";
     let Some(run) = Run::new(name) else { return };
     let Some(good) = small_video(&run, name, "Good.mp4") else { return };
-    let [one, two] = ["One.mp4", "Two.mp4"].map(|name| run.file(name));
-    for bad in [&one, &two] {
-        std::fs::write(bad, vec![7u8; 300_000]).expect("a file that is no video");
+    let [one, two, bad] = ["One.mp4", "Two.mp4", "Bad.mp4"].map(|name| run.file(name));
+    for copied in [&one, &two] {
+        std::fs::copy(&good, copied).expect("a video");
     }
+    std::fs::write(&bad, vec![7u8; 300_000]).expect("a file that is no video");
     let copy = run.start(&[]);
     copy.ok(&["media", "add", &good.to_string_lossy()]);
     wait_for_log(&run, 0, "Good.mp4 plays", Duration::from_secs(15));
     copy.ok(&["media", "show", "good"]);
     copy.wait_for("it on screen", Duration::from_secs(10), |status| status["media"] == "Good.mp4");
-    copy.ok(&["media", "add", &one.to_string_lossy(), &two.to_string_lossy()]);
-    std::thread::sleep(Duration::from_secs(4));
-    assert!(!run.log().contains("can't be played here"), "checked as a video plays{}", run.context());
-    let told = |file: &str| notices_said(&copy).iter().any(|text| text.starts_with(&format!("{file}: it can't")));
-    copy.refused(&["media", "show", "two"], "is still being checked");
-    wait_until(&run, "the one asked for to be told of", Duration::from_secs(15), || told("Two.mp4"));
-    assert!(!told("One.mp4") && !run.log().contains("One.mp4 can't be played here"), "{}", run.context());
+    copy.ok(&["media", "add", &one.to_string_lossy(), &bad.to_string_lossy(), &two.to_string_lossy()]);
+    wait_until(&run, "the one with no picture to be told of", Duration::from_secs(20), || {
+        notices_said(&copy).iter().any(|text| text.starts_with("Bad.mp4: it can't"))
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    let checked = |file: &str| run.log().contains(&format!("{file} plays"));
+    assert!(!checked("One.mp4") && !checked("Two.mp4"), "checked as a video plays{}", run.context());
     assert_eq!(copy.status()["media"], "Good.mp4", "it plays on{}", run.context());
     copy.ok(&["clear", "media"]);
-    wait_until(&run, "the other to be told of", Duration::from_secs(20), || told("One.mp4"));
+    wait_until(&run, "the others to be checked", Duration::from_secs(20), || checked("One.mp4") && checked("Two.mp4"));
     copy.quit().assert_clean(&run);
 }
 
@@ -4684,6 +4685,35 @@ fn a_video_still_being_copied_is_not_told_of_and_plays_once_it_is_whole() {
     std::thread::sleep(Duration::from_secs(2));
     std::fs::write(&copied, &bytes).expect("all of it");
     wait_for_log(&run, 0, "Copied.mp4 plays", Duration::from_secs(15));
+    assert!(!notices_said(&copy).iter().any(|text| text.contains("Copied")), "{:?}", notices_said(&copy));
+    wait_until(&run, "it to be shown", Duration::from_secs(10), || {
+        let _ = copy.sp(&["media", "show", "copied"]);
+        copy.status()["media"] == "Copied.mp4"
+    });
+    copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
+}
+
+/// The same with a background playing on the screens, as one does all through a service: its tile has
+/// its picture soon after the copy is over, with nobody clicking it and the background still on.
+#[test]
+fn a_video_copied_while_another_plays_has_its_picture_without_a_click() {
+    let name = "a_video_copied_while_another_plays_has_its_picture_without_a_click";
+    let Some(run) = Run::new(name) else { return };
+    let Some(whole) = small_video(&run, name, "Good.mp4") else { return };
+    let bytes = std::fs::read(&whole).expect("the video");
+    let copied = run.file("Copied.mp4");
+    std::fs::write(&copied, &bytes[..bytes.len() / 2]).expect("half of it");
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &whole.to_string_lossy()]);
+    wait_for_log(&run, 0, "Good.mp4 plays", Duration::from_secs(15));
+    copy.ok(&["media", "show", "good"]);
+    copy.wait_for("it on screen", Duration::from_secs(10), |status| status["media"] == "Good.mp4");
+    copy.ok(&["media", "add", &copied.to_string_lossy()]);
+    std::thread::sleep(Duration::from_secs(4));
+    std::fs::write(&copied, &bytes).expect("all of it");
+    wait_for_log(&run, 0, "Copied.mp4 plays", Duration::from_secs(30));
+    assert_eq!(copy.status()["media"], "Good.mp4", "the background is still on{}", run.context());
     assert!(!notices_said(&copy).iter().any(|text| text.contains("Copied")), "{:?}", notices_said(&copy));
     wait_until(&run, "it to be shown", Duration::from_secs(10), || {
         let _ = copy.sp(&["media", "show", "copied"]);

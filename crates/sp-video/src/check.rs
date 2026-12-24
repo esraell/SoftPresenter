@@ -74,14 +74,14 @@ pub struct Check {
     pub sound: Sound,
 }
 
-/// How many checks are under way, and when the last one ended.
+/// How many checks (and measurements, and stills being read) are under way, and when the last one ended.
 static UNDER_WAY: Mutex<(u32, Option<Instant>)> = Mutex::new((0, None));
 
-/// A check (or a measurement) under way, until it is dropped.
-struct UnderWay;
+/// A check, a measurement or the reading of a still under way, until it is dropped.
+pub(crate) struct UnderWay;
 
 impl UnderWay {
-    fn begins() -> UnderWay {
+    pub(crate) fn begins() -> UnderWay {
         UNDER_WAY.lock().unwrap_or_else(PoisonError::into_inner).0 += 1;
         UnderWay
     }
@@ -327,6 +327,23 @@ mod tests {
                 .collect();
             println!("{:?} {found:?} in {took:?}; speeds {}", file.file_name(), speeds.join(" "));
         }
+    }
+
+    /// Reading a still for a tile works the chip too: a video that falls behind meanwhile isn't blamed.
+    #[test]
+    fn a_still_being_read_counts_as_a_check_under_way() {
+        // Another test's check may be under way: this begins once none is.
+        let began = Instant::now();
+        let then = loop {
+            let now = Instant::now();
+            if !under_way_since(now) {
+                break now;
+            }
+            assert!(began.elapsed() < std::time::Duration::from_secs(60), "the others' checks never ended");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        assert!(crate::still(Path::new("/nowhere/at all.mp4"), 64).is_err());
+        assert!(under_way_since(then));
     }
 
     #[test]

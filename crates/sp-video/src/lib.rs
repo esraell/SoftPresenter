@@ -218,6 +218,7 @@ pub fn video_summary(path: &Path) -> Option<(u32, u32, f64)> {
 /// Where the system says that it can't play the pictures, it isn't asked for one: it can give a
 /// broken one all the same (as it plays them: H.264 in 10 bits on an Intel Mac comes out green).
 pub fn still(path: &Path, max_side: u32) -> Result<Frame, String> {
+    let _under_way = check::UnderWay::begins();
     let by_system = system_plays(path) != Some(false);
     let mut last = None;
     for at in [0.5, 2.0, 5.0] {
