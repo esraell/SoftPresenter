@@ -177,6 +177,8 @@ pub struct Info {
     pub colours: Option<Colours>,
     /// The stream's pixel format has separate 8-bit 4:2:0 planes.
     planar_420: bool,
+    /// Its pictures have more than 8 bits a colour.
+    deep: bool,
     /// How its pictures are coded, as far as the graphics chip's decoders go.
     pub codec: Codec,
 }
@@ -599,6 +601,13 @@ fn decoder_for(hardware: Option<&'static str>, info: &Info, still: bool) -> (Opt
     decoder_for_in(hardware, info, still, (&DEVICE_FAILED, &DECODER_FAILED))
 }
 
+/// Whether the chip's decoder can give wrong pictures of a video like this and say nothing: an Intel
+/// Mac's (macOS 12) gives H.264 of 10 bits mostly as green. Such a video, which is rare, is the
+/// processor's on every Mac.
+fn spoils(decoder: &str, info: &Info) -> bool {
+    decoder == "videotoolbox" && info.codec == Codec::H264 && info.deep
+}
+
 /// [`decoder_for`], with what is remembered of decoders' failures given (the app's own, or a
 /// test's).
 fn decoder_for_in(
@@ -611,7 +620,7 @@ fn decoder_for_in(
         Some(MACHINE) => linux_decoder::for_video(info.codec, DecoderKind::size_of(info), still),
         other => other,
     };
-    let Some(decoder) = hardware else { return (None, None) };
+    let Some(decoder) = hardware.filter(|decoder| !spoils(decoder, info)) else { return (None, None) };
     if device_failed_before(devices, decoder) {
         return (None, Some(Refused::Device(decoder)));
     }
@@ -634,6 +643,13 @@ fn hwaccel_args_on(decoder: &str, device: Option<&str>) -> Vec<String> {
         args.extend(["-hwaccel_device".to_owned(), device.to_owned()]);
     }
     args
+}
+
+/// Whether pictures in this pixel format of FFmpeg's have more than 8 bits a colour: `yuv420p10le`,
+/// `yuv422p12le`, `p010le`; not `yuv420p` or `nv12`.
+fn more_than_8_bits(format: &str) -> bool {
+    let depth = format.trim_end_matches("le").trim_end_matches("be");
+    [9, 10, 12, 14, 16].iter().any(|bits| depth.ends_with(&format!("p{bits}")) || depth.ends_with(&format!("p0{bits}")))
 }
 
 /// How a video's pictures stand for colours, when they can go to the GPU as their own planes:
@@ -706,6 +722,7 @@ fn info_from(json: &serde_json::Value) -> Option<Info> {
     let sound_length = audio.and_then(|audio| stream_length(audio).or(duration));
     let colours = colours_of(video);
     let planar_420 = matches!(video["pix_fmt"].as_str(), Some("yuv420p" | "yuvj420p"));
+    let deep = video["pix_fmt"].as_str().is_some_and(more_than_8_bits);
     let codec = Codec::named(video["codec_name"].as_str().unwrap_or(""));
     (width > 0 && height > 0).then_some(Info {
         width,
@@ -717,6 +734,7 @@ fn info_from(json: &serde_json::Value) -> Option<Info> {
         sound,
         colours,
         planar_420,
+        deep,
         codec,
     })
 }
@@ -3480,6 +3498,33 @@ mod tests {
         .unwrap()
     }
 
+    /// H.264 of more than 8 bits isn't asked of a Mac's chip, which can spoil it and say nothing.
+    #[test]
+    fn a_macs_chip_is_not_asked_for_h264_it_can_spoil() {
+        let (devices, kinds) = (Mutex::new(DeviceFailures::new()), Mutex::new(Vec::new()));
+        let deep = Info { deep: true, ..large_h264() };
+        for still in [false, true] {
+            let decoder = |info: &Info, chip| decoder_for_in(Some(chip), info, still, (&devices, &kinds)).0;
+            assert_eq!(decoder(&large_h264(), "videotoolbox"), Some("videotoolbox"));
+            assert_eq!(decoder(&deep, "videotoolbox"), None);
+            assert_eq!(decoder(&Info { codec: Codec::Hevc, ..deep }, "videotoolbox"), Some("videotoolbox"));
+            assert_eq!(decoder(&deep, "d3d11va"), Some("d3d11va"));
+        }
+        for (format, more) in [
+            ("yuv420p", false),
+            ("yuvj420p", false),
+            ("nv12", false),
+            ("yuv422p", false),
+            ("rgba", false),
+            ("yuv420p10le", true),
+            ("yuv422p12be", true),
+            ("yuv444p10le", true),
+            ("p010le", true),
+        ] {
+            assert_eq!(more_than_8_bits(format), more, "{format}");
+        }
+    }
+
     #[test]
     fn picture_arguments_select_scaler() {
         let large = large_h264();
@@ -3789,6 +3834,7 @@ mod tests {
                 sound: true,
                 colours: None,
                 planar_420: false,
+                deep: false,
                 codec: Codec::Hevc
             }
         );
@@ -4482,6 +4528,7 @@ mod tests {
             sound: false,
             colours: None,
             planar_420: false,
+            deep: false,
             codec: Codec::named(codec),
         };
         let hd = DecoderKind::of("d3d11va", &info(1920, 1080, "h264"));
