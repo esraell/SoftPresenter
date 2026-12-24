@@ -1620,6 +1620,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A deck key, a loop or a playlist may ask for the same broken video again and again.
+    #[test]
+    fn a_broken_video_asked_for_many_times_is_read_once() {
+        let dir = folder("asked again");
+        let bad = old_file(&dir, "bad.mp4");
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // The first look waits, as on a drive that doesn't answer.
+        let (answer, answered) = channel::<()>();
+        let answered = std::sync::Mutex::new(answered);
+        let counted = Arc::clone(&reads);
+        let check = move |_: &Path, _: &AtomicBool| {
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                let _ = answered.lock().expect("the answer").recv();
+            }
+            cant(no_decoder())
+        };
+        let run = Run::new(tools(check, 9.0), None);
+        let ask = || run.asks.send(Ask::Now(bad.clone())).expect("asked");
+        for _ in 0..50 {
+            ask();
+        }
+        assert!(run.all(QUIET).is_empty(), "nothing is known of it yet");
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "one look waits for the drive");
+        answer.send(()).expect("the drive answers");
+        assert_eq!(told(&run.all(QUIET)).len(), 1);
+        for _ in 0..50 {
+            ask();
+        }
+        assert!(told(&run.all(QUIET)).is_empty(), "told of once");
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "the same file isn't read again");
+        // Another file under its name is.
+        std::fs::write(&bad, "another one").expect("a file");
+        ask();
+        run.all(QUIET);
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+        run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_file_still_being_copied_is_not_told_of_and_a_damaged_one_is() {
         let dir = folder("copied");
