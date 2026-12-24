@@ -2720,7 +2720,10 @@ impl crate::App {
 #[derive(Default)]
 pub struct View {
     pub on: bool,
+    /// The port as its field has it, somebody's typing and all.
     pub port: String,
+    /// The port last written into the field: written again only once it is another.
+    port_taken: Option<u16>,
     pub address: Option<String>,
     /// The address as figures, when the one above is by name.
     pub address_ip: Option<String>,
@@ -2766,17 +2769,18 @@ impl View {
     /// so the window is to be drawn again.
     fn take_in(&mut self, now: Now) -> bool {
         let address_ip = now.address_ip.filter(|ip| now.address.as_ref() != Some(ip));
-        let changed = self.on != now.on
+        // The port is a field somebody may be typing in, or has emptied to type in: written only
+        // when the port itself is another, never because something else on the page changed.
+        let other_port = self.port_taken.replace(now.port) != Some(now.port);
+        if other_port {
+            self.port = now.port.to_string();
+        }
+        let changed = other_port
+            || self.on != now.on
             || self.pages != now.pages
             || self.devices != now.devices
             || self.wrong != now.wrong
-            || self.overlays != now.overlays;
-        // The port is a field somebody may be typing in: not written over because the network
-        // gave the computer another address, or a password was set.
-        if self.port.is_empty() || changed {
-            self.port = now.port.to_string();
-        }
-        let changed = changed
+            || self.overlays != now.overlays
             || self.address != now.address
             || self.address_ip != address_ip
             || self.fingerprint != now.fingerprint
@@ -2815,6 +2819,31 @@ pub enum Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A port being typed stays as it is while phones come and go, wrong passwords are tried and
+    /// the overlay pages change, also with the field emptied; another port in use is written.
+    #[test]
+    fn a_port_being_typed_is_written_over_only_by_another_port() {
+        let mut view = View::default();
+        let mut now = Now { port: 4316, ..Now::default() };
+        assert!(view.take_in(now.clone()));
+        assert_eq!(view.port, "4316");
+        for typed in ["43", ""] {
+            view.port = typed.to_owned();
+            now.on = !now.on;
+            assert!(view.take_in(now.clone()), "switched");
+            now.wrong += 1;
+            assert!(view.take_in(now.clone()), "a wrong password");
+            now.overlays.local = !now.overlays.local;
+            assert!(view.take_in(now.clone()), "the overlay pages");
+            assert!(!view.take_in(now.clone()), "nothing new");
+            assert_eq!(view.port, typed);
+        }
+        now.port = 4320;
+        assert!(view.take_in(now.clone()), "another port");
+        assert_eq!(view.port, "4320");
+        assert!(!view.take_in(now), "once");
+    }
 
     /// Settings › Remote Control is drawn again for each thing it shows that changes, once; an
     /// address that changes leaves a port being typed alone.
