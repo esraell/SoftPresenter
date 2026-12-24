@@ -13793,7 +13793,7 @@ impl App {
     /// songs deleted in the app (or a Bible page) and the app's own presentations. A deleted
     /// song isn't "already here": its file can be imported again.
     fn import_compares_with(&self) -> Vec<(usize, Arc<sp_model::Presentation>)> {
-        let removed = self.running.as_ref().map(|r| r.home_state.removed_songs.clone()).unwrap_or_default();
+        let removed: std::collections::HashSet<usize> = self.removed_songs().iter().copied().collect();
         self.show
             .presentations()
             .iter()

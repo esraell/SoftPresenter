@@ -653,26 +653,41 @@ pub struct IntoLibrary {
     /// The import made it, so it goes once nothing is left in it.
     pub made: bool,
     pub songs: Vec<String>,
+    /// Songs of the import it still lists that the app hasn't got any more: a try before to take the
+    /// import back was cut short. They leave it with the others, and never come back.
+    pub gone: Vec<String>,
 }
 
 impl Whole {
     /// The songs a report names that are in the library, with their libraries as they are now.
     pub fn of(report: &Report, songs: Vec<WholeSong>, state: &HomeState) -> Whole {
         let ids: HashMap<Uuid, Option<Uuid>> = report.songs.iter().map(|song| (song.id, song.library)).collect();
-        let mut libraries: Vec<IntoLibrary> = Vec::new();
+        let into: HashSet<Uuid> = report.songs.iter().filter_map(|song| song.library).collect();
+        let mut libraries: Vec<IntoLibrary> = state
+            .libraries
+            .iter()
+            .filter(|library| into.contains(&library.id))
+            .map(|library| IntoLibrary {
+                id: library.id,
+                name: library.name.clone(),
+                // Renamed since, it is the church's own.
+                made: report.made.iter().any(|(id, name)| *id == library.id && *name == library.name),
+                songs: Vec::new(),
+                gone: Vec::new(),
+            })
+            .collect();
+        let places: HashMap<Uuid, usize> = libraries.iter().enumerate().map(|(at, library)| (library.id, at)).collect();
         for song in &songs {
-            let into = ids.get(&song.was.id).copied().flatten();
-            let Some(library) = into.and_then(|id| state.libraries.iter().find(|have| have.id == id)) else { continue };
-            let Some(key) = state.song_keys.get(song.at) else { continue };
-            match libraries.iter_mut().find(|have| have.id == library.id) {
-                Some(have) => have.songs.push(key.clone()),
-                None => libraries.push(IntoLibrary {
-                    id: library.id,
-                    name: library.name.clone(),
-                    // Renamed since, it is the church's own.
-                    made: report.made.iter().any(|(id, name)| *id == library.id && *name == library.name),
-                    songs: vec![key.clone()],
-                }),
+            let into = ids.get(&song.was.id).copied().flatten().and_then(|id| places.get(&id));
+            let (Some(into), Some(key)) = (into, state.song_keys.get(song.at)) else { continue };
+            libraries[*into].songs.push(key.clone());
+        }
+        let has: HashSet<&str> = state.song_keys.iter().map(String::as_str).collect();
+        for song in &report.songs {
+            let Some(into) = song.library.and_then(|id| places.get(&id)) else { continue };
+            let key = song.id.to_string();
+            if !has.contains(key.as_str()) {
+                libraries[*into].gone.push(key);
             }
         }
         Whole { report: report.id, songs, libraries }
@@ -693,7 +708,7 @@ impl Whole {
     pub fn out_of_libraries(&self, state: &mut HomeState) {
         for into in &self.libraries {
             let Some(at) = state.libraries.iter().position(|have| have.id == into.id) else { continue };
-            let keys: HashSet<&String> = into.songs.iter().collect();
+            let keys: HashSet<&String> = into.songs.iter().chain(&into.gone).collect();
             state.libraries[at].songs.retain(|key| !keys.contains(key));
             if into.made && state.libraries[at].songs.is_empty() && state.libraries[at].name == into.name {
                 state.libraries.remove(at);
@@ -896,6 +911,7 @@ pub(crate) mod tests {
                 name: youth.name.clone(),
                 made: true,
                 songs: youth.songs.clone(),
+                gone: Vec::new(),
             }],
         };
         state.libraries = vec![youth];
@@ -970,6 +986,28 @@ pub(crate) mod tests {
         assert!(whole.forget(|at| at == 2, |key| key == gone));
         assert!(whole.songs.iter().all(|song| song.at != 2) && !whole.libraries[0].songs.contains(&gone));
         assert!(!whole.forget(|_| true, |_| true), "nothing is left of the step");
+    }
+
+    #[test]
+    fn songs_gone_in_a_try_cut_short_leave_the_library_the_import_made_too() {
+        let (_, mut state, whole) = library();
+        let id = state.libraries[0].id;
+        let came = |song: Uuid| Came { id: song, library: Some(id), ..Came::default() };
+        let lost = Uuid::new_v4();
+        let mut report = Report { made: vec![(id, "Youth".to_owned())], ..Report::default() };
+        report.songs = whole.songs.iter().map(|song| came(song.was.id)).chain([came(lost)]).collect();
+        state.libraries[0].songs.push(lost.to_string());
+        let mut empty = HomeState { libraries: state.libraries.clone(), ..HomeState::default() };
+        let again = Whole::of(&report, whole.songs.clone(), &state);
+        assert_eq!((again.libraries[0].songs.len(), &again.libraries[0].gone), (5, &vec![lost.to_string()]));
+        again.out_of_libraries(&mut state);
+        assert!(state.libraries.is_empty(), "nothing is left in it");
+        // Redo brings back the songs there are.
+        again.into_libraries(&mut state);
+        assert_eq!(state.libraries[0].songs, whole.libraries[0].songs);
+        // With every song gone, the library goes still.
+        Whole::of(&report, Vec::new(), &empty).out_of_libraries(&mut empty);
+        assert!(empty.libraries.is_empty());
     }
 
     #[test]

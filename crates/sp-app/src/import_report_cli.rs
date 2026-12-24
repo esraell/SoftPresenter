@@ -64,8 +64,24 @@ pub(crate) struct Gathered {
 /// the song and its file, by its id.
 type InLibrary = HashMap<Uuid, (usize, Arc<Presentation>, PathBuf)>;
 
-/// Looks up the report and through its songs: a song is as it came only while its file is byte for
-/// byte what the import wrote, and holds the song the app has. Reads the disk.
+/// Whether a song's file is byte for byte what the import wrote, by its `print`, and holds the song
+/// the app has: a newer version of the app may write that song in other bytes.
+fn as_it_came(file: &Path, was: &Presentation, print: &str) -> bool {
+    let as_written = sp_model::to_library_json(was);
+    // No more of it is read than the song may take.
+    let most = 2 * as_written.len() as u64 + 64 * 1024;
+    if !std::fs::metadata(file).is_ok_and(|meta| meta.len() <= most) {
+        return false;
+    }
+    let Ok(bytes) = std::fs::read(file) else { return false };
+    let holds_it = || {
+        let text = std::str::from_utf8(&bytes).ok()?;
+        sp_model::from_library_json(text).ok().map(|(song, _)| song == *was)
+    };
+    import_report::print_of(&bytes) == print && (bytes == as_written.as_bytes() || holds_it() == Some(true))
+}
+
+/// Looks up the report and through its songs: which are still [`as_it_came`]. Reads the disk.
 fn look(folder: &Path, which: Which, mut library: InLibrary) -> Result<Looked, String> {
     let (report, kept) = match which {
         Which::Number(number) => import_report::at(folder, number),
@@ -78,15 +94,11 @@ fn look(folder: &Path, which: Which, mut library: InLibrary) -> Result<Looked, S
     let (mut songs, mut changed) = (Vec::new(), HashSet::new());
     for came in &report.songs {
         let Some((at, was, file)) = library.remove(&came.id) else { continue };
-        // Read as the library's other files are: no more of it than the app has of the song.
-        let as_written = sp_model::to_library_json(&was);
-        let same = import_report::print_of(as_written.as_bytes()) == came.print
-            && std::fs::metadata(&file).is_ok_and(|meta| meta.len() == as_written.len() as u64)
-            && std::fs::read(&file).is_ok_and(|bytes| bytes == as_written.as_bytes());
+        let same = as_it_came(&file, &was, &came.print);
         if !same {
             changed.insert(at);
         }
-        songs.push(WholeSong { at, was, print: String::new() });
+        songs.push(WholeSong { at, was, print: if same { came.print.clone() } else { String::new() } });
     }
     Ok(Looked { report, songs, changed })
 }
@@ -155,7 +167,7 @@ impl crate::App {
     ) {
         let Gathered { before, came, songs, said, print, prints } = gathered;
         drop(print);
-        if came.is_empty() && brought.out.is_empty() && problems.is_empty() && !brought.failed {
+        if came.is_empty() && brought.out.is_empty() && problems.is_empty() && !brought.failed && !brought.stopped {
             return;
         }
         let used: HashSet<Uuid> = came.iter().filter_map(|song| song.library).collect();
@@ -377,6 +389,12 @@ impl crate::App {
             .map(|(at, why)| Stayed { id: songs[at].id, title: songs[at].title.clone(), why })
             .collect();
         if go.is_empty() {
+            // Its songs went in a try before, cut short: a library it made may still be there.
+            if stayed.is_empty()
+                && let Some(running) = self.running.as_mut()
+            {
+                whole.out_of_libraries(&mut running.home_state);
+            }
             return Err(import_report::nothing_back_words(stayed.len()));
         }
         let taken: Vec<Uuid> = go.iter().map(|at| songs[*at].id).collect();
@@ -477,6 +495,16 @@ mod tests {
         assert_eq!(looked.report.id, report.id);
         assert_eq!(looked.songs.iter().map(|song| song.at).collect::<Vec<_>>(), [0, 1, 2, 3], "not the one deleted");
         assert_eq!(looked.changed, HashSet::from([1, 2, 3]));
+        // As another version of the app wrote it, it is still the song that came, and goes by its print.
+        let otherwise = format!("{}\n", sp_model::to_library_json(&songs[0]));
+        tree.write("Songs/0.spsong", otherwise.as_bytes());
+        assert!(look(&folder, Which::Number(1), library.clone()).unwrap().changed.contains(&0), "not what it wrote");
+        let print = import_report::print_of(otherwise.as_bytes());
+        let written = print.clone();
+        import_report::change(&folder, report.id, move |report| report.songs[0].print = written.clone()).unwrap();
+        let looked = look(&folder, Which::Number(1), library.clone()).unwrap();
+        assert_eq!((looked.changed.contains(&0), &looked.songs[0].print), (false, &print));
+        assert!(looked.songs[1].print.is_empty(), "a changed song's file is no longer the import's");
         // Without a print, nothing is taken for untouched.
         import_report::change(&folder, report.id, |report| report.songs[0].print.clear()).unwrap();
         let looked = look(&folder, Which::Number(1), library.clone()).unwrap();

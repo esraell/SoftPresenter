@@ -968,6 +968,7 @@ mod tests {
                 name: "Youth".to_owned(),
                 made: true,
                 songs: keys,
+                gone: Vec::new(),
             }],
         };
         state.libraries.clear();
