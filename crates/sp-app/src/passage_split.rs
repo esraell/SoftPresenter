@@ -983,6 +983,31 @@ mod tests {
         assert!(live(&show).0.ends_with("8:11"), "{}", live(&show).0);
     }
 
+    /// The answer that everything fits is late for a passage cut for larger words: nobody who counts slides is
+    /// told of such an answer, and the passage is made whole all the same.
+    #[test]
+    fn a_passage_that_fits_the_new_template_is_whole_again_however_late_that_is_known() {
+        let (mut show, mut state) = page();
+        let slot = open_split(&mut show, &mut state, "Esther 8:9");
+        let nine = "\u{415}\u{441}\u{444}\u{438}\u{440}\u{44c} 8:9";
+        assert!(slides_of(&show, slot, nine) > 1, "cut as the template is");
+        let mut theme = Theme::builtin();
+        let at = theme.bible_template_index();
+        for style in &mut theme.templates[at].boxes {
+            style.size *= 0.3;
+        }
+        state.bible.splits.held_back = true;
+        state.bible.splits.set_theme(&Arc::new(theme));
+        let told = state.bible.splits.state();
+        for _ in 0..3 {
+            assert!(!arrive_now(&mut show, &mut state), "left as it is until its split is known");
+        }
+        assert!(arrive(&mut show, &mut state), "made again once it is");
+        assert_eq!(slides_of(&show, slot, nine), 1);
+        assert_eq!(state.bible.splits.state(), told, "an answer that splits nothing");
+        assert!(!arrive_now(&mut show, &mut state), "once");
+    }
+
     #[test]
     fn a_verse_of_several_slides_is_gone_to_at_its_first_and_back_into_its_last() {
         let (mut show, mut state) = page();
