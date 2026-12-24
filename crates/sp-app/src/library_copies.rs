@@ -312,10 +312,13 @@ impl LibraryCopies {
         self.waiting.iter().filter(|_| free).find(due)
     }
 
-    /// Which file is being copied is kept, once it has been found. Whether that is new.
+    /// Which file is being copied is kept, once it has been found: its drive is there then, however long the
+    /// copy is held. Whether that is new.
     fn note_file(&mut self) -> bool {
         let Some(copy) = &self.under_way else { return false };
         let (Some(at), Some(file)) = (self.place_of(copy), copy.watch.seen()) else { return false };
+        let drive = drive_of(&copy.from);
+        self.is_back(&drive);
         self.waiting[at].was_away = false;
         self.waiting[at].to_come.file.replace(file) != Some(file)
     }
@@ -352,6 +355,7 @@ impl LibraryCopies {
         self.silent.retain(|(silent, _)| silent != drive);
         for waits in self.waiting.iter_mut().filter(|waits| !waits.away.is_zero() && waits.from.starts_with(drive)) {
             (waits.away, waits.after) = (Duration::ZERO, None);
+            self.changed = true;
         }
     }
 
@@ -367,8 +371,8 @@ impl LibraryCopies {
         Some(copy)
     }
 
-    /// Has the copies wait while a video or a live input is on (`held`), or go on. How many wait, once that
-    /// has lasted for long and hasn't been said.
+    /// Has the copies wait while a video or a live input is on (`held`), or go on. How many wait (never
+    /// none), once that has lasted for long and hasn't been said.
     fn hold(&mut self, held: bool, now: Instant) -> Option<u64> {
         if let Some(copy) = &self.under_way {
             copy.watch.hold(held);
@@ -378,7 +382,8 @@ impl LibraryCopies {
             self.changed = true;
         }
         let long = self.held.is_some_and(|since| now.duration_since(since) >= LONG_HELD);
-        (long && self.held_notice.is_none()).then(|| self.waiting.iter().filter(|waits| waits.goes_on()).count() as u64)
+        let waiting = self.waiting.iter().filter(|waits| waits.goes_on()).count() as u64;
+        (long && self.held_notice.is_none() && waiting > 0).then_some(waiting)
     }
 
     /// When to look again.
@@ -947,6 +952,37 @@ mod tests {
         assert_eq!(copies.hold(true, now + LONG_HELD * 2), None, "once");
         assert_eq!(copies.hold(false, now + LONG_HELD * 2), None);
         assert_eq!(copies.shown().under_way, Some(id(1)), "it goes on by itself");
+    }
+
+    /// A drive that is back while a video is on: its copies are held, not put off, as soon as the file is
+    /// found; and before that nothing is said of them.
+    #[test]
+    fn copies_held_from_a_drive_that_is_back_count_as_waiting() {
+        let dir = crate::bundle::tests::TempDir::new("back");
+        let file = dir.0.join("a.mp4");
+        std::fs::write(&file, "a").unwrap();
+        let from = file.to_str().unwrap();
+        let mut copies = LibraryCopies::default();
+        let now = Instant::now();
+        copies.add(id(1), file.clone(), BY_ITSELF);
+        copies.put_off(0, false, now);
+        copying(&mut copies, 1, from, 7);
+        assert_eq!(copies.hold(true, now), None);
+        assert!(!copies.note_file(), "not found yet");
+        assert_eq!(copies.hold(true, now + LONG_HELD), None, "never that none wait");
+        // The copy finds its file, and waits before the first piece.
+        let watch = Arc::clone(&copies.under_way.as_ref().unwrap().watch);
+        let media = dir.0.join("Media");
+        std::thread::scope(|scope| {
+            let copy = scope.spawn(|| crate::bundle::copy_watched(&file, &media, None, &watch, 0, &|_| None));
+            while watch.seen().is_none() && !copy.is_finished() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let seen = (copies.note_file(), copies.shown().waiting, copies.hold(true, now + LONG_HELD));
+            watch.stop();
+            assert_eq!(copy.join().unwrap().map(|_| ()), Err(NotCopied::Stopped));
+            assert_eq!(seen, (true, vec![id(1)], Some(1)));
+        });
     }
 
     /// What is on a drive that is gone is tried less and less often, one file for them all; once one is
