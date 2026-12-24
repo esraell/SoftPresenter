@@ -1184,6 +1184,12 @@ mod tests {
             if *area == "format" {
                 continue;
             }
+            // A key given twice reads fine, and the later words show in the earlier's place.
+            let mut given = std::collections::HashSet::new();
+            let keys = text.lines().filter_map(|line| line.trim_start().strip_prefix('"')?.split_once("\":"));
+            for (key, _) in keys {
+                assert!(given.insert(key), "{code}/{area}.json: `{key}` is given twice");
+            }
             for (key, value) in map.iter().filter(|(key, _)| !key.starts_with('_')) {
                 assert!(key.starts_with(&format!("{area}.")), "{code}/{area}.json: `{key}` must start with `{area}.`");
                 assert!(value.is_string() || value.is_array(), "{code}/{area}.json: `{key}`");

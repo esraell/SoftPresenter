@@ -22,7 +22,7 @@ pub struct Loaded {
     pub song: Presentation,
     pub path: PathBuf,
     /// How its file was as it was read (`outside::stamp_of`), for a song of the library
-    /// ([`load_library`]), so the start doesn't ask the system about each file again. `None`
+    /// (`song_pack::SongFiles::songs`), so the start doesn't ask the system about each file again. `None`
     /// from [`load_songs`], whose song may be saved to another file than the one read.
     pub stamp: Option<crate::outside::Stamp>,
     /// Startup repaired references in the title or slide text, so the song needs saving.
@@ -98,14 +98,6 @@ pub fn unreadable_told(unreadable: &[Unreadable]) -> Option<String> {
     ))
 }
 
-/// Reads the library's own song files: the songs, and each file that couldn't be read, with
-/// why (never left out unsaid). A large library's files are read and taken apart by several
-/// threads at once ([`library_readers`]); what comes back is what reading them one after
-/// another gives, in the same order, with the same words.
-pub fn load_library(paths: &[PathBuf]) -> (Vec<Loaded>, Vec<Unreadable>) {
-    load_library_by(paths, library_readers(paths.len()))
-}
-
 /// A library of fewer files than twice this is read on the calling thread alone; a larger one by
 /// a thread for each this many files, up to [`library_readers`]' limit. A song file takes some
 /// 0.2 ms to read on a slow PC (9,894 in 1,967 ms), so each thread has at least some 13 ms of
@@ -120,15 +112,12 @@ fn library_readers(files: usize) -> usize {
     (files / FILES_PER_READER).clamp(1, most)
 }
 
-/// [`load_library`] by `readers` threads. The threads only read the files and take them apart;
-/// every word (why a file can't be read) is made here, on the calling thread, in the files'
-/// order, in the language set for this thread, as before.
-fn load_library_by(paths: &[PathBuf], readers: usize) -> (Vec<Loaded>, Vec<Unreadable>) {
-    read_by(paths, readers, |path| path, |path| read_song(path, true))
-}
-
-/// Every one of `files` through `read`, by several threads as [`load_library`] reads, where a
-/// file is more than its path (`song_pack`, which may have its text already).
+/// Reads the library's own song files, every one of `files` through `read`: the songs, and each
+/// file that couldn't be read, with why (never left out unsaid). A large library's files are read
+/// and taken apart by several threads at once ([`library_readers`]); what comes back is what
+/// reading them one after another gives, in the same order, with the same words. The threads only
+/// read the files and take them apart; every word (why a file can't be read) is made here, on the
+/// calling thread, in the files' order, in the language set for this thread.
 pub(crate) fn read_files<F: Sync, T: Send>(
     files: &[F],
     path: impl Fn(&F) -> &PathBuf,
@@ -137,6 +126,7 @@ pub(crate) fn read_files<F: Sync, T: Send>(
     read_by(files, library_readers(files.len()), path, read)
 }
 
+/// [`read_files`] by `readers` threads.
 fn read_by<F: Sync, T: Send>(
     files: &[F],
     readers: usize,
@@ -656,7 +646,13 @@ impl WrittenVersion {
         Self { imported, song: Arc::new(song) }
     }
 
-    pub fn replace(self, show: &mut sp_engine::Show, removed: &[usize]) -> Result<usize, WrittenBlocked> {
+    /// The place of the song imported, for this version to be put there: not over a song changed or
+    /// deleted since, nor one on screen.
+    pub fn place(
+        self,
+        show: &sp_engine::Show,
+        removed: &[usize],
+    ) -> Result<(usize, Arc<Presentation>), WrittenBlocked> {
         let index = show
             .presentations()
             .iter()
@@ -668,8 +664,7 @@ impl WrittenVersion {
         if show.live().is_some_and(|at| at.presentation == index) {
             return Err(WrittenBlocked::OnScreen(self));
         }
-        show.replace_presentation_following(index, self.song);
-        Ok(index)
+        Ok((index, self.song))
     }
 }
 
@@ -858,6 +853,7 @@ fn document_text(path: &Path) -> Result<String, String> {
     use std::time::{Duration, Instant};
     // A full path, so a file name starting with "-" can't be taken for an option.
     let full = path.canonicalize().map_err(|e| e.to_string())?;
+    crate::bringing::window_reads("a document's words read by another program");
     let mut child = Command::new("/usr/bin/textutil")
         .args(["-convert", "txt", "-encoding", "UTF-8", "-stdout"])
         .arg(&full)
@@ -906,10 +902,22 @@ pub fn read_song_file(path: &Path) -> Result<Presentation, String> {
     read_song(path, false).map(|loaded| loaded.song).map_err(|why| why.words())
 }
 
+/// Why [`read_song_on_a_thread`] couldn't: whether the system didn't give the file, the reason, and
+/// the file's stamp where it was read but is no song.
+type NotReadOnAThread = (bool, String, Option<crate::outside::Stamp>);
+
 /// Reads a song file on a thread, for the look at the library's folders (`outside::look`). With
 /// why it couldn't be read: whether the system didn't give the file, and the reason, for the log.
-pub fn read_song_on_a_thread(path: &Path) -> Result<Presentation, (bool, String)> {
-    read_song(path, false).map(|loaded| loaded.song).map_err(|why| (matches!(why, NotRead::System(_)), why.words()))
+///
+/// With it comes the file's stamp from before the read, holding what was read.
+pub fn read_song_on_a_thread(path: &Path) -> Result<(Presentation, Option<crate::outside::Stamp>), NotReadOnAThread> {
+    let ((text, stamp), ()) =
+        read_text(path, |_| ()).map_err(|why| (matches!(why, NotRead::System(_)), why.words(), None))?;
+    let stamp = stamp.map(|stamp| stamp.holding(text.as_bytes()));
+    match song_of(path, &text, stamp, false) {
+        Ok(loaded) => Ok((loaded.song, stamp)),
+        Err(why) => Err((false, why.words(), stamp)),
+    }
 }
 
 /// Why a song file couldn't be read, kept as what it is until it is said: a thread of the
@@ -947,6 +955,8 @@ pub(crate) fn read_text<L>(
     look: impl FnOnce(&std::fs::File) -> L,
 ) -> Result<((String, Option<crate::outside::Stamp>), L), NotRead> {
     let system = |e: std::io::Error| NotRead::System(e.to_string());
+    #[cfg(test)]
+    opened::count(path);
     let mut file = std::fs::File::open(path).map_err(system)?;
     let meta = file.metadata().map_err(system)?;
     if meta.len() > LARGEST_SONG_FILE * 4 {
@@ -955,7 +965,28 @@ pub(crate) fn read_text<L>(
     let looked = look(&file);
     let mut text = String::with_capacity(meta.len() as usize);
     std::io::Read::read_to_string(&mut file, &mut text).map_err(system)?;
-    Ok(((text, crate::outside::stamp_of(&meta)), looked))
+    let stamp = crate::outside::stamp_of(&meta).map(|stamp| stamp.just_read(text.as_bytes()));
+    Ok(((text, stamp), looked))
+}
+
+/// How many times [`read_text`] has opened files of each folder, on whichever thread.
+#[cfg(test)]
+pub(crate) mod opened {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{LazyLock, Mutex, PoisonError};
+
+    static OPENED: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(Mutex::default);
+
+    pub fn count(path: &Path) {
+        let folder = path.parent().unwrap_or(path).to_path_buf();
+        *OPENED.lock().unwrap_or_else(PoisonError::into_inner).entry(folder).or_default() += 1;
+    }
+
+    /// Since it was last asked.
+    pub fn take(folder: &Path) -> usize {
+        OPENED.lock().unwrap_or_else(PoisonError::into_inner).remove(folder).unwrap_or_default()
+    }
 }
 
 /// The song a file's text holds.
@@ -1100,12 +1131,12 @@ fn load_one(path: &Path, songs: &mut Vec<Loaded>, problems: &mut Vec<String>) {
     let path = if !is_song_file(path) && edited.is_file() { edited.as_path() } else { path };
     // Another program's file is tidied as an import tidies it.
     let read = if is_song_file(path) {
-        read_song_file(path)
+        read_song(path, false).map(|loaded| (loaded.song, loaded.stamp)).map_err(|why| why.words())
     } else {
-        import_file(path).map(|song| sp_model::tidy_song(&song, sp_model::TidyOptions::default()).song)
+        import_file(path).map(|song| (sp_model::tidy_song(&song, sp_model::TidyOptions::default()).song, None))
     };
-    let song = match read {
-        Ok(song) => song,
+    let (song, stamp) = match read {
+        Ok(read) => read,
         Err(reason) => return problems.push(format!("{}: {reason}", path.display())),
     };
     if !is_song_file(path) && song.slide_count() == 0 {
@@ -1115,15 +1146,24 @@ fn load_one(path: &Path, songs: &mut Vec<Loaded>, problems: &mut Vec<String>) {
             &[("file", &path.display().to_string())],
         ));
     }
-    songs.push(Loaded { song, path: path.to_owned(), stamp: None, repaired_lyrics: false });
+    songs.push(Loaded { song, path: path.to_owned(), stamp, repaired_lyrics: false });
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 
     /// A library song file that can't be read is never left out: it comes back with its title
     /// and id (from its text when that is JSON, as a newer version's is, else from its file's
     /// name) and why, and the readable ones are read as before.
+    /// The library's own song files, each opened, by as many threads as a library that big gets.
+    pub fn load_library(paths: &[PathBuf]) -> (Vec<Loaded>, Vec<Unreadable>) {
+        load_library_by(paths, library_readers(paths.len()))
+    }
+
+    fn load_library_by(paths: &[PathBuf], readers: usize) -> (Vec<Loaded>, Vec<Unreadable>) {
+        read_by(paths, readers, |path| path, |path| read_song(path, true))
+    }
+
     #[test]
     fn a_library_song_that_cant_be_read_is_kept_with_its_title_id_and_why() {
         use super::*;
@@ -1336,7 +1376,9 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         let versions = notices.take_written_versions(batch);
         assert_eq!(versions.len(), 1);
-        assert_eq!(versions.into_iter().next().unwrap().replace(&mut show, &[]).unwrap(), 0);
+        let (at, written) = versions.into_iter().next().unwrap().place(&show, &[]).unwrap();
+        assert_eq!(at, 0);
+        show.put_presentation(at, written);
         assert!(notices.answer(notice_id, crate::notices::AS_WRITTEN).is_none());
         let [song] = show.presentations() else { panic!("exactly one song") };
         assert_eq!(song.id, id);
@@ -1982,7 +2024,7 @@ mod tests {
             );
             assert_eq!(unreadable_by_several, unreadable, "{readers} threads");
         }
-        assert_eq!(load_library(&paths).0.len(), songs.len(), "load_library itself, by as many as it chooses");
+        assert_eq!(load_library(&paths).0.len(), songs.len(), "by as many as a library that big gets");
     }
 
     /// The stamps the start takes from the library's reads (`Loaded::stamp`) are the ones it
@@ -1992,7 +2034,7 @@ mod tests {
     /// one. Nothing touches the files between the reads and the second look.
     #[test]
     fn the_stamps_taken_with_the_reads_are_the_ones_a_second_look_takes() {
-        use crate::outside::{Stamps, stamp};
+        use crate::outside::{Stamps, same, stamp};
         let dir = TempDir::new("library-stamps");
         let paths = a_library_with_every_kind_of_file(&dir, 200);
         for readers in [1, 4] {
@@ -2003,7 +2045,7 @@ mod tests {
             for loaded in &songs {
                 let again = stamp(&song_file_for(&loaded.path));
                 assert!(again.is_some(), "{} has a stamp", loaded.path.display());
-                assert_eq!(loaded.stamp, again, "{}, {readers} readers", loaded.path.display());
+                assert!(same(loaded.stamp, again), "{}, {readers} readers", loaded.path.display());
                 taken.note_as(&loaded.path, loaded.stamp);
                 looked.note(&song_file_for(&loaded.path));
             }

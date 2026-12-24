@@ -140,7 +140,7 @@ impl App {
         let mut places = self.outside_places();
         // One gone that the app has written again since (Keep mine) can go again.
         let stamps = &self.stamps;
-        self.outside.gone.retain(|path, then| stamps.last_seen(path) == *then);
+        self.outside.gone.retain(|path, then| outside::same(stamps.last_seen(path), *then));
         for change in gone {
             // (The file of a song deleted in the app went with it.)
             let known = places.songs.get(&change.path).is_some_and(|at| !self.song_removed(*at))
@@ -222,12 +222,13 @@ impl App {
     fn take_outside(&mut self, change: Change, places: &mut Places, waited: bool) -> Taken {
         if !self.stamps.still_differs(&change) {
             // As the app has it again (a disk back, a file put back): nothing to ask of it.
-            if self.stamps.last_seen(&change.path) == change.found {
+            if outside::same(self.stamps.last_seen(&change.path), change.found) {
                 self.settle_outside(&change.path, places);
             }
             return Taken::Settled;
         }
         self.outside.gone.remove(&change.path);
+        self.stamps.found_other(&change.path, change.found);
         let song = places.songs.get(&change.path).copied();
         let theme = places.themes.get(&change.path).copied();
         if song.is_some_and(|at| self.song_removed(at)) {

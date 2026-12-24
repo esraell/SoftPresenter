@@ -157,8 +157,8 @@ fn cases() -> Vec<(String, Drawn)> {
         }],
         ..HomeState::default()
     };
-    state.media_unavailable.insert(show.media()[0].id, crate::media::Unavailable::Missing);
-    state.media_unavailable.insert(show.media()[1].id, crate::media::Unavailable::Unreadable);
+    state.files.no_picture(&show.media()[0].path, crate::media::Unavailable::Missing);
+    state.files.no_picture(&show.media()[1].path, crate::media::Unavailable::Unreadable);
     case("Show view, media missing and a song that can't be read", home(&show, &mut state));
     // A media playlist's own view, with its line of keys: as it is, and while it plays.
     let mut playlist = crate::media::Playlist::new("Loop".to_owned());

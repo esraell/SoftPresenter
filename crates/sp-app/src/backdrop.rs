@@ -22,12 +22,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use sp_model::{ImageFit, Uuid};
 use sp_render::Picture;
 
 use crate::i18n::{t, tf};
+use crate::media::{SHORT_LOOK_EVERY, Unread};
+use crate::picture_reading::Wanted;
 
 /// The folder's name in the app's data folder.
 const FOLDER: &str = "Backdrop";
@@ -156,6 +159,7 @@ pub fn make_in(
     let file = format!("{id}.{ending}");
     // Copied under another name and then renamed, so a quit part way never leaves a copy that
     // is there but cut short.
+    crate::bringing::window_reads("a picture copied for the backdrop");
     let writing = folder.join(format!("{file}.tmp"));
     let copied = std::fs::copy(source, &writing).and_then(|_| std::fs::rename(&writing, folder.join(&file)));
     if let Err(e) = copied {
@@ -211,40 +215,58 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 /// second to decode. One reading at a time is waited for; a backdrop changed meanwhile lets go
 /// of the one before by its id.
 pub struct Reader {
-    done_tx: Sender<(Uuid, Result<Read, String>)>,
-    done_rx: Receiver<(Uuid, Result<Read, String>)>,
+    done_tx: Sender<(Uuid, Result<Read, Unread>)>,
+    done_rx: Receiver<(Uuid, Result<Read, Unread>)>,
     wake: Wake,
-    /// The backdrop being read, by its id.
-    reading: Option<Uuid>,
+    /// The backdrop being read, by its id; another set, or none, gives its reading up.
+    reading: Option<(Uuid, Wanted)>,
     /// The backdrop read, or that couldn't be (its copy is gone, or isn't a picture).
     read: Option<(Uuid, Option<Read>)>,
+    /// When to read it again: this computer hadn't the memory for it just then.
+    again: Option<Instant>,
 }
 
 impl Reader {
     /// `wake` is called on the reader's thread each time a reading is done.
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Reader {
         let (done_tx, done_rx) = channel();
-        Reader { done_tx, done_rx, wake: Arc::new(wake), reading: None, read: None }
+        Reader { done_tx, done_rx, wake: Arc::new(wake), reading: None, read: None, again: None }
     }
 
     /// Says which backdrop is set now (or none), with where its copy is: one not read yet is
     /// read, and what was read of another is let go.
     pub fn want(&mut self, backdrop: Option<(Uuid, Option<PathBuf>)>) {
+        if let Some((_, wanted)) =
+            self.reading.take_if(|(reading, _)| backdrop.as_ref().is_none_or(|(id, _)| id != reading))
+        {
+            wanted.let_go();
+        }
         let Some((id, path)) = backdrop else {
-            (self.reading, self.read) = (None, None);
+            (self.reading, self.read, self.again) = (None, None, None);
             return;
         };
-        if self.reading == Some(id) || self.read.as_ref().is_some_and(|(have, _)| *have == id) {
+        let again = self.again.is_some_and(|at| at <= Instant::now());
+        if self.reading.is_some() || !again && self.read.as_ref().is_some_and(|(have, _)| *have == id) {
             return;
         }
-        self.read = None;
-        self.reading = Some(id);
+        // (Tried again, its card goes on saying it is missing until it has been read.)
+        if self.read.as_ref().is_some_and(|(have, _)| *have != id) {
+            self.read = None;
+        }
+        self.again = None;
+        let wanted = Wanted::default();
+        self.reading = Some((id, wanted.clone()));
         let (tx, wake) = (self.done_tx.clone(), self.wake.clone());
         let work = move || {
             let read = match &path {
-                Some(path) => crate::media::load_picture(path),
-                None => Err("no place to keep it on this computer".to_owned()),
+                Some(path) => crate::media::read_for_screens(path, &wanted),
+                None => Err("no place to keep it on this computer".to_owned().into()),
             };
+            // Given up: nobody is told. Undo brings a backdrop back with the id it had, so its next
+            // reading would take this for its own answer.
+            if !wanted.still() {
+                return;
+            }
             let read = read.map(|full| Read { small: full.shrunk(SMALL_SIDE), full });
             if tx.send((id, read)).is_ok() {
                 wake();
@@ -257,24 +279,37 @@ impl Reader {
     }
 
     /// Takes in what the reader has read. True when the backdrop set now was read, or couldn't
-    /// be (said in the log, once: it is not read again until another is set).
+    /// be (said in the log, once: it is not read again until another is set, unless this computer
+    /// only hadn't the memory for it then).
     pub fn take(&mut self) -> bool {
         let mut changed = false;
         while let Ok((id, read)) = self.done_rx.try_recv() {
-            if self.reading != Some(id) {
+            if self.reading.as_ref().is_none_or(|(reading, _)| *reading != id) {
                 continue;
             }
             self.reading = None;
             if let Err(why) = &read {
-                crate::applog::event(
-                    "backdrop",
-                    &format!("The backdrop's picture is missing or can't be read, so the screens are black: {why}"),
-                );
+                self.again = why.passing.then(|| Instant::now() + SHORT_LOOK_EVERY);
+                // (Said once, not at each try.)
+                if self.read.is_none() {
+                    crate::applog::event(
+                        "backdrop",
+                        &format!(
+                            "The backdrop's picture is missing or can't be read, so the screens are black: {}",
+                            why.said
+                        ),
+                    );
+                }
             }
             self.read = Some((id, read.ok()));
             changed = true;
         }
         changed
+    }
+
+    /// When it is to be read again, if this computer hadn't the memory for it.
+    pub fn again(&self) -> Option<Instant> {
+        self.again
     }
 
     /// The backdrop's picture, once it is read.
@@ -313,19 +348,24 @@ pub fn texture(ctx: &egui::Context, state: &mut crate::home::HomeState) -> Optio
     if state.backdrop_texture.as_ref().is_none_or(|(of, _)| *of != id) {
         state.backdrop_texture = None;
         let (_, small) = state.backdrop_small.as_ref().filter(|(of, _)| *of == id)?;
-        let size = [small.width() as usize, small.height() as usize];
-        // The reader's pixels have straight alpha, with red or blue first.
-        let mut pixels = small.pixels().to_vec();
-        if small.blue_first() {
-            for pixel in pixels.as_chunks_mut::<4>().0 {
-                pixel.swap(0, 2);
-            }
-        }
-        let image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
+        let image = color_image(small);
         state.backdrop_texture = Some((id, ctx.load_texture("backdrop", image, egui::TextureOptions::LINEAR)));
     }
     let (_, texture) = state.backdrop_texture.as_ref()?;
     Some((texture.id(), texture.resolution_vec2()))
+}
+
+/// A picture as one the window can draw.
+pub(crate) fn color_image(picture: &Picture) -> egui::ColorImage {
+    let size = [picture.width() as usize, picture.height() as usize];
+    // The reader's pixels have straight alpha, with red or blue first.
+    let mut pixels = picture.pixels().to_vec();
+    if picture.blue_first() {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+    }
+    egui::ColorImage::from_rgba_unmultiplied(size, &pixels)
 }
 
 /// The part of a picture `size` across that fills a place of `place`'s shape, cut evenly at
@@ -364,6 +404,27 @@ struct SetAsked {
     keep: Option<bool>,
 }
 
+/// How a new backdrop was asked for: its Size and Always Stays Up, where they were said (else
+/// those of the one before).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Asked {
+    fit: Option<ImageFit>,
+    keep: Option<bool>,
+}
+
+/// The backdrop as `sp backdrop` gives it to scripts.
+fn json(backdrop: Option<&Backdrop>, missing: bool) -> serde_json::Value {
+    match backdrop {
+        Some(backdrop) => serde_json::json!({
+            "name": backdrop.bare_name(),
+            "size": if backdrop.drawn_fit() == ImageFit::Fit { "fit" } else { "fill" },
+            "keep": backdrop.keep,
+            "missing": missing,
+        }),
+        None => serde_json::Value::Null,
+    }
+}
+
 /// Reads the words after `backdrop set`: `<file or media name> [--fit|--fill] [--keep|--no-keep]`.
 fn set_asked(words: &[String]) -> Result<SetAsked, String> {
     let mut asked = SetAsked { picture: String::new(), fit: None, keep: None };
@@ -387,33 +448,73 @@ fn set_asked(words: &[String]) -> Result<SetAsked, String> {
 }
 
 impl crate::App {
-    /// Makes a picture file the backdrop: copied, kept, and a step Undo takes back. `name` is
-    /// what it is called and `item` the bin's item it is. Gives what to say.
-    pub(crate) fn set_backdrop(&mut self, source: &Path, name: &str, item: Option<Uuid>) -> Result<String, String> {
-        let folder = folder().ok_or_else(|| {
-            t("notices.backdrop.no_folder", "SoftPresenter has no folder to keep the backdrop\u{2019}s picture in.")
-                .to_owned()
-        })?;
+    /// Makes a picture file the backdrop once it has been copied, on a thread of its own: until
+    /// then the backdrop there is stays. `name` is what it is called and `item` the bin's item it
+    /// is; its Size and Always Stays Up are as asked, else those of the one before. What came of
+    /// it is the reply to the command, or else a notice when it can't be.
+    pub(crate) fn bring_backdrop(&mut self, source: &Path, name: &str, item: Option<Uuid>, asked: Asked) -> u64 {
+        let (source, name) = (source.to_owned(), name.to_owned());
+        let called =
+            if name.is_empty() { crate::images::source_file_name(&source).unwrap_or_default() } else { name.clone() };
+        let work = move || {
+            let folder = folder().ok_or_else(|| {
+                t("notices.backdrop.no_folder", "SoftPresenter has no folder to keep the backdrop\u{2019}s picture in.")
+                    .to_owned()
+            })?;
+            let made = make_in(&folder, &source, &name, item, None)?;
+            // A file that isn't a picture under its name is refused now, not found out by black
+            // screens.
+            if let Some(path) = made.path()
+                && let Err(why) = crate::images::measure(&path)
+            {
+                let _ = std::fs::remove_file(&path);
+                return Err(why);
+            }
+            Ok(made)
+        };
+        let by = self.history.by.clone();
+        let job = self.bringing.start(vec![called], work, move |app, job, made| {
+            // Its step for Undo is whoever's asked for it.
+            app.keep_removed();
+            app.history.by = by;
+            let set = made.and_then(|made| app.set_backdrop(job, made, asked));
+            app.keep_removed();
+            app.history.by = crate::By::Computer;
+            if let Some(running) = app.running.as_mut() {
+                running.home_window.request_redraw();
+            }
+            app.answer_brought(job, set);
+        });
+        self.backdrop_coming = Some(job);
+        job
+    }
+
+    /// Makes a picture just copied (`job`) the backdrop, kept, a step Undo takes back. One asked
+    /// for before another, or before the backdrop was taken away, comes too late: its copy goes.
+    fn set_backdrop(&mut self, job: u64, mut made: Backdrop, asked: Asked) -> Result<crate::control::Reply, String> {
+        if self.backdrop_coming != Some(job) || self.running.is_none() {
+            if let Some(path) = made.path() {
+                let _ = std::fs::remove_file(path);
+            }
+            return Err("The backdrop was changed again before that picture had been copied.".to_owned());
+        }
+        self.backdrop_coming = None;
         let Some(running) = self.running.as_mut() else { return Err("SoftPresenter is still starting.".to_owned()) };
         let state = &mut running.home_state;
-        let made = make_in(&folder, source, name, item, state.backdrop.as_ref())?;
-        // A file that isn't a picture under its name is refused now, not found out by black
-        // screens.
-        if let Some(path) = made.path()
-            && let Err(why) = crate::images::measure(&path)
-        {
-            let _ = std::fs::remove_file(&path);
-            return Err(why);
-        }
+        let was = state.backdrop.as_ref();
+        made.fit = asked.fit.or(was.map(Backdrop::drawn_fit)).unwrap_or(ImageFit::Fill);
+        made.keep = asked.keep.or(was.map(|was| was.keep)).unwrap_or(true);
         let said = set_words(&made.name);
+        let data = serde_json::json!({ "backdrop": json(Some(&made), false) });
         let was = state.backdrop.replace(made.clone());
         state.backdrop_missing = false;
         state.removed.push(crate::removed::Removed::Backdrop { was: was.map(Box::new), now: Some(Box::new(made)) });
-        Ok(said)
+        Ok(crate::control::Reply::with(said, data))
     }
 
     /// Takes the backdrop away (a step Undo takes back). False when there was none.
     pub(crate) fn remove_backdrop(&mut self) -> bool {
+        self.backdrop_coming = None;
         let Some(running) = self.running.as_mut() else { return false };
         let state = &mut running.home_state;
         let Some(was) = state.backdrop.take() else { return false };
@@ -425,13 +526,15 @@ impl crate::App {
     /// Carries out what the window asked of the backdrop.
     pub(crate) fn handle_backdrop_request(&mut self) {
         let Some(request) = self.running.as_mut().and_then(|r| r.home_state.backdrop_request.take()) else { return };
-        let set = match request {
+        match request {
             Request::Item(id) => {
                 let Some(item) = self.show.media().iter().find(|item| item.id == id).cloned() else { return };
                 // Its menu offers it for pictures only; asked for a video all the same, it says why.
-                self.set_backdrop(&item.path, &item.name, Some(item.id))
+                self.bring_backdrop(&item.path, &item.name, Some(item.id), Asked::default());
             }
-            Request::File(path) => self.set_backdrop(&path, "", None),
+            Request::File(path) => {
+                self.bring_backdrop(&path, "", None, Asked::default());
+            }
             Request::AskFile => {
                 let window = crate::dialogs::Files::new(
                     crate::dialogs::Choose::File,
@@ -439,17 +542,10 @@ impl crate::App {
                 )
                 .filter(t("notices.dialog.filter.pictures", "Pictures"), &crate::media::PICTURES);
                 self.ask(crate::dialogs::For::Backdrop, crate::dialogs::Window::Files(window));
-                return;
             }
             Request::Remove => {
                 self.remove_backdrop();
-                return;
             }
-        };
-        if let Err(why) = set
-            && let Some(running) = self.running.as_mut()
-        {
-            running.home_state.notices.trouble(why);
         }
     }
 
@@ -505,15 +601,6 @@ impl crate::App {
             return done;
         }
         use crate::control::Reply;
-        let json = |backdrop: Option<&Backdrop>, missing: bool| match backdrop {
-            Some(backdrop) => serde_json::json!({
-                "name": backdrop.bare_name(),
-                "size": if backdrop.drawn_fit() == ImageFit::Fit { "fit" } else { "fill" },
-                "keep": backdrop.keep,
-                "missing": missing,
-            }),
-            None => serde_json::Value::Null,
-        };
         match args.get(1).map(|word| word.to_lowercase()).as_deref() {
             None => {
                 let state = self.running.as_ref().map(|running| &running.home_state);
@@ -541,7 +628,8 @@ impl crate::App {
             }
             Some("set") => {
                 let asked = set_asked(args.get(2..).unwrap_or_default())?;
-                let said = if asked.picture.is_empty() {
+                let how = Asked { fit: asked.fit, keep: asked.keep };
+                let coming = if asked.picture.is_empty() {
                     // Only options: the backdrop there is, with another Size or Always Stays Up.
                     if asked.fit.is_none() && asked.keep.is_none() {
                         return Err("Which picture? Name a file, or a picture in the media bin.".to_owned());
@@ -552,7 +640,7 @@ impl crate::App {
                     None
                 } else if Path::new(&asked.picture).is_file() {
                     self.only_at_the_computer(crate::remote::policy::AtComputer::AddMedia)?;
-                    Some(self.set_backdrop(Path::new(&asked.picture), "", None)?)
+                    Some(self.bring_backdrop(Path::new(&asked.picture), "", None, how))
                 } else {
                     let at = crate::control::find_media(self.show.media(), &asked.picture)?;
                     let item = self.show.media()[at].clone();
@@ -562,8 +650,13 @@ impl crate::App {
                             item.name
                         ));
                     }
-                    Some(self.set_backdrop(&item.path, &item.name, Some(item.id))?)
+                    Some(self.bring_backdrop(&item.path, &item.name, Some(item.id), how))
                 };
+                // Copied while the window goes on: the reply waits for it.
+                if coming.is_some() {
+                    self.bringing.reply_due = coming.map(crate::bringing::Due::copy);
+                    return Ok(crate::bringing::being_copied());
+                }
                 let state = &mut self.running.as_mut().ok_or("SoftPresenter is still starting.")?.home_state;
                 let backdrop = state.backdrop.as_mut().ok_or("There is no backdrop.")?;
                 if let Some(fit) = asked.fit {
@@ -572,7 +665,7 @@ impl crate::App {
                 if let Some(keep) = asked.keep {
                     backdrop.keep = keep;
                 }
-                let said = said.unwrap_or_else(|| format!("Backdrop: {}", backdrop.bare_name()));
+                let said = format!("Backdrop: {}", backdrop.bare_name());
                 let data = serde_json::json!({ "backdrop": json(Some(&*backdrop), false) });
                 Ok(Reply::with(said, data))
             }
@@ -782,6 +875,51 @@ mod tests {
         // None set: what was read is let go.
         reader.want(None);
         assert!(reader.read(there).is_none() && !reader.missing(there));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A picture of one colour, large enough to wait for its turn however it is read.
+    fn large(folder: &Path) -> PathBuf {
+        const SIDE: u32 = 5100;
+        let pixels = SIDE * SIDE * 3;
+        let mut start = b"BM".to_vec();
+        start.extend((54 + pixels).to_le_bytes());
+        start.extend([0; 4]);
+        for number in [54, 40, SIDE, SIDE, 1 | (24 << 16), 0, pixels, 2835, 2835, 0, 0] {
+            start.extend(number.to_le_bytes());
+        }
+        let path = folder.join("Large.bmp");
+        std::fs::write(&path, start).expect("written");
+        let file = std::fs::OpenOptions::new().write(true).open(&path).expect("opened");
+        file.set_len(u64::from(54 + pixels)).expect("as long as it says");
+        path
+    }
+
+    /// Taken off while it is still being read, and brought back by Undo with the id it had: the
+    /// first reading, given up, isn't taken for the answer of the second.
+    #[test]
+    fn a_backdrop_brought_back_while_it_was_being_read_is_never_missing() {
+        use crate::picture_reading::{Bounds, turn};
+        let folder = temp("back");
+        let (id, path) = (Uuid::new_v4(), large(&folder));
+        let mut reader = Reader::new(|| {});
+        let held = turn(256 * 1024 * 1024, &Bounds { free: || None, ..Bounds::default() }).expect("given");
+        assert!(held.is_some());
+        let time_to_get_in_line = std::time::Duration::from_millis(200);
+        reader.want(Some((id, Some(path.clone()))));
+        std::thread::sleep(time_to_get_in_line);
+        reader.want(None);
+        reader.want(Some((id, Some(path))));
+        // The first has given up its place by now; the second still waits.
+        std::thread::sleep(time_to_get_in_line);
+        assert!(!reader.take() && !reader.missing(id), "the first's end is nobody's answer");
+        drop(held);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !reader.take() {
+            assert!(std::time::Instant::now() < until, "the reader never answered");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(reader.read(id).is_some() && !reader.missing(id));
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

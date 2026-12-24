@@ -75,6 +75,12 @@ pub fn sentence(path: &Path, error: &std::io::Error) -> String {
     tf("notices.open.failed", "{name} couldn't be opened: {error}", &[("name", &name), ("error", &error.to_string())])
 }
 
+/// The sentence for a file the app may not open, when the system's own words for it aren't at hand.
+pub fn not_permitted(name: &str) -> String {
+    let error = std::io::Error::from(std::io::ErrorKind::PermissionDenied).to_string();
+    tf("notices.open.failed", "{name} couldn't be opened: {error}", &[("name", name), ("error", &error)])
+}
+
 /// The sentence for a file in another program's folder that macOS wouldn't let the app open.
 pub fn in_another_apps_folder(name: &str) -> String {
     tf(

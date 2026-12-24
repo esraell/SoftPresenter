@@ -142,8 +142,9 @@ jobs:
           rustup toolchain install
           rustup target add x86_64-apple-darwin
       # FFmpeg's x86 assembly, for the Intel half: without it the Intel FFmpeg is the slow one.
-      - name: Install nasm
-        run: brew install nasm
+      # And pkg-config, with which FFmpeg finds dav1d.
+      - name: Install nasm and pkg-config
+        run: brew install nasm pkgconf
       # On its own, as macos-app.sh goes on without FFmpeg if this fails.
       - name: Build FFmpeg (LGPL, for both kinds of Mac)
         run: scripts/build-ffmpeg.sh

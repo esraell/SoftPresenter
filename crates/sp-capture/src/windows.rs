@@ -22,7 +22,7 @@ use windows::Win32::Media::MediaFoundation::{
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::core::{GUID, HRESULT, PWSTR};
 
-use crate::{Device, Format, How, Matrix, Picture, Pixels, Problem, Read, Source, Stopper, System};
+use crate::{Access, Device, Format, How, Matrix, Picture, Pixels, Problem, Read, Source, Stopper, System};
 
 mod media_foundation;
 use media_foundation::{
@@ -123,6 +123,27 @@ fn missing_words(library: &str) -> String {
 impl System for Windows {
     fn lacks(&self) -> Option<Problem> {
         media_foundation::missing().map(|_| Problem::NoMediaFoundation)
+    }
+
+    /// Windows says it only when a camera is opened: each is, until one opens, without asking it
+    /// for a picture.
+    fn access(&self, try_one: bool) -> Access {
+        if !try_one || !ready() {
+            return Access::Unknown;
+        }
+        let mut heard = Access::Unknown;
+        for device in self.devices() {
+            match source(&device.id) {
+                Ok(source) => {
+                    // SAFETY: the source was made just above and is used by nothing else.
+                    let _ = unsafe { source.Shutdown() };
+                    return Access::Allowed;
+                }
+                Err(error) if error.code() == E_ACCESSDENIED => heard = Access::Refused,
+                Err(_) => {}
+            }
+        }
+        heard
     }
 
     fn devices(&self) -> Vec<Device> {

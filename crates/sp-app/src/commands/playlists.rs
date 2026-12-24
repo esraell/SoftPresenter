@@ -1149,7 +1149,6 @@ fn carry_out(state: &mut HomeState, change: Change) -> Result<Reply, String> {
             Ok(reply)
         }
         Change::Fill { at, slot, item, .. } => {
-            let shown = state.services.current;
             let playlist = &state.services.list[at];
             let Some(Item::Placeholder { name: placeholder }) = playlist.items.get(slot).cloned() else {
                 let title = playlist.items.get(slot).map(|item| item.title().to_owned()).unwrap_or_default();
@@ -1160,13 +1159,9 @@ fn carry_out(state: &mut HomeState, change: Change) -> Result<Reply, String> {
             // A song it has elsewhere already goes in all the same (sung again), and the one
             // there stays where it is; the reply says where.
             let was = state.services.place_of(at, &item).filter(|was| *was != slot);
-            // In the playlist in front it becomes the open item, as a drop on it does; in
-            // another, the open item of the one in front stays.
-            if at == shown {
-                state.services.fill(slot, item);
-            } else {
-                state.services.fill_in(at, slot, item);
-            }
+            // The open item stays open, in the playlist in front too: only the operator opens
+            // another (a drop on a placeholder in the window does).
+            state.services.fill_in(at, slot, item);
             let filled = format!("Filled the placeholder {placeholder} in {name} with {title}");
             Ok(Reply::done(match was {
                 Some(was) => format!("{filled}; it is at place {} too.", was + 1),
@@ -1436,6 +1431,20 @@ mod tests {
             .map(|spec| spec.id)
             .collect();
         assert_eq!(ids, on, "each playlist row on plan and apply is tried here");
+    }
+
+    /// A placeholder filled by a command, from a phone say, leaves the operator's open item open:
+    /// Next goes on from there. The placeholder itself open stays open, filled.
+    #[test]
+    fn filling_a_placeholder_never_moves_the_open_item() {
+        for open in [1, 4] {
+            let mut bench = a_bench();
+            bench.state.services.chosen = Some(open);
+            let planned = plan_on(&bench, &parsed(&["playlist", "fill", "Sermon", "with", "Morning"])).expect("a plan");
+            assert!(apply_on(&mut bench, planned).is_ok_and(|reply| reply.ok));
+            assert_eq!(titles(&bench.state, 0)[4], "Morning");
+            assert_eq!(bench.state.services.chosen, Some(open));
+        }
     }
 
     /// A refusal is the command's own, found before anything is planned, and leaves all as it

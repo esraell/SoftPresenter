@@ -35,6 +35,12 @@ pub fn notice_words() -> &'static str {
     )
 }
 
+/// What the notice's Turn off is answered with. Nothing of what was sent: a report may go a minute
+/// after the notice came, answered or not, and one may be on its way at this moment.
+pub fn turned_off_words() -> &'static str {
+    t("reports.turned_off", "Anonymous reports are off.")
+}
+
 /// A change (on, off or a new number) couldn't be kept on disk: said in the notices, on the card in
 /// Settings and by `sp reports`.
 pub fn unsaved_words() -> &'static str {

@@ -183,35 +183,6 @@ impl App {
         }
     }
 
-    /// Puts a song changed by `object …` in its place as the Edit view puts its changes: it can
-    /// be undone, it is saved, its pictures are drawn again, an editor open on it shows it, and
-    /// a slide of it on screen changes there only with Live Edit on. True when the screens show
-    /// the change now.
-    pub(crate) fn put_song_as_edited(&mut self, at: usize, song: sp_model::Presentation) -> bool {
-        let ids: Vec<Uuid> = song.slides().map(|(_, slide)| slide.id).collect();
-        self.remember_for_undo(at);
-        self.note_song_step();
-        let live_edit = self.running.as_ref().is_some_and(|running| running.home_state.live_edit);
-        let changes = self.show.edit_presentation(at, Arc::new(song), live_edit);
-        if !self.unsaved.contains(&at) {
-            self.unsaved.push(at);
-        }
-        self.save_unsaved();
-        if let Some(running) = self.running.as_mut() {
-            for id in ids {
-                running.thumbs.forget(id);
-            }
-            if let Some(open) = running.home_state.editing.take_if(|open| open.at.presentation == at) {
-                running.home_state.editing = EditDraft::of(&self.show, open.at).map(|draft| draft.going_on(&open));
-            }
-            running.home_window.request_redraw();
-        }
-        if changes.slides {
-            self.refresh_output();
-        }
-        changes.slides
-    }
-
     /// The template of a theme that `theme` and `template` name ([`template_draft`]).
     pub(crate) fn template_draft(&self, theme: &str, template: &str) -> Result<(usize, usize, EditDraft), String> {
         template_draft(&self.themes, theme, template)

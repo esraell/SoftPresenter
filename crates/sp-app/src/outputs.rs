@@ -13,6 +13,11 @@
 //! one before, events in a bounded line), so nothing the app's thread does waits for a network, a
 //! folder or a store of secrets.
 //!
+//! **Where they run.** `outputs.json` lies in the library's folder, which may be synced to other
+//! computers, and a laptop where the slides are prepared mustn't send them to the church's desks
+//! and webhooks. So an output runs only at a computer where it was added or resumed
+//! (`gear::here`), and is paused at any other.
+//!
 //! **Who sets them up** (`commands.rs`, the remote page's `policy` and the assistant's
 //! `mcp::policy`): a files output names a folder on this computer, so it is set up at the computer
 //! only; OSC and webhooks at the computer or from a page signed in with the password (the admin:
@@ -32,11 +37,13 @@ mod webhook;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::Value;
 
 use crate::control::Reply;
+use crate::gear::here::{self, Running, Saver};
+use crate::whole_file::What;
 pub use commands::{Planned, page_targets, refuse_page_target_here_within};
 use config::OutputConfig;
 pub use config::{Kind, kind_of_id};
@@ -278,6 +285,11 @@ pub struct Outputs {
     runners: Vec<Runner>,
     hub: Arc<Hub>,
     saver: Saver,
+    /// The settings file, if it was there and couldn't be read: for the notices, once.
+    pub unread: Option<crate::whole_file::Unread>,
+    /// Outputs are set up with this library, and none was ever switched on or off at this
+    /// computer: for the notices, once.
+    pub elsewhere: bool,
     /// Where webhooks' secrets are kept: the system's store, or a test copy's own.
     secrets: crate::secrets::Store,
     /// Stopped for the quit: nothing starts again.
@@ -315,13 +327,27 @@ pub struct State {
 }
 
 impl Outputs {
-    /// Starts the outputs saved in the data folder `folder` (each unless paused); what their
+    /// Starts the outputs saved in the data folder `folder` that run at this computer; what their
     /// threads have to tell the app's thread wakes it through `wake`.
     pub fn start(folder: PathBuf, wake: impl Fn() + Send + Sync + 'static) -> Outputs {
-        let loaded = config::load(&folder);
+        Outputs::start_at(folder, wake, crate::mcp::this_computer())
+    }
+
+    /// [`Outputs::start`], at the computer named.
+    fn start_at(folder: PathBuf, wake: impl Fn() + Send + Sync + 'static, computer: Option<String>) -> Outputs {
+        let mut loaded = config::load(&folder);
+        let settings = config::path_in(&folder);
+        let here: Option<Running> = here::load(&settings, computer.as_deref());
+        let elsewhere = here.is_none() && !loaded.outputs.is_empty();
+        let here = here.unwrap_or_default();
+        for output in &mut loaded.outputs {
+            output.paused = !here.has(&output.id);
+        }
         let hub = Arc::new(Hub::new(Box::new(wake)));
         let mut outputs = Outputs {
-            saver: Saver::new(folder),
+            saver: Saver::new(settings, What::Outputs, computer, config::write),
+            unread: loaded.unread,
+            elsewhere,
             configs: loaded.outputs,
             runners: Vec::new(),
             hub,
@@ -334,6 +360,8 @@ impl Outputs {
         };
         if loaded.left_out {
             outputs.save();
+        } else if elsewhere {
+            outputs.save_running();
         }
         outputs.sync();
         outputs
@@ -435,13 +463,30 @@ impl Outputs {
     }
 
     fn save(&self) {
-        self.saver.save(config::to_bytes(&self.configs));
+        self.saver.save(Some(config::to_bytes(&self.configs)), self.running());
+    }
+
+    /// Only which run here: the settings, which other computers may share, aren't written again.
+    fn save_running(&self) {
+        self.saver.save(None, self.running());
+    }
+
+    /// The outputs that run at this computer.
+    fn running(&self) -> Running {
+        Running { on: self.configs.iter().filter(|output| !output.paused).map(|output| output.id.clone()).collect() }
     }
 
     /// The outputs were changed by a command: saved, and their threads started, stopped or
     /// started again to match.
     fn changed(&mut self) {
         self.save();
+        self.sync();
+    }
+
+    /// One was paused or resumed: kept for this computer, and its thread stopped or started to
+    /// match.
+    fn switched(&mut self) {
+        self.save_running();
         self.sync();
     }
 
@@ -613,67 +658,6 @@ impl crate::App {
     }
 }
 
-/// Writes the settings on a thread of its own, as the sources' are: the latest asked for, after
-/// the one being written.
-struct Saver {
-    folder: PathBuf,
-    shared: Arc<(Mutex<Pending>, Condvar)>,
-}
-
-#[derive(Default)]
-struct Pending {
-    bytes: Option<Vec<u8>>,
-    writing: bool,
-}
-
-impl Saver {
-    fn new(folder: PathBuf) -> Saver {
-        Saver { folder, shared: Arc::new((Mutex::new(Pending::default()), Condvar::new())) }
-    }
-
-    fn save(&self, bytes: Vec<u8>) {
-        let (lock, _) = &*self.shared;
-        let mut pending = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        pending.bytes = Some(bytes);
-        if pending.writing {
-            return;
-        }
-        pending.writing = true;
-        let (shared, folder) = (self.shared.clone(), self.folder.clone());
-        let started = std::thread::Builder::new().name("outputs save".to_owned()).spawn(move || {
-            let (lock, done) = &*shared;
-            loop {
-                let bytes = {
-                    let mut pending = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                    match pending.bytes.take() {
-                        Some(bytes) => bytes,
-                        None => {
-                            pending.writing = false;
-                            done.notify_all();
-                            return;
-                        }
-                    }
-                };
-                if let Err(e) = config::write(&folder, &bytes) {
-                    crate::applog::event("outputs", &format!("{} couldn't be saved: {}", config::FILE_NAME, e.kind()));
-                }
-            }
-        });
-        if let Err(e) = started {
-            pending.writing = false;
-            crate::applog::event("outputs", &format!("{} couldn't be saved: {}", config::FILE_NAME, e.kind()));
-        }
-    }
-
-    fn wait(&self) {
-        let (lock, done) = &*self.shared;
-        let mut pending = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        while pending.writing {
-            pending = done.wait(pending).unwrap_or_else(PoisonError::into_inner);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -771,6 +755,51 @@ mod tests {
         assert!(feed.listening());
         outputs.stop();
         assert!(!feed.listening(), "stopped at quit");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The library synced to another computer: its outputs send nothing there until one is
+    /// resumed there, and what is switched there changes nothing at the first.
+    #[test]
+    fn an_output_runs_only_at_a_computer_it_was_switched_on_at() {
+        let folder = std::env::temp_dir().join(format!("sp-outputs-per-computer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let at = |computer: Option<&str>| Outputs::start_at(folder.clone(), || {}, computer.map(str::to_owned));
+        let run = |outputs: &mut Outputs, line: &str| {
+            let words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+            let reply = outputs.command(&words, Asked::Computer);
+            assert!(reply.ok, "{line}: {}", reply.text);
+        };
+        let mut church = at(Some("church"));
+        run(&mut church, "add osc 127.0.0.1:9 --rate 5");
+        assert!(church.feed().listening());
+        church.stop();
+        for told in [true, false] {
+            let mut office = at(Some("office"));
+            assert!(!office.feed().listening(), "never switched on there");
+            assert_eq!(office.elsewhere, told, "said once");
+            office.stop();
+        }
+        let mut office = at(Some("office"));
+        run(&mut office, "set osc-1 rate=9");
+        assert!(!office.feed().listening(), "a change made there doesn't switch it on");
+        run(&mut office, "resume osc-1");
+        assert!(office.feed().listening());
+        run(&mut office, "pause osc-1");
+        office.stop();
+        let shared = std::fs::read_to_string(config::path_in(&folder)).expect("saved");
+        assert!(!shared.contains("paused"), "not for every computer: {shared}");
+        let mut church = at(Some("church"));
+        assert!(church.feed().listening() && !church.elsewhere, "still on at the first");
+        assert_eq!(church.configs[0].rate, Some(9), "with the change");
+        church.stop();
+        // A computer that can't be told from others: on until it quits.
+        let mut unknown = at(None);
+        run(&mut unknown, "resume osc-1");
+        assert!(unknown.feed().listening());
+        unknown.stop();
+        assert!(!at(None).feed().listening());
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

@@ -335,6 +335,9 @@ impl Docs {
         match kind {
             DocKind::Theme => {
                 if let Some(doc) = self.themes.get(&hash) {
+                    // Sent again, it is in use again: among the last to be let go.
+                    self.order.retain(|held| *held != hash);
+                    self.order.push(hash);
                     return Ok(doc.skipped);
                 }
                 let doc = read_theme(json).map_err(|err| format!("Room theme {hash}: {err}"))?;
@@ -351,6 +354,11 @@ impl Docs {
                 Ok(skipped)
             }
         }
+    }
+
+    /// Whether a document is held.
+    pub fn has(&self, hash: &str) -> bool {
+        self.themes.contains_key(hash)
     }
 
     /// How many documents are held.

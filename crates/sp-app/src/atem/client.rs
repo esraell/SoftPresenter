@@ -132,7 +132,7 @@ impl Drop for Client {
     fn drop(&mut self) {
         self.quit.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            crate::gear::let_end(thread);
         }
     }
 }
@@ -316,5 +316,31 @@ impl Worker {
         for event in changed {
             let _ = self.events.send(event);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Letting go of the switcher never waits for its thread to be done with something slow.
+    #[test]
+    fn a_thread_that_is_slow_to_end_is_not_waited_for() {
+        let (let_go, busy) = std::sync::mpsc::channel::<()>();
+        let quit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let client = Client {
+            to: std::sync::mpsc::channel().0,
+            known: Arc::default(),
+            events: std::sync::mpsc::channel().1,
+            quit: quit.clone(),
+            thread: Some(std::thread::spawn(move || {
+                let _ = busy.recv_timeout(Duration::from_secs(5));
+            })),
+        };
+        let asked = Instant::now();
+        drop(client);
+        assert!(asked.elapsed() < Duration::from_secs(1), "waited {:?}", asked.elapsed());
+        assert!(quit.load(std::sync::atomic::Ordering::Relaxed), "it is told to end");
+        let _ = let_go.send(());
     }
 }

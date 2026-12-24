@@ -34,6 +34,12 @@ should send a comment line (`: keep-alive`) every 15 to 30 s.
 message is a document in the source's format. A quiet connection is pinged every 20 s, and one
 that says nothing for 45 s is opened again.
 
+A value with `stale=` stays fresh while its stream is open, even when nothing new comes. After a
+drop it does so again once anything is heard on the new connection (an event, a comment, a
+message, a ping's answer): a server that only takes connections and closes them keeps nothing
+fresh. A server that sends nothing for 45 s, neither comments nor values, goes stale: its
+stream is opened again, and each value's `stale=` time runs until something is heard.
+
 **file.** For programs that write their data into a file: scoreboards, streaming tools. A file
 that can't be read, half-written say, is tried again at the next look. It must be a plain file:
 a folder, a device or a pipe is refused, and so is a link put in the file's place, unless the
@@ -79,7 +85,9 @@ With `--map FROM=TO`, each rule sets one value:
 - `TO` is the value it sets (`fundraiser.raised`): letters, digits, `-` and `_`, with dots
   between parts.
 
-A field that isn't there sets nothing, and `source test` lists it as not found. Only the
+A field that isn't there sets nothing, and its value keeps what it had; `source test` lists it as
+not found, and for a fetched document or a file `status` says how many weren't there
+(`fields_missing`), while the rest goes on. Only the
 source's own settings name the values it sets, never the document, so a server can't write
 over values another source or the operator set.
 
@@ -117,6 +125,11 @@ source added before its values starts showing once they are made. [`docs/example
 a file.
 
 A paused source keeps its values and fetches nothing until resumed.
+
+A source runs only at a computer where it was added or resumed. With a library synced or copied to
+a second computer, it is paused there until `source resume NAME`, and a notice says so the first
+time. Which ones run is kept for each computer in a file of its own beside `sources.json`
+(`sources-on-….json`).
 
 ## Limits and safety
 

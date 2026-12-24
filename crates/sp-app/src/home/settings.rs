@@ -1430,6 +1430,8 @@ fn start_at_login_row(ui: &mut egui::Ui, state: &mut HomeState) {
         let failed = state.start_at_login.take().and_then(|(_, _, failed)| failed);
         state.start_at_login = Some((std::time::Instant::now(), read(), failed));
     }
+    // It may be changed on the system, beside this window: looked at again while the row shows.
+    ui.ctx().request_repaint_after(std::time::Duration::from_secs(3));
     let (on, failed) = state.start_at_login.as_ref().map_or((false, None), |(_, on, failed)| (*on, failed.clone()));
     let about =
         t("settings.start_at_login.about", "SoftPresenter opens by itself when someone signs in to this computer.");

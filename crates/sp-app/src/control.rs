@@ -42,6 +42,9 @@ pub(crate) mod dry;
 pub(crate) mod revs;
 pub(crate) mod until;
 
+// The reply of `media add`, held until its pictures have been read.
+pub(crate) mod adding;
+
 /// Changes when requests or replies change shape, so an older command line is told so. 2: a
 /// request may carry `mcp` (it comes from an AI assistant); an app from before refuses it, rather
 /// than carrying it out unchecked, as it would if it only ignored the field. 3: a request may
@@ -451,6 +454,53 @@ pub struct Reply {
     /// For a refusal a program may simply send again later: how long to wait first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_after_ms: Option<u32>,
+}
+
+/// What came of the song packs in a command that names several files, for its reply.
+#[derive(Clone, Default)]
+pub(crate) struct PacksAsked {
+    /// What was said of the packs brought in (or refused) at once, and whether any came in.
+    done: Vec<String>,
+    ok: bool,
+    /// What was said of those still being brought in, and their jobs, which `sp` waits for by
+    /// itself.
+    going: Vec<String>,
+    jobs: Vec<u64>,
+    /// The command named nothing but packs.
+    alone: bool,
+}
+
+impl PacksAsked {
+    fn is_empty(&self) -> bool {
+        self.done.is_empty() && self.going.is_empty()
+    }
+
+    fn add_to(self, reply: &mut Reply) {
+        if self.is_empty() {
+            return;
+        }
+        let ok = self.ok || (reply.ok && !self.alone);
+        let said = self.done.iter().chain([&reply.text]).filter(|text| !text.is_empty());
+        let so_far = said.cloned().collect::<Vec<_>>().join("\n");
+        reply.ok = ok || !self.jobs.is_empty();
+        reply.code = if reply.ok { None } else { reply.code.take().or_else(|| Some(Code::Failed.word().into())) };
+        reply.text = [so_far.as_str()]
+            .into_iter()
+            .chain(self.going.iter().map(String::as_str))
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if self.jobs.is_empty() {
+            return;
+        }
+        let numbers = self.jobs.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
+        reply.text.push_str(&format!("\n(jobs {numbers}; sp job N says how each went)"));
+        if let serde_json::Value::Object(map) = &mut reply.data {
+            map.insert("jobs".to_owned(), serde_json::json!(self.jobs));
+            map.insert("so_far".to_owned(), serde_json::json!({ "ok": ok, "text": so_far }));
+            map.insert("wait".to_owned(), serde_json::json!(true));
+        }
+    }
 }
 
 /// One of a reply's warnings.
@@ -1010,6 +1060,28 @@ fn waits_for_audio(args: &[String]) -> bool {
     )
 }
 
+/// `media add`: its reply waits until its pictures have been read.
+fn adds_media(args: &[String]) -> bool {
+    args.first().is_some_and(|word| word.eq_ignore_ascii_case("media"))
+        && args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("add"))
+}
+
+/// What is answered once work on a thread of its own is done (`bringing`): `backdrop set`, `prop
+/// new`, `prop set … picture=`, `object add … media` and `media samples`, whose pictures are
+/// copied first, `song import`, whose files are read first, and
+/// `media input add|set`, which waits to hear whether the camera may be used.
+fn waits_for_work(args: &[String]) -> bool {
+    let words: Vec<String> = args.iter().map(|word| word.to_lowercase()).collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["backdrop", "set", ..] | ["prop", "new", ..] | ["media", "input", "add" | "set", ..] => true,
+        ["song", "import", ..] | ["media", "samples", ..] => true,
+        ["prop", "set", rest @ ..] => rest.iter().any(|word| word.starts_with("picture=")),
+        ["object", "add", rest @ ..] => rest.contains(&"media"),
+        _ => false,
+    }
+}
+
 fn shows_media(args: &[String]) -> bool {
     args.first().is_some_and(|word| word.eq_ignore_ascii_case("media"))
         && args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("show"))
@@ -1159,7 +1231,11 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
                 }
                 // With room, a thread waits for the result. Audio also has an immediate reply
                 // when there is no room to wait.
-                _ if waits_for_audio(&request.args) || shows_media(&request.args) => {
+                _ if waits_for_audio(&request.args)
+                    || shows_media(&request.args)
+                    || adds_media(&request.args)
+                    || waits_for_work(&request.args) =>
+                {
                     let audio = waits_for_audio(&request.args);
                     let (count, limit) =
                         if audio { (&waiting.audio, MOST_WAITING_FOR_AUDIO) } else { (&waiting.media, MOST_WAITING) };
@@ -1385,6 +1461,8 @@ pub(crate) enum AudioOpening<'a> {
     /// ([`crate::audio::REPLY_WAITING_AFTER`]); paused meanwhile, or not.
     WaitingForOutput {
         paused: bool,
+        /// It waits for a fill to be on a display ([`crate::audio::Player::waiting_for_a_fill`]).
+        for_a_fill: bool,
     },
     /// Waiting for the sound output to start as the app quits: it won't be heard.
     QuitWaiting,
@@ -1441,12 +1519,24 @@ fn audio_answer(
             )),
             // Why the output hasn't started isn't known (a display asleep, a Bluetooth or AirPlay
             // output slow to start), so it isn't guessed at.
-            AudioOpening::WaitingForOutput { paused: false } => AudioAnswer::Waiting(tf(
+            AudioOpening::WaitingForOutput { paused: false, for_a_fill: true } => AudioAnswer::Waiting(tf(
+                "control.audio.waiting_for_a_fill",
+                "{name} is waiting: only keys are on displays, and a key's display never carries the sound. It plays \
+                 once a fill is on one.",
+                &[("name", name)],
+            )),
+            AudioOpening::WaitingForOutput { paused: true, for_a_fill: true } => AudioAnswer::Waiting(tf(
+                "control.audio.waiting_for_a_fill_paused",
+                "{name} is waiting for a fill to be on a display, as a key's display never carries the sound, and is \
+                 paused.",
+                &[("name", name)],
+            )),
+            AudioOpening::WaitingForOutput { paused: false, .. } => AudioAnswer::Waiting(tf(
                 "control.audio.waiting_for_output",
                 "{name} is waiting for the sound output to start. It plays once the output starts.",
                 &[("name", name)],
             )),
-            AudioOpening::WaitingForOutput { paused: true } => AudioAnswer::Waiting(tf(
+            AudioOpening::WaitingForOutput { paused: true, .. } => AudioAnswer::Waiting(tf(
                 "control.audio.waiting_for_output_paused",
                 "{name} is waiting for the sound output to start, and is paused.",
                 &[("name", name)],
@@ -1471,12 +1561,17 @@ fn audio_answer(
 /// How a held reply's track stands while it has `waited` for the sound output to start (`None`:
 /// it doesn't wait): said once it has waited longer than an output that runs takes, paused or
 /// not; and, with `all` (quitting), however short the wait, as it won't be heard.
-fn while_waiting(waited: Option<std::time::Duration>, paused: bool, all: bool) -> Option<AudioOpening<'static>> {
+fn while_waiting(
+    waited: Option<std::time::Duration>,
+    paused: bool,
+    for_a_fill: bool,
+    all: bool,
+) -> Option<AudioOpening<'static>> {
     let waited = waited?;
     if all {
         Some(AudioOpening::QuitWaiting)
     } else {
-        (waited >= crate::audio::REPLY_WAITING_AFTER).then_some(AudioOpening::WaitingForOutput { paused })
+        (waited >= crate::audio::REPLY_WAITING_AFTER).then_some(AudioOpening::WaitingForOutput { paused, for_a_fill })
     }
 }
 
@@ -1517,6 +1612,8 @@ fn camera_word(state: &sp_capture::State) -> &'static str {
         State::NotConnected | State::Failed(Problem::MissingDevice) => "not_connected",
         State::Failed(Problem::InUse) => "in_use",
         State::Failed(Problem::Refused) => "access_denied",
+        State::Failed(Problem::Restricted) => "access_restricted",
+        State::Failed(Problem::NotAnswered) => "access_asking",
         State::Failed(Problem::UnsupportedFormat) => "unsupported_format",
         State::Failed(Problem::Unavailable | Problem::NoMediaFoundation) => "not_supported",
         State::Failed(Problem::DetailsNotFound | Problem::Windows(_) | Problem::Other(_)) => "failed",
@@ -1583,7 +1680,7 @@ fn without_clocks(status: &serde_json::Value) -> serde_json::Value {
     if let Some(audio) = said.get_mut("audio").and_then(serde_json::Value::as_object_mut) {
         audio.remove("seconds");
     }
-    // A value set to what it holds again is fresh again, and no change.
+    // When a value was set is a clock too.
     if let Some(values) = said.get_mut("values").and_then(serde_json::Value::as_array_mut) {
         for value in values.iter_mut().filter_map(serde_json::Value::as_object_mut) {
             value.remove("set_at");
@@ -1816,27 +1913,20 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
     };
     // `--wait`: a job the app does in the background (a song pack with videos) is waited for, and
     // its own reply printed.
+    let waits = wait || reply.data.get("wait").and_then(serde_json::Value::as_bool) == Some(true);
+    let jobs: Vec<u64> = reply
+        .data
+        .get("jobs")
+        .and_then(serde_json::Value::as_array)
+        .map(|jobs| jobs.iter().filter_map(serde_json::Value::as_u64).collect())
+        .unwrap_or_default();
     let reply = match reply.data.get("job").and_then(serde_json::Value::as_u64) {
+        // Several song packs in one command: every one is waited for.
+        _ if waits && !jobs.is_empty() => all_done(&reply, jobs.into_iter().map(|job| (job, job_done(job))).collect()),
         // A reply may ask to be waited for without --wait: a Bible file installed from the
         // command line answers with what came in, as it did before it was read in the
         // background.
-        Some(job)
-            if (wait || reply.data.get("wait").and_then(serde_json::Value::as_bool) == Some(true)) && reply.ok =>
-        {
-            // One request the app answers when the job is done (`until job N`), asked again
-            // while it goes on. An app from before `until` answers with no job in its reply, and
-            // is asked about the job as before, less and less often.
-            let until = format!("until job {job} --timeout {}", until::MOST);
-            let until: Vec<String> = until.split(' ').map(str::to_owned).collect();
-            loop {
-                match send(&until) {
-                    Ok(now) if now.data.get("job").is_none() => break poll_job(job),
-                    Ok(now) if now.code.as_deref() == Some(Code::Timeout.word()) => {}
-                    Ok(now) => break now,
-                    Err(problem) => break unsent(problem),
-                }
-            }
-        }
+        Some(job) if waits && reply.ok => job_done(job),
         _ => reply,
     };
     // A command that did what it was asked always says so.
@@ -1876,6 +1966,39 @@ pub(crate) fn unsent(problem: String) -> Reply {
         Code::Failed
     };
     Reply::refused(code, problem)
+}
+
+/// Waits until the app's job is done, and gives how it went.
+fn job_done(job: u64) -> Reply {
+    // One request the app answers when the job is done (`until job N`), asked again while it goes
+    // on. An app from before `until` answers with no job in its reply, and is asked about the job
+    // as before, less and less often.
+    let until = format!("until job {job} --timeout {}", until::MOST);
+    let until: Vec<String> = until.split(' ').map(str::to_owned).collect();
+    loop {
+        match send(&until) {
+            Ok(now) if now.data.get("job").is_none() => break poll_job(job),
+            Ok(now) if now.code.as_deref() == Some(Code::Timeout.word()) => {}
+            Ok(now) => break now,
+            Err(problem) => break unsent(problem),
+        }
+    }
+}
+
+/// One reply for a command that started several jobs, all of them done: what it had done at once
+/// (`data.so_far`), then how each went. Done if anything was, as with one that does all at once.
+fn all_done(asked: &Reply, jobs: Vec<(u64, Reply)>) -> Reply {
+    let so_far = asked.data.get("so_far");
+    let at_once = so_far.and_then(|said| said.get("text")).and_then(serde_json::Value::as_str).unwrap_or_default();
+    let ok = so_far.and_then(|said| said.get("ok")) == Some(&serde_json::Value::Bool(true))
+        || jobs.iter().any(|(_, reply)| reply.ok);
+    let code = jobs.iter().rev().find_map(|(_, reply)| reply.code.clone()).or_else(|| asked.code.clone());
+    let numbers: Vec<u64> = jobs.iter().map(|(job, _)| *job).collect();
+    let texts = std::iter::once(at_once).chain(jobs.iter().map(|(_, reply)| reply.text.as_str()));
+    let text = texts.filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n");
+    let data = serde_json::json!({ "jobs": numbers, "run": asked.data.get("run"), "done": true });
+    let code = if ok { None } else { code.or_else(|| Some(Code::Failed.word().into())) };
+    Reply { ok, text, code, data, ..Reply::default() }
 }
 
 /// Asks the app about its job until it is done, as `--wait` did before `until`: for an app from
@@ -2968,8 +3091,9 @@ Notices (the list under the status button)
   notices answer N ANSWER      answer question N with one of its answers (outside:reload,
                                outside:keep, mirror:allow, mirror:deny, drop:add,
                                drop:library), as its button does; keychain:try-again is the
-                               Try Again on the entry about saved sign-ins, and agent:allow or
-                               agent:deny an AI assistant's question (at the computer)
+                               Try Again on the entry about saved sign-ins, camera:settings
+                               Open Camera Settings, and agent:allow or agent:deny an AI
+                               assistant's question (at the computer)
   notices seen | notices clear mark every entry seen, as closing the list does | Clear All
                                (a question stays until it is answered)
 
@@ -3254,6 +3378,44 @@ pub(crate) fn numbered(names: &[String]) -> String {
     names.iter().enumerate().map(|(at, name)| format!("{:>3}. {name}", at + 1)).collect::<Vec<_>>().join("\n")
 }
 
+/// What `songs` says of the songs `listed` (each one's place in the show, and its title).
+/// `waiting` says whether one is changed outside the app: it asks the disk, so it is asked once
+/// for each song.
+fn songs_reply(
+    listed: &[(usize, String)],
+    songs: &[Arc<sp_model::Presentation>],
+    waiting: impl FnMut(usize) -> bool,
+) -> Reply {
+    let waiting: Vec<bool> = listed.iter().map(|(at, _)| *at).map(waiting).collect();
+    let names: Vec<String> = listed
+        .iter()
+        .zip(&waiting)
+        .map(
+            |((_, title), waiting)| {
+                if *waiting { format!("{title} (changed outside SoftPresenter)") } else { title.clone() }
+            },
+        )
+        .collect();
+    // As data, each song has its place in this list and its stable id: what `go`, `slides` and
+    // `slide` take in place of the title, and what a playlist item's `id` is.
+    let data: Vec<serde_json::Value> = listed
+        .iter()
+        .zip(&waiting)
+        .enumerate()
+        .map(|(place, ((at, title), waiting))| {
+            let song = songs.get(*at);
+            serde_json::json!({
+                "number": place + 1,
+                "title": title,
+                "id": song.map(|song| song.id),
+                "rev": song.map(revs::song_rev),
+                "changed_outside": waiting,
+            })
+        })
+        .collect();
+    Reply::with(numbered(&names), serde_json::json!(data))
+}
+
 /// Words joined back up, for names with spaces typed without quotes.
 fn rest(args: &[String], from: usize) -> String {
     args.get(from..).map(|words| words.join(" ")).unwrap_or_default()
@@ -3456,12 +3618,15 @@ impl crate::App {
         self.refresh_playlist_song_titles();
         let held_before = self.held_songs.clone();
         self.last_job = None;
+        self.packs_asked = PacksAsked::default();
         self.audio_reply_due = None;
         self.capture_reply_due = None;
         self.mixer_reply_due = None;
         self.source_test_due = None;
         self.output_test_due = None;
+        self.adding_reply_due = None;
         forget_noted();
+        self.bringing.reply_due = None;
         let word = args.first().map(|w| w.to_lowercase()).unwrap_or_default();
         // A row carried out by plan and apply goes to `App::perform`, whoever sent it, once the
         // order it was read in is checked below, before any arm here (`commands::perform`).
@@ -3655,8 +3820,11 @@ impl crate::App {
                 }
                 data => *data = serde_json::json!({"job": job, "run": self.run_word}),
             }
-            reply.text.push_str(&format!(" (job {job}; sp job {job} says how it went)"));
+            if self.packs_asked.jobs.is_empty() {
+                reply.text.push_str(&format!(" (job {job}; sp job {job} says how it went)"));
+            }
         }
+        std::mem::take(&mut self.packs_asked).add_to(&mut reply);
         for at in self.held_songs.iter().filter(|at| !held_before.contains(at)) {
             // The change is made in the app but not saved: a script must be able to tell, and
             // must not make it again (`data.applied`).
@@ -3784,8 +3952,10 @@ impl crate::App {
         if !videos {
             export.leave_out_videos();
         }
-        let said = self.write_pack(export, to)?;
-        Ok(Reply::done(said))
+        // Without videos it is soon written: `sp` waits for it by itself.
+        let soon = export.videos.is_empty();
+        let said = self.write_pack(export, to);
+        Ok(if soon { Reply::with(said, serde_json::json!({ "wait": true })) } else { Reply::done(said) })
     }
 
     /// `job N`: how a song pack written or opened in the background went, or that it is still
@@ -3823,7 +3993,7 @@ impl crate::App {
         let at = self.find_song_as_is(&typed)?;
         let title = self.show.presentations().get(at).map(|s| s.title.clone()).unwrap_or_default();
         if now {
-            let (title, kept) = self.reload_song(at)?;
+            let (title, kept) = self.reload_song(at, true)?;
             crate::applog::event("outside", &format!("read {title} again (sp song reload --now)"));
             let kept = kept.map_or_else(String::new, |file| {
                 format!(" SoftPresenter's version, with a change that wasn't in the file, is in Not saved/{file}.")
@@ -4047,6 +4217,10 @@ impl crate::App {
             media_line.push_str(&format!(" ({} left)", crate::audio::clock(Duration::from_secs(seconds))));
         }
         lines.push(media_line);
+        let coming = self.media_coming().map(|item| item.name.clone());
+        if let Some(name) = &coming {
+            lines.push(format!("Coming on the Media layer: {name}"));
+        }
         // The Backdrop is no layer: with only it up, nothing is on screen, and it is named here.
         let backdrop = self.backdrop_status();
         if let Some((name, missing)) = &backdrop {
@@ -4215,6 +4389,9 @@ impl crate::App {
         if let Some(sound_out) = sound_out {
             data["sound_out"] = sound_out;
         }
+        if let Some(name) = coming {
+            data["media_coming"] = name.into();
+        }
         if let Some(words) = stage_message {
             data["stage_message"] = words.into();
         }
@@ -4327,11 +4504,12 @@ impl crate::App {
         for mut held in std::mem::take(&mut self.held_audio) {
             let outcome = self.player.outcome(held.track);
             let waited = self.player.waited_for_output(held.track);
-            let opening = match while_waiting(waited, self.player.playing().paused, all) {
-                Some(opening) => opening,
-                None if self.player.on_its_way(held.track) => AudioOpening::Pending,
-                None => AudioOpening::Gone,
-            };
+            let opening =
+                match while_waiting(waited, self.player.playing().paused, self.player.waiting_for_a_fill(), all) {
+                    Some(opening) => opening,
+                    None if self.player.on_its_way(held.track) => AudioOpening::Pending,
+                    None => AudioOpening::Gone,
+                };
             if held.ready(outcome, opening, now, all) {
                 answered.push(held);
             } else {
@@ -4491,6 +4669,8 @@ impl crate::App {
             "loop": state.audio.looping,
             // Asked to play, and waiting for the sound output to start (a Mac's display asleep).
             "waiting_for_sound_output": self.player.waiting_for_output(),
+            // That is for a fill: a Room box with only keys on its displays.
+            "waiting_for_a_fill": self.player.waiting_for_output() && self.player.waiting_for_a_fill(),
         })
     }
 
@@ -4658,32 +4838,7 @@ impl crate::App {
                     .as_ref()
                     .is_some_and(|r| r.home_state.notices.asks_about(crate::outside::Waiting::Song(at)))
         };
-        let listed = self.listed_songs();
-        let names: Vec<String> = listed
-            .iter()
-            .map(
-                |(at, title)| {
-                    if waiting(*at) { format!("{title} (changed outside SoftPresenter)") } else { title.clone() }
-                },
-            )
-            .collect();
-        // As data, each song has its place in this list and its stable id: what `go`, `slides` and
-        // `slide` take in place of the title, and what a playlist item's `id` is.
-        let data: Vec<serde_json::Value> = listed
-            .iter()
-            .enumerate()
-            .map(|(place, (at, title))| {
-                let song = self.show.presentations().get(*at);
-                serde_json::json!({
-                    "number": place + 1,
-                    "title": title,
-                    "id": song.map(|song| song.id),
-                    "rev": song.map(revs::song_rev),
-                    "changed_outside": waiting(*at),
-                })
-            })
-            .collect();
-        Reply::with(numbered(&names), serde_json::json!(data))
+        songs_reply(&self.listed_songs(), self.show.presentations(), waiting)
     }
 
     /// `themes --ids` and `themes --rev`: the names, and each theme's number, id and revision
@@ -4810,7 +4965,9 @@ impl crate::App {
                 let Some(crate::service::Item::Passage(saved)) = state.services.front().items.get(item).cloned() else {
                     return Err(format!("Could not open {title}."));
                 };
-                Some(crate::item_slide_for_a_command(&mut self.show, state, &saved, &title, number)?.presentation)
+                let at =
+                    self.show.beside_songs(|show| crate::item_slide_for_a_command(show, state, &saved, &title, number));
+                Some(at?.presentation)
             }
             (Some(crate::running::Stop::Media(Some(_)) | crate::running::Stop::MediaPlaylist(true)), Some(n))
                 if n != 1 =>
@@ -4853,7 +5010,10 @@ impl crate::App {
         match args.get(1).map(|w| w.to_lowercase()).as_deref() {
             None => {
                 let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-                let entries = state.notices.to_vec();
+                let mut entries = state.notices.to_vec();
+                if self.outside_call() {
+                    entries = entries.iter().map(crate::notices::Notice::for_elsewhere).collect();
+                }
                 let lines: Vec<String> = entries
                     .iter()
                     .map(|notice| {
@@ -4891,6 +5051,9 @@ impl crate::App {
                 if answer.eq_ignore_ascii_case(crate::notices::keychain::RETRY) {
                     return self.notices_keychain_again(id);
                 }
+                if let Some(act) = crate::camera_access::Act::of(answer) {
+                    return self.answer_camera(id, act);
+                }
                 let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
                 let (what, reload) = state
                     .notices
@@ -4907,7 +5070,14 @@ impl crate::App {
                     );
                 }
                 let mark = state.notices.mark();
-                self.choose_outside(what, reload);
+                match what {
+                    // Refused when it would take away what is being edited at the computer.
+                    crate::outside::Waiting::Song(song) if reload && self.open_in_editor(song) => {
+                        let (title, _) = self.reload_song(song, true)?;
+                        self.outside_answered(Ok(title), true);
+                    }
+                    _ => self.choose_outside(what, reload),
+                }
                 let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
                 let said = state.notices.said_since(mark).unwrap_or("Answered.").to_owned();
                 Ok(Reply::done(said))
@@ -4964,7 +5134,19 @@ impl crate::App {
 
     fn ctl_view(&mut self, which: &str) -> Result<Reply, String> {
         let at = view_numbered(which)?;
+        self.view_stays(at)?;
         Ok(self.switch_view(at))
+    }
+
+    /// Whether `view WHICH` may switch the window: refused to a page, a button, a deck's key and an
+    /// assistant while the operator is in the middle of something another view would take away; the
+    /// next key pressed there would otherwise be the show's.
+    pub(crate) fn view_stays(&self, at: usize) -> Result<(), String> {
+        let state = self.running.as_ref().map(|running| &running.home_state).filter(|_| self.outside_call());
+        match state.is_some_and(|state| state.view_takes_unfinished(at)) {
+            true => Err(crate::home::not_switched(self.remote_call)),
+            false => Ok(()),
+        }
     }
 
     /// `view WHICH` carried out, once the view is found by its number (`view_numbered`). Its
@@ -5574,8 +5756,15 @@ impl crate::App {
                 // One missing, or that can't be read, isn't shown: said, and the screens stay.
                 let item = &self.show.media()[at];
                 let capture = item.ndi_source().filter(|source| crate::ndi_in::is_capture(source));
-                if let Some(why) = self.running.as_ref().and_then(|r| r.home_state.media_unavailable.get(&item.id)) {
-                    return Err(why.refusal(&item.name));
+                if let Some(running) = self.running.as_mut()
+                    && let Some(why) = running.home_state.media_refusal(item)
+                {
+                    running.home_state.asked_for_refused(item);
+                    if capture.is_some() {
+                        running.home_state.notices.refuse(why.clone());
+                        note_refusal(&why, Code::Failed, serde_json::json!({"camera": "not_connected"}));
+                    }
+                    return Err(why);
                 }
                 // An NDI source asked for while the app makes NDI ready by itself is kept, and
                 // shown once NDI is ready, with no second Show (`without_unavailable_media`). The
@@ -5584,15 +5773,6 @@ impl crate::App {
                     self.apply(vec![Command::ShowMedia(at)]);
                     let words = crate::ndi_in::getting_ready_words();
                     return Ok(Reply::with(words, serde_json::json!({"ndi": "getting_ready"})));
-                }
-                if let Some(why) = self.running.as_ref().and_then(|r| r.home_state.ndi.media_reason(item)) {
-                    if let Some(source) = capture {
-                        let notice = crate::ndi_in::capture_open_notice(source, why);
-                        self.with_state(|state| state.notices.refuse(notice.clone()));
-                        note_refusal(&notice, Code::Failed, serde_json::json!({"camera": "not_connected"}));
-                        return Err(notice);
-                    }
-                    return Err(why.to_owned());
                 }
                 // A camera nothing shows now (Audience off, no preview) isn't opened, so not waited for.
                 let mut opened = true;
@@ -5621,15 +5801,15 @@ impl crate::App {
                     }
                 }
                 // Pictures and videos only: songs are imported with song import. Each file not
-                // added says why.
-                let mut added = Vec::new();
-                let mut problems = Vec::new();
+                // added says why. A picture is read while the window goes on, and the reply waits
+                // for it (`hold_media_add`): only then is it known that it could be.
+                let mut done = adding::Added::default();
                 for file in &files {
                     let name = file
                         .file_name()
                         .map_or_else(|| file.display().to_string(), |n| n.to_string_lossy().into_owned());
                     if !crate::media::is_media(file) {
-                        problems.push(if crate::audio::is_audio(file) {
+                        done.problem(if crate::audio::is_audio(file) {
                             format!("{name} is a sound: sounds go in an audio playlist (sp audio add {name}).")
                         } else {
                             format!("{name} isn't a picture or video (songs come in with song import).")
@@ -5637,49 +5817,25 @@ impl crate::App {
                         continue;
                     }
                     match self.add_media_file(file) {
-                        Ok(true) => added.push(name),
-                        Ok(false) => problems.push(format!("{name} is already in the media bin.")),
-                        Err(problem) if problem.starts_with(&format!("{name}: ")) => problems.push(problem),
-                        Err(problem) => problems.push(format!("{name}: {problem}")),
+                        Ok(true) => done.file(name, self.picture_being_added(file)),
+                        Ok(false) => done.problem(format!("{name} is already in the media bin.")),
+                        Err(problem) => done.problem(adding::named(&name, &problem)),
                     }
                 }
-                let data = serde_json::json!({"added": added, "problems": problems});
-                if added.is_empty() {
-                    return Err(problems.join("\n"));
-                }
-                let mut text = match added.as_slice() {
-                    [one] => format!("Added {one} to the media bin."),
-                    many => format!("Added {} to the media bin: {}.", many.len(), many.join(", ")),
-                };
-                for problem in &problems {
-                    text.push_str(&format!("\n{problem}"));
-                }
-                Ok(Reply::with(text, data))
+                let reply = done.reply(&[], &[])?;
+                self.adding_reply_due = Some(done).filter(adding::Added::being_read);
+                Ok(reply)
             }
             Some("samples") => {
                 self.only_at_the_computer(crate::remote::policy::AtComputer::Samples)?;
-                let added = self.add_sample_backgrounds()?;
-                let names: Vec<&str> = added.items.iter().map(|item| item.name.as_str()).collect();
-                let playlist = self
-                    .running
-                    .as_ref()
-                    .and_then(|r| r.home_state.media_playlists.iter().find(|p| p.id == added.playlist))
-                    .map(|p| p.name.clone())
-                    .unwrap_or_default();
-                let skipped = crate::samples::needing_ffmpeg(self.show.media());
-                let mut text = format!(
-                    "Added {} sample background{} to the media bin, in the playlist {playlist}.",
-                    names.len(),
-                    if names.len() == 1 { "" } else { "s" }
-                );
-                if !skipped.is_empty() {
-                    text.push_str(&format!(
-                        "\nNot added: {}. It is a video, and FFmpeg isn't on this computer. {}",
-                        skipped.join(", "),
-                        crate::media::ffmpeg_advice()
-                    ));
-                }
-                Ok(Reply::with(text, serde_json::json!({"added": names, "playlist": playlist, "skipped": skipped})))
+                let job = self.add_sample_backgrounds(|app, job, added| {
+                    let reply = app.samples_reply(&added);
+                    app.answer_brought(job, Ok(reply));
+                })?;
+                let late =
+                    Reply::done("The sample backgrounds are still being copied. They go in as soon as they have been.");
+                self.bringing.reply_due = Some(crate::bringing::Due { job, page_waits: true, late: late.clone() });
+                Ok(late)
             }
             // `media --ids`: each with its id too (`#ID` names it) and whether it is a picture,
             // a video or an input; the names as they were beside.
@@ -5705,7 +5861,17 @@ impl crate::App {
             }
             _ => {
                 let names = self.media_names();
-                Ok(Reply::with(numbered(&names), serde_json::json!(names)))
+                // Beside a name, what is wrong with that video on this computer.
+                let state = self.running.as_ref().map(|running| &running.home_state);
+                let said: Vec<String> = names
+                    .iter()
+                    .zip(self.show.media())
+                    .map(|(name, item)| match state.and_then(|state| state.files.wrong_with(&item.path, &item.name)) {
+                        Some(wrong) => format!("{name} ({wrong})"),
+                        None => name.clone(),
+                    })
+                    .collect();
+                Ok(Reply::with(numbered(&said), serde_json::json!(names)))
             }
         }
     }
@@ -5836,12 +6002,16 @@ impl crate::App {
         let ids: Vec<sp_model::Uuid> = state.macros.iter().map(|m| m.id).collect();
         let at = find_by_id("macro", &names, &ids, &rest(args, 2))?;
         let actions = state.macros[at].actions.clone();
-        // A step whose thing is gone does nothing: said, not passed over in silence.
-        let lost: Vec<(usize, String)> = actions
+        // A step whose thing is gone, or can't be shown now, does nothing: said, not passed over in
+        // silence.
+        let lost: Vec<(usize, String, Option<String>)> = actions
             .iter()
             .enumerate()
-            .filter(|(_, action)| !self.step_finds_its_thing(action))
-            .map(|(at, action)| (at + 1, self.action_words(action)))
+            .filter_map(|(at, action)| {
+                let why = self.step_refused(action);
+                let lost = why.is_some() || !self.step_finds_its_thing(action);
+                lost.then(|| (at + 1, self.action_words(action), why))
+            })
             .collect();
         let steps = actions.len();
         self.with_state(|state| state.run_later(actions, true));
@@ -5855,16 +6025,37 @@ impl crate::App {
                 format!("Ran {} of the {steps} steps of the macro {}. {}", steps - gone, names[at], self.live_words())
             }
         };
-        for (step, does) in &lost {
+        for (step, does, why) in &lost {
             text.push_str(&format!("\nStep {step} did nothing: {does}."));
+            if let Some(why) = why {
+                text.push_str(&format!(" {why}"));
+            }
         }
         let mut reply = Reply::done(text);
         if !lost.is_empty() {
-            let steps: Vec<_> =
-                lost.iter().map(|(step, does)| serde_json::json!({"step": step, "does": does})).collect();
+            let steps: Vec<_> = lost
+                .iter()
+                .map(|(step, does, why)| match why {
+                    Some(why) => serde_json::json!({"step": step, "does": does, "why": why}),
+                    None => serde_json::json!({"step": step, "does": does}),
+                })
+                .collect();
             reply.put("did_nothing", serde_json::json!(steps));
         }
         Ok(reply)
+    }
+
+    /// Why the picture or video a step shows can't be shown now, if it can't: a file that is
+    /// missing or can't be read, or an NDI source that can't be received.
+    fn step_refused(&self, step: &sp_model::ShowAction) -> Option<String> {
+        use sp_model::{Announced, ShowAction};
+        let state = &self.running.as_ref()?.home_state;
+        let item = |id: &sp_model::Uuid| self.show.media().iter().find(|item| item.id == *id);
+        match step {
+            ShowAction::Media { id } => state.media_refusal(item(id)?),
+            ShowAction::Announce { what: Announced::Media { id } } => state.announcement_refusal(item(id)?),
+            _ => None,
+        }
     }
 
     /// Whether what a step acts on is there: a message, prop, timer, song, picture or video, media
@@ -5991,6 +6182,9 @@ impl crate::App {
                 let names: Vec<String> = tracks.into_iter().map(|(_, name)| name).collect();
                 let waiting = match (self.player.waiting_for_output(), self.player.playing().paused) {
                     (false, _) => "",
+                    (true, _) if self.player.waiting_for_a_fill() => {
+                        "\nWaiting for a fill to be on a display: a key's never carries the sound."
+                    }
                     (true, false) => "\nWaiting for the sound output to start. The track plays once it does.",
                     (true, true) => "\nWaiting for the sound output to start.",
                 };
@@ -6074,8 +6268,11 @@ impl crate::App {
         // are made from the translations chosen there.
         let (_, saved, title) = state.bible.passage_typed(&reference)?;
         // Its first verse goes on screen, among its chapter's slides when they were made.
-        let first =
-            if show_it { Some(crate::place_for_a_command(&mut self.show, state, &reference, remote)?) } else { None };
+        let first = if show_it {
+            Some(self.show.beside_songs(|show| crate::place_for_a_command(show, state, &reference, remote))?)
+        } else {
+            None
+        };
         let added = match list {
             Some(list) => {
                 let name = state.services.list[list].name.clone();
@@ -6107,7 +6304,7 @@ impl crate::App {
         if let Some(typed) = state.reference_in_the_way() {
             return Err(crate::home::not_opened(remote, Some(typed)));
         }
-        crate::page_passage_for_a_command(&mut self.show, state, reference)?;
+        self.show.beside_songs(|show| crate::page_passage_for_a_command(show, state, reference))?;
         // Testing aid: SOFTPRESENTER_REFERENCE_TYPED=<text> leaves this in the page's field, as if
         // the operator had begun to type the next reference there.
         if let Some(typed) = crate::testing_aids::var("SOFTPRESENTER_REFERENCE_TYPED") {
@@ -6191,118 +6388,205 @@ impl crate::App {
                 // Packs are opened here, and what came in is said; the rest import as songs.
                 let packs: Vec<std::path::PathBuf> = paths.iter().filter(|path| crate::pack::is_pack(path)).cloned().collect();
                 paths.retain(|path| !crate::pack::is_pack(path));
-                let mut said_packs = Vec::new();
+                let several = packs.len() + paths.len() > 1;
+                let mut asked = PacksAsked::default();
                 let mut any_in = false;
                 for path in packs {
                     if !path.is_file() {
                         return Err(format!("There is no file {}.", path.display()));
                     }
-                    match self.open_pack(path, Some(same), library, false) {
-                        Ok(said) => {
-                            any_in = true;
-                            said_packs.push(said);
+                    let before = self.last_job.take();
+                    let said = self.open_pack(path, Some(same), library).said();
+                    let came_in = said.is_ok();
+                    any_in |= came_in;
+                    let said = said.unwrap_or_else(|problem| problem);
+                    // Its copies being made, or a large one being read: nothing is in yet.
+                    match self.last_job {
+                        Some(job) => {
+                            asked.jobs.push(job);
+                            asked.going.push(said);
                         }
-                        Err(problem) => said_packs.push(problem),
+                        None => {
+                            self.last_job = before;
+                            asked.ok |= came_in;
+                            asked.done.push(said);
+                        }
                     }
                 }
+                if !several && let Some(text) = asked.done.pop().or_else(|| asked.going.pop()) {
+                    let going = !asked.jobs.is_empty();
+                    let data = if going { serde_json::json!({ "wait": true }) } else { serde_json::Value::Null };
+                    return if any_in { Ok(Reply::with(text, data)) } else { Err(text) };
+                }
+                // Said with the reply (`PacksAsked::add_to`).
+                asked.alone = paths.is_empty();
+                self.packs_asked = asked;
                 if paths.is_empty() {
-                    let text = said_packs.join("\n");
-                    return if any_in { Ok(Reply::done(text)) } else { Err(text) };
+                    return Ok(Reply::done(""));
                 }
                 let to = crate::SongsTo { deck_as, text_mode, by_command: true, ..crate::SongsTo::default() };
-                let (done, placed) = if options.any() {
-                    self.import_into(&paths, &options, to)?
-                } else {
-                    (self.import_songs_to(&paths, &to), None)
-                };
-                let (imported, problems, decks) = (&done.titles, &done.problems, &done.decks);
-                let mut busy: Vec<String> = Vec::new();
-                if !decks.is_empty() {
-                    busy.push(format!(
-                        "Making slides from {}; each appears in the song list when it is done.",
-                        decks.join(", ")
-                    ));
+                let (to, place) = if options.any() { self.import_into(&paths, &options, to)? } else { (to, None) };
+                let (songs, done) = self.start_decks(&paths, &to);
+                if songs.is_empty() {
+                    self.say_imported(&done);
+                    return self.import_reply(&done, place, &into_words);
                 }
-                // A large song bundle is read in the background; `sp job` says when it is in.
-                if !done.opening.is_empty() {
-                    busy.push(format!(
-                        "Opening {}; its songs come in when it has been read.",
-                        done.opening.join(", ")
-                    ));
-                }
-                let data = serde_json::json!({
-                    "imported": imported,
-                    "problems": problems,
-                    "making": decks,
-                    "opening": done.opening,
-                    "notes": done.notes,
-                    "pictures": done.pictures,
-                    "videos": done.videos,
+                // Read on a thread of their own; the reply waits for them (`bringing`), and when
+                // that takes long, `sp` waits for the job.
+                let mut asked = std::mem::take(&mut self.packs_asked);
+                let packs = asked.clone();
+                let before = self.last_job.take();
+                let number = self.start_job();
+                self.last_job = before;
+                let job = self.read_songs(songs, to, done, move |app, job, mut done| {
+                    let before = done.before.take();
+                    let mut result = app.import_reply(&done, place, &into_words);
+                    if let (Ok(reply), Some(before)) = (&mut result, before) {
+                        app.name_changes(before, reply);
+                    }
+                    let said = result.as_ref().map(|reply| reply.text.clone()).map_err(Clone::clone);
+                    app.finish_job(Some(number), said);
+                    // (Not to be said twice: the import has said in the window how it went.)
+                    if app.bringing.is_waited_for(job) {
+                        let mut reply = result.unwrap_or_else(|why| refusal_of(why, "song"));
+                        packs.add_to(&mut reply);
+                        app.answer_brought(job, Ok(reply));
+                    }
                 });
-                if imported.is_empty() {
-                    if !busy.is_empty() {
-                        let mut text = busy.join("\n");
-                        for problem in problems.iter().take(10) {
-                            text.push_str(&format!("\n{problem}"));
-                        }
-                        if let Some(placed) = &placed {
-                            text.push_str(&format!("\n{placed}"));
-                        }
-                        return Ok(Reply::with(text, data));
-                    }
-                    return Err(if problems.is_empty() {
-                        "Nothing was imported.".to_owned()
-                    } else {
-                        // Songs here already, and what a bundle left out.
-                        problems.iter().chain(&done.notes).cloned().collect::<Vec<_>>().join("\n")
-                    });
-                }
-                // The text names the first few; the data lists them all.
-                const NAMED: usize = 10;
-                let mut text = match imported.as_slice() {
-                    [one] => format!("Imported {one}{into_words}."),
-                    many if many.len() <= NAMED => {
-                        format!("Imported {} songs{into_words}: {}.", many.len(), many.join(", "))
-                    }
-                    many => format!(
-                        "Imported {} songs{into_words}: {}, and {} more.",
-                        many.len(),
-                        many[..NAMED].join(", "),
-                        many.len() - NAMED
-                    ),
+                let reading = "The songs are still being read; they come in when they have been.";
+                let run = &self.run_word;
+                let late = if asked.is_empty() {
+                    Reply::with(
+                        format!("{reading} (job {number}; sp job {number} says how it went)"),
+                        serde_json::json!({ "job": number, "run": run, "wait": true }),
+                    )
+                } else {
+                    asked.going.push(reading.to_owned());
+                    asked.jobs.push(number);
+                    let mut late = Reply::with("", serde_json::json!({ "run": run }));
+                    asked.alone = true;
+                    asked.add_to(&mut late);
+                    late
                 };
-                // A bundle's pictures and videos, and what its songs came without.
-                let things: Vec<String> = [(done.pictures, "picture"), (done.videos, "video")]
-                    .into_iter()
-                    .filter(|(n, _)| *n > 0)
-                    .map(|(n, what)| format!("{n} {what}{}", if n == 1 { "" } else { "s" }))
-                    .collect();
-                if !things.is_empty() {
-                    text.push_str(&format!("\nBrought {} into the media bin.", things.join(" and ")));
-                }
-                for note in &done.notes {
-                    text.push_str(&format!("\n{note}"));
-                }
-                for problem in problems.iter().take(NAMED) {
-                    text.push_str(&format!("\n{problem}"));
-                }
-                if problems.len() > NAMED {
-                    text.push_str(&format!("\n…and {} more not imported (see the log).", problems.len() - NAMED));
-                }
-                for line in busy {
-                    text.push_str(&format!("\n{line}"));
-                }
-                if let Some(placed) = placed {
-                    text.push_str(&format!("\n{placed}"));
-                }
-                if let Some(said) = done.first.and_then(|first| self.said_not_opened(first)) {
-                    text.push_str(&format!("\n{said}"));
-                }
-                Ok(Reply::with(text, data))
+                self.last_job = None;
+                self.bringing.reply_due =
+                    Some(crate::bringing::Due { job, page_waits: true, late: late.clone() });
+                Ok(late)
             }
             _ => Err("song new TITLE [FILE.txt], song import FILE…, song text SONG [FILE], song reload [SONG], song keep SONG, or song delete SONG --yes"
                 .to_owned()),
         }
+    }
+
+    /// What `media samples` says of what it added.
+    fn samples_reply(&self, added: &crate::samples::Added) -> Reply {
+        let names: Vec<&str> = added.items.iter().map(|item| item.name.as_str()).collect();
+        let playlist = self
+            .running
+            .as_ref()
+            .and_then(|r| r.home_state.media_playlists.iter().find(|p| p.id == added.playlist))
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        let skipped = crate::samples::needing_ffmpeg(self.show.media());
+        let mut text = format!(
+            "Added {} sample background{} to the media bin, in the playlist {playlist}.",
+            names.len(),
+            if names.len() == 1 { "" } else { "s" }
+        );
+        if !skipped.is_empty() {
+            text.push_str(&format!(
+                "\nNot added: {}. It is a video, and FFmpeg isn't on this computer. {}",
+                skipped.join(", "),
+                crate::media::ffmpeg_advice()
+            ));
+        }
+        Reply::with(text, serde_json::json!({"added": names, "playlist": playlist, "skipped": skipped}))
+    }
+
+    /// What `song import` says of what came in, put in the playlist asked for.
+    fn import_reply(
+        &mut self,
+        done: &crate::Imported,
+        place: Option<crate::one_step_cli::ImportPlace>,
+        into_words: &str,
+    ) -> Result<Reply, String> {
+        let placed = place.and_then(|place| self.put_at_place(done, place));
+        let (imported, problems, decks) = (&done.titles, &done.problems, &done.decks);
+        let mut busy: Vec<String> = Vec::new();
+        if !decks.is_empty() {
+            busy.push(format!(
+                "Making slides from {}; each appears in the song list when it is done.",
+                decks.join(", ")
+            ));
+        }
+        let data = serde_json::json!({
+            "imported": imported,
+            "problems": problems,
+            "making": decks,
+            "notes": done.notes,
+            "pictures": done.pictures,
+            "videos": done.videos,
+        });
+        if imported.is_empty() {
+            if !busy.is_empty() {
+                let mut text = busy.join("\n");
+                for problem in problems.iter().take(10) {
+                    text.push_str(&format!("\n{problem}"));
+                }
+                if let Some(placed) = &placed {
+                    text.push_str(&format!("\n{placed}"));
+                }
+                return Ok(Reply::with(text, data));
+            }
+            return Err(if problems.is_empty() {
+                "Nothing was imported.".to_owned()
+            } else {
+                // Songs here already, and what a bundle left out.
+                problems.iter().chain(&done.notes).cloned().collect::<Vec<_>>().join("\n")
+            });
+        }
+        // The text names the first few; the data lists them all.
+        const NAMED: usize = 10;
+        let mut text = match imported.as_slice() {
+            [one] => format!("Imported {one}{into_words}."),
+            many if many.len() <= NAMED => {
+                format!("Imported {} songs{into_words}: {}.", many.len(), many.join(", "))
+            }
+            many => format!(
+                "Imported {} songs{into_words}: {}, and {} more.",
+                many.len(),
+                many[..NAMED].join(", "),
+                many.len() - NAMED
+            ),
+        };
+        // A bundle's pictures and videos, and what its songs came without.
+        let things: Vec<String> = [(done.pictures, "picture"), (done.videos, "video")]
+            .into_iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, what)| format!("{n} {what}{}", if n == 1 { "" } else { "s" }))
+            .collect();
+        if !things.is_empty() {
+            text.push_str(&format!("\nBrought {} into the media bin.", things.join(" and ")));
+        }
+        for note in &done.notes {
+            text.push_str(&format!("\n{note}"));
+        }
+        for problem in problems.iter().take(NAMED) {
+            text.push_str(&format!("\n{problem}"));
+        }
+        if problems.len() > NAMED {
+            text.push_str(&format!("\n…and {} more not imported (see the log).", problems.len() - NAMED));
+        }
+        for line in busy {
+            text.push_str(&format!("\n{line}"));
+        }
+        if let Some(placed) = placed {
+            text.push_str(&format!("\n{placed}"));
+        }
+        if let Some(said) = done.first.and_then(|first| self.said_not_opened(first)) {
+            text.push_str(&format!("\n{said}"));
+        }
+        Ok(Reply::with(text, data))
     }
 
     pub(crate) fn song_editing(&self) -> bool {
@@ -6347,7 +6631,7 @@ impl crate::App {
             if let Some(running) = self.running.as_ref() {
                 running.home_window.request_redraw();
             }
-            return done.map(|(removed, stayed)| {
+            return done.map_err(crate::NotStepped::words).map(|(removed, stayed)| {
                 let text = with_language(language, || {
                     let mut change = removed.said(!redo);
                     if !stayed.is_empty() {
@@ -6364,7 +6648,10 @@ impl crate::App {
         }
         let index = self.history.peek(redo).ok_or_else(nothing)?;
         let before = self.show.presentations().get(index).cloned().ok_or("That song is gone.")?;
-        self.undo_show(redo);
+        // A command's step: nothing is picked for the operator.
+        if let Some(Err(not)) = self.step_show(redo, true) {
+            return Err(not.words());
+        }
         let after = self.show.presentations().get(index).cloned().ok_or("That song is gone.")?;
         let text = with_language(language, || {
             let what = changed_slides(&before, &after);
@@ -6535,6 +6822,38 @@ pub(crate) fn setting_value(field: &serde_json::Value, key: &str, typed: &str) -
 
 #[cfg(test)]
 mod tests {
+    /// `songs` asks the disk about each song's file once, and marks the one that changed in its
+    /// words and in its data.
+    #[test]
+    fn songs_looks_at_each_songs_file_once() {
+        use std::sync::Arc;
+
+        let songs: Vec<Arc<sp_model::Presentation>> = ["River", "A passage", "Harbour"]
+            .into_iter()
+            .map(|title| Arc::new(sp_model::parse_song_text(title, "[Verse 1]\nWords")))
+            .collect();
+        // The second place holds a passage, which isn't listed.
+        let listed = [(0, "River".to_owned()), (2, "Harbour".to_owned())];
+        let mut asked = Vec::new();
+        let reply = super::songs_reply(&listed, &songs, |at| {
+            asked.push(at);
+            at == 2
+        });
+        assert_eq!(asked, [0, 2]);
+        assert!(reply.ok);
+        assert_eq!(reply.text, "  1. River\n  2. Harbour (changed outside SoftPresenter)");
+        let song = |number: usize, at: usize, changed: bool| {
+            serde_json::json!({
+                "number": number,
+                "title": songs[at].title,
+                "id": songs[at].id,
+                "rev": super::song_rev(&songs[at]),
+                "changed_outside": changed,
+            })
+        };
+        assert_eq!(reply.data, serde_json::json!([song(1, 0, false), song(2, 2, true)]));
+    }
+
     #[test]
     fn media_show_reports_a_camera_open_failure() {
         use super::{Reply, capture_show_reply};
@@ -6787,34 +7106,43 @@ mod tests {
         // When it is said.
         let half = crate::audio::REPLY_WAITING_AFTER;
         assert_eq!(half, Duration::from_millis(500));
-        assert!(while_waiting(None, false, false).is_none());
-        assert!(while_waiting(None, false, true).is_none(), "not waiting: as before");
-        assert!(while_waiting(Some(half / 2), false, false).is_none(), "held on a moment");
+        assert!(while_waiting(None, false, false, false).is_none());
+        assert!(while_waiting(None, false, false, true).is_none(), "not waiting: as before");
+        assert!(while_waiting(Some(half / 2), false, false, false).is_none(), "held on a moment");
         assert!(matches!(
-            while_waiting(Some(half), false, false),
-            Some(AudioOpening::WaitingForOutput { paused: false })
+            while_waiting(Some(half), false, false, false),
+            Some(AudioOpening::WaitingForOutput { paused: false, for_a_fill: false })
         ));
         assert!(matches!(
-            while_waiting(Some(half), true, false),
-            Some(AudioOpening::WaitingForOutput { paused: true })
+            while_waiting(Some(half), true, false, false),
+            Some(AudioOpening::WaitingForOutput { paused: true, for_a_fill: false })
         ));
         for waited in [Duration::ZERO, half / 2, half * 4] {
-            assert!(matches!(while_waiting(Some(waited), false, true), Some(AudioOpening::QuitWaiting)));
+            assert!(matches!(while_waiting(Some(waited), false, false, true), Some(AudioOpening::QuitWaiting)));
         }
         // In these words.
         with_language(Language::English, || {
             let answer = |opening| audio_answer("Tone", None, opening, now + AUDIO_WAIT, now, false);
             assert_eq!(
-                answer(AudioOpening::WaitingForOutput { paused: false }),
+                answer(AudioOpening::WaitingForOutput { paused: false, for_a_fill: false }),
                 AudioAnswer::Waiting(waiting.to_owned())
             );
             assert_eq!(
-                answer(AudioOpening::WaitingForOutput { paused: true }),
+                answer(AudioOpening::WaitingForOutput { paused: true, for_a_fill: false }),
                 AudioAnswer::Waiting(paused.to_owned())
             );
+            // On a Room box with only keys on its displays, what it waits for.
+            for paused in [false, true] {
+                let AudioAnswer::Waiting(words) = answer(while_waiting(Some(half), paused, true, false).unwrap())
+                else {
+                    panic!("it waits")
+                };
+                assert!(words.contains("a key's display never carries the sound"), "{words}");
+                assert_eq!(words.contains("is paused"), paused, "{words}");
+            }
             assert_eq!(answer(AudioOpening::QuitWaiting), AudioAnswer::Refused(quit.to_owned()));
             // Heard or refused meanwhile, that is said instead.
-            let opening = AudioOpening::WaitingForOutput { paused: false };
+            let opening = AudioOpening::WaitingForOutput { paused: false, for_a_fill: false };
             let heard = audio_answer("Tone", Some(Ok(())), opening, now + AUDIO_WAIT, now, false);
             assert_eq!(heard, AudioAnswer::AsMade);
             let (send, receive) = std::sync::mpsc::channel();

@@ -290,22 +290,28 @@ pub fn parse_path(path: &str) -> Result<Path<'_>, PathError> {
     Ok(Path { name, parts })
 }
 
-/// A value's reading: what it holds now, when that was set, and when a list's current item last
-/// moved (for its timer).
+/// A value's reading: what it holds now, when that was set and when it was last heard to hold, and
+/// when a list's current item last moved (for its timer).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ValueReading {
     pub data: Option<Datum>,
     /// Milliseconds since 1970, so the age of a saved reading survives a restart.
     pub set_at: Option<u64>,
+    /// When it was last said to hold still, since it was set: set to the same again, or vouched for
+    /// by its source. Never saved.
+    #[serde(skip)]
+    pub good_at: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moved_at: Option<u64>,
 }
 
 impl ValueReading {
+    /// When it goes stale: its time after it was set, or last heard to hold.
     pub fn stale_at(&self, value: &LiveValue) -> Option<u64> {
         self.data.as_ref()?;
-        self.set_at.zip(value.stale_after).map(|(set_at, seconds)| set_at.saturating_add(u64::from(seconds) * 1000))
+        let from = self.set_at?.max(self.good_at.unwrap_or(0));
+        value.stale_after.map(|seconds| from.saturating_add(u64::from(seconds) * 1000))
     }
 
     pub fn stale(&self, value: &LiveValue, now: u64) -> bool {
@@ -384,9 +390,11 @@ mod tests {
     fn a_reading_goes_stale_only_with_data() {
         let mut value = LiveValue::new("Score".into());
         value.stale_after = Some(2);
-        let mut reading = ValueReading { data: None, set_at: Some(1000), moved_at: None };
+        let mut reading = ValueReading { set_at: Some(1000), ..ValueReading::default() };
         assert!(!reading.stale(&value, 5000));
         reading.data = Some(Datum::Number(3.0));
         assert!(!reading.stale(&value, 2999) && reading.stale(&value, 3000));
+        reading.good_at = Some(2500);
+        assert!(!reading.stale(&value, 4499) && reading.stale(&value, 4500), "from when it last held");
     }
 }
