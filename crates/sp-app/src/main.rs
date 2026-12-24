@@ -999,6 +999,14 @@ pub(crate) enum By {
 }
 
 impl By {
+    /// A page, by its name and what it may do: a phone joined to the room by its code is told apart.
+    pub(crate) fn of_page(role: remote::policy::Role, name: String) -> By {
+        match role {
+            remote::policy::Role::Room => Self::RoomPhone(name),
+            _ => Self::Page(name),
+        }
+    }
+
     pub(crate) fn words(&self) -> String {
         use crate::i18n::{t, tf};
 
@@ -1028,6 +1036,8 @@ struct ShowHistory {
     /// Each step, when it was taken (a count), and who took it.
     undo: Vec<(ShowStep, u64, By)>,
     redo: Vec<(ShowStep, u64, By)>,
+    /// Who took back each step there is to redo, by its count.
+    undone_by: HashMap<u64, By>,
     next: u64,
     by: By,
 }
@@ -1077,7 +1087,7 @@ impl ShowHistory {
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
-        self.redo.clear();
+        self.clear_redo();
     }
 
     /// Drops every step for a song, after it was changed in a way that isn't kept here.
@@ -1176,15 +1186,17 @@ impl ShowHistory {
                 if matches!(&**added, Added::Whole(whole) if whole.report == went.report)))
         };
         self.undo.retain(|(step, _, _)| !its(step));
-        self.redo.clear();
+        self.clear_redo();
         let step = ShowStep::Removed(Box::new(Removed::Import(Box::new(Added::Whole(went)))));
         self.redo.push((step, self.next, self.by.clone()));
+        self.undone_by.insert(self.next, self.by.clone());
         self.next += 1;
     }
 
     /// Drops what could be redone, after a change the history doesn't keep.
     fn clear_redo(&mut self) {
         self.redo.clear();
+        self.undone_by.clear();
     }
 
     /// What the next redo would delete, as the command that would, by its row in the command list
@@ -1197,16 +1209,40 @@ impl ShowHistory {
     }
 
     /// Why a phone joined to the room may not take back (or, with `redo`, do again) the next step:
-    /// somebody else made it, and says who. The operator's work isn't undone from the hall. A phone's
-    /// own step under it waits until the other is taken back where it was made. `None` when it may,
-    /// and when there is no step.
-    fn not_a_room_phones(&self, redo: bool) -> Option<String> {
-        let (_, by) = self.next(redo)?;
-        (!matches!(by, By::RoomPhone(_))).then(|| {
-            i18n::tf(
-                "remote.refused.undo_not_a_phones",
-                "The last change was made {by}. A phone joined to the room undoes and redoes only changes made from such a phone.",
+    /// somebody else made it, or took it back, and says who and where to go for it. The operator's work
+    /// isn't undone from the hall, nor what the operator took back put there again. A phone's own step
+    /// under another's waits until that is taken back at the computer. `pending` is what was just deleted
+    /// in the window and isn't in the history yet. `None` when it may, and when there is no step.
+    fn not_a_room_phones(&self, redo: bool, pending: &[removed::Removed]) -> Option<String> {
+        let a_phones = |by: &By| matches!(by, By::RoomPhone(_));
+        let computer = By::Computer;
+        let (when, by) = match pending {
+            [] => (if redo { self.redo.last() } else { self.undo.last() }).map(|(_, when, by)| (when, by))?,
+            _ if redo => return None,
+            _ => (&self.next, &computer),
+        };
+        if !redo {
+            return (!a_phones(by)).then(|| {
+                i18n::tf(
+                    "remote.refused.undo_not_a_phones",
+                    "The last change was made {by}. Undo it at the computer first: a phone joined to the room undoes only changes made from such a phone.",
+                    &[("by", &by.words())],
+                )
+            });
+        }
+        if !a_phones(by) {
+            return Some(i18n::tf(
+                "remote.refused.redo_not_a_phones",
+                "The change to redo was made {by}. Redo it at the computer: a phone joined to the room redoes only changes made from such a phone.",
                 &[("by", &by.words())],
+            ));
+        }
+        let undone_by = self.undone_by.get(when).unwrap_or(&computer);
+        (!a_phones(undone_by)).then(|| {
+            i18n::tf(
+                "remote.refused.redo_undone_elsewhere",
+                "The last change was undone {by}. Redo it at the computer: a phone joined to the room redoes only what such a phone undid.",
+                &[("by", &undone_by.words())],
             )
         })
     }
@@ -1281,6 +1317,11 @@ impl ShowHistory {
         let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
         match from.pop()? {
             (ShowStep::Song(index, song), when, by) => {
+                if redo {
+                    self.undone_by.remove(&when);
+                } else {
+                    self.undone_by.insert(when, self.by.clone());
+                }
                 to.push((ShowStep::Song(index, current), when, by));
                 Some((index, song))
             }
@@ -1297,6 +1338,11 @@ impl ShowHistory {
         let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
         match from.pop()? {
             (ShowStep::Removed(removed), when, by) => {
+                if redo {
+                    self.undone_by.remove(&when);
+                } else {
+                    self.undone_by.insert(when, self.by.clone());
+                }
                 to.push((ShowStep::Removed(removed.clone()), when, by));
                 Some(*removed)
             }
@@ -9994,31 +10040,6 @@ impl App {
         if self.safety.copying_at_quit() && safety_copy::app::closing_refuses(args) {
             send(control::Reply::refused(commands::codes::Code::NotReady, control::closing_words()));
             return;
-        }
-        if self.remote_call && !self.song_editing() {
-            let command = args.first().map(|word| word.to_lowercase());
-            if let Some(command @ ("undo" | "redo")) = command.as_deref()
-                && let Some(why) = self
-                    .history
-                    .next_removed_with_pending(command == "redo", self.pending_removed())
-                    .and_then(removed::Removed::at_computer)
-            {
-                send(control::Reply::refused(commands::codes::Code::RefusedHere, why.words()));
-                return;
-            }
-            // Something deleted, put back by Undo: a Redo deletes it again, so it is refused to
-            // whoever may not delete it themselves (a room phone).
-            if command.as_deref() == Some("redo")
-                && self.pending_removed().is_empty()
-                && let Some((role, via)) = self.remote_from
-                && let Some(row) = self.history.redo_deletes(self.show.presentations())
-            {
-                let at_a_room_box = self.remote.shared().is_some_and(|shared| shared.is_room_box());
-                if let Some(refused) = commands::policy::redo_refused(role, via, at_a_room_box, row) {
-                    send(control::Reply::refused(refused.code, refused.words()));
-                    return;
-                }
-            }
         }
         self.keep_removed();
         // Who asked, for a Room box's rules while a main computer drives it (`room::follow`): `sp`
@@ -24473,23 +24494,73 @@ mod tests {
         ];
         for (other, said) in others {
             let mut history = ShowHistory::default();
-            assert_eq!(history.not_a_room_phones(false), None, "nothing to undo is said by Undo itself");
+            assert_eq!(history.not_a_room_phones(false, &[]), None, "nothing to undo is said by Undo itself");
             history.by = By::RoomPhone("Anna's phone".to_owned());
             history.remember(0, song.clone());
-            assert_eq!(history.not_a_room_phones(false), None);
+            assert_eq!(history.not_a_room_phones(false, &[]), None);
             history.by = other;
             history.remember(0, song.clone());
             history.by = By::RoomPhone("Ben's phone".to_owned());
-            let why = with_language(Language::English, || history.not_a_room_phones(false)).expect(said);
-            assert!(why.contains(said), "{why}");
+            let why = with_language(Language::English, || history.not_a_room_phones(false, &[])).expect(said);
+            assert!(why.contains(said) && why.contains("Undo it at the computer first"), "{why}");
             // Taken back where it was made, the phone's is next, and only the other's is redone there.
             history.step(false, song.clone());
-            assert_eq!(history.not_a_room_phones(false), None, "another phone's change");
-            assert!(history.not_a_room_phones(true).is_some(), "{said}: redone where it was made");
+            assert_eq!(history.not_a_room_phones(false, &[]), None, "another phone's change");
+            assert!(history.not_a_room_phones(true, &[]).is_some(), "{said}: redone where it was made");
             history.step(false, song.clone());
-            assert_eq!(history.not_a_room_phones(true), None);
-            let spanish = with_language(Language::Spanish, || history.not_a_room_phones(false));
+            assert_eq!(history.not_a_room_phones(true, &[]), None, "a phone's, undone from a phone");
+            let spanish = with_language(Language::Spanish, || history.not_a_room_phones(false, &[]));
             assert_eq!(spanish, None, "nothing left");
+        }
+    }
+
+    /// A phone's change the operator took back stays so: only what such a phone undid is redone from one.
+    #[test]
+    fn a_room_phone_redoes_nothing_taken_back_elsewhere() {
+        use crate::i18n::{Language, with_language};
+        let song = Arc::new(sp_model::parse_song_text("Hymn", "One\n"));
+        let phone = || By::RoomPhone("Anna's phone".to_owned());
+        let timer = || removed::Removed::Timer { at: 0, timer: crate::timers::Timer::new("Countdown".to_owned()) };
+        for a_song in [true, false] {
+            let mut history = ShowHistory { by: phone(), ..ShowHistory::default() };
+            if a_song {
+                history.remember(0, song.clone());
+            } else {
+                history.remember_removed(timer());
+            }
+            let take = |history: &mut ShowHistory, redo| {
+                if a_song {
+                    assert!(history.step(redo, song.clone()).is_some());
+                } else {
+                    assert!(history.step_removed(redo).is_some());
+                }
+            };
+            history.by = By::Computer;
+            take(&mut history, false);
+            history.by = phone();
+            let why = with_language(Language::English, || history.not_a_room_phones(true, &[])).expect("refused");
+            assert!(why.contains("undone at the computer") && why.contains("Redo it at the computer"), "{why}");
+            // Redone at the computer it is a phone's change as before, to undo and to redo.
+            history.by = By::Computer;
+            take(&mut history, true);
+            assert_eq!(history.not_a_room_phones(false, &[]), None);
+            history.by = phone();
+            take(&mut history, false);
+            assert_eq!(history.not_a_room_phones(true, &[]), None);
+            // Something just deleted in the window comes first, and leaves nothing to redo.
+            assert!(history.not_a_room_phones(false, &[timer()]).is_some());
+            assert_eq!(history.not_a_room_phones(true, &[timer()]), None);
+        }
+    }
+
+    /// Who a page's change is kept as made by: a phone joined to the room, or another page.
+    #[test]
+    fn a_page_is_told_from_a_room_phone_by_its_role() {
+        use crate::remote::policy::Role;
+        let name = || "Anna's phone".to_owned();
+        assert_eq!(By::of_page(Role::Room, name()), By::RoomPhone(name()));
+        for role in [Role::Control, Role::Buttons, Role::Main, Role::Read] {
+            assert_eq!(By::of_page(role, name()), By::Page(name()), "{role:?}");
         }
     }
 

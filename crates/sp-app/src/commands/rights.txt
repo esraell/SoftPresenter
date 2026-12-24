@@ -20,7 +20,7 @@
 # others may send there what they may elsewhere.
 #
 # Not here, as it isn't told by the words: a redo, refused to who may not send what it does again;
-# a room phone's undo or redo of a change no such phone made;
+# a room phone's undo or redo of a change no such phone made, or its redo of one undone elsewhere;
 # a box its main computer drives, where phones and paired programs only watch; the picture's mute
 # with NDI on screen; media on the screens, not deleted by a room phone; a theme an audience screen
 # draws with as its own; what an operator has open in an editor; two channels linked where a
@@ -420,7 +420,7 @@ yes         yes         yes         yes         role        role        role    
 yes         yes         yes         yes         role        role        role        role        yes         yes         role        yes         role        no          no          yes         song.new-into: song new "Morning Song" --words "Wake up" --theme Hymns --playlist Sunday at 2
 yes         yes         yes         yes         role        role        role        role        yes         yes         role        yes         role        no          no          yes         song.new-into: song new Welcome --blank --template Title --playlist Sunday
 yes         yes         yes         yes         role        role        role        role        yes         yes         role        yes         role        no          no          yes         song.new-into: song new Hymn --theme Classic
-yes         yes         yes         yes         role        role        role        role        yes         yes         role        yes         role        no          no          yes         song.new-into: song new Hymn --template Words
+yes         yes         yes         yes         role        role        role        role        yes         yes         role        yes         role        no          no          yes         song.new-into: song new Hymn --blank --template Words
 yes         yes         yes         yes         role        role        role        role        yes         yes         role        yes         role        no          no          yes         song.new-into: song new Hymn --playlist Sunday
 yes         here        here        here        here        here        here        role        here        here        here        here        here        no          no          here        song.import: song import hymns.txt
 yes         here        here        here        here        here        here        role        here        here        here        here        here        no          no          here        song.import: song import hymns

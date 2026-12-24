@@ -1134,9 +1134,11 @@ mod tests {
     }
 
     /// The window's own show moves made commands are open to the admin and a device paired to run
-    /// the show, and to no room phone.
+    /// the show, and to a room phone at a Room box alone (the owner, 24 Dec 2026). Enter
+    /// (`show-picked`) is a room phone's nowhere.
     #[test]
-    fn the_windows_show_moves_go_to_control_and_buttons_and_no_room_phone() {
+    fn the_windows_show_moves_go_to_control_and_buttons_and_to_a_room_phone_at_a_room_box_alone() {
+        use crate::commands::policy::{Principal, Why, decide, refused_by_room_box};
         let moves = [
             "words hide",
             "words show",
@@ -1145,7 +1147,6 @@ mod tests {
             "pick 3",
             "pick next",
             "pick previous",
-            "show-picked",
             "video level",
             "video level 80",
             "video play --layer announcements",
@@ -1157,8 +1158,18 @@ mod tests {
         for line in moves {
             assert_eq!(refusal(Role::Control, &words(line)), None, "{line}");
             assert_eq!(refusal(Role::Buttons, &words(line)), None, "{line} for a paired device");
-            assert!(refusal(Role::Room, &words(line)).is_some(), "{line} is open to a room phone");
+            assert_eq!(refusal(Role::Room, &words(line)), None, "{line} for a room phone");
+            let at = |room_box| refused_by_room_box(Role::Room, Via::Paired, room_box, &words(line));
+            assert_eq!(at(true), None, "{line} for a phone at a Room box");
+            let elsewhere = at(false).unwrap_or_else(|| panic!("{line} is open to a phone at an ordinary computer"));
+            assert!(matches!(elsewhere.why, Why::RoomAtABox(_)), "{line}: {elsewhere:?}");
         }
+        // Refused by its row, before where the phone is joined is asked.
+        let enter = words("show-picked");
+        assert_eq!(refusal(Role::Control, &enter), None);
+        assert_eq!(refusal(Role::Buttons, &enter), None);
+        let refused = decide(Principal::Page { role: Role::Room, via: Via::Paired }, &enter).err();
+        assert!(matches!(refused.map(|refused| refused.why), Some(Why::Room(_))), "at a Room box or not");
         // What a room phone has of the video stays as it was; a video's end, kept with its item,
         // stays the admin's on either layer.
         for line in ["video play", "video pause", "video seek 30", "video mute on"] {
@@ -2021,8 +2032,8 @@ mod tests {
     ];
 
     /// What stays with the admin, though Control may send it: settings of any kind, the screens'
-    /// setup, deleting what is kept on the box, and commands made after room phones were given
-    /// what they have. Said in Room's words.
+    /// setup, deleting what is kept on the box, and what the owner kept from room phones. Said in
+    /// Room's words.
     const ROOM_ADMIN: &[&str] = &[
         // Deleting what is kept, and the Bible page's settings and a folder followed (18 and 23
         // Dec 2026): taking an item out of a list, and media, stay a room phone's.

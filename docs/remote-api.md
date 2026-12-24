@@ -1011,10 +1011,12 @@ is closed." The command line still uses the Edit view's own Undo and Redo there.
 backdrop or a prop's design, adding the sample backgrounds, file imports and live value removals can only be undone
 or redone at the computer. A page's refusal leaves that step next in the shared history.
 
-A phone joined to the room undoes and redoes only a change made from such a phone, and only while
-it is the last one. When somebody else made the last change, the phone gets `ok: false` with the
-code `refused_role`, and the words say who made it: "The last change was made at the computer. A
-phone joined to the room undoes and redoes only changes made from such a phone."
+A phone joined to the room undoes only a change made from such a phone, and only while it is the
+last one; it redoes only such a change that such a phone undid. Otherwise the phone gets `ok: false`
+with the code `refused_role`, and the words say who made the change, or undid it, and what to do:
+"The last change was made at the computer. Undo it at the computer first: a phone joined to the room
+undoes only changes made from such a phone." A dry run of a page's `undo` or `redo` is refused as the
+command itself would be.
 
 Refused before they reach the app, with words saying so (read as the app would read them:
 `song --library NAME import FILE` is an import):
@@ -1071,10 +1073,10 @@ Refused before they reach the app, with words saying so (read as the app would r
 And to keep the app responsive: every message a page sends counts, whatever it is: twenty a
 second (forty in a burst) from one page, past which a command is refused with its id and
 anything else is not answered; at most four commands from a page waiting for the app at once
-(and four more that take something off the screens: `clear`, `message hide`, `prop hide` and
-`stage message clear`);
+(and five more that take something off the screens: `clear`, `message hide`, `prop hide`,
+`words hide` and `stage message clear`);
 forty commands a second (eighty in a burst) from every page together. What takes something off
-the screens (the same four) counts against neither, only against a limit of its own for each page,
+the screens (the same five) counts against neither, only against a limit of its own for each page,
 as large as the page's other one, so it is let in whatever else is sent. A device connects at most
 twelve pages a minute (ten at once). Each page may send up to ten commands with `expect` in
 any one-second period. Further commands with `expect` get the usual “Too many commands at once;

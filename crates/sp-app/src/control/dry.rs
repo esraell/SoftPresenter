@@ -126,6 +126,12 @@ impl crate::App {
         if let Some(refused) = self.refused_by_if_rev(if_rev, reader) {
             return refused;
         }
+        // Whether a page may take the next step back is known before it is taken.
+        if matches!(spec.id, "undo" | "redo")
+            && let Some(refused) = self.undo_refused_to_a_page(spec.id == "redo")
+        {
+            return refused;
+        }
         let mut checked: Vec<&str> = vec!["policy"];
         if if_rev.is_some() {
             checked.push("if_rev");

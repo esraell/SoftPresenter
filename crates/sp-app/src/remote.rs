@@ -2388,10 +2388,7 @@ impl crate::App {
                         // (`run_control`), so the page can wait for its change to show.
                         let engine = self.show_state.clone();
                         let reads = crate::control::only_reads(&args) || crate::live_values::is_reading(&args);
-                        let by = match caller.role {
-                            crate::remote::policy::Role::Room => crate::By::RoomPhone(caller.name),
-                            _ => crate::By::Page(caller.name),
-                        };
+                        let by = crate::By::of_page(caller.role, caller.name);
                         self.run_control(el, &args, Some(&from), by, true, move |mut answer| {
                             if answer.ok && !reads {
                                 answer.put("state", Self::page_state(&engine));

@@ -714,6 +714,15 @@ pub(crate) fn refusal_of(text: String, command: &str) -> Reply {
     Reply::refused(if usage { Code::Usage } else { Code::Failed }, text)
 }
 
+fn nothing_to_undo(redo: bool) -> &'static str {
+    use crate::i18n::t;
+    if redo {
+        t("control.undo.nothing_to_redo", "There is nothing to redo.")
+    } else {
+        t("control.undo.nothing_to_undo", "There is nothing to undo.")
+    }
+}
+
 /// A request that has come in, with where its reply goes.
 pub struct Incoming {
     pub request: Request,
@@ -6983,41 +6992,62 @@ impl crate::App {
         self.running.as_ref().is_some_and(|r| r.home_state.edit_kind() == Some(crate::home::EditKind::Slides))
     }
 
+    /// Why a page's (or a deck key's) Undo or Redo is refused, before anything is taken back; `None`
+    /// when it may go on, and for whoever isn't a page.
+    pub(crate) fn undo_refused_to_a_page(&self, redo: bool) -> Option<Reply> {
+        if !self.remote_call {
+            return None;
+        }
+        if self.song_editing() {
+            return Some(Reply::refused(
+                Code::EditingAtComputer,
+                crate::i18n::t(
+                    "remote.refused.undo_editing",
+                    "A song is being edited at the computer; Undo there, or once the Edit view is closed.",
+                ),
+            ));
+        }
+        let pending = self.pending_removed();
+        let next = self.history.next_removed_with_pending(redo, pending);
+        if let Some(why) = next.and_then(crate::removed::Removed::at_computer) {
+            return Some(Reply::refused(Code::RefusedHere, why.words()));
+        }
+        // Something deleted, put back by Undo: a Redo deletes it again, so it is refused to
+        // whoever may not delete it themselves (a room phone).
+        if redo
+            && pending.is_empty()
+            && let Some((role, via)) = self.remote_from
+            && let Some(row) = self.history.redo_deletes(self.show.presentations())
+        {
+            let at_a_room_box = self.remote.shared().is_some_and(|shared| shared.is_room_box());
+            if let Some(refused) = crate::commands::policy::redo_refused(role, via, at_a_room_box, row) {
+                return Some(Reply::refused(refused.code, refused.words()));
+            }
+        }
+        if self.remote_from.is_some_and(|(role, _)| role == crate::remote::policy::Role::Room)
+            && let Some(why) = self.history.not_a_room_phones(redo, pending)
+        {
+            return Some(Reply::refused(Code::RefusedRole, why));
+        }
+        (!self.show_can_step(redo)).then(|| Reply::refused(Code::Failed, nothing_to_undo(redo)))
+    }
+
     /// Undoes (or redoes) the last change, whatever view the window shows, and says
     /// what changed. In a song's Edit view it takes the step Cmd-Z would there, as the editor
     /// keeps its own order of steps (typing in a box, then the song's slides).
     fn ctl_undo(&mut self, el: &dyn Host, redo: bool) -> Result<Reply, String> {
-        use crate::i18n::{Language, current, t, tf, with_language};
+        use crate::i18n::{Language, current, tf, with_language};
 
+        if let Some(refused) = self.undo_refused_to_a_page(redo) {
+            return Ok(refused);
+        }
         if self.song_editing() {
-            if self.remote_call {
-                return Ok(Reply::refused(
-                    Code::EditingAtComputer,
-                    t(
-                        "remote.refused.undo_editing",
-                        "A song is being edited at the computer; Undo there, or once the Edit view is closed.",
-                    ),
-                ));
-            }
             let word = if redo { "redo" } else { "undo" };
             self.menu_action(el, if redo { crate::menubar::Action::Redo } else { crate::menubar::Action::Undo });
             return Ok(Reply::done(format!("Took the Edit view's {word} step (as Cmd-Z does there).")));
         }
         self.keep_removed();
-        let nothing = || {
-            if redo {
-                t("control.undo.nothing_to_redo", "There is nothing to redo.")
-            } else {
-                t("control.undo.nothing_to_undo", "There is nothing to undo.")
-            }
-            .to_owned()
-        };
-        if self.remote_call
-            && self.remote_from.is_some_and(|(role, _)| role == crate::remote::policy::Role::Room)
-            && let Some(why) = self.history.not_a_room_phones(redo)
-        {
-            return Ok(Reply::refused(Code::RefusedRole, why));
-        }
+        let nothing = || nothing_to_undo(redo).to_owned();
         let (_, by) = self.history.next(redo).ok_or_else(nothing)?;
         let language = if self.remote_call { current() } else { Language::English };
         let by = with_language(language, || by.words());
