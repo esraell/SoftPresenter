@@ -1037,7 +1037,8 @@ fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
         }
         Act::Templates(change) => Ok(templates_put(app, *change, &planned.among)),
         Act::Version { made, copy_to } => {
-            let said = app.put_made(*made);
+            // (A version added isn't opened in the Theme Editor, as the window's own is.)
+            let said = app.put_made(Made { show: None, ..*made });
             Ok(match copy_to {
                 Some((at, version)) => {
                     let templates = template_names(&app.themes[at], Some(version));
@@ -1071,25 +1072,12 @@ fn template_names(theme: &Theme, set: Option<Uuid>) -> Vec<String> {
 /// the change from the next slide shown.
 fn templates_put(app: &mut crate::App, change: Templates, among: &[Theme]) -> Reply {
     let Templates { at, set, after, removed, place, looks, said } = change;
-    // What a Theme Editor open on this theme shows, to keep it open where it was.
-    let open = app.running.as_ref().and_then(|running| running.home_state.theme_edit.as_ref()).and_then(|edit| {
-        (edit.index == at).then(|| (edit.version, edit.open_template().map(|open| open.id), edit.template))
-    });
     app.themes[at] = after;
     if let Some(removed) = removed {
         app.with_state(|state| state.removed.push(removed));
     }
-    // The editor open on the theme keeps the template it had open, wherever it went; one deleted,
-    // the one before it, as the editor's Delete.
-    let show = open.map(|(version, id, was)| {
-        let theme = &app.themes[at];
-        let version = version.filter(|id| theme.has_version(*id));
-        let templates = theme.set(version);
-        let kept = id.and_then(|id| templates.iter().position(|template| template.id == id));
-        (version, kept.unwrap_or(was.saturating_sub(1)).min(templates.len().saturating_sub(1)))
-    });
     let live = looks && app.show.live().is_some();
-    app.versions_saved(&[at], show);
+    app.versions_saved(&[at], None);
     // In the main theme, another template for Bible slides points the translations at its boxes,
     // as when one is chosen (as the editor's changes do).
     if at == app.songs_theme && bible_template(&app.themes[at]) != bible_template(&among[at]) {

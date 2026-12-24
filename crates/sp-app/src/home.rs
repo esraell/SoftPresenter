@@ -2583,6 +2583,18 @@ impl ThemeEdit {
     }
 }
 
+/// Where a theme has the template `id`: its set (`version`, the one looked in first, another
+/// version or the usual templates) and its place there.
+fn place_of_template(
+    theme: &Theme,
+    version: Option<sp_model::Uuid>,
+    id: sp_model::Uuid,
+) -> Option<(Option<sp_model::Uuid>, usize)> {
+    let version = version.filter(|version| theme.has_version(*version));
+    let sets = [version, None].into_iter().chain(theme.versions.iter().map(|version| Some(version.id)));
+    sets.into_iter().find_map(|set| Some((set, theme.set(set).iter().position(|template| template.id == id)?)))
+}
+
 /// How the Theme Editor was left ([`HomeState::leave_theme_editor`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorLeft {
@@ -3296,21 +3308,36 @@ impl HomeState {
         }
     }
 
-    /// The theme open in the Theme Editor as a command has just changed it: the editor's copy is
-    /// `theme` now, and the canvas shows `show` (a set and a template of it), or stays on the
-    /// template it has open, with what is typed there going on. (With its draft put away the
+    /// The theme open in the Theme Editor as it was just changed outside it: the editor's copy is
+    /// `theme` now. The canvas shows `show` (a set and a template of it), or else the template it
+    /// has open, wherever that went. While that is the same template, what is typed and picked
+    /// there goes on, and so does a template's name being typed. (With its draft put away the
     /// editor is on its way out, and isn't opened again.)
     pub fn theme_editor_takes(&mut self, theme: &Theme, show: Option<(Option<sp_model::Uuid>, usize)>) {
+        let renaming = self.renaming_template.take();
         let Some(edit) = self.theme_edit.as_mut() else { return };
+        let open_id = edit.open_template().map(|template| template.id);
+        let named = renaming.and_then(|(at, typed)| Some((edit.templates().get(at)?.id, typed)));
         edit.theme = theme.clone();
+        let kept = open_id.and_then(|id| place_of_template(theme, edit.version, id));
+        let (version, template) = show.or(kept).unwrap_or((edit.version, edit.template));
         if show.is_none() && self.editing.is_none() {
+            (edit.version, edit.template) = (version, template);
             return;
         }
-        let (version, template) = show.unwrap_or((edit.version, edit.template));
-        let open = self.editing.take().filter(|_| show.is_none());
-        self.editing = edit.show(version, template).map(|draft| match &open {
-            Some(open) => draft.going_on(open),
+        let draft = edit.show(version, template);
+        let same = open_id.is_some() && edit.open_template().map(|template| template.id) == open_id;
+        let open = self.editing.take().filter(|_| same);
+        self.editing = draft.map(|draft| match open {
+            Some(mut open) => {
+                open.at = draft.at;
+                draft.going_on(&open)
+            }
             None => draft,
+        });
+        self.renaming_template = named.and_then(|(id, typed)| {
+            let at = edit.templates().iter().position(|template| template.id == id)?;
+            Some((at, typed))
         });
     }
 
@@ -15294,6 +15321,43 @@ mod tests {
         assert!(edit.changed, "the app takes the editor's copy");
         assert_ne!(edit.theme.templates[0].boxes[0].rect, theme.templates[0].boxes[0].rect, "moved");
         assert_eq!((edit.theme.name.as_str(), edit.theme.templates[0].boxes[0].size), ("Night", 81.0));
+    }
+
+    /// Commands on other templates of the theme open in the Theme Editor, and ones that move the
+    /// open one: its draft goes on, typing and picks, and so does a name typed in the list.
+    #[test]
+    fn the_theme_editor_goes_on_typing_while_a_command_changes_its_templates() {
+        let mut theme = Theme::builtin();
+        let copy = crate::home::add_template_to(&mut theme, None, 0, true).expect("a second template");
+        let mut edit = ThemeEdit::of(0, theme.clone());
+        let mut draft = edit.show(None, 0).expect("open");
+        let typed = draft.slide.objects.iter().find(|object| object.role.is_some()).expect("a box of words").id;
+        draft.select_only(Some(typed));
+        draft.typing = Some(typed);
+        let mut state = HomeState { theme_edit: Some(edit), editing: Some(draft), ..HomeState::default() };
+        state.renaming_template = Some((copy, "Half a na".to_owned()));
+        let open = theme.templates[0].id;
+        let goes_on = |state: &HomeState, at: usize, what: &str| {
+            let draft = state.editing.as_ref().expect("open");
+            assert_eq!((draft.typing, draft.selected, draft.at.slide), (Some(typed), Some(typed), at), "{what}");
+            let edit = state.theme_edit.as_ref().expect("open");
+            assert_eq!(edit.open_template().map(|template| template.id), Some(open), "{what}");
+        };
+        theme.templates[copy].name = "Other".to_owned();
+        state.theme_editor_takes(&theme, None);
+        goes_on(&state, 0, "another renamed");
+        assert_eq!(state.renaming_template, Some((copy, "Half a na".to_owned())));
+        // (Shown by its place, as the window's own steps say it.)
+        state.theme_editor_takes(&theme, Some((None, 0)));
+        goes_on(&state, 0, "the same one shown");
+        theme.templates.swap(0, copy);
+        state.theme_editor_takes(&theme, None);
+        goes_on(&state, copy, "moved");
+        assert_eq!(state.renaming_template, Some((0, "Half a na".to_owned())), "the name goes with its template");
+        theme.templates.remove(0);
+        state.theme_editor_takes(&theme, None);
+        goes_on(&state, copy - 1, "the other deleted");
+        assert_eq!(state.renaming_template, None);
     }
 
     /// Where the Objects list (at the foot of the left column) draws the names of the objects

@@ -11001,7 +11001,7 @@ impl App {
             }
         }
         let done = if removed.in_a_theme() {
-            self.redo_theme_removed(&removed, !redo)
+            self.redo_theme_removed(&removed, !redo, by_command)
         } else if let removed::Removed::Import(added) = &removed {
             self.redo_file_import(added, redo)
         } else if let removed::Removed::Samples(added) = &removed {
@@ -15170,10 +15170,18 @@ impl App {
                 }
                 let was_open =
                     self.running.as_ref().and_then(|r| r.home_state.theme_edit.as_ref().map(|edit| edit.index));
-                if let Some(open) = was_open {
-                    self.open_theme_editor(moved(open));
-                } else {
-                    self.refresh_output();
+                match was_open {
+                    Some(open) if open == index => self.open_theme_editor(moved(open)),
+                    // Open on another theme: it stays there, with what is typed.
+                    Some(open) => {
+                        if let Some(running) = self.running.as_mut()
+                            && let Some(edit) = running.home_state.theme_edit.as_mut()
+                        {
+                            edit.index = moved(open);
+                        }
+                        self.refresh_output();
+                    }
+                    None => self.refresh_output(),
                 }
             }
             _ => {}
