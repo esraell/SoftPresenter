@@ -5112,7 +5112,7 @@ fn a_video_the_system_has_no_decoder_for_is_played_with_ffmpeg() {
 fn an_upright_video_announced_before_the_bin_has_read_it_is_whole_once_it_has() {
     let name = "an_upright_video_announced_before_the_bin_has_read_it_is_whole_once_it_has";
     let Some(run) = Run::new(name) else { return };
-    let Some(video) = video_of_shape(&run, name, "Slow tall.mp4", "scale=180:320", "0") else { return };
+    let Some(video) = video_of_shape(&run, name, "Slow tall.mp4", "scale=180:320,setsar=1", "0") else { return };
     let on_screen = run.file("on-screen.png");
     // Testing aids: SOFTPRESENTER_SLOW_PICTURES has the bin take 4 s over the video, and
     // SOFTPRESENTER_CAPTURE_OUTPUT saves the first screen's picture 15 s after the screens first drew.
@@ -5152,7 +5152,7 @@ fn an_upright_video_announced_before_the_bin_has_read_it_is_whole_once_it_has() 
 fn a_scaling_chosen_while_a_video_is_announced_is_seen_on_the_layer() {
     let name = "a_scaling_chosen_while_a_video_is_announced_is_seen_on_the_layer";
     let Some(run) = Run::new(name) else { return };
-    let Some(video) = video_of_shape(&run, name, "Tall.mp4", "scale=180:320", "0") else { return };
+    let Some(video) = video_of_shape(&run, name, "Tall.mp4", "scale=180:320,setsar=1", "0") else { return };
     let on_screen = run.file("on-screen.png");
     // Testing aid: SOFTPRESENTER_CAPTURE_OUTPUT saves the first screen's picture 15 s after the screens
     // first drew.
@@ -6139,7 +6139,7 @@ fn an_upright_video_that_takes_over_from_a_wide_one_on_the_layer_is_whole() {
     let name = "an_upright_video_that_takes_over_from_a_wide_one_on_the_layer_is_whole";
     let Some(run) = Run::new(name) else { return };
     let Some(wide) = video_of_shape(&run, name, "A wide.mp4", "null", "0") else { return };
-    let Some(tall) = video_of_shape(&run, name, "B tall.mp4", "scale=180:320", "0") else { return };
+    let Some(tall) = video_of_shape(&run, name, "B tall.mp4", "scale=180:320,setsar=1", "0") else { return };
     let folder = run.file("Lobby");
     std::fs::create_dir_all(&folder).expect("the followed folder");
     let first = folder.join("A wide.mp4");
