@@ -673,14 +673,33 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   than the Latin one has been tried yet. Files that are damaged or made to do harm are refused, or read within limits:
   256 MB a file, 200,000 songs, 2 MB of words and 2,000 slides a song. This is shown with files made for
   the tests, two of them by SQLite itself.
+- **Bringing songs across from OpenLP and Quelea.** OpenLP keeps its songs in one database,
+  `songs.sqlite`, in its folder of data; Quelea saves chosen songs as a song pack (`.qsp`). Import
+  files, a drop, Find songs on this computer and `sp song import` take the database, the folder of data
+  (`openlp`, or the folder in it) and a pack. Each song comes with its parts, its order, its details and
+  its translation; one of OpenLP's goes into a library named after its songbook. What doesn't come is
+  counted by kind (chords, notes, themes, Bibles) in a line of the notice, or in the report Find leaves.
+  A database with changes waiting beside it, or one that changes while it is read, brings nothing in,
+  and it says to close the program first. Quelea's own database can't be read: choosing one of its
+  files, or its folder `database_new`, says to export the songs there as a pack. Both files are read
+  whole, 256 MB at most, one library at a time, and never changed. This is shown with files made for the
+  tests, not with files either program saved.
+  Find also takes a folder `Songs` of song files without an ending, whose lyrics are lines with marks
+  (`[V1]`, `[C]`), with the sets in the folder `Sets` beside it as playlists. Such a folder dropped or
+  chosen brings its songs, and says that Find brings its playlists.
+  Two of these libraries in one folder are both read, and what lies beside a library's own files, in
+  its folders of songs too, comes as from any folder. When one can't be read, the others come and it
+  is said. Find says on its row that a library is from OpenLP or Quelea.
 - **Finding the songs already on this computer.** Settings › Song files › Find songs on this
   computer looks, at any time, for what the song import reads: SoftProjector's songbooks
   (`.sps`, zipped or not) and its database `spData.sqlite` (where SoftProjector keeps it on each
   system: beside its program, its VirtualStore copy or ProgramData on Windows, inside the app on
-  a Mac), EasyWorship's libraries (above; on Windows also in Public Documents),
+  a Mac), EasyWorship's libraries (above; on Windows also in Public Documents), OpenLP's songs and Quelea's packs
+  (above), folders of songs with marks (above),
   folders of `.pro` song documents (a library), and folders of song files (ChordPro and
   lyric files, SoftPresenter's own, and `.txt` whose words name a song's parts). It looks in
-  Documents, Downloads, Desktop and SoftProjector's folder, and in any folder added with Choose
+  Documents, Downloads, Desktop and SoftProjector's folder, in OpenLP's folder where this computer has one (`openlp` in the user's
+  application data; one moved elsewhere has to be added), and in any folder added with Choose
   a Folder… (Search Another Folder… once a search has found nothing), on a thread of its own.
   Before a search the card is one line, Look for songs you already have, whose sentence says
   where it looks, a folder added joining it ("…SoftProjector's folder and Worship songs."), and
@@ -697,7 +716,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   looks into hidden folders (named with a dot, or
   marked hidden on Windows), app or library bundles, Safari's downloads under way,
   `node_modules` and caches, never through a link (on Windows a junction or a mounted drive is
-  one too), eight folders deep, 200,000 files and 90 seconds at most, and never in
+  one too), eight folders deep, 200,000 files and 90 seconds at most
+  (a library or folder found by then is read to its end, however long that takes, unless it is
+  stopped), and never in
   SoftPresenter's own library. A file only in the cloud (iCloud Drive's on a Mac, a OneDrive
   placeholder on Windows) is never opened, which would download it: a songbook there is a row
   saying "In the cloud, not on this computer", and a folder's song files there are said under
@@ -724,17 +745,25 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   title, those that can't come first, each new one with a tick, the others saying why not ("Already
   here", "Found twice, comes in once", "its words are empty"), with a field to search the titles,
   how many are ticked, Tick All and Untick All (of the songs shown) and Done. A song unticked stays
-  out of every source it is in. A library with playlists has Choose Playlists… too, none of them
+  out of every source it is in. When a source has several libraries (ProPresenter keeps each in a
+  folder of its own), its songs stand under their libraries' names, each name with a tick of its own
+  and how many of its new songs are ticked: one press leaves a whole library out, an old copy or
+  another group's, and its songs go from the list until the next press takes them back. A song that
+  is in another of them too then comes from there. The row names what is left out, and says how many
+  songs of it come all the same because a playlist ticked has them ("23 songs from Youth come with
+  your playlists"). `sp songs find --import N --library NAME…` takes only the libraries named. A
+  library with playlists has Choose Playlists… too, none of them
   ticked: each with the folders it is in there, its day, how many items it has and how many of its
   songs come. One ticked comes in with its songs, ticked or not, as a new playlist after
   the others, never in place of one of the same name ("Sunday (2)"); the playlist in front stays in
   front. An item that can't come (a song that isn't there, a picture, a passage) keeps its place as
   a placeholder with its name, and the report counts and names it, as it does a song found by the
-  name of its file only, and one with an order of its own there. ProPresenter's folder (up to version 21, or a copy of
+  name of its file only, and one with an order of its own there (with the order's name). ProPresenter's folder (up to version 21, or a copy of
   it) is found as one such library, told by its folders Libraries and Playlists: the songs of each
   folder in Libraries still go into a library of that name, with their pictures and videos, and its
-  playlists are read from the one file `Playlists/Library`. When that file isn't there, can't be
-  read or is only in the cloud, the row says so and the songs come all the same. Then
+  playlists are read from the one file `Playlists/Library`. The playlists of all the libraries a search finds may hold 64 MB
+  together (less on a computer with little memory). When that file isn't there, can't be
+  read, is only in the cloud or goes past that, the row says so and the songs come all the same. Then
   each ticked source then comes in through the import's own path, as a library of its name with
   only its new songs (a song already here stays where it is), read on a thread of its own and
   taken in a few milliseconds at a time, with a bar, so neither the window nor the screens wait
@@ -754,13 +783,15 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Undo Import, there again after a restart. The report gives counts first: what came in; what came
   in but not all of it (a picture that isn't on this computer or couldn't be copied, slides marked
   Check, parts without words); what stayed behind, by kind ("timers (3)") and in how many songs;
-  what could not come in; the files that had a problem. Show Names lists the songs of a count, with
+  what could not come in; the files that had a problem; the presentations known by the names of their
+  pictures alone. Show Names lists the songs of a count, with
   what is said of each. The newest five are kept, in the data folder's Imports folder, never in the log.
   Undo Import, or Undo right after the import, takes out the playlists it made that nobody changed
   (never the one in front), and the songs that are as they came, their
   files, and a library the import made once it is empty. A song changed since, open, on the
   screens, in a playlist or another library, or played by a macro or a slide stays, and the report
-  names it with why; nothing on the screens changes, and Redo puts the others back. Its pictures and videos stay in the media
+  names it with why; nothing on the screens changes, and Redo puts the others back. While songs
+  come in (another import, a song pack) it waits: they pass over the songs that are here already. Its pictures and videos stay in the media
   bin. Files dropped on the window, File › Import and song packs leave no report. `sp songs find
   --report` and `--undo` do the same (`import_report.rs`, `import_report_cli.rs`).
   Songs in an older ProPresenter library say so when a newer one is on the computer, since an upgrade
@@ -815,7 +846,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   songs show it, and shown behind that slide's words, and a video set to loop keeps looping.
   Dropped on a playlist, all of a bundle's songs go in, in that order, where the line shows (on
   a playlist's row in the chooser, at its end). A song the library has already, word for word
-  under the same title, isn't added again; the notice says how many were there. Bundles
+  under the same title, isn't added again; the notice says how many were there. A presentation
+  without words is known by what its slides show, in every import: two of one title with other
+  pictures are two, and the same one is found again under whatever name its pictures were copied.
+  Pictures of one length are told apart by their first and last 64 KB (a BMP, TIFF or PSD by all of
+  it). When its pictures can't be looked into, as their folder was moved or they are only in the cloud,
+  one of the same title in the library, with as many pictures, one of them of the same name and none
+  that can be opened another, is it (of several, the one with the most names the same). How many were
+  known so is said on Find's row, in its import's report and in the notice of an import by hand. Bundles
   exported by the program (pictures kept under the paths they had on the computer they came
   from) and ones written by other tools (bare file names) are both read. A picture or video the
   bundle doesn't hold is named in the window's notice and the song's words come in all the same;

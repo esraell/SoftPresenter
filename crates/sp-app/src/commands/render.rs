@@ -979,11 +979,12 @@ pub const SECTIONS: &[Section] = &[
                 ],
             ),
             line(
-                "songs find --import N…|NAME [--playlists]",
+                "songs find --import N…|NAME [--library NAME…] [--playlists]",
                 &["songs.find-import"],
                 &[
                     "bring in the new songs of those numbered (or the one named),",
                     "each into a library of its name; songs already here stay out;",
+                    "--library takes only the libraries named, of one with several;",
                     "--playlists brings all their playlists too, as new playlists",
                 ],
             ),

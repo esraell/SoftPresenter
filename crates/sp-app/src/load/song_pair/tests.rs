@@ -128,7 +128,7 @@ fn a_library_chosen_by_a_link_is_open_when_the_real_one_is() {
 #[test]
 fn a_library_in_a_folder_that_is_a_link_is_open_when_the_real_one_is() {
     let tree = Tree::new("open-by-folder");
-    written(&tree, ["Library/Songs.db", "Library/SongWords.db"]);
+    std::fs::create_dir_all(tree.0.join("Library")).unwrap();
     let (link, real) = (tree.0.join("Link"), tree.0.join("Library"));
     #[cfg(unix)]
     std::os::unix::fs::symlink(&real, &link).unwrap();
@@ -141,10 +141,32 @@ fn a_library_in_a_folder_that_is_a_link_is_open_when_the_real_one_is() {
             std::process::Command::new(shell).args(["/C", "mklink", "/J", &plain(&link), &plain(&real)]).output();
         assert!(made.as_ref().is_ok_and(|made| made.status.success()), "{made:?}");
     }
+    // In that folder the files are links again, to a third place: only asking where they lead finds
+    // what is beside the real ones.
+    let files = ["Songs.db", "SongWords.db"];
+    written(&tree, ["Elsewhere/Songs.db", "Elsewhere/SongWords.db"]);
+    let linked = files.iter().all(|name| link_to_file(&real.join(name), &tree.0.join("Elsewhere").join(name)));
+    if !linked {
+        // (Without the right to make those, the files themselves.)
+        written(&tree, ["Library/Songs.db", "Library/SongWords.db"]);
+    }
     let chosen = link.join("Songs.db");
     assert_eq!(read(&chosen).unwrap().len(), 3);
-    tree.write("Library/SongWords.db-wal", b"changes");
+    let beside = if linked { "Elsewhere/SongWords.db-wal" } else { "Library/SongWords.db-wal" };
+    tree.write(beside, b"changes");
     assert_eq!(read(&chosen).unwrap_err().why, Why::OpenElsewhere);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_journal_that_cannot_be_read_may_have_changes_waiting() {
+    use std::os::unix::fs::PermissionsExt;
+    let tree = Tree::new("locked-journal");
+    let songs = written(&tree, ["Songs.db", "SongWords.db"]);
+    // (A real one, so that this holds for a user who may read everything.)
+    let journal = tree.write("Songs.db-journal", b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7 and more");
+    std::fs::set_permissions(&journal, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(read(&songs).unwrap_err().why, Why::OpenElsewhere);
 }
 
 #[cfg(unix)]

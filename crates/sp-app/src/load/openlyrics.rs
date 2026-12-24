@@ -33,8 +33,8 @@ use sp_model::{
 };
 
 use super::{
-    ImportedFile, LARGEST_SONG_FILE, as_imported, file_name, has_extension, import_key, title_from_name, too_large,
-    unreadable,
+    Files, ImportedFile, LARGEST_SONG_FILE, as_imported, file_name, has_extension, import_key, title_from_name,
+    too_large, unreadable,
 };
 use crate::i18n::{t, tf, tg};
 
@@ -562,7 +562,7 @@ pub fn import(path: &Path, mode: SongTextMode) -> Result<ImportedFile, String> {
     let (mut written, _) = present(&song, &title, false);
     paired.name_chorus_after(&chorus_after);
     written.name_chorus_after(&chorus_after);
-    let key = |song: &Presentation| import_key(&as_imported(song.clone(), path));
+    let key = |song: &Presentation| import_key(&as_imported(song.clone(), path), &Files::Untold);
     let read = match (mode, pairs > 0) {
         (SongTextMode::PairLanguages, true) => {
             let other_keys = vec![key(&written)];
@@ -951,7 +951,7 @@ mod tests {
         );
         let read = imported(&file).unwrap();
         // The key of the paired reading, as the library would have it.
-        let paired_key = import_key(&as_imported(read.song.clone(), &file));
+        let paired_key = import_key(&as_imported(read.song.clone(), &file), &Files::Untold);
         assert_eq!(read.song.title, "Amazing Grace");
         assert_eq!(
             slides(&read.song),

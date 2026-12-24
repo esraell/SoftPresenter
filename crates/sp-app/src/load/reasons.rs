@@ -30,6 +30,10 @@ pub enum Why {
     System(String),
     /// The program the file belongs to has it open, with changes not in it yet.
     OpenElsewhere,
+    /// It is only in the cloud, not on this computer: reading it would fetch it.
+    InCloud,
+    /// It is the program's own database, not a pack of songs saved from it.
+    NotSongPack,
     /// A library kept in two files side by side, without the other one.
     OtherFileMissing,
     /// What the songbook's reader said.
@@ -68,6 +72,12 @@ impl Why {
             Why::OpenElsewhere => t(
                 "notices.import.why.open_elsewhere",
                 "it is open in the program it belongs to, or was when it was copied. Close that program first, then try again",
+            )
+            .to_owned(),
+            Why::InCloud => no_words(NoWords::InCloud).to_owned(),
+            Why::NotSongPack => t(
+                "notices.import.why.not_song_pack",
+                "it is Quelea\u{2019}s own database. Export your songs in Quelea as a song pack (.qsp), then choose that file",
             )
             .to_owned(),
             Why::OtherFileMissing => t(
@@ -384,6 +394,8 @@ mod tests {
             Why::ZipDamaged,
             Why::NotAllowed,
             Why::OpenElsewhere,
+            Why::InCloud,
+            Why::NotSongPack,
             Why::OtherFileMissing,
         ] {
             let english = why.english();

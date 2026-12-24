@@ -124,6 +124,11 @@ fn for_whom<R>(job: Option<u64>, body: impl FnOnce() -> R) -> R {
     if job.is_some() { with_language(Language::English, body) } else { body() }
 }
 
+/// Where a song an import's playlist names is, unless it was deleted while the import went on.
+fn still_here(at: Option<usize>, removed: &[usize]) -> Option<usize> {
+    at.filter(|at| !removed.contains(at))
+}
+
 impl crate::App {
     /// An import starts: what its report needs of the library before it.
     pub(crate) fn gather_import(&self, sources: &[Source]) -> Gathered {
@@ -159,7 +164,7 @@ impl crate::App {
         let Some(running) = self.running.as_mut() else { return };
         let (songs, state) = (self.show.presentations(), &mut running.home_state);
         let song = |key: &str| {
-            let at = place(key)?;
+            let at = still_here(place(key), &state.removed_songs)?;
             Some(Item::song(state.song_keys.get(at)?.clone(), songs.get(at)?.title.clone()))
         };
         let (list, mut came) = playlists_in::made(&found.list, playlists_in::mark(gathered.id, at, &found.list), song);
@@ -209,6 +214,7 @@ impl crate::App {
             when: crate::when::unix_now(),
             from: brought.from.clone(),
             here: brought.left_out,
+            by_name: brought.by_name,
             twice: brought.twice,
             stopped: brought.stopped,
             failed: brought.failed,
@@ -292,12 +298,19 @@ impl crate::App {
         Ok(())
     }
 
+    /// Refuses while songs come in. An import, or a song pack, passes over the songs that are here
+    /// already, so none of those may be taken out until it has ended: its playlist would miss them.
+    pub(crate) fn no_songs_coming(&self) -> Result<(), String> {
+        if self.finding.is_importing() || self.library_stands().is_none() {
+            return Err(t("settings.find.importing_already", "Songs are being brought in already.").to_owned());
+        }
+        Ok(())
+    }
+
     /// Starts taking an import back: its report is read and its songs looked through on a thread of
     /// its own, once every save on its way is written; then they go ([`App::take_in_import_answers`]).
     pub(crate) fn start_taking_back(&mut self, which: Which, job: Option<u64>) -> Result<(), String> {
-        if self.finding.is_importing() {
-            return Err(t("settings.find.importing_already", "Songs are being brought in already.").to_owned());
-        }
+        self.no_songs_coming()?;
         if std::mem::replace(&mut self.finding.going_back, true) {
             return Err(t("settings.import_report.busy", "The import is being taken back already.").to_owned());
         }
@@ -378,6 +391,8 @@ impl crate::App {
     fn go_back(&mut self, job: Option<u64>, looked: Result<Looked, String>) {
         // The libraries and playlists are saved as a quit begins, and not again.
         let looked = if self.quitting.is_some() { Err(for_whom(job, went_wrong)) } else { looked };
+        // (One may have started to come in while its songs were looked through.)
+        let looked = looked.and_then(|looked| for_whom(job, || self.no_songs_coming()).map(|()| looked));
         let said = looked.and_then(|Looked { report, songs, changed }| {
             let state = &self.running.as_ref().ok_or_else(went_wrong)?.home_state;
             let whole = Whole::of(&report, songs, state);
@@ -470,6 +485,8 @@ impl crate::App {
         }
         if !go.is_empty() {
             self.redo_all_songs_import(&go, false, Some(&back));
+            // A pack compared with the library before is compared again.
+            self.imports_in += 1;
         }
         if let Some(running) = self.running.as_mut() {
             back.out_of_libraries(&mut running.home_state);
@@ -535,6 +552,13 @@ impl crate::App {
 mod tests {
     use super::*;
     use crate::find_songs::tests::Tree;
+
+    #[test]
+    fn a_song_deleted_while_its_import_went_on_isnt_there_for_a_playlist() {
+        assert_eq!(still_here(Some(3), &[1, 4]), Some(3));
+        assert_eq!(still_here(Some(4), &[1, 4]), None);
+        assert_eq!(still_here(None, &[]), None);
+    }
 
     /// After a restart, only a file byte for byte as the import wrote it, holding the song the app
     /// has, says that nobody changed the song.

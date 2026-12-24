@@ -44,6 +44,8 @@ pub struct Report {
     pub from: Vec<(String, usize)>,
     /// Songs left out, the library having them already.
     pub here: usize,
+    /// Those of them taken for the library's by the names of their files, which weren't there.
+    pub by_name: usize,
     /// Songs found in more than one place, which came in once.
     pub twice: usize,
     pub stopped: bool,
@@ -268,6 +270,19 @@ fn kind_words(kind: &str) -> &'static str {
     }
 }
 
+/// What a library had that wasn't brought in, each kind ([`LeftKind::name`]) with how many, in one
+/// sentence; `None` when there is none.
+pub(crate) fn also_there<'a>(kinds: impl Iterator<Item = (&'a str, usize)>) -> Option<String> {
+    let mut each: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for (kind, all) in kinds {
+        *each.entry(behind_words(kind)).or_default() += all;
+    }
+    let list: Vec<String> = each.into_iter().map(|(kind, all)| format!("{kind} ({})", count(all as u64))).collect();
+    (!list.is_empty()).then(|| {
+        tf("settings.import_report.behind", "Also there, and not brought in: {list}.", &[("list", &list.join(", "))])
+    })
+}
+
 /// What a kind of thing a whole library held is called ([`LeftKind::name`]).
 fn behind_words(kind: &str) -> &'static str {
     use LeftKind as L;
@@ -407,21 +422,11 @@ impl Report {
         if let Some(part) = self.left_behind() {
             parts.push(part);
         }
-        if !self.behind.is_empty() {
-            let mut kinds: BTreeMap<&'static str, usize> = BTreeMap::new();
-            let mut names = Vec::new();
-            for (kind, all, some) in &self.behind {
-                let kind = behind_words(kind);
-                *kinds.entry(kind).or_default() += all;
-                names.extend(some.iter().map(|name| named(name, kind)));
-            }
-            let list: Vec<String> =
-                kinds.into_iter().map(|(kind, all)| format!("{kind} ({})", count(all as u64))).collect();
-            let said = tf(
-                "settings.import_report.behind",
-                "Also there, and not brought in: {list}.",
-                &[("list", &list.join(", "))],
-            );
+        if let Some(said) = also_there(self.behind.iter().map(|(kind, all, _)| (kind.as_str(), *all))) {
+            let names = self.behind.iter();
+            let names = names
+                .flat_map(|(kind, _, some)| some.iter().map(move |name| named(name, behind_words(kind))))
+                .collect();
             parts.push(Part { said, names, care: false });
         }
         if !self.out.is_empty() {
@@ -453,6 +458,9 @@ impl Report {
         let alone = |said: String, care: bool| Part { said, names: Vec::new(), care };
         if self.here > 0 {
             parts.push(alone(crate::find_songs::here_words(self.here), false));
+        }
+        if self.by_name > 0 {
+            parts.push(alone(crate::find_songs::by_name_words(self.by_name), true));
         }
         if self.twice > 0 {
             parts.push(alone(crate::find_songs::twice_words(self.twice), false));
@@ -1197,6 +1205,7 @@ pub(crate) mod tests {
             when: 1_766_500_000,
             from: vec![("Main".to_owned(), 3), ("Youth".to_owned(), 1), ("Empty".to_owned(), 0)],
             here: 2,
+            by_name: 1,
             songs: vec![
                 Came { lost: vec![("timers".to_owned(), 2), ("timer-actions".to_owned(), 1)], ..came("Harbour") },
                 Came { lost: vec![("sounds".to_owned(), 1)], missing: vec!["sky.jpg".to_owned()], ..came("Lantern") },
@@ -1229,6 +1238,7 @@ pub(crate) mod tests {
                     "1 song could not come in.",
                     "1 file had a problem.",
                     "2 already in your library were left out.",
+                    "1 presentation is taken for one you have, by the names of its pictures: their files can\u{2019}t be found.",
                 ]
             );
             let counts = report.text(false);

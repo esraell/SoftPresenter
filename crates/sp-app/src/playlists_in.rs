@@ -120,7 +120,7 @@ pub struct CameList {
     pub missing: Vec<String>,
     /// Songs found by their file's name only.
     pub by_name: Vec<String>,
-    /// Songs it had sung in an order of its own.
+    /// Songs it had sung in an order of its own, each with that order's name ("River: Short").
     pub orders: Vec<String>,
     /// Items that aren't taken in yet (pictures, videos, passages, whatever else), by name: a
     /// placeholder keeps the place of each.
@@ -169,7 +169,7 @@ pub fn made(list: &CarriedPlaylist, key: String, song: impl Fn(&str) -> Option<I
             CarriedItem::Song { key, title, arrangement } => {
                 items.push(match song(key) {
                     Some(item) => {
-                        came.orders.extend(arrangement.as_ref().map(|_| title.clone()));
+                        came.orders.extend(arrangement.as_ref().map(|order| format!("{title}: {order}")));
                         item
                     }
                     None => {
@@ -434,7 +434,7 @@ pub(crate) mod tests {
                 ]
             );
             assert_eq!((came.was.as_str(), services.current), ("2026 \u{203a} Sunday", 0), "nobody is moved");
-            assert_eq!((&came.missing, &came.orders), (&vec!["Gone".to_owned()], &vec!["River".to_owned()]));
+            assert_eq!((&came.missing, &came.orders), (&vec!["Gone".to_owned()], &vec!["River: Short".to_owned()]));
             let counts: Vec<usize> = parts(&[came]).iter().map(|part| part.names.len()).collect();
             assert_eq!(counts, [1, 1, 1, 1, 3]);
         });

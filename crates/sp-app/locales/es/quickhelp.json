@@ -45,6 +45,7 @@
   "quickhelp.find.tick_all": "Marca todas las canciones nuevas que muestra la lista.",
   "quickhelp.find.choose_done": "Vuelve a todo lo encontrado y conserva lo marcado.",
   "quickhelp.find.search_songs": "Muestra solo las canciones cuyo título tiene estas palabras.",
+  "quickhelp.find.library": "Las canciones nuevas de esta biblioteca entran mientras está marcada.",
   "quickhelp.find.song": "La canción entra mientras está marcada.",
   "quickhelp.fold": "Desplegar o plegar esta parte de la tarjeta.",
   "quickhelp.inspector.align_left": "Alinear el texto a la izquierda del cuadro.",

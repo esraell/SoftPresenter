@@ -292,7 +292,7 @@ Presentations), `left.new_song` → `left.new_presentation`, and the sheet's `di
 | `notices.import.no_songs` | {name} has no songs in it. | stays |
 | `notices.import.none` | No songs imported. {problem} | stays |
 | `notices.import.none_more` | No songs imported. {problem} (and {more} more; see the log) | stays |
-| `notices.import.not_song_kind` | {name} isn't a kind of file songs come in. Songs come from text, lyric and ChordPro files, rich text, Word and OpenDocument files, .pro and .proBundle files, .sps and .sqlite songbooks (zipped or not) and SoftPresenter songs; PDFs, presentation files (.pptx, .ppsx, .key, .odp, .ppt, .pps) and folders of pictures come in as slides. | stays |
+| `notices.import.not_song_kind` | {name} isn't a kind of file songs come in. Songs come from text, lyric and ChordPro files, rich text, Word and OpenDocument files, .pro and .proBundle files, .sps and .sqlite songbooks (zipped or not), .qsp song packs and SoftPresenter songs; PDFs, presentation files (.pptx, .ppsx, .key, .odp, .ppt, .pps) and folders of pictures come in as slides. | stays |
 | `notices.import.not_songbook` | {name} isn't a SoftProjector songbook SoftPresenter can read. | stays |
 | `notices.import.nothing` | There were no songs to import there. | stays |
 | `notices.import.reason.document_damaged` | the file is damaged or isn't a song document | stays |

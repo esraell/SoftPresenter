@@ -11,23 +11,27 @@ use sp_model::{
 };
 
 mod reasons;
+mod song_key;
 pub use reasons::{Why, said_words, words as reason_words};
 #[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
 pub mod json_project;
 #[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
 pub mod json_show;
 pub mod library;
-#[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
 mod library_folder;
-#[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
 pub mod marked_library;
 #[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
 pub mod marked_song;
 pub mod openlyrics;
 pub mod pro_library;
+pub mod section_library;
 #[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
 pub mod service_database;
 pub mod song_pair;
+pub mod verse_library;
+pub(crate) use library_folder::add as add_left;
+pub use song_key::{Bin, Files, import_key};
+pub(crate) use song_key::{Lookup, Marks, has_words};
 
 /// The song shown when the program is started without any files.
 pub const SAMPLE_SONG: &str = include_str!("../../../samples/sample-song.txt");
@@ -221,10 +225,20 @@ pub const SONGBOOK_ENDINGS: [&str; 2] = ["sps", "sqlite"];
 /// A song library kept as a pair of files ([`song_pair`]). Other programs' databases end so too,
 /// so it is only among a file window's endings: which file it is goes by its whole name.
 pub const SONG_PAIR_ENDING: &str = "db";
+/// Quelea's song packs: a zip with a file for each song ([`section_library`]).
+pub const SONG_PACK_ENDING: &str = "qsp";
 /// Songbooks are passed around zipped; a zip is one when it holds a songbook.
 pub const SONGBOOK_ZIP_ENDING: &str = "zip";
 /// A song file is a few kilobytes; anything far bigger is not one, and isn't read into memory.
 const LARGEST_SONG_FILE: u64 = 4 * 1024 * 1024;
+
+/// Whether an import takes this file of a library's folder by itself, so that the library's reader
+/// leaves it to that. One only in the cloud (`cloud`) isn't opened: its name says it.
+fn is_taken_by_itself(path: &Path, cloud: bool) -> bool {
+    is_importable_by_ending(path)
+        || is_song_file(path)
+        || (!cloud && std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) && is_importable(path))
+}
 
 /// True for a file SoftPresenter can import as a song (besides its own song files). An OpenLyrics
 /// file is told by what it holds, not by its `.xml` ending alone (see [`openlyrics::is_openlyrics`]).
@@ -240,6 +254,7 @@ fn is_importable_by_ending(path: &Path) -> bool {
         .chain(&SONGBOOK_ENDINGS)
         .any(|ending| has_extension(path, ending))
         || song_pair::is_one(path)
+        || section_library::is_named(path)
 }
 
 /// True for a name with an ending songs come in: only what a `.zip` or an `.xml` holds says
@@ -251,10 +266,15 @@ pub fn has_song_ending(path: &Path) -> bool {
         || has_extension(path, openlyrics::ENDING)
 }
 
-/// True for a file of many songs: a SoftProjector database or songbook, a zip holding some, or
-/// one of the two files of a song library kept as a pair ([`song_pair`]).
+/// True for a file of many songs: a SoftProjector database or songbook, a zip holding some, one of
+/// the two files of a song library kept as a pair ([`song_pair`]), a song pack, or a folder that is
+/// one library and is read as a whole ([`library::is_whole`]).
 pub fn is_songbook(path: &Path) -> bool {
-    is_songbook_file(path) || is_songbook_zip(path) || song_pair::is_one(path)
+    is_songbook_file(path)
+        || is_songbook_zip(path)
+        || song_pair::is_one(path)
+        || section_library::is_named(path)
+        || library::is_whole(path)
 }
 
 /// True for a name with a songbook's own ending.
@@ -444,8 +464,9 @@ pub fn read_songbook_file_each(path: &Path, until: &dyn Fn() -> bool, each: Each
     if has_extension(path, SONGBOOK_ZIP_ENDING) {
         return import_zipped_songbooks(path, &name, until, each);
     }
-    if song_pair::is_one(path) {
-        return song_pair::import(path, until, each);
+    let readers = library::by_hand(path);
+    if !readers.is_empty() {
+        return song_pair::import_all(path, &readers, until, each);
     }
     let file = std::fs::File::open(path).map_err(|e| Refused {
         said: tf(
@@ -551,8 +572,10 @@ fn unsaved_changes(path: &Path, name: &str) -> Option<Caution> {
 /// The files to import for the paths given, each with the library it goes into. A file goes
 /// into no particular library; a folder's songs go into a library named after it, and the songs
 /// in each folder inside it into a library named after that one (so a folder of libraries
-/// comes across as those libraries). Hidden files and folders are passed over; files are taken
-/// in name order.
+/// comes across as those libraries). A folder that is a library as a whole, or one in it, is one
+/// of the files, and so is what lies beside the library in it: its reader reads it
+/// ([`library::whole_kinds`]). Hidden files and folders are passed
+/// over; files are taken in name order.
 pub fn files_to_import(paths: &[PathBuf]) -> Vec<(PathBuf, Option<String>)> {
     crate::bringing::window_reads("a folder looked through for songs");
     let name_of = |path: &Path| path.file_name().map(|n| n.to_string_lossy().into_owned());
@@ -565,16 +588,39 @@ pub fn files_to_import(paths: &[PathBuf]) -> Vec<(PathBuf, Option<String>)> {
         entries
     };
     let wanted = |path: &Path| path.is_file() && (is_importable(path) || is_song_file(path));
-    let mut files = Vec::new();
+    // ("Data" and "Songs" say nothing of whose they are: the folder they are in does.)
+    let whose = |folder: &Path| {
+        let above = || folder.parent().and_then(name_of);
+        let name = name_of(folder);
+        name.filter(|name| !crate::find_songs::says_nothing(name)).or_else(above).or_else(|| name_of(folder))
+    };
+    // What is in a folder, but for what its libraries have: they are one of the files. With the name of
+    // the library that it goes into.
+    let mut claimed = library::Claimed::default();
+    let mut files: Vec<(PathBuf, Option<String>)> = Vec::new();
+    let mut inside_of = |folder: &Path, files: &mut Vec<(PathBuf, Option<String>)>| {
+        let real = library::real(folder);
+        let kinds = library::whole_kinds(&real);
+        let name = if kinds.is_empty() { name_of(folder) } else { whose(folder) };
+        let kinds = claimed.new_kinds(&real, kinds);
+        claimed.add(&real, &kinds);
+        let mut inside = listed(&real);
+        inside.retain(|entry| !claimed.has(entry));
+        if !kinds.is_empty() {
+            files.push((real, name.clone()));
+        }
+        (inside, name)
+    };
     for path in paths {
         if !path.is_dir() {
             files.push((path.clone(), None));
             continue;
         }
-        let entries = listed(path);
-        files.extend(entries.iter().filter(|p| wanted(p)).map(|p| (p.clone(), name_of(path))));
+        let (entries, name) = inside_of(path, &mut files);
+        files.extend(entries.iter().filter(|p| wanted(p)).map(|p| (p.clone(), name.clone())));
         for folder in entries.iter().filter(|p| p.is_dir()) {
-            files.extend(listed(folder).into_iter().filter(|p| wanted(p)).map(|p| (p, name_of(folder))));
+            let (inside, name) = inside_of(folder, &mut files);
+            files.extend(inside.into_iter().filter(|p| wanted(p)).map(|p| (p, name.clone())));
         }
     }
     song_pair::once_each(&mut files);
@@ -591,6 +637,7 @@ pub fn song_file_endings() -> Vec<&'static str> {
     let mut endings = vec![SONG_EXTENSION, OLD_SONG_EXTENSION, PRO_ENDING];
     endings.extend(TEXT_ENDINGS.iter().filter(|ending| !matches!(**ending, "txt" | "text")));
     endings.extend(SONGBOOK_ENDINGS);
+    endings.push(SONG_PACK_ENDING);
     endings.push(SONGBOOK_ZIP_ENDING);
     endings.push(openlyrics::ENDING);
     endings
@@ -651,6 +698,8 @@ pub struct ImportedFile {
     pub library: Option<String>,
     /// Its key in the library it comes from, by which that one's playlists name it.
     pub key: Option<String>,
+    /// The hash an import of songs found knows it by (`find_songs::key_hash`), once it has looked it up.
+    pub hash: u64,
 }
 
 impl ImportedFile {
@@ -663,7 +712,13 @@ impl ImportedFile {
             wordless: Vec::new(),
             library: None,
             key: None,
+            hash: 0,
         }
+    }
+
+    /// The files its slides show, for its key ([`import_key`]).
+    pub fn files(&self) -> Files<'_> {
+        self.shown.as_ref().map_or(Files::Untold, Files::Document)
     }
 
     /// Gives back the memory its songs' lists have and don't use ([`Presentation::shrink_to_fit`]).
@@ -833,7 +888,7 @@ fn import_other(path: &Path, mode: SongTextMode) -> Result<ImportedFile, String>
         }
         return Err(tf(
             "notices.import.not_song_kind",
-            "{name} isn't a kind of file songs come in. Songs come from text, lyric and ChordPro files, OpenLyrics files (.xml), rich text, Word and OpenDocument files, .pro and .proBundle files, .sps and .sqlite songbooks (zipped or not) and SoftPresenter songs; PDFs, presentation files (.pptx, .ppsx, .key, .odp, .ppt, .pps) and folders of pictures come in as slides.",
+            "{name} isn't a kind of file songs come in. Songs come from text, lyric and ChordPro files, OpenLyrics files (.xml), rich text, Word and OpenDocument files, .pro and .proBundle files, .sps and .sqlite songbooks (zipped or not), .qsp song packs and SoftPresenter songs; PDFs, presentation files (.pptx, .ppsx, .key, .odp, .ppt, .pps) and folders of pictures come in as slides.",
             &[("name", &name)],
         ));
     }
@@ -872,17 +927,17 @@ fn import_other(path: &Path, mode: SongTextMode) -> Result<ImportedFile, String>
     let as_written = paired.then(|| Box::new(read(SongTextMode::AsWritten).0));
     let mut other_keys = Vec::new();
     if let Some(written) = &as_written {
-        other_keys.push(import_key(&as_imported((**written).clone(), path)));
+        other_keys.push(import_key(&as_imported((**written).clone(), path), &Files::Untold));
     } else if mode == SongTextMode::AsWritten {
         let (paired_song, paired) = read(SongTextMode::PairLanguages);
         if paired {
-            other_keys.push(import_key(&as_imported(paired_song, path)));
+            other_keys.push(import_key(&as_imported(paired_song, path), &Files::Untold));
         }
     }
     // A reading an older version may have given the file, titled by its name as those did.
     let stem = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
     let legacy = import_song_text(&stem, &text, SongTextMode::Legacy).0;
-    other_keys.push(import_key(&as_imported(legacy, path)));
+    other_keys.push(import_key(&as_imported(legacy, path), &Files::Untold));
     Ok(ImportedFile { as_written, other_keys, ..ImportedFile::words(song) })
 }
 
@@ -1098,12 +1153,6 @@ pub fn as_imported(song: Presentation, path: &Path) -> Presentation {
         return song;
     }
     sp_model::tidy_song(&song, sp_model::TidyOptions::default()).song
-}
-
-/// How an import knows a song the library has: its title, in any case, and its words. A song
-/// the library has word for word under the same title is never brought in twice.
-pub fn import_key(song: &Presentation) -> (String, String) {
-    (song.title.trim().to_lowercase(), sp_model::to_song_text(song))
 }
 
 /// The SoftPresenter song file that belongs with a path: the path itself for a song file;
@@ -1780,6 +1829,7 @@ pub(crate) mod tests {
         every.extend(DOCUMENT_ENDINGS);
         every.extend(PRO_BUNDLE_ENDINGS);
         every.extend(SONGBOOK_ENDINGS);
+        every.push(SONG_PACK_ENDING);
         every.push(SONGBOOK_ZIP_ENDING);
         let kinds = [song_file_endings(), bundle_endings(), words_endings()];
         for ending in &every {

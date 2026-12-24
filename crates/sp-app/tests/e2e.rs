@@ -18846,6 +18846,130 @@ fn a_big_import_on_a_slow_disk_keeps_answering_and_quitting_keeps_every_song() {
     copy.quit().assert_clean(&run);
 }
 
+/// `--library` names the libraries it took, and an import that can't start leaves out none of them for
+/// the next.
+#[test]
+fn one_library_of_a_folder_is_brought_in_by_name_and_a_refusal_leaves_nothing_out() {
+    use sp_model::pro_example::{field, presentation_of, slide_of};
+    let words = |text: &str| field(1, &[field(2, b"Box"), field(13, &field(5, text.as_bytes()))].concat());
+    let Some(run) = Run::new("one_library_of_a_folder_is_brought_in_by_name_and_a_refusal_leaves_nothing_out") else {
+        return;
+    };
+    let church = run.file("Church");
+    std::fs::create_dir_all(church.join("Playlists")).expect("the playlists' folder");
+    for (library, title) in [("Main", "Lantern Song"), ("Youth", "Harbour Song")] {
+        let line = words(&format!(r"{{\rtf1 A line of {title}}}"));
+        let song = presentation_of(title, &[("a", slide_of("a", &[line], [1920.0, 1080.0], &[]))]);
+        let folder = church.join("Libraries").join(library);
+        std::fs::create_dir_all(&folder).expect("the library's folder");
+        std::fs::write(folder.join(format!("{title}.pro")), song).expect("the song document");
+    }
+    let copy = run.start(&[]);
+    let find = || copy.ok(&["songs", "find", "--in", &church.to_string_lossy()]);
+    find();
+    let brought = copy.ok(&["songs", "find", "--import", "1", "--library", "youth"]).text;
+    assert!(brought.starts_with("1 song came in") && brought.contains("Libraries taken: Youth."), "{brought}");
+    assert_eq!((titles_like(&copy, "Harbour Song"), titles_like(&copy, "Lantern Song")), (1, 0));
+    // Everything in Youth is here now: refused, and Main isn't left out by it.
+    find();
+    copy.refused(&["songs", "find", "--import", "1", "--library", "Youth"], "Nothing ticked has songs new");
+    let brought = copy.ok(&["songs", "find", "--import", "1"]).text;
+    assert!(!brought.contains("Libraries taken"), "{brought}");
+    assert_eq!(titles_like(&copy, "Lantern Song"), 1, "{brought}{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A song pack another program saved is found and brought in, and that program's own database is
+/// refused with what to do.
+#[test]
+fn a_song_pack_is_found_and_imported_and_its_programs_database_is_refused() {
+    use sp_model::song_pack_example::small;
+    let Some(run) = Run::new("a_song_pack_is_found_and_imported_and_its_programs_database_is_refused") else {
+        return;
+    };
+    let packs = run.file("Packs");
+    std::fs::create_dir_all(packs.join("database_new")).expect("the folders");
+    std::fs::write(packs.join("Sunday.qsp"), small()).expect("the pack");
+    let script = packs.join("database_new/database_new.script");
+    std::fs::write(&script, "CREATE SCHEMA PUBLIC\n").expect("the database");
+    let copy = run.start(&[]);
+    let found = copy.ok(&["songs", "find", "--in", &packs.to_string_lossy()]);
+    let sources = found.data["sources"].as_array().cloned().unwrap_or_default();
+    let rows: Vec<_> = sources.iter().map(|row| (row["name"].as_str(), row["new"].as_u64())).collect();
+    assert_eq!(rows, [(Some("Sunday"), Some(3)), (Some("database_new"), Some(0))], "{}", found.text);
+    assert!(found.text.contains("as a song pack (.qsp)"), "{}", found.text);
+    let brought = copy.ok(&["songs", "find", "--import", "1"]).text;
+    assert!(brought.starts_with("3 songs came in"), "{brought}");
+    assert_eq!(titles_like(&copy, "Lantern"), 1);
+    copy.ok(&["songs", "find", "--undo"]);
+    assert_eq!(titles_like(&copy, "Lantern"), 0, "taken back{}", run.context());
+    copy.refused(&["song", "import", &script.to_string_lossy()], "as a song pack (.qsp)");
+    copy.quit().assert_clean(&run);
+}
+
+/// Two presentations of pictures with one title are two, however often their library is brought in;
+/// and a playlist brought in later, with nothing else, has the songs that are here already.
+#[test]
+fn a_library_found_again_brings_its_playlists_with_the_songs_here_already() {
+    use sp_model::pro_example::{
+        PICTURE, field, item, number, presentation_of, slide_of, titled_song_showing, typed_media_action, uuid,
+    };
+    let Some(run) = Run::new("a_library_found_again_brings_its_playlists_with_the_songs_here_already") else {
+        return;
+    };
+    let church = run.file("Church");
+    let put = |file: &str, bytes: &[u8]| {
+        let file = church.join(file);
+        std::fs::create_dir_all(file.parent().expect("a folder")).expect("the folder");
+        std::fs::write(file, bytes).expect("the file");
+    };
+    for (library, rgb, end) in [("Main", [200, 30, 30], ""), ("Youth", [30, 30, 200], "a longer file")] {
+        let shows = [typed_media_action(&item("Slide1.png", PICTURE, &[]))];
+        let welcome = presentation_of("Welcome", &[("a", slide_of("a", &[], [1920.0, 1080.0], &shows))]);
+        put(&format!("Libraries/{library}/Welcome.pro"), &welcome);
+        let picture = church.join(format!("Libraries/{library}/Slide1.png"));
+        write_png(&picture, rgb);
+        let mut bytes = std::fs::read(&picture).expect("the picture");
+        bytes.extend(end.as_bytes());
+        std::fs::write(&picture, bytes).expect("the picture");
+    }
+    put("Libraries/Main/Lantern Song.pro", &titled_song_showing("Lantern Song", &[]));
+    let named = |title: &str, library: &str| {
+        let place = format!("Libraries/{library}/{title}.pro");
+        let place = field(4, &[number(1, 10), field(2, place.as_bytes())].concat());
+        let song = [field(1, &uuid("item")), field(2, title.as_bytes()), field(4, &field(1, &place))].concat();
+        field(1, &song)
+    };
+    let items = [named("Welcome", "Youth"), named("Lantern Song", "Main"), named("Welcome", "Main")].concat();
+    let list = [field(1, &uuid("sunday")), field(2, b"Sunday"), number(3, 1), field(13, &items)].concat();
+    let root = [field(1, &uuid("root")), number(3, 4), field(12, &field(1, &list))].concat();
+    put("Playlists/Library", &[field(1, b""), number(2, 1), field(3, &root)].concat());
+    let copy = run.start(&[]);
+    let find = || copy.ok(&["songs", "find", "--in", &church.to_string_lossy()]);
+    find();
+    let brought = copy.ok(&["songs", "find", "--import", "1"]).text;
+    assert!(brought.starts_with("3 songs came in"), "{brought}");
+    find();
+    copy.refused(&["songs", "find", "--import", "1"], "everything here is already in your library");
+    let brought = copy.ok(&["songs", "find", "--import", "1", "--playlists"]).text;
+    assert_eq!((titles_like(&copy, "Welcome"), titles_like(&copy, "Lantern Song")), (2, 1), "{brought}");
+    let playlist = copy.ok(&["playlist", "Sunday"]).data;
+    let rows = playlist.as_array().cloned().unwrap_or_default();
+    let kinds: Vec<&str> = rows.iter().filter_map(|row| row["kind"].as_str()).collect();
+    assert_eq!(kinds, ["song"; 3], "{playlist}{}", run.context());
+    assert_ne!(rows[0]["id"], rows[2]["id"], "each Welcome is its own: {playlist}");
+    // Its pictures moved away, it is here all the same, however often it is looked for.
+    for library in ["Main", "Youth"] {
+        std::fs::remove_file(church.join(format!("Libraries/{library}/Slide1.png"))).expect("the picture removed");
+    }
+    for _ in 0..2 {
+        find();
+        copy.refused(&["songs", "find", "--import", "1"], "everything here is already in your library");
+    }
+    assert_eq!(titles_like(&copy, "Welcome"), 2);
+    copy.quit().assert_clean(&run);
+}
+
 #[test]
 fn songs_found_on_the_computer_are_listed_and_only_their_new_songs_come_in() {
     let Some(run) = Run::new("songs_found_on_the_computer_are_listed_and_only_their_new_songs_come_in") else {
@@ -27176,6 +27300,50 @@ fn a_song_changed_while_a_pack_comes_in_is_copied_first_and_a_quit_leaves_whole_
     copy.quit().assert_clean(&run);
 }
 
+/// While a song pack comes in, an import isn't taken back: the pack has passed over the songs that
+/// are here already. Once it is in, it is. Nor does Undo take out songs imported into All Songs.
+#[test]
+fn an_import_is_not_taken_back_while_a_song_pack_comes_in() {
+    let Some(run) = Run::new("an_import_is_not_taken_back_while_a_song_pack_comes_in") else { return };
+    let file = run.file("Listed import.txt");
+    std::fs::write(&file, "[Verse 1]\nWords kept for Sunday").expect("the song");
+    let copy =
+        run.start(&[("SOFTPRESENTER_SLOW_SONGS", "700"), ("SOFTPRESENTER_IMPORT_FILES", &file.to_string_lossy())]);
+    copy.ok(&["songs", "find", "--in", &songs_in(&run, "Star", 2)]);
+    copy.ok(&["songs", "find", "--import", "1"]);
+    copy.ok(&["song", "import", &songs_in(&run, "Lamp", 8)]);
+    let lamps: Vec<String> = (0..8).map(|n| format!("Lamp {n:04}")).collect();
+    let pack = run.file("Lamps.sppack").to_string_lossy().into_owned();
+    let mut export = vec!["song", "export"];
+    export.extend(lamps.iter().map(String::as_str));
+    export.extend(["--to", &pack]);
+    copy.ok(&export);
+    for title in &lamps {
+        copy.ok(&["song", "words", title, &format!("[Verse 1]\n{title} at church")]);
+    }
+    let saved = || lamps.iter().all(|title| song_file_with(&run.data, &format!("{title} at church")).is_some());
+    wait_for(&run, "the words saved", &saved);
+    // The last change there is, for Undo to come to.
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["menu", "Import"]);
+    copy.wait_for("the song picked", Duration::from_secs(15), |status| status["selected_song"] == "Listed import");
+    let words = |title: &str| copy.ok(&["song", "text", title]).text;
+    let reply = std::thread::scope(|scope| {
+        let import = scope.spawn(|| run.sp(&["song", "import", &pack, "--replace"]));
+        wait_for(&run, "the first song is in", &|| words("Lamp 0000").contains("in the morning"));
+        copy.refused(&["songs", "find", "--undo"], "being brought in already");
+        copy.refused(&["undo"], "being brought in already");
+        assert!(words("Lamp 0007").contains("at church"), "it was still coming in{}", run.context());
+        import.join().expect("the import")
+    });
+    assert!(reply.ok, "{}{}", reply.text, run.context());
+    assert!(words("Star 0000").contains("in the morning"), "it stayed{}", run.context());
+    assert!(words("Listed import").contains("kept for Sunday"), "so did it{}", run.context());
+    copy.ok(&["songs", "find", "--undo"]);
+    copy.refused(&["song", "text", "Star 0000"], "");
+    copy.quit().assert_clean(&run);
+}
+
 /// Two packs with the same songs, brought in together: the second is compared with what the first
 /// brought, so a song new in both, or different here in both, comes in once.
 #[test]
@@ -27228,6 +27396,84 @@ fn a_pack_whose_comparing_panics_is_said_and_the_next_still_comes_in() {
     assert_eq!(quitted.log.matches("[crash]").count(), 1, "{}", quitted.log);
     let aid = "Testing aid: reading Lamps.sppack to import panics here";
     assert_eq!(quitted.log.matches(aid).count(), 1, "{}", quitted.log);
+}
+
+/// A pack whose songs to replace can't be copied, as that goes wrong, is said and changes nothing; the
+/// next one still comes in, and Undo Import isn't held up by it.
+#[test]
+fn a_pack_whose_copying_panics_is_said_and_holds_nothing_up() {
+    let Some(run) = Run::new("a_pack_whose_copying_panics_is_said_and_holds_nothing_up") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_PANIC", "Lamps.sppack")]);
+    copy.ok(&["songs", "find", "--in", &songs_in(&run, "Star", 2)]);
+    copy.ok(&["songs", "find", "--import", "1"]);
+    copy.ok(&["song", "import", &songs_in(&run, "Lamp", 2)]);
+    let packs = ["Lamps", "Others"].map(|name| run.file(&format!("{name}.sppack")).to_string_lossy().into_owned());
+    for pack in &packs {
+        copy.ok(&["song", "export", "Lamp 0000", "Lamp 0001", "--to", pack]);
+    }
+    copy.ok(&["song", "words", "Lamp 0000", "[Verse 1]\nA lamp at church"]);
+    wait_for(&run, "the words saved", &|| song_file_with(&run.data, "A lamp at church").is_some());
+    let words = |title: &str| copy.ok(&["song", "text", title]).text;
+    let wrong = "Something went wrong while reading Lamps.sppack";
+    copy.refused(&["song", "import", &packs[0], "--replace"], wrong);
+    assert!(words("Lamp 0000").contains("at church"), "nothing of it came{}", run.context());
+    copy.ok(&["song", "import", &packs[1], "--replace"]);
+    assert!(words("Lamp 0000").contains("in the morning"), "the next came in{}", run.context());
+    copy.ok(&["songs", "find", "--undo"]);
+    copy.refused(&["song", "text", "Star 0000"], "");
+    let quitted = copy.quit();
+    assert!(quitted.status.success(), "the copy exited with {}{}", quitted.status, run.context());
+    // The one panic is the testing aid's.
+    assert_eq!(quitted.log.matches("[crash]").count(), 1, "{}", quitted.log);
+}
+
+/// Copying goes wrong once some of a pack is in: it says how much, and where the songs as they were
+/// are. A pack that waited is compared again, so a song the first one brought isn't passed over where
+/// its words differ.
+#[test]
+fn a_pack_whose_copying_panics_part_way_says_how_much_is_in_and_the_next_is_compared_again() {
+    let name = "a_pack_whose_copying_panics_part_way_says_how_much_is_in_and_the_next_is_compared_again";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_SONGS", "700"), ("SOFTPRESENTER_IMPORT_PANIC", "Lamps.sppack again")]);
+    copy.ok(&["song", "import", &songs_in(&run, "Lamp", 8)]);
+    let lamps: Vec<String> = (0..8).map(|n| format!("Lamp {n:04}")).collect();
+    let [first, next] =
+        ["Lamps", "Others"].map(|name| run.file(&format!("{name}.sppack")).to_string_lossy().into_owned());
+    let mut export = vec!["song", "export"];
+    export.extend(lamps.iter().map(String::as_str));
+    export.extend(["--to", &first]);
+    copy.ok(&export);
+    // In both packs with different words, and not here: new to both as they are opened.
+    copy.ok(&["song", "words", "Lamp 0006", "[Verse 1]\nA lamp at home"]);
+    copy.ok(&["song", "export", "Lamp 0006", "--to", &next]);
+    copy.ok(&["song", "delete", "Lamp 0006", "--yes"]);
+    let here: Vec<&String> = lamps.iter().filter(|title| *title != "Lamp 0006").collect();
+    for title in &here {
+        copy.ok(&["song", "words", title, &format!("[Verse 1]\n{title} at church")]);
+    }
+    let saved = || here.iter().all(|title| song_file_with(&run.data, &format!("{title} at church")).is_some());
+    wait_for(&run, "the words saved", &saved);
+    let words = |title: &str| copy.ok(&["song", "text", title]).text;
+    let (failed, came) = std::thread::scope(|scope| {
+        let import = scope.spawn(|| run.sp(&["song", "import", &first, "--replace"]));
+        wait_for(&run, "the first song is in", &|| words("Lamp 0000").contains("in the morning"));
+        let waiting = scope.spawn(|| run.sp(&["song", "import", &next, "--keep-different"]));
+        // Changed since it was copied: copied again once the others are in.
+        copy.ok(&["song", "words", "Lamp 0007", "[Verse 1]\nLamp in between"]);
+        (import.join().expect("the import"), waiting.join().expect("the next"))
+    });
+    assert!(!failed.ok, "{}{}", failed.text, run.context());
+    for part in ["Lamps.sppack (7 of 8 songs are in the library)", "library's folder, in Backup before replacing "] {
+        assert!(failed.text.contains(part), "{part}: {}{}", failed.text, run.context());
+    }
+    assert!(words("Lamp 0007").contains("in between"), "it stays as it was{}", run.context());
+    assert!(came.ok, "{}{}", came.text, run.context());
+    assert!(words("Lamp 0006").contains("in the morning"), "the first pack's{}", run.context());
+    assert!(words("Lamp 0006 (from home)").contains("at home"), "the next one's{}", run.context());
+    let quitted = copy.quit();
+    assert!(quitted.status.success(), "the copy exited with {}{}", quitted.status, run.context());
+    // The one panic is the testing aid's.
+    assert_eq!(quitted.log.matches("[crash]").count(), 1, "{}", quitted.log);
 }
 
 /// A quit while a pack is being opened, and while it waits for its answer: the next start names it.

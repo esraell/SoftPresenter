@@ -646,11 +646,13 @@ fn source(name: &str, songs: usize) -> crate::find_songs::Source {
     crate::find_songs::Source {
         name: name.to_owned(),
         kind: Kind::Songbook,
+        from: None,
         place: Where { place: PlaceName::Usual(Usual::SoftProjector), parts: Vec::new() },
         path: std::path::PathBuf::from(name),
         read: Read::Nothing,
         songs,
         here: 0,
+        by_name: 0,
         twice: 0,
         why: None,
         caution: None,
@@ -660,6 +662,7 @@ fn source(name: &str, songs: usize) -> crate::find_songs::Source {
         listed: Vec::new(),
         playlists: Vec::new(),
         left: Vec::new(),
+        libraries: crate::find_songs::Libraries::default(),
     }
 }
 
