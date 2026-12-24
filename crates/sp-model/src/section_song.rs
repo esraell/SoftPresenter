@@ -1,7 +1,7 @@
 //! Songs kept as sections with an empty line between them, each a slide, whose first line can name
-//! its part ("Verse 1"): in a pack, a zip with an XML file for each song, or in a database
-//! ([`crate::section_script`]). The order they are sung in names parts by their first letters and
-//! number ("V1 C V2 C"). A translation is kept whole, its pieces standing for the sections in turn.
+//! its part ("Verse 1"), in a pack: a zip with an XML file for each song. The order they are sung in
+//! names parts by the first letters of their titles ("V1 C V2 C"). A translation is kept whole, its
+//! pieces standing for the sections in turn.
 //!
 //! The layout is from the program's public source (docs/licences/song-documents.md); none of its
 //! code is here. The files aren't trusted: a pack is read by [`crate::bounded_zip`] within limits,
@@ -13,7 +13,8 @@ use crate::bounded_zip::{ZipLimits, ZipRefusal, for_each_entry, read_entry};
 use crate::carried::{Carried, CarriedSong, LeftKind, MOST_CARRIED_SONGS};
 use crate::import::{is_chord, is_repeat_mark};
 use crate::reading::{
-    MOST_SLIDES, PartNames, Tally, base_name, decode_xml, detail, holds_something, one_line, song_xml, text_in,
+    MOST_SLIDES, PartNames, Tally, base_name, ccli_number, decode_xml, detail, holds_something, one_line, song_xml,
+    text_in,
 };
 use crate::reason::Reason;
 use crate::sung_parts::{Lines, SungPart, once_each, order_of, song_of_parts};
@@ -67,15 +68,31 @@ pub fn read_song_pack(
     until: &dyn Fn() -> bool,
     each: &mut dyn FnMut(Carried),
 ) -> Result<(), ZipRefusal> {
-    if pack.len() as u64 > PACK.file {
+    read_within(pack, &PACK, names, until, each)
+}
+
+/// [`read_song_pack`], within these limits. A song past what one may come to is said to be too
+/// long, and those past what all of them may are counted.
+fn read_within(
+    pack: &[u8],
+    limits: &ZipLimits,
+    names: PartNames,
+    until: &dyn Fn() -> bool,
+    each: &mut dyn FnMut(Carried),
+) -> Result<(), ZipRefusal> {
+    if pack.len() as u64 > limits.file {
         return Err(ZipRefusal::UnpacksTooMuch);
     }
     // The zip as a whole: its list is sound and short, and no entries share their bytes.
-    for_each_entry(pack, &PACK, |_| false, |_, _, _| Ok(()))?;
+    for_each_entry(pack, limits, |_| false, |_, _, _| Ok(()))?;
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(pack)).map_err(|_| ZipRefusal::Damaged)?;
     let mut left = Tally::default();
+    if zip.has_duplicate_names() {
+        // Of files with one name only the last is given: the others are gone, and said.
+        left.add(LeftKind::Cut, listed(pack, zip.comment().len()).saturating_sub(zip.len()).max(1));
+    }
     let mut keys: HashSet<String> = HashSet::new();
-    let mut room = PACK.unpacked;
+    let mut room = limits.unpacked;
     for at in 0..zip.len() {
         if until() {
             return Ok(());
@@ -101,17 +118,17 @@ pub fn read_song_pack(
         }
         let mut key: String = name.chars().take(300).collect();
         if !keys.insert(key.clone()) {
-            // (Two of one name: a key names one song.)
+            // (Two that begin alike for longer than a key is: a key names one song.)
             key = format!("{key} {at}");
         }
-        let song = match read_entry(&mut zip, at, PACK.entry.min(room)) {
+        let song = match read_entry(&mut zip, at, limits.entry.min(room)) {
             Ok(xml) => {
                 room -= xml.len() as u64;
                 read_section_song(&xml, key, title, names, until)
             }
             Err(ZipRefusal::UnpacksTooMuch) => {
                 // What it unpacks to was read as well, up to the limit.
-                room = room.saturating_sub(PACK.entry);
+                room = room.saturating_sub(limits.entry);
                 without_words(key, title, NoWords::TooLong)
             }
             Err(_) => without_words(key, title, NoWords::Damaged),
@@ -125,6 +142,16 @@ pub fn read_song_pack(
         left.done().into_iter().for_each(|kind| each(Carried::Left(kind)));
     }
     Ok(())
+}
+
+/// How many files a zip's end says it lists, before a `comment` of so many bytes; 0 when that can't be
+/// told.
+fn listed(pack: &[u8], comment: usize) -> usize {
+    let end = pack.len().checked_sub(22 + comment).and_then(|at| pack.get(at..));
+    match end {
+        Some([b'P', b'K', 5, 6, _, _, _, _, _, _, low, high, ..]) => usize::from(u16::from_le_bytes([*low, *high])),
+        _ => 0,
+    }
 }
 
 fn without_words(key: String, title: &str, why: NoWords) -> CarriedSong {
@@ -291,26 +318,19 @@ pub(crate) fn song_kept(
             tally.add(LeftKind::Notes, 1);
         }
     }
-    let copyright = Copyright {
-        artist: String::new(),
-        author,
-        publisher,
-        year,
-        ccli_song: kept.ccli.chars().filter(char::is_ascii_digit).take(20).collect(),
-    };
-    let (parts, titles) = parts_of(&kept, names, &mut tally);
-    let shorts: Vec<Option<String>> = titles.iter().map(|title| title.as_deref().map(short_of)).collect();
+    let copyright =
+        Copyright { artist: String::new(), author, publisher, year, ccli_song: ccli_number(&kept.ccli, &mut tally) };
+    let (parts, shorts) = parts_of(&kept, names, &mut tally);
     if title.is_empty() {
         // As a song without one is listed: by its first line.
         let first = parts.iter().flat_map(|part| &part.slides).flat_map(|slide| &slide.main).next();
         title = first.map(|line| line.chars().take(100).collect()).unwrap_or_default();
     }
     let stands = |name: &str, part: usize| shorts[part].as_ref().is_some_and(|short| *short == name);
-    let sequence = kept.sequence.to_lowercase();
-    let (order, missing) = order_of(&sequence, parts.len(), stands, &mut tally);
+    let (order, missing) = order_of(&kept.sequence, parts.len(), stands, &mut tally);
     let (song, wordless) = match song_of_parts(&title, copyright, &parts, &order, until) {
         Ok((song, wordless)) => {
-            let missing = missing.into_iter().map(str::to_uppercase).collect();
+            let missing = missing.into_iter().map(str::to_owned).collect();
             (Ok(song), once_each([wordless, missing].concat()))
         }
         Err(why) => (Err(why), Vec::new()),
@@ -318,13 +338,16 @@ pub(crate) fn song_kept(
     CarriedSong { key, library: None, title, song, behind: Vec::new(), boxes: Vec::new(), wordless, left: tally.done() }
 }
 
-/// A part's title as an order has it, in small letters: the first letter of each of its words
-/// ("Verse 1": `v1`).
+/// A part's title as an order has it: the first letter of each of its words, as they are written, any
+/// marks around them too ("Verse 1": `V1`). The program does just this and compares it letter for
+/// letter (`setSectionsInSequence` in its `SongDisplayable.java`), so "Verse 1", "Verse 10" and
+/// "Verse 12" are all `V1`, which sings all three, and `V10` or `v1` names none. The order here is the
+/// one people saw there; a name that stands for no part is said.
 fn short_of(title: &str) -> String {
-    title.split_whitespace().filter_map(|word| word.chars().next()).collect::<String>().to_lowercase()
+    title.split_whitespace().filter_map(|word| word.chars().next()).collect()
 }
 
-/// The song's parts, and each one's title as it is written, if it has one.
+/// The song's parts, and what an order names each one by, if it has a title ([`short_of`]).
 fn parts_of(kept: &Kept, names: PartNames, tally: &mut Tally) -> (Vec<SungPart>, Vec<Option<String>>) {
     // (A version can be the song's own words again.)
     let mut translations = kept
@@ -342,6 +365,7 @@ fn parts_of(kept: &Kept, names: PartNames, tally: &mut Tally) -> (Vec<SungPart>,
     let ordered = !kept.sequence.trim().is_empty();
     let mut parts: Vec<SungPart> = Vec::new();
     let mut titles: Vec<Option<String>> = Vec::new();
+    let mut shorts: Vec<Option<String>> = Vec::new();
     for (apart, lines) in &kept.sections {
         // A line of words the program took for a title is one of the words again.
         let words: Vec<&String> = Some(apart)
@@ -349,7 +373,9 @@ fn parts_of(kept: &Kept, names: PartNames, tally: &mut Tally) -> (Vec<SungPart>,
             .into_iter()
             .chain(lines)
             .collect();
-        let title = title_in(apart).or_else(|| title_in(words.first()?));
+        // With the title, the line it is from.
+        let titled = |line: &String| Some((title_in(line)?, short_of(line)));
+        let (title, short) = titled(apart).or_else(|| titled(words.first()?)).unzip();
         let main = slides_in(words.into_iter(), tally);
         // Not counted again: its chords, if any, are the same ones.
         let others = other.next().map(|(_, lines)| slides_in(lines.iter(), &mut Tally::default())).unwrap_or_default();
@@ -360,7 +386,9 @@ fn parts_of(kept: &Kept, names: PartNames, tally: &mut Tally) -> (Vec<SungPart>,
         for (slide, other) in slides.iter_mut().zip(others) {
             slide.other = other;
         }
-        // A slide without a title goes on with the part before it; in an order it has no place.
+        // A slide without a title goes on with the part before it. In an order it has no place: the
+        // program passes over it there (`setSectionsInSequence`) and doesn't show it, not even after
+        // the part before it. It stays in the song, a group without a name.
         let goes_on = match &title {
             None => !ordered && !parts.is_empty(),
             Some(title) => {
@@ -374,10 +402,11 @@ fn parts_of(kept: &Kept, names: PartNames, tally: &mut Tally) -> (Vec<SungPart>,
         }
         parts.push(SungPart { name: title.as_deref().map(|title| name_of(title, names)).unwrap_or_default(), slides });
         titles.push(title);
+        shorts.push(short);
     }
     // More of the translation than there are sections.
     tally.add(LeftKind::Cut, other.count());
-    (parts, titles)
+    (parts, shorts)
 }
 
 /// The title a line gives its section, without the marks around it: one that says so at its end, or

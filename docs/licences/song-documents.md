@@ -234,26 +234,22 @@ The songs are read with SoftPresenter's own SQLite reader (above), by a reader o
 
 ## Quelea songs
 
-SoftPresenter can also read Quelea's song packs (`.qsp`) and its own song database, for the same
-reason and by the same agreement of 23 December 2026. Quelea is under the GPL version 3 or later
+SoftPresenter can also read Quelea's song packs (`.qsp`), for the same reason and by the same
+agreement of 23 December 2026. Quelea is under the GPL version 3 or later
 (github.com/quelea-projection/Quelea). Its source was read on 23 and 24 December 2026 at commit
 7073c2e2d1dbcb1fa12bca599483a3e529676956 (under `Quelea/src/main/java/org/quelea/`), for these facts:
 
 - a pack is a zip with an XML file for each song, and what is in one: `services/utils/SongPack.java`,
   `data/displayable/SongDisplayable.java` and `data/displayable/TextSection.java`;
-- the columns of the table of songs, and where the database is: `data/db/model/Song.java`,
-  `data/db/HibernateUtil.java` and `data/db/SongManager.java`;
-- which lines are titles or chords, how an order names parts, and which section a piece of a
-  translation belongs to: `services/utils/LineTypeChecker.java`, `SongDisplayable.java` and
-  `windows/lyrics/LyricDrawer.java`.
+- which lines are titles or chords, how an order names parts by the first letters of their titles,
+  that a part without a title has no place in an order, and which section a piece of a translation
+  belongs to: `services/utils/LineTypeChecker.java`, `SongDisplayable.java` (`setSectionsInSequence`)
+  and `windows/lyrics/LyricDrawer.java`;
+- the names of the files of its own database, so that one that is chosen can be told and refused:
+  `data/db/HibernateUtil.java`.
 
-The database is one of the HSQLDB engine, which keeps its rows as SQL statements in a text file, and
-what was changed since in another. That was learnt from the engine's published guide
-(hsqldb.org/doc/2.0/guide, the chapters on management and deployment), and from the small sample
-database of 2011 in Quelea's own repository. How Java writes an object out, by which the words in
-other languages are counted, is in its published serialization specification. SoftPresenter's reader
-(`crates/sp-model/src/section_song.rs` and `section_script.rs`) runs none of the statements, uses no
-code of the engine's, and links no library.
+Its own database isn't read: a song pack is asked for in its place. SoftPresenter's reader of packs is
+`crates/sp-model/src/section_song.rs`.
 
 What was taken from both programs is facts about their files; no code, wording, test or artwork was
 copied. The readers only read, and they count what they don't bring across. Their tests use songs

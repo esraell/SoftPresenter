@@ -57,22 +57,44 @@ pub(super) fn is_file(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
+/// An error for what is no file: opening a pipe would wait for ever.
+pub(super) fn must_be_file(path: &Path) -> Result<(), Why> {
+    let meta = std::fs::metadata(path).map_err(|error| Why::System(error.to_string()))?;
+    if meta.is_file() { Ok(()) } else { Err(Why::NoSongs) }
+}
+
 /// Whether a file is only in the cloud, as its folder's list says: reading it would fetch it.
-pub(super) fn is_in_cloud(path: &Path) -> bool {
+fn is_in_cloud(path: &Path) -> bool {
     in_cloud_by(path, &marks)
 }
 
-/// [`is_in_cloud`], with what the system says of each file from `marks`.
-fn in_cloud_by(path: &Path, marks: &dyn Fn(&std::fs::DirEntry) -> Marks) -> bool {
-    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else { return false };
-    // (By its name in any case: the disk may have it in other letters.)
-    let is_it = |entry: &std::fs::DirEntry| entry.file_name().eq_ignore_ascii_case(name);
-    entries(folder).any(|entry| is_it(&entry) && marks(&entry).cloud)
+/// [`is_in_cloud`], with what the system says of each file from `marks`. For a link, the file it
+/// leads to is asked about too.
+pub(super) fn in_cloud_by(path: &Path, marks: &dyn Fn(&std::fs::DirEntry) -> Marks) -> bool {
+    let listed_so = |path: &Path| {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else { return false };
+        // (By its name in any case: the disk may have it in other letters.)
+        let is_it = |entry: &std::fs::DirEntry| entry.file_name().eq_ignore_ascii_case(name);
+        entries(folder).any(|entry| is_it(&entry) && marks(&entry).cloud)
+    };
+    listed_so(path) || std::fs::canonicalize(path).is_ok_and(|real| real != path && listed_so(&real))
 }
 
 /// Every song of the library, handed to `each` as it is read, then what stays behind, until
 /// `until` says to stop.
 pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Carried)) -> Result<(), Refused> {
+    read_marked(path, until, each, &marks, &|| {})
+}
+
+/// [`read_each`], with what the system says of the songs' file from `marks`. `between`: called when
+/// it is read (tests change it there).
+fn read_marked(
+    path: &Path,
+    until: &dyn Fn() -> bool,
+    each: &mut dyn FnMut(Carried),
+    marks: &dyn Fn(&std::fs::DirEntry) -> Marks,
+    between: &dyn Fn(),
+) -> Result<(), Refused> {
     let refused = |why: Why| Refused { said: unreadable(&file_name(path), &why.words()), why };
     let (songs, is_whole) = if is_folder(path) {
         let songs = songs_in(path).ok_or_else(|| refused(Why::NoSongs))?;
@@ -81,11 +103,12 @@ pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Car
     } else {
         (path.to_owned(), false)
     };
-    if is_in_cloud(&songs) {
+    must_be_file(&songs).map_err(refused)?;
+    if in_cloud_by(&songs, marks) {
         return Err(refused(Why::InCloud));
     }
     let waiting = || has_changes_waiting(&songs);
-    let Some(files) = read_at_one_moment(&[&songs], &waiting, until, &|| {}).map_err(refused)? else {
+    let Some(files) = read_at_one_moment(&[&songs], &waiting, until, between).map_err(refused)? else {
         return Ok(());
     };
     let bytes = files.into_iter().next().unwrap_or_default();
@@ -159,7 +182,7 @@ mod tests {
     use crate::i18n::{Language, with_language};
     use sp_model::sqlite_read::Value;
     use sp_model::sqlite_read::make::{Table, database};
-    use sp_model::verse_database_example::small;
+    use sp_model::verse_database_example::{library, lyrics, small, song, text};
 
     fn read(path: &Path) -> Result<Vec<Carried>, Refused> {
         let mut all = Vec::new();
@@ -241,6 +264,99 @@ mod tests {
         let marks = |entry: &std::fs::DirEntry| Marks { hidden: false, cloud: entry.file_name() == "Songs.sqlite" };
         assert!(in_cloud_by(&away, &marks) && in_cloud_by(&tree.0.join(SONGS), &marks), "in other letters too");
         assert!(!in_cloud_by(&here, &marks) && !in_cloud_by(&tree.0.join("gone.sqlite"), &marks));
+        #[cfg(unix)]
+        {
+            let link = tree.0.join("link.sqlite");
+            std::os::unix::fs::symlink(&away, &link).unwrap();
+            assert!(in_cloud_by(&link, &marks), "it is asked of what a link leads to");
+        }
+    }
+
+    #[test]
+    fn songs_only_in_the_cloud_are_refused_and_not_opened() {
+        let tree = Tree::new("verse-library-away");
+        let songs = tree.write("Data/songs/songs.sqlite", &small());
+        let cloud = |entry: &std::fs::DirEntry| Marks { hidden: false, cloud: entry.file_name() == SONGS };
+        for path in [songs, tree.0.join("Data")] {
+            let refused = read_marked(&path, &|| false, &mut |_| panic!("nothing is read"), &cloud, &|| {});
+            assert_eq!(refused.unwrap_err().why, Why::InCloud, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn a_library_that_changes_while_it_is_read_is_read_again_and_then_given_up() {
+        let tree = Tree::new("verse-library-changing");
+        let songs = tree.write("songs.sqlite", &small());
+        let tide = |id| song(id, &[("title", text("Tide")), ("lyrics", lyrics(&[("v", "1", "", "Boats")]))]);
+        let newer = library((1..=60).map(tide).collect(), Vec::new());
+        assert_ne!(newer.len(), small().len(), "a change that can be seen, however coarse the clock");
+        let changed = std::cell::Cell::new(false);
+        let once = || {
+            if !changed.replace(true) {
+                std::fs::write(&songs, &newer).unwrap();
+            }
+        };
+        let mut all = Vec::new();
+        read_marked(&songs, &|| false, &mut |thing| all.push(thing), &marks, &once).unwrap();
+        assert_eq!(titles(&all), ["Tide"; 60], "as it is now");
+        let always = || {
+            let mut bytes = std::fs::read(&songs).unwrap();
+            bytes.extend([0; 4096]);
+            std::fs::write(&songs, bytes).unwrap();
+        };
+        let given = read_marked(&songs, &|| false, &mut |_| panic!("a mix of two"), &marks, &always);
+        assert_eq!(given.unwrap_err().why, Why::OpenElsewhere);
+        // Its program opens it meanwhile.
+        let opens = || {
+            tree.write("songs.sqlite-wal", b"changes");
+        };
+        let given = read_marked(&songs, &|| false, &mut |_| panic!("a mix of two"), &marks, &opens);
+        assert_eq!(given.unwrap_err().why, Why::OpenElsewhere);
+    }
+
+    #[test]
+    fn a_library_chosen_by_a_link_is_open_when_the_real_one_is() {
+        let tree = Tree::new("verse-library-by-link");
+        let songs = tree.write("Real/songs.sqlite", &small());
+        // A link to the folder: on Windows a junction, which any user can make. (The command reads no
+        // path that begins with `\\?\`.)
+        let folder = tree.0.join("Folder");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(tree.0.join("Real"), &folder).unwrap();
+        #[cfg(windows)]
+        {
+            let plain = |path: &Path| path.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+            let shell = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+            let (link, real) = (plain(&folder), plain(&tree.0.join("Real")));
+            let made = std::process::Command::new(shell).args(["/C", "mklink", "/J", &link, &real]).output();
+            assert!(made.as_ref().is_ok_and(|made| made.status.success()), "{made:?}");
+        }
+        let mut chosen = vec![folder.join("songs.sqlite")];
+        // A link to the file, which only some users of Windows can make.
+        let link = tree.0.join("Link.sqlite");
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&songs, &link);
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&songs, &link);
+        assert!(cfg!(windows) || made.is_ok(), "{made:?}");
+        chosen.extend(made.is_ok().then_some(link));
+        for path in &chosen {
+            assert_eq!(read(path).unwrap().len(), 3, "a link a person chose is read: {path:?}");
+        }
+        tree.write("Real/songs.sqlite-wal", b"changes");
+        for path in &chosen {
+            assert_eq!(read(path).unwrap_err().why, Why::OpenElsewhere, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn what_is_no_file_is_not_opened() {
+        // (A device that never ends, as a pipe nobody writes to never begins.)
+        #[cfg(unix)]
+        assert_eq!(read(Path::new("/dev/zero")).unwrap_err().why, Why::NoSongs);
+        let tree = Tree::new("verse-library-none");
+        assert_eq!(read(&tree.0).unwrap_err().why, Why::NoSongs);
+        assert!(matches!(read(&tree.0.join("gone.sqlite")).unwrap_err().why, Why::System(_)));
     }
 
     #[cfg(unix)]

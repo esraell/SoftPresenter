@@ -80,6 +80,84 @@ fn a_name_in_the_order_stands_for_every_verse_of_its_kind_and_number() {
 }
 
 #[test]
+fn a_part_of_another_kind_that_is_not_there_is_named_as_the_order_has_it() {
+    let song = one(&[("v", "1", "", "Boats"), ("o", "1", "", "Words of another kind")], "v1 O1 o3");
+    assert_eq!(order(&song), Vec::<String>::new(), "as they are written");
+    assert_eq!(song.wordless, ["o3"]);
+}
+
+#[test]
+fn names_and_writers_past_the_most_are_said() {
+    let table = |name, sql, rows| Table { name, sql, rows };
+    let int = Value::Integer;
+    let long = "a".repeat(LONGEST_NAME + 1);
+    let verse = || lyrics(&[("v", "1", "", "Boats")]);
+    let row = |id| song(id, &[("title", text("Harbour")), ("lyrics", verse())]);
+    let writers = MOST_JOINED as i64 + 2;
+    let names: Vec<(i64, Vec<Value>)> = (1..=writers)
+        .map(|id| (id, vec![Value::Null, text(&if id == 1 { long.clone() } else { format!("Ann {id}") })]))
+        .chain([(100, vec![Value::Null, text(&"b".repeat(LONGEST_BESIDE as usize + 1))])])
+        .collect();
+    let joined = (1..=writers).map(|id| (id, vec![int(id), int(1)])).collect();
+    let file = library(
+        vec![row(1), row(2)],
+        vec![
+            table("authors", "CREATE TABLE authors (id INTEGER PRIMARY KEY, display_name TEXT)", names),
+            table("authors_songs", "CREATE TABLE authors_songs (author_id INTEGER, song_id INTEGER)", joined),
+            table(
+                "song_books",
+                "CREATE TABLE song_books (id INTEGER PRIMARY KEY, name TEXT)",
+                vec![(1, vec![Value::Null, text(&long)])],
+            ),
+            table(
+                "songs_songbooks",
+                "CREATE TABLE songs_songbooks (songbook_id INTEGER, song_id INTEGER, entry TEXT)",
+                vec![(1, vec![int(1), int(1), text("")])],
+            ),
+        ],
+    );
+    let all = read(&file).unwrap();
+    let [Carried::Song(first), Carried::Song(second), Carried::Left(rest)] = all.as_slice() else { panic!("{all:?}") };
+    let authors = &first.song.as_ref().unwrap().copyright.author;
+    assert_eq!(authors.split(", ").count(), MOST_JOINED);
+    assert_eq!(first.library.as_ref().map(String::len), Some(LONGEST_NAME));
+    // Two writers more, one name cut short, and the songbook's.
+    assert_eq!(left(first, LeftKind::Cut).0, 4);
+    assert_eq!(left(second, LeftKind::Cut).0, 0);
+    assert_eq!((rest.kind, rest.count), (LeftKind::Cut, 1), "a name too long to be read at all");
+}
+
+#[test]
+fn songs_past_the_most_are_counted_and_a_column_past_it_makes_its_song_too_long() {
+    let mut all = Vec::new();
+    read_at_most(&small(), &part, &|| false, &mut |thing| all.push(thing), 2).unwrap();
+    let [Carried::Song(_), Carried::Song(_), Carried::Left(left)] = all.as_slice() else { panic!("{all:?}") };
+    assert_eq!((left.kind, left.count), (LeftKind::Cut, 1));
+    let long = "a".repeat(MOST_TEXT + 1);
+    let verse = || lyrics(&[("v", "1", "", "Boats")]);
+    let file = library(
+        vec![
+            song(1, &[("title", text("Words")), ("lyrics", text(&long))]),
+            song(2, &[("title", text("Remark")), ("lyrics", verse()), ("comments", text(&long))]),
+            song(3, &[("title", text("Harbour")), ("lyrics", verse())]),
+        ],
+        Vec::new(),
+    );
+    let why: Vec<_> = songs(&file).into_iter().map(|song| song.song.err()).collect();
+    assert_eq!(why, [Some(NoWords::TooLong), Some(NoWords::TooLong), None]);
+}
+
+#[test]
+fn a_table_that_cannot_be_read_is_said_and_the_songs_come() {
+    let odd = "CREATE TABLE odd (a TEXT, b TEXT, PRIMARY KEY (a, b)) WITHOUT ROWID";
+    let row = song(1, &[("title", text("Harbour")), ("lyrics", lyrics(&[("v", "1", "", "Boats")]))]);
+    let all = read(&library(vec![row], vec![Table { name: "odd", sql: odd, rows: Vec::new() }])).unwrap();
+    let [Carried::Song(song), Carried::Left(left)] = all.as_slice() else { panic!("{all:?}") };
+    assert!(song.song.is_ok());
+    assert_eq!((left.kind, left.names.as_slice()), (LeftKind::Unknown, &["odd".to_owned()][..]));
+}
+
+#[test]
 fn a_verse_in_another_language_is_the_translation() {
     let song = one(
         &[

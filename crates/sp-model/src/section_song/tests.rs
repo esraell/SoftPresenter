@@ -40,7 +40,7 @@ fn sections_are_parts_with_their_slides_and_the_order_they_are_sung_in() {
     let sections = [
         ("Verse 1", "Лодки у причала\nСпят"),
         ("", "Вода тиха"),
-        ("[Chorus]", "Hold us"),
+        ("Chorus", "Hold us"),
         ("Verse 2", "Morning"),
         ("Over the bay //title", "Light"),
     ];
@@ -56,7 +56,7 @@ fn sections_are_parts_with_their_slides_and_the_order_they_are_sung_in() {
     );
     assert!(order(&written).is_empty());
     // In an order, a slide without a title has no place, and stays in the song.
-    let sung = one(song("Harbour", "<sequence>V1 C v2 C B</sequence>", &sections, "").as_bytes());
+    let sung = one(song("Harbour", "<sequence>V1 C V2 C B</sequence>", &sections, "").as_bytes());
     assert_eq!(order(&sung), ["verse 1", "chorus", "verse 2", "chorus"]);
     assert_eq!(groups(&sung)[1], named("", &["Вода тиха"]));
     assert_eq!(sung.wordless, ["B"]);
@@ -65,6 +65,74 @@ fn sections_are_parts_with_their_slides_and_the_order_they_are_sung_in() {
     let again = one(song("Harbour", "", &again, "").as_bytes());
     assert_eq!(groups(&again), [named("chorus", &["Hold us", "Still"]), named("verse 1", &["Boats"])]);
     assert_eq!(order(&again), ["chorus", "verse 1", "verse 1"]);
+}
+
+#[test]
+fn an_order_names_parts_by_the_first_letters_of_their_titles_as_the_program_does() {
+    let sections = [
+        ("Verse 1", "One"),
+        ("Verse 2", "Two"),
+        ("Verse 10", "Ten"),
+        ("(Chorus)", "Hold us"),
+        ("Over the bay //title", "Light"),
+    ];
+    let sung = |sequence: &str| {
+        let details = format!("<sequence>{sequence}</sequence>");
+        let song = one(song("Harbour", &details, &sections, "").as_bytes());
+        (order(&song), song.wordless)
+    };
+    let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+    assert_eq!(sung("V2 V1"), (names(&["verse 2", "verse 1", "verse 10"]), Vec::new()));
+    // Letter for letter, with the signs in a title.
+    assert_eq!(sung("V2 ( Otb/ V10 v1 C"), (names(&["verse 2", "chorus", "Over the bay"]), names(&["V10", "v1", "C"])));
+}
+
+#[test]
+fn two_files_of_one_name_are_said() {
+    let [boats, lamps] = ["Boats", "Lamps"].map(|title| song(title, "", &[("", title)], ""));
+    let mut same = pack(&[("One.xml", boats.as_bytes()), ("Two.xml", lamps.as_bytes())]);
+    for at in 0..same.len() {
+        if same[at..].starts_with(b"Two.xml") {
+            same[at..at + 3].copy_from_slice(b"One");
+        }
+    }
+    let all = read(&same).unwrap();
+    let [Carried::Song(song), Carried::Left(left)] = all.as_slice() else { panic!("{all:?}") };
+    assert_eq!((song.title.as_str(), left.kind, left.count), ("Lamps", LeftKind::Cut, 1));
+    // Two that begin alike for longer than a key is are two songs.
+    let [one, two] = ["1", "2"].map(|end| format!("{}{end}.xml", "a".repeat(400)));
+    let all = read(&pack(&[(one.as_str(), boats.as_bytes()), (two.as_str(), lamps.as_bytes())])).unwrap();
+    let [Carried::Song(one), Carried::Song(two)] = all.as_slice() else { panic!("{all:?}") };
+    assert_ne!(one.key, two.key);
+}
+
+#[test]
+fn a_pack_past_a_limit_is_refused_or_what_does_not_come_is_said() {
+    let songs = ["Boats", "Lamps", "Hills"].map(|title| song(title, "", &[("", title)], ""));
+    let files = pack(&[("1.xml", songs[0].as_bytes()), ("2.xml", songs[1].as_bytes()), ("3.xml", songs[2].as_bytes())]);
+    let length = songs[0].len() as u64;
+    let within = |limits: ZipLimits| {
+        let mut all = Vec::new();
+        read_within(&files, &limits, &part, &|| false, &mut |thing| all.push(thing)).map(|()| all)
+    };
+    let why = |all: &[Carried]| -> Vec<Option<NoWords>> {
+        let songs = all.iter().filter_map(|thing| match thing {
+            Carried::Song(song) => Some(song.song.as_ref().err().copied()),
+            _ => None,
+        });
+        songs.collect()
+    };
+    assert_eq!(why(&within(PACK).unwrap()), [None; 3]);
+    let short = ZipLimits { file: files.len() as u64 - 1, ..PACK };
+    assert_eq!(within(short).unwrap_err(), ZipRefusal::UnpacksTooMuch);
+    assert_eq!(within(ZipLimits { entries: 2, ..PACK }).unwrap_err(), ZipRefusal::TooMany);
+    // Longer than one song may be.
+    assert_eq!(why(&within(ZipLimits { entry: length - 1, ..PACK }).unwrap()), [Some(NoWords::TooLong); 3]);
+    // More than all of them may: one comes, one doesn't fit, and one isn't looked at.
+    let all = within(ZipLimits { unpacked: length + 10, ..PACK }).unwrap();
+    assert_eq!(why(&all), [None, Some(NoWords::TooLong)]);
+    let Some(Carried::Left(left)) = all.last() else { panic!("{all:?}") };
+    assert_eq!((left.kind, left.count), (LeftKind::Cut, 1));
 }
 
 #[test]

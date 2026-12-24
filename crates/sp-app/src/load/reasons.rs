@@ -32,6 +32,8 @@ pub enum Why {
     OpenElsewhere,
     /// It is only in the cloud, not on this computer: reading it would fetch it.
     InCloud,
+    /// It is the program's own database, not a pack of songs saved from it.
+    NotSongPack,
     /// A library kept in two files side by side, without the other one.
     OtherFileMissing,
     /// What the songbook's reader said.
@@ -73,6 +75,11 @@ impl Why {
             )
             .to_owned(),
             Why::InCloud => no_words(NoWords::InCloud).to_owned(),
+            Why::NotSongPack => t(
+                "notices.import.why.not_song_pack",
+                "it is Quelea\u{2019}s own database. Export your songs in Quelea as a song pack (.qsp), then choose that file",
+            )
+            .to_owned(),
             Why::OtherFileMissing => t(
                 "notices.import.why.other_file_missing",
                 "its songs are in two files, Songs.db and SongWords.db, and the other one isn't beside it",
@@ -388,6 +395,7 @@ mod tests {
             Why::NotAllowed,
             Why::OpenElsewhere,
             Why::InCloud,
+            Why::NotSongPack,
             Why::OtherFileMissing,
         ] {
             let english = why.english();

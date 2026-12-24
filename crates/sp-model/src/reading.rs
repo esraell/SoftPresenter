@@ -75,6 +75,27 @@ pub(crate) fn detail(text: &str, tally: &mut Tally) -> String {
     one_line(&start)
 }
 
+/// The song's number in the CCLI catalogue, from a field a person fills in, which may hold anything:
+/// only what looks like that number is taken, 4 to 8 digits, written together or apart, with nothing
+/// before them but a word for it ("CCLI No. 1234567"). Any other is counted.
+pub(crate) fn ccli_number(field: &str, tally: &mut Tally) -> String {
+    const WORDS: [&str; 5] = ["ccli", "song", "no", "nr", "number"];
+    let field = field.trim();
+    let (before, number) = field.split_at(field.find(|c: char| c.is_ascii_digit()).unwrap_or(field.len()));
+    let before = before.to_lowercase();
+    let mut words = before.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty());
+    let digits: String = number.chars().filter(char::is_ascii_digit).take(9).collect();
+    let is_one = words.all(|word| WORDS.contains(&word))
+        && number.chars().all(|c| c.is_ascii_digit() || matches!(c, ' ' | '-' | '.'))
+        && (4..=8).contains(&digits.len())
+        && !digits.starts_with('0');
+    if is_one {
+        return digits;
+    }
+    tally.add(LeftKind::Notes, usize::from(!field.is_empty()));
+    String::new()
+}
+
 /// A name on one line, no longer than a name is.
 pub(crate) fn short_name(name: &str) -> String {
     // (Only so much of it is looked at: a file may give a name of megabytes.)
@@ -214,6 +235,23 @@ mod tests {
                 LeftBehind { kind: LeftKind::Unknown, count: 8, names },
             ]
         );
+    }
+
+    #[test]
+    fn a_ccli_number_is_taken_only_from_what_looks_like_one() {
+        let of = |field: &str| {
+            let mut tally = Tally::default();
+            let number = ccli_number(field, &mut tally);
+            (number, tally.done().iter().map(|left| left.count).sum::<usize>())
+        };
+        for field in ["1234567", " 123 4567 ", "No. 1234567", "CCLI Song # 1234567", "CCLI-Nr.: 1234567", "№ 1234567"]
+        {
+            assert_eq!(of(field), ("1234567".to_owned(), 0), "{field}");
+        }
+        for field in ["Public domain 1772", "Hymn 1234", "12", "012345", "123456789", "1234567 or 7654321", "none"] {
+            assert_eq!(of(field), (String::new(), 1), "{field}");
+        }
+        assert_eq!(of(" "), (String::new(), 0));
     }
 
     #[test]

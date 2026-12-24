@@ -18,7 +18,7 @@ use std::io::{Cursor, Read, Seek};
 use crate::carried::{Carried, CarriedSong, LeftBehind, LeftKind, MOST_CARRIED_SONGS};
 use crate::import::is_chord;
 use crate::reading::{
-    MOST_SLIDES, MOST_TEXT, PartNames, Tally, base_name, detail, one_line, short_name, song_xml, text_in,
+    MOST_SLIDES, MOST_TEXT, PartNames, Tally, base_name, ccli_number, detail, one_line, short_name, song_xml, text_in,
 };
 use crate::reason::Reason;
 use crate::sqlite_read::{Database, Limits, Row, Value};
@@ -31,6 +31,8 @@ const BESIDE: Limits = Limits { rows: 400_000, bytes: 32 * 1024 * 1024, ..Limits
 /// The longest name of a writer or a songbook, and the most of a kind one song is joined to.
 const LONGEST_NAME: usize = 200;
 const MOST_JOINED: usize = 50;
+/// The longest text read of a table beside the songs.
+const LONGEST_BESIDE: u64 = 64 * 1024;
 
 /// The columns of a song that are read or counted, in the order they are asked for.
 const COLUMNS: [&str; 14] = [
@@ -80,9 +82,21 @@ pub fn read_verse_database(
     until: &dyn Fn() -> bool,
     each: &mut dyn FnMut(Carried),
 ) -> Result<(), Reason> {
+    read_at_most(file, names, until, each, MOST_CARRIED_SONGS)
+}
+
+/// [`read_verse_database`], with at most `most` songs handed on; the others are counted.
+fn read_at_most(
+    file: &[u8],
+    names: PartNames,
+    until: &dyn Fn() -> bool,
+    each: &mut dyn FnMut(Carried),
+    most: usize,
+) -> Result<(), Reason> {
     let mut db = Database::open(Cursor::new(file), BESIDE)?;
     let mut left = Tally::default();
     let mut beside = Beside::read(&mut db, until)?;
+    left.add(LeftKind::Cut, beside.cut);
     for table in db.table_names().into_iter().map(str::to_owned).collect::<Vec<_>>() {
         if !TABLES.contains(&table.as_str()) && !table.starts_with("sqlite_") && holds_rows(&mut db, &table) {
             left.named(LeftKind::Unknown, &table);
@@ -114,7 +128,7 @@ pub fn read_verse_database(
             return false;
         }
         songs += 1;
-        if songs > MOST_CARRIED_SONGS {
+        if songs > most {
             left.add(LeftKind::Cut, 1);
             return true;
         }
@@ -187,63 +201,79 @@ fn number(value: Option<&Value>) -> Option<i64> {
     }
 }
 
-fn name_in(value: Option<&Value>) -> String {
-    one_line(&text(value)).chars().take(LONGEST_NAME).collect()
+/// A name of a writer or a songbook, and whether it was cut to the longest there is.
+type Named = (String, bool);
+
+fn name_in(value: Option<&Value>) -> Named {
+    let name = one_line(&text(value));
+    match name.char_indices().nth(LONGEST_NAME) {
+        Some((end, _)) => (name[..end].to_owned(), true),
+        None => (name, false),
+    }
 }
 
 /// What the other tables join to each song, by the song's number.
 #[derive(Default)]
 struct Beside {
-    authors: HashMap<i64, String>,
+    authors: HashMap<i64, Named>,
     written_by: HashMap<i64, Vec<i64>>,
-    books: HashMap<i64, String>,
+    /// How many writers a song has past the most it is joined to.
+    more_writers: HashMap<i64, usize>,
+    books: HashMap<i64, Named>,
     /// The songbooks a song is in, and whether it has a number there.
     in_books: HashMap<i64, Vec<(i64, bool)>>,
     topics: HashMap<i64, usize>,
     sounds: HashMap<i64, Vec<String>>,
+    /// Rows with a text longer than any there is, which was left out of them.
+    cut: usize,
 }
 
 impl Beside {
     fn read(db: &mut Database<Cursor<&[u8]>>, until: &dyn Fn() -> bool) -> Result<Beside, Reason> {
         let mut beside = Beside::default();
+        let mut cut = 0;
         let authors = ["id", "display_name", "first_name", "last_name"];
-        rows(db, "authors", &authors, until, &mut |row| {
+        cut += rows(db, "authors", &authors, until, &mut |row| {
             let mut name = name_in(row.get(1));
-            if name.is_empty() {
-                name = one_line(&format!("{} {}", name_in(row.get(2)), name_in(row.get(3))));
+            if name.0.is_empty() {
+                let [(first, cut), (last, also_cut)] = [name_in(row.get(2)), name_in(row.get(3))];
+                name = (one_line(&format!("{first} {last}")), cut || also_cut);
             }
             if let Some(id) = number(row.first()) {
                 beside.authors.insert(id, name);
             }
         })?;
-        rows(db, "authors_songs", &["song_id", "author_id"], until, &mut |row| {
+        cut += rows(db, "authors_songs", &["song_id", "author_id"], until, &mut |row| {
             if let (Some(song), Some(author)) = (number(row.first()), number(row.get(1))) {
                 let authors = beside.written_by.entry(song).or_default();
                 // (One who wrote the words and the music is there twice.)
-                if authors.len() < MOST_JOINED && !authors.contains(&author) {
+                let is_new = !authors.contains(&author);
+                if is_new && authors.len() < MOST_JOINED {
                     authors.push(author);
+                } else if is_new {
+                    *beside.more_writers.entry(song).or_default() += 1;
                 }
             }
         })?;
-        rows(db, "song_books", &["id", "name"], until, &mut |row| {
+        cut += rows(db, "song_books", &["id", "name"], until, &mut |row| {
             if let Some(id) = number(row.first()) {
                 beside.books.insert(id, name_in(row.get(1)));
             }
         })?;
-        rows(db, "songs_songbooks", &["song_id", "songbook_id", "entry"], until, &mut |row| {
+        cut += rows(db, "songs_songbooks", &["song_id", "songbook_id", "entry"], until, &mut |row| {
             if let (Some(song), Some(book)) = (number(row.first()), number(row.get(1))) {
                 let numbered = !text(row.get(2)).trim().is_empty();
                 beside.in_books.entry(song).or_default().push((book, numbered));
             }
         })?;
-        rows(db, "songs_topics", &["song_id"], until, &mut |row| {
+        cut += rows(db, "songs_topics", &["song_id"], until, &mut |row| {
             if let Some(song) = number(row.first()) {
                 *beside.topics.entry(song).or_default() += 1;
             }
         })?;
         // A sound names its song, or, in older files, a table of its own joins them.
         let mut files: HashMap<i64, String> = HashMap::new();
-        rows(db, "media_files", &["id", "song_id", "file_path", "file_name"], until, &mut |row| {
+        cut += rows(db, "media_files", &["id", "song_id", "file_path", "file_name"], until, &mut |row| {
             let path = row.get(2).filter(|path| **path != Value::Null).or(row.get(3));
             let name = file_in(&text(path));
             match (number(row.get(1)), number(row.first())) {
@@ -252,33 +282,37 @@ impl Beside {
                 (None, None) => {}
             }
         })?;
-        rows(db, "media_files_songs", &["song_id", "media_file_id"], until, &mut |row| {
+        cut += rows(db, "media_files_songs", &["song_id", "media_file_id"], until, &mut |row| {
             let file = number(row.get(1)).and_then(|file| files.remove(&file));
             if let (Some(song), Some(file)) = (number(row.first()), file) {
                 beside.sounds.entry(song).or_default().push(file);
             }
         })?;
+        beside.cut = cut;
         // No song has the number of its row below nothing: what is left belongs to none.
         beside.sounds.entry(i64::MIN).or_default().extend(files.into_values());
         Ok(beside)
     }
 }
 
-/// The rows of a table the file may not have, with nothing for a column it doesn't have.
+/// The rows of a table the file may not have, with nothing for a column it doesn't have. Gives how
+/// many had a text too long to read, for which they have nothing.
 fn rows(
     db: &mut Database<Cursor<&[u8]>>,
     table: &str,
     columns: &[&str],
     until: &dyn Fn() -> bool,
     each: &mut dyn FnMut(&[Value]),
-) -> Result<(), Reason> {
+) -> Result<usize, Reason> {
+    let mut cut = 0;
     if !db.has_table(table) {
-        return Ok(());
+        return Ok(cut);
     }
     let have = db.column_names(table)?;
     let there = |column: &str| have.iter().any(|name| name.eq_ignore_ascii_case(column));
     let asked: Vec<&str> = columns.iter().copied().filter(|column| there(column)).collect();
-    db.rows_each(table, &asked, 64 * 1024, &mut |row, _| {
+    db.rows_each(table, &asked, LONGEST_BESIDE, &mut |row, is_cut| {
+        cut += usize::from(is_cut);
         let mut values = row.values.into_iter();
         let all: Vec<Value> = columns
             .iter()
@@ -286,7 +320,8 @@ fn rows(
             .collect();
         each(&all);
         !until()
-    })
+    })?;
+    Ok(cut)
 }
 
 /// The name of the file a sound's path ends in: a path, or JSON with a list of a path's parts.
@@ -343,17 +378,22 @@ impl SongRow<'_> {
         tally.add(LeftKind::Notes, in_books.iter().filter(|(_, numbered)| *numbered).count());
         tally.add(LeftKind::Notes, in_books.len().saturating_sub(1));
         let library = in_books.first().and_then(|(book, _)| beside.books.get(book));
-        let library = library.filter(|name| !name.is_empty()).cloned();
+        let library = library.filter(|(name, _)| !name.is_empty());
+        tally.add(LeftKind::Cut, usize::from(library.is_some_and(|(_, cut)| *cut)));
+        let library = library.map(|(name, _)| name.clone());
 
         let authors = beside.written_by.remove(&id).unwrap_or_default();
-        let authors: Vec<String> = authors.iter().filter_map(|author| beside.authors.get(author)).cloned().collect();
+        let authors: Vec<&Named> = authors.iter().filter_map(|author| beside.authors.get(author)).collect();
+        tally.add(LeftKind::Cut, authors.iter().filter(|(_, cut)| *cut).count());
+        tally.add(LeftKind::Cut, beside.more_writers.remove(&id).unwrap_or(0));
+        let authors = authors.into_iter().map(|(name, _)| name.clone()).collect();
         let (year, publisher) = year_and_publisher(&detail(&self.text("copyright"), &mut tally));
         let copyright = Copyright {
             artist: String::new(),
             author: once_each(authors).join(", "),
             publisher,
             year,
-            ccli_song: self.text("ccli_number").chars().filter(char::is_ascii_digit).take(20).collect(),
+            ccli_song: ccli_number(&self.text("ccli_number"), &mut tally),
         };
         let made = if number(self.value("temporary")) == Some(1) {
             // Kept only for a service it was opened with: the program lists it nowhere.
@@ -365,7 +405,12 @@ impl SongRow<'_> {
                 let (parts, marks) = parts_of(&verses, names, &mut tally);
                 let written = self.text("verse_order").to_lowercase();
                 let (order, missing) = order_of(&written, parts.len(), |name, part| marks[part].is(name), &mut tally);
-                let missing: Vec<String> = missing.iter().map(|name| Mark::of_name(name).name(names)).collect();
+                // (A part of a kind the app has no name for is named as the order has it.)
+                let named = |name: &&str| {
+                    let known = Mark::of_name(name).name(names);
+                    if known.is_empty() { (*name).to_owned() } else { known }
+                };
+                let missing: Vec<String> = missing.iter().map(named).collect();
                 let (song, wordless) = song_of_parts(&title, copyright, &parts, &order, until)?;
                 Ok((song, once_each([wordless, missing].concat())))
             })

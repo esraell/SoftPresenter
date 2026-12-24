@@ -19,7 +19,6 @@ mod pro_file;
 mod reading;
 mod reason;
 mod rtf;
-mod section_script;
 mod section_song;
 mod service_database;
 mod softprojector;
@@ -65,10 +64,6 @@ pub use reading::{PartNames, decode_unicode, decode_xml};
 pub use reason::one_of_each as reasons_one_of_each;
 pub use reason::{Damage, Reason};
 pub use rtf::rtf_to_text;
-#[cfg(any(test, feature = "test-documents"))]
-#[doc(hidden)]
-pub use section_script::example as section_script_example;
-pub use section_script::{begins_as_section_script, count_translated, read_section_script};
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]
 pub use section_song::example as song_pack_example;
