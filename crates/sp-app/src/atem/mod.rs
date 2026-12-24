@@ -118,13 +118,24 @@ pub fn file() -> Option<PathBuf> {
     crate::bible_store::data_dir().map(|dir| dir.join(FILE))
 }
 
-/// What `computer` goes by: its own settings, or the library's, not connecting (`gear::here`).
+impl here::Gear for Config {
+    fn set_up(&self) -> bool {
+        !self.address.is_empty()
+    }
+
+    fn offered(self) -> Config {
+        Config { allowed: Switches::default(), ..self }
+    }
+}
+
+/// What `computer` goes by: its own settings, or the library's, not connecting and with nothing
+/// allowed (`gear::here`).
 /// Nothing kept (or a file that can't be read) is no switcher, every switch off. A file that can't
 /// be read is kept beside itself, and is the second given, for the operator to be told
 /// (`whole_file`).
 pub fn load(path: Option<&Path>, computer: Option<&str>) -> (Config, Option<Unread>) {
     let Some(path) = path else { return (Config::default(), None) };
-    let kept = here::settings(path, What::Atem, computer, |config: &Config| !config.address.is_empty());
+    let kept = here::settings::<Config>(path, What::Atem, computer);
     let config = Config { connect: kept.connect, never_here: kept.never_here, ..kept.settings };
     (config, kept.unread)
 }

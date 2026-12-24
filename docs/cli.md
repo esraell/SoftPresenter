@@ -2282,7 +2282,9 @@ All that is set of the mixer and the ATEM is kept for each computer: the address
 connected, whether the rules act, the names, the links, the camera rows, what is allowed, the highest
 level and the keyer. So two rooms with one library each keep their own mixer and ATEM. Another
 computer with the same library (a synced folder) starts from what was saved last at any of them, with
-both off until somebody connects there, and the notices say so once. From the first change made on
+both off until somebody connects there, and the notices say so once. Check the address before you
+connect: it may be another room's. What may be sent and the highest level are never taken from
+another computer, so nothing is allowed until somebody there allows it. From the first change made on
 that computer its settings are its own.
 
 The follow rule, for two cameras and three mics:

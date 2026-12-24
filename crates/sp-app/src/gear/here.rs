@@ -12,7 +12,8 @@
 //!
 //! The library's file (`mixer.json`) has the last saved at any computer. It is what a computer with
 //! none of its own is offered ([`settings`]), and connects nothing by itself: that computer takes it
-//! once, as something is first switched on or changed there, and keeps its own from then on.
+//! once, as something is first switched on or changed there, and keeps its own from then on. What may
+//! be sent is never offered ([`Gear::offered`]): it is allowed at each computer by somebody there.
 //!
 //! The outputs ([`crate::outputs`]) and the sources of live values ([`crate::sources`]) are kept
 //! the same way: `outputs-on-HASH.json` and `sources-on-HASH.json` name the ones that run at this
@@ -38,6 +39,14 @@ struct Here<S> {
     settings: Option<S>,
 }
 
+/// The settings of a desk or a switcher, as [`settings`] and [`save`] keep them.
+pub trait Gear: Clone + Default + PartialEq + Serialize + serde::de::DeserializeOwned {
+    /// Whether there is a desk or a switcher in them at all.
+    fn set_up(&self) -> bool;
+    /// As another computer is offered them: with nothing allowed.
+    fn offered(self) -> Self;
+}
+
 type JsonObject = serde_json::Map<String, serde_json::Value>;
 
 /// The settings a computer goes by, as the app starts.
@@ -52,21 +61,19 @@ pub struct Loaded<S> {
 }
 
 /// The settings `computer` goes by: its own, or else the library's (at `path`), with everything off.
-/// Whatever its own doesn't say yet (a setting made since) it takes from the library's, once.
-/// `set_up`: whether settings have a desk or a switcher in them at all.
-pub fn settings<S>(path: &Path, what: What, computer: Option<&str>, set_up: impl Fn(&S) -> bool) -> Loaded<S>
-where
-    S: Clone + Default + Serialize + serde::de::DeserializeOwned,
-{
+/// Whatever its own doesn't say yet (a setting made since) it takes from the library's, once; what
+/// may be sent never comes from there.
+pub fn settings<S: Gear>(path: &Path, what: What, computer: Option<&str>) -> Loaded<S> {
     let (library, library_unread) = whole_file::read_or_default(path, what, |text| {
         serde_json::from_str::<S>(text).map_err(|error| error.to_string())
     });
+    let library = library.offered();
     let own = match computer {
         Some(computer) => whole_file::read(&file(path, computer), what, |text| own(text, &library)),
         None => Ok(None),
     };
     let mut loaded = Loaded {
-        never_here: set_up(&library),
+        never_here: library.set_up(),
         settings: library,
         connect: false,
         automations: false,
@@ -97,7 +104,7 @@ struct Own<S> {
     took: bool,
 }
 
-fn own<S: Serialize + serde::de::DeserializeOwned>(text: &str, library: &S) -> Result<Own<S>, String> {
+fn own<S: Gear>(text: &str, library: &S) -> Result<Own<S>, String> {
     let said = |error: serde_json::Error| error.to_string();
     let mut here: Here<JsonObject> = serde_json::from_str(text).map_err(said)?;
     let mut took = false;
@@ -116,16 +123,13 @@ fn own<S: Serialize + serde::de::DeserializeOwned>(text: &str, library: &S) -> R
 
 /// Keeps the settings as `computer`'s own, and as the last saved for a computer that has none yet.
 /// On a computer that can't be told from others, only the latter. The error is a sentence.
-pub fn save<S>(
+pub fn save<S: Gear>(
     path: &Path,
     what: What,
     computer: Option<&str>,
     settings: &S,
     (connect, automations): (bool, bool),
-) -> Result<(), String>
-where
-    S: Clone + PartialEq + Serialize + serde::de::DeserializeOwned,
-{
+) -> Result<(), String> {
     let here = Here { connect, automations, settings: Some(settings.clone()) };
     let own = keep(path, what, computer, &here);
     let json = serde_json::to_string_pretty(settings).unwrap_or_default();
@@ -295,7 +299,7 @@ mod tests {
 
     /// What belongs to a room's desk is its computer's: taken from the library once, as something is
     /// first saved there, and its own from then on, whatever the library has by then. Until then the
-    /// library's is only offered, with everything off.
+    /// library's is only offered, with everything off and nothing allowed.
     #[test]
     fn a_computer_takes_the_librarys_settings_once_and_keeps_its_own() {
         use crate::mixer::store::{Settings, load as mixer, save};
@@ -320,7 +324,14 @@ mod tests {
             follow: vec![Row::program(1, &[mic(n)], &[])],
             ..Settings::default()
         };
-        let offered = |n: u8, never_here: bool| Settings { connect: false, automations: false, never_here, ..room(n) };
+        let offered = |n: u8, never_here: bool| Settings {
+            connect: false,
+            automations: false,
+            never_here,
+            allow: Default::default(),
+            ceiling_db: 0.0,
+            ..room(n)
+        };
         assert_eq!(at("office"), Settings::default(), "nothing set up anywhere");
         store(&room(1), "church");
         assert_eq!(at("office"), offered(1, true));
@@ -336,13 +347,15 @@ mod tests {
         store(&Settings { address: String::new(), connect: false, ..room(1) }, "church");
         assert_eq!(at("chapel"), room(2), "forgotten in the church");
 
-        // A setting its file doesn't have yet is the library's, once.
+        // A setting its file doesn't have yet is the library's, once; what may be sent never is.
         let chapel = file(&path, "chapel");
         let mut json: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&chapel).expect("its file")).expect("json");
-        json["settings"].as_object_mut().expect("settings").remove("links").expect("there");
+        for missing in ["links", "allow", "ceiling_db"] {
+            json["settings"].as_object_mut().expect("settings").remove(missing).expect("there");
+        }
         std::fs::write(&chapel, json.to_string()).expect("written");
-        let took = Settings { links: room(1).links, ..room(2) };
+        let took = Settings { links: room(1).links, allow: Default::default(), ceiling_db: 0.0, ..room(2) };
         assert_eq!(at("chapel"), took);
         store(&room(3), "church");
         assert_eq!(at("chapel"), took, "and its own from then on");
