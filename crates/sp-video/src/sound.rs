@@ -807,6 +807,14 @@ trait Computer {
     fn open(&mut self, form: Option<Form>, any: bool, broken: &Broken) -> Result<Opened<Self::Stream>, String>;
 
     fn play(stream: &Self::Stream, what: Reader);
+
+    /// [`Computer::open`], where a sound library that panics (on Windows, over the name of an
+    /// output that went away just as it was opened) is an output that can't be opened, and not
+    /// the end of the thread that keeps it.
+    fn try_open(&mut self, form: Option<Form>, any: bool, broken: &Broken) -> Result<Opened<Self::Stream>, String> {
+        let open = std::panic::AssertUnwindSafe(|| self.open(form, any, broken));
+        std::panic::catch_unwind(open).unwrap_or_else(|_| Err("the sound library gave up on it".to_owned()))
+    }
 }
 
 struct Opened<S> {
@@ -1036,7 +1044,7 @@ impl<C: Computer> Keeper<C> {
     fn start(mut computer: C) -> (Keeper<C>, rodio::mixer::Mixer) {
         let default = computer.default_output();
         let broken = Broken::default();
-        let opened = computer.open(None, true, &broken);
+        let opened = computer.try_open(None, true, &broken);
         let form = opened.as_ref().map_or(FORM_WITHOUT_OUTPUT, |opened| opened.form);
         let (mixer, mixed) = rodio::mixer::mixer(form.channels, form.rate);
         let tap = Tap::new(mixed, form.channels, form.rate, computer.silent());
@@ -1167,7 +1175,7 @@ impl<C: Computer> Keeper<C> {
         let broken = Broken::default();
         let wanted = Form { channels: self.kept.channels, rate: self.kept.rate };
         let any = !moves && gone_for(&self.gone).is_some_and(|gone| gone >= ANOTHER_AFTER);
-        let opened = self.computer.open(Some(wanted), any, &broken);
+        let opened = self.computer.try_open(Some(wanted), any, &broken);
         self.tried = self.default.clone();
         self.apart = wait_after(apart, opened.is_ok(), if moves { BACK_WITHIN } else { OPENED_AGAIN_MOST });
         match opened {
@@ -1585,6 +1593,8 @@ pub(crate) mod tests {
         /// How long an opening takes, and whether one is under way.
         slow: Duration,
         opening: bool,
+        /// The library panics over this many openings.
+        panics: u32,
         /// The rate of an output that takes only its own.
         only: std::collections::HashMap<u32, u32>,
         open: Vec<FakeOpen>,
@@ -1678,6 +1688,11 @@ pub(crate) mod tests {
             outputs.opening = false;
             let mut device = outputs.default.ok_or("there is none")?;
             outputs.opened.push((device, Instant::now()));
+            if outputs.panics > 0 {
+                outputs.panics -= 1;
+                drop(outputs);
+                panic!("a test's panic over an output that went away: it is meant to be caught");
+            }
             let default = !outputs.refuse.contains(&device);
             if !default {
                 device = outputs.another.filter(|_| any).ok_or("it refuses")?;
@@ -2137,6 +2152,22 @@ pub(crate) mod tests {
             some_time();
         });
         assert_eq!(frames_heard(&fake, 1).last().map(|(on, ..)| *on), Some(1));
+    }
+
+    /// The sound library panics over an output that went away as it was opened, as on Windows: it
+    /// is tried again, and the sound is back without starting the app again.
+    #[test]
+    fn a_sound_library_that_panics_as_an_output_opens_ends_nothing() {
+        let fake = Fake::default();
+        fake.change(Some(1), None);
+        with_keeper(&fake, |mixer, gone| {
+            mixer.add(Counted::new(false));
+            some_time();
+            fake.0.lock().unwrap().panics = 1;
+            fake.change(Some(2), Some(1));
+            until("the library panics", || fake.0.lock().unwrap().panics == 0);
+            until("the sound is back", || gone_for(gone).is_none() && fake.played(2) > 1_000);
+        });
     }
 
     /// An output that breaks at once each time is opened again, but never within a second; an
