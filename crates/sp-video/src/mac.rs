@@ -20,8 +20,9 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AllocAnyThread, MainThreadMarker};
 use objc2_av_foundation::{
-    AVAsset, AVAssetImageGenerator, AVMediaCharacteristicContainsAlphaChannel, AVMediaTypeAudio, AVMediaTypeVideo,
-    AVPlayer, AVPlayerActionAtItemEnd, AVPlayerItem, AVPlayerItemStatus, AVPlayerItemVideoOutput, AVURLAsset,
+    AVAsset, AVAssetImageGenerator, AVAssetImageGeneratorApertureModeProductionAperture,
+    AVMediaCharacteristicContainsAlphaChannel, AVMediaTypeAudio, AVMediaTypeVideo, AVPlayer, AVPlayerActionAtItemEnd,
+    AVPlayerItem, AVPlayerItemStatus, AVPlayerItemVideoOutput, AVURLAsset,
 };
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFString, CFURL, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
@@ -1251,9 +1252,13 @@ pub fn still(path: &Path, max_side: u32, at: f64) -> Result<Frame, String> {
     // SAFETY: a live asset; the generator may be used on any thread.
     let generator = unsafe { AVAssetImageGenerator::assetImageGeneratorWithAsset(&asset) };
     let side = f64::from(max_side);
-    // SAFETY: plain setters on a live object.
+    // SAFETY: plain setters on a live object; the aperture's name is a constant string the
+    // framework defines.
     unsafe {
         generator.setAppliesPreferredTrackTransform(true);
+        // The whole picture in its own shape, edges too, as `smaller_size` asks of the player:
+        // a still cut to the file's clean part would shrink as the video takes over from it.
+        generator.setApertureMode(Some(AVAssetImageGeneratorApertureModeProductionAperture));
         generator.setMaximumSize(CGSize::new(side, side));
     }
     // The newer call that replaces this one hands the picture back later, on another thread;
