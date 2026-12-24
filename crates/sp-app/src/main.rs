@@ -158,6 +158,7 @@ mod setup;
 mod show_cli;
 mod showstate;
 mod slide_cli;
+mod slow_screens;
 mod small_window;
 mod song_ids;
 mod song_pack;
@@ -13640,6 +13641,7 @@ impl App {
             | outside::Waiting::TakeBack(_)
             | outside::Waiting::SavedFile(_)
             | outside::Waiting::Camera
+            | outside::Waiting::SlowScreens
             | outside::Waiting::Agent(_) => return,
             outside::Waiting::Song(index) => self.show.presentations().get(index).map_or_else(
                 || crate::i18n::t("notices.ask.a_song", "A song").to_owned(),
@@ -14099,6 +14101,18 @@ impl App {
             });
             return;
         }
+        // The screens drawn in software: Open Settings, or Don't Show Again (`slow_screens`).
+        if what == outside::Waiting::SlowScreens {
+            if let Some(running) = self.running.as_mut() {
+                if reload {
+                    running.home_state.open_settings_at(home::Pane::Screens);
+                } else {
+                    running.home_state.notices.settle(what);
+                }
+                running.home_window.request_redraw();
+            }
+            return;
+        }
         // An AI assistant's command waiting on the person's yes: Allow or Don't Allow.
         if let outside::Waiting::Agent(number) = what {
             self.agent_answered(number, reload);
@@ -14123,6 +14137,7 @@ impl App {
                 | outside::Waiting::TakeBack(_)
                 | outside::Waiting::SavedFile(_)
                 | outside::Waiting::Camera
+                | outside::Waiting::SlowScreens
                 | outside::Waiting::Agent(_),
                 _,
             ) => return,
@@ -22101,6 +22116,7 @@ impl App {
         let _busy = reports::stats::BusyGuard::new(reports::stats::Who::Ui);
         let _stall = stall::busy();
         self.reports_tick();
+        self.slow_screens_tick();
         self.report_request_tick();
         // Testing aid: SOFTPRESENTER_TERMINATE_AFTER=<seconds> has macOS terminate the app that
         // many seconds after it started, the way the Dock's Quit, a log-out, a restart and a

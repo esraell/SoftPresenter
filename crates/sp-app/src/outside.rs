@@ -313,6 +313,8 @@ pub enum Waiting {
     SavedFile(u64),
     /// The notice that no camera can be used (`camera_access`).
     Camera,
+    /// The notice that the screens are drawn in software (`slow_screens`).
+    SlowScreens,
     /// An AI assistant's command waiting on the person's yes (by its question's number,
     /// `mcp::confirm`).
     Agent(u64),

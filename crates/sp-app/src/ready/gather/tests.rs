@@ -249,6 +249,8 @@ fn a_notice_nobody_read_and_an_unsaved_change_are_found() {
     let said = |state: &HomeState, unsaved| codes(&part(&show, state, |gather| gather.notices(unsaved)));
     assert_eq!(said(&state, false), [""; 0]);
     assert_eq!(said(&state, true), ["not_saved"]);
+    state.notices.slow_screens();
+    assert_eq!(said(&state, false), [""; 0], "a line of its own says it");
     state.notices.trouble("Something went wrong.");
     assert_eq!(said(&state, false), ["notices"]);
 }

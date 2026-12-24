@@ -865,7 +865,9 @@ impl Gather<'_> {
             Notice::Trouble | Notice::Warning => !notice.seen,
             Notice::Info | Notice::Update => false,
         };
-        let count = self.state.notices.entries().filter(waits).count() as u64;
+        // (That the screens are slow is a line of its own: `Fault::DrawnInSoftware`.)
+        let own = |notice: &&crate::notices::Notice| notice.about == Some(crate::outside::Waiting::SlowScreens);
+        let count = self.state.notices.entries().filter(|notice| waits(notice) && !own(notice)).count() as u64;
         if unsaved {
             self.found(Fault::NotSaved, Goto::Notices);
         }

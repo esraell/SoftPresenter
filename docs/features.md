@@ -3499,10 +3499,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   only as often as that), and the log's `[gpu]` line says so. A slide change and a clear are
   cuts there, on every output, whatever transition is set (Linux's software graphics too): the
   steps of a fade were handed over faster than they were drawn, and the old picture stayed up
-  meanwhile. The setting is kept, and the log says so once. The operator is told once, never
-  over the show: in amber at the top of Settings › Screens, and by **Ready for the service?** as
-  a thing to look at (`drawn_in_software`), each with what it means and to install the graphics
-  driver. A slide heavier
+  meanwhile. The setting is kept, and the log says so once. The operator is told, never
+  over the show: once per start by an amber notice, with **Open Settings** and **Don't Show
+  Again**; in amber at the top of Settings › Screens; and by **Ready for the service?** as a
+  thing to look at (`drawn_in_software`). The last two say what to install. Closed with Don't
+  Show Again or Clear All, the notice stays away on that computer until other graphics draw. A
+  copy that only runs its screens (a Room box) and a quiet one don't give it. A slide heavier
   than the renderer's fixed working memory allows there (a 4K screen full of small outlined
   text) is refused as too much to draw, as a slide too heavy for a graphics card is.
 - **An Intel Mac.** Its graphics (an AMD Radeon, or Intel's own) are left only the filling in
