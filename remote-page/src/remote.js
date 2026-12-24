@@ -681,6 +681,7 @@ function remoteMenus() { if (remoteMenus.done) return; remoteMenus.done = true;
 // been moved to; a playlist by its name, or by its number and the order it was read in when the name wouldn't do (two share it, it is a number, or it
 // is the app's own name for it, shown in the app's language); a place is counted in
 // the playlist as this page shows it, and the app refuses it when that has changed.
+const undoAt = () => atBox() ? '' : html` <span>Undo at the computer puts this back.</span>`;      // at a Room box nobody sits at the computer
 const remoteItem = id => { const it = byId((frontPl() || {}).items || [], id); return it ? it.uid || String(it.num) : /^ru/.test(id) ? id.slice(2) : ''; };
 const remoteItems = ids => ids.length === 1 ? [remoteItem(ids[0])] : ids.map(remoteItem).map(x => /^\d{1,5}$/.test(x) ? x : '#' + x);
 const remoteList = id => { const now = byId(DOC.playlists, id), p = now || (REMOTE.lists || {})[id] || { name: '' };
@@ -693,7 +694,7 @@ remoteWrap('playlistNew', (orig, name) => remoteFromSheet(remoteChange(['playlis
 remoteWrap('playlistRename', (orig, id, name) => { const p = byId(DOC.playlists, id), l = remoteList(id); if (p && p.name === name) return; return remoteFromSheet(remoteChange(['playlist', 'rename', l.name, 'to', name, ...l.rev], ['playlists'])); });
 remoteWrap('playlistDelete', (orig, id) => { const p = byId(DOC.playlists, id), seen = remoteSeen(['playlists']); if (!p) return refuse(CHANGED_SINCE); if (!remoteMay('password')) return refuse(AT_THE_COMPUTER);
   const items = Number.isInteger(p.count) ? p.count : p.items.length;
-  remoteConfirm(`Delete “${p.name}”?`, html`${hasTwin(p) ? html`<span>${`Another playlist has the same name. This one is number ${p.num} in the list; items in it: ${items}.`}</span> ` : ''}<span>Its songs stay in the library.</span>${p.front ? html` <span>It is open now, so another playlist opens in its place.</span>` : ''}`, 'Delete', () => { const now = byId(DOC.playlists, id), l = remoteList(id); remoteChange(['playlist', 'delete', l.name, ...l.rev], now && now.rev === p.rev ? ['playlists'] : seen); }); });      // changed while it was asked: refused, and looked at again
+  remoteConfirm(`Delete “${p.name}”?`, html`${hasTwin(p) ? html`<span>${`Another playlist has the same name. This one is number ${p.num} in the list; items in it: ${items}.`}</span> ` : ''}<span>Its songs stay in the library.</span>${p.front ? html` <span>It is open now, so another playlist opens in its place.</span>` : ''}${undoAt()}`, 'Delete', () => { const now = byId(DOC.playlists, id), l = remoteList(id); remoteChange(['playlist', 'delete', l.name, ...l.rev], now && now.rev === p.rev ? ['playlists'] : seen); }); });      // changed while it was asked: refused, and looked at again
 async function remoteSongsInto(name, songs) { const said = []; let r = { ok: true };
   for (const song of songs) { const l = name(); r = await remoteChange(['playlist', 'add', song, 'to', l.name, ...l.rev], ['playlists']); if (!r.ok) break; if (r.text) said.push(r.text); }
   if (said.length) toast(said.join(' ')); return r; }
@@ -709,10 +710,10 @@ remoteWrap('addItem', (orig, it, into = (playlist() || {}).id, at) => {
 remoteWrap('moveItems', (orig, ids, to) => { remoteChange(['playlist', 'move', ...remoteItems(ids), 'to', String(to + 1)], ['playlist']); });
 remoteWrap('fillItem', (orig, id, { song, media }) => { const m = media && mediaById(media), what = media ? ['media', m && (REMOTE.mediaById ? m.id : String(m.num || m.name))] : remoteSongIds([song]);
   if (!what[what.length - 1]) return refuse(AT_THE_COMPUTER); remoteChange(['playlist', 'fill', remoteItem(id), 'with', ...what], ['playlist']); });
-// The computer takes items out at once, since its Undo puts them back; here it is asked
+// The computer takes items out at once, since its Undo is at hand; here it is asked
 remoteWrap('removeItems', (orig, ids) => { if (!remoteMay('change')) return refuse(AT_THE_COMPUTER);
   const rev = playlist().rev, seen = remoteSeen(['playlist']), gone = playlist().items.filter(i => ids.includes(i.id)), named = gone.map(i => (decks().find(d => d.key === i.id) || {}).title || i.name || ''); if (!gone.length) return;
-  remoteConfirm('Remove from Playlist', html`<span class="rm-content">${named.join(', ')}</span>`, 'Remove', () => { remoteChange(['playlist', 'remove', ...remoteItems(gone.map(i => i.id))], (frontPl() || {}).rev === rev ? ['playlist'] : seen); }); });
+  remoteConfirm('Remove from Playlist', html`<span class="rm-content">${named.join(', ')}</span>${undoAt()}`, 'Remove', () => { remoteChange(['playlist', 'remove', ...remoteItems(gone.map(i => i.id))], (frontPl() || {}).rev === rev ? ['playlist'] : seen); }); });
 // Only what these take can be dropped: items and songs, pictures and videos, in the playlists
 remoteWrap('dropFor', (orig, ...a) => { const t = orig(...a); if (!t || t.what === 'stay' || !remoteMay('change')) return null;
   return ['moveItem', 'mediaAfterItem', 'mediaInSlot'].includes(t.what) || (t.what === 'songTo' && t.type === 'pl') || (['findToItem', 'findInSlot'].includes(t.what) && dragging.args[0] === 'song') ? t : null; });
