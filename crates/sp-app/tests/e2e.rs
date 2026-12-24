@@ -27611,11 +27611,25 @@ fn a_pack_is_taken_back_whole_by_the_undo_in_its_notice() {
     });
     let report = copy.ok(&["songs", "find", "--report", "--names"]).text;
     assert!(report.contains("Lamp 0000") && report.contains("changed since"), "{report}");
+
+    // One that stays as it is on the screens is as it was at a later try, and isn't said to stay then.
+    copy.ok(&["song", "import", &to, "--replace"]);
+    copy.ok(&["go", "Lamp 0000"]);
+    let undo = notice("import:undo").expect("Undo in its notice").0;
+    copy.ok(&["notices", "answer", &undo, "import:undo"]);
+    wait_for(&run, "what can go has gone", &|| titles_like(&copy, "Lamp") == 1);
+    assert!(words().contains("Sung another way"), "it is on the screens");
+    assert_eq!(copy.status()["live"]["song"], "Lamp 0000");
+    copy.ok(&["clear", "all"]);
+    copy.ok(&["songs", "find", "--undo"]);
+    assert!(words().contains("Changed at church"), "as it was{}", run.context());
+    let report = copy.ok(&["songs", "find", "--report", "--names"]).text;
+    assert!(!report.contains("took the place") && !report.contains("on the screens"), "{report}");
     copy.quit().assert_clean(&run);
 }
 
-/// Songs of File › Import: their notice shows them and takes them out again, as Edit › Undo does, and no
-/// longer once something else was done.
+/// Songs of File › Import: their notice shows them and takes them out again, and no longer once something
+/// else was done.
 #[test]
 fn songs_imported_by_hand_are_seen_and_taken_back_from_their_notice() {
     let Some(run) = Run::new("songs_imported_by_hand_are_seen_and_taken_back_from_their_notice") else { return };
@@ -27637,16 +27651,120 @@ fn songs_imported_by_hand_are_seen_and_taken_back_from_their_notice() {
     wait_for(&run, "they are out", &|| titles_like(&copy, "Lamp") == 0);
     wait_for(&run, "the notice is gone", &|| notice("import:songs").is_none());
     copy.ok(&["redo"]);
-    assert_eq!(titles_like(&copy, "Lamp"), 3, "it was the step Undo takes{}", run.context());
+    assert_eq!(titles_like(&copy, "Lamp"), 3, "Redo has them again{}", run.context());
     copy.ok(&["undo"]);
     assert_eq!(titles_like(&copy, "Lamp"), 0);
 
+    // One deleted since has gone from it: the others still go.
     copy.ok(&["menu", "Import"]);
     wait_for(&run, "Undo in its notice", &|| notice("import:undo").is_some());
     copy.ok(&["song", "delete", "Lamp 0000", "--yes"]);
+    copy.ok(&["notices", "answer", &notice("import:undo").expect("the notice"), "import:undo"]);
+    wait_for(&run, "the others are out", &|| titles_like(&copy, "Lamp") == 0);
+
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "Undo in its notice", &|| notice("import:undo").is_some());
+    copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["playlist", "delete", "Evening"]);
     wait_for(&run, "Undo is gone from it", &|| notice("import:undo").is_none());
     copy.ok(&["notices", "answer", &notice("import:songs").expect("See Songs stays"), "import:songs"]);
-    assert_eq!(titles_like(&copy, "Lamp"), 2);
+    assert_eq!(titles_like(&copy, "Lamp"), 3);
+    copy.quit().assert_clean(&run);
+}
+
+/// The key of the newest notice that offers this answer, to give it.
+fn notice_offering(copy: &Copy<'_>, answer: &str) -> Option<String> {
+    let notices = copy.ok(&["notices"]).data;
+    let offers = |notice: &&Value| {
+        notice["actions"].as_array().is_some_and(|all| all.iter().any(|action| action["id"] == answer))
+    };
+    notices.as_array().and_then(|all| all.iter().find(offers)).map(|notice| notice["id"].to_string())
+}
+
+/// Undo in an import's notice never takes a song off the screens, neither the slide nor the Announcements
+/// layer: those songs stay, and the notice names them. The others go, and Redo has them again.
+#[test]
+fn undo_in_an_imports_notice_leaves_its_songs_on_the_screens() {
+    let Some(run) = Run::new("undo_in_an_imports_notice_leaves_its_songs_on_the_screens") else { return };
+    let files = ["Harbour", "Notices", "Lantern"].map(|title| {
+        let file = run.file(&format!("{title}.txt"));
+        std::fs::write(&file, song_text(&[("Verse 1", &format!("{title} words"))])).expect("the song's file");
+        file
+    });
+    let paths = std::env::join_paths(files).unwrap();
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap())]);
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "Undo in its notice", &|| notice_offering(&copy, "import:undo").is_some());
+    copy.ok(&["go", "Harbour"]);
+    copy.ok(&["announce", "Notices"]);
+    let up = || {
+        let status = copy.status();
+        assert_eq!(status["live"]["song"], "Harbour", "{status}");
+        assert_eq!(status["announcements"], "Notices, slide 1", "{status}");
+    };
+    up();
+    let undo = notice_offering(&copy, "import:undo").expect("it is still the last step");
+    copy.ok(&["notices", "answer", &undo, "import:undo"]);
+    wait_for(&run, "the other is out", &|| !titles(&copy).contains(&"Lantern".to_owned()));
+    up();
+    let have = titles(&copy);
+    assert!(have.contains(&"Harbour".to_owned()) && have.contains(&"Notices".to_owned()), "{have:?}");
+    let said = copy.ok(&["notices"]).text;
+    for title in ["Harbour", "Notices"] {
+        assert!(said.contains(&format!("{title} stays in your library: on the screens.")), "{said}");
+    }
+    assert!(notice_offering(&copy, "import:songs").is_some(), "and can be seen");
+    copy.ok(&["redo"]);
+    assert!(titles(&copy).contains(&"Lantern".to_owned()));
+    up();
+    copy.quit().assert_clean(&run);
+}
+
+/// Undo in the notice of an import into a playlist takes its new songs too, not only their items; a song
+/// that was here before only leaves the playlist. It is one step: Redo has all of it again. One on the
+/// screens keeps its place.
+#[test]
+fn undo_in_the_notice_of_an_import_into_a_playlist_takes_its_new_songs_too() {
+    let Some(run) = Run::new("undo_in_the_notice_of_an_import_into_a_playlist_takes_its_new_songs_too") else {
+        return;
+    };
+    let before = std::path::PathBuf::from(songs_in(&run, "Lamp", 1));
+    let new = ["Harbour", "Lantern"].map(|title| {
+        let file = run.file(&format!("{title}.txt"));
+        std::fs::write(&file, song_text(&[("Verse 1", &format!("{title} words"))])).expect("the song's file");
+        file
+    });
+    let paths = std::env::join_paths(std::iter::once(before.join("Lamp 0000.txt")).chain(new)).unwrap();
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap())]);
+    copy.ok(&["song", "import", &before.to_string_lossy()]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "header", "Opening", "in", "Sunday"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    let items = || -> Vec<String> {
+        let items = copy.ok(&["playlist", "Sunday"]).data;
+        let items = items.as_array().expect("its items").iter();
+        items.map(|item| item["title"].as_str().unwrap_or_default().to_owned()).collect()
+    };
+    let new_here = || titles(&copy).iter().filter(|title| ["Harbour", "Lantern"].contains(&title.as_str())).count();
+    let whole = ["Opening", "Lamp 0000", "Harbour", "Lantern"];
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "Undo in its notice", &|| notice_offering(&copy, "import:undo").is_some());
+    assert_eq!((items(), new_here()), (whole.map(str::to_owned).to_vec(), 2));
+    copy.ok(&["notices", "answer", &notice_offering(&copy, "import:undo").expect("the notice"), "import:undo"]);
+    wait_for(&run, "the new songs are out", &|| new_here() == 0);
+    assert_eq!((items(), titles_like(&copy, "Lamp")), (vec!["Opening".to_owned()], 1), "one was here before");
+    let said = copy.ok(&["notices"]).text;
+    assert!(said.contains("2 songs of the import were taken back."), "{said}");
+    copy.ok(&["redo"]);
+    assert_eq!((items(), new_here()), (whole.map(str::to_owned).to_vec(), 2), "one step{}", run.context());
+
+    copy.ok(&["go", "Harbour"]);
+    copy.ok(&["undo"]);
+    assert_eq!(copy.status()["live"]["song"], "Harbour");
+    assert_eq!((items(), new_here()), (["Opening", "Harbour"].map(str::to_owned).to_vec(), 1));
+    copy.ok(&["redo"]);
+    assert_eq!((items(), new_here()), (whole.map(str::to_owned).to_vec(), 2));
     copy.quit().assert_clean(&run);
 }
 

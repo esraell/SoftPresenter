@@ -669,7 +669,7 @@ impl Look {
             How::All(_) => {
                 said.extend(self.videos_told().into_iter().chain(self.lacking_told()).chain(self.airplay_told()));
             }
-            How::Each(_) => said.extend(self.rest_told()),
+            How::Each(_) => said.extend(self.told_beside_the_list()),
         }
         said
     }
@@ -1270,7 +1270,8 @@ impl App {
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
         let Some(name) = state.want_pack(job) else { return };
-        if coming {
+        // (Another that was answered comes in first, once it is open and compared.)
+        if coming || state.packs_to_bring.iter().any(|pack| pack.answer == Some(true)) {
             let said = tf(
                 "pack.in.after",
                 "Songs are coming in. The window of {name} opens once they are in.",
@@ -1344,10 +1345,11 @@ impl App {
         let closed = !answered.is_empty();
         for asked in answered {
             if asked.answer == Some(true) {
+                let untold = asked.is_untold();
                 let Some(opened) = asked.opened else { continue };
                 let how = How::Each(asked.look.choices(&asked.picked));
-                // (What there was to tell was in the window, unless it was compared again since.)
-                let look = asked.tells.then_some(asked.look);
+                // (What of it is damaged is said in any case, as it comes in.)
+                let look = untold.then(|| Look { damaged: Vec::new(), ..asked.look });
                 let step = self.bring_in_pack(*opened, how, look, asked.library, Some(asked.job));
                 if let Step::Done(result) = step {
                     self.pack_finished(Some(asked.job), result, crate::pack_in::Ended::default());
@@ -1917,6 +1919,13 @@ mod tests {
         assert!(in_english(|| church_has.told()).contains(&said));
         assert!(in_english(|| church_has.told_after(&How::All(Same::Skip))).contains(&said));
         assert!(in_english(|| church_has.told_after(&How::Each(Choices::default()))).contains(&said));
+        // And of a stranger's pack, what its slides do by themselves, and which song's file can't be read.
+        let mut acts = Look { acts: 1, sites: vec!["example.org".to_owned()], ..church_has.clone() };
+        acts.songs[0].found = Found::Unreadable;
+        let (beside, after) =
+            in_english(|| (acts.told_beside_the_list(), acts.told_after(&How::Each(Choices::default()))));
+        assert!(beside.len() > in_english(|| church_has.told_beside_the_list()).len() + 2, "{beside:?}");
+        assert_eq!(after, beside);
         // The song is the same with the box here and without it.
         for here in [&plain, &home] {
             assert_eq!(look(here).songs[0].found, Found::Same(plain.id));

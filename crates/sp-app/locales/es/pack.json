@@ -51,7 +51,7 @@
   "pack.in.bring": "Traerlo",
   "pack.in.bring_rest": "Traer el resto",
   "pack.in.both_kept": ["{n} es distinta aquí: se conservan ambas.", "{n} son distintas aquí: se conservan ambas."],
-  "pack.in.asks_rest": "{name}: no se puede traer {names}. ¿Traer el resto?",
+  "pack.in.asks_rest": "{name}: esto no se puede traer: {names}. ¿Traer el resto?",
   "pack.choose.ticked": "{n} de {all} canciones marcadas",
   "pack.choose.new": "Nueva",
   "pack.choose.stays": "Se queda como está",

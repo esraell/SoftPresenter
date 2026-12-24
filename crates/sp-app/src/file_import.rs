@@ -20,7 +20,7 @@ use crate::file_drop::{self, DropTarget, Kind};
 use crate::free_songbooks_cli::Stay;
 use crate::home::{self, HomeState};
 use crate::i18n::t;
-use crate::import_report::{Stayed, Stays, Whole};
+use crate::import_report::{Stayed, Stays, Whole, WholeSong};
 use crate::service::Item;
 use crate::{App, AppEvent, Imported, PlaylistSpot, SongsTo, bundle, deck, dialogs, import_ahead, load, media};
 
@@ -454,6 +454,19 @@ impl App {
                 &[("name", &name)],
             ));
         }
+        let songs_came: Vec<WholeSong> = landed
+            .iter()
+            .filter_map(Landed::presentation)
+            .filter(|at| new.contains(at))
+            .filter_map(|at| {
+                // (As it came, if somebody changed it while the others were still being made.)
+                let was = self.history.first_was(at).or_else(|| self.show.presentations().get(at).cloned())?;
+                Some(WholeSong { at, was, print: String::new() })
+            })
+            .collect();
+        // Songs that wait for a yes to go into the playlist can't be taken back under the question.
+        let some_wait = matches!(destination, Destination::Playlist { .. })
+            && landed.iter().filter(|item| matches!(item, Landed::Song(_))).count() > file_drop::ASK_OVER;
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
         let added = match destination {
@@ -520,8 +533,8 @@ impl App {
         running.home_window.request_redraw();
         if let Some(added) = added {
             self.history.remember_removed(crate::removed::Removed::Import(Box::new(added)));
-            if let (Some(notice), Some(step)) = (notice, self.history.last_step()) {
-                self.with_state(|state| state.notices.can_undo(notice, step));
+            if let (Some(notice), Some(step), false) = (notice, self.history.last_step(), some_wait) {
+                self.with_state(|state| state.notices.can_undo(notice, step, songs_came));
             }
         }
         if !commands.is_empty() {
@@ -649,9 +662,41 @@ pub(crate) enum Added {
         songs: Vec<String>,
     },
     AllSongs(Vec<usize>),
-    /// The whole of an import from Find songs on this computer, with its libraries. Undone only as
-    /// far as nobody touched it since (`App::take_back_import`).
+    /// The whole of an import from Find songs on this computer, with its libraries; or of one by hand,
+    /// taken back from its notice. Undone only as far as nobody touched it since
+    /// (`App::take_back_import`).
     Whole(Whole),
+}
+
+impl Added {
+    /// What can come off the playlist or out of the library again while the songs `up` are on the
+    /// screens: those stay where they are. `None` for nothing.
+    pub(crate) fn but_for(&self, up: &[String]) -> Option<Added> {
+        match self {
+            Added::Playlist(items) => {
+                let stays = |item: &Item| matches!(item, Item::Song { key, .. } if up.contains(key));
+                let mut items = items.clone();
+                items.items.retain(|(_, item)| !stays(item));
+                (!items.items.is_empty()).then_some(Added::Playlist(items))
+            }
+            Added::Library { id, songs } => {
+                let songs: Vec<String> = songs.iter().filter(|key| !up.contains(key)).cloned().collect();
+                (!songs.is_empty()).then_some(Added::Library { id: *id, songs })
+            }
+            Added::AllSongs(_) | Added::Whole(_) => None,
+        }
+    }
+
+    /// Whether it put the song with this key into a playlist or a library.
+    pub(crate) fn put(&self, song: &str) -> bool {
+        match self {
+            Added::Playlist(items) => {
+                items.items.iter().any(|(_, item)| matches!(item, Item::Song { key, .. } if key == song))
+            }
+            Added::Library { songs, .. } => songs.iter().any(|key| key == song),
+            Added::AllSongs(_) | Added::Whole(_) => false,
+        }
+    }
 }
 
 impl App {
@@ -888,11 +933,7 @@ fn delete_files(files: Vec<TakenFile>) -> Vec<(usize, Option<String>)> {
 fn stay_words(stayed: &[Stayed]) -> Option<String> {
     match stayed {
         [] => None,
-        [one] => Some(crate::i18n::tf(
-            "notices.undo.import_stays_one",
-            "{title} stays in your library: {why}.",
-            &[("title", &load::song_pair::title_words(&one.title)), ("why", &one.why.words())],
-        )),
+        [one] => Some(crate::import_report::stays_words(one)),
         many => Some(crate::i18n::tn(
             "notices.undo.import_stay",
             many.len() as u64,
@@ -981,12 +1022,45 @@ mod tests {
             }],
             lists: Vec::new(),
             replaced: Vec::new(),
+            by_hand: None,
         };
         state.libraries.clear();
         songs_back(&mut state, &[1], Some(&whole));
         assert_eq!(state.removed_songs, [0]);
         assert_eq!(state.libraries.len(), 1);
         assert_eq!((state.libraries[0].id, state.libraries[0].songs.as_slice()), (library, &["two".to_owned()][..]));
+    }
+
+    /// What an import by hand put into a playlist or a library comes off again but for what is on the
+    /// screens, and is put back in the same places.
+    #[test]
+    fn what_is_on_the_screens_keeps_its_place_as_an_import_is_taken_back() {
+        let mut state = HomeState::default();
+        state.services.list[0].name = "Sunday".to_owned();
+        for title in ["Before", "one", "two", "three"] {
+            state.services.list[0].items.push(Item::song(title, title));
+        }
+        let items: Vec<(usize, Item)> =
+            state.services.list[0].items.iter().cloned().enumerate().filter(|(at, _)| *at > 0).collect();
+        let added = Added::Playlist(crate::removed::RemovedItems {
+            playlist: 0,
+            name: "Sunday".to_owned(),
+            items,
+            live_item: None,
+            chosen: None,
+        });
+        let up = ["two".to_owned()];
+        let Some(Added::Playlist(off)) = added.but_for(&up) else { panic!("two of them come off") };
+        assert!(crate::removed::redo_items(&mut state, &off, false));
+        assert_eq!(titles(&state), ["Before", "two"]);
+        assert!(crate::removed::redo_items(&mut state, &off, true));
+        assert_eq!(titles(&state), ["Before", "one", "two", "three"]);
+        assert!(added.put("two") && !added.put("Before"));
+        let id = Uuid::new_v4();
+        let library = |songs: &[&str]| Added::Library { id, songs: songs.iter().map(|&key| key.to_owned()).collect() };
+        assert_eq!(library(&["one", "two"]).but_for(&up), Some(library(&["one"])));
+        assert_eq!(library(&["two"]).but_for(&up), None);
+        assert_eq!(Added::AllSongs(vec![1]).but_for(&[]), None, "the library's own songs are judged one by one");
     }
 
     /// The notice names one song and counts several; the title is never in what the log gets.

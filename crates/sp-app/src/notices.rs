@@ -23,6 +23,7 @@
 pub(crate) mod keychain;
 
 use crate::i18n::{t, tf};
+use crate::import_report::{Stayed, Went, WholeSong};
 use crate::kit;
 use crate::outside::Waiting;
 use crate::quick_help::Hint;
@@ -251,10 +252,13 @@ struct CameIn {
     playlist: Option<String>,
     /// The import's report, for See Songs and Undo.
     report: Option<Uuid>,
-    /// Of one with no report, the songs that came in, for See Songs.
+    /// Of one by hand, which has no report, the songs that came in, for See Songs.
     songs: Vec<(Uuid, String)>,
-    /// And its step of the app's history, which Undo takes while it is the last.
-    step: Option<u64>,
+    /// Taken back but for some: those that stayed, each with why.
+    stayed: Vec<Stayed>,
+    /// Its step of the app's history, and the new songs as they came: Undo takes them back while that is
+    /// the last.
+    step: Option<(u64, Vec<WholeSong>)>,
 }
 
 /// The list of notices, newest first, and the cue of the last refusal.
@@ -449,19 +453,25 @@ impl Notices {
         })
     }
 
-    /// The import a notice is about is this step of the app's history: Undo beside it takes that step.
-    pub fn can_undo(&mut self, id: u64, step: u64) {
+    /// The import by hand a notice is about is this step of the app's history, and brought these new
+    /// `songs`: Undo beside it takes them back.
+    pub fn can_undo(&mut self, id: u64, step: u64, songs: Vec<WholeSong>) {
         let Some(notice) = self.list.iter_mut().find(|notice| notice.id == id) else { return };
         let Some(came) = self.came.get_mut(&id) else { return };
-        came.step = Some(step);
+        came.step = Some((step, songs));
         notice.about.get_or_insert(Waiting::Playlist(id));
         let after_songs = notice.actions.iter().position(|action| action.id == SEE_SONGS).map_or(0, |at| at + 1);
         notice.actions.insert(after_songs, take_back());
     }
 
-    /// The step of the app's history a notice's Undo takes.
+    /// The step of the app's history a notice's Undo stands for.
     pub fn step_of(&self, id: u64) -> Option<u64> {
-        self.came.get(&id)?.step
+        self.came.get(&id)?.step.as_ref().map(|(step, _)| *step)
+    }
+
+    /// The new songs a notice's Undo takes back, as they came.
+    pub fn brought(&self, id: u64) -> Option<&[WholeSong]> {
+        self.came.get(&id)?.step.as_ref().map(|(_, songs)| songs.as_slice())
     }
 
     /// The history's last step is this one now: a notice whose step it isn't has no Undo any more, which
@@ -469,7 +479,7 @@ impl Notices {
     pub fn undo_is_at(&mut self, last: Option<u64>) -> bool {
         let mut gone = Vec::new();
         for (id, came) in &mut self.came {
-            if came.step.is_some() && came.step != last {
+            if came.step.as_ref().is_some_and(|(step, _)| Some(*step) != last) {
                 came.step = None;
                 gone.push(*id);
             }
@@ -540,6 +550,16 @@ impl Notices {
         self.about_songs_in(text, CameIn { report: Some(report), ..CameIn::default() }, vec![see_songs()]);
     }
 
+    /// Says how an import by hand was taken back, naming the songs that stay; several can be seen with why.
+    pub fn taken_back_by_hand(&mut self, went: &Went) {
+        let songs: Vec<_> = went.stayed.iter().map(|song| (song.id, song.title.clone())).collect();
+        let came = CameIn { songs, stayed: went.stayed.clone(), ..CameIn::default() };
+        let (id, keys) = (self.next + 1, came.keys());
+        let about = (!keys.is_empty()).then_some(Waiting::Playlist(id));
+        self.push_entry(Kind::Info, went.words_naming(), about, keys, true, Some(&went.words()));
+        self.keep_came(id, came);
+    }
+
     /// Says that a song pack was saved, with a key that shows the file.
     pub fn pack_saved(&mut self, text: String, file: std::path::PathBuf) {
         let id = self.next + 1;
@@ -570,10 +590,12 @@ impl Notices {
         self.came.get(&id)?.report
     }
 
-    /// What a notice says, and the songs it has See Songs for, where the import has no report.
-    pub fn songs_of(&self, id: u64) -> Option<(String, &[(Uuid, String)])> {
+    /// What a notice says, the songs it has See Songs for, where the import has no report, and those of
+    /// them that stayed as it was taken back.
+    pub fn songs_of(&self, id: u64) -> Option<(String, &[(Uuid, String)], &[Stayed])> {
         let notice = self.list.iter().find(|notice| notice.id == id)?;
-        Some((notice.text.clone(), &self.came.get(&id)?.songs))
+        let came = self.came.get(&id)?;
+        Some((notice.text.clone(), &came.songs, &came.stayed))
     }
 
     /// The playlist a notice's Go to It opens. What the notice says stays, and its other keys; that one
@@ -2335,14 +2357,43 @@ mod tests {
         let one = notices.imported(Kind::Info, "One.".into(), &[], None, songs(1), None).unwrap();
         let two = notices.imported(Kind::Info, "Two.".into(), &[], None, songs(2), None).unwrap();
         assert_eq!((keys(&notices, one), keys(&notices, two)), (Vec::new(), vec![SEE_SONGS.to_owned()]));
-        notices.can_undo(one, 7);
+        notices.can_undo(one, 7, Vec::new());
         assert!(!notices.undo_is_at(Some(7)));
         assert!(matches!(notices.answer(one, TAKE_BACK), Some((Waiting::TakeBack(id), true)) if id == one));
-        notices.can_undo(two, 8);
+        notices.can_undo(two, 8, Vec::new());
         assert!(notices.undo_is_at(Some(8)), "the first is no longer the last step");
         assert_eq!((keys(&notices, one), notices.answer(one, TAKE_BACK)), (Vec::new(), None));
         assert_eq!(keys(&notices, two), [SEE_SONGS, TAKE_BACK]);
         assert!(notices.undo_is_at(None));
         assert_eq!(keys(&notices, two), [SEE_SONGS], "its songs can still be seen");
+    }
+
+    /// An import by hand taken back but for some songs names each with why; more than three it counts,
+    /// and See Songs has them. The log never has a title.
+    #[test]
+    fn the_songs_an_undo_leaves_are_named_with_why() {
+        use crate::import_report::Stays;
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let stay = |title: &str, why| Stayed { id: Uuid::new_v4(), title: title.to_owned(), why };
+            let mut went = Went { songs: 2, off_its_list: true, ..Went::default() };
+            let mut notices = Notices::default();
+            notices.taken_back_by_hand(&went);
+            assert_eq!(notices.newest(), Some("2 songs of the import were taken back."));
+            went.stayed = vec![stay("Harbour", Stays::OnScreen)];
+            notices.taken_back_by_hand(&went);
+            let said = "2 songs of the import were taken back. Harbour stays in your library: on the screens.";
+            assert_eq!(notices.newest(), Some(said));
+            assert!(!went.words().contains("Harbour"), "what the log has");
+            went.stayed = ["Lantern", "Morning", "River", "Valley"].map(|title| stay(title, Stays::Changed)).to_vec();
+            notices.taken_back_by_hand(&went);
+            assert!(notices.newest().is_some_and(|said| said.contains("4 songs stay") && !said.contains("Lantern")));
+            let id = notices.list[0].id;
+            assert_eq!(notices.list[0].actions, vec![see_songs()]);
+            let (_, songs, stayed) = notices.songs_of(id).expect("the songs that stay");
+            assert_eq!((songs.len(), stayed), (4, went.stayed.as_slice()));
+            // Only songs that were here already: they are off their list, and none is gone.
+            let off = Went { off_its_list: true, ..Went::default() };
+            assert_eq!(off.words_naming(), "Undid the import.");
+        });
     }
 }

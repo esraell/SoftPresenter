@@ -2801,7 +2801,8 @@ SoftPresenter runs on.
 - A pack is one step to undo: `sp undo`, `import:undo` or `sp songs find --undo` takes its songs,
   its playlist and its library out again, and puts back the songs it replaced as they were. A song
   that somebody changed since, put in another playlist, or has on the screens stays, and the report
-  says which. After a restart the songs it replaced stay replaced; as they were they are in the
+  says which: `sp songs find --undo` again takes that one back once nothing holds it. After a
+  restart the songs it replaced stay replaced; as they were they are in the
   "Backup before replacing" folder. Themes, pictures and videos stay.
 - Before a pack is written, the disk is asked for room; it is read back before it takes the
   place of one there. That it reads back shows the file was written whole, not that a stick is

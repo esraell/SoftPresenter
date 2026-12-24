@@ -35,11 +35,11 @@ use super::settings::find_card::{RowPress, SONG_ROW as LIST_ROW, song_rows, song
 use super::settings::parts;
 use crate::find_songs::Choosing;
 use crate::i18n::{count, t, tf, tn};
-use crate::import_report::Report;
+use crate::import_report::{Back, Report, Stayed};
 use crate::kit;
 use crate::on_screen::LastUp;
 use crate::pack::{Contents, Export, Opened, PlaylistFile, Same};
-use crate::pack_look::{Found, Look, SLIDES_BESIDE, SlideBeside, words_on};
+use crate::pack_look::{Found, Look, SLIDES_BESIDE, SlideBeside, SongLook, words_on};
 use crate::quick_help::Hint;
 use crate::studio::{
     CARE, Flat, LINE, TEXT, TEXT_DIM, TEXT_FAINT, fixed_semibold, flat_button, flat_button_width, semibold,
@@ -190,11 +190,17 @@ impl Bringing {
 
     /// What its playlist loses by the new songs left out, in a line.
     fn loses(&self) -> Option<String> {
-        let out = |id: Uuid| {
-            self.picked.get(&id) == Some(&Same::Skip)
-                && self.look.songs.iter().any(|song| song.id == id && song.found == Found::New)
-        };
-        playlist_loses(self.opened.as_ref()?.playlist.as_ref()?, out)
+        let playlist = self.opened.as_ref()?.playlist.as_ref()?;
+        // (Asked at each drawing: gone through once, however many there are.)
+        let left_out = |song: &&SongLook| song.found == Found::New && self.picked.get(&song.id) == Some(&Same::Skip);
+        let out: HashSet<Uuid> = self.look.songs.iter().filter(left_out).map(|song| song.id).collect();
+        playlist_loses(playlist, |id| out.contains(&id))
+    }
+
+    /// Whether what there is to tell beside the list of its songs wasn't in a window as it was answered:
+    /// the small one has only how many there are, and what is missing.
+    pub(crate) fn is_untold(&self) -> bool {
+        self.tells || !self.choosing || self.wanted
     }
 
     /// Whether what was answered can be done now, with the library as `stands` says
@@ -287,10 +293,12 @@ impl SongsIn {
         }
     }
 
-    /// The songs of an import with no report, and what was `said` of it.
+    /// The songs of an import with no report, what was `said` of it, and which of them `stayed` as it was
+    /// taken back.
     pub(crate) fn of_these(
         said: String,
         songs: &[(Uuid, String)],
+        stayed: &[Stayed],
         here: &HashMap<Uuid, Arc<sp_model::Presentation>>,
     ) -> SongsIn {
         let to_check =
@@ -301,7 +309,8 @@ impl SongsIn {
             check: to_check(id),
             ..Default::default()
         });
-        let report = Report { songs: came.collect(), ..Report::default() };
+        let back = Back { stayed: stayed.to_vec(), ..Back::default() };
+        let report = Report { songs: came.collect(), back: Some(back), ..Report::default() };
         SongsIn { told: vec![said], ..SongsIn::of(&report, here) }
     }
 }
@@ -1551,6 +1560,16 @@ mod tests {
             assert!(pack.answer == Some(true) && !pack.is_settled(Some(0)), "it waits until it is open");
             pack.looked_again(Box::default(), whole.look.clone());
             assert!(pack.is_settled(Some(0)) && pack.tells);
+            // Whole as it was answered: the small window has less to say than there is; its list has all.
+            let mut pack = Bringing::sample(2);
+            assert!(!pack.tells && pack.is_untold());
+            pack.choosing = true;
+            assert!(!pack.is_untold());
+            pack.wanted = true;
+            assert!(pack.is_untold(), "asked for, and not open yet");
+            let mut pack = early();
+            pack.answer = Some(true);
+            pack.looked_again(Box::default(), whole.look.clone());
             let how = crate::pack_look::How::Each(pack.look.choices(&pack.picked));
             assert!(whole.look.songs.iter().all(|song| how.of(song.id) == Same::KeepBoth));
             // Part of it proves damaged: that is asked, once.

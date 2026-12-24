@@ -1055,6 +1055,18 @@ enum ShowStep {
     Removed(Box<removed::Removed>),
 }
 
+impl ShowStep {
+    /// The import it is, where it is one taken back only as far as nobody touched it.
+    fn import(&self) -> Option<&import_report::Whole> {
+        let ShowStep::Removed(removed) = self else { return None };
+        let removed::Removed::Import(added) = &**removed else { return None };
+        match &**added {
+            file_import::Added::Whole(whole) => Some(whole),
+            _ => None,
+        }
+    }
+}
+
 impl ShowHistory {
     /// Keeps a song as it is before a change, and drops what could be redone.
     /// The number the step has from now on, taken back and done again too.
@@ -1168,36 +1180,69 @@ impl ShowHistory {
         self.undo.last().map(|(_, when, _)| *when)
     }
 
-    /// An import was taken back from its report, not by Undo: no Undo steps to it any more, and Redo
-    /// puts back what went.
-    fn took_back(&mut self, went: import_report::Whole) {
-        use file_import::Added;
-        use removed::Removed;
-        let its = |step: &ShowStep| {
-            matches!(step, ShowStep::Removed(removed) if matches!(&**removed, Removed::Import(added)
-                if matches!(&**added, Added::Whole(whole) if whole.report == went.report)))
-        };
-        self.undo.retain(|(step, _, _)| !its(step));
+    /// An import was taken back from its report, not by Undo: Redo puts back what went, and no Undo steps
+    /// to it any more, but for the songs it went over that `stay` as it left them. Those keep a step, and
+    /// can be as they were once nothing holds them.
+    fn took_back(&mut self, went: import_report::Whole, stay: Vec<import_report::Replaced>) {
+        let import =
+            |whole| ShowStep::Removed(Box::new(removed::Removed::Import(Box::new(file_import::Added::Whole(whole)))));
+        let report = went.report;
+        let mut rest = (!stay.is_empty()).then(|| import_report::Whole {
+            report,
+            songs: Vec::new(),
+            replaced: stay,
+            libraries: Vec::new(),
+            lists: Vec::new(),
+            by_hand: None,
+        });
+        self.undo.retain_mut(|(step, _, _)| {
+            if step.import().is_none_or(|whole| whole.report != report) {
+                return true;
+            }
+            let rest = rest.take().map(import);
+            let stays = rest.is_some();
+            if let Some(rest) = rest {
+                *step = rest;
+            }
+            stays
+        });
+        if let Some(rest) = rest {
+            self.keep(import(rest));
+        }
         self.redo.clear();
-        let step = ShowStep::Removed(Box::new(Removed::Import(Box::new(Added::Whole(went)))));
-        self.redo.push((step, self.next, self.by.clone()));
+        self.redo.push((import(went), self.next, self.by.clone()));
         self.next += 1;
     }
 
-    /// The songs the import of this report went over, each as it was, while a step to undo has them.
+    /// The step just undone is an import by hand of which only this `went`: Redo puts back no more.
+    fn went_in_part(&mut self, went: &import_report::Whole) {
+        if let Some((step, _, _)) = self.redo.last_mut()
+            && step.import().is_some_and(|whole| whole.report == went.report)
+        {
+            *step = ShowStep::Removed(Box::new(removed::Removed::Import(Box::new(file_import::Added::Whole(
+                went.clone(),
+            )))));
+        }
+    }
+
+    /// The songs the import of this report went over, each as it was, while a step has them.
     fn went_over(&self, report: Uuid) -> Vec<import_report::Replaced> {
-        use file_import::Added;
-        self.undo
-            .iter()
-            .find_map(|(step, _, _)| {
-                let ShowStep::Removed(removed) = step else { return None };
-                let removed::Removed::Import(added) = &**removed else { return None };
-                match &**added {
-                    Added::Whole(whole) if whole.report == report => Some(whole.replaced.clone()),
-                    _ => None,
-                }
-            })
-            .unwrap_or_default()
+        let mut over: Vec<import_report::Replaced> = Vec::new();
+        let steps = self.undo.iter().chain(&self.redo).filter_map(|(step, _, _)| step.import());
+        for song in steps.filter(|whole| whole.report == report).flat_map(|whole| &whole.replaced) {
+            if !over.iter().any(|have| have.at == song.at) {
+                over.push(song.clone());
+            }
+        }
+        over
+    }
+
+    /// A song as it was before the first change to it that Undo can still take back.
+    fn first_was(&self, song: usize) -> Option<Arc<sp_model::Presentation>> {
+        self.undo.iter().find_map(|(step, _, _)| match step {
+            ShowStep::Song(at, was) if *at == song => Some(was.clone()),
+            _ => None,
+        })
     }
 
     /// Drops what could be redone, after a change the history doesn't keep.
@@ -12098,17 +12143,26 @@ impl App {
         if pending { None } else { self.history.last_step() }
     }
 
-    /// Undo in the notice of an import that has no report: the very step Edit › Undo takes, while it is
-    /// the last.
-    fn undo_import_step(&mut self, notice: u64, step: u64) {
-        if self.last_step() != Some(step) {
-            return;
-        }
-        let done = self.step_show(false, false);
-        self.with_state(|state| match done {
-            Some(Ok(())) => state.notices.going_back(notice),
-            Some(Err(not)) => state.notices.refuse(not.words()),
-            None => {}
+    /// Undo in the notice of an import by hand, which has no report: takes back what it brought as Undo
+    /// takes back a pack, so its songs go too, but for those somebody has touched since or has on the
+    /// screens. It stands for the step Edit › Undo has, and is there while that is the last.
+    fn take_back_by_hand(&mut self, notice: u64, step: u64) {
+        let songs = self.running.as_ref().and_then(|running| running.home_state.notices.brought(notice));
+        let (Some(songs), true) = (songs, self.last_step() == Some(step)) else { return };
+        // (Where they went is the step's to say: a song deleted since has gone from it.)
+        let Some(removed::Removed::Import(added)) = self.history.peek_removed(false) else { return };
+        let whole = import_report::Whole::by_hand(songs.to_vec(), (**added).clone());
+        let went = self.no_songs_coming().and_then(|()| {
+            let held = self.history.undo.pop();
+            self.take_back_import(&whole, &HashSet::new(), Vec::new(), false)
+                .inspect_err(|_| self.history.undo.extend(held))
+        });
+        self.with_state(|state| match went {
+            Ok(went) => {
+                state.notices.going_back(notice);
+                state.notices.taken_back_by_hand(&went);
+            }
+            Err(why) => state.notices.refuse(why),
         });
     }
 
@@ -12187,9 +12241,10 @@ impl App {
                 Ok(())
             } else {
                 self.take_back_import(whole, &std::collections::HashSet::new(), Vec::new(), true).map(|went| {
-                    if let Some(running) = self.running.as_mut() {
-                        running.home_state.notices.info(went.words());
-                    }
+                    self.with_state(|state| match &whole.by_hand {
+                        Some(_) => state.notices.taken_back_by_hand(&went),
+                        None => state.notices.info(went.words()),
+                    });
                 })
             };
             return Some(done.map(|()| (removed, Vec::new())).map_err(NotStepped::CouldNot));
@@ -13534,7 +13589,7 @@ impl App {
             let Some(report) = notices.import_in(id) else {
                 match (what, notices.step_of(id)) {
                     (outside::Waiting::SeeSongs(_), _) => self.see_songs_of(id),
-                    (_, Some(step)) => self.undo_import_step(id, step),
+                    (_, Some(step)) => self.take_back_by_hand(id, step),
                     _ => {}
                 }
                 return;
@@ -24536,7 +24591,14 @@ mod tests {
     fn an_import_taken_back_from_its_report_is_the_next_to_redo() {
         let import = |report| {
             let (songs, replaced) = (Vec::new(), Vec::new());
-            let whole = import_report::Whole { report, songs, replaced, libraries: Vec::new(), lists: Vec::new() };
+            let whole = import_report::Whole {
+                report,
+                songs,
+                replaced,
+                libraries: Vec::new(),
+                lists: Vec::new(),
+                by_hand: None,
+            };
             removed::Removed::Import(Box::new(file_import::Added::Whole(whole)))
         };
         let timer = removed::Removed::Timer { at: 0, timer: timers::Timer::new("Countdown".to_owned()) };
@@ -24545,18 +24607,61 @@ mod tests {
         for step in [import(other), import(taken), timer.clone()] {
             history.remember_removed(step);
         }
-        history.took_back(import_report::Whole {
+        let went = import_report::Whole {
             report: taken,
             songs: Vec::new(),
             replaced: Vec::new(),
             libraries: Vec::new(),
             lists: Vec::new(),
-        });
+            by_hand: None,
+        };
+        history.took_back(went, Vec::new());
         assert_eq!(history.undo.len(), 2);
         assert_eq!(history.step_removed(true), Some(import(taken)), "Redo puts it back");
         assert_eq!(history.step_removed(false), Some(import(taken)), "and Undo then takes it away again");
         assert_eq!(history.step_removed(false), Some(timer));
         assert_eq!(history.step_removed(false), Some(import(other)));
+    }
+
+    /// A song an import went over that stays as the import is taken back can be as it was later, however
+    /// often that is tried; one put back already is no more of it.
+    #[test]
+    fn a_song_gone_over_that_stayed_can_be_put_back_later() {
+        let song = |words: &str| Arc::new(sp_model::parse_song_text("A", words));
+        let over = |at: usize| import_report::Replaced { at, was: song("Before\n"), now: song("After\n") };
+        let whole = |report, replaced| import_report::Whole {
+            report,
+            songs: Vec::new(),
+            replaced,
+            libraries: Vec::new(),
+            lists: Vec::new(),
+            by_hand: None,
+        };
+        let step = |whole| removed::Removed::Import(Box::new(file_import::Added::Whole(whole)));
+        let places = |history: &ShowHistory, report| -> Vec<usize> {
+            history.went_over(report).iter().map(|song| song.at).collect()
+        };
+        let report = Uuid::new_v4();
+        let mut history = ShowHistory::default();
+        history.remember_removed(step(whole(report, vec![over(1), over(2)])));
+        history.remember_removed(step(whole(Uuid::new_v4(), vec![over(3)])));
+        // The second was on the screens; something else is changed since, which leaves nothing to redo.
+        history.took_back(whole(report, vec![over(1)]), vec![over(2)]);
+        history.remember(5, song("Other\n"));
+        assert_eq!(places(&history, report), [2]);
+        assert_eq!(history.undo.len(), 3, "in the place the import's step had");
+        // Tried again, and still up; then it goes back.
+        history.took_back(whole(report, Vec::new()), vec![over(2)]);
+        assert_eq!(places(&history, report), [2]);
+        history.took_back(whole(report, vec![over(2)]), Vec::new());
+        history.clear_redo();
+        assert_eq!((places(&history, report), history.undo.len()), (Vec::new(), 2));
+        // Its step undone by Edit › Undo, and still up: known from what can be redone.
+        history.remember_removed(step(whole(report, vec![over(2)])));
+        history.step_removed(false);
+        history.took_back(whole(report, Vec::new()), vec![over(2)]);
+        history.clear_redo();
+        assert_eq!(places(&history, report), [2]);
     }
 
     #[test]

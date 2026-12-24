@@ -808,8 +808,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   bin. Its notice has See Songs (the list of what came in, with the words) and Undo, as a song pack's
   has, whose report is kept with these. Files dropped on the window and File › Import leave no
   report: they come in at once and go where they were put. Their notice has See Songs too when two
-  songs or more came, and that of File › Import has Undo, the same step as Edit › Undo takes, while it
-  is the last one. `sp songs find
+  songs or more came, and that of File › Import has Undo until something else is changed. It takes back
+  what the import brought, by the same rules: its new songs, and its items in the playlist or its songs
+  in the library they went into; what is on the screens stays there and keeps its place, and the notice
+  says which songs stay and why. (Edit › Undo only takes them off that playlist or library; after an
+  import into All Presentations it takes the songs, off the screens too.) An import of more than 30 songs
+  into a playlist, which asks first, has no Undo in its notice. `sp songs find
   --report` and `--undo` do the same (`import_report.rs`, `import_report_cli.rs`).
   Songs in an older ProPresenter library say so when a newer one is on the computer, since an upgrade
   to version 22 leaves the old folder where it was; when it isn't certain which of two is in use,
@@ -1890,8 +1894,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   last choice, after Remove from Playlist, is **Delete Song from Library…**, which deletes the
   song itself after asking. The question says "It's on the screens now; it comes off." when the
   song is on screen ("One of them is on the screens now; it comes off." for several), and "It's
-  playing on the Announcements layer; that stops." when it plays there. An import undone takes its
-  songs off both the same way; one with words typed in Edit Words and not yet put in stays, in the
+  playing on the Announcements layer; that stops." when it plays there. An import undone with Edit ›
+  Undo takes its songs off both the same way (the Undo in its notice doesn't); one with words typed in Edit Words and not yet put in stays, in the
   library and on the screens, and the app says so.
 - The tool tabs under Clear All in the right column, each a list of cards. A card's ⋯, or a
   right-click on it, opens what else it can do. The tabs are chosen by keys named in words, in

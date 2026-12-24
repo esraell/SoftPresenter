@@ -51,7 +51,7 @@
   "pack.in.bring": "Hereinholen",
   "pack.in.bring_rest": "Den Rest hereinholen",
   "pack.in.both_kept": ["{n} ist hier anders: Beide bleiben.", "{n} sind hier anders: Beide Fassungen bleiben."],
-  "pack.in.asks_rest": "{name}: {names} kann nicht hereinkommen. Den Rest hereinholen?",
+  "pack.in.asks_rest": "{name}: Das lässt sich nicht hereinholen: {names}. Den Rest hereinholen?",
   "pack.choose.ticked": "{n} von {all} Liedern angehakt",
   "pack.choose.new": "Neu",
   "pack.choose.stays": "Bleibt hier, wie es ist",

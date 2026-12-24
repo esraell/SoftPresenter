@@ -617,7 +617,6 @@ impl Export {
         Ok(words + self.pictures.len() + self.videos.len())
     }
 
-    /// How many songs, themes, pictures and videos go in it.
     /// What a pack about to be written holds, in one short line, with its size when that is more than
     /// words': "Sunday: 3 songs, 1 picture, 1 video (14 MB)". `videos`: they go in too.
     pub(crate) fn in_short(&self, videos: bool) -> String {
@@ -642,6 +641,7 @@ impl Export {
         }
     }
 
+    /// How many songs, themes, pictures and videos go in it.
     fn counted(&self) -> String {
         let mut parts = vec![tn("notices.pack.songs", self.songs.len() as u64, "{n} song", "{n} songs", &[])];
         if !self.themes.is_empty() {

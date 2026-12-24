@@ -19,6 +19,7 @@ use sp_engine::Show;
 use sp_model::carried::LeftKind;
 use sp_model::{NoWords, Presentation, ProKind, ProLeftOut, ShowAction, Uuid};
 
+use crate::file_import::Added;
 use crate::home::HomeState;
 use crate::i18n::{Language, count, t, tf, tn};
 use crate::libraries::Library;
@@ -121,12 +122,30 @@ pub struct Went {
     pub stayed: Vec<Stayed>,
     pub lists: Vec<String>,
     pub lists_stayed: Vec<String>,
+    /// Of an import by hand: its songs came off the playlist or out of the library they went into.
+    pub off_its_list: bool,
 }
+
+/// So many songs that stay are named in the notice of an import by hand.
+const NAMED: usize = 3;
 
 impl Went {
     /// What the notice says of it: how many went and how many stay. The report names them: a
     /// notice goes into the log.
     pub fn words(&self) -> String {
+        self.said((!self.stayed.is_empty()).then(|| stayed_words(self.stayed.len())))
+    }
+
+    /// The same of an import by hand, which has no report: the songs that stay are named, each with why,
+    /// or counted where they are many (See Songs has them all). Not for the log.
+    pub fn words_naming(&self) -> String {
+        if self.stayed.len() > NAMED {
+            return self.words();
+        }
+        self.said(self.stayed.iter().map(stays_words))
+    }
+
+    fn said(&self, stay: impl IntoIterator<Item = String>) -> String {
         let mut said = Vec::new();
         if self.songs > 0 {
             said.push(back_words(self.songs));
@@ -143,11 +162,12 @@ impl Went {
         if !self.lists.is_empty() {
             said.push(playlists_in::back_words(self.lists.len()));
         }
-        if !self.stayed.is_empty() {
-            said.push(stayed_words(self.stayed.len()));
-        }
+        said.extend(stay);
         if !self.lists_stayed.is_empty() {
             said.push(playlists_in::stay_words(self.lists_stayed.len()));
+        }
+        if said.is_empty() && self.off_its_list {
+            said.push(t("control.undo.undid_import", "Undid the import.").to_owned());
         }
         if said.is_empty() {
             said.push(
@@ -652,6 +672,15 @@ impl Stays {
     }
 }
 
+/// That a song of an import stays, by its title, and why.
+pub fn stays_words(song: &Stayed) -> String {
+    tf(
+        "notices.undo.import_stays_one",
+        "{title} stays in your library: {why}.",
+        &[("title", &crate::load::song_pair::title_words(&song.title)), ("why", &song.why.words())],
+    )
+}
+
 /// How many songs stay when an import is taken back.
 fn stayed_words(songs: usize) -> String {
     tn(
@@ -772,6 +801,9 @@ pub struct Whole {
     pub libraries: Vec<IntoLibrary>,
     /// The playlists it made that nobody has changed.
     pub lists: Vec<Service>,
+    /// Of an import by hand, which has no report: the playlist's items or the library's songs it added,
+    /// new ones and ones that were here. [`Added::AllSongs`] where it added to neither.
+    pub by_hand: Option<Box<Added>>,
 }
 
 /// A song of an import, as it was brought in.
@@ -840,7 +872,19 @@ impl Whole {
             }
         }
         let lists = playlists_in::of_import(&state.services, report.id);
-        Whole { report: report.id, songs, replaced: Vec::new(), libraries, lists }
+        Whole { report: report.id, songs, replaced: Vec::new(), libraries, lists, by_hand: None }
+    }
+
+    /// An import by hand: the new songs it brought, as they came, and the step it left (`added`).
+    pub fn by_hand(songs: Vec<WholeSong>, added: Added) -> Whole {
+        Whole {
+            report: Uuid::new_v4(),
+            songs,
+            replaced: Vec::new(),
+            libraries: Vec::new(),
+            lists: Vec::new(),
+            by_hand: Some(Box::new(added)),
+        }
     }
 
     /// The same import with only the songs at these places: those that went, for Redo.
@@ -1120,6 +1164,7 @@ pub(crate) mod tests {
                 gone: Vec::new(),
             }],
             lists: Vec::new(),
+            by_hand: None,
         };
         state.libraries = vec![youth];
         (Show::new(songs), state, whole)
