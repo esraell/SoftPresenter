@@ -819,6 +819,8 @@ impl Remote {
     /// next record is registered over it, in place (`announce_as_it_runs`), so lists keep the
     /// computer; a restart that ends up announcing nothing stops it then.
     fn off(&mut self, restarting: bool) {
+        // (On again, it is looked up anew.)
+        self.lookup.clear();
         if !restarting {
             self.stop_announcing_soon();
         }
@@ -3890,6 +3892,28 @@ mod tests {
         trial.on();
         assert_eq!(trial.remote.room_join_url(), None);
         assert!(!trial.remote.room_open());
+    }
+
+    #[test]
+    fn switching_off_ends_the_lookup_of_the_public_name() {
+        let mut trial = Trial::new("lookup-off");
+        trial.on();
+        // (An address in figures, which nothing on a network is asked for.)
+        trial.remote.lookup.start("127.0.0.1".to_owned(), trial.local());
+        let since = Instant::now();
+        while trial.remote.lookup.looked().is_none() {
+            assert!(since.elapsed() < Duration::from_secs(60), "it never answers");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(trial.remote.lookup.going_on());
+        trial.off();
+        assert_eq!(trial.remote.lookup.looked(), None);
+        // Its thread sees it at its next glance.
+        let since = Instant::now();
+        while trial.remote.lookup.going_on() {
+            assert!(since.elapsed() < Duration::from_secs(60), "it goes on");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     #[test]

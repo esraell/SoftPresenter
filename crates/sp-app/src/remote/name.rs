@@ -18,6 +18,7 @@
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -343,9 +344,10 @@ impl Lookup {
         let _ = std::thread::Builder::new().name("remote-name".to_owned()).spawn(move || {
             let wanted = || current.load(Ordering::Acquire) == asked;
             let lan = || if local.ip().is_unspecified() { super::lan_address() } else { Some(local.ip()) };
+            let mut out = None;
             let look = || {
                 let name = name.clone();
-                within(ANSWER_WITHIN, move || {
+                within(ANSWER_WITHIN, &mut out, move || {
                     let addresses = (name.as_str(), local.port()).to_socket_addrs().map_err(|e| e.to_string())?;
                     let addresses: Vec<IpAddr> = addresses.map(|at| plain(at.ip())).collect();
                     if addresses.is_empty() { Err("no address".to_owned()) } else { Ok(addresses) }
@@ -366,6 +368,12 @@ impl Lookup {
     pub fn looked(&self) -> Option<Looked> {
         self.found.lock().ok().and_then(|found| found.clone())
     }
+
+    /// Whether a thread of its own is there still.
+    #[cfg(test)]
+    pub(super) fn going_on(&self) -> bool {
+        Arc::strong_count(&self.found) > 1
+    }
 }
 
 impl Drop for Lookup {
@@ -381,7 +389,7 @@ fn keep_looking(
     found: &Mutex<Option<Looked>>,
     wanted: impl Fn() -> bool,
     lan: impl Fn() -> Option<IpAddr>,
-    look: impl Fn() -> Answer,
+    mut look: impl FnMut() -> Answer,
     mut pause: impl FnMut(Duration),
 ) {
     // The computer's address, and how many answers in a row didn't lead to it.
@@ -420,13 +428,25 @@ fn keep_looking(
 }
 
 /// What `ask` answers, or that it didn't within `limit`. The system's resolver can't be called
-/// off: its thread is left to end by itself.
-fn within(limit: Duration, ask: impl FnOnce() -> Answer + Send + 'static) -> Answer {
-    let (tell, told) = std::sync::mpsc::channel();
-    let _ = std::thread::Builder::new().name("remote-name-ask".to_owned()).spawn(move || {
-        let _ = tell.send(ask());
+/// off: its thread is left to end by itself, and while it is still `out`, its answer is waited for
+/// again rather than another thread started.
+fn within(
+    limit: Duration,
+    out: &mut Option<Receiver<Answer>>,
+    ask: impl FnOnce() -> Answer + Send + 'static,
+) -> Answer {
+    // (One that has answered since then is not asked: its answer may be old.)
+    let told = out.take().filter(|told| matches!(told.try_recv(), Err(TryRecvError::Empty))).unwrap_or_else(|| {
+        let (tell, told) = channel();
+        let _ = std::thread::Builder::new().name("remote-name-ask".to_owned()).spawn(move || {
+            let _ = tell.send(ask());
+        });
+        told
     });
-    told.recv_timeout(limit).unwrap_or_else(|_| Err("no answer in time".to_owned()))
+    told.recv_timeout(limit).unwrap_or_else(|_| {
+        *out = Some(told);
+        Err("no answer in time".to_owned())
+    })
 }
 
 /// An IPv4 address mapped into IPv6 as its IPv4 figures.
@@ -650,8 +670,18 @@ mod tests {
         let found = Mutex::new(None);
         keep_looking(NAME, &found, || false, || None, || Ok(Vec::new()), |_| panic!("it waits for nothing"));
         assert_eq!(*found.lock().unwrap(), None);
-        let (_open, hangs) = std::sync::mpsc::channel::<Vec<IpAddr>>();
-        let answer = within(Duration::from_millis(20), move || hangs.recv().map_err(|e| e.to_string()));
+        let (open, hangs) = channel::<Vec<IpAddr>>();
+        let (short, mut out) = (Duration::from_millis(20), None);
+        let answer = within(short, &mut out, move || hangs.recv().map_err(|e| e.to_string()));
         assert_eq!(answer, Err("no answer in time".to_owned()));
+        // Still out: no other is started, which would answer at once.
+        for _ in 0..3 {
+            let answer = within(short, &mut out, || Ok(Vec::new()));
+            assert_eq!((answer, out.is_some()), (Err("no answer in time".to_owned()), true));
+        }
+        // It ends: the next look has an answer again.
+        open.send(Vec::new()).unwrap();
+        assert_eq!(within(Duration::from_secs(60), &mut out, || Ok(Vec::new())), Ok(Vec::new()));
+        assert!(out.is_none());
     }
 }
