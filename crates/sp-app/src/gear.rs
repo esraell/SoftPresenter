@@ -639,6 +639,9 @@ mod tests {
         gear.mixer_command_here(&words("mixer name main House")).expect("name");
         gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
         assert!(until(&mut gear, |gear| gear.mixer.holds()));
+        for switch in ["levels", "pan", "softkeys", "scenes"] {
+            gear.mixer_command_here(&words(&format!("mixer allow {switch} on"))).expect("allow");
+        }
         for line in [
             "mixer mute main",
             "mixer mute 1 lr",
@@ -646,13 +649,30 @@ mod tests {
             "mixer mute mg1",
             "mixer mute dca1",
             "mixer mute House",
+            "mixer toggle main",
+            "mixer toggle House",
+            "mixer toggle out1",
+            "mixer level main -10",
+            "mixer level lr up",
+            "mixer level main off",
+            "mixer level out1 0",
+            "mixer level dca1 down",
+            "mixer level fxin1 -5",
         ] {
             let refused = gear.mixer_command(&words(line), true).expect_err(line);
             assert!(refused.contains("Only a channel"), "{line}: {refused}");
         }
+        // What these do is the desk's to say, and may be Main LR's.
+        for line in ["mixer softkey 1", "mixer scene 3 --yes"] {
+            let refused = gear.mixer_command(&words(line), true).expect_err(line);
+            assert!(refused.contains("only sent at the computer"), "{line}: {refused}");
+        }
         a_while(&mut gear);
         assert_eq!(desk.changes(), vec![], "nothing of them reached the desk");
         gear.mixer_command(&words("mixer unmute 1 st1 usb"), true).expect("channels");
+        gear.mixer_command(&words("mixer toggle 1"), true).expect("a channel's mute, turned round");
+        gear.mixer_command(&words("mixer level 1 -10"), true).expect("a channel's level");
+        gear.mixer_command(&words("mixer pan 1 main left"), true).expect("a channel's pan");
         let status = gear.mixer_command(&words("mixer status"), true).expect("status");
         assert!(
             !status.text.contains("127.0.0.1") && !status.data.to_string().contains("127.0.0.1"),
