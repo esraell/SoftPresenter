@@ -1902,6 +1902,7 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
     } else {
         args
     };
+    let asked = Instant::now();
     // Help needs no app: it is printed here; `help COMMAND` prints that command's lines.
     let reply = if args.first().is_none_or(|w| w.eq_ignore_ascii_case("help")) {
         match args.get(1) {
@@ -1938,6 +1939,7 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
     };
     // `--wait`: a job the app does in the background (a song pack with videos) is waited for, and
     // its own reply printed.
+    let mut waiting = Waited { asked, said: Some(reply.text.clone()) };
     let waits = wait || reply.data.get("wait").and_then(serde_json::Value::as_bool) == Some(true);
     let jobs: Vec<u64> = reply
         .data
@@ -1947,11 +1949,13 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
         .unwrap_or_default();
     let reply = match reply.data.get("job").and_then(serde_json::Value::as_u64) {
         // Several song packs in one command: every one is waited for.
-        _ if waits && !jobs.is_empty() => all_done(&reply, jobs.into_iter().map(|job| (job, job_done(job))).collect()),
+        _ if waits && !jobs.is_empty() => {
+            all_done(&reply, jobs.into_iter().map(|job| (job, job_done(job, &mut waiting))).collect())
+        }
         // A reply may ask to be waited for without --wait: a Bible file installed from the
         // command line answers with what came in, as it did before it was read in the
         // background.
-        Some(job) if waits && reply.ok => job_done(job),
+        Some(job) if waits && reply.ok => job_done(job, &mut waiting),
         _ => reply,
     };
     // A command that did what it was asked always says so.
@@ -1993,14 +1997,38 @@ pub(crate) fn unsent(problem: String) -> Reply {
     Reply::refused(code, problem)
 }
 
+/// A wait for the app's jobs: since when, and what is said once it takes long.
+struct Waited {
+    asked: Instant,
+    said: Option<String>,
+}
+
+impl Waited {
+    /// How long `sp` waits before it says what it waits for.
+    const SILENT: Duration = Duration::from_secs(12);
+
+    /// How many seconds the app is asked to wait at most: it is said first, once it is time.
+    fn next(&mut self) -> f64 {
+        let left = Self::SILENT.saturating_sub(self.asked.elapsed()).as_secs_f64();
+        if left > 0.0 && self.said.is_some() {
+            return left;
+        }
+        // On the error output, so what a script reads stays the one reply.
+        if let Some(said) = self.said.take().filter(|said| !said.trim().is_empty()) {
+            say_err!("{said}");
+        }
+        until::MOST
+    }
+}
+
 /// Waits until the app's job is done, and gives how it went.
-fn job_done(job: u64) -> Reply {
+fn job_done(job: u64, waiting: &mut Waited) -> Reply {
     // One request the app answers when the job is done (`until job N`), asked again while it goes
     // on. An app from before `until` answers with no job in its reply, and is asked about the job
     // as before, less and less often.
-    let until = format!("until job {job} --timeout {}", until::MOST);
-    let until: Vec<String> = until.split(' ').map(str::to_owned).collect();
     loop {
+        let until = format!("until job {job} --timeout {}", waiting.next());
+        let until: Vec<String> = until.split(' ').map(str::to_owned).collect();
         match send(&until) {
             Ok(now) if now.data.get("job").is_none() => break poll_job(job),
             Ok(now) if now.code.as_deref() == Some(Code::Timeout.word()) => {}
@@ -6522,11 +6550,12 @@ impl crate::App {
     fn read_songs_asked(&mut self, songs: SongsToRead, number: u64, packs: PacksAsked) -> u64 {
         let SongsToRead { paths, to, done, place, into_words, asked } = songs;
         self.read_songs(paths, to, done, asked, move |app, job, mut done| {
-            let before = done.before.take();
+            let (before, cut_short) = (done.before.take(), done.cut_short.take());
             let mut result = app.import_reply(&done, place, &into_words);
             if let (Ok(reply), Some(before)) = (&mut result, before) {
                 app.name_changes(before, reply);
             }
+            let result = cut_short.map_or(result, Err);
             app.end_song_import(job, number, packs, result);
         })
     }

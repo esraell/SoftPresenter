@@ -735,6 +735,8 @@ pub struct HomeState {
     pub prop_pictures: crate::placing::PropPictures,
     /// The pictures still being copied as the app quit, by name.
     pub pictures_lost: Vec<String>,
+    /// The free songbooks of which only some songs are in the library (`Prefs::songbooks_part_in`).
+    pub songbooks_part_in: Vec<String>,
     /// A view asked for from the menu bar: 0 Show, 1 Edit, 2 Bible, 3 Themes. The toolbar
     /// takes it as if its tab had been clicked.
     pub view_request: Option<usize>,
@@ -2800,6 +2802,7 @@ impl Default for HomeState {
             picture_choices: HashMap::new(),
             prop_pictures: crate::placing::PropPictures::default(),
             pictures_lost: Vec::new(),
+            songbooks_part_in: Vec::new(),
             slide_clip: Vec::new(),
             slide_clip_text: String::new(),
             playlist_scroll_to: None,
@@ -4715,6 +4718,7 @@ impl HomeState {
             own_songs: self.own_songs.clone(),
             backdrop: self.backdrop.clone(),
             pictures_lost: self.pictures_lost.clone(),
+            songbooks_part_in: self.songbooks_part_in.clone(),
             ..crate::service::Prefs::default()
         }
     }
@@ -4784,6 +4788,7 @@ impl HomeState {
         // (a crash, the power) forgets it here.
         self.backdrop = crate::backdrop::at_next_start(prefs.backdrop.clone());
         self.pictures_lost.clone_from(&prefs.pictures_lost);
+        self.songbooks_part_in.clone_from(&prefs.songbooks_part_in);
         self.backdrop_missing = false;
     }
 

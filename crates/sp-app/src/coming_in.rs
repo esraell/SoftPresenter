@@ -112,7 +112,7 @@ type Then = Box<dyn FnOnce(&mut App, u64, Imported)>;
 pub(crate) struct ComingIn {
     /// The number of the work that read them (`bringing`).
     job: u64,
-    /// What they come from, as it is called.
+    /// What they come from, as it is called: the next start names it if a quit cuts it short.
     names: Vec<String>,
     songs: VecDeque<SongRead>,
     bundle: Option<Bundle>,
@@ -174,6 +174,19 @@ impl ComingIn {
         self.songs.is_empty() && self.bundle.is_none()
     }
 
+    /// The app quits: the songs still to come don't. Gives what the next start says of it, if any
+    /// were left.
+    fn cut_short(&mut self) -> Option<String> {
+        if self.is_in() {
+            return None;
+        }
+        let (came, left) = (self.done.titles.len(), self.left());
+        self.songs.clear();
+        self.bundle = None;
+        self.done.cut_short = Some(format!("SoftPresenter is quitting: {came} songs came in, and {left} more didn't."));
+        Some(part_in(&self.names.join(", "), came, came + left))
+    }
+
     fn left(&self) -> usize {
         let of = |read: &SongRead| match read {
             SongRead::Bundle { opened, .. } => opened.songs.len(),
@@ -212,7 +225,7 @@ impl Known {
 }
 
 impl App {
-    fn removed_songs(&self) -> &[usize] {
+    pub(crate) fn removed_songs(&self) -> &[usize] {
         self.running.as_ref().map_or(&[], |running| running.home_state.removed_songs.as_slice())
     }
 
@@ -408,7 +421,7 @@ impl App {
             let given = std::mem::replace(&mut app.import_library_override, library);
             // What was begun in the window meanwhile isn't closed for it, nor the operator moved.
             let begun = !busy && app.running.as_ref().is_some_and(|running| running.home_state.unfinished());
-            to.quiet |= begun || !stood;
+            to.quiet |= begun || !stood || done.cut_short.is_some();
             // Songs deleted since they came in go nowhere.
             let gone: HashSet<usize> = app.removed_songs().iter().copied().collect();
             done.landed.retain(|at| !gone.contains(at));
@@ -420,7 +433,9 @@ impl App {
                 done.library = libraries.and_then(|all| Some(all.iter().find(|have| have.id == id)?.name.clone()));
             }
             app.put_where_asked(&to, &mut done);
-            if let Some((files, read_from, read)) = files {
+            if let Some(cut_short) = &done.cut_short {
+                crate::applog::event("songs", cut_short);
+            } else if let Some((files, read_from, read)) = files {
                 let here = done.problems.iter().filter(|problem| problem.ends_with(crate::already())).count();
                 let (ms, refused) = (read_from.elapsed().as_millis(), (done.refused, done.empty));
                 let line = crate::imported_line(done.titles.len(), files, ms, refused, here);
@@ -437,38 +452,29 @@ impl App {
         });
     }
 
-    /// The app quits: no more songs come in. The libraries have those that did, and who waits is
-    /// told. Gives what didn't come in whole, for the next start to say.
+    /// The app quits: no more songs come in. The libraries have those that did, they go where they
+    /// were asked for, and who waits is told. Gives what didn't come in whole, for the next start to
+    /// say.
     pub(crate) fn stop_coming_in(&mut self) -> Vec<String> {
-        let mut unsaved = self.finding.stop_import();
-        let mut lost = Vec::new();
+        let (mut unsaved, found) = self.stop_find_import();
+        let mut lost = Vec::from_iter(found);
         for coming in std::mem::take(&mut self.coming_in) {
-            let coming = match coming {
-                Coming::Songs(coming) => *coming,
+            match coming {
+                Coming::Songs(mut coming) => {
+                    unsaved |= coming.pace.unsaved;
+                    lost.extend(coming.cut_short());
+                    self.all_in(*coming);
+                }
                 Coming::Pack(waiting) => {
                     unsaved |= waiting.going.unsaved();
                     lost.extend(self.stop_pack(*waiting));
-                    continue;
                 }
-            };
-            unsaved |= coming.pace.unsaved;
-            if coming.is_in() {
-                self.all_in(coming);
-                continue;
-            }
-            let (came, left) = (coming.done.titles.len(), coming.left());
-            crate::applog::event("songs", &format!("quitting: {came} songs came in, {left} more didn't"));
-            if self.bringing.is_waited_for(coming.job) {
-                let said = format!("SoftPresenter is quitting: {came} songs came in, and {left} more didn't.");
-                self.answer_brought(coming.job, Err(said));
-            }
-            if !coming.names.is_empty() {
-                lost.push(part_in(&coming.names.join(", "), came, came + left));
             }
         }
         // A pack some of whose songs are in, and others being copied again.
         let parts = self.packs_copying.iter().filter_map(|copying| copying.part.as_ref());
         lost.extend(parts.map(|(name, came, all)| part_in(name, *came, *all)));
+        lost.extend(self.stop_songbooks());
         self.with_state(|state| state.libraries_changed |= unsaved);
         lost
     }

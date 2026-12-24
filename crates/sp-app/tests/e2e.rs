@@ -24884,6 +24884,145 @@ fn a_quit_while_songs_come_in_leaves_whole_songs_only() {
     copy.quit().assert_clean(&run);
 }
 
+/// How many songs of this name's songbook or library are in, by the library made for them.
+fn in_library(copy: &Copy<'_>, name: &str) -> usize {
+    let reply = copy.sp(&["library", name]);
+    reply.data.as_array().map_or(0, Vec::len)
+}
+
+/// A quit while a free songbook's songs come in: `sp` is told, the next start names it, it isn't
+/// said to be installed, and installing it again brings the rest, none of them twice.
+#[test]
+fn a_free_songbook_cut_short_by_a_quit_is_named_and_installed_whole_the_next_time() {
+    let name = "a_free_songbook_cut_short_by_a_quit_is_named_and_installed_whole_the_next_time";
+    let Some(run) = Run::new(name) else { return };
+    let book = run.file("Seven songs.sps");
+    std::fs::write(&book, include_bytes!("../../sp-model/tests/songbooks/songbook.sps")).expect("a songbook");
+    let book = book.to_string_lossy();
+    let slow = [("SOFTPRESENTER_SONGBOOK_FILE", &*book), ("SOFTPRESENTER_SLOW_SONGS", "600")];
+    let copy = run.start(&slow);
+    let samples = titles(&copy).len();
+    let reply = std::thread::scope(|scope| {
+        let asked = scope.spawn(|| run.sp(&["songbook", "install", "laudate", "--wait"]));
+        wait_for(&run, "some songs are in", &|| titles(&copy).len() >= samples + 2);
+        copy.quit().assert_clean(&run);
+        asked.join().expect("its reply")
+    });
+    assert!(!reply.ok && reply.text.contains("SoftPresenter is quitting"), "{}{}", reply.text, run.context());
+    let copy = run.start(&[("SOFTPRESENTER_SONGBOOK_FILE", &*book)]);
+    let came = titles(&copy).len() - samples;
+    assert!((2..7).contains(&came), "{came} came in{}", run.context());
+    let said = copy.ok(&["notices"]).text;
+    assert!(said.contains(&format!("Laudate ({came} of 7 songs are in the library)")), "{said}");
+    assert!(!songbook_installed(&copy, "laudate"), "{}", copy.ok(&["songbooks"]).text);
+    copy.ok(&["songbook", "install", "laudate", "--wait"]);
+    assert!(songbook_installed(&copy, "laudate"));
+    assert_eq!((titles(&copy).len() - samples, in_library(&copy, "Laudate")), (7, 7));
+    copy.refused(&["songbook", "install", "laudate"], "already");
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    assert!(songbook_installed(&copy, "laudate"), "and after a restart");
+    copy.quit().assert_clean(&run);
+}
+
+/// A quit while songs found on the computer come in: `sp` is told, and the next start names them.
+#[test]
+fn songs_found_cut_short_by_a_quit_are_named_at_the_next_start() {
+    let Some(run) = Run::new("songs_found_cut_short_by_a_quit_are_named_at_the_next_start") else { return };
+    let home = run.file("home");
+    std::fs::create_dir_all(home.join("Documents")).expect("a folder");
+    let book = include_bytes!("../../sp-model/tests/songbooks/songbook.sps");
+    std::fs::write(home.join("Documents/Seven songs.sps"), book).expect("a songbook");
+    let home = home.to_string_lossy();
+    let copy = run.start(&[("SOFTPRESENTER_FIND_SONGS_HOME", &*home), ("SOFTPRESENTER_SLOW_SONGS", "600")]);
+    let samples = titles(&copy).len();
+    copy.ok(&["songs", "find"]);
+    let reply = std::thread::scope(|scope| {
+        let asked = scope.spawn(|| run.sp(&["songs", "find", "--import", "1"]));
+        wait_for(&run, "some songs are in", &|| titles(&copy).len() >= samples + 2);
+        copy.quit().assert_clean(&run);
+        asked.join().expect("its reply")
+    });
+    assert!(!reply.ok && reply.text.contains("SoftPresenter is quitting"), "{}{}", reply.text, run.context());
+    let copy = run.start(&[]);
+    let came = titles(&copy).len() - samples;
+    assert!((2..7).contains(&came), "{came} came in{}", run.context());
+    let said = copy.ok(&["notices"]).text;
+    assert!(said.contains(&format!("({came} of 7 songs are in the library)")), "{said}");
+    copy.quit().assert_clean(&run);
+}
+
+/// Songs on a drive that hangs: the window says so with a Stop, which ends the import and leaves the
+/// rest of the app as it was; and `sp` says what it waits for.
+#[test]
+fn songs_that_take_long_to_read_can_be_stopped_and_sp_says_what_it_waits_for() {
+    let name = "songs_that_take_long_to_read_can_be_stopped_and_sp_says_what_it_waits_for";
+    let Some(run) = Run::new(name) else { return };
+    let (lamps, brooks) = (songs_in(&run, "Lamp", 1), songs_in(&run, "Brook", 1));
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", &lamps), ("SOFTPRESENTER_SLOW_FILES", "9000")]);
+    let come = |name: &str| titles(&copy).iter().filter(|title| title.starts_with(name)).count();
+    let notice = || {
+        let listed = copy.ok(&["notices"]).data;
+        let all = listed["notices"].as_array().or_else(|| listed.as_array()).cloned().unwrap_or_default();
+        all.into_iter().find(|notice| notice.to_string().contains("import:stop"))
+    };
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "the notice with Stop", &|| notice().is_some());
+    let stop = notice().expect("the notice");
+    assert!(stop.to_string().contains("Lamp is still being read"), "{stop}");
+    copy.ok(&["notices", "answer", &stop["id"].to_string(), "import:stop"]);
+    assert!(notice().is_none(), "it goes");
+    let said = copy.ok(&["notices"]).text;
+    assert!(said.contains("Stopped: nothing came in from Lamp."), "{said}");
+    // The next import isn't held up by it, and nothing of the one stopped comes after all.
+    let mut command = run.program();
+    command.args(["song", "import", &brooks]);
+    let (status, stdout, stderr, _) = run_to_end(command, None, COMMAND_WITHIN);
+    assert!(status.is_some_and(|status| status.success()), "{stdout}{stderr}{}", run.context());
+    assert!(stderr.contains("The songs are still being read"), "{stderr}");
+    assert!(stdout.contains("Imported 1 song") && !stdout.contains("still being read"), "{stdout}");
+    assert_eq!((come("Lamp"), come("Brook")), (0, 1));
+    copy.quit().assert_clean(&run);
+}
+
+/// A song deleted while the pictures imported with it are still made into slides isn't put in the
+/// playlist; and a playlist renamed meanwhile gets nothing, which is said.
+#[test]
+fn an_import_waiting_for_slides_leaves_out_a_song_deleted_and_says_that_its_playlist_is_gone() {
+    let name = "an_import_waiting_for_slides_leaves_out_a_song_deleted_and_says_that_its_playlist_is_gone";
+    let Some(run) = Run::new(name) else { return };
+    let song = run.file("Harbour.txt");
+    std::fs::write(&song, song_text(&[("Verse 1", "Harbour words")])).expect("a song");
+    let mut paths = vec![song];
+    for name in ["Hill.png", "Lake.png", "Moor.png", "Pine.png"] {
+        write_png(&run.file(name), [220, 20, 20]);
+        paths.push(run.file(name));
+    }
+    let paths = std::env::join_paths(&paths).expect("the files");
+    let copy =
+        run.start(&[("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap()), ("SOFTPRESENTER_SLOW_FILES", "1500")]);
+    let items = |list: &str| copy.ok(&["playlist", list]).data.as_array().map_or(0, Vec::len);
+    let has = |title: &str| titles(&copy).iter().filter(|have| *have == title).count();
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    let before = titles(&copy).len();
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "the song is in", &|| has("Harbour") == 1);
+    assert_eq!(items("Sunday"), 0, "the slides are still being made");
+    copy.ok(&["song", "delete", "Harbour", "--yes"]);
+    wait_for(&run, "the slides are in", &|| items("Sunday") > 0);
+    assert_eq!((items("Sunday"), has("Harbour")), (1, 0), "the slides only");
+    assert_eq!(titles(&copy).len(), before + 1);
+    // Again, and the playlist gets another name before the slides are made.
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "the song is in again", &|| has("Harbour") == 1);
+    copy.ok(&["playlist", "rename", "Sunday", "to", "Morning"]);
+    let gone = "There is no playlist Sunday any more: what was imported is in the library only.";
+    wait_for(&run, "it is said", &|| copy.ok(&["notices"]).text.contains(gone));
+    assert_eq!(items("Morning"), 1);
+    copy.quit().assert_clean(&run);
+}
+
 /// A copy whose files are slow, and a hand in its editors (SOFTPRESENTER_PUT_WHEN).
 struct SlowFiles<'a> {
     copy: Copy<'a>,

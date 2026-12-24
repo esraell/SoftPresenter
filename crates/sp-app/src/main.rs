@@ -2275,6 +2275,8 @@ struct Imported {
     kinds: HashMap<String, String>,
     /// For a command: the library just before the songs came in.
     before: Option<control::revs::Before>,
+    /// It ended before all its songs were in: what a command is told then.
+    cut_short: Option<String>,
 }
 
 impl Imported {
@@ -12285,6 +12287,7 @@ impl App {
             | outside::Waiting::Reports
             | outside::Waiting::Drop(_)
             | outside::Waiting::AsWritten(_)
+            | outside::Waiting::Import(_)
             | outside::Waiting::Camera
             | outside::Waiting::Agent(_) => return,
             outside::Waiting::Song(index) => self.show.presentations().get(index).map_or_else(
@@ -12694,6 +12697,10 @@ impl App {
             self.import_as_written(id);
             return;
         }
+        if let outside::Waiting::Import(id) = what {
+            self.stop_import(id);
+            return;
+        }
         // An AI assistant's command waiting on the person's yes: Allow or Don't Allow.
         if let outside::Waiting::Agent(number) = what {
             self.agent_answered(number, reload);
@@ -12709,6 +12716,7 @@ impl App {
                 | outside::Waiting::Reports
                 | outside::Waiting::Drop(_)
                 | outside::Waiting::AsWritten(_)
+                | outside::Waiting::Import(_)
                 | outside::Waiting::Camera
                 | outside::Waiting::Agent(_),
                 _,
@@ -18362,8 +18370,7 @@ impl App {
         // A picture still being copied doesn't come: said at the next start, which also clears away
         // what is left of one cut short.
         // Nor do the songs of an import that aren't in the library yet.
-        let mut lost = self.stop_coming_in();
-        lost.extend(self.bringing.let_go());
+        let lost = self.stop_all_coming();
         self.with_state(|state| state.pictures_lost.extend(lost));
         // Whether anything is on the screens as the quit begins, before they close: a newer
         // version goes in at quit only if not.

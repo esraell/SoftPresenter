@@ -49,11 +49,6 @@ impl std::fmt::Debug for Finding {
 }
 
 impl Finding {
-    /// The app quits: no more songs come in. True when a library with those that did isn't saved.
-    pub(crate) fn stop_import(&mut self) -> bool {
-        self.importing.take().is_some_and(|importing| importing.pace.unsaved)
-    }
-
     /// The JSON a finished job gives besides its words, if it was a search's.
     pub(crate) fn job_data(&self, job: u64) -> Option<&serde_json::Value> {
         self.job_data.as_ref().filter(|(have, _)| *have == job).map(|(_, data)| data)
@@ -172,13 +167,6 @@ fn listing(card: &find_songs::Card, ended: Ended) -> (String, serde_json::Value)
 
 impl crate::App {
     /// Marks a job done with what it said.
-    fn finish_find_job(&mut self, job: Option<u64>, result: Result<String, String>) {
-        if let Some(job) = job
-            && let Some((_, kept)) = self.jobs.iter_mut().find(|(have, _)| *have == job)
-        {
-            *kept = Some(result);
-        }
-    }
 
     /// Redraw the song search while Settings or setup can show its progress.
     fn redraw_settings(&self) {
@@ -249,7 +237,7 @@ impl crate::App {
         let chosen = card.chosen();
         if let Some(job) = self.finding.find_job.take() {
             self.finding.job_data = Some((job, data));
-            self.finish_find_job(Some(job), Ok(text));
+            self.finish_job(Some(job), Ok(text));
         }
         self.redraw_settings();
         // Testing aid: SOFTPRESENTER_CAPTURE_PREFERENCES=find-songs-import presses Import, with
@@ -483,6 +471,24 @@ impl crate::App {
         busy.then(|| Instant::now() + Duration::from_millis(4))
     }
 
+    /// The app quits: no more songs come in, and an `sp` waiting for them is told. Gives whether a
+    /// library with those that did isn't saved, and what the next start says of the rest.
+    pub(crate) fn stop_find_import(&mut self) -> (bool, Option<String>) {
+        let Some(importing) = self.finding.importing.take() else { return (false, None) };
+        let unsaved = importing.pace.unsaved;
+        if importing.read_all && importing.queue.is_empty() {
+            self.finish_import(importing);
+            return (unsaved, None);
+        }
+        let (came, taken) = (importing.done.titles.len(), importing.taken);
+        let said = format!("SoftPresenter is quitting: {came} songs came in, and the rest didn't.");
+        crate::applog::event("find", &said);
+        let job = self.finding.import_job.take();
+        self.finish_job(job, Err(said));
+        let all = importing.expected.max(taken);
+        (unsaved, Some(crate::coming_in::part_in(&importing.names.join(", "), taken, all)))
+    }
+
     /// The import has taken in every song: the card and a notice say what came in, from where,
     /// and how many were left out, and an `sp` waiting for it is told.
     fn finish_import(&mut self, importing: Importing) {
@@ -518,7 +524,7 @@ impl crate::App {
         let english =
             crate::i18n::with_language(crate::i18n::Language::English, || find_songs::brought_words(&brought).concat());
         let job = self.finding.import_job.take();
-        self.finish_find_job(job, Ok(english));
+        self.finish_job(job, Ok(english));
         if let Some(running) = self.running.as_mut() {
             let state = &mut running.home_state;
             state.notices.imported(crate::notices::Kind::Info, said, &importing.done.as_written);
