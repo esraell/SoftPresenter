@@ -11224,8 +11224,8 @@ impl App {
         }
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
-        if let Some(index) = state.forget_song_history.take() {
-            self.history.forget(index);
+        if let Some((song, before)) = state.forget_song_history.take() {
+            self.history.forget_before(song, before);
         }
         if std::mem::take(&mut state.clear_song_redo) {
             self.history.clear_redo();
@@ -11240,16 +11240,16 @@ impl App {
             .map(|draft| draft.at.presentation)
             .filter(|at| !own_slot(*at));
         if editing != self.edit_song {
-            // The editor closed, or moved to another song: the slide's own steps went; the
-            // song's go too if undoing them would lose a later change of the slide.
+            // The editor closed, or moved to another song: the slide's own steps went; those of
+            // the song go too whose undoing would lose a later change of the slide.
             if let Some(old) = self.edit_song
-                && home::drop_slide_steps(&mut state.edit_steps)
+                && let Some(before) = home::drop_slide_steps(&mut state.edit_steps, old)
             {
-                self.history.forget(old);
+                self.history.forget_before(old, before);
             }
             state.edit_steps.clear();
             state.edit_redo.clear();
-            state.edit_steps_draft = 0;
+            state.edit_steps_of = None;
             self.edit_mark = self.history.mark();
             self.edit_song = editing;
         }

@@ -69,6 +69,35 @@ impl Bench {
         self.put(&Change::new(at, song, Kind::Step { redo }), who)
     }
 
+    /// One frame of the window, with what the editor asks of the history done after it, as
+    /// `App::edit_undo_bookkeeping` does.
+    fn frame(&mut self, ctx: &egui::Context, key: Option<egui::Modifiers>) {
+        let pressed = key.map(|modifiers| egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        });
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+            events: pressed.into_iter().collect(),
+            ..egui::RawInput::default()
+        };
+        let (show, state) = (&self.show, &mut self.state);
+        let output = ctx.run_ui(raw, |ui| {
+            let (theme, preview) = (sp_model::Theme::builtin(), crate::home::Preview::default());
+            crate::home::home_ui(ui, show, state, &theme, &mut |_| None, preview, None);
+        });
+        output.drop_without_applying_deltas();
+        if let Some((song, before)) = self.state.forget_song_history.take() {
+            self.history.forget_before(song, before);
+        }
+        if let Some(redo) = self.state.song_undo.take() {
+            self.step(redo, Who::Here).expect("the operator's own");
+        }
+    }
+
     /// As `App::put_media_on_slide` does.
     fn media(&mut self, to: SlideId, into: Option<Uuid>, media: &[Imported]) -> MediaPut {
         let state = Some(&mut self.state);
@@ -324,12 +353,13 @@ fn a_drag_is_one_step_and_takes_its_place_in_the_editors_order() {
     // With the editor open, one that comes after typing is a step of its own.
     bench.open(HARBOUR, 0);
     titled(&mut bench, "River", true);
-    let [EditStep::Song(river)] = bench.state.edit_steps[..] else { panic!("{:?}", bench.state.edit_steps) };
+    let [EditStep::Song { step, .. }] = bench.state.edit_steps[..] else { panic!("{:?}", bench.state.edit_steps) };
+    let river = |step| EditStep::Song { song: HARBOUR, step };
     titled(&mut bench, "River b", true);
-    assert_eq!(bench.state.edit_steps, [EditStep::Song(river)]);
+    assert_eq!(bench.state.edit_steps, [river(step)]);
     bench.state.edit_steps.push(EditStep::Slide);
     titled(&mut bench, "River bend", true);
-    assert_eq!(bench.state.edit_steps, [EditStep::Song(river), EditStep::Slide, EditStep::Song(river + 1)]);
+    assert_eq!(bench.state.edit_steps, [river(step), EditStep::Slide, river(step + 1)]);
 }
 
 #[test]
@@ -398,6 +428,39 @@ fn only_the_song_let_go_loses_its_steps_in_the_editors_order() {
     let read = Presentation { title: "Harbour again".to_owned(), ..looping(&bench, HARBOUR) };
     bench.put(&Change::new(HARBOUR, read, Kind::File), Who::Command).expect("put");
     assert_eq!(bench.state.edit_steps, [EditStep::Slide, EditStep::Slide, lantern]);
+}
+
+/// A slide moved, the open one typed in, then deleted: another opens, and Undo brings the deleted one
+/// back with the words typed. Undo stops there, as the move's step would take the words away, and
+/// Redo deletes the slide again.
+#[test]
+fn a_slide_typed_in_and_deleted_comes_back_with_its_words() {
+    let ctx = egui::Context::default();
+    let mut bench = Bench::new();
+    bench.open(HARBOUR, 1);
+    bench.frame(&ctx, None);
+    let typed_in = bench.draft().slide.id;
+    let (moved, _) = bench.song(HARBOUR).with_slides_moved(&[0], 2, true).expect("moved");
+    bench.put(&Change::new(HARBOUR, moved, Kind::Slides), Who::Here).expect("put");
+    bench.draft().record();
+    bench.draft().slide.objects[0].set_text("Two and more");
+    let (at, slide) = (bench.draft().at.slide, bench.draft().slide.clone());
+    let typed = Arc::new(bench.song(HARBOUR).with_slide(at, slide).expect("the slide"));
+    bench.put(&Change::new(HARBOUR, typed.clone(), Kind::Slide), Who::Here).expect("put");
+    bench.state.edit_steps.push(EditStep::Slide);
+    bench.frame(&ctx, None);
+    let fewer = Arc::new(typed.without_slide(at).expect("deleted"));
+    bench.put(&Change::new(HARBOUR, fewer.clone(), Kind::Slides), Who::Here).expect("put");
+    bench.frame(&ctx, None);
+    assert_ne!(bench.draft().slide.id, typed_in, "another slide is open");
+    assert!(bench.state.can_undo(false), "Undo isn't grey");
+    bench.frame(&ctx, Some(egui::Modifiers::COMMAND));
+    assert_eq!(bench.song(HARBOUR), typed);
+    assert_eq!((bench.state.can_undo(false), bench.history.peek(false)), (false, None), "the move's step went");
+    bench.frame(&ctx, Some(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT));
+    assert_eq!(bench.song(HARBOUR), fewer, "Redo deletes it again");
+    bench.frame(&ctx, Some(egui::Modifiers::COMMAND));
+    assert_eq!(bench.song(HARBOUR), typed);
 }
 
 /// Who keeps each kind for Undo, who tells the screens of it, and who saves it when.

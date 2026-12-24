@@ -21175,6 +21175,39 @@ fn a_page_cannot_undo_while_a_song_is_edited_at_the_computer() {
     copy.quit().assert_clean(&run);
 }
 
+/// Add Slide pressed twice with a change to the first new slide between: Undo in the editor takes
+/// away the second slide, and the change made before it stays when Undo is pressed again.
+#[test]
+fn undo_after_add_slide_keeps_what_was_changed_before_it() {
+    let Some(run) = Run::new("undo_after_add_slide_keeps_what_was_changed_before_it") else { return };
+    let copy = run.start(&[LOOK_OFF]);
+    let song = run.file("River.txt");
+    std::fs::write(&song, song_text(&[("Verse 1", "The river runs")])).expect("a song");
+    copy.ok(&["song", "import", &song.to_string_lossy()]);
+    copy.ok(&["select", "River"]);
+    let slides = || copy.ok(&["slides", "River"]).data.as_array().map_or(0, Vec::len);
+    let objects = || copy.ok(&["slide", "River", "2"]).data["objects"].as_array().map_or(0, Vec::len);
+    copy.ok(&["menu", "EditView"]);
+    wait_for(&run, "no Edit view", &|| copy.sp(&["redo"]).text.contains("Edit view"));
+    copy.ok(&["menu", "Add Slide"]);
+    wait_for(&run, "no slide added", &|| slides() == 2);
+    let before = objects();
+    copy.ok(&["menu", "SelectAll"]);
+    copy.ok(&["menu", "Duplicate"]);
+    wait_for(&run, "the new slide never changed", &|| objects() > before);
+    let changed = objects();
+    copy.ok(&["menu", "Add Slide"]);
+    wait_for(&run, "no second slide added", &|| slides() == 3);
+    copy.ok(&["undo"]);
+    wait_for(&run, "the second slide can't be taken back", &|| slides() == 2);
+    assert_eq!(objects(), changed, "the change stays{}", run.context());
+    copy.ok(&["undo"]);
+    // Time for a step that must not be taken.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!((slides(), objects()), (2, changed), "Undo took back the change{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// A playlist in front with the song Alpha, John 3:16 and the song Beta, Alpha opened.
 fn a_reading_among_songs(run: &Run, copy: &Copy<'_>) {
     for name in ["Alpha", "Beta"] {
