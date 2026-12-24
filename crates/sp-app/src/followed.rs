@@ -119,8 +119,9 @@ impl Following {
             }
             None if lined_up.is_some() && playing.open => Step::Stay,
             None => {
-                // The item after the one gone: the folder's files are in order by name.
-                let next = ready.iter().filter(|file| file.as_path() < playing.shown).count() % ready.len();
+                // The item after the one gone, in the folder's order.
+                let before = |file: &&PathBuf| media::in_folder_order(file, playing.shown).is_lt();
+                let next = ready.iter().filter(before).count() % ready.len();
                 if playing.open && media::is_video(&ready[next]) { Step::LineUp(next) } else { Step::Now(next) }
             }
         };
@@ -606,6 +607,14 @@ mod tests {
         assert!(!following.holding(), "the old one's going leaves nothing blank to wait out");
         // It has taken over, and loops on its own.
         assert_eq!(following.step(playlist, &look(&only_new, &new, None), start), Step::Stay);
+    }
+
+    #[test]
+    fn the_picture_after_one_taken_away_is_the_next_by_number() {
+        let ready = ["IMG_1.jpg", "IMG_3.jpg", "IMG_10.jpg"].map(file);
+        let shown = file("IMG_2.jpg");
+        let playing = Playing { open: false, ..look(&ready, &shown, None) };
+        assert_eq!(Following::default().step(Uuid::new_v4(), &playing, Instant::now()), Step::Now(1));
     }
 
     #[test]

@@ -31,6 +31,7 @@ use crate::i18n::{t, tf};
 use crate::media::AfterItem;
 use crate::output::{Announcement, OutputMsg};
 use crate::video_sound::{self, Place};
+use crate::video_wait::{Next, Waited};
 
 /// The wait for a player's first picture, asked for at `asked`: none when it is there already.
 fn first_picture_wait(player: &sp_video::Player, asked: Instant) -> Option<crate::video_wait::FirstPicture> {
@@ -854,7 +855,11 @@ impl crate::App {
                 }
             }
         } else {
-            // A picture is read for the screens at once, so it goes on as soon as it can.
+            // A picture is read for the screens at once, so it goes on as soon as it can. The media bin's
+            // copy stands in until then, and if it can't be read any more.
+            if let Some(small) = self.bin_pictures.small(item.id) {
+                sp_render::stand_in(&name, small);
+            }
             sp_render::read_ahead(&slide);
         }
         let on_slide_screens = self.still_on_slide_screens(what);
@@ -1053,6 +1058,99 @@ impl crate::App {
         }
     }
 
+    /// The place among `items` a media playlist on the layer goes on to now from the item `shown`, up
+    /// since `since`, with `next` as the first it comes to; `None` while that is still being read. Those
+    /// there is nothing to show of are passed over: with no other, what is shown has another turn.
+    fn next_on_layer(
+        &mut self,
+        playlist: Uuid,
+        items: &[usize],
+        next: usize,
+        shown: usize,
+        since: Instant,
+    ) -> Option<usize> {
+        for at in (0..items.len()).map(|step| (next + step) % items.len()) {
+            if items[at] == shown {
+                return Some(at);
+            }
+            match self.next_goes_up_on_layer(playlist, items[at], since) {
+                Next::GoesUp => return Some(at),
+                Next::Coming => return None,
+                Next::PassedOver => {}
+            }
+        }
+        None
+    }
+
+    /// Whether a media playlist on the layer goes on to this item now (as `next_goes_up` for the Media
+    /// layer). A picture is waited for until it has been read, and for no longer than a video's first
+    /// picture is; then its small copy goes up, or, with none, it is passed over and the operator told
+    /// once. One the screens couldn't read is asked of the media bin's reader, which says whether its file
+    /// has gone.
+    fn next_goes_up_on_layer(&mut self, playlist: Uuid, index: usize, since: Instant) -> Next {
+        let picture = |item: &&sp_model::MediaItem| !crate::media::is_video(&item.path);
+        let Some(item) = self.show.media().get(index).filter(picture).cloned() else { return Next::GoesUp };
+        let name = shown_name(&item.path);
+        let small = self.bin_pictures.small(item.id).is_some();
+        let read = match sp_render::picture_kept(&name) {
+            Some(true) => true,
+            None => {
+                sp_render::read_ahead(&media_slide(&name, &item.name, item.fit));
+                false
+            }
+            Some(false) => {
+                let read = self.next_is_read(index) && small;
+                if read {
+                    sp_render::forget_unread(&name);
+                }
+                read
+            }
+        };
+        let wait = &mut self.next_pictures[OnLayer::Announcements as usize];
+        if read {
+            wait.read(item.id);
+            return Next::GoesUp;
+        }
+        let limit = crate::video_wait::limit();
+        let waited = wait.look(item.id, since, Instant::now(), limit);
+        if waited == Waited::NotYet {
+            return Next::Coming;
+        }
+        if waited == Waited::LongEnough {
+            let goes_on = if small { "its small copy goes up" } else { "it is passed over" };
+            crate::applog::event(
+                "announcements",
+                &format!("{} hasn't been read after {limit:?}: {goes_on}", item.name),
+            );
+            if !small && let Some(running) = self.running.as_mut() {
+                let list = running.home_state.media_playlists.iter().find(|list| list.id == playlist);
+                let list = list.map_or("", |list| list.name.as_str());
+                let text = crate::video_wait::not_read_skipped(&item.name, limit, false, list);
+                running.home_state.notices.lasting_trouble(text);
+                running.home_window.request_redraw();
+            }
+        }
+        if small { Next::GoesUp } else { Next::PassedOver }
+    }
+
+    /// An item's file has been read anew: the screens read it again too if they couldn't before, or if it
+    /// has `changed` since (a picture that was still being copied), at once where the layer shows it.
+    pub(crate) fn read_again_on_layer(&mut self, id: Uuid, path: &Path, changed: bool) {
+        let name = shown_name(path);
+        let small = self.bin_pictures.small(id).filter(|_| changed && !crate::media::is_video(path));
+        if let Some(small) = small {
+            sp_render::read_anew(&name, small);
+        } else if sp_render::picture_kept(&name) == Some(false) {
+            sp_render::forget_unread(&name);
+        } else {
+            return;
+        }
+        if let Some(on) = self.announcing.as_ref().filter(|on| on.item == Some(id)) {
+            sp_render::read_ahead(&on.shown.slide);
+            self.refresh_preview(false);
+        }
+    }
+
     /// Moves the Announcements layer on: a song's slide or a playlist's picture when it has been
     /// up long enough, a playlist's video when it ends; keeps a video going, and has FFmpeg take
     /// over one the system's player can't play. Says when to look again.
@@ -1082,11 +1180,14 @@ impl crate::App {
             Announce::Media(id) => {
                 // A picture or video that has left the media bin leaves the layer, as does one
                 // found missing or unreadable (put there by a macro at the start, before its file
-                // was found not to be there). A video on the screens plays on from the file it has open.
+                // was found not to be there). A video on the screens plays on from the file it has open, and
+                // a picture that was read stays though its drive has gone since.
                 let shown = self.layer_shows_video(OnLayer::Announcements, id);
                 let there = self.running.as_ref().is_some_and(|running| {
                     let item = self.show.media().iter().find(|have| have.id == id);
-                    item.is_some_and(|item| shown || running.home_state.files.unavailable(&item.path).is_none())
+                    item.is_some_and(|item| {
+                        shown || self.keeps_picture(item) || running.home_state.files.unavailable(&item.path).is_none()
+                    })
                 });
                 if !there {
                     self.apply(vec![sp_engine::Command::Clear(sp_engine::Layer::Announcements)]);
@@ -1161,6 +1262,17 @@ impl crate::App {
                     Some(round) => round.picture_done(since.elapsed(), seconds),
                     None => true,
                 };
+                // After the one shown, wherever it is now (the playlist may have been reordered while
+                // it played); if it was switched off, the next that is on; if it was taken out, the
+                // one in its place. The one shown stays up until the next picture has been read.
+                let mut next_at = round.map_or(at, |round| round.next());
+                if let Some(round) = round.filter(|_| done && !items.is_empty()) {
+                    let Some(next) = self.next_on_layer(id, &items, next_at, round.shown, since) else {
+                        let soon = Instant::now() + Duration::from_millis(250);
+                        return Some(self.tick_announcement_video().map_or(soon, |at| at.min(soon)));
+                    };
+                    next_at = next;
+                }
                 // A whole round of videos that wouldn't play: it stays on the last of them, and says so.
                 let counts = wont_play && round.is_some_and(|round| round.counts_toward_round());
                 let after = done.then(|| self.rounds_failed[layer as usize].done(counts, items.len()));
@@ -1168,10 +1280,7 @@ impl crate::App {
                     self.say_none_would_play("announcements", id);
                 }
                 if after == Some(AfterItem::GoesOn) {
-                    // After the one shown, wherever it is now (the playlist may have been
-                    // reordered while it played); if it was switched off, the next that is on;
-                    // if it was taken out, the one in its place.
-                    let next_at = round.map_or(at % items.len(), |round| round.next());
+                    let next_at = next_at % items.len();
                     self.show_media_announcement(what, next_at, items[next_at]);
                     return Some(Instant::now() + Duration::from_millis(50));
                 }

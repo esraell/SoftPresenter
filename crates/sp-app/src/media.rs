@@ -631,6 +631,11 @@ pub fn place_after_removal(at: usize, removed: usize) -> Option<usize> {
     }
 }
 
+/// The order of a followed folder's files: by name, numbers by their value ("IMG_2" before "IMG_10").
+pub fn in_folder_order(a: &Path, b: &Path) -> std::cmp::Ordering {
+    crate::deck::natural_order(&a.to_string_lossy(), &b.to_string_lossy()).then_with(|| a.cmp(b))
+}
+
 /// The pictures and videos in a folder, by name, with when each last changed. Hidden files
 /// (such as one still being downloaded) are left out. `None` when the folder can't be read (a
 /// drive not plugged in, a share not connected, or one that drops while it is read), which is not
@@ -671,13 +676,22 @@ fn files_listed(
     if left_out && !still_there() {
         return None;
     }
-    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files.sort_by(|a, b| in_folder_order(&a.0, &b.0));
     Some(files)
 }
 
 /// A look at a followed folder: the media playlist following it, the folder, and the files in
 /// it (`None` when it couldn't be read).
 pub type Listing = (Uuid, PathBuf, Option<Vec<(PathBuf, SystemTime)>>);
+
+/// The files of the `bin` in a followed folder that couldn't be read (its drive has gone): none of them
+/// can be had until it is back.
+pub fn away(listings: &[Listing], bin: &[(Uuid, PathBuf)]) -> Vec<PathBuf> {
+    let folders: Vec<&Path> =
+        listings.iter().filter(|(.., files)| files.is_none()).map(|(_, folder, _)| folder.as_path()).collect();
+    let in_one = |path: &Path| path.parent().is_some_and(|folder| folders.contains(&folder));
+    bin.iter().map(|(_, path)| path).filter(|path| in_one(path)).cloned().collect()
+}
 
 /// What a look at the followed folders asks for.
 #[derive(Debug, Default, PartialEq)]
@@ -705,6 +719,8 @@ pub struct FolderNotes {
     pub coming: HashMap<Uuid, (PathBuf, SystemTime)>,
     /// Those of them this computer hadn't the memory for yet, which the operator was told.
     pub short: HashSet<Uuid>,
+    /// What the operator is told of the pictures that couldn't be read ([`FolderNotes::left_out`]).
+    pub told: Option<String>,
 }
 
 impl FolderNotes {
@@ -712,6 +728,25 @@ impl FolderNotes {
     /// memory for yet may never come: nothing is held up for it.)
     pub fn brings_soon(&self, playlist: &Playlist) -> bool {
         self.coming.iter().any(|(id, (path, _))| !self.short.contains(id) && playlist.has(path))
+    }
+
+    /// The pictures in followed folders that couldn't be read, by name, once none is still being read:
+    /// they aren't in the bin, where they would be marked. One changed a moment ago may still be being
+    /// copied, and isn't among them yet. (A video that can't be played goes in, marked.)
+    pub fn left_out(&self, playlists: &[Playlist], now: SystemTime) -> Vec<String> {
+        if !self.coming.is_empty() || self.refused.is_empty() {
+            return Vec::new();
+        }
+        let quiet = |changed: &SystemTime| now.duration_since(*changed).is_ok_and(|ago| ago >= SHORT_LOOK_EVERY);
+        let left_out: std::collections::BTreeSet<&PathBuf> = playlists
+            .iter()
+            .filter(|playlist| playlist.folder.is_some())
+            .flat_map(|playlist| &playlist.files)
+            .filter(|path| !is_video(path) && self.refused.get(*path).is_some_and(quiet))
+            .collect();
+        let mut left_out: Vec<&PathBuf> = left_out.into_iter().collect();
+        left_out.sort_by(|a, b| in_folder_order(a, b));
+        left_out.into_iter().map(|path| shown_name(path)).collect()
     }
 
     /// Works out what a look at the followed folders changes. `bin` is the media bin's items,
@@ -1161,6 +1196,20 @@ pub fn unread_with_songs_told(names: &[String]) -> String {
     )
 }
 
+/// The notice for the pictures of followed folders that can't be read here, by their names. Nothing for
+/// none.
+pub fn followed_unread_told(names: &[String]) -> Option<String> {
+    (!names.is_empty()).then(|| {
+        crate::i18n::tn(
+            "notices.media.followed_unread",
+            names.len() as u64,
+            "{n} picture in a folder a media playlist follows can't be opened on this computer, so it isn't shown: {list}. Save it as a JPEG or PNG to show it.",
+            "{n} pictures in folders media playlists follow can't be opened on this computer, so they aren't shown: {list}. Save them as JPEG or PNG to show them.",
+            &[("list", &crate::pro_media::named(names))],
+        )
+    })
+}
+
 /// The media playlists' files with one file's path changed to where it is now (an item located):
 /// each playlist that names the old path names the new one instead, once, in the same place.
 pub fn relocated_in_playlists(playlists: &mut [Playlist], old: &Path, new: &Path) -> bool {
@@ -1272,6 +1321,7 @@ pub const SHORT_LOOK_EVERY: Duration = Duration::from_secs(10);
 /// is `wanted`.
 #[track_caller]
 pub fn read_for_screens(path: &Path, wanted: &Wanted) -> Result<Picture, Unread> {
+    crate::bin_pictures::slow_for_a_test("SOFTPRESENTER_SLOW_FULL_PICTURES", path);
     read_picture(path, screen_side(), true, wanted)
 }
 
@@ -2485,6 +2535,33 @@ mod tests {
         assert!(!notes.brings_soon(&playlist), "refused for now");
     }
 
+    /// The pictures of a followed folder this computer can't read are named, those only a folder that is
+    /// followed lists, once they have had time to be copied whole.
+    #[test]
+    fn a_followed_folders_pictures_that_cant_be_read_are_named_once_they_are_whole() {
+        let folder = PathBuf::from("/hall");
+        let file = |name: &str| folder.join(name);
+        let mut hall = Playlist::new("Hall".to_owned());
+        hall.folder = Some(folder.clone());
+        hall.files = ["IMG_2.heic", "IMG_10.heic", "Good.png", "New.heic", "Film.mp4"].map(file).to_vec();
+        let mut by_hand = Playlist::new("Before".to_owned());
+        by_hand.files = vec![PathBuf::from("/before/Old.heic")];
+        let mut notes = FolderNotes::default();
+        for path in [file("IMG_10.heic"), file("IMG_2.heic"), file("Film.mp4"), by_hand.files[0].clone()] {
+            notes.refused.insert(path, at(1));
+        }
+        notes.refused.insert(file("New.heic"), at(60));
+        let lists = [hall.clone(), by_hand, hall];
+        assert_eq!(notes.left_out(&lists, at(61)), ["IMG_2.heic", "IMG_10.heic"]);
+        assert_eq!(notes.left_out(&lists, at(90)), ["IMG_2.heic", "IMG_10.heic", "New.heic"]);
+        let told = followed_unread_told(&notes.left_out(&lists, at(61))).unwrap();
+        assert!(told.starts_with("2 pictures") && told.contains("IMG_2.heic, IMG_10.heic"), "{told}");
+        assert_eq!(followed_unread_told(&[]), None);
+        // While others are still being read, nothing is said yet.
+        notes.coming.insert(Uuid::new_v4(), (file("Good.png"), at(1)));
+        assert!(notes.left_out(&lists, at(90)).is_empty());
+    }
+
     #[test]
     fn a_folder_that_cant_be_read_changes_nothing() {
         let notices = Uuid::new_v4();
@@ -2503,6 +2580,11 @@ mod tests {
         assert!(notes.seen.contains_key(&folder.join("a.png")));
         // A real folder that can't be read is told from an empty one.
         assert!(folder_files(&folder).is_none());
+        // Its files in the bin are away with it, and no others.
+        let bin = [folder.join("Hall.jpg"), PathBuf::from("/elsewhere/Sea.jpg")].map(|path| (Uuid::new_v4(), path));
+        let look = |files| [(Uuid::new_v4(), folder.clone(), files)];
+        assert_eq!(away(&look(None), &bin), [folder.join("Hall.jpg")]);
+        assert!(away(&look(Some(Vec::new())), &bin).is_empty(), "emptied is not away");
     }
 
     /// A share that drops while its folder is read: the files not read are not gone from it.
@@ -2535,7 +2617,7 @@ mod tests {
     fn a_folder_lists_its_pictures_and_videos_by_name_without_hidden_ones() {
         let dir = crate::test_folder::folder().join(format!("softpresenter-folder-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for name in ["b.mp4", "a.png", ".downloading.mp4", "notes.txt"] {
+        for name in ["b10.mp4", "b2.mp4", "a.png", ".downloading.mp4", "notes.txt"] {
             std::fs::write(dir.join(name), b"x").unwrap();
         }
         let names: Vec<String> = folder_files(&dir)
@@ -2543,7 +2625,7 @@ mod tests {
             .into_iter()
             .map(|(path, _)| path.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, ["a.png", "b.mp4"]);
+        assert_eq!(names, ["a.png", "b2.mp4", "b10.mp4"]);
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(folder_files(&dir), Some(Vec::new()), "an empty folder is not one that can't be read");

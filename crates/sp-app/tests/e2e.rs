@@ -6671,6 +6671,160 @@ fn a_video_that_cant_play_in_a_followed_folder_is_told_of() {
     copy.quit().assert_clean(&run);
 }
 
+/// A picture this computer can't read, in a folder a media playlist follows, is named in a notice, which
+/// goes once the picture is taken out: it used to be left out with a line in the log alone.
+#[test]
+fn a_picture_that_cant_be_read_in_a_followed_folder_is_told_of() {
+    let Some(run) = Run::new("a_picture_that_cant_be_read_in_a_followed_folder_is_told_of") else { return };
+    let folder = run.file("Hall");
+    std::fs::create_dir_all(&folder).expect("the folder");
+    write_png(&folder.join("Blue.png"), [30, 90, 200]);
+    let broken = folder.join("Broken.jpg");
+    std::fs::write(&broken, "no picture at all").expect("a file that is no picture");
+    let copy = run.start(&[]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "follow", "Loop", &folder.to_string_lossy()]);
+    let told = || notices_said(&copy).iter().any(|text| text.contains("isn't shown: Broken.jpg"));
+    wait_until(&run, "the notice", Duration::from_secs(60), told);
+    std::fs::remove_file(&broken).expect("the picture taken out");
+    wait_until(&run, "the notice to go", Duration::from_secs(60), || !told());
+    copy.quit().assert_clean(&run);
+}
+
+/// The drive a followed folder is on goes while its pictures go round on both layers: the picture up on each
+/// stays, one notice says so, and once the drive is back they go round again and the notice is gone.
+#[test]
+fn a_followed_folders_drive_that_goes_leaves_its_picture_up_until_it_is_back() {
+    let Some(run) = Run::new("a_followed_folders_drive_that_goes_leaves_its_picture_up_until_it_is_back") else {
+        return;
+    };
+    let (folder, away) = (run.file("Hall"), run.file("Unplugged"));
+    std::fs::create_dir_all(&folder).expect("the folder");
+    for (file, colour) in [("Red.png", [200, 40, 30]), ("Green.png", [30, 160, 60]), ("Blue.png", [30, 90, 200])] {
+        write_png(&folder.join(file), colour);
+    }
+    let copy = run.start(&[]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "seconds", "Loop", "2"]);
+    copy.ok(&["media-playlist", "follow", "Loop", &folder.to_string_lossy()]);
+    wait_until(&run, "the folder's pictures", Duration::from_secs(40), || {
+        let bin = copy.ok(&["media"]).data.to_string();
+        ["Red.png", "Green.png", "Blue.png"].iter().all(|file| bin.contains(file))
+    });
+    copy.ok(&["announce", "media-playlist", "Loop"]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    let up = || {
+        let status = copy.status();
+        [status["announcements"].to_string(), status["media"].to_string()]
+    };
+    let goes_round = || {
+        for layer in 0..2 {
+            let first = up()[layer].clone();
+            wait_until(&run, "the next picture", Duration::from_secs(40), || up()[layer] != first);
+        }
+    };
+    goes_round();
+    let told = || notices_said(&copy).iter().filter(|text| text.contains("in the media bin")).count();
+    assert_eq!(told(), 0, "{:?}", notices_said(&copy));
+    std::fs::rename(&folder, &away).expect("the drive goes");
+    wait_until(&run, "the notice", Duration::from_secs(40), || {
+        notices_said(&copy).iter().any(|text| text.starts_with("3 pictures or videos in the media bin"))
+    });
+    let held = up();
+    assert!(held.iter().all(|up| up.contains(".png")), "{held:?}{}", run.context());
+    // Longer than each picture's time, and than an emptied folder's last picture is kept.
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_secs(10) {
+        assert_eq!(up(), held, "the picture stays{}", run.context());
+        assert_eq!(told(), 1, "{:?}", notices_said(&copy));
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    std::fs::rename(&away, &folder).expect("the drive is back");
+    wait_until(&run, "the notice to go", Duration::from_secs(40), || told() == 0);
+    goes_round();
+    copy.quit().assert_clean(&run);
+}
+
+/// A picture larger than the media bin's small copies (960 pixels).
+fn write_large_png(path: &Path, rgb: [u8; 3]) {
+    let picture = image::RgbImage::from_pixel(1600, 900, image::Rgb(rgb));
+    picture.save_with_format(path, image::ImageFormat::Png).expect("the picture");
+}
+
+/// A run with a media playlist, Loop, of three large pictures a second each: Blue, Slow and Green.
+fn run_with_a_slow_picture_in_a_loop(name: &str) -> Option<Run> {
+    let run = Run::new(name)?;
+    let files = [("Blue.png", [30, 90, 200]), ("Slow.png", [200, 40, 30]), ("Green.png", [30, 160, 60])];
+    let copy = run.start(&[]);
+    for (file, colour) in files {
+        write_large_png(&run.file(file), colour);
+        copy.ok(&["media", "add", &run.file(file).to_string_lossy()]);
+    }
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "Blue.png", "Slow.png", "Green.png", "to", "Loop"]);
+    copy.ok(&["media-playlist", "seconds", "Loop", "1"]);
+    copy.quit().assert_clean(&run);
+    Some(run)
+}
+
+/// A media playlist doesn't stand still for a picture whose file has stopped answering: after the most a
+/// video's first picture is waited for, its small copy goes up, and then the items after it, on each layer.
+#[test]
+fn a_round_goes_on_past_a_picture_whose_file_stops_answering() {
+    let Some(run) = run_with_a_slow_picture_in_a_loop("a_round_goes_on_past_a_picture_whose_file_stops_answering")
+    else {
+        return;
+    };
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_FULL_PICTURES", "600000:Slow"), ("SOFTPRESENTER_VIDEO_WAIT", "1000")]);
+    copy.ok(&["announce", "media-playlist", "Loop"]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    for layer in ["media", "announcements"] {
+        for file in ["Slow.png", "Green.png", "Blue.png", "Slow.png", "Green.png"] {
+            wait_until(&run, &format!("{file} on the layer {layer}"), Duration::from_secs(40), || {
+                copy.status()[layer].to_string().contains(file)
+            });
+        }
+    }
+    let log = run.log();
+    assert_eq!(log.matches("Slow.png hasn't been read after 1s: its small copy goes up").count(), 2, "{log}");
+    let notices = notices_said(&copy);
+    assert!(!notices.iter().any(|text| text.contains("Slow.png")), "{notices:?}");
+    copy.quit().assert_clean(&run);
+}
+
+/// The same for one with no small copy either: it is passed over, on each layer, and named once.
+#[test]
+fn a_round_passes_over_a_picture_of_which_there_is_nothing_to_show() {
+    let Some(run) =
+        run_with_a_slow_picture_in_a_loop("a_round_passes_over_a_picture_of_which_there_is_nothing_to_show")
+    else {
+        return;
+    };
+    let copy = run.start(&[
+        ("SOFTPRESENTER_SLOW_PICTURES", "600000:Slow"),
+        ("SOFTPRESENTER_SLOW_FULL_PICTURES", "600000:Slow"),
+        ("SOFTPRESENTER_VIDEO_WAIT", "1000"),
+    ]);
+    copy.ok(&["announce", "media-playlist", "Loop"]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    let up = |layer: &str| {
+        let up = copy.status()[layer].to_string();
+        assert!(!up.contains("Slow.png"), "{layer}: {up}{}", run.context());
+        up
+    };
+    for layer in ["media", "announcements"] {
+        for file in ["Green.png", "Blue.png", "Green.png"] {
+            wait_until(&run, &format!("{file} on the layer {layer}"), Duration::from_secs(40), || {
+                up(layer).contains(file)
+            });
+        }
+    }
+    let told = notices_said(&copy);
+    let slow = told.iter().filter(|text| text.starts_with("Slow.png: ") && text.contains("goes on to its next item"));
+    assert_eq!(slow.count(), 1, "{told:?}");
+    copy.quit().assert_clean(&run);
+}
+
 /// A file of a followed folder that is away for a moment, or whose tile is deleted while the folder still
 /// has it, is back in the media playlist it was also put in by hand, with its own time there. So is one
 /// that was added to the bin by hand too.
@@ -17576,6 +17730,119 @@ fn a_jpeg_copied_in_two_halves_is_read_again() {
 fn a_png_copied_in_two_halves_is_read_again() {
     let Some(run) = Run::new("a_png_copied_in_two_halves_is_read_again") else { return };
     a_picture_copied_in_two_halves_is_read_again(&run, "Harbour.png");
+}
+
+/// The first screen's picture, which SOFTPRESENTER_CAPTURE_OUTPUT saves so many seconds after the screens
+/// first drew; none, said as skipped, if that was before now, when what is to be seen has just happened.
+fn picture_of_the_screen(run: &Run, name: &str, on_screen: &Path) -> Option<image::RgbImage> {
+    // (Time for the screens to go over to it.)
+    std::thread::sleep(Duration::from_secs(2));
+    let taken_too_soon = on_screen.exists();
+    wait_until(run, "the picture of the screen", Duration::from_secs(60), || on_screen.exists());
+    std::thread::sleep(Duration::from_millis(300));
+    if taken_too_soon {
+        say_skipped(name, "this computer was too slow for the screen's picture to be taken at the right moment");
+        return None;
+    }
+    Some(image::open(on_screen).expect("the picture of the screen").to_rgb8())
+}
+
+/// A picture `wide` pixels wide put on a layer (`put`) while half of its file is there is whole on the
+/// screens once all of it is, with nobody touching it.
+fn a_half_copied_picture_is_whole_on_the_screens(name: &str, wide: u32, put: &[&str]) {
+    let Some(run) = Run::new(name) else { return };
+    let picture = run.file("Harbour.jpg");
+    // Red all over, and uneven enough that half of the file is half of the picture.
+    let colours = |x: u32, y: u32| image::Rgb([220, ((x * 7 + y * 3) % 60) as u8, ((x * y) % 60) as u8]);
+    image::RgbImage::from_fn(wide, wide * 9 / 16, colours).save(&picture).expect("the picture");
+    let whole = std::fs::read(&picture).expect("the picture");
+    std::fs::write(&picture, &whole[..whole.len() / 2]).expect("half of it");
+    let on_screen = run.file("on-screen.png");
+    // Testing aid: SOFTPRESENTER_CAPTURE_OUTPUT saves the first screen's picture 25 s after the screens
+    // first drew.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_CAPTURE_OUTPUT", &on_screen.to_string_lossy()),
+        ("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER", "25"),
+    ]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    copy.ok(put);
+    wait_until(&run, "it on the layer", Duration::from_secs(20), || {
+        let status = copy.status();
+        format!("{}{}", status["media"], status["announcements"]).contains("Harbour.jpg")
+    });
+    // (Time for the screens to have read what there is of it.)
+    std::thread::sleep(Duration::from_secs(1));
+    std::fs::write(&picture, &whole).expect("all of it");
+    wait_for_log(&run, 0, "changed after it was read: it is read again", Duration::from_secs(20));
+    if let Some(screen) = picture_of_the_screen(&run, name, &on_screen) {
+        let at = |eighth: u32| *screen.get_pixel(screen.width() / 2, screen.height() * eighth / 8);
+        for eighth in [1, 4, 7] {
+            let [red, green, _] = at(eighth).0;
+            assert!(red > 170 && green < 110, "red at {eighth}/8 down: {:?}{}", at(eighth), run.context());
+        }
+    }
+    copy.quit().assert_clean(&run);
+}
+
+#[test]
+fn a_small_picture_shown_half_copied_is_whole_on_the_media_layer() {
+    let name = "a_small_picture_shown_half_copied_is_whole_on_the_media_layer";
+    a_half_copied_picture_is_whole_on_the_screens(name, 640, &["media", "show", "Harbour.jpg"]);
+}
+
+#[test]
+fn a_large_picture_shown_half_copied_is_whole_on_the_media_layer() {
+    let name = "a_large_picture_shown_half_copied_is_whole_on_the_media_layer";
+    a_half_copied_picture_is_whole_on_the_screens(name, 1600, &["media", "show", "Harbour.jpg"]);
+}
+
+#[test]
+fn a_small_picture_shown_half_copied_is_whole_on_the_announcements_layer() {
+    let name = "a_small_picture_shown_half_copied_is_whole_on_the_announcements_layer";
+    a_half_copied_picture_is_whole_on_the_screens(name, 640, &["announce", "media", "Harbour.jpg"]);
+}
+
+#[test]
+fn a_large_picture_shown_half_copied_is_whole_on_the_announcements_layer() {
+    let name = "a_large_picture_shown_half_copied_is_whole_on_the_announcements_layer";
+    a_half_copied_picture_is_whole_on_the_screens(name, 1600, &["announce", "media", "Harbour.jpg"]);
+}
+
+/// A picture larger than its small copy, put on the Announcements layer when its drive has gone, before the
+/// screens have read it: they show the small copy, not the grey box with a cross of a file they can't read.
+#[test]
+fn a_large_picture_announced_when_its_drive_has_gone_is_shown_and_not_a_cross() {
+    let name = "a_large_picture_announced_when_its_drive_has_gone_is_shown_and_not_a_cross";
+    let Some(run) = Run::new(name) else { return };
+    let (drive, away) = (run.file("Stick"), run.file("Unplugged"));
+    std::fs::create_dir_all(&drive).expect("the drive");
+    write_large_png(&drive.join("Red.png"), [200, 40, 30]);
+    let on_screen = run.file("on-screen.png");
+    // Testing aid: SOFTPRESENTER_CAPTURE_OUTPUT saves the first screen's picture 15 s after the screens
+    // first drew.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_CAPTURE_OUTPUT", &on_screen.to_string_lossy()),
+        ("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER", "15"),
+    ]);
+    copy.ok(&["media", "add", &drive.join("Red.png").to_string_lossy()]);
+    // (Time for the media bin to have its small copy.)
+    std::thread::sleep(Duration::from_secs(2));
+    std::fs::rename(&drive, &away).expect("the drive goes");
+    copy.ok(&["announce", "media", "Red.png"]);
+    if let Some(screen) = picture_of_the_screen(&run, name, &on_screen) {
+        // The box's cross goes through its middle and its corners.
+        for (across, down) in [(8, 8), (4, 4), (8, 4), (12, 12), (2, 14), (14, 2)] {
+            let [red, green, blue] = screen.get_pixel(screen.width() * across / 16, screen.height() * down / 16).0;
+            assert!(
+                red > 150 && green < 90 && blue < 90,
+                "{:?} at {across}, {down}{}",
+                [red, green, blue],
+                run.context()
+            );
+        }
+    }
+    assert!(copy.status()["announcements"].to_string().contains("Red.png"), "it is still up{}", run.context());
+    copy.quit().assert_clean(&run);
 }
 
 /// Several pictures of the bin whose files are cut short are told of at a start in one notice, though one

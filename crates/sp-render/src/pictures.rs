@@ -421,13 +421,13 @@ fn queue_for_window(kept: &mut Kept, file: &str, small: bool) -> bool {
 
 /// The picture a file names: read the first time it is asked for, then kept. A file that
 /// can't be read is remembered as missing, so it is not tried again on every frame. On the
-/// screens' thread, one not kept yet is read meanwhile (see [`draw_kept_only`]), and
-/// its small copy, if kept, stands in for it.
+/// screens' thread, one not kept yet is read meanwhile (see [`draw_kept_only`]). The small copy, if
+/// kept, stands in for one not read yet, and for one that can't be read (its drive has gone).
 pub(crate) fn picture(file: &str) -> Option<Picture> {
     let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
     if let Ok(mut kept) = timed_lock(kept) {
         if let Some(found) = kept.get(file) {
-            return found;
+            return found.or_else(|| kept.get(&small_name(file)).flatten());
         }
         // Nothing on disk has a value picture's name, which can hold an address from outside:
         // it is never read as a file, only handed over again with the next drawing.
@@ -589,6 +589,55 @@ pub fn forget_picture(file: &str) {
         kept.reading.remove(&small);
         kept.reading.remove(&window_full_name(file));
     }
+}
+
+/// Whether a file's full-size picture is kept, ready to be drawn. `Some(false)` for one that couldn't
+/// be read, `None` for one not read yet.
+pub fn picture_kept(file: &str) -> Option<bool> {
+    let kept = timed_lock(KEPT.get()?).ok()?;
+    kept.pictures.get(file).map(|(picture, _)| picture.is_some())
+}
+
+/// Forgets that a file couldn't be read, so it is read again when it is next asked for. One that was
+/// read stays.
+pub fn forget_unread(file: &str) {
+    if let Some(Ok(mut kept)) = KEPT.get().map(timed_lock) {
+        for name in [file.to_owned(), small_name(file)] {
+            if kept.pictures.get(&name).is_some_and(|(picture, _)| picture.is_none()) {
+                kept.remove(&name);
+            }
+        }
+    }
+}
+
+/// Hands over a smaller copy of a file's picture, to be drawn until the file has been read, and if it
+/// can't be. One made from the file before stays.
+pub fn stand_in(file: &str, picture: &Picture) {
+    let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
+    if let Ok(mut kept) = timed_lock(kept) {
+        let small = small_name(file);
+        if kept.pictures.get(&small).is_none_or(|(copy, _)| copy.is_none()) {
+            kept.insert(&small, Some(picture.clone()));
+        }
+    }
+}
+
+/// A file that was read has changed: what is kept of it is let go, and a reading of it under way is not
+/// kept when it comes. `small`, made from the file as it is now, is drawn until it has been read again.
+/// Nothing for a file nobody has drawn, or one a video's picture is shown in place of.
+pub fn read_anew(file: &str, small: &Picture) {
+    let Some(Ok(mut kept)) = KEPT.get().map(timed_lock) else { return };
+    let copy = small_name(file);
+    let known =
+        [file, &copy].into_iter().any(|name| kept.pictures.contains_key(name) || kept.reading.contains_key(name));
+    if !known || kept.live.contains(file) {
+        return;
+    }
+    kept.remove(file);
+    for pending in [file, &copy, &window_full_name(file)] {
+        kept.reading.remove(pending);
+    }
+    kept.insert(&copy, Some(small.clone()));
 }
 
 /// A number for a painting on the processor that draws pictures: the copies made ready for it and for
@@ -986,6 +1035,66 @@ mod tests {
         assert_eq!(picture_at("wide-live", 300.0).unwrap().width(), 1280, "a video's frame is never a stale copy");
         forget_picture("wide-live");
         assert!(picture_at("missing", 300.0).is_none());
+    }
+
+    /// A picture whose drive has gone since is drawn from its small copy, never as the grey box with a
+    /// cross of a file that can't be read; and it is read again once it is there.
+    #[test]
+    fn a_file_that_has_gone_is_drawn_from_its_small_copy() {
+        set_picture_loader(wide_picture);
+        const FILE: &str = "on a drive that has gone";
+        assert_eq!(picture_kept(FILE), None);
+        assert!(picture_at(FILE, 1920.0).is_none());
+        assert_eq!(picture_kept(FILE), Some(false), "it couldn't be read");
+        stand_in(FILE, &square(4).unwrap());
+        assert_eq!(picture_at(FILE, 1920.0).map(|drawn| drawn.width()), Some(4));
+        assert_eq!(picture_kept(FILE), Some(false));
+        forget_unread(FILE);
+        assert_eq!(picture_kept(FILE), None, "to be read again");
+        assert_eq!(picture_at(FILE, 300.0).map(|drawn| drawn.width()), Some(4), "its copy stays meanwhile");
+        // One that was read isn't forgotten.
+        assert_eq!(picture_at("wide-on-a-drive", 1920.0).map(|drawn| drawn.width()), Some(1280));
+        forget_unread("wide-on-a-drive");
+        assert_eq!(picture_kept("wide-on-a-drive"), Some(true));
+    }
+
+    /// A picture whose file has changed since it was read (it was still being copied) is drawn from the
+    /// small copy handed over with that, and read again; what a reading begun before gives isn't kept.
+    #[test]
+    fn a_file_that_has_changed_is_read_anew() {
+        let _screen = SCREEN_TEST.lock().unwrap();
+        let within = Duration::from_secs(5);
+        const FILE: &str = "wide-half-copied";
+        set_picture_loader(wide_picture);
+        let new = square(4).unwrap();
+        read_anew("wide-never-drawn", &new);
+        assert_eq!(picture_kept("wide-never-drawn"), None);
+        let width = || picture_at(FILE, 1920.0).map(|drawn| drawn.width());
+        assert_eq!(width(), Some(1280));
+        assert_eq!(picture_at(FILE, 300.0).map(|drawn| drawn.width()), Some(SMALL_SIDE));
+        read_anew(FILE, &new);
+        assert_eq!(picture_kept(FILE), None, "to be read again");
+        assert_eq!(picture_at(FILE, 300.0).map(|drawn| drawn.width()), Some(4), "the new copy meanwhile");
+
+        // One being read as it changes: that reading isn't kept, and another is asked for.
+        let slide = sp_model::Slide::new(vec![sp_model::Object::image(FILE.to_owned(), "Half".to_owned(), 16, 9)]);
+        let (reading, finish) = hold_read(FILE);
+        read_ahead(&slide);
+        reading.recv_timeout(within).expect("it is being read");
+        read_anew(FILE, &new);
+        assert!(!coming(FILE), "what is being read isn't waited for");
+        let (again, finish_again) = hold_read(FILE);
+        read_ahead(&slide);
+        finish.send(()).unwrap();
+        again.recv_timeout(within).expect("it is read once more");
+        assert_eq!(picture_kept(FILE), None, "the reading begun before isn't kept");
+        finish_again.send(()).unwrap();
+        let began = Instant::now();
+        while picture_kept(FILE).is_none() {
+            assert!(began.elapsed() < within, "never read again");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(width(), Some(1280));
     }
 
     static ASKED: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
