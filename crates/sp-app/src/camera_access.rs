@@ -21,6 +21,7 @@ use sp_capture::{Access, Problem, State};
 
 use crate::control::Reply;
 use crate::i18n::{t, tf};
+use crate::ndi_in::{NdiView, Why, is_capture};
 use crate::notices::Action;
 use crate::on_screen::OnScreen;
 use crate::outside::Waiting;
@@ -231,6 +232,21 @@ impl Help {
     /// Refused: a sentence, and mostly a key, stand in the window and the notices.
     pub(crate) fn blocked(&self) -> bool {
         self.access.blocked()
+    }
+
+    /// Says it of the cameras' tiles too (`media`: what they show), though nothing opens a camera
+    /// that isn't shown, so its own receiver can't.
+    pub(crate) fn mark<'a>(&self, view: &mut NdiView, media: impl Iterator<Item = &'a str>) {
+        let why = match self.access {
+            Access::Refused => Why::Refused,
+            Access::Restricted => Why::Restricted,
+            _ => return,
+        };
+        for source in media.filter(|source| is_capture(source)) {
+            if view.why(source).is_none() {
+                view.troubled.push((source.to_owned(), why));
+            }
+        }
     }
 
     /// Whether the answer is worth another look when the window comes to the front.
@@ -465,7 +481,7 @@ impl crate::App {
     /// A person chose `source` for a tile: a camera's permission is asked for now, if it never
     /// was, and they are told if it is refused.
     pub(crate) fn camera_chosen(&mut self, source: &str) {
-        if !crate::ndi_in::is_capture(source) {
+        if !is_capture(source) {
             return;
         }
         if let Some(running) = self.running.as_mut() {
@@ -477,7 +493,7 @@ impl crate::App {
     /// A reply about `source` just chosen for a tile, saying how the permission stands if it is a
     /// camera.
     pub(crate) fn with_camera_access(&self, reply: Reply, source: &str) -> Reply {
-        match self.running.as_ref().filter(|_| crate::ndi_in::is_capture(source)) {
+        match self.running.as_ref().filter(|_| is_capture(source)) {
             Some(running) => say_in(reply, &running.home_state.camera),
             None => reply,
         }
@@ -728,6 +744,19 @@ mod tests {
             help.can_restart = false;
             assert_eq!(help.says().unwrap().1, [Act::Settings]);
         });
+    }
+
+    /// A camera's tile says it with nothing opening the camera; one taken out says that instead.
+    #[test]
+    fn a_tile_of_a_camera_nothing_opens_says_it_too() {
+        let (desk, far) =
+            (sp_model::capture_source("usb", "Desk", "0x1"), sp_model::capture_source("usb", "Far", "0x2"));
+        let mut view = NdiView { devices: vec![desk.clone()], devices_looked: true, ..NdiView::default() };
+        let media = [desk.as_str(), far.as_str(), "STREAM-PC (Camera 1)"];
+        Help::default().mark(&mut view, media.into_iter());
+        assert_eq!(view.why(&desk), None);
+        Help::refused().mark(&mut view, media.into_iter());
+        assert_eq!(media.map(|source| view.why(source)), [Some(Why::Refused), Some(Why::NotConnected), None]);
     }
 
     /// Someone who isn't at the computer is told to do it there, and offered no answer.

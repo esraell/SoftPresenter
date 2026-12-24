@@ -6763,6 +6763,10 @@ impl App {
         );
         let mut view = view;
         view.list_devices_as_kept(self.show.media().iter().filter_map(MediaItem::ndi_source));
+        running.home_state.camera.mark(&mut view, self.show.media().iter().filter_map(MediaItem::ndi_source));
+        if view.troubled != running.home_state.ndi.troubled {
+            running.home_window.request_redraw();
+        }
         view.getting_ready = view.not_installed() && running.home_state.ndi_download.getting_ready();
         if view.finder_failure != running.home_state.ndi.finder_failure
             && let Some(reason) = &view.finder_failure
