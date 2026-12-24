@@ -457,7 +457,7 @@ fn follow_rows(mixer: &Connection) -> Reply {
     )
 }
 
-/// Refuses a name that means another strip in a command: a number, a strip's own word (`ch3`,
+/// Refuses a name that means something else in a command: a word of `mixer follow`, a number, a strip's own word (`ch3`,
 /// `main`, `fxin1`), which always win over a name given ([`strip_of`], [`fader_of`]), or the name
 /// another strip has.
 fn not_taken(mixer: &Connection, strip: Strip, name: &str) -> Result<(), String> {
@@ -465,6 +465,11 @@ fn not_taken(mixer: &Connection, strip: Strip, name: &str) -> Result<(), String>
     if unit || name.parse::<u32>().is_ok() || Strip::parse(name).is_some() {
         return Err(format!(
             "{name} can't be a name: in a command it always means the mixer's own {name}, not the strip it was given to. Use a word, such as Pastor."
+        ));
+    }
+    if ["mute", "unmute", "open", "close"].iter().any(|word| name.eq_ignore_ascii_case(word)) {
+        return Err(format!(
+            "{name} can't be a name: it is a word of the camera rows' own. Use another, such as Pastor."
         ));
     }
     match mixer.settings.names.iter().find(|(other, kept)| **other != strip && kept.eq_ignore_ascii_case(name)) {
@@ -478,24 +483,24 @@ fn not_taken(mixer: &Connection, strip: Strip, name: &str) -> Result<(), String>
 }
 
 /// A strip by its key (`ch1`), by an input's number alone (`1` is `ch1`: what a paired device
-/// sends), or by the name it was given.
+/// sends), or by the name it was given. A name two strips have (files kept before [`not_taken`]
+/// may hold one) is refused: it doesn't say which.
 fn strip_of(mixer: &Connection, word: &str) -> Result<Strip, String> {
     let numbered = || word.trim().parse::<u8>().ok().filter(|n| (1..=99).contains(n)).map(Strip::Input);
-    Strip::parse(word)
-        .or_else(numbered)
-        .or_else(|| {
-            mixer
-                .settings
-                .names
-                .iter()
-                .find(|(_, name)| name.eq_ignore_ascii_case(word.trim()))
-                .map(|(strip, _)| *strip)
-        })
-        .ok_or_else(|| {
-            format!(
-                "No such channel: {word}. Use 1–16 or ch1–ch16, st1, usb, bt, fx1–fx4, main, out1–out6, mg1–mg4 or dca1–dca4."
-            )
-        })
+    if let Some(strip) = Strip::parse(word).or_else(numbered) {
+        return Ok(strip);
+    }
+    let mut named = mixer.settings.names.iter().filter(|(_, name)| name.eq_ignore_ascii_case(word.trim()));
+    match (named.next(), named.next()) {
+        (Some((strip, _)), None) => Ok(*strip),
+        (Some((first, _)), Some((second, _))) => {
+            let (first, second) = (first.key(), second.key());
+            Err(format!("{first} and {second} are both called {word}. Say which: {first} or {second}."))
+        }
+        (None, _) => Err(format!(
+            "No such channel: {word}. Use 1–16 or ch1–ch16, st1, usb, bt, fx1–fx4, main, out1–out6, mg1–mg4 or dca1–dca4."
+        )),
+    }
 }
 
 /// A level by its strip, named as for a mute ([`strip_of`]), and where a channel's goes; an effect
