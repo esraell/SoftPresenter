@@ -118,11 +118,29 @@ pub(crate) fn being_read() -> Reply {
     )
 }
 
-/// The same, with what the command's own `reply` told beside its words.
-pub(crate) fn still_read(reply: Reply) -> Reply {
+/// The same, with what the command's own `reply` told beside its words; and with its words too,
+/// where it did more ([`does_more`]).
+pub(crate) fn still_read(reply: Reply, more: bool) -> Reply {
     let mut said = being_read();
+    if more {
+        return beside(reply, &said.text, "being_read");
+    }
     carry(&mut said, reply, &[]);
     said
+}
+
+/// Whether a command does more than show one picture, so that it is done though the picture isn't
+/// shown: a macro has its other steps, a media playlist goes on to its next.
+pub(crate) fn does_more(args: &[String]) -> bool {
+    crate::commands::resolve::resolve(args)
+        .is_some_and(|parsed| matches!(parsed.spec.id, "macro.run" | "media-playlist.play"))
+}
+
+/// The reply of a command that did more, with what became of its picture after its own words.
+fn beside(mut reply: Reply, picture: &str, media: &str) -> Reply {
+    reply.text = format!("{}\n{picture}", reply.text);
+    reply.put("media", serde_json::json!(media));
+    reply
 }
 
 /// Puts in a late reply what the command's `first` one told and it doesn't (`data.changed`): but
@@ -153,6 +171,29 @@ fn told(mut reply: Reply, state: Option<serde_json::Value>) -> Reply {
     reply
 }
 
+/// The reply to a command that showed a picture still being read, once it is known what became of
+/// it: a `problem` if it couldn't be read. A command that did `more` is done all the same.
+fn picture_reply(
+    reply: Reply,
+    problem: Option<String>,
+    waited: Waited,
+    more: bool,
+    state: Option<serde_json::Value>,
+) -> Reply {
+    const LET_GO: &str =
+        "The picture isn't shown: before it had been read, something else was asked for or the media was cleared.";
+    let reply = match (problem, waited) {
+        (Some(problem), _) if more => beside(reply, &problem, "not_read"),
+        (Some(problem), _) => return Reply::failed(problem),
+        (None, Waited::Read) => reply,
+        (None, Waited::TooLong) => still_read(reply, more),
+        (None, Waited::LetGo) if more => beside(reply, LET_GO, "not_shown"),
+        // (Nothing of what the command's own reply told: it isn't so any more.)
+        (None, Waited::LetGo) => Reply::with(LET_GO, serde_json::json!({"media": "not_shown"})),
+    };
+    told(reply, state)
+}
+
 impl crate::App {
     /// Holds the reply to `media add` until its pictures have been read: what `first`, the reply
     /// as it would be now, told beside its words is told then. `stated`: with the state then.
@@ -179,29 +220,19 @@ impl crate::App {
     }
 
     /// Holds the reply to a command that shows a picture still being read, until it is known
-    /// whether it could be: `reply` if it was. `stated`: with the state then.
+    /// whether it could be. `more`: the command did more than that ([`does_more`]). `stated`: with
+    /// the state then.
     pub(crate) fn hold_picture_reply(
         &mut self,
         id: Uuid,
         reply: Reply,
+        more: bool,
         stated: bool,
         send: impl FnOnce(Reply) + 'static,
     ) {
         let send = move |refused: Refusals, waited, state| {
-            send(match (refused.into_iter().next(), waited) {
-                (Some((_, problem)), _) => Reply::failed(problem),
-                (None, Waited::Read) => told(reply, state),
-                (None, Waited::TooLong) => told(still_read(reply), state),
-                // (Nothing of what the command's own reply told: it isn't so any more.)
-                (None, Waited::LetGo) => told(
-                    Reply::with(
-                        "The picture isn't shown: before it had been read, something else was asked for or the media \
-                         was cleared.",
-                        serde_json::json!({"media": "not_shown"}),
-                    ),
-                    state,
-                ),
-            });
+            let problem = refused.into_iter().next().map(|(_, problem)| problem);
+            send(picture_reply(reply, problem, waited, more, state));
         };
         let until = Instant::now() + COMMAND_WAITS;
         let (waiting, shows, send) = (vec![id], Some(id), Box::new(send));
@@ -238,6 +269,33 @@ impl crate::App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A macro is done though its picture can't be read, was let go for another or is still being
+    /// read: its reply keeps what it told, so that nobody runs it again, and says so of the
+    /// picture. A command that only shows the picture did nothing then.
+    #[test]
+    fn a_command_that_did_more_than_show_a_picture_is_done_without_it() {
+        let args = |typed: &str| typed.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        assert!(does_more(&args("macro run Opening")) && does_more(&args("media-playlist play Loop")));
+        assert!(!does_more(&args("media show 2")) && !does_more(&args("playlist go 1")));
+        let first = || Reply::with("Ran the macro Opening.", serde_json::json!({"did_nothing": [1], "changed": [2]}));
+        let damaged = || Some("Bad.png: the file is damaged.".to_owned());
+        let state = || Some(serde_json::json!(3));
+        for (problem, waited, word) in [
+            (damaged(), Waited::Read, "not_read"),
+            (None, Waited::LetGo, "not_shown"),
+            (None, Waited::TooLong, "being_read"),
+        ] {
+            let done = picture_reply(first(), problem.clone(), waited, true, state());
+            assert!(done.ok && done.text.starts_with("Ran the macro Opening.\n"), "{word}: {}", done.text);
+            assert_eq!(done.text.lines().count(), 2, "{word}: {}", done.text);
+            assert_eq!(done.data, serde_json::json!({"did_nothing": [1], "changed": [2], "media": word, "state": 3}));
+            let alone = picture_reply(first(), problem, waited, false, state());
+            assert!(!alone.text.contains("Ran the macro") && alone.ok == (word != "not_read"), "{word}");
+        }
+        let whole = picture_reply(first(), None, Waited::Read, true, None);
+        assert_eq!((whole.text.as_str(), &whole.data["media"]), ("Ran the macro Opening.", &serde_json::Value::Null));
+    }
 
     /// Some added and some not: each file not added says why, and a file whose picture couldn't
     /// be read isn't among those added.

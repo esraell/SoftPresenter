@@ -17480,6 +17480,44 @@ fn a_picture_asked_for_that_cant_be_read_leaves_the_screens_as_they_were() {
     copy.quit().assert_clean(&run);
 }
 
+/// A macro whose picture can't be read has done its other steps, and a media playlist whose first
+/// picture can't goes on to the next: both are answered as done, saying which picture wasn't shown,
+/// so that no script runs them again.
+#[test]
+fn a_macro_or_media_playlist_is_done_though_its_picture_cant_be_read() {
+    let Some(run) = Run::new("a_macro_or_media_playlist_is_done_though_its_picture_cant_be_read") else { return };
+    write_png(&run.file("Blue.png"), [30, 90, 200]);
+    let slow = ["Slow 1.png", "Slow 2.png"];
+    for name in slow {
+        let broken = [&b"\x89PNG\r\n\x1a\n"[..], &[7u8; 4096]].concat();
+        std::fs::write(run.file(name), broken).expect("a broken picture");
+    }
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "3000:Slow")]);
+    copy.ok(&["media", "add", &run.file("Blue.png").to_string_lossy()]);
+    copy.ok(&["message", "new", "Welcome", "Hello"]);
+    std::thread::scope(|scope| {
+        adding(scope, &run, &slow[..1]);
+        copy.ok(&["macro", "new", "Opening"]);
+        copy.ok(&["macro", "add", "Opening", "media", slow[0]]);
+        copy.ok(&["macro", "add", "Opening", "show", "message", "Welcome"]);
+        let done = copy.ok(&["macro", "run", "Opening"]);
+        assert!(done.text.starts_with("Ran the macro Opening."), "{}{}", done.text, run.context());
+        assert!(done.text.contains("Slow 1.png: could not be opened"), "{}{}", done.text, run.context());
+        assert_eq!(done.data["media"], "not_read");
+        assert!(!copy.status()["message"].is_null(), "the message is up{}", run.context());
+    });
+    std::thread::scope(|scope| {
+        copy.ok(&["media-playlist", "new", "Loop"]);
+        adding(scope, &run, &slow[1..]);
+        copy.ok(&["media-playlist", "add", slow[1], "Blue.png", "to", "Loop"]);
+        let done = copy.ok(&["media-playlist", "play", "Loop"]);
+        assert!(done.text.starts_with("Playing the media playlist Loop."), "{}{}", done.text, run.context());
+        assert!(done.text.contains("Slow 2.png: could not be opened"), "{}{}", done.text, run.context());
+        copy.wait_for("the playlist to go on", Duration::from_secs(20), |status| status["media"] == "Blue.png");
+    });
+    copy.quit().assert_clean(&run);
+}
+
 /// A picture put in a playlist while it is being read, and that can't be, is taken out of it. The items
 /// after it move up a place, and what is on the screens, what is opened and where Next goes stay the
 /// same items: here the second of two copies of a song, which only its place tells from the first.

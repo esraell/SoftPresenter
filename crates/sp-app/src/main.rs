@@ -9096,11 +9096,12 @@ impl App {
         let mut picture = self.picture_reply_due.take().filter(|_| reply.ok);
         // A page isn't kept waiting: its next command (Next) comes after this reply.
         if from.is_some() && picture.take().is_some() {
-            reply = control::adding::still_read(reply);
+            reply = control::adding::still_read(reply, control::adding::does_more(args));
         }
         if let Some(picture) = picture {
+            let more = control::adding::does_more(args);
             let (args, from) = (args.to_vec(), from.map(str::to_owned));
-            self.hold_picture_reply(picture, reply, stated, move |reply: control::Reply| {
+            self.hold_picture_reply(picture, reply, more, stated, move |reply: control::Reply| {
                 log_command(&args, from.as_deref(), reply.ok);
                 send(reply);
             });
