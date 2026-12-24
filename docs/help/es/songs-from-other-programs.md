@@ -16,4 +16,4 @@ SoftPresenter puede importar canciones de EasyWorship, OpenLP, Quelea y SoftProj
 
 Pulsa **Deshacer importación** en **Buscar canciones en este ordenador**. Funciona también después de reiniciar. Las canciones que hayas cambiado desde entonces, o que estén en uso, se quedan, y el informe las nombra.
 
-También puedes importar un archivo o una carpeta que conozcas con la tecla **Importar archivos** de la parte de arriba de la columna izquierda (**Archivo › Importar…** en un Mac). Su aviso tiene **Deshacer** hasta que cambies otra cosa.
+También puedes importar un archivo o una carpeta que conozcas con la tecla **Importar archivos** de la parte de arriba de la columna izquierda (**Archivo › Importar…** en un Mac). Su aviso tiene **Deshacer** hasta que cambies otra cosa, pero no si entraron más de 30 canciones a la vez en una lista.

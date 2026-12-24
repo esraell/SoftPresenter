@@ -1,6 +1,6 @@
 # Volver atrás después de una actualización
 
-Antes de cada actualización, SoftPresenter copia tus canciones, listas, temas, ajustes y la configuración de tus pantallas. Las imágenes, los vídeos y las Biblias no se copian. Se guardan las tres últimas de estas copias.
+Antes de cada actualización, SoftPresenter copia tus canciones, listas, temas, ajustes y la configuración de tus pantallas. Las imágenes, los vídeos y las Biblias no se copian. Se guardan las tres últimas de estas copias. Si instalas tú una versión nueva, la copia se hace cuando esa versión se abre por primera vez.
 
 Hay dos maneras de volver atrás. En las dos, SoftPresenter se cierra y se abre de nuevo, así que quita antes lo que haya en las pantallas.
 
@@ -23,4 +23,4 @@ No se puede volver más atrás de la versión 1.0.1. En Linux, con el paquete in
 
 Lo que hiciste desde esa copia no se pierde. SoftPresenter copia primero todo tal como está ahora, y esa copia también queda en la lista.
 
-**Si no se puede hacer la copia antes de una actualización,** la actualización espera y no cambia nada. **Ajustes › Acerca de** dice por qué. Si el disco está lleno, libera espacio y pulsa **Reintentar**. **Actualizar de todos modos** actualiza sin copia.
+**Si no se puede hacer la copia cuando SoftPresenter se actualiza por sí mismo,** la actualización espera y no cambia nada. **Ajustes › Acerca de** dice por qué. Si el disco está lleno, libera espacio y pulsa **Reintentar**. **Actualizar de todos modos** actualiza sin copia.
