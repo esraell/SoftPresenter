@@ -3704,9 +3704,10 @@ fn a_window_that_is_not_shown_does_not_hold_up_sp() {
     assert!(said.len() <= 1, "each drawing that waited was said in the log: {said:?}{}", run.context());
 }
 
-/// How the operator's window's pictures are asked for in these tests: as Windows and Linux do
-/// unasked, on a Mac too, which otherwise waits for them.
-const PICTURES_ASKED: &[&str] = if cfg!(target_os = "macos") { &["brief"] } else { &[""] };
+/// How the operator's window's pictures are asked for in these tests: as each system does
+/// unasked (a Mac on a thread of the window's own, Windows and Linux briefly on the window's
+/// thread), and on a Mac the others' way too.
+const PICTURES_ASKED: &[&str] = if cfg!(target_os = "macos") { &["", "brief"] } else { &[""] };
 
 /// A window resized while its pictures come late is still drawn, at its size, afterwards. Every
 /// picture of the operator's window comes 150 ms late (SOFTPRESENTER_WINDOW_PICTURE_LATE)
@@ -3764,10 +3765,12 @@ fn resized_while_late(name: &str, run: &Run, how: &str) {
     ));
     let quitted = copy.quit();
     assert!(resized_at.is_some(), "the window was resized there and back twice within two minutes{}", run.context());
-    // Not asserted on a Mac: Metal's own wait for a picture (up to a second, for a window that is
-    // covered, as a quiet copy's comes to be) can't be cut short, and is not the 150 ms played here.
+    // Not asserted on a Mac that asks on the window's thread: Metal's own wait for a picture (up
+    // to a second, for a window that is covered, as a quiet copy's comes to be) can't be cut
+    // short, and is not the 150 ms played here. Asked for on a thread of the window's own, as a
+    // Mac does unasked, that wait is the other thread's.
     assert!(
-        cfg!(target_os = "macos") || (slow <= 3 && asked >= 20 * slow),
+        (cfg!(target_os = "macos") && how == "brief") || (slow <= 3 && asked >= 20 * slow),
         "{slow} of {asked} answers waited 300 ms or more while the window was resized (the slowest {longest:?}){}",
         run.context()
     );

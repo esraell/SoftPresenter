@@ -218,8 +218,8 @@ impl NextPicture {
 
 impl<S: Send + Sync + 'static, P: Send + 'static> NextPicture<S, P> {
     /// Starts the window's thread, which gets each picture asked for with `ask`; `came` as for
-    /// [`NextPicture::new`].
-    fn asking(
+    /// [`NextPicture::new`]. A Mac's operator's window asks this way too (`surface_setup`).
+    pub(crate) fn asking(
         surface: Arc<S>,
         ask: impl Fn(&S) -> P + Send + Sync + 'static,
         came: impl Fn() + Send + 'static,
@@ -252,6 +252,14 @@ impl<S: Send + Sync + 'static, P: Send + 'static> NextPicture<S, P> {
         if matches!(self.asker.how, How::Briefly(_)) {
             (self.asker.asked, self.asker.since) = (false, None);
         }
+    }
+
+    /// True when each picture is asked for on a thread of the window's own: one not come in
+    /// time is then still on its way there, with the surface in that thread's hands, and nothing
+    /// else may be asked of the surface until it has come. False too where that thread could
+    /// not be started, and whoever takes a picture asks for it themselves.
+    pub(crate) fn on_a_thread(&self) -> bool {
+        self.asker.thread.is_some()
     }
 
     /// The surface the window is drawn on.

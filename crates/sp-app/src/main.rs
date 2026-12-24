@@ -1105,6 +1105,9 @@ impl ShowHistory {
 enum AppEvent {
     Menu(String),
     LivePreview,
+    /// The operator's window's next picture, which a drawing stopped waiting for, has come on
+    /// the window's own thread (`surface_setup`): the window is drawn.
+    WindowPicture,
     /// The background check of the interfaces NDI could use has finished.
     NdiNetwork,
     /// The look at whether the cameras may be used has its answer (`camera_access`).
@@ -1194,6 +1197,7 @@ impl AppEvent {
         match self {
             AppEvent::Menu(_) => "Menu",
             AppEvent::LivePreview => "LivePreview",
+            AppEvent::WindowPicture => "WindowPicture",
             AppEvent::NdiNetwork => "NdiNetwork",
             AppEvent::CameraLooked => "CameraLooked",
             AppEvent::Control(_) => "Control",
@@ -3587,8 +3591,8 @@ fn says_window_in_use(event: &WindowEvent) -> bool {
 
 /// A window drawn with the interface toolkit, and what is needed to draw one frame in it.
 struct UiTarget<'a> {
-    /// The window's surface, and its next picture, asked for on a thread of the window's own
-    /// (see `surface_setup`).
+    /// The window's surface, and its next picture, asked for as its system has it: on a Mac on
+    /// a thread of the window's own (see `surface_setup`).
     next: &'a mut surface_setup::WindowPictures,
     /// How the surface is set up. A frame is drawn only while it is set up at the size the
     /// frame is made for (see `surface_setup`).
@@ -3638,25 +3642,34 @@ fn paint_ui(
     // Nor is a surface asked that kept this thread waiting for its last picture, until it is
     // due again: the window isn't being shown (see `surface_setup`).
     let ask = offscreen.is_none() && set_up.drawable() && set_up.may_ask(Instant::now());
-    // On Windows and Linux the window's next picture is waited for a short while at most
+    // The window's next picture is waited for a short while at most
     // (`surface_setup::Pictures::take`): whatever keeps it, the keys, `sp`, the phone remote and
     // the screens' next slide don't wait behind it. One that hasn't come is looked for at each
-    // later drawing without waiting, and by this thread between its other work
-    // (`Pictures::look_again`), and the window is drawn again when it comes.
+    // later drawing without waiting, and the window is drawn again when it comes: on a Mac its
+    // own thread says so (`AppEvent::WindowPicture`), elsewhere this thread looks between its
+    // other work (`Pictures::look_again`).
     let next = ask.then(|| {
         slow_drawing_testing_aid(true);
         match pictures.take(Instant::now()) {
-            Next::Came((next, took)) => {
+            Next::Came(came) => {
+                let picture = surface_setup::is_picture(&came);
+                let (next, took) = came;
                 let timed_out = matches!(next, Some(wgpu::CurrentSurfaceTexture::Timeout));
                 surface_setup::asked(set_up, timed_out, took, Instant::now());
                 // Longer than a drawing waits, and not this thread's wait any more: said, so
-                // the log still tells how long the window stood still.
-                if let Some(late) = pictures.was_late(Instant::now()).filter(|_| !timed_out) {
+                // the log still tells how long the window stood still. (Only of a picture: a
+                // window that is covered was given none.)
+                if let Some(late) = pictures.was_late(Instant::now()).filter(|_| picture) {
                     surface_setup::came_late(late, Instant::now());
                 }
                 Some(next)
             }
-            Next::NotYet => None,
+            Next::NotYet => {
+                if let Some(late) = pictures.still_late(Instant::now()) {
+                    applog::event("window", &surface_setup::still_late_words(late));
+                }
+                None
+            }
         }
     });
     lap(&mut times.acquire);
@@ -5057,8 +5070,15 @@ impl App {
                     surface_setup::set_up(&gpu.device, &surface, config)
                 });
                 // The window's pictures are asked for through this from here on (see
-                // `surface_setup`).
-                let next = surface_setup::window_pictures(surface);
+                // `surface_setup`): on a Mac on a thread of the window's own, which has the
+                // window drawn when a picture a drawing stopped waiting for has come.
+                let came = self.waker.clone().map(|waker| {
+                    let came: Box<dyn Fn() + Send> = Box::new(move || {
+                        let _ = waker.send_event(AppEvent::WindowPicture);
+                    });
+                    came
+                });
+                let next = surface_setup::window_pictures(surface, came);
                 start_steps::mark("window's surface configured");
                 let egui_state = egui_winit::State::new(
                     egui_ctx.clone(),
@@ -16590,21 +16610,24 @@ impl App {
             let size = (size.width, size.height);
             if !*home_resize_held_back || settled {
                 let configuring = Instant::now();
-                // Not yet its turn after a failure: kept, and looked at again at the next drawing.
-                if !home_set_up.behind(size) || home_set_up.due(size, configuring) {
-                    let mut let_go = None;
-                    home_set_up.follow(size, configuring, |config| {
-                        // A picture that came late, or is still to come, is of the set-up before:
-                        // let go here, just before the set-up that makes that safe, as the
-                        // screens' thread does.
-                        let_go = home_next
-                            .let_go()
-                            .map(|(next, took)| (matches!(next, Some(wgpu::CurrentSurfaceTexture::Timeout)), took));
-                        surface_setup::set_up(&gpu.device, home_next.surface(), config)
-                    });
-                    if let Some((timed_out, took)) = let_go {
+                // A picture that came late is of the set-up before: let go just before the
+                // set-up that makes that safe, as the screens' thread does, and what it was is
+                // kept for the log.
+                let gone = |came: surface_setup::WindowPicture| {
+                    let picture = surface_setup::is_picture(&came);
+                    (matches!(came.0, Some(wgpu::CurrentSurfaceTexture::Timeout)), picture, came.1)
+                };
+                let followed = home_next.follow(home_set_up, size, configuring, gone, |surface, config| {
+                    surface_setup::set_up(&gpu.device, surface, config)
+                });
+                // Otherwise it is not yet its turn after a failure, or (on a Mac) a picture is
+                // still on its way on the window's own thread, which has the surface until it
+                // comes: the new size is kept, and looked at again at the next drawing. The
+                // picture's coming asks for that drawing.
+                if let surface_setup::Followed::Done(let_go) = followed {
+                    if let Some((timed_out, picture, took)) = let_go {
                         surface_setup::asked(home_set_up, timed_out, took, configuring);
-                        if let Some(late) = home_next.was_late(configuring).filter(|_| !timed_out) {
+                        if let Some(late) = home_next.was_late(configuring).filter(|_| picture) {
                             surface_setup::came_late(late, configuring);
                         }
                     }
@@ -16830,7 +16853,8 @@ impl App {
         }
         // A surface still to be set up (a set-up lost, or a picture it refused) has the window
         // drawn again when its next try is due, never sooner than a frame from now.
-        if let Some(at) = home_set_up.next_try(window_size, Instant::now()) {
+        // (Not while a picture is on its way on the window's own thread: it asks for the drawing.)
+        if let Some(at) = home_next.next_try(home_set_up, window_size, Instant::now()) {
             repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Settling);
         }
         // A surface left alone because the window isn't being shown has the window drawn again
@@ -19890,6 +19914,12 @@ impl App {
                 return;
             }
             AppEvent::LivePreview => String::new(),
+            AppEvent::WindowPicture => {
+                if let Some(running) = &self.running {
+                    running.home_window.request_redraw_for(|| repaints::Why::LatePicture);
+                }
+                return;
+            }
             AppEvent::NdiNetwork | AppEvent::CameraLooked => return,
             AppEvent::DeckDone => {
                 self.handle_decks();

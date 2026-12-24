@@ -42,6 +42,8 @@ pub enum Why {
     Call(&'static str, u32),
     /// A new picture in the Program preview, drawn by the screens' thread.
     LivePreview,
+    /// The window's next picture, which a drawing stopped waiting for, has come.
+    LatePicture,
     /// Something the window was told that the toolkit draws the window again for, by the name of
     /// the event (`CursorMoved`, `KeyboardInput`…).
     Told(String),
@@ -97,6 +99,7 @@ impl Why {
         match self {
             Why::Call(file, line) => format!("{}:{line}", short_place(file)),
             Why::LivePreview => "a new Program preview picture".to_owned(),
+            Why::LatePicture => "the window's late picture, come".to_owned(),
             Why::Told(event) => format!("told {event}"),
             Why::Timer(timer) => timer.words().to_owned(),
             Why::Toolkit(place) if place.is_empty() => "the toolkit's second drawing".to_owned(),
