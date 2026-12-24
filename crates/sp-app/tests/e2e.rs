@@ -23007,9 +23007,10 @@ fn a_rename_or_a_move_at_a_room_box_leaves_the_mains_picture() {
         &["media", "input", "rename", "Pulpit", "to", "Lectern"],
         &["playlist", "rename", "Own List", "to", "Own Evening"],
         &["playlist", "rename", "Own Evening", "to", "Own List"],
-        // The item on the screens goes from the first place to the second, and back.
-        &["playlist", "move", "2", "to", "1", "in", "Own List"],
-        &["playlist", "move", "2", "to", "1", "in", "Own List"],
+        // The item on the screens goes from the first place to the second, and back (each item by
+        // its name: an assistant may not give a number alone).
+        &["playlist", "move", "Sample song", "to", "1", "in", "Own List"],
+        &["playlist", "move", "Own Hymn", "to", "1", "in", "Own List"],
     ];
     let mut took = Vec::new();
     let mut leaves_the_picture = |who: &str, args: &[&str], done: &Value| {
