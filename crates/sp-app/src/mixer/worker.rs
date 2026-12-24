@@ -26,7 +26,9 @@
 //! - **After a scene, everything.** A scene brings its own mutes and levels, and the desk isn't
 //!   known to say each of them. So once one is recalled, here or at the desk, every value is asked
 //!   for again, as on connecting but beside the steps, twice ([`Timing::scene`]): the desk may
-//!   still be taking the scene the first time.
+//!   still be taking the scene the first time, so a level is said to be settled
+//!   ([`Heard::Settled`]) only by an answer to the second. A soft key sent is taken for a scene,
+//!   as it may recall one, or move or mute anything, and the desk doesn't say so.
 //! - **The desk's own changes** are passed on as such and never written back: this thread writes
 //!   only the steps it is handed and its own gets. One made while a step is being read back ends
 //!   the read-back: the engineer's change is the desk's value.
@@ -179,9 +181,12 @@ pub enum Heard {
         by: By,
     },
     Scene(u16),
-    /// A scene was sent. After either, no value said before is known to be the desk's, until it
-    /// is said again.
+    /// A scene, or a soft key, was sent. After either, no value said before is known to be the
+    /// desk's, until it is said again.
     SceneSent,
+    /// The level said just before this was asked for the last time after a scene: it is the
+    /// scene's by now, not from before it.
+    Settled(Param),
     /// The desk answered a step's read-back with another value.
     NotTaken(Param),
     /// The desk didn't answer a step's read-back in time.
@@ -193,7 +198,7 @@ pub enum Heard {
 /// How much of what the worker found may wait for the window to read it ([`Told`]) before what
 /// newer news makes old is let go. The window reads it on a timer, so this is reached only by a
 /// desk that says far more than any desk does (flooding the connection, or broken): a CQ knows
-/// about 400 values, and what is kept once room is made is at most two of each.
+/// about 400 values, and what is kept once room is made is at most three of each.
 pub(super) const HEARD_MOST: usize = 4096;
 
 /// What the worker tells the window, kept in the order it was said until the window reads it
@@ -233,12 +238,13 @@ impl Told {
 /// win); of a scene, and of one sent, only the newest; nothing of either said before a snapshot, which holds
 /// every value and the scene; of how the connection stands, only the newest; of a step not
 /// taken or not answered, once for each value; steps dropped are counted together, said last.
-/// What is left is at most two of each value the desk knows, and a few.
+/// What is left is at most three of each value the desk knows, and a few.
 fn make_room(waiting: &mut VecDeque<Heard>) {
     let mut values = HashSet::new();
     let mut desk_changes = HashSet::new();
     let mut not_taken = HashSet::new();
     let mut no_answer = HashSet::new();
+    let mut settled = HashSet::new();
     let (mut status, mut scene, mut scene_sent, mut snapshot) = (false, false, false, false);
     let mut dropped = 0;
     let mut kept = VecDeque::with_capacity(waiting.len());
@@ -252,6 +258,8 @@ fn make_room(waiting: &mut VecDeque<Heard>) {
             }
             Heard::Scene(_) => !snapshot && !std::mem::replace(&mut scene, true),
             Heard::SceneSent => !snapshot && !std::mem::replace(&mut scene_sent, true),
+            // Only since the newest scene: one before it settles nothing any more.
+            Heard::Settled(param) => !snapshot && !scene && !scene_sent && settled.insert(*param),
             Heard::Snapshot(_) => !std::mem::replace(&mut snapshot, true),
             Heard::Status { .. } => !std::mem::replace(&mut status, true),
             Heard::NotTaken(param) => not_taken.insert(*param),
@@ -334,7 +342,8 @@ pub struct Timing {
     /// The waits before a step's read-backs: the first counted from the step, each next one from
     /// the answer before it that differed. None: a step isn't read back.
     pub confirm: &'static [Duration],
-    /// How long after a scene every value is asked for again, each time counted from the scene.
+    /// How long after a scene every value is asked for again, each time counted from the scene. A
+    /// level counts as settled from the last on.
     pub scene: &'static [Duration],
     /// A get sent this often while nothing else is, to find a dead connection.
     pub heartbeat: Option<Duration>,
@@ -383,7 +392,7 @@ pub(super) struct Job {
     pub bytes: Vec<u8>,
     /// The value it leaves, to read back.
     pub check: Option<(Param, u16)>,
-    /// A scene: everything is read again after it.
+    /// A scene, or a soft key, which may recall one: everything is read again after it.
     pub scene: bool,
 }
 
@@ -735,6 +744,13 @@ impl Session<'_> {
         again
     }
 
+    /// After a scene at `now`: when a level is settled by being said, and every level the desk has
+    /// said on this connection.
+    fn settling_after_a_scene(&self, now: Instant) -> (Instant, HashSet<Param>) {
+        let last = self.timing.scene.last().copied().unwrap_or_default();
+        (now + last, self.known.iter().filter(|param| matches!(param, Param::Level(_))).copied().collect())
+    }
+
     /// Sends what it is handed, and passes on what the desk says, until the connection ends.
     fn live(&mut self) -> Ended {
         let confirm = self.timing.confirm;
@@ -746,14 +762,21 @@ impl Session<'_> {
         let mut sent: Vec<(Param, u16, Instant)> = Vec::new();
         // What is asked for again after a scene, and when, the soonest first.
         let mut again: VecDeque<(Instant, Param)> = VecDeque::new();
+        // The levels a scene may still be changing, and from when on what the desk says of one is
+        // the scene's.
+        let (mut settles, mut settling) = (Instant::now(), HashSet::new());
         let mut last_heard = Instant::now();
         let mut last_sent = Instant::now();
         loop {
             let now = Instant::now();
             while again.front().is_some_and(|(at, _)| *at <= now) {
                 let Some((_, param)) = again.pop_front() else { break };
-                // A step being read back is asked for by itself.
+                // A step being read back is asked for by itself; a level not settled yet, again
+                // once that is over.
                 if pending.contains_key(&param) {
+                    if now >= settles && settling.contains(&param) {
+                        again.push_back((now + self.timing.check, param));
+                    }
                     continue;
                 }
                 let Some(get) = self.mixer.get(param) else { continue };
@@ -854,6 +877,7 @@ impl Session<'_> {
                         last_sent = now;
                         if job.scene {
                             again = self.everything_after_a_scene(now);
+                            (settles, settling) = self.settling_after_a_scene(now);
                             not_before_a_scene(&mut asked, &mut pending);
                             self.say(Heard::SceneSent);
                         }
@@ -889,12 +913,15 @@ impl Session<'_> {
                                 Reading::Value { param, raw, value } => (param, raw, value),
                                 Reading::Scene(number) => {
                                     again = self.everything_after_a_scene(now);
+                                    (settles, settling) = self.settling_after_a_scene(now);
                                     not_before_a_scene(&mut asked, &mut pending);
                                     self.say(Heard::Scene(number));
                                     continue;
                                 }
                             };
                             let ask = asked.get_mut(&param).and_then(VecDeque::pop_front);
+                            // As old as the get it answers; said unasked, as it comes.
+                            let as_of = ask.as_ref().map_or(now, |ask| ask.at);
                             let mut not_taken = false;
                             let by = match ask {
                                 // An answer to a get sent before a step on it: maybe from before.
@@ -936,6 +963,9 @@ impl Session<'_> {
                                 }
                             };
                             self.say(Heard::Value { param, raw, value, by });
+                            if as_of >= settles && settling.remove(&param) {
+                                self.say(Heard::Settled(param));
+                            }
                             // Said after the desk's value, so the window has it by then.
                             if not_taken {
                                 self.say(Heard::NotTaken(param));

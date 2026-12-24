@@ -17,6 +17,8 @@
 //! - **Levels have a ceiling** (0 dB unless set), for everyone. A person's step up or down is sent
 //!   as the level it makes, never as the desk's own step: the desk doesn't say those back, so
 //!   where the fader is would no longer be known, nor whether the next step passes the ceiling.
+//!   For a few seconds after a scene or a soft key neither is sent: the level it would count from
+//!   may be the one from before.
 //! - **A rate limit** ([`Limiter`]) keeps a run of steps from flooding the desk.
 
 use std::time::{Duration, Instant};
@@ -87,8 +89,8 @@ pub enum Refused {
     Masters,
     /// A toggle or step whose value hasn't been read.
     NotRead,
-    /// A toggle or step whose value hasn't been read since a scene was recalled, which may have
-    /// changed it.
+    /// A toggle or step whose value may have been changed by a scene, or a soft key, and hasn't
+    /// been read since (a level twice: the first time may be from before it).
     AfterScene,
     /// A mute group's or DCA's toggle.
     NoToggle,
@@ -132,7 +134,7 @@ impl Refused {
                 "Not sent: a rule or macro changes outputs, mute groups and DCAs only with sp mixer allow masters on.".to_owned()
             }
             Refused::NotRead => "Not sent: SoftPresenter hasn't read that value from the mixer, so it can't change it by a step.".to_owned(),
-            Refused::AfterScene => "Not sent: a scene was just recalled, and SoftPresenter is reading the mixer's mutes and levels again. Try again in a few seconds, or say mute or unmute.".to_owned(),
+            Refused::AfterScene => "Not sent: a scene or a soft key may just have changed the mixer, and SoftPresenter is reading its mutes and levels again. Try again in a few seconds, or say mute, unmute or an exact level.".to_owned(),
             Refused::NoToggle => "Not sent: a mute group or DCA can't be toggled; mute or unmute it.".to_owned(),
             Refused::DeskWins { seconds } => {
                 format!("Not sent: it was changed on the mixer a moment ago, and the desk wins for {seconds} s more.")

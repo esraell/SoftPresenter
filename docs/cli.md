@@ -2235,7 +2235,7 @@ for a test on a real desk.
 | `mixer toggle STRIP` | The other way round, for a mute that has been read; sent as an explicit mute or unmute, and answered as they are |
 | `mixer level STRIP [main\|outN\|fxN] DB\|up\|down\|off` | A level, never above the ceiling (0 dB) |
 | `mixer pan STRIP main\|outN left\|right\|centre\|-100..100` | A pan |
-| `mixer softkey N [tap\|press\|release]`, `mixer scene N --yes` | A soft key; a scene recalled (it replaces the desk's gains and mutes, and can't be undone). Every mute and level is read again after it; until then a toggle or a step up is refused, and `mute`, `unmute` and an exact level are sent |
+| `mixer softkey N [tap\|press\|release]`, `mixer scene N --yes` | A soft key; a scene recalled (it replaces the desk's gains and mutes, and can't be undone). Every mute and level is read again after either, twice, over some seven seconds. Until a mute is read a toggle of it is refused, and until a level is read the second time so is a step up or down; `mute`, `unmute` and an exact level are sent |
 | `mixer allow mutes\|levels\|pan\|softkeys\|scenes\|masters on\|off` | What may be sent to the desk at all. Each is off until turned on |
 | `mixer ceiling [DB]` | The highest level ever sent to the desk, whoever asks: read, or set from -89 to 10. 0 dB unless set |
 | `mixer automation on\|off` | Whether rules may mute and unmute by themselves. Kept for the next start on this computer. Off stops them at once |

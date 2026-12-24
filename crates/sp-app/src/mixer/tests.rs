@@ -13,9 +13,9 @@ use super::{
 };
 use crate::mixer::Channel;
 
-/// Quick read-backs: the pretend desk takes a step 40 ms after it hears it.
 /// How soon the pretend desk is asked for everything again after a scene.
-pub(crate) const QUICK_SCENE: &[Duration] = &[Duration::from_millis(100)];
+pub(crate) const QUICK_SCENE: &[Duration] = &[Duration::from_millis(100), Duration::from_millis(300)];
+/// Quick read-backs: the pretend desk takes a step 40 ms after it hears it.
 pub(crate) const QUICK_CONFIRM: &[Duration] =
     &[Duration::from_millis(100), Duration::from_millis(200), Duration::from_millis(400)];
 
@@ -840,6 +840,66 @@ fn after_a_scene_the_mutes_are_read_again() {
         Ok(Action::Mute { strip: ch(1), on: true }),
         "a toggle turns round what the desk has"
     );
+}
+
+/// A desk slow to take a scene answers the first reading with the level from before it: no step
+/// counts from that, as "down" from -3 dB would throw a fader the scene put at -20 up to -4. Once
+/// it was read the second time, steps go again. A soft key may do what a scene does.
+#[test]
+fn no_step_counts_from_a_level_read_before_the_desk_has_taken_a_scene() {
+    // Long enough between the two readings for a slow computer to look in between.
+    const APART: &[Duration] = &[Duration::from_millis(100), Duration::from_secs(2)];
+    let low = super::cq::level_value(-20.0);
+    let brings = vec![((0x40, 0x00), ((low >> 7) as u8, (low & 0x7F) as u8))];
+    for by in [Action::Scene(3), Action::SoftKey { key: 1, press: super::Key::Tap }] {
+        let fake = Fake::start(Mode::Answer);
+        let raw = super::cq::level_value(-3.0);
+        fake.set(0x40, 0x00, (raw >> 7) as u8, (raw & 0x7F) as u8);
+        fake.desk().slow_scenes = true;
+        fake.desk().scenes.insert(2, brings.clone());
+        fake.desk().soft_keys.insert(0x30, brings.clone());
+        let mut mixer = Connection::with(None, Timing { scene: APART, ..quick() });
+        let mut seen = Vec::new();
+        mixer.connect(Some(&fake.typed())).expect("connect");
+        assert!(until(&mut mixer, &mut seen, Connection::holds), "{:?}", mixer.status);
+        (mixer.settings.allow.scenes, mixer.settings.allow.soft_keys) = (true, true);
+        mixer.settings.allow.levels = true;
+        let fader = Fader::of(ch(1));
+        let step = |to| Action::Level { fader, to };
+        let (up, down) = (step(super::LevelTo::Up), step(super::LevelTo::Down));
+        let read = mixer.desk_word(Param::Level(fader)).0;
+        mixer.act(by, Origin::Person).expect("sent");
+        let neither = |mixer: &mut Connection, when: &str| {
+            for step in [up, down] {
+                assert_eq!(mixer.act(step, Origin::Person), Err(Refused::AfterScene), "{by:?}, {when}");
+            }
+        };
+        neither(&mut mixer, "at once");
+        assert!(until(&mut mixer, &mut seen, |mixer| mixer.desk_word(Param::Level(fader)).0 > read), "{by:?}");
+        assert_eq!(mixer.level(fader), Some(-3.0), "{by:?}: read as it was before");
+        neither(&mut mixer, "read once");
+        assert!(until(&mut mixer, &mut seen, |mixer| mixer.settled(fader)), "{by:?}: read again");
+        assert_eq!(mixer.level(fader), Some(-20.0), "{by:?}");
+        assert_eq!(mixer.act(down, Origin::Person), Ok(step(super::LevelTo::Db(-21.0))), "{by:?}");
+        assert!(soon(|| fake.changes().iter().any(|heard| matches!(heard, fake::Heard::Set { .. }))));
+        let sets = fake.changes().iter().filter(|heard| matches!(heard, fake::Heard::Set { .. })).count();
+        assert_eq!(sets, 1, "{by:?}: {:?}", fake.changes());
+    }
+}
+
+/// A level set exactly just after a scene goes, and once it is read back the steps count from it.
+#[test]
+fn an_exact_level_just_after_a_scene_goes_and_steps_follow_once_it_is_read() {
+    let fake = Fake::start(Mode::Answer);
+    let (mut mixer, mut seen) = connected(&fake);
+    (mixer.settings.allow.scenes, mixer.settings.allow.levels) = (true, true);
+    let fader = Fader::of(ch(1));
+    let step = |to| Action::Level { fader, to };
+    mixer.act(Action::Scene(3), Origin::Person).expect("the scene");
+    mixer.act(step(super::LevelTo::Db(-20.0)), Origin::Person).expect("an exact level");
+    assert_eq!(mixer.act(step(super::LevelTo::Down), Origin::Person), Err(Refused::AfterScene));
+    assert!(until(&mut mixer, &mut seen, |mixer| mixer.settled(fader)));
+    assert_eq!(mixer.act(step(super::LevelTo::Down), Origin::Person), Ok(step(super::LevelTo::Db(-21.0))));
 }
 
 #[test]

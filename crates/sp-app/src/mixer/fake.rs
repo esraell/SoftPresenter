@@ -96,6 +96,12 @@ pub struct Desk {
     /// What each scene, by its program number, sets its values to as it is recalled: silently,
     /// as the studio's desk may.
     pub scenes: HashMap<u8, Vec<((u8, u8), (u8, u8))>>,
+    /// What each soft key, by its note, does the same way.
+    pub soft_keys: HashMap<u8, Vec<((u8, u8), (u8, u8))>>,
+    /// Slow to take a scene: each value it brings is answered once more as it was before.
+    pub slow_scenes: bool,
+    /// What a slow scene brings, not taken yet.
+    coming: HashMap<(u8, u8), (u8, u8)>,
     /// Sets heard and not yet taken.
     waiting: Vec<Waiting>,
     /// Answers in the shortest form MIDI allows: running status (no `B0` after the first), and a
@@ -104,6 +110,15 @@ pub struct Desk {
     /// Values whose answers come late, each after its own wait (so they arrive while another
     /// value is being asked for).
     pub late: Vec<((u8, u8), Duration)>,
+}
+
+impl Desk {
+    fn bring(&mut self, values: Vec<((u8, u8), (u8, u8))>) {
+        match self.slow_scenes {
+            true => self.coming.extend(values),
+            false => self.values.extend(values),
+        }
+    }
 }
 
 /// The pretend desk, running on its own thread until dropped.
@@ -132,6 +147,9 @@ impl Fake {
             never_answers: Vec::new(),
             takes: Duration::from_millis(40),
             scenes: HashMap::new(),
+            soft_keys: HashMap::new(),
+            slow_scenes: false,
+            coming: HashMap::new(),
             waiting: Vec::new(),
             compact: false,
             late: Vec::new(),
@@ -289,10 +307,17 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
                         }
                         None => reply.extend(said.nrpn(msb, lsb, coarse, fine, compact)),
                     }
+                    if let Some(value) = desk.coming.remove(&(msb, lsb)) {
+                        desk.values.insert((msb, lsb), value);
+                    }
                 }
                 Heard::Scene { program } => {
                     let brings = desk.scenes.get(&program).cloned().unwrap_or_default();
-                    desk.values.extend(brings);
+                    desk.bring(brings);
+                }
+                Heard::NoteOn { note } => {
+                    let brings = desk.soft_keys.get(&note).cloned().unwrap_or_default();
+                    desk.bring(brings);
                 }
                 _ => {}
             }
