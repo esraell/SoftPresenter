@@ -95,6 +95,12 @@ impl Added {
             [one] => format!("Added {one} to the media bin."),
             many => format!("Added {} to the media bin: {}.", many.len(), many.join(", ")),
         };
+        // The reply doesn't wait for a video, so its size isn't known yet.
+        if added.iter().any(|name| crate::media::is_video(std::path::Path::new(name))) {
+            text.push_str(
+                " A video that is taller than it is wide is shown whole (scaling=fit); any other fills the screen.",
+            );
+        }
         for problem in &problems {
             text.push_str(&format!("\n{problem}"));
         }
@@ -196,6 +202,7 @@ mod tests {
         let reply = added.reply(&[(bad, "Bad.png: too large to open.".to_owned())]).unwrap();
         assert_eq!(reply.data["added"], serde_json::json!(["Clip.mp4", "Good.png"]));
         assert_eq!(reply.data["problems"].as_array().unwrap().len(), 2);
+        assert!(reply.text.contains("taller than it is wide is shown whole"));
         assert!(reply.text.contains("Bad.png: too large to open.") && !reply.text.contains("Bad.png: Bad.png"));
         let mut none = Added::default();
         none.file("Bad.png".to_owned(), Some(bad));

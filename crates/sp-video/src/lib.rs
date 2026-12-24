@@ -601,6 +601,10 @@ impl SystemOpening {
         None
     }
 
+    fn shown_size(&self) -> Option<(u32, u32)> {
+        None
+    }
+
     fn play(&mut self) {
         self.playing = true;
     }
@@ -807,6 +811,10 @@ impl Engine {
     /// Its pictures' width and height, and whether they are H.264; `None` until it is known.
     fn coded(&self) -> Option<(u32, u32, bool)> {
         either!(self, engine => engine.coded())
+    }
+
+    fn shown_size(&self) -> Option<(u32, u32)> {
+        either!(self, engine => engine.shown_size())
     }
 
     /// Whether its file is to be asked how many pictures it has, when few are shown: only the system's
@@ -1164,6 +1172,12 @@ impl Player {
     /// what was there. The system's player is ready once its file has been read.
     pub fn ready(&self) -> bool {
         self.engine.ready()
+    }
+
+    /// The size its pictures are shown in: turned as the file says, their pixels square. Known by the
+    /// time it is [`Player::ready`], unless it can't play; `None` until then. Nothing waits for it.
+    pub fn shown_size(&self) -> Option<(u32, u32)> {
+        self.engine.shown_size()
     }
 
     /// Whether the video has given its first picture, whether or not a screen has taken it. The
@@ -1779,6 +1793,10 @@ mod tests {
 
         pub(super) fn coded(&self) -> Option<(u32, u32, bool)> {
             self.inner.coded()
+        }
+
+        pub(super) fn shown_size(&self) -> Option<(u32, u32)> {
+            self.inner.shown_size()
         }
 
         pub(super) fn play(&mut self) {

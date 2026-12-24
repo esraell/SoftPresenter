@@ -1017,6 +1017,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   first ("This can't be undone."), then deletes what is picked.
 - Pictures and videos dropped on the media strip or chosen with its + go into the media bin. In All Media, click the dashed **Add** tile after the last item (as big as a picture,
   16 by 9) or drop files on it.
+  A new video that is taller than it is wide (one filmed with a phone held upright) is shown whole, with
+  black at its sides, or the backdrop or the theme's colour if there is one; a looping background is no
+  exception. Every other video, and every picture, fills the screen. Scaling in the item's menu changes
+  it, and an item already in the bin keeps the scaling it has.
   Files in the bin are kept between runs and can be shown behind the words. Delete, or Delete…
   on an item's right-click menu, takes it out of the bin after asking (the file stays where it is).
   The bin keeps a small copy of each picture for its thumbnail and the Program preview; the

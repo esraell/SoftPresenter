@@ -75,6 +75,9 @@ pub struct Entry {
     pub path: PathBuf,
     #[serde(default = "filled")]
     pub fit: sp_model::ImageFit,
+    /// A new video whose size wasn't known yet (`MediaItem::fit_by_shape`). Missing from every other.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fit_by_shape: bool,
     #[serde(default = "yes")]
     pub looping: bool,
     #[serde(flatten)]
@@ -685,6 +688,7 @@ impl List {
                     id: item.id,
                     path: item.path.clone(),
                     fit: item.fit,
+                    fit_by_shape: item.fit_by_shape && is_video(&item.path),
                     looping: item.looping,
                     video: item.video,
                     followed: followed.contains(&item.id),
@@ -705,6 +709,7 @@ impl List {
                     id: sp_model::Uuid::new_v4(),
                     path,
                     fit: filled(),
+                    fit_by_shape: false,
                     looping: true,
                     video: Default::default(),
                     followed: false,
@@ -1626,6 +1631,7 @@ mod tests {
             id: sp_model::Uuid::new_v4(),
             path: "/media/Sky.png".into(),
             fit: sp_model::ImageFit::Fill,
+            fit_by_shape: false,
             looping: true,
             video: Default::default(),
             followed: false,
@@ -1746,6 +1752,7 @@ mod tests {
                     id: sp_model::Uuid::new_v4(),
                     path: "/a/sky.png".into(),
                     fit: sp_model::ImageFit::Fit,
+                    fit_by_shape: false,
                     looping: false,
                     video: Default::default(),
                     followed: false,
@@ -1755,6 +1762,7 @@ mod tests {
                     id: sp_model::Uuid::new_v4(),
                     path: "/notices/week.png".into(),
                     fit: sp_model::ImageFit::Fill,
+                    fit_by_shape: false,
                     looping: true,
                     video: Default::default(),
                     followed: true,
@@ -1776,6 +1784,25 @@ mod tests {
         assert!(List::from_json(old_playlist).is_ok_and(|list| !list.playlists[0].sample));
     }
 
+    /// A new video whose size isn't known yet is saved as that, and read back so; one saved without it, by an
+    /// earlier version, has the fit it was saved with, or fills the screen.
+    #[test]
+    fn a_video_whose_size_is_not_known_yet_is_saved_as_that() {
+        let mut show = sp_engine::Show::new(Vec::new());
+        for file in ["New.mp4", "Set.mp4", "Sky.png"] {
+            show.add_media(sp_model::MediaItem::new(file.into(), file.into()));
+        }
+        show.set_media_look(1, Some(sp_model::ImageFit::Fill), true);
+        let list = List::from_bin(show.media(), Vec::new(), &HashSet::new());
+        let text = serde_json::to_string(&list).unwrap();
+        let back = List::from_json(&text).unwrap();
+        assert_eq!(back, list);
+        assert_eq!(back.entries.iter().map(|entry| entry.fit_by_shape).collect::<Vec<_>>(), [true, false, false]);
+        assert_eq!(text.matches("fit_by_shape").count(), 1);
+        let old = List::from_json(r#"{"entries":[{"path":"Old.mp4"}]}"#).unwrap();
+        assert_eq!((old.entries[0].fit, old.entries[0].fit_by_shape), (sp_model::ImageFit::Fill, false));
+    }
+
     #[test]
     fn which_sample_an_item_is_and_which_playlist_is_theirs_are_saved_and_read_back() {
         let mut theirs = Playlist::new("Sample Backgrounds".to_owned());
@@ -1785,6 +1812,7 @@ mod tests {
             id: sp_model::Uuid::new_v4(),
             path: "/media/Chapel.jpg".into(),
             fit: sp_model::ImageFit::Fill,
+            fit_by_shape: false,
             looping: true,
             video: Default::default(),
             followed: false,

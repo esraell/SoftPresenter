@@ -98,6 +98,21 @@ fn smaller_size(asset: &AVAsset) -> Option<(u32, u32)> {
     crate::smaller_than_wide(size.width, size.height, MAX_VIDEO_WIDTH as f64)
 }
 
+/// The size a file's pictures are shown in, turned as the file says (its natural size has their pixels
+/// square already). Reads the file's header, as [`smaller_size`] does, and only on that thread.
+fn shown_size(asset: &AVAsset) -> Option<(u32, u32)> {
+    // SAFETY: reads a static the framework defines.
+    let video = unsafe { AVMediaTypeVideo }?;
+    #[allow(deprecated)]
+    // SAFETY: plain getters on live objects.
+    let track = unsafe { asset.tracksWithMediaType(video).firstObject() }?;
+    // SAFETY: plain getters on a live object.
+    let (size, turn) = unsafe { (track.naturalSize(), track.preferredTransform()) };
+    let width = (turn.a * size.width + turn.c * size.height).abs();
+    let height = (turn.b * size.width + turn.d * size.height).abs();
+    Some((width.round() as u32, height.round() as u32))
+}
+
 /// The width and height of a file's pictures, and whether they are H.264. Reads the file's header,
 /// as [`smaller_size`] does, and only on that thread.
 fn coded(asset: &AVAsset) -> Option<(u32, u32, bool)> {
@@ -350,6 +365,8 @@ pub struct Loaded {
     fps: f64,
     /// Its pictures' size, and whether they are H.264 (see [`coded`]).
     coded: Option<(u32, u32, bool)>,
+    /// See [`shown_size`].
+    pub shown_size: Option<(u32, u32)>,
     /// Its length, once read from the file here, so the main thread never asks the player.
     length: Option<f64>,
     /// Whether it has a sound track (see [`output`]).
@@ -385,8 +402,22 @@ impl Loaded {
         let length = seconds(unsafe { asset.duration() }).filter(|seconds| *seconds > 0.0);
         let name = shown_name(Path::new(text));
         let coded = coded(&asset);
+        let shown_size = shown_size(&asset);
         let took = began.elapsed();
-        Loaded { asset, smaller, zero_copy, fps, coded, length, has_sound, pictures, loses_sound, name, took }
+        Loaded {
+            asset,
+            smaller,
+            zero_copy,
+            fps,
+            coded,
+            shown_size,
+            length,
+            has_sound,
+            pictures,
+            loses_sound,
+            name,
+            took,
+        }
     }
 
     /// What the system can't play of it, for FFmpeg to play the file: its pictures, or its sound.
@@ -523,6 +554,8 @@ pub struct Player {
     pace: Arc<crate::pace::Pace>,
     /// Its pictures' size, and whether they are H.264.
     coded: Option<(u32, u32, bool)>,
+    /// See [`shown_size`].
+    shown_size: Option<(u32, u32)>,
     looping: bool,
     range: Arc<Mutex<crate::PlaybackRange>>,
     /// Its sound, tapped for the screens that send sound, when there are any (see `tap`).
@@ -667,7 +700,8 @@ impl Player {
     /// The error is a sentence for the operator.
     pub fn finish(loaded: Loaded, pace: Arc<crate::pace::Pace>) -> Result<Player, String> {
         let mtm = MainThreadMarker::new().ok_or("Videos can only be opened on the main thread.")?;
-        let Loaded { asset, smaller, zero_copy, fps, coded, length, has_sound, pictures, name, .. } = loaded;
+        let Loaded { asset, smaller, zero_copy, fps, coded, shown_size, length, has_sound, pictures, name, .. } =
+            loaded;
         // SAFETY: a live asset, its tracks loaded; the item is made on the main thread, as it
         // must be. Made from this asset (not the file's address, which would make another), so
         // what is read of its tracks below and by the sound's tap is there already.
@@ -725,6 +759,7 @@ impl Player {
             fps,
             pace,
             coded,
+            shown_size,
             looping: false,
             range: Arc::default(),
             sound,
@@ -770,6 +805,10 @@ impl Player {
     /// Its pictures' width and height, and whether they are H.264.
     pub fn coded(&self) -> Option<(u32, u32, bool)> {
         self.coded
+    }
+
+    pub fn shown_size(&self) -> Option<(u32, u32)> {
+        self.shown_size
     }
 
     /// Plays it: at once without sound, or once its sound's output is seen running (see

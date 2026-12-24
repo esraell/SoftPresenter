@@ -3446,6 +3446,11 @@ impl Player {
         self.told(|told| told.info.map(|info| (info.stored.0, info.stored.1, info.codec == Codec::H264)))
     }
 
+    /// The size its pictures are shown in ([`Info::width`]); `None` until FFmpeg has said.
+    pub fn shown_size(&self) -> Option<(u32, u32)> {
+        self.told(|told| told.info.map(|info| (info.width, info.height)))
+    }
+
     /// True once its first picture has come, or it is known that none will (it has a problem).
     pub fn ready(&self) -> bool {
         self.gave_picture() || self.problem().is_some()
@@ -4010,7 +4015,10 @@ mod tests {
             let still = still(&path, 320, 0.2).expect("a still");
             assert_eq!((still.width, still.height), shown, "{path:?}: the still");
             assert_eq!(ends(&still.rgba, shown, shown.1 > shown.0), colours, "{path:?}: the still");
+            #[cfg(target_os = "macos")]
+            assert_eq!(crate::mac::Loaded::read_now(&path).shown_size, Some(shown), "{path:?}: as the system says");
             let info = probe(&path).expect("a video");
+            assert_eq!((info.width, info.height), shown, "{path:?}: as FFmpeg says");
             let size = fitted(&info, MAX_W, MAX_H);
             assert_eq!(size, shown, "{path:?}");
             let out = Pictures { size, planes: None, on_chip: false }

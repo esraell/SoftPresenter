@@ -491,18 +491,18 @@ impl crate::App {
             &name.iter().map(|w| w.as_str()).collect::<Vec<_>>().join(" "),
         )?;
         let item = self.show.media()[at].clone();
-        let (mut fit, mut looping) = (item.fit, item.looping);
+        let (mut fit, mut looping) = (None, item.looping);
         let video = crate::media::is_video(&item.path);
         for setting in settings {
             let (key, value) = setting.split_once('=').unwrap_or_default();
             match key.to_lowercase().as_str() {
                 "scaling" | "fit" => {
-                    fit = match value.to_lowercase().as_str() {
+                    fit = Some(match value.to_lowercase().as_str() {
                         "fit" => sp_model::ImageFit::Fit,
                         "fill" => sp_model::ImageFit::Fill,
                         "stretch" => sp_model::ImageFit::Stretch,
                         other => return Err(format!("scaling is fit, fill or stretch, not {other}.")),
-                    }
+                    })
                 }
                 "loop" if !video => return Err(format!("{} is a picture: loop is for videos.", item.name)),
                 "loop" => looping = on_off(Some(&value.to_owned()))?,
@@ -514,7 +514,11 @@ impl crate::App {
             self.refresh_output();
         }
         self.save_media_list();
-        let scaling = match fit {
+        let item = &self.show.media()[at];
+        let scaling = match item.fit {
+            _ if video && item.fit_by_shape => {
+                "shown whole if it is taller than it is wide, else filling the screen (its size isn't known yet)"
+            }
             sp_model::ImageFit::Fit => "fitted inside the screen",
             sp_model::ImageFit::Fill => "filling the screen",
             sp_model::ImageFit::Stretch => "stretched to the screen",
