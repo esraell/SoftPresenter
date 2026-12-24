@@ -1431,7 +1431,7 @@ pub(crate) fn timers_on_screen(show: &Show, state: &HomeState) -> HashSet<sp_mod
         return ids;
     }
     // The layers some screen shows.
-    let (mut messages, mut props, mut slides) = (false, false, false);
+    let (mut messages, mut props, mut slides, mut announced) = (false, false, false, false);
     let captions = show.live().is_some_and(|at| Some(at.presentation) == state.voxlive_slot);
     for (screen, (_, shown)) in state.screens.iter().zip(&state.screen_status) {
         if !shown || screen.is_off() {
@@ -1446,11 +1446,18 @@ pub(crate) fn timers_on_screen(show: &Show, state: &HomeState) -> HashSet<sp_mod
                 messages |= screen.look.messages;
                 props |= screen.look.props;
                 slides |= screen.look.slides && (screen.look.voxlive || !captions);
+                announced |= state
+                    .announcement_slide
+                    .as_ref()
+                    .is_some_and(|(_, over_slides)| crate::output::announcements_on(&screen.look, *over_slides));
             }
             _ => {}
         }
     }
     ids.extend(timers_in(show, state, messages, props, slides && !show.words_hidden()));
+    if let Some((slide, _)) = state.announcement_slide.as_ref().filter(|_| announced) {
+        ids.extend(slide.objects.iter().filter_map(|object| linked_timer(object, &state.timers)));
+    }
     ids
 }
 
@@ -14435,6 +14442,19 @@ pub mod tests {
         let gone = HashMap::from([(id, crate::timers::Gone { at: since, kind: state.timers[0].kind })]);
         state.slide_up = Some(crate::timers::SlideUp { slide: slide.id, since, gone });
         assert!(timers_up(&show, &state, None).is_empty());
+        // On the Announcements layer, while a screen shows that: a lobby screen, once a slide has
+        // taken it off the others.
+        state.announcement_slide = Some((std::sync::Arc::new(slide), true));
+        assert_eq!(timers_on_screen(&show, &state), HashSet::from([id]));
+        assert!(drawn(&mut state).0, "and it is in the bar");
+        if let Some((_, over_slides)) = &mut state.announcement_slide {
+            *over_slides = false;
+        }
+        assert!(timers_on_screen(&show, &state).is_empty());
+        state.screens[0].look.slides = false;
+        assert_eq!(timers_on_screen(&show, &state), HashSet::from([id]));
+        state.screens[0].look.announcements = false;
+        assert!(timers_on_screen(&show, &state).is_empty());
     }
 
     #[test]

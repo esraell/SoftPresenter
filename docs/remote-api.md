@@ -1787,10 +1787,10 @@ A countdown to a time of day also has a localised `description` with the target 
 computer's 12- or 24-hour format. `days` are the days of the week it counts by itself on
 (`["sun", "wed"]`, `[]` for none), and `by_itself` is true while it runs only because it is one
 of them. It runs from the start of the day, stops when the day is over, and its time left is worked
-out like that of any countdown to a time of day, but never into the next day: it stands at zero from
-its time. `on_screen` is true while a screen shows the timer; one that is `by_itself` and not
-`on_screen` is best left out where running timers are named, as the app's top bar does. `clear_after_zero` is true for a countdown whose
-message, prop or slide box leaves the screens after it reaches zero.
+out like that of any countdown to a time of day: it stands at zero from its time. `on_screen` is
+true while a screen shows the timer; one that is `by_itself` and not `on_screen` is best left out
+where running timers are named, as the app's top bar does. `clear_after_zero` is true for a
+countdown whose message, prop or slide box leaves the screens after it reaches zero.
 
 **`values`**: the live values set up on the computer, as the `values` field of `sp status
 --json` gives them. The part is the array itself, so a change carrying it is

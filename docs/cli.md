@@ -1041,7 +1041,9 @@ be on the local network.
 `words.txt` (empty while the words are hidden), `next.txt` (the next slide's words, or the next
 song's name when there are none), `message.txt`, `timer-NAME.txt` for each timer (its time as
 the window shows it: what is left of a countdown, else the time counted), `value-NAME.txt` for
-each live value, and `now.json`, the whole set. Each is UTF-8 without a byte-order mark, with LF
+each live value, and `now.json`, the whole set. A countdown that counts by itself on its days of
+the week, while no screen shows it, isn't followed: its file keeps the last time written until a
+screen shows it or something else changes. Each is UTF-8 without a byte-order mark, with LF
 line ends. A file is written only when what it holds changes (a running timer's once a second),
 to a new file beside it that is then renamed over it, so a program reading it never sees half of
 one. A name in a file name keeps its letters, digits, `-` and `_` (anything else becomes `-`, so

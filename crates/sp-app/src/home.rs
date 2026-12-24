@@ -451,6 +451,9 @@ pub struct HomeState {
     /// the media strip, its video's keys under the preview), and what the operator asked of that
     /// video.
     pub announcement_media: Option<crate::announcements::Shown>,
+    /// The slide the Announcements layer shows, and whether the screens that show slides have it
+    /// too (`Announcement::on_slide_screens`).
+    pub announcement_slide: Option<(std::sync::Arc<sp_model::Slide>, bool)>,
     pub announcement_video_request: Option<VideoRequest>,
     /// A song given a transition of its own (or none, to follow the one for all).
     pub song_transition_request: Option<(usize, Option<sp_model::Transition>)>,
@@ -3235,6 +3238,7 @@ impl Default for HomeState {
             announced_last: None,
             announcement_click: None,
             announcement_media: None,
+            announcement_slide: None,
             announcement_video_request: None,
             libraries: Vec::new(),
             library_shown: None,

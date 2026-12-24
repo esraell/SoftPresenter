@@ -206,8 +206,10 @@ pub fn run(ctx: Ctx) {
     let mut now: Option<Arc<Value>> = None;
     let mut due = false;
     let mut retry_at: Option<Instant> = None;
+    // The time the files were last written for.
+    let mut written_ms = 0;
     loop {
-        let running = now.as_deref().is_some_and(timers_running);
+        let running = now.as_deref().is_some_and(|now| timers_running(now, written_ms));
         let until = match retry_at {
             Some(retry) if due => Some(retry),
             _ if running => Some(Instant::now() + TIMER_LOOK),
@@ -232,7 +234,8 @@ pub fn run(ctx: Ctx) {
         if !due && !running {
             continue;
         }
-        match write_changed(&folder, &files_for(current, now_ms()), &mut written) {
+        written_ms = now_ms();
+        match write_changed(&folder, &files_for(current, written_ms), &mut written) {
             Ok(count) => {
                 due = false;
                 retry_at = None;

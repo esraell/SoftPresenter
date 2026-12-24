@@ -367,8 +367,10 @@ pub fn run(ctx: Ctx) {
     let mut last_tick: Option<Instant> = None;
     let mut retry_at: Option<Instant> = None;
     let ticking = ctx.config.takes_key("timers");
+    // The time the timers' times were last sent for.
+    let mut sent_ms = 0;
     loop {
-        let running = ticking && now.as_deref().is_some_and(timers_running);
+        let running = ticking && now.as_deref().is_some_and(|now| timers_running(now, sent_ms));
         let next_tick = running.then(|| last_tick.map_or_else(Instant::now, |last| last + interval));
         let next = if due { Some(Instant::now()) } else { next_tick };
         let until = next.map(|next| retry_at.map_or(next, |retry| retry.max(next)));
@@ -391,12 +393,16 @@ pub fn run(ctx: Ctx) {
         let at = Instant::now();
         let can = retry_at.is_none_or(|retry| at >= retry);
         // As the `now` just taken has them: a timer that has just stopped sends its last times.
-        let running = ticking && now.as_deref().is_some_and(timers_running);
+        let running = ticking && now.as_deref().is_some_and(|now| timers_running(now, sent_ms));
         // A change goes at once; a running timer's times at most `--rate` times a second.
         let tick = running && last_tick.is_none_or(|last| at >= last + interval);
         if can && (due || tick) {
             if let Some(now) = now.as_deref() {
-                let fresh = now_messages(now, &ctx.config, now_ms());
+                let at_ms = now_ms();
+                if tick || !running {
+                    sent_ms = at_ms;
+                }
+                let fresh = now_messages(now, &ctx.config, at_ms);
                 let addresses: HashSet<&str> = fresh.iter().map(|(address, _)| address.as_str()).collect();
                 sent.retain(|address, _| addresses.contains(address.as_str()));
                 for (address, args) in fresh {

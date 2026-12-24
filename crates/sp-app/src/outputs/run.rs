@@ -67,15 +67,18 @@ fn to_time_of_day(timer: &Value, at_ms: u64) -> Option<i64> {
     Some(if over { left } else { left.max(0) })
 }
 
-/// Whether a timer in `now` is running, so its times change without a new `now`. One that counts
-/// because it is its day (`by_itself`) is followed only while a screen shows it (`on_screen`):
-/// nothing is woken for hours for one nobody sees.
-pub fn timers_running(now: &Value) -> bool {
+/// Whether a timer in `now` is running at `at_ms`, so its times change without a new `now`. One that
+/// counts because it is its day (`by_itself`) is followed only while a screen shows it
+/// (`on_screen`), and until it stands at zero (its next day comes with a new `now`): nothing is
+/// woken for hours for one nobody sees, or that stands still. Asked with the time of the last times
+/// sent, so that the zero is sent too.
+pub fn timers_running(now: &Value, at_ms: u64) -> bool {
     now.get("timers").and_then(Value::as_object).is_some_and(|timers| {
         let is = |timer: &Value, key: &str| timer.get(key).and_then(Value::as_bool) == Some(true);
+        let stands = |timer: &Value| !is(timer, "overrun") && to_time_of_day(timer, at_ms) == Some(0);
         timers.values().any(|timer| {
             timer.get("started_at").is_some_and(|at| !at.is_null())
-                && (!is(timer, "by_itself") || is(timer, "on_screen"))
+                && (!is(timer, "by_itself") || (is(timer, "on_screen") && !stands(timer)))
         })
     })
 }
@@ -485,14 +488,14 @@ mod tests {
         );
         let over = json!({"name": "", "started_at": at - 40_000, "counted_ms": 0, "total_ms": 30_000});
         assert_eq!(timer_times(&over, at).left_ms, Some(-10_000), "past the end");
-        assert!(timers_running(&json!({"timers": {"a": stopped, "b": running}})));
-        assert!(!timers_running(&json!({"timers": {"a": stopped}})));
+        assert!(timers_running(&json!({"timers": {"a": stopped, "b": running}}), at));
+        assert!(!timers_running(&json!({"timers": {"a": stopped}}), at));
         let mut weekly = running.clone();
         weekly["by_itself"] = json!(true);
-        assert!(!timers_running(&json!({"timers": {"a": weekly}})), "one that counts because it is its day");
+        assert!(!timers_running(&json!({"timers": {"a": weekly}}), at), "one that counts because it is its day");
         weekly["on_screen"] = json!(true);
-        assert!(timers_running(&json!({"timers": {"a": weekly}})), "a screen shows it");
-        assert!(!timers_running(&json!({"song": "x"})));
+        assert!(timers_running(&json!({"timers": {"a": weekly}}), at), "a screen shows it");
+        assert!(!timers_running(&json!({"song": "x"}), at));
     }
 
     /// What is left until 10:00, an hour behind UTC; not the time since it was started.
@@ -508,6 +511,16 @@ mod tests {
         assert_eq!(timer_times(&timer, at(9, 30)).left_ms, Some(30 * 60_000));
         assert_eq!(timer_times(&timer, at(9, 30)).elapsed_ms, 90 * 60_000);
         assert_eq!(timer_times(&timer, at(10, 5)).left_ms, Some(0));
+        // One that counts by itself is followed to its zero, and on only if it may run over; one
+        // somebody started is followed on, for it counts again after midnight.
+        let followed = |timer: &Value, ms| timers_running(&json!({"timers": {"a": timer}}), ms);
+        let mut weekly = timer.clone();
+        (weekly["by_itself"], weekly["on_screen"]) = (json!(true), json!(true));
+        assert!(followed(&weekly, at(10, 0) - 1));
+        assert!(!followed(&weekly, at(10, 0)) && !followed(&weekly, at(10, 5)));
+        assert!(followed(&timer, at(10, 5)));
+        weekly["overrun"] = json!(true);
+        assert!(followed(&weekly, at(10, 0)) && followed(&weekly, at(10, 5)));
         timer["overrun"] = json!(true);
         assert_eq!(timer_times(&timer, at(10, 5)).left_ms, Some(-5 * 60_000));
         for (key, value) in

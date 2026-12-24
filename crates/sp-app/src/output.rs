@@ -2537,9 +2537,15 @@ pub struct Announcement {
     pub on_slide_screens: bool,
 }
 
+/// Whether a screen with this look shows what the Announcements layer has, which is on the screens
+/// that show slides too, or not (`Announcement::on_slide_screens`).
+pub(crate) fn announcements_on(look: &crate::screens::Look, on_slide_screens: bool) -> bool {
+    look.announcements && (on_slide_screens || !look.slides)
+}
+
 impl Announcement {
     pub(crate) fn shows_on(&self, look: &crate::screens::Look) -> bool {
-        look.announcements && (self.on_slide_screens || !look.slides)
+        announcements_on(look, self.on_slide_screens)
     }
 
     #[cfg(test)]
