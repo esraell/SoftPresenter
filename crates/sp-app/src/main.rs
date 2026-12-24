@@ -7358,6 +7358,7 @@ impl App {
             .filter_map(|playlist| playlist.folder.clone().map(|folder| (playlist.id, folder)))
             .collect();
         if followed.is_empty() {
+            self.say_followed_unread();
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -7457,6 +7458,7 @@ impl App {
             }
         }
         self.note_away(&away);
+        self.say_followed_unread();
         if media_changed {
             self.refresh_output();
         }
@@ -7486,6 +7488,26 @@ impl App {
         if self.bin_started.is_none() {
             self.say_unavailable_media();
         }
+    }
+
+    /// Names the pictures of followed folders that this computer can't read (such as an iPhone's, on
+    /// Windows): one notice, changed as they change and gone once there are none.
+    fn say_followed_unread(&mut self) {
+        let Some(running) = self.running.as_mut() else { return };
+        let names = self.folder_notes.left_out(&running.home_state.media_playlists, std::time::SystemTime::now());
+        // (While others are being read, what was said stands.)
+        let told = media::followed_unread_told(&names);
+        if told == self.folder_notes.told || !self.folder_notes.coming.is_empty() {
+            return;
+        }
+        if let Some(old) = self.folder_notes.told.take() {
+            running.home_state.notices.withdraw(&old);
+        }
+        if let Some(new) = &told {
+            running.home_state.notices.lasting_trouble(new.clone());
+        }
+        self.folder_notes.told = told;
+        running.home_window.request_redraw();
     }
 
     /// Whether a playlist that follows a folder lists a file.

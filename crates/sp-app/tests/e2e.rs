@@ -6666,6 +6666,26 @@ fn a_video_that_cant_play_in_a_followed_folder_is_told_of() {
     copy.quit().assert_clean(&run);
 }
 
+/// A picture this computer can't read, in a folder a media playlist follows, is named in a notice, which
+/// goes once the picture is taken out: it used to be left out with a line in the log alone.
+#[test]
+fn a_picture_that_cant_be_read_in_a_followed_folder_is_told_of() {
+    let Some(run) = Run::new("a_picture_that_cant_be_read_in_a_followed_folder_is_told_of") else { return };
+    let folder = run.file("Hall");
+    std::fs::create_dir_all(&folder).expect("the folder");
+    write_png(&folder.join("Blue.png"), [30, 90, 200]);
+    let broken = folder.join("Broken.jpg");
+    std::fs::write(&broken, "no picture at all").expect("a file that is no picture");
+    let copy = run.start(&[]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "follow", "Loop", &folder.to_string_lossy()]);
+    let told = || notices_said(&copy).iter().any(|text| text.contains("isn't shown: Broken.jpg"));
+    wait_until(&run, "the notice", Duration::from_secs(60), told);
+    std::fs::remove_file(&broken).expect("the picture taken out");
+    wait_until(&run, "the notice to go", Duration::from_secs(60), || !told());
+    copy.quit().assert_clean(&run);
+}
+
 /// The drive a followed folder is on goes while its pictures go round on both layers: the picture up on each
 /// stays, one notice says so, and once the drive is back they go round again and the notice is gone.
 #[test]

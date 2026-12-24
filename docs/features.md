@@ -1573,7 +1573,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   switched off while it hasn't started isn't counted toward a round in which nothing played. A
   build from before this reads the same file and plays every item for 8 seconds. Items are dragged into another order there, with the others
   picked out with them, an ink line showing where they go (dragged out of the strip they still
-  go onto a slide). A playlist that follows a folder keeps the folder's files in name order, so
+  go onto a slide). A playlist that follows a folder keeps the folder's files in name order (IMG_2 before IMG_10), so
   nothing is moved or taken out of it there. The first key of the row over the media shows All Media or one
   media playlist, and makes (New Media Playlist…, shown at once with its name ready to type),
   renames and deletes them. ("Playlist" alone is the running order.)
@@ -1745,7 +1745,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   seconds while the folder is looked at every second, and a new file that comes in that time
   takes over; only if none comes does the layer stop, and a notice says why. A file taken out
   just before its turn is passed over without a notice. A file that can't be
-  read is tried again only once it changes, and a folder that can't be read (a drive not
+  read is tried again only once it changes (pictures this computer can't read, such as an iPhone's HEIC on
+  Windows, are named in one notice with how many they are, which goes once they are put right), and a folder that can't be read (a drive not
   plugged in) leaves the playlist as it was. When its drive goes while its pictures go round, on
   either layer, the picture up stays, for as long as it takes (never a grey box with a cross; a picture
   goes on only once it has been read, as any media playlist's does): the folder's files are marked

@@ -347,6 +347,7 @@
   "notices.media.missing_refused": "{name} no está en este ordenador (en una unidad sin conectar, o se ha movido), así que no se puede mostrar. Buscar… lo encuentra.",
   "notices.media.unreadable_refused": "{name} no se puede leer, así que no se puede mostrar. Buscar… elige otro archivo para él.",
   "notices.media.unavailable": ["{n} imagen o vídeo de la mediateca no está en este ordenador o no se puede leer. Sigue en la mediateca, marcado, con Buscar… para encontrarlo.", "{n} imágenes o vídeos de la mediateca no están en este ordenador o no se pueden leer. Siguen en la mediateca, marcados, con Buscar… para encontrarlos."],
+  "notices.media.followed_unread": ["{n} imagen de una carpeta que sigue una lista multimedia no se puede abrir en este ordenador y no se muestra: {list}. Guárdala como JPEG o PNG para mostrarla.", "{n} imágenes de carpetas que siguen las listas multimedia no se pueden abrir en este ordenador y no se muestran: {list}. Guárdalas como JPEG o PNG para mostrarlas."],
   "notices.media.unread_with_songs": ["No se puede leer: {list}. La imagen vino con las canciones y sigue en la mediateca, marcada, con Buscar… para elegir otro archivo.", "No se pueden leer: {list}. Las imágenes vinieron con las canciones y siguen en la mediateca, marcadas, con Buscar… para elegir otros archivos."],
   "notices.video.no_ffmpeg": "{name}: este ordenador no puede reproducirlo sin FFmpeg, que no está instalado.",
   "notices.video.no_decoder": "{name}: este ordenador no puede reproducir vídeo {format}. Guárdalo como H.264 (.mp4) y añádelo de nuevo.",
