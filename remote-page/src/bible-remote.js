@@ -160,7 +160,6 @@ A.brAdd = async ([id]) => {
 M.brAdd = () => phBReady() ? DOC.playlists.filter(p => p.front || Number.isSafeInteger(p.num)).map(p => ({ t: `Add to Playlist “${p.name}”`, f: () => A.brAdd([p.id]) })) : [];
 
 /* ───────── which page the Bible opens on ───────── */
-// A narrow window and a phone have the phone's Bible page, a wide one this one; a window made narrow goes on in the other with the same passage.
+// A narrow window and a phone have the phone's Bible page, a wide one this one; a window made narrow goes on in the other with the same passage (PH_NARROW, in main.js, draws the page again).
 remoteWrapA('mode', (orig, [m]) => m === 'bible' && phApp() ? A.phBible() : orig([m]));
 remoteWrap('render', orig => { const phone = state.mode === 'bible' && phApp(); if (phone) state.mode = 'show'; orig(); if (phone) A.phBible(); });
-matchMedia(PH_QUERY).addEventListener('change', () => { if (REMOTE.on && state.mode === 'bible') render(); });

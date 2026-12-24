@@ -10299,10 +10299,9 @@ A.brAdd = async ([id]) => {
 M.brAdd = () => phBReady() ? DOC.playlists.filter(p => p.front || Number.isSafeInteger(p.num)).map(p => ({ t: `Add to Playlist “${p.name}”`, f: () => A.brAdd([p.id]) })) : [];
 
 /* ───────── which page the Bible opens on ───────── */
-// A narrow window and a phone have the phone's Bible page, a wide one this one; a window made narrow goes on in the other with the same passage.
+// A narrow window and a phone have the phone's Bible page, a wide one this one; a window made narrow goes on in the other with the same passage (PH_NARROW, in main.js, draws the page again).
 remoteWrapA('mode', (orig, [m]) => m === 'bible' && phApp() ? A.phBible() : orig([m]));
 remoteWrap('render', orig => { const phone = state.mode === 'bible' && phApp(); if (phone) state.mode = 'show'; orig(); if (phone) A.phBible(); });
-matchMedia(PH_QUERY).addEventListener('change', () => { if (REMOTE.on && state.mode === 'bible') render(); });
 
 /* ═════════ main.js ═════════ */
 // Wiring: one handler each for clicks, right-clicks, changes, typing and keys; the clock; and the start.
@@ -10750,7 +10749,7 @@ A.phView = ([v]) => phView(v);
       if (l.top >= b.top && l.bottom <= b.bottom && by > 0) box.scrollTop += by; } };
   addEventListener('DOMContentLoaded', () => { new MutationObserver(() => { if (!due) { due = true; requestAnimationFrame(mark); } }).observe($('slides'), { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] }); mark(); }); if (document.readyState !== 'loading') dispatchEvent(new Event('DOMContentLoaded')); }
 // A tap on the phone's small picture of what is on screen makes it wide.
-const PH_NARROW = matchMedia(PH_QUERY);
+const PH_NARROW = matchMedia(PH_QUERY); PH_NARROW.addEventListener('change', () => { if (phBRemote() && state.mode === 'bible') render(); });
 { let from = null;      // a press and a release in one spot, not a click: a phone sends no click for a picture
   document.addEventListener('pointerdown', e => { from = PH_NARROW.matches && document.body.classList.contains('ph2') && e.target.closest('#program .monitor') ? [e.clientX, e.clientY] : null; });
   document.addEventListener('pointerup', e => { if (from && Math.hypot(e.clientX - from[0], e.clientY - from[1]) < 12 && e.target.closest('#program .monitor')) document.body.classList.toggle('ph-wide'); from = null; }); }

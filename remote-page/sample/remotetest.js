@@ -621,6 +621,19 @@
       const top = box('#slides .br-head'); ok(`no key is cut off or over another (${l})`, all('#brKeys > .btn, #brKeys > .seg, #slides .bi-look').every((e, n, list) => { const b = box(e); return b.right <= top.right + 1 && list.every(o => o === e || box(o).right <= b.left + 1 || box(o).left >= b.right - 1 || box(o).bottom <= b.top + 1 || box(o).top >= b.bottom - 1); })); }
     await UI.set('en'); await wait(60);
   }));
+  await run('The wide page’s Bible: a window made narrow goes on in the phone’s, with the same passage', () => deskBible(async p => {
+    // A page can't make its own window narrow, so its answer to the phone's width is given here, and the news of it as a browser sends it
+    await p.look('John 3:16-17'); const i = REMOTE.sent.length, media = window.matchMedia, wide = document.body.classList.contains('ph2');
+    window.matchMedia = x => x === PH_QUERY ? { matches: true } : media.call(window, x); document.body.classList.add('ph2');
+    try {
+      PH_NARROW.dispatchEvent(new Event('change')); await wait(60);
+      ok('the phone’s Bible page is there, and nothing is asked again', document.body.dataset.ph === 'bible' && state.mode === 'show' && sentSince(i).length === 0);
+      ok('with the passage in its field and its two verses', q('#phBRef').value === 'John 3:16-17' && all('#phBible .ph-b-v').length === 2 && !q('#phBible [data-a="phBAgain"]'));
+      click('#phBible [data-a="phBShow"]'); await wait(); ok('and Show there sends the same mark', sentSince(i).join('|') === 'bible John 3:16-17 --show --expect mark:John 3:16-17');
+      click('phTab:remote'); await wait();
+    } finally { window.matchMedia = media; document.body.classList.toggle('ph2', wide); render(); await wait(); }
+    click('mode:bible'); await wait(); ok('wide again, the wide page still has it', q('#bRef').value === 'John 3:16-17' && all('#brBody .verse').length === 20 && !p.show().disabled);
+  }));
   await run('The wide page’s search box finds a reference', () => deskBible(async p => {
     A.mode(['show']); await wait(); const find = q('#find'), i = REMOTE.sent.length; find.focus(); find.value = 'Romans 8:28'; find.dispatchEvent(new Event('input', { bubbles: true })); await wait(60);
     ok('it has a row of its own, first', q('#found [data-a]') === q('#found [data-a="phBFind"]') && sentSince(i).length === 0);
