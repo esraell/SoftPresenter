@@ -1710,7 +1710,8 @@ mod tests {
     #[test]
     fn reading_a_still_or_a_picture_leaves_nothing_in_the_threads_pool() {
         let missing = Path::new("/nowhere/no such file.mov");
-        let reads: [(&str, fn(&Path)); 5] = [
+        type Read = fn(&Path);
+        let reads: [(&str, Read); 5] = [
             ("still", |path| assert!(still(path, 64, 0.0).is_err())),
             ("length", |path| assert!(length(path).is_none())),
             ("picture_size", |path| assert!(picture_size(path).is_err())),
