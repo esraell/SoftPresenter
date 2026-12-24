@@ -10134,8 +10134,7 @@ impl Output {
         let frame = &self.frame;
         self.capture_pictures
             .retain(|source, _| frame.ndi_media.as_ref() == Some(source) || frame.ndi.contains(source));
-        for source in frame.ndi.iter().chain(frame.ndi_media.iter()).filter(|source| crate::ndi_in::is_capture(source))
-        {
+        for source in frame.ndi.iter().chain(frame.ndi_media.iter()).filter(|source| crate::ndi_in::is_device(source)) {
             let Some(frame) = capture_frames::newest(source) else { continue };
             let drawn = self.capture_pictures.entry(source.clone()).or_default();
             if drawn.arrived == Some(frame.arrived) {
@@ -12588,6 +12587,53 @@ mod tests {
         assert!(pictures.poll(&frame));
         assert!(pictures.changed(live));
         sp_render::forget_ndi(live);
+    }
+
+    /// A device's pictures held for their sound may still come for a tenth of a second after Clear:
+    /// for the media bin's tile. The screens take none of them, not while the Clear dissolves
+    /// either; the device put on again within that time shows what came last.
+    #[test]
+    fn a_devices_pictures_that_come_after_clear_reach_no_screen() {
+        let (show, device, id) = (sp_engine::Show::new(Vec::new()), "Clear with pictures held test", Uuid::new_v4());
+        let shade = |shade: u8| Picture::from_rgba(1, 1, vec![shade, shade, shade, 255]).unwrap();
+        for kind in [sp_model::TransitionKind::Cut, sp_model::TransitionKind::Dissolve] {
+            let cleared = Frame {
+                media_transition: sp_model::Transition::of(kind),
+                ..frame_of(&show, sp_model::Transition::default())
+            };
+            let on = Frame { ndi_media: Some(device.to_owned()), ..cleared.clone() };
+            let content = (None, None, None, on.theme.clone(), None);
+            let mut pictures = NdiPictures::default();
+            sp_render::show_ndi(device, shade(10));
+            assert!(pictures.poll(&on));
+            assert!(going_on(&on, &cleared).new_media);
+            for later in [20, 30] {
+                sp_render::show_ndi(device, shade(later));
+                assert!(!pictures.poll(&cleared) && !pictures.changed(device), "no screen is drawn for it");
+                assert_eq!(ScreenLayers::default().layers(&cleared, &content, 0.0).ndi_media, None);
+                let motion = ScreenMotion {
+                    frame: &cleared,
+                    dark: &[],
+                    stage: &[],
+                    stage_on: true,
+                    test_pattern: false,
+                    identify: &[],
+                    looks: &[],
+                    themes: &[],
+                    has_video_picture: false,
+                    announcement: None,
+                    props: &[],
+                    targets: &[],
+                    ndi_fades: &[],
+                    held_still: &[],
+                    changed: None,
+                };
+                assert!(!motion.ndi_moves(id), "nor does the step of a dissolve draw it anew");
+            }
+            assert!(pictures.poll(&on), "put on again: the newest");
+            assert_eq!(ScreenLayers::default().layers(&on, &content, 0.0).ndi_media, Some(device));
+        }
+        sp_render::forget_ndi(device);
     }
 
     /// The delay a camera's picture has through the program is measured: each new picture of a

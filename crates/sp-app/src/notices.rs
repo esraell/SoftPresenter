@@ -263,6 +263,8 @@ pub struct Notices {
     /// command line (and the setup's page) can say what came of something it asked for.
     said: u64,
     last_said: Option<String>,
+    /// An AirPlay box is on the screens ([`Notices::mirror_shows_at_once`]).
+    mirror_at_once: bool,
 }
 
 impl Notices {
@@ -509,6 +511,22 @@ impl Notices {
             Action { id: DONT_ALLOW.to_owned(), label: t("notices.ask.dont_allow", "Don\u{2019}t Allow").to_owned() },
         ];
         self.push(Kind::Question, text.into(), Some(about), actions);
+    }
+
+    /// Says whether an AirPlay box is on the screens, where a device let in would show at once:
+    /// told in the window with its question. `true` when that changes what a question says.
+    pub fn mirror_shows_at_once(&mut self, at_once: bool) -> bool {
+        std::mem::replace(&mut self.mirror_at_once, at_once) != at_once
+            && self.list.iter().any(|notice| matches!(notice.about, Some(Waiting::Mirror(_))))
+    }
+
+    /// An entry's words as the window shows them. (The remote page has its own line for the box.)
+    fn words(&self, notice: &Notice) -> String {
+        if self.mirror_at_once && matches!(notice.about, Some(Waiting::Mirror(_))) {
+            format!("{} {}", notice.text, crate::mirror::at_once())
+        } else {
+            notice.text.clone()
+        }
     }
 
     /// Asks whether an AI assistant's command may go on (Allow, Don't Allow): one that can't be
@@ -1122,7 +1140,8 @@ fn list(ui: &mut egui::Ui, state: &mut crate::home::HomeState, form: &crate::clo
         state.notices.clear_all();
     }
     ui.painter().hline(head.x_range(), head.max.y - 0.5, Stroke::new(1.0, LINE));
-    let entries: Vec<Notice> = state.notices.entries().cloned().collect();
+    let shown = |notice: &Notice| Notice { text: state.notices.words(notice), ..notice.clone() };
+    let entries: Vec<Notice> = state.notices.entries().map(shown).collect();
     let mut answered = None;
     // (A popup gives its content the height it had last: without the least height, a list left open
     // stays as tall as it was and cuts off a longer notice.)
@@ -1602,6 +1621,24 @@ mod tests {
         assert_eq!(sent(Kind::Question), "\"ask\"");
         assert_eq!(sent(Kind::Warning), "\"trouble\"");
         assert_eq!(sent(Kind::Update), "\"info\"");
+    }
+
+    /// With an AirPlay box on the screens, Allow shows the device at once: said before the click,
+    /// also when the box comes up while the question already stands.
+    #[test]
+    fn a_devices_question_says_when_allow_would_show_it_at_once() {
+        let mut notices = Notices::default();
+        notices.info("Something else.");
+        assert!(!notices.mirror_shows_at_once(false));
+        notices.ask_to_show(7, "Anna's iPhone wants to show its screen.");
+        let words = |notices: &Notices| notices.entries().map(|notice| notices.words(notice)).collect::<Vec<_>>();
+        assert_eq!(words(&notices), ["Anna's iPhone wants to show its screen.", "Something else."]);
+        assert!(notices.mirror_shows_at_once(true), "drawn again");
+        assert!(!notices.mirror_shows_at_once(true));
+        let warned = "Anna's iPhone wants to show its screen. An AirPlay box is on the screens now, so its picture will show at once.";
+        assert_eq!(words(&notices), [warned, "Something else."]);
+        assert!(notices.mirror_shows_at_once(false));
+        assert_eq!(words(&notices)[0], "Anna's iPhone wants to show its screen.");
     }
 
     #[test]

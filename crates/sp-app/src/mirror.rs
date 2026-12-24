@@ -12,12 +12,18 @@
 //!   `{"stop":true}`. Closing it makes the program leave, so it never outlives the app;
 //! - its standard error gives one JSON object a line ([`Event`]): listening, a device asks,
 //!   connected, stopped, refused, a line for the log, a problem in plain words;
-//! - its standard output gives pictures only: a 16-byte header ([`picture_header`]) and the
-//!   picture's RGBA bytes. A thread reads them and hands each to the renderer through the door
+//! - its standard output gives pictures only: a 32-byte header ([`Header`]) and as many bytes
+//!   as it says. A thread reads them and hands each to the renderer through the door
 //!   NDI sources use (`sp_render::show_mirror`); nothing is queued, the newest wins.
 //!
+//! In the media bin it is one of the video inputs (`ndi_in`, `sp_model::AIRPLAY_SOURCE`): its
+//! tile, the Media layer and the thumbnails take what [`Shared`] has. Adding the tile switches
+//! this on, and deleting the last one switches it off when no box is left for it either.
+//!
 //! A device can never put itself on a screen: its picture shows only where the operator has put
-//! a box and taken the slide live. With "Ask me each time" (the default) the operator is asked
+//! a box and taken the slide live, or has clicked the tile while that device was showing its
+//! screen. When it goes, the tile comes off the screens, so another device's screen never
+//! comes on in its place ([`Door`]). With "Ask me each time" (the default) the operator is asked
 //! in the notices before a device's picture is taken at all. In a quiet run
 //! (`SOFTPRESENTER_QUIET`, or one that only saves a picture: the app's own `quiet`) the program
 //! is never told to announce itself and listens on this computer only.
@@ -29,14 +35,15 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::control::Reply;
-use crate::i18n::{t, tf};
+use crate::i18n::{quoted, t, tf};
+use crate::mirror_sound::DeviceSound;
 use crate::outside::Waiting;
 use crate::quick_help::Hint;
 
@@ -44,14 +51,32 @@ use crate::quick_help::Hint;
 const PROGRAM: &str = "softpresenter-mirror";
 /// The longest name of a device that is shown or logged, in characters.
 const NAME_MOST: usize = 60;
+/// The most bytes of a name that can be announced (the helper's `discovery::MAX_NAME_BYTES`).
+const ANNOUNCED_MOST: usize = 50;
+/// The longest a device's name is in a sentence, in characters.
+const NAME_SAID: usize = 40;
+/// The most of the helper's lines for the log that wait to be written; more are left out.
+const LINES_WAITING: usize = 256;
 /// The longest line read from the helper; a longer one is skipped.
 const LINE_MOST: u64 = 64 * 1024;
-/// The first bytes of a picture's header.
-const PICTURE_MARK: &[u8; 4] = b"SPMP";
+/// The first bytes of a message's header, and its length.
+const PICTURE_MARK: &[u8; 4] = b"SPM2";
+const HEADER_LEN: usize = 32;
+/// The most bytes in one piece of sound: a second of it.
+const SOUND_MOST: u32 = 44_100 * 8;
+/// The bit in the kind of a picture that comes in parts, and the kind of a part.
+const IN_PARTS: u32 = 1 << 31;
+const PART: u32 = 32;
 /// The smallest and largest side of a picture taken from the helper, and the most bytes.
 const SIDE_LEAST: u32 = 16;
 const SIDE_MOST: u32 = 4096;
 const BYTES_MOST: u64 = 4096 * 2304 * 4;
+/// The colours of the planes the helper sends, and of coded pictures.
+const COLOURS: sp_video::Colours = sp_video::Colours { matrix: sp_video::Matrix::Bt709, full_range: false };
+/// How wide the small picture made of a picture's planes is at most: a tile's.
+const SMALL: u32 = 320;
+/// How often the renderer is handed that small picture while the screens show the planes.
+const SMALL_EVERY: Duration = Duration::from_millis(250);
 /// How often a connected device's last picture is kept from fading while its screen is still.
 const KEEP_EVERY: Duration = Duration::from_millis(500);
 /// How long the helper is given to leave by itself once its input is closed.
@@ -62,9 +87,8 @@ const RAN_WELL: Duration = Duration::from_secs(60);
 /// What is kept in `mirror.json` in the data folder. Nothing secret.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Saved {
-    /// Switched on: the helper runs, and (outside a quiet run) devices can find this computer.
-    #[serde(default)]
-    pub on: bool,
+    #[serde(flatten)]
+    pub switch: Switch,
     /// The name devices see; empty for "SoftPresenter — <this computer's name>".
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
@@ -81,9 +105,78 @@ fn yes() -> bool {
     true
 }
 
+/// AirPlay's one switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SwitchKept", into = "SwitchKept")]
+pub enum Switch {
+    /// The helper runs, and (outside a quiet run) devices can find this computer.
+    On,
+    /// Off, and nobody switched it off: it never was on, or it went with its last tile.
+    Resting,
+    /// Switched off by somebody at the computer: it stays off until it is switched on there.
+    SwitchedOff,
+}
+
+/// The switch as the file has it. What a file doesn't say was off by itself counts as switched
+/// off by somebody: versions before 1.1 wrote `on` alone.
+#[derive(Serialize, Deserialize)]
+struct SwitchKept {
+    #[serde(default)]
+    on: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    off_by_itself: bool,
+}
+
+impl From<SwitchKept> for Switch {
+    fn from(kept: SwitchKept) -> Switch {
+        match (kept.on, kept.off_by_itself) {
+            (true, _) => Switch::On,
+            (false, true) => Switch::Resting,
+            (false, false) => Switch::SwitchedOff,
+        }
+    }
+}
+
+impl From<Switch> for SwitchKept {
+    fn from(switch: Switch) -> SwitchKept {
+        SwitchKept { on: switch == Switch::On, off_by_itself: switch == Switch::Resting }
+    }
+}
+
+impl Saved {
+    /// What `mirror.json` holds, `None` when there is none: AirPlay was never set up here. One
+    /// that can't be read says nothing of who switched it off, so it counts as switched off.
+    fn read(file: Option<&str>) -> Saved {
+        let Some(text) = file else { return Saved::default() };
+        let mut saved = serde_json::from_str::<Saved>(text)
+            .unwrap_or_else(|_| Saved { switch: Switch::SwitchedOff, ..Saved::default() });
+        saved.name = clean_name(&saved.name);
+        if !is_device_id(&saved.device_id) {
+            saved.device_id.clear();
+        }
+        saved
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.switch == Switch::On
+    }
+
+    /// Whether a tile just added switches AirPlay on, by who adds it: the one place that says
+    /// so. A page or a phone does only while each device is asked about, so that nobody gets in
+    /// without a question because of it, and never what was switched off at the computer.
+    fn tile_switches_on(&self, asked: crate::outputs::Asked) -> bool {
+        use crate::outputs::Asked;
+        match asked {
+            Asked::Computer => true,
+            Asked::Page | Asked::Device => self.ask && self.switch != Switch::SwitchedOff,
+            Asked::Assistant => false,
+        }
+    }
+}
+
 impl Default for Saved {
     fn default() -> Saved {
-        Saved { on: false, name: String::new(), ask: true, device_id: String::new() }
+        Saved { switch: Switch::Resting, name: String::new(), ask: true, device_id: String::new() }
     }
 }
 
@@ -103,11 +196,39 @@ fn is_device_id(text: &str) -> bool {
     parts.len() == 6 && parts.iter().all(|part| part.len() == 2 && part.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-/// A name as it is shown, logged or sent: without control characters, cut to [`NAME_MOST`]
-/// characters, with no space at either end. A device's name is only something it says.
+/// Characters that show nothing themselves, and turn the text round, break its line or hide in
+/// it (as `softpresenter-mirror`'s `events::is_hidden`).
+fn is_hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}')
+}
+
+/// A name as it is shown, logged or sent: without control characters and hidden marks, cut to
+/// [`NAME_MOST`] characters, with no space at either end. A device's name is only something it
+/// says.
 pub fn clean_name(name: &str) -> String {
-    let kept: String = name.chars().filter(|c| !c.is_control()).take(NAME_MOST).collect();
+    let kept: String = name.chars().filter(|c| !is_hidden(*c)).take(NAME_MOST).collect();
     kept.trim().to_owned()
+}
+
+/// A device's name inside a sentence of ours: in quotation marks, which it can't close itself,
+/// and cut short, so that it never reads as our own words.
+pub(crate) fn said_name(name: &str) -> String {
+    let plain = |c| if matches!(c, '\u{201C}'..='\u{201F}' | '\u{AB}' | '\u{BB}' | '\u{2033}') { '"' } else { c };
+    let name = clean_name(name);
+    let mut short: String = name.chars().take(NAME_SAID).map(plain).collect();
+    if name.chars().count() > NAME_SAID {
+        short.truncate(short.trim_end().len());
+        short.push('\u{2026}');
+    }
+    quoted(&short)
+}
+
+/// Said under a device's question in the window while an AirPlay box is on the screens (the
+/// remote page says it too): letting it in shows its picture there with no click more.
+pub(crate) fn at_once() -> &'static str {
+    t("mirror.asks.at_once", "An AirPlay box is on the screens now, so its picture will show at once.")
 }
 
 /// This computer's name as its owner wrote it ("Front Mac"), for the name devices see.
@@ -147,6 +268,10 @@ fn settings_file() -> Option<PathBuf> {
 /// folder on Windows and Linux, in `target/<profile>` for a build from source). Nowhere else:
 /// it is only ever SoftPresenter's own.
 pub fn helper_program() -> Option<PathBuf> {
+    // Testing aid: SOFTPRESENTER_MIRROR_HELPER is a stand-in for it, in a test copy.
+    if let Some(stand_in) = crate::testing_aids::var("SOFTPRESENTER_MIRROR_HELPER") {
+        return Some(PathBuf::from(stand_in)).filter(|place| place.is_file());
+    }
     let file = if cfg!(windows) { format!("{PROGRAM}.exe") } else { PROGRAM.to_owned() };
     let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
     [dir.join(&file), dir.join("../Resources").join(&file)].into_iter().find(|place| place.is_file())
@@ -165,9 +290,40 @@ fn helper_arguments(ffmpeg: &Path, quiet: bool, port: Option<u16>) -> Vec<std::f
     arguments
 }
 
+/// How the helper is asked for its pictures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Form {
+    /// As a video's two planes: for a display's planes as they are (a Room box), and for a
+    /// window less than half the bytes to pass on, only those shown being turned into RGBA.
+    #[default]
+    Planes,
+    /// Still coded, where the computer's own decoder puts them straight into what the
+    /// display shows (a Raspberry Pi 4).
+    Coded,
+}
+
+impl Form {
+    fn word(self) -> &'static str {
+        match self {
+            Form::Planes => "nv12",
+            Form::Coded => "h264",
+        }
+    }
+
+    /// What suits this computer now: `coded` when its decoder has not failed on them.
+    fn now(coded: bool) -> Form {
+        if coded && crate::ndi_in::planes_route() && sp_video::LiveDecoder::available() {
+            Form::Coded
+        } else {
+            Form::Planes
+        }
+    }
+}
+
 /// The first line the helper is given.
-fn hello_line(name: &str, device_id: &str, ask: bool) -> String {
-    let mut line = serde_json::json!({ "hello": { "name": name, "device_id": device_id, "ask": ask } }).to_string();
+fn hello_line(name: &str, device_id: &str, ask: bool, form: Form) -> String {
+    let hello = serde_json::json!({ "name": name, "device_id": device_id, "ask": ask, "pictures": form.word() });
+    let mut line = serde_json::json!({ "hello": hello }).to_string();
     line.push('\n');
     line
 }
@@ -183,10 +339,14 @@ pub enum Event {
     Connected { id: u64, name: String },
     /// The size of the pictures now coming.
     PictureSize { width: u32, height: u32, codec: String },
+    /// The sound now coming, by its codec's name.
+    Sound { codec: String },
+    /// The device's sound can't be played.
+    NoSound { id: u64, why: String },
     /// A device that was showing its screen has gone.
     Stopped { id: u64, name: String, why: String },
-    /// A device was not let in: `busy`, `denied` or `timeout`.
-    Refused { name: String, why: String },
+    /// A device was not let in, and why; `id` is that of its question, if one was asked.
+    Refused { id: Option<u64>, name: String, why: String },
     /// A line for the log.
     Log(String),
     /// A problem, in plain words, for the operator.
@@ -224,10 +384,14 @@ pub fn parse_event(line: &str) -> Event {
             height,
             codec: text("codec", 16).unwrap_or_default(),
         }),
+        Some("sound") => text("codec", 32).map(|codec| Event::Sound { codec }),
+        Some("no_sound") => number("id").map(|id| Event::NoSound { id, why: text("why", 40).unwrap_or_default() }),
         Some("stopped") => {
             number("id").map(|id| Event::Stopped { id, name: name(), why: text("why", 200).unwrap_or_default() })
         }
-        Some("refused") => Some(Event::Refused { name: name(), why: text("why", 40).unwrap_or_default() }),
+        Some("refused") => {
+            Some(Event::Refused { id: number("id"), name: name(), why: text("why", 40).unwrap_or_default() })
+        }
         Some("log") => text("text", 400).map(Event::Log),
         Some("problem") => text("text", 300).map(Event::Problem),
         _ => None,
@@ -235,21 +399,78 @@ pub fn parse_event(line: &str) -> Event {
     event.unwrap_or_else(unknown)
 }
 
-/// What a picture's 16-byte header says: its width, height and session, or why the bytes are
-/// not a header this app takes. Checked before anything is set aside for the picture.
-pub fn picture_header(header: &[u8; 16]) -> Result<(u32, u32, u32), &'static str> {
-    if &header[..4] != PICTURE_MARK {
-        return Err("not a picture's header");
+/// What a message from the helper holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A picture's RGBA bytes.
+    Rgba,
+    /// A picture's two planes: brightness, then the colour pairs.
+    Planes,
+    /// One coded H.264 picture (Annex B).
+    Coded,
+    /// Sound: 32-bit floats, left and right in turn. The width is the rate, the height the channels.
+    Sound,
+    /// The next bytes of the picture that comes in parts.
+    Part,
+    /// Anything this copy doesn't read: passed over, by its length.
+    Other(u32),
+}
+
+/// What the 32 bytes in front of a message say (`softpresenter-mirror`'s `decode::header`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Header {
+    pub kind: Kind,
+    pub width: u32,
+    pub height: u32,
+    /// Whose it is: the id the device was let in with.
+    pub session: u32,
+    /// How many bytes follow; of a picture `in_parts`, the whole picture's.
+    pub len: usize,
+    /// The bytes of this picture come behind it in messages of their own ([`Kind::Part`]).
+    pub in_parts: bool,
+    /// When the device took it, in nanoseconds on its own clock; 0 when it did not say.
+    pub stamp: u64,
+}
+
+impl Header {
+    /// Reads a header, or says why the bytes are not one this app takes. Checked before
+    /// anything is set aside for what follows.
+    pub fn read(bytes: &[u8; HEADER_LEN]) -> Result<Header, &'static str> {
+        if &bytes[..4] != PICTURE_MARK {
+            return Err("not a picture's header");
+        }
+        let number = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+        let (width, height, session, len) = (number(8), number(12), number(16), number(20));
+        if u64::from(len) > BYTES_MOST {
+            return Err("a message too long to take");
+        }
+        let stamp = u64::from(number(24)) | u64::from(number(28)) << 32;
+        let in_parts = number(4) & IN_PARTS != 0;
+        let header = |kind| Ok(Header { kind, width, height, session, len: len as usize, in_parts, stamp });
+        let kind = match number(4) & !IN_PARTS {
+            1 => Kind::Rgba,
+            2 => Kind::Planes,
+            3 => Kind::Coded,
+            _ if in_parts => return Err("something in parts that is no picture"),
+            16 if (8_000..=192_000).contains(&width) && height == 2 && len <= SOUND_MOST && len % 8 == 0 => {
+                return header(Kind::Sound);
+            }
+            PART => return header(Kind::Part),
+            other => return header(Kind::Other(other)),
+        };
+        if !(SIDE_LEAST..=SIDE_MOST).contains(&width) || !(SIDE_LEAST..=SIDE_MOST).contains(&height) {
+            return Err("a picture of a size that is not taken");
+        }
+        let whole = match kind {
+            Kind::Rgba => Some(width as usize * height as usize * 4),
+            Kind::Planes => Some(sp_video::Planes::bytes(width, height)),
+            _ => None,
+        };
+        if whole.is_some_and(|whole| whole != len as usize) {
+            return Err("a picture whose length is not its size's");
+        }
+        header(kind)
     }
-    let number = |at: usize| u32::from_le_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]]);
-    let (width, height, session) = (number(4), number(8), number(12));
-    if !(SIDE_LEAST..=SIDE_MOST).contains(&width) || !(SIDE_LEAST..=SIDE_MOST).contains(&height) {
-        return Err("a picture of a size that is not taken");
-    }
-    if u64::from(width) * u64::from(height) * 4 > BYTES_MOST {
-        return Err("a picture too large to take");
-    }
-    Ok((width, height, session))
 }
 
 /// One line of at most [`LINE_MOST`] bytes; the rest of a longer one is read and left out.
@@ -276,22 +497,228 @@ fn read_line(reader: &mut impl BufRead) -> Option<String> {
     Some(String::from_utf8_lossy(&line).trim_end().to_owned())
 }
 
-/// What the picture thread and the app share.
+/// The screen a device shows now, as its pictures come.
 #[derive(Default)]
-struct Shared {
-    /// A slide on screen or being edited has a box for the pictures: each is shown as it comes.
+struct Screen {
+    /// Counts the devices let in and gone: a picture of another turn than this is not taken.
+    turn: u64,
+    /// The newest picture, by its number: whole, or a small one made of its planes. Kept, as a
+    /// screen that stands still sends no other.
+    newest: Option<(u64, sp_render::Picture)>,
+    /// Its size, as the device sent it.
+    size: Option<(u32, u32)>,
+    /// The pictures as a video's planes, where they come so.
+    frames: Option<sp_video::LiveFrames>,
+    /// When the renderer was last handed a small picture.
+    small_at: Option<Instant>,
+}
+
+/// What the picture thread and the app share, and what the AirPlay input is (`ndi_in`).
+#[derive(Default)]
+pub struct Shared {
+    /// Something shows the pictures (a box of a slide on screen or being edited, or the media
+    /// bin's tile): each is shown as it comes.
     wanted: AtomicBool,
+    /// A box does, or the media layer in a window: the renderer paints those, and needs every
+    /// picture whole.
+    boxes: AtomicBool,
     /// How many pictures have come.
     pictures: AtomicU64,
     /// The next picture is a device's first: the app is woken for it.
     first_due: AtomicBool,
     /// A device's first picture has come and the thumbnails have not been told.
     first_came: AtomicBool,
-    /// The newest picture, kept while no box wants it, for the moment one does (a still screen
-    /// sends no other).
-    latest: Mutex<Option<sp_render::Picture>>,
     /// The helper sent something that is no picture: it is stopped and started again.
     broken: AtomicBool,
+    /// The computer's own decoder failed on coded pictures: the helper decodes from now on.
+    undecoded: AtomicBool,
+    screen: Mutex<Screen>,
+    /// The device's sound, and the clock its pictures and sound share.
+    pub sound: DeviceSound,
+}
+
+impl Shared {
+    fn screen(&self) -> std::sync::MutexGuard<'_, Screen> {
+        self.screen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A device was let in, or has gone: what is kept of the one before goes.
+    fn next_turn(&self) {
+        let mut screen = self.screen();
+        *screen = Screen { turn: screen.turn + 1, ..Screen::default() };
+    }
+
+    /// Whether the device showing its screen has sent a picture.
+    pub fn has_picture(&self) -> bool {
+        self.screen().newest.is_some()
+    }
+
+    /// The newest picture and its number.
+    pub fn newest(&self) -> Option<(u64, sp_render::Picture)> {
+        self.screen().newest.clone()
+    }
+
+    /// The size of the pictures now coming, once one has.
+    pub fn size(&self) -> Option<(u32, u32)> {
+        self.screen().size
+    }
+
+    /// The pictures as a video's planes, where they come so.
+    pub fn frames(&self) -> Option<sp_video::LiveFrames> {
+        self.screen().frames.clone().filter(sp_video::LiveFrames::has_picture)
+    }
+
+    /// The newest picture whole, for a box that has come up while the screen stands still.
+    fn whole(&self) -> Option<sp_render::Picture> {
+        let frames = self.screen().frames.clone();
+        match frames {
+            Some(frames) => frames.look(whole_of)?,
+            None => self.newest().map(|(_, picture)| picture),
+        }
+    }
+
+    /// Takes a picture of `turn`: kept, and handed to the renderer when something shows it.
+    /// `small` says it is only the small one of a picture whose planes the screens show.
+    fn take(&self, turn: u64, picture: sp_render::Picture, size: (u32, u32), small: bool, wake: &Waker) {
+        let mut screen = self.screen();
+        if screen.turn != turn {
+            return;
+        }
+        let now = Instant::now();
+        // (A small one only says to the renderer that the screen is there.)
+        let due = !small || screen.small_at.is_none_or(|at| now.duration_since(at) >= SMALL_EVERY);
+        if due && self.wanted.load(Ordering::Acquire) {
+            sp_render::show_mirror(picture.clone());
+            screen.small_at = small.then_some(now);
+        }
+        let number = self.pictures.fetch_add(1, Ordering::AcqRel) + 1;
+        screen.newest = Some((number, picture));
+        screen.size = Some(size);
+        drop(screen);
+        if self.first_due.swap(false, Ordering::AcqRel) {
+            self.first_came.store(true, Ordering::Release);
+            wake();
+        }
+    }
+
+    /// Takes a picture that comes as planes: whole for a box, small otherwise.
+    fn take_planes(&self, turn: u64, planes: &sp_video::Planes<'_>, wake: &Waker) {
+        let whole = self.boxes.load(Ordering::Acquire);
+        let picture = if whole { whole_of(planes) } else { small_of(planes) };
+        if let Some(picture) = picture {
+            self.take(turn, picture, (planes.width, planes.height), !whole, wake);
+        }
+    }
+
+    /// The turn now, and where its planes go.
+    fn turn_of_planes(&self) -> (u64, sp_video::LiveFrames) {
+        let mut screen = self.screen();
+        let frames = screen.frames.get_or_insert_with(|| {
+            let frames = sp_video::LiveFrames::new();
+            // So the screens fade it as they do a picture that is painted.
+            frames.set_source(sp_model::AIRPLAY_SOURCE);
+            frames
+        });
+        let frames = frames.clone();
+        (screen.turn, frames)
+    }
+}
+
+/// The colours of a picture's planes, as the renderer has them.
+fn colours_of(planes: &sp_video::Planes<'_>) -> sp_render::YuvColours {
+    sp_render::YuvColours { matrix: sp_render::YuvMatrix::Bt709, full_range: planes.colours.full_range }
+}
+
+/// A picture's planes as a whole picture in colours.
+fn whole_of(planes: &sp_video::Planes<'_>) -> Option<sp_render::Picture> {
+    let sp_video::Chroma::Interleaved(chroma) = planes.chroma else { return None };
+    let pixels = sp_render::YuvPlanes {
+        width: planes.width,
+        height: planes.height,
+        luma: planes.luma,
+        luma_row: planes.width as usize,
+        chroma: sp_render::YuvChroma::Interleaved(chroma),
+        chroma_row: planes.chroma_row(),
+        colours: colours_of(planes),
+    }
+    .rgba()?;
+    sp_render::Picture::from_rgba(planes.width, planes.height, pixels)
+}
+
+/// A picture's planes as a small picture in colours, a tile's: every so many pixels, one.
+fn small_of(planes: &sp_video::Planes<'_>) -> Option<sp_render::Picture> {
+    let sp_video::Chroma::Interleaved(chroma) = planes.chroma else { return None };
+    let every = planes.width.div_ceil(SMALL).max(1) as usize;
+    let (width, height) = (planes.width as usize, planes.height as usize);
+    let (small_w, small_h) = (width.div_ceil(every), height.div_ceil(every));
+    let whole = colours_of(planes).whole();
+    let mut pixels = Vec::with_capacity(small_w * small_h * 4);
+    for y in (0..height).step_by(every) {
+        let luma = planes.luma.get(y * width..)?.get(..width)?;
+        let pairs = chroma.get(y / 2 * planes.chroma_row()..)?.get(..planes.chroma_row())?;
+        for x in (0..width).step_by(every) {
+            let [red, green, blue] = whole.rgb(luma[x], whole.of_colour(pairs[x / 2 * 2], pairs[x / 2 * 2 + 1]));
+            pixels.extend_from_slice(&[red, green, blue, 255]);
+        }
+    }
+    sp_render::Picture::from_rgba(small_w as u32, small_h as u32, pixels)
+}
+
+/// Whose pictures are taken from the helper: only the device's the app has let in and knows of.
+/// Its pictures and the word that it is connected come by two ways, so the first may be here
+/// before the app has taken the last device's screen off; they wait at the door until it has.
+#[derive(Default)]
+struct Door {
+    /// The one whose pictures are taken, those that have gone, and whether the helper has.
+    state: Mutex<(Option<u32>, Vec<u32>, bool)>,
+    turned: Condvar,
+}
+
+impl Door {
+    fn turn(&self, turn: impl FnOnce(&mut (Option<u32>, Vec<u32>, bool))) {
+        turn(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner));
+        self.turned.notify_all();
+    }
+
+    fn open(&self, session: u32) {
+        self.turn(|state| state.0 = Some(session));
+    }
+
+    fn over(&self, session: u32) {
+        self.turn(|(open, over, _)| {
+            over.push(session);
+            open.take_if(|open| *open == session);
+        });
+    }
+
+    fn close(&self) {
+        self.turn(|state| state.2 = true);
+    }
+
+    /// Whether this device's pictures are taken now, without waiting for an answer.
+    fn lets_in(&self, session: u32) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.0 == Some(session) && !state.2
+    }
+
+    /// Waits until this device is let in: true, or false once it has gone. `None` when the
+    /// helper has.
+    fn enter(&self, session: u32) -> Option<bool> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let (open, over, closed) = &*state;
+            if *closed {
+                return None;
+            }
+            if over.contains(&session) {
+                return Some(false);
+            }
+            if *open == Some(session) {
+                return Some(true);
+            }
+            state = self.turned.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
 }
 
 type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -302,6 +729,10 @@ struct Helper {
     input: ChildStdin,
     events: Receiver<Event>,
     since: Instant,
+    door: Arc<Door>,
+    /// How it was asked for its pictures, and the name it gave this computer.
+    form: Form,
+    name: String,
 }
 
 impl Helper {
@@ -313,8 +744,9 @@ impl Helper {
 
     /// Closes its input, which tells it to leave, and makes sure it has, on a thread of its own.
     fn leave(self) {
-        let Helper { mut child, input, .. } = self;
+        let Helper { mut child, input, door, .. } = self;
         drop(input);
+        door.close();
         std::thread::spawn(move || {
             let until = Instant::now() + LEAVE_WITHIN;
             while Instant::now() < until {
@@ -329,47 +761,397 @@ impl Helper {
     }
 }
 
-fn read_events(errors: impl Read, to: &Sender<Event>, wake: &Waker) {
+/// The helper's lines for the log, written on a thread of their own. Anyone on the network can
+/// have the helper say them, so they never wait for the disk on the window's thread, never hold
+/// up what the helper says that matters, and past [`LINES_WAITING`] are counted, not kept.
+struct Lines {
+    to: SyncSender<String>,
+    left_out: Arc<AtomicU64>,
+}
+
+impl Lines {
+    fn new(mut write: impl FnMut(&str) + Send + 'static) -> std::io::Result<Lines> {
+        let (to, lines) = std::sync::mpsc::sync_channel::<String>(LINES_WAITING);
+        let left_out = Arc::new(AtomicU64::new(0));
+        let missed = Arc::clone(&left_out);
+        std::thread::Builder::new().name("mirror log".to_owned()).spawn(move || {
+            let say_missed = |write: &mut dyn FnMut(&str)| {
+                let missed = missed.swap(0, Ordering::AcqRel);
+                if missed > 0 {
+                    write(&format!("{missed} of the helper's lines were left out: too many at once"));
+                }
+            };
+            for line in lines {
+                write(&line);
+                say_missed(&mut write);
+            }
+            say_missed(&mut write);
+        })?;
+        Ok(Lines { to, left_out })
+    }
+
+    fn add(&self, line: String) {
+        if self.to.try_send(line).is_err() {
+            self.left_out.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// Reads what the helper says until it ends: what the app acts on goes to it, which is woken for
+/// it; a line for the log goes to `lines` and wakes nobody.
+fn read_events(errors: impl Read, to: &Sender<Event>, lines: &Lines, wake: &Waker) {
     let mut reader = BufReader::new(errors);
     while let Some(line) = read_line(&mut reader) {
         if line.trim().is_empty() {
             continue;
         }
-        if to.send(parse_event(&line)).is_err() {
-            return;
+        match parse_event(&line) {
+            Event::Log(text) => lines.add(text),
+            Event::Unknown(line) => lines.add(format!("the helper said: {line}")),
+            event => {
+                if to.send(event).is_err() {
+                    return;
+                }
+                wake();
+            }
         }
-        wake();
     }
 }
 
-fn read_pictures(mut pictures: impl Read, shared: &Shared, wake: &Waker) {
+/// Held pictures are handed on early beyond this many bytes of them, the oldest first, and past
+/// twice as many the oldest whole ones are left out: six of 1920 x 1080 in colours, all that come
+/// in a tenth of a second at 60 a second.
+const HELD_BYTES: usize = 48 << 20;
+
+/// A picture on its way to the screens: its bytes, when it belongs, and until when it is held.
+struct Coming {
+    picture: Header,
+    bytes: Vec<u8>,
+    at: Option<Instant>,
+    until: Instant,
+}
+
+/// The pictures held until their sound can be heard (`DeviceSound::picture`), so that the thread
+/// that reads the helper goes on to that sound.
+#[derive(Default)]
+struct Holding {
+    waiting: std::collections::VecDeque<Coming>,
+    bytes: usize,
+    /// One is being handed on.
+    handing: bool,
+    /// Nothing more is: the helper has gone, or a picture could not be taken.
+    over: bool,
+    /// Buffers to read the next pictures into.
+    spare: Vec<Vec<u8>>,
+}
+
+impl Holding {
+    fn push(&mut self, coming: Coming) {
+        self.bytes += coming.bytes.len();
+        self.waiting.push_back(coming);
+        while self.bytes > 2 * HELD_BYTES && self.leave_out() {}
+    }
+
+    /// Leaves out the oldest, unless it is the only one, or coded: those after it need it.
+    fn leave_out(&mut self) -> bool {
+        if self.waiting.len() < 2 || self.waiting[0].picture.kind == Kind::Coded {
+            return false;
+        }
+        if let Some(oldest) = self.pop() {
+            self.spare.push(oldest.bytes);
+        }
+        true
+    }
+
+    fn pop(&mut self) -> Option<Coming> {
+        let coming = self.waiting.pop_front()?;
+        self.bytes -= coming.bytes.len();
+        Some(coming)
+    }
+
+    /// The picture to hand on now, or when to look again. Of several whose time has come, the
+    /// newest that needs none of the others.
+    fn next(&mut self, now: Instant) -> Result<Coming, Option<Instant>> {
+        while self.waiting.get(1).is_some_and(|second| second.until <= now) && self.leave_out() {}
+        match self.waiting.front() {
+            Some(first) if first.until <= now || self.bytes > HELD_BYTES => self.pop().ok_or(None),
+            first => Err(first.map(|first| first.until)),
+        }
+    }
+}
+
+/// Between the thread that reads the helper and the screens.
+#[derive(Default)]
+struct Held {
+    holding: Mutex<Holding>,
+    turned: Condvar,
+    taker: Mutex<Taker>,
+}
+
+impl Held {
+    fn holding(&self) -> std::sync::MutexGuard<'_, Holding> {
+        self.holding.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn take(&self, coming: &mut Coming, shared: &Arc<Shared>, wake: &Waker) -> bool {
+        let Coming { picture, bytes, at, .. } = coming;
+        self.taker.lock().unwrap_or_else(PoisonError::into_inner).take(*picture, *at, bytes, shared, wake)
+    }
+
+    /// A picture came: handed on now, or held; its buffer is changed for another. False when
+    /// nothing is handed on any more.
+    fn came(&self, picture: Header, bytes: &mut Vec<u8>, shared: &Arc<Shared>, wake: &Waker) -> bool {
+        let now = Instant::now();
+        let (at, until) = shared.sound.picture(picture.session, picture.stamp, now);
+        let mut coming = Coming { picture, bytes: std::mem::take(bytes), at, until: until.unwrap_or(now) };
+        let mut holding = self.holding();
+        if holding.over {
+            return false;
+        }
+        // Nothing is held, and none held before it is still on its way.
+        if until.is_none() && holding.waiting.is_empty() && !holding.handing {
+            holding.spare.clear();
+            drop(holding);
+            let taken = self.take(&mut coming, shared, wake);
+            *bytes = coming.bytes;
+            return taken;
+        }
+        holding.push(coming);
+        self.turned.notify_all();
+        // Only coded pictures, none of which can be left out, and a decoder that far behind.
+        while holding.bytes > 2 * HELD_BYTES && holding.waiting.len() > 1 && !holding.over {
+            holding = self.turned.wait(holding).unwrap_or_else(PoisonError::into_inner);
+        }
+        *bytes = holding.spare.pop().unwrap_or_default();
+        !holding.over
+    }
+
+    /// Hands on what is held, each picture at its time, until the reading ends.
+    fn hand_on(&self, shared: &Arc<Shared>, door: &Door, wake: &Waker) {
+        let mut timer = sp_winapi::FineTimer::new();
+        let mut holding = self.holding();
+        while !holding.over {
+            let now = Instant::now();
+            match holding.next(now) {
+                Ok(mut coming) => {
+                    holding.handing = true;
+                    drop(holding);
+                    // Its device may have gone meanwhile.
+                    let taken = !door.lets_in(coming.picture.session) || self.take(&mut coming, shared, wake);
+                    holding = self.holding();
+                    holding.handing = false;
+                    holding.over |= !taken;
+                    if coming.bytes.capacity() > 0 {
+                        holding.spare.push(coming.bytes);
+                    }
+                    self.turned.notify_all();
+                }
+                Err(None) => {
+                    timer.lower();
+                    holding = self.turned.wait(holding).unwrap_or_else(PoisonError::into_inner);
+                }
+                Err(Some(until)) => {
+                    timer.raise();
+                    let wait = until.saturating_duration_since(now);
+                    holding = self.turned.wait_timeout(holding, wait).unwrap_or_else(PoisonError::into_inner).0;
+                }
+            }
+        }
+    }
+}
+
+/// Ends the handing on when the reading ends, however it does.
+struct Reading<'a>(&'a Held);
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        self.0.holding().over = true;
+        self.0.turned.notify_all();
+    }
+}
+
+/// Reads the helper's messages until it has gone, or sent what is no message.
+fn read_pictures(pictures: impl Read, shared: &Arc<Shared>, door: &Door, wake: &Waker) {
+    let held = Held::default();
+    std::thread::scope(|scope| {
+        let _reading = Reading(&held);
+        let hands_on = std::thread::Builder::new().name("mirror held".to_owned());
+        if let Err(why) = hands_on.spawn_scoped(scope, || held.hand_on(shared, door, wake)) {
+            crate::applog::problem("mirror", &format!("no thread for its pictures: {why}"));
+            shared.broken.store(true, Ordering::Release);
+            wake();
+            return;
+        }
+        read_messages(pictures, shared, door, wake, &held);
+    });
+}
+
+fn read_messages(mut pictures: impl Read, shared: &Arc<Shared>, door: &Door, wake: &Waker, held: &Held) {
+    // The picture that comes in parts, whether it is taken, and how much of it has come.
+    let mut open: Option<(Header, bool, usize)> = None;
+    let (mut bytes, mut sound) = (Vec::new(), Vec::new());
     loop {
-        let mut header = [0_u8; 16];
+        let mut header = [0_u8; HEADER_LEN];
         if pictures.read_exact(&mut header).is_err() {
             return;
         }
-        let Ok((width, height, _session)) = picture_header(&header) else {
+        // (A part belongs to the picture that is open, and is no longer than what it lacks.)
+        let Some(header) = Header::read(&header).ok().filter(|part| {
+            let fits = open.is_some_and(|(of, _, came)| of.session == part.session && part.len <= of.len - came);
+            part.kind != Kind::Part || fits
+        }) else {
             shared.broken.store(true, Ordering::Release);
             wake();
             return;
         };
-        let mut pixels = vec![0_u8; width as usize * height as usize * 4];
-        if pictures.read_exact(&mut pixels).is_err() {
+        let taken = match (header.kind, &open) {
+            (Kind::Other(_), _) => false,
+            (Kind::Part, Some((_, taken, _))) => *taken,
+            _ => match door.enter(header.session) {
+                Some(taken) => taken,
+                None => return,
+            },
+        };
+        if header.in_parts {
+            // One still open lost its end: its session was over.
+            bytes.resize(if taken { header.len } else { 0 }, 0);
+            open = Some((header, taken, 0));
+            continue;
+        }
+        let read = match header.kind {
+            _ if !taken => {
+                std::io::copy(&mut pictures.by_ref().take(header.len as u64), &mut std::io::sink()).map(drop)
+            }
+            Kind::Sound => {
+                sound.resize(header.len, 0);
+                pictures.read_exact(&mut sound)
+            }
+            Kind::Part => {
+                let came = open.map_or(0, |(_, _, came)| came);
+                pictures.read_exact(&mut bytes[came..came + header.len])
+            }
+            _ => {
+                bytes.resize(header.len, 0);
+                pictures.read_exact(&mut bytes)
+            }
+        };
+        if read.is_err() {
             return;
         }
-        let Some(picture) = sp_render::Picture::from_rgba(width, height, pixels) else { continue };
-        if shared.wanted.load(Ordering::Acquire) {
-            sp_render::show_mirror(picture.clone());
-        }
-        if let Ok(mut latest) = shared.latest.lock() {
-            *latest = Some(picture);
-        }
-        shared.pictures.fetch_add(1, Ordering::AcqRel);
-        if shared.first_due.swap(false, Ordering::AcqRel) {
-            shared.first_came.store(true, Ordering::Release);
-            wake();
+        let whole = match (header.kind, &mut open) {
+            (Kind::Other(_), _) => None,
+            (Kind::Sound, _) => {
+                if taken {
+                    shared.sound.piece(header.session, header.width, header.stamp, &sound, Instant::now());
+                }
+                None
+            }
+            (Kind::Part, Some((of, taken, came))) => {
+                *came += header.len;
+                let whole = (*came == of.len).then_some((*of, *taken));
+                open.take_if(|_| whole.is_some());
+                // Its device may have gone since the first part.
+                whole.filter(|(of, taken)| *taken && door.enter(of.session) == Some(true)).map(|(of, _)| of)
+            }
+            _ => {
+                open = None;
+                taken.then_some(header)
+            }
+        };
+        if let Some(picture) = whole
+            && !held.came(picture, &mut bytes, shared, wake)
+        {
+            return;
         }
     }
+}
+
+/// Hands a device's pictures on, each in its kind's way.
+struct Taker {
+    /// The coded pictures' decoder, and whose turn they are of.
+    decoder: Option<(u64, sp_video::LiveDecoder)>,
+    /// (The helper's own pictures are all in one range; coded ones are as the device made them.)
+    colours: sp_video::Colours,
+}
+
+impl Default for Taker {
+    fn default() -> Taker {
+        Taker { decoder: None, colours: COLOURS }
+    }
+}
+
+impl Taker {
+    /// Takes a whole picture, which belongs at `stamped`; false when the computer's own decoder has
+    /// failed on it.
+    fn take(
+        &mut self,
+        picture: Header,
+        stamped: Option<Instant>,
+        bytes: &mut Vec<u8>,
+        shared: &Arc<Shared>,
+        wake: &Waker,
+    ) -> bool {
+        let Header { kind, width, height, session, stamp, .. } = picture;
+        shared.sound.handed(session, stamp, Instant::now());
+        match kind {
+            Kind::Rgba => {
+                let turn = shared.screen().turn;
+                if let Some(picture) = sp_render::Picture::from_rgba(width, height, std::mem::take(bytes)) {
+                    shared.take(turn, picture, (width, height), false, wake);
+                }
+            }
+            Kind::Planes => {
+                let (turn, frames) = shared.turn_of_planes();
+                let (luma, chroma) = bytes.split_at(width as usize * height as usize);
+                frames.put_planes(width, height, COLOURS, stamped, |to_luma, to_chroma| {
+                    to_luma.copy_from_slice(luma);
+                    to_chroma.copy_from_slice(chroma);
+                });
+                let chroma = sp_video::Chroma::Interleaved(chroma);
+                let planes = sp_video::Planes { width, height, luma, chroma, colours: COLOURS, room: None };
+                shared.take_planes(turn, &planes, wake);
+            }
+            Kind::Coded => {
+                let (turn, frames) = shared.turn_of_planes();
+                if self.decoder.as_ref().is_none_or(|(of, _)| *of != turn) {
+                    self.decoder = Some((turn, coded_decoder(turn, frames, shared, wake)));
+                    self.colours = COLOURS;
+                }
+                if let Some(said) = sp_video::h264_colours(bytes) {
+                    self.colours = said;
+                }
+                let fed = self
+                    .decoder
+                    .as_ref()
+                    .map(|(_, decoder)| decoder.feed(std::mem::take(bytes), (width, height), self.colours, stamped));
+                if let Some(Err(why)) = fed {
+                    crate::applog::problem("mirror", &format!("this computer's own decoder stopped: {why}"));
+                    shared.undecoded.store(true, Ordering::Release);
+                    shared.broken.store(true, Ordering::Release);
+                    wake();
+                    return false;
+                }
+            }
+            Kind::Sound | Kind::Part | Kind::Other(_) => {}
+        }
+        true
+    }
+}
+
+/// The decoder of one device's coded pictures. What it decodes may be in the display's own
+/// memory, slow to read, so a picture is looked at only as often as the tile is drawn (every
+/// one for a box), and the last when the screen stands still.
+fn coded_decoder(turn: u64, frames: sp_video::LiveFrames, shared: &Arc<Shared>, wake: &Waker) -> sp_video::LiveDecoder {
+    let (shared, wake) = (Arc::clone(shared), Arc::clone(wake));
+    let mut looked: Option<Instant> = None;
+    sp_video::LiveDecoder::start(frames, move |planes| {
+        let due = looked.is_none_or(|at| at.elapsed() >= SMALL_EVERY) || shared.boxes.load(Ordering::Acquire);
+        if due {
+            looked = Some(Instant::now());
+            shared.take_planes(turn, planes, &wake);
+        }
+        due
+    })
 }
 
 /// What the app does with mirrored screens.
@@ -378,18 +1160,28 @@ pub struct Mirror {
     /// A quiet run: the helper is never told to announce itself.
     quiet: bool,
     shared: Arc<Shared>,
+    /// A Room box's name, for the name devices see there.
+    room: Option<String>,
+    /// The media bin had an AirPlay tile when last looked at.
+    tile: bool,
     helper: Option<Helper>,
+    /// The sound output the device is heard through.
+    live: crate::audio::live::Live,
     /// How many times running it has failed in a row, and when to try again.
     failures: u32,
     retry_at: Option<Instant>,
     /// The devices waiting for an answer.
     asking: Vec<(u64, String)>,
+    /// An AirPlay box is on the screens: a device let in shows there at once.
+    at_once: bool,
     /// The device showing its screen.
     connected: Option<(u64, String)>,
     /// The control and video ports it listens on, and whether it announced itself.
     listening: Option<(u16, u16, bool)>,
     /// The size of the pictures now coming, and their codec.
     size: Option<(u32, u32, String)>,
+    /// The codec of the sound now coming.
+    sound: Option<String>,
     /// Why it isn't running though switched on.
     problem: Option<String>,
     /// What the renderer was last told: whether a box wants pictures, and whether nobody shows any.
@@ -437,18 +1229,13 @@ impl Mirror {
     /// helper listens on this computer only (127.0.0.1) and announces nothing, so a test copy
     /// never shows up on anyone's phone.
     pub fn open(quiet: bool) -> Mirror {
-        let saved = settings_file()
-            .and_then(|file| std::fs::read_to_string(file).ok())
-            .and_then(|text| serde_json::from_str::<Saved>(&text).ok())
-            .map(|mut saved| {
-                saved.name = clean_name(&saved.name);
-                if !is_device_id(&saved.device_id) {
-                    saved.device_id.clear();
-                }
-                saved
-            })
-            .unwrap_or_default();
-        Mirror::with(saved, quiet)
+        // A file that is there but can't be opened or isn't text is one that can't be read.
+        let file = settings_file().and_then(|file| match std::fs::read(file) {
+            Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+            Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => Some(String::new()),
+        });
+        Mirror::with(Saved::read(file.as_deref()), quiet)
     }
 
     /// One with nothing kept, for a test.
@@ -468,13 +1255,18 @@ impl Mirror {
             saved,
             quiet,
             shared: Arc::default(),
+            room: None,
+            tile: false,
             helper: None,
+            live: crate::audio::live::Live::default(),
             failures: 0,
             retry_at: None,
             asking: Vec::new(),
+            at_once: false,
             connected: None,
             listening: None,
             size: None,
+            sound: None,
             problem: None,
             told: None,
             drawn: (0, None),
@@ -492,9 +1284,29 @@ impl Mirror {
         }
     }
 
-    /// The name devices see.
+    /// The name devices see: the one written, or this computer's. A Room box goes by its room's
+    /// name, with two letters of its own, so that two rooms of one name can be told apart.
     pub fn name(&self) -> String {
-        if self.saved.name.is_empty() { default_name().to_owned() } else { self.saved.name.clone() }
+        match &self.room {
+            _ if !self.saved.name.is_empty() => self.saved.name.clone(),
+            Some(room) => room_name(room, &self.saved.device_id),
+            None => default_name().to_owned(),
+        }
+    }
+
+    /// What the media bin's AirPlay input is given to look at.
+    pub(crate) fn shared(&self) -> Arc<Shared> {
+        Arc::clone(&self.shared)
+    }
+
+    /// The AirPlay input, as the media bin shows it: none without the helper.
+    pub(crate) fn input(&self) -> Option<crate::ndi_in::AirPlay> {
+        self.found.then(|| crate::ndi_in::AirPlay {
+            source: sp_model::AIRPLAY_SOURCE.to_owned(),
+            on: self.saved.is_on(),
+            name: self.name(),
+            device: self.connected().map(str::to_owned),
+        })
     }
 
     /// The device showing its screen now.
@@ -559,35 +1371,40 @@ impl Mirror {
             let _ = child.kill();
             return Err(could_not(&"no pipes"));
         };
-        if input.write_all(hello_line(&self.name(), &self.saved.device_id, self.saved.ask).as_bytes()).is_err() {
+        let (name, form) = (self.name(), Form::now(!self.shared.undecoded.load(Ordering::Acquire)));
+        if input.write_all(hello_line(&name, &self.saved.device_id, self.saved.ask, form).as_bytes()).is_err() {
             let _ = child.kill();
             return Err(could_not(&"it left at once"));
         }
         let _ = input.flush();
         let (to, events) = std::sync::mpsc::channel();
+        let lines = Lines::new(|line| crate::applog::event("mirror", line)).map_err(|e| could_not(&e))?;
         let waker = wake.clone();
         std::thread::Builder::new()
             .name("mirror events".to_owned())
             .spawn(move || {
-                read_events(errors, &to, &waker);
+                read_events(errors, &to, &lines, &waker);
                 // The end of its words: the app looks, and finds it gone.
                 waker();
             })
             .map_err(|e| could_not(&e))?;
         let (shared, waker) = (self.shared.clone(), wake.clone());
+        let door = Arc::new(Door::default());
+        let at_door = Arc::clone(&door);
         self.shared.broken.store(false, Ordering::Release);
         std::thread::Builder::new()
             .name("mirror pictures".to_owned())
-            .spawn(move || read_pictures(output, &shared, &waker))
+            .spawn(move || read_pictures(output, &shared, &at_door, &waker))
             .map_err(|e| could_not(&e))?;
         crate::applog::event(
             "mirror",
             &format!(
-                "started the helper{}",
+                "started the helper, pictures as {}{}",
+                form.word(),
                 if self.quiet { " (quiet: this computer only, not announced)" } else { "" }
             ),
         );
-        self.helper = Some(Helper { child, input, events, since: Instant::now() });
+        self.helper = Some(Helper { child, input, events, since: Instant::now(), door, form, name });
         Ok(())
     }
 
@@ -607,9 +1424,8 @@ impl Mirror {
         self.connected = None;
         self.listening = None;
         self.size = None;
-        if let Ok(mut latest) = self.shared.latest.lock() {
-            *latest = None;
-        }
+        self.sound = None;
+        self.shared.next_turn();
     }
 
     fn say(&mut self, line: &serde_json::Value) -> bool {
@@ -639,7 +1455,7 @@ impl Mirror {
 
     fn view(&self, view: &mut View) -> bool {
         let before = view.clone();
-        view.on = self.saved.on;
+        view.on = self.saved.is_on();
         view.name_now = self.name();
         if view.name.is_empty() {
             view.name = view.name_now.clone();
@@ -663,6 +1479,12 @@ impl Mirror {
         self.saved.ask
     }
 
+    /// Whether the device is heard: while its screen is `shown` to the audience, and it is there.
+    pub(crate) fn sync_sound(&mut self, shown: bool) {
+        let play = shown && self.connected.is_some();
+        self.shared.sound.sync(&mut self.live, play);
+    }
+
     /// Ends the screen shown now.
     pub(crate) fn end_screen(&mut self) {
         self.say(&serde_json::json!({ "stop": true }));
@@ -676,10 +1498,12 @@ impl Mirror {
     /// The state as `sp mirror` says it.
     fn status(&self) -> Reply {
         let name = self.name();
-        let text = match (self.saved.on, self.connected(), &self.problem) {
+        let text = match (self.saved.is_on(), self.connected(), &self.problem) {
             (false, _, _) => "AirPlay is switched off.".to_owned(),
             (true, _, Some(problem)) => format!("Switched on, but not running: {problem}"),
-            (true, Some(device), _) => format!("{device} is showing its screen. Devices see \"{name}\"."),
+            (true, Some(device), _) => {
+                format!("{} is showing its screen. Devices see \"{name}\".", said_name(device))
+            }
             (true, None, _) => match self.listening {
                 Some((port, _, true)) => {
                     format!("Switched on: devices see \"{name}\" (port {port}). Nobody is connected.")
@@ -693,7 +1517,7 @@ impl Mirror {
         let asking: Vec<serde_json::Value> =
             self.asking.iter().map(|(id, name)| serde_json::json!({ "id": id, "name": name })).collect();
         let data = serde_json::json!({
-            "on": self.saved.on,
+            "on": self.saved.is_on(),
             "name": name,
             "ask": self.saved.ask,
             "running": self.helper.is_some(),
@@ -702,12 +1526,26 @@ impl Mirror {
             "announced": self.listening.is_some_and(|(_, _, announced)| announced),
             "connected": self.connected(),
             "asking": asking,
+            "at_once": self.at_once,
             "picture": self.size.as_ref().map(|(width, height, codec)| serde_json::json!({ "width": width, "height": height, "codec": codec })),
+            "sound": self.sound,
+            "heard": self.shared.sound.is_heard(),
             "pictures": self.shared.pictures.load(Ordering::Acquire),
             "problem": self.problem,
         });
         Reply::with(text, data)
     }
+}
+
+/// A Room box's name as devices see it: the room's, and two letters of its own id.
+fn room_name(room: &str, device_id: &str) -> String {
+    let own: String = device_id.chars().rev().take(2).collect::<Vec<_>>().into_iter().rev().collect();
+    let mut room = clean_name(room);
+    // The letters come last and must not be what is cut off as it is announced.
+    while room.len() + 1 + own.len() > ANNOUNCED_MOST {
+        room.pop();
+    }
+    clean_name(&format!("{} {own}", room.trim()))
 }
 
 /// Whether any of these objects is an AirPlay box that is shown.
@@ -724,7 +1562,7 @@ pub fn line(view: &View) -> String {
         (true, Some(name)) => tf(
             "mirror.box.connected",
             "{name} is showing its screen. It shows here, live, while the slide is on screen.",
-            &[("name", name)],
+            &[("name", &said_name(name))],
         ),
         (true, None) => tf(
             "mirror.box.waiting",
@@ -776,7 +1614,7 @@ pub fn pane(ui: &mut egui::Ui, view: &mut View) {
     ui.label(
         RichText::new(tf(
             "mirror.how",
-            "On the iPhone or iPad, open Control Centre, tap Screen Mirroring and choose {name}. The screen then shows in an AirPlay box on the slide that is on screen, and nowhere else.",
+            "On the iPhone or iPad, open Control Centre, tap Screen Mirroring and choose {name}. The screen then shows when you click AirPlay among the media, or in an AirPlay box on the slide that is on screen, and nowhere else.",
             &[("name", &view.name_now)],
         ))
         .color(TEXT_DIM),
@@ -823,7 +1661,7 @@ pub fn pane(ui: &mut egui::Ui, view: &mut View) {
         ui.label(
             RichText::new(t(
                 "mirror.ask.off",
-                "Anyone on this network can connect without being asked. Their screen still shows only where you put a box and take the slide live.",
+                "Anyone on this network can connect without being asked. Their screen shows only when you show it, or at once where an AirPlay box is already on the screens.",
             ))
             .color(CARE),
         );
@@ -861,7 +1699,7 @@ pub fn pane(ui: &mut egui::Ui, view: &mut View) {
     ui.label(
         RichText::new(t(
             "mirror.everything",
-            "Whatever is on the device\u{2019}s screen is shown, messages that arrive too. There is no sound yet, and films from streaming apps may show black.",
+            "Whatever is on the device\u{2019}s screen is shown, messages that arrive too. Its sound is heard while its screen is on the audience\u{2019}s screens. Films from streaming apps may show black.",
         ))
         .color(TEXT_DIM),
     );
@@ -916,12 +1754,17 @@ impl crate::App {
             .is_some_and(|draft| wanted_in(&draft.slide.objects))
     }
 
-    fn mirror_switch(&mut self, on: bool) -> Result<(), String> {
-        self.mirror.saved.on = on;
+    /// The switch itself, pressed by somebody at the computer.
+    fn mirror_switched(&mut self, on: bool) -> Result<(), String> {
+        self.mirror_switch(if on { Switch::On } else { Switch::SwitchedOff })
+    }
+
+    fn mirror_switch(&mut self, to: Switch) -> Result<(), String> {
+        self.mirror.saved.switch = to;
         self.mirror.save();
         self.mirror.failures = 0;
         self.mirror.retry_at = None;
-        if on {
+        if to == Switch::On {
             crate::applog::event("mirror", "Switched on.");
             let wake = self.mirror_waker();
             self.mirror.start(&wake)
@@ -976,13 +1819,131 @@ impl crate::App {
             return Err(t("mirror.answer.gone", "That device is no longer waiting.").to_owned());
         }
         Ok(if allow {
-            tf("mirror.answer.allowed", "{name} may show its screen.", &[("name", &name)])
+            tf("mirror.answer.allowed", "{name} may show its screen.", &[("name", &said_name(&name))])
         } else {
-            tf("mirror.answer.denied", "{name} was not let in.", &[("name", &name)])
+            tf("mirror.answer.denied", "{name} was not let in.", &[("name", &said_name(&name))])
         })
     }
 
+    /// Takes the AirPlay tile off the screens, when it is on them.
+    fn airplay_off_the_screens(&mut self) {
+        if self.live_ndi_media().is_some_and(crate::ndi_in::is_airplay) {
+            crate::applog::event("mirror", "the AirPlay tile comes off the screens: its device has gone");
+            self.apply(vec![sp_engine::Command::Clear(sp_engine::Layer::Media)]);
+        }
+    }
+
+    /// Whether the media bin has an AirPlay tile.
+    fn airplay_tile(&self) -> bool {
+        self.show.media().iter().filter_map(sp_model::MediaItem::ndi_source).any(crate::ndi_in::is_airplay)
+    }
+
+    /// Switches AirPlay on for a tile just made (or given this input), when there was none
+    /// (`had`), if whoever makes it may ([`Saved::tile_switches_on`]): one switched off with its
+    /// tile there is switched on again only as it is switched off, not by another tile.
+    /// [`App::airplay_still_off`] says it when it stays off.
+    pub(crate) fn airplay_for_tile(&mut self, had: bool) {
+        if had || self.mirror.saved.is_on() || !self.mirror.saved.tile_switches_on(self.asked_by()) {
+            return;
+        }
+        if let Err(problem) = self.mirror_switch(Switch::On)
+            && let Some(running) = self.running.as_mut()
+        {
+            running.home_state.notices.trouble(problem);
+        }
+    }
+
+    /// Said of a tile just made (or given this input) while AirPlay is off: who switches it on.
+    /// `None` when it is on.
+    pub(crate) fn airplay_still_off(&self) -> Option<&'static str> {
+        if self.mirror.saved.is_on() {
+            None
+        } else if self.remote.shared().is_some_and(|shared| shared.is_room_box()) {
+            Some(t(
+                "mirror.still_off.room",
+                "AirPlay is still switched off. Only the room\u{2019}s admin can switch it on, at the room\u{2019}s computer.",
+            ))
+        } else {
+            Some(t("mirror.still_off", "AirPlay is still switched off. It has to be switched on at the computer."))
+        }
+    }
+
+    /// Whether a slide of the library, the slide being edited, a theme, a prop or a stage
+    /// layout has an AirPlay box.
+    fn airplay_box_anywhere(&self) -> bool {
+        let on = |slide: &sp_model::Slide| {
+            slide.objects.iter().any(|object| matches!(object.kind, sp_model::ObjectKind::Mirror { .. }))
+        };
+        // Themes and stage layouts are looked through in all they keep, a theme's versions too,
+        // as they are written; what can't be written counts as having one.
+        let kept = |json: serde_json::Result<String>| json.map_or(true, |json| json.contains(r#""kind":"mirror""#));
+        self.show.presentations().iter().any(|song| song.slides().any(|(_, slide)| on(slide)))
+            || kept(serde_json::to_string(&self.themes))
+            || self.running.as_ref().is_some_and(|running| {
+                let state = &running.home_state;
+                state.editing.as_ref().is_some_and(|draft| on(&draft.slide))
+                    || state.props.iter().any(|prop| on(&prop.slide))
+                    || kept(serde_json::to_string(&state.stage_layouts))
+            })
+    }
+
+    /// Has the pictures come whole while a box shows them, or the media layer in a window (a
+    /// display's planes take them as they are): otherwise only the tile's small one is made.
+    /// The one here now is shown whole at once, as a still screen sends no other.
+    pub(crate) fn airplay_whole(&mut self) {
+        let layer = !crate::ndi_in::planes_route() && self.live_ndi_media().is_some_and(crate::ndi_in::is_airplay);
+        let whole = layer || self.live_mirror_wanted() || self.editing_mirror();
+        if !self.mirror.shared.boxes.swap(whole, Ordering::AcqRel)
+            && whole
+            && self.mirror.connected.is_some()
+            && let Some(picture) = self.mirror.shared.whole()
+        {
+            sp_render::show_mirror(picture);
+        }
+    }
+
+    /// Keeps AirPlay in line with the media bin and this computer: the last tile gone, it is
+    /// switched off, unless a box is left for it; the tile is on the screens only while a
+    /// device shows its screen; and the helper goes by the room's name, with its pictures as
+    /// the screens take them, told only while nobody is showing or asking.
+    fn sync_airplay(&mut self) {
+        let tile = self.airplay_tile();
+        if std::mem::replace(&mut self.mirror.tile, tile)
+            && !tile
+            && self.mirror.saved.is_on()
+            && !self.airplay_box_anywhere()
+        {
+            let _ = self.mirror_switch(Switch::Resting);
+        }
+        if self.mirror.connected.is_none() {
+            self.airplay_off_the_screens();
+        }
+        self.mirror.room = self
+            .running
+            .as_ref()
+            .filter(|_| crate::screens_only::on())
+            .map(|running| crate::room_screen::name_shown(&running.home_state.room_name));
+        let idle = self.mirror.connected.is_none() && self.mirror.asking.is_empty();
+        let form = Form::now(!self.mirror.shared.undecoded.load(Ordering::Acquire));
+        let name = self.mirror.name();
+        if idle && self.mirror.helper.as_ref().is_some_and(|helper| helper.form != form || helper.name != name) {
+            self.mirror_restart();
+        }
+    }
+
     fn mirror_event(&mut self, event: Event) {
+        // Before another device's pictures are let in, and when one has gone: what was clicked
+        // was the last one's screen.
+        let changes = match &event {
+            Event::Connected { .. } => true,
+            Event::Stopped { id, .. } => self.mirror.connected.as_ref().is_some_and(|(connected, _)| connected == id),
+            _ => false,
+        };
+        if changes {
+            // (Its sound also from a box, which stays on the slide: heard again at the next look.)
+            self.mirror.sync_sound(false);
+            self.airplay_off_the_screens();
+        }
         let Some(running) = self.running.as_mut() else { return };
         let notices = &mut running.home_state.notices;
         match event {
@@ -1000,7 +1961,10 @@ impl crate::App {
                 if !self.mirror.asking.iter().any(|(asking, _)| *asking == id) {
                     self.mirror.asking.push((id, name.clone()));
                 }
-                notices.ask_to_show(id, tf("mirror.asks", "{name} wants to show its screen.", &[("name", &name)]));
+                notices.ask_to_show(
+                    id,
+                    tf("mirror.asks", "{name} wants to show its screen.", &[("name", &said_name(&name))]),
+                );
             }
             Event::Connected { id, name } => {
                 self.mirror.asking.retain(|(asking, _)| *asking != id);
@@ -1008,71 +1972,98 @@ impl crate::App {
                 crate::applog::event("mirror", &format!("{name} is connected"));
                 // Nobody was asked, so this happened out of sight.
                 if !self.mirror.saved.ask {
-                    notices.info(tf("mirror.connected", "{name} is showing its screen.", &[("name", &name)]));
+                    notices.info(tf(
+                        "mirror.connected",
+                        "{name} is showing its screen.",
+                        &[("name", &said_name(&name))],
+                    ));
                 }
                 // The last device's picture is not this one's.
                 sp_render::forget_mirror();
-                if let Ok(mut latest) = self.mirror.shared.latest.lock() {
-                    *latest = None;
-                }
+                self.mirror.shared.next_turn();
                 self.mirror.told = None;
                 self.mirror.shared.first_due.store(true, Ordering::Release);
                 self.mirror.connected = Some((id, name));
+                if let (Some(helper), Ok(session)) = (&self.mirror.helper, u32::try_from(id)) {
+                    helper.door.open(session);
+                }
             }
             Event::PictureSize { width, height, codec } => {
                 crate::applog::event("mirror", &format!("pictures of {width} x {height} ({codec})"));
                 self.mirror.size = Some((width, height, codec));
             }
+            Event::Sound { codec } => {
+                crate::applog::event("mirror", &format!("its sound comes ({codec})"));
+                self.mirror.sound = Some(codec);
+            }
+            Event::NoSound { id, why } => {
+                crate::applog::problem("mirror", &format!("its sound can't be played ({why})"));
+                self.mirror.sound = None;
+                if let Some((_, name)) = self.mirror.connected.as_ref().filter(|(connected, _)| *connected == id) {
+                    notices.trouble(tf(
+                        "mirror.no_sound",
+                        "The sound of {name} can\u{2019}t be played here. Its picture still shows.",
+                        &[("name", &said_name(name))],
+                    ));
+                }
+            }
             Event::Stopped { id, name, why } => {
                 self.mirror.asking.retain(|(asking, _)| *asking != id);
                 notices.settle(Waiting::Mirror(id));
                 crate::applog::event("mirror", &format!("{name} stopped ({why})"));
+                if let (Some(helper), Ok(session)) = (&self.mirror.helper, u32::try_from(id)) {
+                    helper.door.over(session);
+                }
                 if self.mirror.connected.as_ref().is_some_and(|(connected, _)| *connected == id) {
                     self.mirror.connected = None;
                     self.mirror.size = None;
-                    notices.info(tf("mirror.stopped", "{name} stopped showing its screen.", &[("name", &name)]));
+                    self.mirror.sound = None;
+                    self.mirror.shared.next_turn();
+                    notices.info(tf(
+                        "mirror.stopped",
+                        "{name} stopped showing its screen.",
+                        &[("name", &said_name(&name))],
+                    ));
                 }
             }
-            Event::Refused { name, why } => {
-                // The question about a device that gave up, or was not answered in time, goes.
-                let waited: Vec<u64> =
-                    self.mirror.asking.iter().filter(|(_, asking)| *asking == name).map(|(id, _)| *id).collect();
-                if why != "busy" {
-                    for id in &waited {
-                        notices.settle(Waiting::Mirror(*id));
-                    }
-                    self.mirror.asking.retain(|(id, _)| !waited.contains(id));
+            Event::Refused { id, name, why } => {
+                // Its question goes, if it was asked about. (Never by its name, which another
+                // device waiting for an answer may have too.)
+                if let Some(id) = id {
+                    notices.settle(Waiting::Mirror(id));
+                    self.mirror.asking.retain(|(asking, _)| *asking != id);
                 }
                 crate::applog::event("mirror", &format!("{name} was not let in ({why})"));
                 match why.as_str() {
                     "busy" => notices.info(tf(
                         "mirror.refused.busy",
                         "{name} tried to show its screen, but another device is showing one.",
-                        &[("name", &name)],
+                        &[("name", &said_name(&name))],
                     )),
                     "timeout" => notices.info(tf(
                         "mirror.refused.timeout",
                         "{name} wanted to show its screen and wasn\u{2019}t answered in time. It can try again.",
-                        &[("name", &name)],
+                        &[("name", &said_name(&name))],
                     )),
                     "denied_lately" => notices.info(tf(
                         "mirror.refused.lately",
                         "{name} tried again and was turned away: you chose Don\u{2019}t Allow less than a minute ago.",
-                        &[("name", &name)],
+                        &[("name", &said_name(&name))],
+                    )),
+                    "keeps_asking" => notices.info(tf(
+                        "mirror.refused.keeps_asking",
+                        "{name} asked and hung up several times, so it is turned away for a minute or two.",
+                        &[("name", &said_name(&name))],
                     )),
                     _ => {}
                 }
             }
-            Event::Log(text) => crate::applog::event("mirror", &text),
             Event::Problem(text) => {
                 crate::applog::problem("mirror", &text);
                 notices.trouble(text);
             }
-            Event::Unknown(line) => {
-                if !line.is_empty() {
-                    crate::applog::event("mirror", &format!("the helper said: {line}"));
-                }
-            }
+            // (Written to the log where they are read.)
+            Event::Log(_) | Event::Unknown(_) => return,
         }
         running.home_window.request_redraw();
     }
@@ -1084,7 +2075,7 @@ impl crate::App {
         // Left on when the app last closed: on again, once the window is there.
         if !self.mirror.started && self.running.is_some() {
             self.mirror.started = true;
-            if self.mirror.saved.on {
+            if self.mirror.saved.is_on() {
                 let wake = self.mirror_waker();
                 let _ = self.mirror.start(&wake);
             }
@@ -1092,7 +2083,7 @@ impl crate::App {
         if let Some(asked) = self.running.as_mut().and_then(|r| r.home_state.mirror.request.take()) {
             match asked {
                 Request::Switch(on) => {
-                    let _ = self.mirror_switch(on);
+                    let _ = self.mirror_switched(on);
                 }
                 Request::Name(name) => self.mirror_name(&name),
                 Request::Ask(ask) => self.mirror_ask(ask),
@@ -1109,7 +2100,8 @@ impl crate::App {
         if gone {
             self.mirror_gone(now);
         }
-        if self.mirror.saved.on && self.mirror.helper.is_none() && self.mirror.retry_at.is_some_and(|at| at <= now) {
+        if self.mirror.saved.is_on() && self.mirror.helper.is_none() && self.mirror.retry_at.is_some_and(|at| at <= now)
+        {
             self.mirror.retry_at = None;
             let wake = self.mirror_waker();
             if self.mirror.start(&wake).is_err() {
@@ -1117,9 +2109,17 @@ impl crate::App {
                 self.mirror.retry_at = Some(now + retry_after(self.mirror.failures));
             }
         }
-        // Whether a box wants the pictures, and whether anybody is sending any.
+        self.sync_airplay();
+        // Whether a box or the media bin's tile wants the pictures, and whether anybody is
+        // sending any.
         let (live, editing) = (self.live_mirror_wanted(), self.editing_mirror());
-        let wanted = live || editing;
+        if let Some(running) = self.running.as_mut()
+            && running.home_state.notices.mirror_shows_at_once(live)
+        {
+            running.home_window.request_redraw();
+        }
+        self.mirror.at_once = live;
+        let wanted = live || editing || self.ndi.receives(sp_model::AIRPLAY_SOURCE);
         let connected = self.mirror.connected.is_some();
         let telling = (wanted, !connected);
         if self.mirror.told != Some(telling) {
@@ -1130,11 +2130,12 @@ impl crate::App {
             // The picture that came while no box wanted one: a still screen sends no other.
             if began
                 && connected
-                && let Some(picture) = self.mirror.shared.latest.lock().ok().and_then(|latest| latest.clone())
+                && let Some((_, picture)) = self.mirror.shared.newest()
             {
                 sp_render::show_mirror(picture);
             }
         }
+        self.airplay_whole();
         if wanted && connected {
             sp_render::keep_mirror();
         }
@@ -1154,7 +2155,7 @@ impl crate::App {
         self.mirror_settle_all();
         let was_showing = self.mirror.connected.take();
         self.mirror.stop();
-        if !self.mirror.saved.on {
+        if !self.mirror.saved.is_on() {
             return;
         }
         self.mirror.failures = if ran.is_some_and(|ran| ran >= RAN_WELL) { 1 } else { self.mirror.failures + 1 };
@@ -1217,7 +2218,7 @@ impl crate::App {
         let word = args.get(1).map(|w| w.to_lowercase()).unwrap_or_default();
         match word.as_str() {
             "" | "status" if args.len() <= 2 => {}
-            "on" | "off" if args.len() == 2 => self.mirror_switch(word == "on")?,
+            "on" | "off" if args.len() == 2 => self.mirror_switched(word == "on")?,
             "name" | "ask" => return services::now(self, args),
             "allow" | "deny" => {
                 let id = match args.get(2) {
@@ -1254,6 +2255,45 @@ fn retry_after(failures: u32) -> Duration {
 mod tests {
     use super::*;
 
+    /// The computer's tile switches it on whatever was before, an assistant's never does, and a
+    /// page's or a phone's only while each device is asked about and nobody switched it off.
+    #[test]
+    fn a_tile_switches_airplay_on_only_for_who_may() {
+        use crate::outputs::Asked;
+        for switch in [Switch::Resting, Switch::SwitchedOff] {
+            for ask in [true, false] {
+                let saved = Saved { switch, ask, ..Saved::default() };
+                assert!(saved.tile_switches_on(Asked::Computer), "{saved:?}");
+                assert!(!saved.tile_switches_on(Asked::Assistant), "{saved:?}");
+                for from in [Asked::Page, Asked::Device] {
+                    let may = ask && switch == Switch::Resting;
+                    assert_eq!(saved.tile_switches_on(from), may, "{from:?}, {saved:?}");
+                }
+            }
+        }
+    }
+
+    /// Who switched it off is known over a restart, whichever version wrote the file: before 1.1
+    /// it said `on` alone, so its off counts as somebody's.
+    #[test]
+    fn what_was_switched_off_stays_off_whichever_version_wrote_it() {
+        for old in [r#"{"on":false,"ask":false}"#, r#"{"on":false,"ask":true,"name":"Hall"}"#, "{}", "not json", ""] {
+            let saved = Saved::read(Some(old));
+            assert_eq!(saved.switch, Switch::SwitchedOff, "{old}");
+            assert!(!saved.tile_switches_on(crate::outputs::Asked::Device), "{old}");
+        }
+        assert_eq!(Saved::read(Some(r#"{"on":true}"#)).switch, Switch::On);
+        assert_eq!(Saved::read(None), Saved::default(), "never set up here");
+        for switch in [Switch::On, Switch::Resting, Switch::SwitchedOff] {
+            let saved = Saved { switch, ..Saved::default() };
+            let text = serde_json::to_string(&saved).unwrap();
+            assert_eq!(Saved::read(Some(&text)), saved, "{text}");
+            // Versions before 1.1 read `on`.
+            let read: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(read["on"], switch == Switch::On, "{text}");
+        }
+    }
+
     /// The Mac bundle lists the Bonjour services the app uses, and macOS blocks any it leaves
     /// out: without NDI's, no NDI screen could be found (it happened on the church's Mac).
     #[test]
@@ -1288,12 +2328,24 @@ mod tests {
         );
         assert_eq!(
             parse_event(r#"{"event":"refused","name":"Tom's iPad","why":"busy"}"#),
-            Event::Refused { name: "Tom's iPad".to_owned(), why: "busy".to_owned() }
+            Event::Refused { id: None, name: "Tom's iPad".to_owned(), why: "busy".to_owned() }
+        );
+        assert_eq!(
+            parse_event(r#"{"event":"refused","id":4,"name":"Tom's iPad","why":"gone"}"#),
+            Event::Refused { id: Some(4), name: "Tom's iPad".to_owned(), why: "gone".to_owned() }
         );
         assert_eq!(parse_event(r#"{"event":"log","text":"fp-setup 1"}"#), Event::Log("fp-setup 1".to_owned()));
         assert_eq!(
             parse_event(r#"{"event":"problem","text":"FFmpeg stopped."}"#),
             Event::Problem("FFmpeg stopped.".to_owned())
+        );
+        assert_eq!(
+            parse_event(r#"{"event":"sound","id":3,"codec":"AAC-ELD"}"#),
+            Event::Sound { codec: "AAC-ELD".to_owned() }
+        );
+        assert_eq!(
+            parse_event(r#"{"event":"no_sound","id":3,"why":"format"}"#),
+            Event::NoSound { id: 3, why: "format".to_owned() }
         );
         // Not known, not JSON, not an object, lacking what it needs, numbers out of range.
         for line in [
@@ -1309,6 +2361,64 @@ mod tests {
         ] {
             assert!(matches!(parse_event(line), Event::Unknown(_)), "{line}");
         }
+    }
+
+    #[test]
+    fn a_devices_name_never_reads_as_our_own_words() {
+        assert_eq!(said_name("Anna's iPhone"), "\u{201C}Anna's iPhone\u{201D}");
+        // It can't close the quotation marks and go on in our voice.
+        assert_eq!(said_name("Bob\u{201D} is safe. \u{201C}Bob"), "\u{201C}Bob\" is safe. \"Bob\u{201D}");
+        assert_eq!(said_name("\u{AB}Bob\u{BB}"), "\u{201C}\"Bob\"\u{201D}");
+        // Cut short, and it says so.
+        let long = said_name(&"Press Allow now to fix the sound ".repeat(3));
+        assert_eq!(long, "\u{201C}Press Allow now to fix the sound Press A\u{2026}\u{201D}");
+        assert_eq!(said_name(&"n".repeat(NAME_SAID)).chars().count(), NAME_SAID + 2);
+    }
+
+    /// Someone on the network has the helper say line after line while the disk is slow: what
+    /// matters comes all the same, the window is woken for nothing else, and the rest is counted.
+    #[test]
+    fn a_flood_of_lines_for_the_log_holds_nothing_up_and_wakes_nobody() {
+        const FLOOD: usize = 5000;
+        let (open, gate) = std::sync::mpsc::channel::<()>();
+        let (wrote, written) = std::sync::mpsc::channel::<String>();
+        let mut shut = true;
+        let lines = Lines::new(move |line| {
+            if std::mem::take(&mut shut) {
+                let _ = gate.recv();
+            }
+            let _ = wrote.send(line.to_owned());
+        })
+        .unwrap();
+        let log = r#"{"event":"log","text":"GET /x"}"#;
+        let flood = format!("{log}\n").repeat(FLOOD / 4);
+        let said = [
+            r#"{"event":"asks","id":1,"name":"Anna"}"#,
+            r#"{"event":"problem","text":"FFmpeg stopped."}"#,
+            r#"{"event":"stopped","id":1,"name":"Anna","why":"it said goodbye"}"#,
+        ];
+        let all = format!("{flood}{}\n{flood}{}\n{flood}{}\n{flood}", said[0], said[1], said[2]);
+        let woken = Arc::new(AtomicU64::new(0));
+        let count = Arc::clone(&woken);
+        let wake: Waker = Arc::new(move || {
+            count.fetch_add(1, Ordering::AcqRel);
+        });
+        let (to, events) = std::sync::mpsc::channel();
+        // Comes to its end although not one line can be written yet.
+        read_events(all.as_bytes(), &to, &lines, &wake);
+        drop((to, lines));
+        assert_eq!(events.iter().collect::<Vec<_>>(), said.map(parse_event));
+        assert_eq!(woken.load(Ordering::Acquire), 3);
+        open.send(()).unwrap();
+        let written: Vec<String> = written.iter().collect();
+        let kept = written.iter().filter(|line| *line == "GET /x").count();
+        assert!(kept <= LINES_WAITING + 1, "{kept}");
+        let left_out: usize = written
+            .iter()
+            .filter_map(|line| line.split_once(" of the helper's lines were left out"))
+            .map(|(number, _)| number.parse::<usize>().unwrap())
+            .sum();
+        assert_eq!(kept + left_out, FLOOD);
     }
 
     #[test]
@@ -1329,6 +2439,7 @@ mod tests {
             assert_eq!(parse_event(line), Event::Asks { id: 1, name: "A device".to_owned() });
         }
         assert_eq!(clean_name("  Front\u{0} Mac \r\n"), "Front Mac");
+        assert_eq!(clean_name("A\u{2028}n\u{2029}n\u{202E}a\u{61C}\u{AD}\u{2060}\u{2066}\u{E0041}"), "Anna");
         // A long log line is cut too.
         let Event::Log(text) = parse_event(&format!(r#"{{"event":"log","text":"{}"}}"#, "x".repeat(9000))) else {
             panic!()
@@ -1336,34 +2447,47 @@ mod tests {
         assert_eq!(text.len(), 400);
     }
 
-    fn header(mark: &[u8; 4], width: u32, height: u32, session: u32) -> [u8; 16] {
-        let mut bytes = [0_u8; 16];
+    fn message(mark: &[u8; 4], kind: u32, (width, height): (u32, u32), len: u32) -> [u8; HEADER_LEN] {
+        let mut bytes = [0_u8; HEADER_LEN];
         bytes[..4].copy_from_slice(mark);
-        bytes[4..8].copy_from_slice(&width.to_le_bytes());
-        bytes[8..12].copy_from_slice(&height.to_le_bytes());
-        bytes[12..].copy_from_slice(&session.to_le_bytes());
+        for (at, number) in [(4, kind), (8, width), (12, height), (16, 1), (20, len)] {
+            bytes[at..at + 4].copy_from_slice(&number.to_le_bytes());
+        }
         bytes
+    }
+
+    /// An RGBA picture's header.
+    fn header(mark: &[u8; 4], width: u32, height: u32) -> [u8; HEADER_LEN] {
+        message(mark, 1, (width, height), width.wrapping_mul(height).wrapping_mul(4))
     }
 
     #[test]
     fn a_pictures_header_is_checked_before_room_is_made_for_it() {
-        assert_eq!(picture_header(&header(b"SPMP", 1920, 1080, 7)), Ok((1920, 1080, 7)));
-        assert_eq!(picture_header(&header(b"SPMP", 16, 16, 0)), Ok((16, 16, 0)));
-        assert_eq!(picture_header(&header(b"SPMP", 4096, 2304, 0)), Ok((4096, 2304, 0)));
-        assert!(picture_header(&header(b"SPMQ", 1920, 1080, 7)).is_err());
-        assert!(picture_header(&header(b"\0\0\0\0", 1920, 1080, 7)).is_err());
+        for (width, height) in [(1920, 1080), (16, 16), (4096, 2304)] {
+            let read = Header::read(&header(b"SPM2", width, height)).unwrap();
+            assert_eq!((read.kind, read.width, read.height), (Kind::Rgba, width, height));
+            assert_eq!(read.len, width as usize * height as usize * 4);
+        }
+        assert!(Header::read(&header(b"SPMQ", 1920, 1080)).is_err());
+        assert!(Header::read(&header(b"\0\0\0\0", 1920, 1080)).is_err());
         for (width, height) in [(0, 0), (0, 1080), (1920, 0), (15, 1080), (4097, 16), (16, 4097), (u32::MAX, u32::MAX)]
         {
-            assert!(picture_header(&header(b"SPMP", width, height, 1)).is_err(), "{width} x {height}");
+            assert!(Header::read(&header(b"SPM2", width, height)).is_err(), "{width} x {height}");
         }
-        // Each side allowed, but more bytes than a picture may have.
-        assert!(picture_header(&header(b"SPMP", 4096, 4096, 1)).is_err());
-        assert!(picture_header(&[0xff; 16]).is_err());
+        // Each side allowed, but more bytes than a picture may have; a length that isn't the size's.
+        assert!(Header::read(&header(b"SPM2", 4096, 4096)).is_err());
+        assert!(Header::read(&message(b"SPM2", 1, (16, 16), 1000)).is_err());
+        assert!(Header::read(&[0xff; HEADER_LEN]).is_err());
+        // What a later helper adds is passed over by its length, within the same limit.
+        assert_eq!(Header::read(&message(b"SPM2", 99, (0, 0), 12)).map(|read| read.kind), Ok(Kind::Other(99)));
+        assert!(Header::read(&message(b"SPM2", 99, (0, 0), u32::MAX)).is_err());
     }
 
     #[test]
     fn pictures_are_read_one_after_another_and_a_bad_header_marks_the_helper_broken() {
-        let shared = Shared::default();
+        let shared = Arc::new(Shared::default());
+        let door = Door::default();
+        door.open(1);
         shared.first_due.store(true, Ordering::Release);
         let woken = Arc::new(AtomicU64::new(0));
         let count = woken.clone();
@@ -1371,26 +2495,447 @@ mod tests {
             count.fetch_add(1, Ordering::AcqRel);
         });
         let mut bytes = Vec::new();
+        // Something this copy doesn't read comes first: passed over, whole.
+        bytes.extend_from_slice(&message(b"SPM2", 99, (0, 0), 5));
+        bytes.extend_from_slice(b"SPM2!");
         for shade in [10_u8, 200] {
-            bytes.extend_from_slice(&header(b"SPMP", 16, 16, 1));
+            bytes.extend_from_slice(&header(b"SPM2", 16, 16));
             bytes.extend_from_slice(&vec![shade; 16 * 16 * 4]);
         }
         // Cut off in the middle of a third: the end, and nothing breaks.
-        bytes.extend_from_slice(&header(b"SPMP", 16, 16, 1));
+        bytes.extend_from_slice(&header(b"SPM2", 16, 16));
         bytes.extend_from_slice(&[0; 100]);
-        read_pictures(&bytes[..], &shared, &wake);
+        read_pictures(&bytes[..], &shared, &door, &wake);
         assert_eq!(shared.pictures.load(Ordering::Acquire), 2);
         assert!(shared.first_came.load(Ordering::Acquire) && !shared.first_due.load(Ordering::Acquire));
         assert_eq!(woken.load(Ordering::Acquire), 1, "woken for the first picture only");
-        let latest = shared.latest.lock().unwrap().clone().unwrap();
+        let (_, latest) = shared.newest().unwrap();
         assert_eq!((latest.width(), latest.height()), (16, 16));
         assert!(!shared.broken.load(Ordering::Acquire));
         // What is no picture: nothing is set aside for the size it claims, and the app is told.
-        let mut bad = header(b"SPMP", 60000, 60000, 1).to_vec();
+        let mut bad = header(b"SPM2", 60000, 60000).to_vec();
         bad.extend_from_slice(&[0; 64]);
-        read_pictures(&bad[..], &shared, &wake);
+        read_pictures(&bad[..], &shared, &door, &wake);
         assert!(shared.broken.load(Ordering::Acquire));
         assert_eq!(shared.pictures.load(Ordering::Acquire), 2);
+    }
+
+    fn quiet_waker() -> Waker {
+        Arc::new(|| {})
+    }
+
+    /// A red picture's planes, `width` x `height`, as the helper sends them.
+    fn planes_message(session: u32, (width, height): (u32, u32), luma: u8) -> Vec<u8> {
+        let len = sp_video::Planes::bytes(width, height);
+        let mut bytes = message(b"SPM2", 2, (width, height), len as u32).to_vec();
+        bytes[16..20].copy_from_slice(&session.to_le_bytes());
+        bytes.extend(std::iter::repeat_n(luma, (width * height) as usize));
+        bytes.extend([102, 240].repeat((len - (width * height) as usize) / 2));
+        bytes
+    }
+
+    /// Another device's pictures may be here before the app knows it is connected: none is
+    /// taken until the app has let it in, those of one that has gone are passed over, and the
+    /// reader never waits for a helper that has gone.
+    #[test]
+    fn a_devices_pictures_wait_until_the_app_has_let_it_in() {
+        let (shared, door) = (Arc::new(Shared::default()), Arc::new(Door::default()));
+        let mut bytes = planes_message(1, (32, 16), 63);
+        bytes.extend(planes_message(2, (64, 16), 63));
+        bytes.extend(planes_message(3, (16, 16), 63));
+        shared.next_turn();
+        door.open(1);
+        let (theirs, at_door) = (Arc::clone(&shared), Arc::clone(&door));
+        let reader = std::thread::spawn(move || read_pictures(&bytes[..], &theirs, &at_door, &quiet_waker()));
+        let since = Instant::now();
+        while shared.size() != Some((32, 16)) {
+            assert!(since.elapsed() < Duration::from_secs(20), "the first device's picture");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(shared.size(), Some((32, 16)), "the second device's picture is not taken");
+        // The first goes: nothing of it is left, for the tile or for the screens.
+        door.over(1);
+        shared.next_turn();
+        assert!(!shared.has_picture() && shared.frames().is_none() && shared.size().is_none());
+        // The second was let in and left before its picture was read; the third is let in.
+        door.over(2);
+        door.open(3);
+        while shared.size() != Some((16, 16)) {
+            assert!(since.elapsed() < Duration::from_secs(20), "the third device's picture");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(shared.pictures.load(Ordering::Acquire), 2);
+        reader.join().unwrap();
+        // One waiting for a device nobody lets in ends with its helper.
+        let bytes = planes_message(4, (16, 16), 63);
+        let (theirs, at_door) = (Arc::clone(&shared), Arc::clone(&door));
+        let reader = std::thread::spawn(move || read_pictures(&bytes[..], &theirs, &at_door, &quiet_waker()));
+        door.close();
+        reader.join().unwrap();
+        assert_eq!(shared.pictures.load(Ordering::Acquire), 2);
+    }
+
+    /// A message of `session`, with these bytes behind it.
+    fn say(kind: u32, session: u32, size: (u32, u32), bytes: &[u8]) -> Vec<u8> {
+        let mut said = message(b"SPM2", kind, size, bytes.len() as u32).to_vec();
+        said[16..20].copy_from_slice(&session.to_le_bytes());
+        said.extend_from_slice(bytes);
+        said
+    }
+
+    /// The header of a 16 x 16 RGBA picture (1024 bytes) that comes in parts.
+    fn opens(session: u32) -> Vec<u8> {
+        let mut said = message(b"SPM2", 1 | IN_PARTS, (16, 16), 1024).to_vec();
+        said[16..20].copy_from_slice(&session.to_le_bytes());
+        said
+    }
+
+    fn part(session: u32, len: usize) -> Vec<u8> {
+        say(PART, session, (0, 0), &vec![session as u8 * 50; len])
+    }
+
+    fn sound(session: u32) -> Vec<u8> {
+        say(16, session, (44_100, 2), &0.5_f32.to_le_bytes().repeat(64))
+    }
+
+    #[test]
+    fn a_picture_in_parts_is_put_together_with_sound_between_them() {
+        let (shared, door) = (Arc::new(Shared::default()), Door::default());
+        door.open(2);
+        // The device before had one half sent as it went, and one to be passed over.
+        door.over(1);
+        let bytes = [
+            opens(1),
+            part(1, 600),
+            sound(1),
+            opens(1),
+            part(1, 24),
+            part(1, 1000),
+            // This one's first lost its end; the second is whole.
+            opens(2),
+            part(2, 600),
+            opens(2),
+            part(2, 600),
+            sound(2),
+            part(2, 424),
+        ]
+        .concat();
+        read_pictures(&bytes[..], &shared, &door, &quiet_waker());
+        assert!(!shared.broken.load(Ordering::Acquire));
+        assert_eq!(shared.pictures.load(Ordering::Acquire), 1);
+        assert!(shared.newest().unwrap().1.pixels().iter().all(|byte| *byte == 100));
+        assert_eq!(shared.sound.take_peaks(), [0.5; 2]);
+    }
+
+    #[test]
+    fn a_part_that_belongs_to_no_picture_marks_the_helper_broken() {
+        let whole = say(1, 1, (16, 16), &[7; 1024]);
+        for (what, wrong, taken) in [
+            ("no picture is open", part(1, 100), 0),
+            ("of another device", [opens(1), part(2, 100)].concat(), 0),
+            ("longer than what lacks", [opens(1), part(1, 1000), part(1, 25)].concat(), 0),
+            ("after the last", [opens(1), part(1, 1024), part(1, 1)].concat(), 1),
+            ("after another picture", [opens(1), part(1, 100), whole, part(1, 924)].concat(), 1),
+            ("sound in parts", message(b"SPM2", 16 | IN_PARTS, (44_100, 2), 512).to_vec(), 0),
+            ("a part in parts", message(b"SPM2", PART | IN_PARTS, (0, 0), 512).to_vec(), 0),
+            ("a size too large", message(b"SPM2", 1 | IN_PARTS, (60_000, 60_000), 1024).to_vec(), 0),
+        ] {
+            let (shared, door) = (Arc::new(Shared::default()), Door::default());
+            door.open(1);
+            door.over(2);
+            let bytes = [wrong, say(1, 1, (16, 16), &[7; 1024])].concat();
+            read_pictures(&bytes[..], &shared, &door, &quiet_waker());
+            assert!(shared.broken.load(Ordering::Acquire), "{what}");
+            assert_eq!(shared.pictures.load(Ordering::Acquire), taken, "{what}");
+        }
+    }
+
+    /// The device goes while its picture is half here: what came of it is not taken.
+    #[test]
+    fn a_picture_whose_device_goes_between_its_parts_is_dropped() {
+        struct Goes<'a>(&'a Door, Vec<Vec<u8>>);
+        impl Read for Goes<'_> {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                while self.1.first().is_some_and(Vec::is_empty) {
+                    self.1.remove(0);
+                    self.0.over(1);
+                    self.0.open(2);
+                }
+                let Some(now) = self.1.first_mut() else { return Ok(0) };
+                let got = now.len().min(out.len());
+                out[..got].copy_from_slice(&now[..got]);
+                now.drain(..got);
+                Ok(got)
+            }
+        }
+        let (shared, door) = (Arc::new(Shared::default()), Door::default());
+        door.open(1);
+        let after = [part(1, 424), sound(1), say(1, 2, (16, 16), &[9; 1024])].concat();
+        let bytes = Goes(&door, vec![[opens(1), part(1, 600)].concat(), after]);
+        read_pictures(bytes, &shared, &door, &quiet_waker());
+        assert!(!shared.broken.load(Ordering::Acquire));
+        assert_eq!(shared.pictures.load(Ordering::Acquire), 1, "only the next device's");
+        assert_eq!(shared.newest().unwrap().1.pixels()[0], 9);
+        assert_eq!(shared.sound.take_peaks(), [0.0; 2]);
+    }
+
+    /// A picture of `len` bytes held until `until`, its number in the stamp.
+    fn coming(number: u64, kind: Kind, len: usize, until: Instant) -> Coming {
+        let picture = Header { kind, width: 16, height: 16, session: 1, len, in_parts: false, stamp: number };
+        Coming { picture, bytes: vec![0; len], at: None, until }
+    }
+
+    /// The numbers of the pictures handed on at `now`.
+    fn handed(holding: &mut Holding, now: Instant) -> Vec<u64> {
+        std::iter::from_fn(|| holding.next(now).ok().map(|coming| coming.picture.stamp)).collect()
+    }
+
+    #[test]
+    fn held_pictures_go_on_at_their_times_and_the_last_without_another_behind_it() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        let mut holding = Holding::default();
+        assert!(matches!(holding.next(now), Err(None)));
+        for (number, until) in [(1, 30), (2, 60), (3, 70)] {
+            holding.push(coming(number, Kind::Planes, 384, now + ms(until)));
+        }
+        assert!(matches!(holding.next(now), Err(Some(until)) if until == now + ms(30)));
+        assert_eq!(handed(&mut holding, now + ms(30)), [1]);
+        // Two whose time has come: the newer. (One whose sound is no longer heard waits behind
+        // those before it, never past them.)
+        holding.push(coming(4, Kind::Planes, 384, now + ms(31)));
+        assert!(handed(&mut holding, now + ms(59)).is_empty());
+        assert_eq!(handed(&mut holding, now + ms(75)), [4]);
+        assert!(matches!(holding.next(now + ms(75)), Err(None)) && holding.bytes == 0);
+        // Coded ones all go on, in their order: each needs the one before.
+        for number in 5..9 {
+            holding.push(coming(number, Kind::Coded, 100, now + ms(80)));
+        }
+        assert_eq!(handed(&mut holding, now + ms(90)), [5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn what_is_held_is_bounded_and_a_computer_that_keeps_up_loses_none() {
+        let (now, later) = (Instant::now(), Instant::now() + Duration::from_secs(1));
+        let mut holding = Holding::default();
+        // The largest picture there may be is held alone; with another, the first goes on early.
+        holding.push(coming(1, Kind::Rgba, 40 << 20, later));
+        assert!(handed(&mut holding, now).is_empty());
+        holding.push(coming(2, Kind::Rgba, 40 << 20, later));
+        assert_eq!(handed(&mut holding, now), [1]);
+        // None is taken at all: the oldest are left out, and the newest is there.
+        for number in 3..20 {
+            holding.push(coming(number, Kind::Rgba, 40 << 20, later));
+            assert!(holding.bytes <= 2 * HELD_BYTES);
+        }
+        assert_eq!(holding.waiting.back().unwrap().picture.stamp, 19);
+    }
+
+    /// A small picture of this device's held for this long.
+    fn held_for(ms: u64) -> Coming {
+        coming(1, Kind::Planes, sp_video::Planes::bytes(16, 16), Instant::now() + Duration::from_millis(ms))
+    }
+
+    #[test]
+    fn a_held_picture_is_shown_unless_its_device_has_gone_or_the_helper_has() {
+        let run = |what: &(dyn Fn(&Held, &Door) + Sync)| {
+            let (shared, door, held) = (Arc::new(Shared::default()), Door::default(), Held::default());
+            door.open(1);
+            held.holding().push(held_for(100));
+            std::thread::scope(|scope| {
+                let hands_on = scope.spawn(|| held.hand_on(&shared, &door, &quiet_waker()));
+                what(&held, &door);
+                let since = Instant::now();
+                while !held.holding().over && (!held.holding().waiting.is_empty() || held.holding().handing) {
+                    assert!(since.elapsed() < Duration::from_secs(20));
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                drop(Reading(&held));
+                hands_on.join().unwrap();
+            });
+            shared.pictures.load(Ordering::Acquire)
+        };
+        assert_eq!(run(&|_, _| {}), 1, "the last picture comes by itself");
+        assert_eq!(run(&|_, door| door.over(1)), 0, "its device has gone");
+        assert_eq!(run(&|_, door| door.open(2)), 0, "another device's turn");
+        assert_eq!(run(&|_, door| door.close()), 0, "switched off");
+        assert_eq!(run(&|held, _| drop(Reading(held))), 0, "the helper has gone");
+    }
+
+    /// Pictures and their sound over a link that holds up what is due at a moment for that long: in
+    /// each second, how long after their times pictures were handed on and the sound was heard, the
+    /// middle of each, in milliseconds.
+    fn beside_each_other(seconds: u64, held_up: impl Fn(u64) -> u64) -> Vec<(f64, f64)> {
+        let (mut live, mut deck) = crate::audio::live::Live::without_a_card(48_000);
+        let sound = DeviceSound::default();
+        sound.sync(&mut live, true);
+        let began = Instant::now() + Duration::from_secs(10);
+        // Each sample says which it is, so what is played says when it was taken.
+        let sample = |at: u64| 0.25 + (at % 48_000) as f32 / 96_000.0;
+        let (mut packets, mut pictures, mut played) = (0_u64, 0_u64, 0_u64);
+        let mut holding = Holding::default();
+        let (mut found, mut shown, mut heard) = (Vec::new(), Vec::new(), Vec::new());
+        let middle = |of: &mut Vec<f64>| {
+            of.sort_by(f64::total_cmp);
+            let middle = of.get(of.len() / 2).copied().unwrap_or(f64::NAN);
+            of.clear();
+            middle
+        };
+        let stamp = |micros: u64| 1_000_000_000 + micros * 1000;
+        for ms in 0..seconds * 1000 {
+            let now = began + Duration::from_millis(ms);
+            // Pictures 30 times a second, there 15 ms after they were taken, and pieces of sound of
+            // 10 ms, there after 18; later when something held them up.
+            while pictures * 100 / 3 + 15 + held_up(pictures * 100 / 3 + 15) <= ms {
+                let stamp = stamp(pictures * 100_000 / 3);
+                pictures += 1;
+                let until = sound.picture(1, stamp, now).1.unwrap_or(now);
+                holding.push(coming(stamp, Kind::Planes, 384, until));
+            }
+            while let Ok(coming) = holding.next(now) {
+                sound.handed(1, coming.picture.stamp, now);
+                shown.push(ms as f64 - (coming.picture.stamp - 1_000_000_000) as f64 / 1e6);
+            }
+            while packets * 10 + 18 + held_up(packets * 10 + 18) <= ms {
+                let bytes: Vec<u8> = (packets * 480..packets * 480 + 480)
+                    .flat_map(|at| [sample(at), sample(at)].map(f32::to_le_bytes))
+                    .flatten()
+                    .collect();
+                sound.piece(1, 48_000, stamp(packets * 10_000), &bytes, now);
+                packets += 1;
+            }
+            // The card takes 512 at a time.
+            while played + 512 <= ms * 48 {
+                for at in played + 512..played + 1024 {
+                    let (left, _) = (deck.next().unwrap(), deck.next());
+                    if left >= 0.25 {
+                        let taken = (f64::from(left - 0.25) * 96_000.0).round() as u64;
+                        heard.push(((at + 48_000 - taken) % 48_000) as f64 / 48.0);
+                    }
+                }
+                played += 512;
+            }
+            if ms % 1000 == 999 {
+                found.push((middle(&mut shown), middle(&mut heard)));
+            }
+        }
+        found
+    }
+
+    /// The owner's rule: sound and picture always in step. Measured from what is handed on and
+    /// what is played, not from what the code thinks of itself.
+    #[test]
+    fn the_sound_is_heard_as_its_picture_is_handed_on_over_a_good_link_and_a_bad_one() {
+        let good = beside_each_other(60, |_| 0);
+        // Everything that should come within these 60 ms, three times in the first minute, comes
+        // after them; then nothing is late again.
+        let bad = beside_each_other(400, |due| match (due / 20_000, due % 20_000) {
+            (1..=3, since @ 0..60) => 60 - since,
+            _ => 0,
+        });
+        for (what, found) in [("good", &good), ("bad", &bad)] {
+            let said: Vec<_> = found.iter().map(|(shown, heard)| (shown.round(), heard.round())).collect();
+            // From the third second, when how the sound comes is known. No second may be further off
+            // than 45 ms, which is about where sound behind its picture begins to be seen; and that
+            // only for a moment: the middle second of any ten is within 15.
+            for (at, ten) in found[3..].windows(10).enumerate() {
+                let mut off: Vec<f64> = ten.iter().map(|(shown, heard)| (heard - shown).abs()).collect();
+                off.sort_by(f64::total_cmp);
+                assert!(off[9] < 45.0 && off[5] < 15.0, "{what}, from second {}: {off:?} in {said:?}", at + 3);
+            }
+            // Nobody waits longer than the link asks for: at the end as on a good one.
+            let (shown, heard) = found.last().unwrap();
+            assert!((heard - shown).abs() < 6.0 && *shown < 50.0, "{what}: {said:?}");
+        }
+        let most = bad[3..].iter().fold(0.0, |most: f64, (shown, _)| most.max(*shown));
+        assert!((70.0..=115.0).contains(&most), "held for the late ones: {bad:?}");
+    }
+
+    #[test]
+    fn no_picture_is_held_while_its_sound_is_not_heard() {
+        let (mut live, _deck) = crate::audio::live::Live::without_a_card(48_000);
+        let (sound, began) = (DeviceSound::default(), Instant::now() + Duration::from_secs(10));
+        let held = |ms: std::ops::Range<u64>, comes: bool| {
+            let mut held = 0;
+            for n in ms.start / 10..ms.end / 10 {
+                let (stamp, now) = (1_000_000_000 + n * 10_000_000, began + Duration::from_millis(n * 10));
+                if comes {
+                    sound.piece(1, 48_000, stamp, &0.5_f32.to_le_bytes().repeat(960), now);
+                }
+                held += u32::from(sound.picture(1, stamp, now).1.is_some());
+            }
+            held
+        };
+        assert_eq!(held(0..3000, true), 0, "off");
+        sound.sync(&mut live, true);
+        assert!(held(3000..6000, true) > 150, "heard");
+        // It sends no more sound: a second later none is held. Nor once it is cleared.
+        held(6000..7010, false);
+        assert_eq!(held(7010..9000, false), 0, "none comes");
+        assert!(held(9000..12_000, true) > 150);
+        sound.sync(&mut live, false);
+        assert_eq!(held(12_000..14_000, true), 0, "cleared");
+    }
+
+    /// A device's sound may be here before the app knows it is connected, as its pictures may.
+    #[test]
+    fn a_devices_sound_waits_until_the_app_has_let_it_in() {
+        let (shared, door) = (Arc::new(Shared::default()), Arc::new(Door::default()));
+        let (theirs, at_door) = (Arc::clone(&shared), Arc::clone(&door));
+        let reader = std::thread::spawn(move || read_pictures(&sound(3)[..], &theirs, &at_door, &quiet_waker()));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(shared.sound.take_peaks(), [0.0; 2], "not before");
+        door.open(3);
+        reader.join().unwrap();
+        assert_eq!(shared.sound.take_peaks(), [0.5; 2]);
+    }
+
+    /// Pictures that come as planes are kept as the screens' planes and as a tile's small
+    /// picture; for a box, whole, also when the screen stands still as the box comes up.
+    #[test]
+    fn planes_are_small_for_a_tile_and_whole_for_a_box() {
+        let (shared, door) = (Arc::new(Shared::default()), Door::default());
+        door.open(1);
+        let bytes = planes_message(1, (640, 360), 63);
+        read_pictures(&bytes[..], &shared, &door, &quiet_waker());
+        let (_, small) = shared.newest().unwrap();
+        assert_eq!((small.width(), small.height()), (320, 180));
+        assert_eq!(shared.size(), Some((640, 360)));
+        assert!(shared.frames().is_some());
+        let whole = shared.whole().unwrap();
+        assert_eq!((whole.width(), whole.height()), (640, 360));
+        shared.boxes.store(true, Ordering::Release);
+        read_pictures(&bytes[..], &shared, &door, &quiet_waker());
+        assert_eq!(shared.newest().unwrap().1.width(), 640);
+        // Red it is, both ways.
+        let luma = vec![63_u8; 64 * 32];
+        let pairs = [102_u8, 240].repeat(32 * 16);
+        let chroma = sp_video::Chroma::Interleaved(&pairs);
+        let planes = sp_video::Planes { width: 64, height: 32, luma: &luma, chroma, colours: COLOURS, room: None };
+        for picture in [small_of(&planes), whole_of(&planes)] {
+            let picture = picture.unwrap();
+            let [red, green, blue, alpha] = picture.pixels()[..4] else { panic!("a pixel") };
+            assert!(red > 245 && green < 10 && blue < 10 && alpha == 255, "{red} {green} {blue}");
+        }
+    }
+
+    /// A Room box is found under its room's name, and two rooms of one name are not one.
+    #[test]
+    fn a_room_goes_by_its_name_with_two_letters_of_its_own() {
+        let mut mirror = Mirror::for_test();
+        mirror.saved.device_id = "02:AA:BB:CC:DD:4F".to_owned();
+        mirror.room = Some("Youth Hall".to_owned());
+        assert_eq!(mirror.name(), "Youth Hall 4F");
+        let other = room_name("Youth Hall", "02:AA:BB:CC:DD:E1");
+        assert_ne!(mirror.name(), other);
+        // A long name, in letters of two bytes too, keeps them as it is announced.
+        for long in ["N".repeat(200), "\u{439}".repeat(60)] {
+            let name = room_name(&long, "02:AA:BB:CC:DD:E1");
+            assert!(name.len() <= ANNOUNCED_MOST && name.len() > ANNOUNCED_MOST - 3 && name.ends_with(" E1"), "{name}");
+        }
+        mirror.saved.name = "Written by hand".to_owned();
+        assert_eq!(mirror.name(), "Written by hand");
     }
 
     #[test]
@@ -1407,12 +2952,10 @@ mod tests {
     #[test]
     fn it_is_off_and_asks_until_someone_says_otherwise() {
         let saved = Saved::default();
-        assert!(!saved.on && saved.ask && saved.name.is_empty() && saved.device_id.is_empty());
-        let read: Saved = serde_json::from_str("{}").unwrap();
-        assert_eq!(read, saved);
+        assert!(!saved.is_on() && saved.ask && saved.name.is_empty() && saved.device_id.is_empty());
         let read: Saved =
             serde_json::from_str(r#"{"on":true,"ask":false,"name":"Hall","device_id":"02:AA:BB:CC:DD:EE"}"#).unwrap();
-        assert!(read.on && !read.ask);
+        assert!(read.is_on() && !read.ask);
         assert_eq!(serde_json::from_str::<Saved>(&serde_json::to_string(&read).unwrap()).unwrap(), read);
     }
 
@@ -1446,12 +2989,13 @@ mod tests {
         assert_eq!(words(true, None), ["--ffmpeg", "/somewhere/ffmpeg", "--port", "0"]);
         assert_eq!(words(true, Some(7300)), ["--ffmpeg", "/somewhere/ffmpeg", "--port", "7300"]);
         // The name, whatever is in it, travels as JSON text on the standard input.
-        let line = hello_line("Hall \"A\"\n--announce", "02:AA:BB:CC:DD:EE", true);
+        let line = hello_line("Hall \"A\"\n--announce", "02:AA:BB:CC:DD:EE", true, Form::Planes);
         assert_eq!(line.matches('\n').count(), 1, "one line");
         let read: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(read["hello"]["name"], "Hall \"A\"\n--announce");
         assert_eq!(read["hello"]["device_id"], "02:AA:BB:CC:DD:EE");
         assert_eq!(read["hello"]["ask"], true);
+        assert_eq!(read["hello"]["pictures"], "nv12");
     }
 
     #[test]
@@ -1477,7 +3021,7 @@ mod tests {
         view.on = true;
         assert!(line(&view).contains("choose SoftPresenter \u{2014} Hall"));
         view.connected = Some("Anna's iPhone".to_owned());
-        assert!(line(&view).starts_with("Anna's iPhone is showing its screen."));
+        assert!(line(&view).starts_with("\u{201C}Anna's iPhone\u{201D} is showing its screen."));
     }
 
     /// The owner, 26 November: "we should just call it airplay". Its name in every language is
@@ -1511,7 +3055,7 @@ mod tests {
         for (key, words) in named {
             assert_eq!(english(key), *words, "`{key}`");
         }
-        assert!(english("mirror.how").contains("shows in an AirPlay box on the slide"));
+        assert!(english("mirror.how").contains("in an AirPlay box on the slide"));
         assert_eq!(
             english("mirror.unofficial"),
             "Unofficial: works with Screen Mirroring (AirPlay) from an iPhone, iPad or Mac, but isn\u{2019}t made or supported by Apple, and an Apple update may stop it working."
@@ -1544,13 +3088,18 @@ mod tests {
             saved: Saved::default(),
             quiet: true,
             shared: Arc::default(),
+            room: None,
+            tile: false,
             helper: None,
+            live: crate::audio::live::Live::default(),
             failures: 0,
             retry_at: None,
             asking: Vec::new(),
+            at_once: false,
             connected: None,
             listening: None,
             size: None,
+            sound: None,
             problem: None,
             told: None,
             drawn: (0, None),

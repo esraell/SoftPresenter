@@ -29,7 +29,7 @@
   "inputs.tile.refused.mac": "SoftPresenter no tiene permiso para usar la cámara. Dáselo en Ajustes del Sistema, en Privacidad y seguridad, Cámara; la miniatura mostrará entonces la imagen.",
   "inputs.tile.refused.windows": "Windows no deja que las aplicaciones usen la cámara. Permítelo en Configuración, en Privacidad y seguridad, Cámara; la miniatura mostrará entonces la imagen.",
   "inputs.tile.failed": "No se puede abrir; el registro dice por qué. La miniatura mostrará la imagen en cuanto se pueda.",
-  "inputs.add_tile.hint.all": "Añade una entrada de vídeo en directo: una cámara o un ordenador que envíe por NDI, o una cámara o capturadora conectada a este ordenador.",
+  "inputs.add_tile.hint.all": "Añade una entrada de vídeo en directo: una cámara o un ordenador que envíe por NDI, una cámara o capturadora conectada a este ordenador, o la pantalla de un iPhone, iPad o Mac.",
   "inputs.window.lost.capture": ": ahora mismo no da imagen. La miniatura volverá a mostrarla en cuanto vuelva. También puedes elegir otra entrada.",
   "inputs.window.none.under.all": "Las cámaras y los ordenadores que emiten por NDI, las capturadoras y los dispositivos de captura USB aparecen aquí en cuanto están disponibles.",
   "inputs.card.picture_only.hint": "Su imagen llega sin sonido.",
@@ -85,5 +85,12 @@
   "inputs.window.lost": ": ahora mismo no emite. La imagen volverá a mostrarse cuando vuelva la señal. También puedes elegir otra entrada.",
   "inputs.window.none": "Aún no hay entradas de vídeo",
   "inputs.window.none.looking": "Buscando entradas de vídeo…",
-  "inputs.window.not_installed": "NDI no está instalado. Por eso no aparecen aquí las cámaras ni los ordenadores de la red."
+  "inputs.window.not_installed": "NDI no está instalado. Por eso no aparecen aquí las cámaras ni los ordenadores de la red.",
+  "inputs.airplay.how": "En el iPhone: Centro de control, Duplicar pantalla, {name}",
+  "inputs.airplay.off": "AirPlay está desactivado",
+  "inputs.airplay.what": "Pantalla de iPhone, iPad o Mac",
+  "inputs.badge.airplay.missing": "AirPlay no se puede usar",
+  "inputs.badge.airplay.off": "AirPlay desactivado",
+  "inputs.badge.airplay.waiting": "Esperando un dispositivo",
+  "inputs.tile.airplay.off": "AirPlay está desactivado. Haz clic para activarlo."
 }

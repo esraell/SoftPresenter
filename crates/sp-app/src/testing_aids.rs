@@ -168,6 +168,7 @@ pub const TEST_COPY_ONLY: &[&str] = &[
     "SOFTPRESENTER_KEYS_F_ROWS",
     // The screen mirroring helper's (taken out of its environment outside a test copy).
     "SOFTPRESENTER_MIRROR_PORT",
+    "SOFTPRESENTER_MIRROR_HELPER",
     "SOFTPRESENTER_MIRROR_MODEL",
     "SOFTPRESENTER_MIRROR_ANNOUNCE",
     "SOFTPRESENTER_MIRROR_H264_ONLY",
@@ -277,8 +278,13 @@ pub const ANY_COPY: &[&str] = &[
     "SOFTPRESENTER_NDI_MAC_LIBRARY",
     "SOFTPRESENTER_MIRROR_CLIP",
     "SOFTPRESENTER_MIRROR_CLIP_FPS",
+    "SOFTPRESENTER_MIRROR_PICTURES",
     "SOFTPRESENTER_MIRROR_SEND_TO",
     "SOFTPRESENTER_MIRROR_SEND_SECONDS",
+    "SOFTPRESENTER_MIRROR_SEND_FPS",
+    "SOFTPRESENTER_MIRROR_SEND_SKEW",
+    "SOFTPRESENTER_MIRROR_SEND_SOUND",
+    "SOFTPRESENTER_MIRROR_SEND_AHEAD",
     "SOFTPRESENTER_FONT_COPIES",
     // Handed by the app to a program it starts (NDI's installer on Windows), never read from
     // the app's own environment.

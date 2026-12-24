@@ -2742,14 +2742,21 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the ports are. A device can never put itself on a screen: its picture shows only in a box the
   operator put on a slide, while that slide is on screen (and in the Edit view and thumbnails).
   With Ask me each time, a device that wants to show its screen is a question in the notices,
-  "Anna's iPhone wants to show its screen." with **Allow** and **Don't Allow**, in the
+  “Anna's iPhone” wants to show its screen, with **Allow** and **Don't Allow**, in the
   operator's window only; unanswered for half a minute, the device is turned away and can try
   again; after Don't Allow it is turned away for a minute without another question (a notice
-  says so the first time it tries). One device at a time: a second is turned away while the first shows. The box holds
+  says so the first time it tries), and one that asks and hangs up three times is turned away for
+  a minute or two. With an AirPlay box on the screens the question says that the picture will show
+  at once. Several devices can ask; the first allowed shows, and the others are turned away. The box holds
   the last picture for two seconds when the device goes, then fades, as an NDI Source box does;
   a screen that isn't moving stays as it is. Fits as a picture does (Fit, Fill, Stretch).
-  Picture only for now: the device's sound is taken and not played. Films from streaming apps
-  may show black. The device and the computer must be on the same network, and one that keeps
+  The device's **sound** plays on the computer's sound output, in step with the picture, while its
+  box is on the audience's screens (a box on a stage screen alone is silent) or its tile is on the
+  media layer; it stops when the slide goes or is cleared, or the device leaves. The tile has the
+  mute and the level every video input has. The inspector's Sound row turns it off for a box. A new box has
+  it on; a box saved before there was any sound has it off until it is turned on. The volume keys
+  on the phone change nothing here: the volume is the operator's. Films from streaming apps may
+  show black. The device and the computer must be on the same network, and one that keeps
   devices apart (many guest Wi-Fi networks) hides the computer from the device. Everything that
   speaks to the device runs in a separate program beside the app (`softpresenter-mirror`,
   started only while this is switched on, under its own licence:

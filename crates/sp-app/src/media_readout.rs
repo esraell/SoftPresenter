@@ -130,7 +130,7 @@ pub fn of(show: &Show, state: &HomeState, now: Instant) -> Option<MediaReadout> 
 fn input(item: &MediaItem, name: String, state: &HomeState, now: Instant) -> MediaReadout {
     let what = t("right.readout.input", "Video input").to_owned();
     if let Some(why) = no_picture(&state.ndi, item) {
-        return MediaReadout { figure: Figure::Dashes, what, name, second: Some(why.to_owned()), wake: None };
+        return MediaReadout { figure: Figure::Dashes, what, name, second: Some(why.into_owned()), wake: None };
     }
     let live = state.input_live.as_ref().filter(|live| live.item == item.id);
     let since = live.filter(|live| live.signal == crate::video_inputs::Signal::Live).and_then(|live| live.since);
@@ -153,16 +153,16 @@ fn input(item: &MediaItem, name: String, state: &HomeState, now: Instant) -> Med
 
 /// Why a video input has no picture: what NDI says of it, or that its source stopped sending or
 /// is still being looked for (in its tile's badge's words).
-fn no_picture(view: &crate::ndi_in::NdiView, item: &MediaItem) -> Option<&'static str> {
+fn no_picture(view: &crate::ndi_in::NdiView, item: &MediaItem) -> Option<std::borrow::Cow<'static, str>> {
     view.media_reason(item).or_else(|| {
         let source = item.ndi_source()?;
         if let Some(why) = view.why(source) {
-            return Some(crate::video_inputs::why_words(why));
+            return Some(crate::video_inputs::why_words(why).into());
         }
         if view.is_stopped(source) {
-            return Some(t("inputs.badge.not_sending", "Not sending"));
+            return Some(t("inputs.badge.not_sending", "Not sending").into());
         }
-        (!view.looked_for(source) && !view.found(source)).then(|| t("inputs.badge.looking", "Looking\u{2026}"))
+        (!view.looked_for(source) && !view.found(source)).then(|| t("inputs.badge.looking", "Looking\u{2026}").into())
     })
 }
 

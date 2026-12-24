@@ -3455,9 +3455,9 @@ impl HomeState {
             return None;
         }
         let why = self.ndi.media_reason(item)?;
-        Some(match item.ndi_source().filter(|source| crate::ndi_in::is_capture(source)) {
-            Some(source) => crate::ndi_in::capture_open_notice(source, why),
-            None => why.to_owned(),
+        Some(match item.ndi_source().filter(|source| crate::ndi_in::is_device(source)) {
+            Some(source) => crate::ndi_in::capture_open_notice(source, &why),
+            None => why.into_owned(),
         })
     }
 

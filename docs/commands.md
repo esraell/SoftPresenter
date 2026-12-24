@@ -21,7 +21,8 @@ Who may send each:
   there, it may send many more than this column shows: [mcp.md](mcp.md) says which it never may.
 
 "Some shapes" means the role may send some of the command's shapes and not others: a playlist by
-its number but not its name, say, or a transition with no direction.
+its number but not its name, say, or a transition with no direction. "At a Room box" means it is the
+computer's alone anywhere else.
 
 ## Show
 
@@ -212,7 +213,7 @@ its number but not its name, say, or a transition with no direction.
 | `media delete` | `media delete 2 --yes` | Delete pictures or videos from the media bin: one, or several (1,3,5, 2-4, #IDs) found first. | Computer, Control, Room | Deletes, or takes out of a list; nothing takes it back |
 | `media move` | `media move 2 earlier` | Move a picture or video earlier or later in the media bin. | Computer, Control, Room | Something kept |
 | `media move` | `media move 2 to 1` | Move a picture or video to a place in the media bin. | Computer, Control, Room | Something kept |
-| `inputs` | `inputs` | The video inputs to add: NDI sources on the network, then this computer's cameras and capture cards. | Computer, Control, Buttons, Room | Nothing |
+| `inputs` | `inputs` | The video inputs to add: NDI sources on the network, this computer's cameras and capture cards, and AirPlay. | Computer, Control, Buttons, Room | Nothing |
 | `media input add` | `media input add "Camera 1"` | A tile for a video input, at the end of the media bin, named after it. | Computer, Control, Room | Adds something new |
 | `media input set` | `media input set "Camera 1" to "STREAM-PC (Camera 2)"` | Another input for an input tile; on the screens too, if it is up. | Computer, Control, Room | Something kept |
 | `media input rename` | `media input rename "Camera 1" to Pulpit` | An input tile's name; left out, its input's own name again. | Computer, Control, Room | Something kept |
@@ -463,7 +464,7 @@ its number but not its name, say, or a transition with no direction.
 | `front` | `front` | Bring the window to the front, restored if it was minimised. | Computer | The app or the computer |
 | `notices` | `notices` | The notices: information, trouble and questions, each with its answers. | Computer, Control, Buttons, Room, Read | Nothing |
 | `notices answer` | `notices answer 1 outside:reload` | Answer a question, as its button does. | Computer, Control, Room | Something kept |
-| `notices answer` | `notices answer 1 mirror:allow` | Let a device show its screen, or not, as the question's button does. | Computer | A setting |
+| `notices answer` | `notices answer 1 mirror:allow` | Let a device show its screen, or not, as the question's button does. | Computer, Control (at a Room box), Room (at a Room box) | A setting |
 | `notices answer` | `notices answer 1 keychain:try-again` | Read the saved sign-ins macOS kept from SoftPresenter again, as the entry's Try Again does. | Computer | The app or the computer |
 | `notices answer` | `notices answer 1 camera:settings` | Open the computer's camera settings, or restart SoftPresenter, as the notice's keys do. | Computer | The app or the computer |
 | `notices answer` | `notices answer 1 reports:on` | Send anonymous reports, or not, as the question's button does. | Computer | A setting |

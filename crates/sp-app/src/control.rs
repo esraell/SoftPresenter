@@ -4312,7 +4312,7 @@ impl crate::App {
         // by its device's name.
         let ndi_source = live_media
             .and_then(sp_model::MediaItem::ndi_source)
-            .map(|source| if crate::ndi_in::is_capture(source) { sp_model::ndi_short_name(source) } else { source });
+            .map(|source| if crate::ndi_in::needs_ndi(source) { source } else { sp_model::ndi_short_name(source) });
         let now = std::time::Instant::now();
         let media_seconds_left =
             token.then(|| self.media_countdown(now)?.reading(now).map(|(seconds, _)| seconds)).flatten();
@@ -5901,7 +5901,10 @@ impl crate::App {
     /// run), and each
     /// source by its page id, its whole name, its short name and its computer. Names only: no
     /// source is received to show its picture. A camera or capture card on this computer isn't
-    /// listed: a page adds only what comes over the network.
+    /// listed: a page adds only what comes over the network, AirPlay with it (its entry says so,
+    /// and `airplay` whether it is on, how a screen is shown and whose is, and `at_once` while a
+    /// box of its own is on the screens: a device let in then shows there with no click,
+    /// and `let_in` at a Room box, whose pages may let one in).
     pub(crate) fn media_inputs(&self) -> serde_json::Value {
         let Some(view) = self.running.as_ref().map(|r| &r.home_state.ndi) else {
             return serde_json::json!({"ndi": "looking", "sources": []});
@@ -5918,19 +5921,28 @@ impl crate::App {
             "looking"
         };
         let sources: Vec<serde_json::Value> = view
-            .sources
-            .iter()
-            .filter(|source| !crate::ndi_in::is_capture(source))
+            .inputs()
+            .filter(|source| !crate::ndi_in::is_device(source))
             .map(|source| {
                 serde_json::json!({
                     "id": crate::ndi_in::page_id(source),
                     "source": source,
                     "name": sp_model::ndi_short_name(source),
                     "computer": sp_model::ndi_computer(source),
+                    "airplay": crate::ndi_in::is_airplay(source),
                 })
             })
             .collect();
-        serde_json::json!({"ndi": ndi, "sources": sources})
+        let airplay = view.airplay.as_ref().map(|airplay| {
+            serde_json::json!({
+                "on": airplay.on,
+                "how": airplay.how(),
+                "device": airplay.device,
+                "at_once": self.live_mirror_wanted(),
+                "let_in": self.remote.shared().is_some_and(|shared| shared.is_room_box()),
+            })
+        });
+        serde_json::json!({"ndi": ndi, "sources": sources, "airplay": airplay})
     }
 
     fn ctl_media(&mut self, args: &[String]) -> Result<Reply, String> {
@@ -5945,7 +5957,7 @@ impl crate::App {
                 let at = crate::control::find_media(self.show.media(), &rest(args, 2))?;
                 // One missing, or that can't be read, isn't shown: said, and the screens stay.
                 let item = &self.show.media()[at];
-                let capture = item.ndi_source().filter(|source| crate::ndi_in::is_capture(source));
+                let capture = item.ndi_source().filter(|source| crate::ndi_in::is_device(source));
                 if let Some(running) = self.running.as_mut()
                     && let Some(why) = running.home_state.media_refusal(item)
                 {

@@ -4,7 +4,7 @@
 //! few atomic loads and stores. Nothing here is unsafe; a second writer or reader could only
 //! garble the sound, never memory.
 
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use super::resample::Frame;
 
@@ -28,7 +28,13 @@ struct Live {
     cap: AtomicUsize,
     /// The oldest sample still safe to read.
     floor: AtomicUsize,
+    /// It was moved on by [`Ring::leave_out`]: the reader fades over what it passes.
+    fade: AtomicBool,
 }
+
+/// How long the edge of a piece left out, or of a silence put in, is faded: two milliseconds at
+/// 48 kHz, enough for no click.
+pub const EDGE: usize = 96;
 
 impl Ring {
     /// A ring with room for at least `frames` stereo frames (a power of two of samples).
@@ -47,7 +53,7 @@ impl Ring {
     pub fn live(frames: usize) -> Self {
         let ring = Self::new(frames.max(1));
         let cap = AtomicUsize::new(ring.words.len());
-        Self { live: Some(Live { cap, floor: AtomicUsize::new(0) }), ..ring }
+        Self { live: Some(Live { cap, floor: AtomicUsize::new(0), fade: AtomicBool::new(false) }), ..ring }
     }
 
     /// The frames the ring has room for.
@@ -76,8 +82,19 @@ impl Ring {
     pub fn len(&self) -> usize {
         let read = self.read.load(Ordering::Acquire);
         let written = self.written.load(Ordering::Acquire);
-        let waiting = written.wrapping_sub(read);
-        self.live.as_ref().map_or(waiting, |live| waiting.min(live.cap.load(Ordering::Relaxed))) / 2
+        let Some(live) = &self.live else { return written.wrapping_sub(read) / 2 };
+        let waiting = written.wrapping_sub(Self::oldest(read, live.floor.load(Ordering::SeqCst)));
+        waiting.min(live.cap.load(Ordering::Relaxed)) / 2
+    }
+
+    /// The writer of a live ring leaves out the next `frames` of those waiting (never the last
+    /// [`EDGE`]): the reader goes from the one before them to the one after them with no click.
+    pub fn leave_out(&self, frames: usize) {
+        let Some(live) = &self.live else { return };
+        let frames = frames.min(self.len().saturating_sub(EDGE));
+        let from = Self::oldest(self.read.load(Ordering::SeqCst), live.floor.load(Ordering::SeqCst));
+        live.fade.store(true, Ordering::SeqCst);
+        live.floor.store(from.wrapping_add(2 * frames), Ordering::SeqCst);
     }
 
     /// The writer puts in as many of `frames` as there is room for, and says how many.
@@ -97,12 +114,12 @@ impl Ring {
     /// Live writer. Publish the discard point before rewriting any slot. The reader
     /// checks it again after copying, so it can skip an overwritten block without waiting.
     pub fn put_latest(&self, frames: &[Frame]) {
-        let Some(Live { cap, floor }) = &self.live else { return };
+        let Some(Live { cap, floor, .. }) = &self.live else { return };
         let cap = cap.load(Ordering::Relaxed);
         let written = self.written.load(Ordering::Relaxed);
         let frames = &frames[frames.len().saturating_sub(cap / 2)..];
         let end = written.wrapping_add(2 * frames.len());
-        let read = self.read.load(Ordering::SeqCst);
+        let read = Self::oldest(self.read.load(Ordering::SeqCst), floor.load(Ordering::SeqCst));
         let oldest = if end.wrapping_sub(read) > cap { end.wrapping_sub(cap) } else { read };
         floor.store(oldest, Ordering::SeqCst);
         for (at, frame) in frames.iter().enumerate() {
@@ -112,32 +129,50 @@ impl Ring {
         self.written.store(end, Ordering::Release);
     }
 
+    fn frame(&self, at: usize, order: Ordering) -> Frame {
+        [0, 1].map(|side| f32::from_bits(self.word(at.wrapping_add(side)).load(order)))
+    }
+
     /// The reader takes up to `out.len()` frames into `out`, and says how many. Never waits.
     pub fn take(&self, out: &mut [Frame]) -> usize {
-        let read = self.read.load(Ordering::Relaxed);
+        // Once more where the writer has moved on the oldest meanwhile.
+        self.take_once(out).or_else(|| self.take_once(out)).unwrap_or(0)
+    }
+
+    /// `None` when the oldest was moved on while its frames were copied.
+    fn take_once(&self, out: &mut [Frame]) -> Option<usize> {
+        let was = self.read.load(Ordering::Relaxed);
         let written = self.written.load(Ordering::Acquire);
-        let (read, order) = self.live.as_ref().map_or((read, Ordering::Relaxed), |live| {
-            (Self::oldest(read, live.floor.load(Ordering::SeqCst)), Ordering::SeqCst)
+        let (read, order) = self.live.as_ref().map_or((was, Ordering::Relaxed), |live| {
+            (Self::oldest(was, live.floor.load(Ordering::SeqCst)), Ordering::SeqCst)
         });
         // The writer may be filling a new batch beyond this snapshot.
         let waiting = (written.wrapping_sub(read) as isize).max(0) as usize / 2;
         let count = out.len().min(waiting);
         if count == 0 {
-            return 0;
+            return Some(0);
         }
         for (at, frame) in out[..count].iter_mut().enumerate() {
-            *frame = [
-                f32::from_bits(self.word(read.wrapping_add(2 * at)).load(order)),
-                f32::from_bits(self.word(read.wrapping_add(2 * at + 1)).load(order)),
-            ];
+            *frame = self.frame(read.wrapping_add(2 * at), order);
         }
-        if let Some(live) = &self.live
-            && Self::oldest(read, live.floor.load(Ordering::SeqCst)) != read
-        {
-            return 0;
+        if let Some(live) = &self.live {
+            let faded = read != was && live.fade.load(Ordering::SeqCst);
+            if faded {
+                let edge = EDGE.min(count);
+                for (at, frame) in out[..edge].iter_mut().enumerate() {
+                    let (before, level) = (self.frame(was.wrapping_add(2 * at), order), at as f32 / edge as f32);
+                    *frame = [0, 1].map(|side| before[side] * (1.0 - level) + frame[side] * level);
+                }
+            }
+            if Self::oldest(read, live.floor.load(Ordering::SeqCst)) != read {
+                return None;
+            }
+            if faded {
+                live.fade.store(false, Ordering::SeqCst);
+            }
         }
         self.read.store(read.wrapping_add(2 * count), Ordering::Release);
-        count
+        Some(count)
     }
 }
 
@@ -160,6 +195,27 @@ mod tests {
         assert_eq!(ring.take(&mut out), 3);
         assert_eq!(out[..3], [[6.0, -6.0], [7.0, -7.0], [8.0, -8.0]]);
         assert_eq!(ring.take(&mut out), 0);
+    }
+
+    #[test]
+    fn frames_left_out_are_passed_with_no_step_and_the_rest_come_as_they_are() {
+        let ring = Ring::live(4096);
+        ring.put_latest(&(0..2000).map(|n| [n as f32; 2]).collect::<Vec<_>>());
+        let mut out = [[0.0; 2]; 256];
+        assert_eq!(ring.take(&mut out), 256);
+        ring.leave_out(1000);
+        assert_eq!(ring.len(), 744);
+        // What comes next does not bring them back.
+        ring.put_latest(&[[2000.0; 2]]);
+        assert_eq!((ring.len(), ring.take(&mut out)), (745, 256));
+        assert_eq!(out[0], [256.0; 2]);
+        assert!(out[..=EDGE].windows(2).all(|two| (0.0..12.0).contains(&(two[1][0] - two[0][0]))));
+        assert_eq!(out[EDGE], [(256 + 1000 + EDGE) as f32; 2]);
+        assert_eq!(ring.take(&mut out), 256);
+        assert_eq!(out[0], [1512.0; 2]);
+        // Never all of it.
+        ring.leave_out(1000);
+        assert_eq!(ring.len(), EDGE);
     }
 
     #[test]

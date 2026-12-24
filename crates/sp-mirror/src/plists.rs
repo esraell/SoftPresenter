@@ -152,6 +152,8 @@ pub fn asks_for_txt(body: &Value) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 pub struct SessionSetup {
     pub ekey: [u8; crate::fairplay::EKEY_LEN],
+    /// Where the decrypting of each packet of sound begins.
+    pub eiv: [u8; 16],
     pub name: String,
     pub model: String,
     pub timing_port: u16,
@@ -164,8 +166,14 @@ pub enum Stream {
     Video {
         connection_id: u64,
     },
-    /// The sound beside it (type 96).
-    Sound,
+    /// The sound beside it, or on its own (type 96): how it is compressed, the samples in a
+    /// packet, its rate if that is said, and the sender's own control port (0 for none).
+    Sound {
+        compression: u64,
+        samples: u64,
+        rate: Option<u64>,
+        control_port: u16,
+    },
     Other(u64),
 }
 
@@ -187,15 +195,16 @@ pub fn setup(body: &Value) -> Option<Setup> {
     if let (Some(ekey), Some(eiv)) =
         (root.get("ekey").and_then(Value::as_data), root.get("eiv").and_then(Value::as_data))
     {
-        match <[u8; crate::fairplay::EKEY_LEN]>::try_from(ekey) {
-            Ok(ekey) if eiv.len() == 16 => {
+        match (<[u8; crate::fairplay::EKEY_LEN]>::try_from(ekey), <[u8; 16]>::try_from(eiv)) {
+            (Ok(ekey), Ok(eiv)) => {
                 let words = |key: &str| root.get(key).and_then(Value::as_string).unwrap_or_default().to_owned();
                 let timing_port = root
                     .get("timingPort")
                     .and_then(Value::as_unsigned_integer)
                     .and_then(|port| u16::try_from(port).ok())
                     .unwrap_or(0);
-                setup.session = Some(SessionSetup { ekey, name: words("name"), model: words("model"), timing_port });
+                setup.session =
+                    Some(SessionSetup { ekey, eiv, name: words("name"), model: words("model"), timing_port });
             }
             _ => setup.bad_keys = true,
         }
@@ -203,7 +212,8 @@ pub fn setup(body: &Value) -> Option<Setup> {
     if let Some(streams) = root.get("streams").and_then(Value::as_array) {
         for stream in streams.iter().take(MAX_STREAMS) {
             let Some(stream) = stream.as_dictionary() else { continue };
-            let kind = stream.get("type").and_then(Value::as_unsigned_integer).unwrap_or(0);
+            let number = |key: &str| stream.get(key).and_then(Value::as_unsigned_integer);
+            let kind = number("type").unwrap_or(0);
             setup.streams.push(match kind {
                 110 => Stream::Video {
                     connection_id: stream
@@ -211,7 +221,12 @@ pub fn setup(body: &Value) -> Option<Setup> {
                         .and_then(|id| id.as_unsigned_integer().or_else(|| id.as_signed_integer().map(|id| id as u64)))
                         .unwrap_or(0),
                 },
-                96 => Stream::Sound,
+                96 => Stream::Sound {
+                    compression: number("ct").unwrap_or(0),
+                    samples: number("spf").unwrap_or(0),
+                    rate: number("sr"),
+                    control_port: number("controlPort").and_then(|port| u16::try_from(port).ok()).unwrap_or(0),
+                },
                 other => Stream::Other(other),
             });
         }
@@ -244,7 +259,7 @@ pub fn setup_answer(setup: &Setup, ports: &Ports) -> Value {
                     answer.insert("dataPort".into(), uint(ports.video.into()));
                     answer.insert("type".into(), uint(110));
                 }
-                Stream::Sound => {
+                Stream::Sound { .. } => {
                     answer.insert("dataPort".into(), uint(ports.sound_data.into()));
                     answer.insert("controlPort".into(), uint(ports.sound_control.into()));
                     answer.insert("type".into(), uint(96));
@@ -303,6 +318,7 @@ mod tests {
         let setup = setup(&parse(&body).unwrap()).unwrap();
         let session = setup.session.unwrap();
         assert_eq!(session.ekey, [7; 72]);
+        assert_eq!(session.eiv, [1; 16]);
         assert_eq!(session.name, "Anna's iPhone");
         assert_eq!(session.model, "iPhone15,2");
         assert_eq!(session.timing_port, 51234);
@@ -324,13 +340,14 @@ mod tests {
             "streams",
             Value::Array(vec![
                 dict(vec![("type", uint(110)), ("streamConnectionID", Value::Integer((-3_i64).into()))]),
-                dict(vec![("type", uint(96)), ("ct", uint(8)), ("spf", uint(480))]),
+                dict(vec![("type", uint(96)), ("ct", uint(8)), ("spf", uint(480)), ("controlPort", uint(6001))]),
                 dict(vec![("type", uint(5))]),
                 text("not a stream"),
             ]),
         )]));
         let setup = setup(&parse(&body).unwrap()).unwrap();
-        assert_eq!(setup.streams, [Stream::Video { connection_id: (-3_i64) as u64 }, Stream::Sound, Stream::Other(5)]);
+        let sound = Stream::Sound { compression: 8, samples: 480, rate: None, control_port: 6001 };
+        assert_eq!(setup.streams, [Stream::Video { connection_id: (-3_i64) as u64 }, sound, Stream::Other(5)]);
         let answer = setup_answer(&setup, &Ports { timing: 7102, video: 7101, sound_data: 7103, sound_control: 7104 });
         let streams = answer.as_dictionary().unwrap().get("streams").unwrap().as_array().unwrap();
         assert_eq!(streams.len(), 2);

@@ -5131,6 +5131,32 @@ fn an_assistants_session_is_its_token_and_a_forged_hello_is_another() {
     assert!(!log.contains(&token) && !log.contains(&forged), "no token in SoftPresenter.log");
 }
 
+/// Who may connect is never an assistant's to say, by any way round: under Full control it may
+/// add the AirPlay tile as it may any input's, but AirPlay stays off (`mirror on` is refused);
+/// added at the computer, the tile switches it on.
+#[test]
+#[cfg(unix)]
+fn an_assistants_airplay_tile_never_switches_airplay_on() {
+    let Some(run) = Run::new("an_assistants_airplay_tile_never_switches_airplay_on") else { return };
+    assistants_let_in(&run);
+    // (A helper that ends at once: only whether it is switched on is asked.)
+    let helper = ("SOFTPRESENTER_MIRROR_HELPER", "/usr/bin/true");
+    let Some(copy) = with_full_control_and(&run, &[helper]) else { return };
+    let (token, _) = hello(&copy, "claude-code");
+    let switched_on = || copy.ok(&["mirror"]).data()["on"].clone();
+    let refused = assistant(&copy, Some(&token), "run_command", &["mirror", "on"]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    let added = assistant(&copy, Some(&token), "run_command", &["media", "input", "add", "AirPlay"]);
+    assert_eq!(added["ok"], true, "{added}{}", run.context());
+    assert!(added["text"].as_str().is_some_and(|text| text.contains("still switched off")), "{added}");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(switched_on(), false, "an assistant's tile switched AirPlay on{}", run.context());
+    copy.ok(&["media", "delete", "AirPlay", "--yes"]);
+    copy.ok(&["media", "input", "add", "AirPlay"]);
+    assert_eq!(switched_on(), true, "the computer's own tile does");
+    copy.quit();
+}
+
 /// §5.6: Hold, set at the computer, refuses every change to the screens from every assistant at
 /// every level while editing goes on; and under Full control one session may make at most 5 a
 /// second, the next refused with how long to wait.

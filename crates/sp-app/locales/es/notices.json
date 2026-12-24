@@ -688,5 +688,6 @@
   "notices.keychain.denied_many": "macOS no dejó que SoftPresenter leyera estos inicios de sesión guardados: {names}. No se ha perdido nada. Pulsa Reintentar y, cuando macOS pregunte, elige «Permitir siempre» y escribe la contraseña de este Mac. Pregunta una vez por cada uno.",
   "notices.keychain.try_again": "Reintentar",
   "notices.keychain.not_on_output": "macOS mostraría la pregunta en una pantalla del público. Limpia las pantallas primero y luego pulsa Reintentar.",
-  "notices.keychain.try_again.hint": "Volver a leer el inicio de sesión guardado"
+  "notices.keychain.try_again.hint": "Volver a leer el inicio de sesión guardado",
+  "notices.airplay.no_picture": "El dispositivo que muestra su pantalla no ha enviado ninguna imagen en dos segundos, así que las pantallas siguieron sin ella. Se verá en cuanto llegue una imagen."
 }

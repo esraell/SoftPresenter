@@ -597,6 +597,8 @@ mod tests {
         "notices seen",
         "notices clear",
         "notices answer 3 outside:reload",
+        "notices answer 3 mirror:allow",
+        "notices answer 3 MIRROR:deny",
         "menu",
         "voxlive",
         "canva sync",
@@ -688,8 +690,6 @@ mod tests {
         "media import x",
         "settings reset",
         "settings set language=es",
-        "notices answer 3 mirror:allow",
-        "notices answer 3 MIRROR:deny",
         "notices answer 3 reports:keep",
         "notices answer 3 Reports:off",
         "reports",
@@ -2004,6 +2004,8 @@ mod tests {
         "notices seen",
         "notices clear",
         "notices answer 3 outside:reload",
+        "notices answer 3 mirror:allow",
+        "notices answer 3 MIRROR:deny",
         "undo",
         "redo",
     ];
@@ -2101,7 +2103,6 @@ mod tests {
         "mirror on",
         "mcp connect desktop",
         "reports off",
-        "notices answer 3 mirror:allow",
         "screen set Front output=ndi:Church",
         "library tidy --apply",
         "songbook remove pv3300 --yes",
@@ -2589,12 +2590,14 @@ mod tests {
 
     /// Of everything that deletes something, takes it out of a list, or changes a choice kept
     /// between runs, a room phone may do these alone: delete media, and take an item out of a
-    /// list (the owner: no settings, and no other deletes of what is kept). A new row of these
+    /// list (the owner: no settings, and no other deletes of what is kept). And answer a device
+    /// that asks to show its screen: nobody sits at a box. A new row of these
     /// kinds opened to room phones fails here until it is decided.
     #[test]
     fn a_room_phone_deletes_media_and_takes_things_out_of_lists_alone() {
         use crate::commands::catalog::{Access, CATALOG};
-        const MAY: [&str; 4] = ["media.delete", "media-playlist.remove", "playlist.remove", "library.remove"];
+        const MAY: [&str; 5] =
+            ["media.delete", "media-playlist.remove", "playlist.remove", "library.remove", "notices.answer-mirror"];
         let open: Vec<&str> = CATALOG
             .iter()
             .filter(|spec| matches!(spec.access, Access::Remove | Access::Configure))

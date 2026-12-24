@@ -254,6 +254,12 @@ fn page(role: Role, via: Via, spec: &Spec, parsed: &Parsed) -> Result<(), Refusa
     Ok(())
 }
 
+/// A command that is the computer's own but at a Room box (`Opens::only_at_a_box`), sent to an
+/// ordinary computer by a page or a device, whatever its role.
+pub fn computers_alone(spec: &Spec, words: &[String]) -> Refusal {
+    Refusal::new(Code::RefusedHere, at_computer(spec, words))
+}
+
 /// An admin's command (`Opens::password`) from one who didn't sign in with the password.
 pub fn admins_alone(spec: &Spec, words: &[String]) -> Refusal {
     let name = words[..2.min(words.len())].join(" ");
@@ -274,11 +280,15 @@ pub fn admins_at_a_room_box(spec: &Spec) -> bool {
 
 /// Why one let by its role and its way in ([`decide`]) may still not send this, for what the
 /// computer is: a Room box (`room_box`) keeps to its admin what [`admins_at_a_room_box`] says, and
-/// a room phone may send some rows to a Room box alone (`Opens::room_at_a_box`). What the state of
+/// a room phone may send some rows to a Room box alone (`Opens::room_at_a_box`), as every page and
+/// device may some (`Opens::only_at_a_box`). What the state of
 /// the app adds is `App::refused_at_a_room_box`'s. `None` when it may.
 pub fn refused_by_room_box(role: Role, via: Via, room_box: bool, args: &[String]) -> Option<Refusal> {
     let parsed = resolve(args)?;
     let spec = parsed.spec;
+    if spec.opens.only_at_a_box && !room_box {
+        return Some(computers_alone(spec, &parsed.words));
+    }
     let why = match role {
         Role::Room => (spec.opens.room_at_a_box && !room_box).then(|| Why::RoomAtABox(spec.words.join(" "))),
         _ => (room_box && via != Via::Password && admins_at_a_room_box(spec))
@@ -952,7 +962,10 @@ mod tests {
             ("screen.set-ndi", "NDI outputs are set up at the computer"),
             ("settings.set-language", "the language of the whole app, the person's own window too"),
             ("settings.set-start-at-login", SETTING),
-            ("notices.answer-mirror", SETTING),
+            (
+                "notices.answer-mirror",
+                "the computer answers for itself, and at a Room box, where nobody sits, its pages do",
+            ),
             ("notices.answer-keychain", SETTING),
             ("notices.answer-camera", SETTING),
             ("notices.answer-reports", SETTING),

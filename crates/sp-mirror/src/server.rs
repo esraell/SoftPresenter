@@ -7,8 +7,11 @@
 //!   it, so nothing flows before then; no answer in [`ASK_TIME`] is a refusal.
 //! - The video port takes one connection, from the address of the sender that was allowed, and
 //!   only once that sender has asked for the stream.
-//! - A few connections at once, a few a minute from one address, and a time limit on every
-//!   request; a flood costs this feature, never the service.
+//! - A few connections at once, a few a minute from one address, a time limit on every request,
+//!   and only so many requests before a sender is let in; a flood costs this feature, never the
+//!   service.
+//! - A sender that is only being asked about takes no other's place: several can be asked about
+//!   at once, one from each address, and the first allowed is the session.
 //!
 //! Follows UxPlay's `lib/raop.c`, `lib/raop_handlers.h`, `lib/raop_rtp_mirror.c` and
 //! `lib/raop_ntp.c` (copyright (C) 2011-2012 Juho Vähä-Herttua, (C) 2019 dsafa22, modified by
@@ -23,63 +26,110 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 
-use crate::decode::{Decoder, Pictures};
-use crate::events::{clean, log, say};
+use crate::decode::{self, Decoder, Kind, Pictures, Wanted};
+use crate::events::{PerMinute, clean, log, say};
 use crate::fairplay::{self, FairPlay};
 use crate::keys::{Identity, Pairing, VideoCipher};
+use crate::late::{HeldUp, Lateness};
 use crate::request::{Bad, Request, Response, read_request};
-use crate::{discovery, plists, stream};
+use crate::sound::{Format, Sound};
+use crate::{discovery, events, plists, sound, stream};
 
 /// How long the operator has to answer before a sender is refused.
 pub const ASK_TIME: Duration = Duration::from_secs(30);
 /// How long a connection with no session may say nothing.
 const IDLE_TIME: Duration = Duration::from_secs(30);
-/// How long the sender of the session may go without a request (it sends one about every two
-/// seconds) before it is taken to have gone.
-const HEARTBEAT_TIME: Duration = Duration::from_secs(20);
+/// How long the sender of the session may say nothing at all before it is taken to have gone
+/// (its network dropped, its battery ran out). It sends a request about every two seconds and
+/// a report on the video stream about every second, whether its picture changes or not, and
+/// either counts; until then the room looks at its last picture, standing still.
+const HEARTBEAT_TIME: Duration = Duration::from_secs(6);
+/// How often that is looked at while a session is on.
+const HEARTBEAT_LOOK: Duration = Duration::from_secs(1);
 /// How many control connections are served at once.
 const MAX_CONNECTIONS: usize = 8;
 /// How many of them may come from one address, so that one device cannot take them all.
 const MAX_CONNECTIONS_EACH: usize = 3;
 /// How many connections one address may open in a minute.
 const MAX_PER_MINUTE: usize = 30;
+/// How many requests one connection may make before its sender is let in (a proper one makes
+/// about ten), and how many one address may make in a minute.
+const MAX_REQUESTS: u32 = 100;
+const MAX_REQUESTS_ADDRESS: u32 = 300;
 /// How long an address the operator refused (Don't Allow) is not asked about again, so that
 /// nobody can keep a question in front of the operator. An address that was only not answered
 /// in time may try again at once.
 const REFUSED_TIME: Duration = Duration::from_secs(60);
+/// How many senders are asked about at once, one from each address.
+const MAX_ASKING: usize = 4;
+/// An address that asked and hung up this often within this time is not asked about again until
+/// the first of those is that long ago.
+const MAX_HUNG_UP: usize = 3;
+const HUNG_UP_TIME: Duration = Duration::from_secs(120);
+/// How often in a minute the operator is told that a sender from one address found another one
+/// showing its screen.
+const MAX_TOLD_BUSY: u32 = 3;
 /// How many times in ten seconds a sender's picture may change size (each is a new FFmpeg).
 const MAX_SIZE_CHANGES: usize = 8;
+/// How many times in ten seconds a sender may begin its sound (each is a new FFmpeg).
+const MAX_SOUNDS: usize = 8;
 /// The size and rate asked of a sender.
 const ASK_FPS: u32 = 30;
+/// The size asked of the next sender once this computer could not keep up with one.
+const SMALLER: (u32, u32) = (1280, 720);
 
 /// How the program was started.
 pub struct Config {
     pub name: String,
     pub device_id: String,
     pub ask: bool,
+    pub pictures: Wanted,
     pub ffmpeg: PathBuf,
     pub model: String,
     pub features_2: u32,
 }
 
+/// What becomes of a sender that is being asked about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    Allowed,
+    Denied,
+    /// Another one was allowed.
+    Busy,
+    Stopped,
+}
+
+/// A sender the operator is being asked about.
+struct Asking {
+    id: u32,
+    peer: IpAddr,
+    verdict: mpsc::Sender<Verdict>,
+}
+
+/// The sender that was let in (allowed by the operator, or nobody is asked).
 struct Session {
     id: u32,
     name: String,
     peer: IpAddr,
-    /// The operator allowed it (or nobody is asked).
-    allowed: bool,
-    /// While the operator is being asked: where the answer goes.
-    answer: Option<mpsc::Sender<bool>>,
     /// The video stream's cipher, from when the sender asks for the stream until it connects.
     video: Option<VideoCipher>,
     control: Option<TcpStream>,
     video_stream: Option<TcpStream>,
+    /// Its sound, while it sends any, and when it lately began to.
+    sound: Option<Sound>,
+    sounds: Vec<Instant>,
+    /// When the video stream or the sound last brought something.
+    heard: Arc<Mutex<Instant>>,
     ended: Arc<AtomicBool>,
 }
 
-#[derive(Default)]
 struct State {
     session: Option<Session>,
+    asking: Vec<Asking>,
+    /// The requests made before a sender was let in, and the times the operator was told that a
+    /// sender found another one there.
+    requests: PerMinute,
+    told_busy: PerMinute,
     /// When each address lately opened a connection.
     recent: Vec<(IpAddr, Instant)>,
     /// The addresses of the control connections being served.
@@ -87,6 +137,31 @@ struct State {
     /// The addresses refused lately, when, and whether the operator has been told that one
     /// tried again.
     refused: Vec<(IpAddr, Instant, bool)>,
+    /// The addresses that asked and hung up before an answer, when, and the same.
+    hung_up: Vec<(IpAddr, Instant, bool)>,
+}
+
+impl State {
+    fn new() -> State {
+        let now = Instant::now();
+        State {
+            session: None,
+            asking: Vec::new(),
+            requests: PerMinute::new(now),
+            told_busy: PerMinute::new(now),
+            recent: Vec::new(),
+            serving: Vec::new(),
+            refused: Vec::new(),
+            hung_up: Vec::new(),
+        }
+    }
+}
+
+/// Why a sender is turned away without being asked about, and whether the operator is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TurnedAway {
+    why: &'static str,
+    tell: bool,
 }
 
 pub struct Shared {
@@ -94,6 +169,8 @@ pub struct Shared {
     identity: Identity,
     public_key: [u8; 32],
     pub pictures: Arc<Pictures>,
+    /// This computer could not decode a sender's pictures as fast as they came.
+    behind: Arc<AtomicBool>,
     state: Mutex<State>,
     next_id: AtomicU32,
     pub control_port: u16,
@@ -179,7 +256,8 @@ impl Shared {
             identity,
             public_key,
             pictures: Arc::new(Pictures::default()),
-            state: Mutex::new(State::default()),
+            behind: Arc::default(),
+            state: Mutex::new(State::new()),
             next_id: AtomicU32::new(1),
             control_port,
             video_port,
@@ -212,15 +290,19 @@ impl Shared {
     /// The operator's answer to a sender that asked.
     pub fn answer(&self, id: u32, allow: bool) {
         if let Ok(state) = self.state.lock()
-            && let Some(session) = state.session.as_ref().filter(|session| session.id == id)
-            && let Some(answer) = &session.answer
+            && let Some(asking) = state.asking.iter().find(|asking| asking.id == id)
         {
-            let _ = answer.send(allow);
+            let _ = asking.verdict.send(if allow { Verdict::Allowed } else { Verdict::Denied });
         }
     }
 
-    /// Ends the session now connected or asking, as the operator's Stop does.
+    /// Ends the session now connected, as the operator's Stop does, and every question.
     pub fn stop(&self) {
+        if let Ok(state) = self.state.lock() {
+            for asking in &state.asking {
+                let _ = asking.verdict.send(Verdict::Stopped);
+            }
+        }
         let id = self.state.lock().ok().and_then(|state| state.session.as_ref().map(|session| session.id));
         if let Some(id) = id {
             self.end(id, "stopped here");
@@ -240,19 +322,109 @@ impl Shared {
             let Ok(mut state) = self.state.lock() else { return };
             if state.session.as_ref().is_some_and(|session| session.id == id) { state.session.take() } else { None }
         };
-        let Some(session) = session else { return };
+        let Some(mut session) = session else { return };
+        // Its sound first: nothing of it comes once the session is said to be over.
+        drop(session.sound.take());
         session.ended.store(true, Ordering::Relaxed);
+        self.pictures.forget(id);
         let control = if hang_up { &session.control } else { &None };
         for stream in [control, &session.video_stream].into_iter().flatten() {
             let _ = stream.shutdown(Shutdown::Both);
         }
-        if session.allowed {
-            log(format!("session {id} ended: {why}"));
-            say(json!({ "event": "stopped", "id": id, "name": session.name, "why": why }));
-        } else {
-            log(format!("session {id} was refused: {why}"));
-            say(json!({ "event": "refused", "id": id, "name": session.name, "why": why }));
+        log(format!("session {id} ended: {why}"));
+        say(json!({ "event": "stopped", "id": id, "name": session.name, "why": why }));
+    }
+
+    /// Begins to ask about a sender from this address: the question's number, and where its
+    /// answer comes. Not while one shows its screen, nor about an address refused lately or one
+    /// that keeps asking and hanging up.
+    fn ask(&self, peer: IpAddr, now: Instant) -> Result<(u32, mpsc::Receiver<Verdict>), TurnedAway> {
+        let Ok(mut state) = self.state.lock() else { return Err(TurnedAway { why: "busy", tell: false }) };
+        let state = &mut *state;
+        let within = |at: Instant, time| now.saturating_duration_since(at) < time;
+        if let Some((.., told)) =
+            state.refused.iter_mut().find(|(address, at, _)| *address == peer && within(*at, REFUSED_TIME))
+        {
+            return Err(TurnedAway { why: "denied_lately", tell: !std::mem::replace(told, true) });
         }
+        state.hung_up.retain(|(_, at, _)| within(*at, HUNG_UP_TIME));
+        let mut times: Vec<_> = state.hung_up.iter_mut().filter(|(address, ..)| *address == peer).collect();
+        if times.len() >= MAX_HUNG_UP {
+            // Told once, for as long as it goes on.
+            let tell = times.iter().all(|(.., told)| !*told);
+            times.iter_mut().for_each(|(.., told)| *told = true);
+            return Err(TurnedAway { why: "keeps_asking", tell });
+        }
+        if state.session.is_some()
+            || state.asking.len() >= MAX_ASKING
+            || state.asking.iter().any(|asking| asking.peer == peer)
+        {
+            return Err(TurnedAway { why: "busy", tell: state.told_busy.count(peer, now) <= MAX_TOLD_BUSY });
+        }
+        let (verdict, answers) = mpsc::channel();
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        state.asking.push(Asking { id, peer, verdict });
+        Ok((id, answers))
+    }
+
+    /// The question about a sender is over.
+    fn asked(&self, id: u32, verdict: Option<Verdict>, hung_up: bool, now: Instant) {
+        let Ok(mut state) = self.state.lock() else { return };
+        let Some(at) = state.asking.iter().position(|asking| asking.id == id) else { return };
+        let peer = state.asking.remove(at).peer;
+        let list = match verdict {
+            Some(Verdict::Denied) => &mut state.refused,
+            None if hung_up => &mut state.hung_up,
+            _ => return,
+        };
+        list.retain(|(_, at, _)| now.saturating_duration_since(*at) < REFUSED_TIME.max(HUNG_UP_TIME));
+        if list.len() < 256 {
+            list.push((peer, now, false));
+        }
+    }
+
+    /// Makes this the session, unless there is one. The senders still being asked about are told
+    /// that another one was let in.
+    fn let_in(&self, session: Session) -> bool {
+        let Ok(mut state) = self.state.lock() else { return false };
+        if state.session.is_some() {
+            return false;
+        }
+        for asking in &state.asking {
+            let _ = asking.verdict.send(Verdict::Busy);
+        }
+        state.session = Some(session);
+        true
+    }
+
+    /// Counts a request from a sender not let in, the connection's `number`th: `false` when it
+    /// is one too many.
+    fn may_request(&self, peer: IpAddr, number: u32) -> bool {
+        let Ok(mut state) = self.state.lock() else { return false };
+        state.requests.count(peer, Instant::now()) <= MAX_REQUESTS_ADDRESS && number <= MAX_REQUESTS
+    }
+
+    /// Does something with the sound of a session, if it is still the one.
+    fn with_sound<T>(&self, id: u32, act: impl FnOnce(&mut Option<Sound>) -> T) -> Option<T> {
+        let mut state = self.state.lock().ok()?;
+        state.session.as_mut().filter(|session| session.id == id).map(|session| act(&mut session.sound))
+    }
+
+    /// Whether the session's video stream or its sound has brought anything lately.
+    fn stream_heard(&self, id: u32) -> bool {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|state| {
+                let session = state.session.as_ref().filter(|session| session.id == id)?;
+                session.heard.lock().ok().map(|heard| heard.elapsed() < HEARTBEAT_TIME)
+            })
+            .unwrap_or(false)
+    }
+
+    /// The largest picture asked of a sender.
+    fn size_asked(&self) -> (u32, u32) {
+        if self.behind.load(Ordering::Relaxed) { SMALLER } else { (decode::MAX_WIDTH, decode::MAX_HEIGHT) }
     }
 
     /// True when this address may open another connection now.
@@ -289,26 +461,6 @@ impl Shared {
         {
             state.serving.swap_remove(at);
         }
-    }
-
-    /// Remembers that this address was refused, for [`REFUSED_TIME`].
-    fn remember_refused(&self, peer: IpAddr) {
-        if let Ok(mut state) = self.state.lock() {
-            let now = Instant::now();
-            state.refused.retain(|(_, at, _)| now.duration_since(*at) < REFUSED_TIME);
-            if state.refused.len() < 256 {
-                state.refused.push((peer, now, false));
-            }
-        }
-    }
-
-    /// Whether this address was refused less than [`REFUSED_TIME`] ago, and if so whether this
-    /// is the first time it has tried again (the operator is told of that once).
-    fn refused_lately(&self, peer: IpAddr) -> Option<bool> {
-        let mut state = self.state.lock().ok()?;
-        let entry =
-            state.refused.iter_mut().find(|(address, at, _)| *address == peer && at.elapsed() < REFUSED_TIME)?;
-        Some(!std::mem::replace(&mut entry.2, true))
     }
 }
 
@@ -368,8 +520,9 @@ impl Drop for Place {
 struct Connection {
     fairplay: FairPlay,
     pairing: Pairing,
-    /// The session this connection began, its key and its timing port.
-    session: Option<(u32, [u8; 16], u16)>,
+    /// The session this connection began, its key, where the decrypting of its sound begins, and
+    /// its timing port.
+    session: Option<(u32, [u8; 16], [u8; 16], u16)>,
 }
 
 fn control_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr, place: Place) {
@@ -377,13 +530,25 @@ fn control_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr,
     let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_nodelay(true);
+    events::about_stranger(peer.ip());
     log(format!("a connection from {}", peer.ip()));
     let mut connection = Connection { fairplay: FairPlay::default(), pairing: Pairing::default(), session: None };
     let mut pending = Vec::new();
+    let mut asked = Instant::now();
+    let mut requests = 0;
     let why = loop {
-        let quiet = if connection.session.is_some() { HEARTBEAT_TIME } else { IDLE_TIME };
+        let quiet = if connection.session.is_some() { HEARTBEAT_LOOK } else { IDLE_TIME };
         let request = match read_request(&mut &stream, &mut pending, quiet) {
             Ok(request) => request,
+            // Looked at every second, so the time is counted from the last thing that came,
+            // here, on the video stream or as sound, and not from one to the other.
+            Err(Bad::Quiet)
+                if connection
+                    .session
+                    .is_some_and(|(id, ..)| asked.elapsed() < HEARTBEAT_TIME || shared.stream_heard(id)) =>
+            {
+                continue;
+            }
             Err(Bad::Closed) => break "the sender closed the connection".to_owned(),
             Err(Bad::Quiet) => break "nothing came from the sender for too long".to_owned(),
             Err(Bad::Refused(reason)) => {
@@ -392,6 +557,13 @@ fn control_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr,
             }
             Err(Bad::Io(kind)) => break format!("the connection failed ({kind:?})"),
         };
+        asked = Instant::now();
+        if connection.session.is_none() {
+            requests += 1;
+            if !shared.may_request(peer.ip(), requests) {
+                break "too many requests before it was let in".to_owned();
+            }
+        }
         if request.url != "/feedback" {
             log(format!("{} {} ({} bytes)", request.method, clean(&request.url, "?"), request.body.len()));
         }
@@ -414,8 +586,9 @@ fn control_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr,
     };
     drop(place);
     let _ = stream.shutdown(Shutdown::Both);
-    if let Some((id, ..)) = connection.session {
-        shared.end(id, &why);
+    match connection.session {
+        Some((id, ..)) => shared.end(id, &why),
+        None => log(format!("the connection from {} ended: {why}", peer.ip())),
     }
 }
 
@@ -444,13 +617,14 @@ fn handle(
             let answer = if asks_txt {
                 plists::info_txt(&shared.record().airplay_txt_bytes())
             } else {
+                let (width, height) = shared.size_asked();
                 plists::info(&plists::Info {
                     name: &shared.config.name,
                     device_id: &shared.config.device_id,
                     public_key: shared.public_key(),
                     features: discovery::features(shared.config.features_2),
-                    width: crate::decode::MAX_WIDTH,
-                    height: crate::decode::MAX_HEIGHT,
+                    width,
+                    height,
                     fps: ASK_FPS,
                 })
             };
@@ -506,12 +680,21 @@ fn handle(
         ("OPTIONS", _) => {
             Response::ok().header("Public", "SETUP, RECORD, FLUSH, TEARDOWN, OPTIONS, GET_PARAMETER, SET_PARAMETER")
         }
-        ("POST", "/feedback" | "/audioMode") | ("FLUSH", _) => Response::ok(),
+        ("FLUSH", _) => {
+            if let Some((id, ..)) = connection.session {
+                shared.with_sound(id, |sound| sound.as_ref().map(Sound::flush));
+            }
+            Response::ok()
+        }
+        ("POST", "/feedback" | "/audioMode") => Response::ok(),
         ("TEARDOWN", _) => {
             let (sound, video) = plists::teardown(&request.body);
             let response = Response::ok().header("Connection", "close");
             if sound && !video {
-                // Only the sound stream stops; nothing here plays it yet.
+                // Only the sound stream stops.
+                if let Some((id, ..)) = connection.session {
+                    drop(shared.with_sound(id, Option::take));
+                }
                 return response;
             }
             // The video stream, or (as iOS 27 sends it) everything: the session is over.
@@ -579,83 +762,43 @@ fn setup(
         let key = connection.pairing.session_key(key);
         let name = clean(&asked.name, "A device");
         let model = clean(&asked.model, "unknown");
+        let id = if shared.config.ask {
+            match ask(shared, stream, peer.ip(), &name, &model) {
+                Ok(id) => id,
+                Err(answer) => return answer,
+            }
+        } else {
+            shared.next_id.fetch_add(1, Ordering::Relaxed)
+        };
         let ended = Arc::new(AtomicBool::new(false));
-        if shared.config.ask
-            && let Some(first_again) = shared.refused_lately(peer.ip())
-        {
-            log(format!("{name} was not asked about: its address was refused less than a minute ago"));
-            if first_again {
-                say(json!({ "event": "refused", "name": name, "why": "denied_lately" }));
-            }
-            return Response::status(453, "Not Enough Bandwidth").closing();
+        let begun = shared.let_in(Session {
+            id,
+            name: name.clone(),
+            peer: peer.ip(),
+            video: None,
+            control: stream.try_clone().ok(),
+            video_stream: None,
+            sound: None,
+            sounds: Vec::new(),
+            heard: Arc::new(Mutex::new(Instant::now())),
+            ended: ended.clone(),
+        });
+        if !begun {
+            let tell = shared
+                .state
+                .lock()
+                .is_ok_and(|mut state| state.told_busy.count(peer.ip(), Instant::now()) <= MAX_TOLD_BUSY);
+            // (One that was asked about is always told of: its question goes with this.)
+            return turned_away(&name, shared.config.ask.then_some(id), TurnedAway { why: "busy", tell });
         }
-        let (answer, answers) = mpsc::channel();
-        let id = shared.next_id.fetch_add(1, Ordering::Relaxed);
-        {
-            let Ok(mut state) = shared.state.lock() else { return bad_request() };
-            if state.session.is_some() {
-                drop(state);
-                log(format!("{name} was refused: another device is connected"));
-                say(json!({ "event": "refused", "name": name, "why": "busy" }));
-                return Response::status(453, "Not Enough Bandwidth").closing();
-            }
-            state.session = Some(Session {
-                id,
-                name: name.clone(),
-                peer: peer.ip(),
-                allowed: !shared.config.ask,
-                answer: shared.config.ask.then_some(answer),
-                video: None,
-                control: stream.try_clone().ok(),
-                video_stream: None,
-                ended: ended.clone(),
-            });
-        }
-        if shared.config.ask {
-            log(format!("{name} ({model}) asks to show its screen; holding the answer for the operator"));
-            say(json!({ "event": "asks", "id": id, "name": name, "model": model }));
-            let asked_at = Instant::now();
-            let verdict = wait_for_answer(stream, &answers, &ended);
-            let waited = asked_at.elapsed().as_millis();
-            let why = match verdict {
-                Some(true) => None,
-                Some(false) => Some("denied"),
-                None if ended.load(Ordering::Relaxed) => Some("stopped"),
-                None if asked_at.elapsed() >= ASK_TIME => Some("timeout"),
-                None => Some("gone"),
-            };
-            if let Some(why) = why {
-                log(format!("the sender waited {waited} ms for an answer"));
-                if why == "denied" {
-                    shared.remember_refused(peer.ip());
-                }
-                shared.close(id, why, false);
-                connection.session = None;
-                return Response::status(401, "Unauthorized").closing();
-            }
-            let still = {
-                let Ok(mut state) = shared.state.lock() else { return bad_request() };
-                match state.session.as_mut().filter(|session| session.id == id) {
-                    Some(session) => {
-                        session.allowed = true;
-                        session.answer = None;
-                        true
-                    }
-                    None => false,
-                }
-            };
-            if !still {
-                return Response::status(401, "Unauthorized").closing();
-            }
-            log(format!("allowed; the sender waited {waited} ms for the answer"));
-        }
+        events::let_in();
         say(json!({ "event": "connected", "id": id, "name": name, "model": model }));
         let timing = start_timing(peer.ip(), asked.timing_port, shared.control_port, ended);
-        connection.session = Some((id, key, timing));
+        connection.session = Some((id, key, asked.eiv, timing));
     }
     let mut ports = plists::Ports { timing: 0, video: shared.video_port, sound_data: 0, sound_control: 0 };
     if !setup.streams.is_empty() {
-        let Some((id, key, _)) = connection.session else {
+        let Some((id, key, iv, _)) = connection.session else {
             log("SETUP asked for streams before a session");
             return bad_request().closing();
         };
@@ -669,35 +812,63 @@ fn setup(
                     session.video = Some(VideoCipher::new(&key, *connection_id));
                     log("the sender asked for the video stream");
                 }
-                plists::Stream::Sound => {
-                    let ended = shared
-                        .state
-                        .lock()
-                        .ok()
-                        .and_then(|state| state.session.as_ref().filter(|s| s.id == id).map(|s| s.ended.clone()));
-                    if let Some(ended) = ended {
-                        (ports.sound_data, ports.sound_control) = start_sound(peer.ip(), shared.control_port, ended);
-                    }
-                    log("the sender asked for the sound stream (accepted; not played yet)");
+                plists::Stream::Sound { .. } => {
+                    (ports.sound_data, ports.sound_control) = start_sound(shared, id, key, iv, wanted);
                 }
                 plists::Stream::Other(kind) => log(format!("the sender asked for a stream of kind {kind}; ignored")),
             }
         }
     }
-    if let Some((_, _, timing)) = connection.session {
+    if let Some((.., timing)) = connection.session {
         ports.timing = timing;
     }
     Response::with_body("application/x-apple-binary-plist", plists::to_bytes(&plists::setup_answer(&setup, &ports)))
 }
 
-/// Waits for the operator: `Some(allow)` when answered, `None` when the time ran out, the
-/// sender went away, or the session was ended from here.
-fn wait_for_answer(stream: &TcpStream, answers: &mpsc::Receiver<bool>, ended: &AtomicBool) -> Option<bool> {
+/// Tells a sender it can't show its screen now, and the operator if need be; `id` is that of its
+/// question, if there was one.
+fn turned_away(name: &str, id: Option<u32>, because: TurnedAway) -> Response {
+    log(format!("{name} was turned away: {}", because.why));
+    if because.tell || id.is_some() {
+        say(json!({ "event": "refused", "id": id, "name": name, "why": because.why }));
+    }
+    Response::status(453, "Not Enough Bandwidth").closing()
+}
+
+/// Asks the operator about a sender and waits for the answer: the number it is let in with, or
+/// what the sender is answered instead.
+fn ask(shared: &Shared, stream: &TcpStream, peer: IpAddr, name: &str, model: &str) -> Result<u32, Response> {
+    let asked_at = Instant::now();
+    let (id, answers) = shared.ask(peer, asked_at).map_err(|because| turned_away(name, None, because))?;
+    log(format!("{name} ({model}) asks to show its screen; holding the answer for the operator"));
+    say(json!({ "event": "asks", "id": id, "name": name, "model": model }));
+    let verdict = wait_for_answer(stream, &answers);
+    let waited = asked_at.elapsed();
+    let why = match verdict {
+        Some(Verdict::Allowed) => None,
+        Some(Verdict::Denied) => Some("denied"),
+        Some(Verdict::Busy) => Some("busy"),
+        Some(Verdict::Stopped) => Some("stopped"),
+        None if waited >= ASK_TIME => Some("timeout"),
+        None => Some("gone"),
+    };
+    shared.asked(id, verdict, why == Some("gone"), Instant::now());
+    let Some(why) = why else {
+        log(format!("allowed; the sender waited {} ms for the answer", waited.as_millis()));
+        return Ok(id);
+    };
+    log(format!("question {id} ended: {why}; the sender waited {} ms", waited.as_millis()));
+    say(json!({ "event": "refused", "id": id, "name": name, "why": why }));
+    Err(Response::status(401, "Unauthorized").closing())
+}
+
+/// Waits for the operator: `None` when the time ran out or the sender went away.
+fn wait_for_answer(stream: &TcpStream, answers: &mpsc::Receiver<Verdict>) -> Option<Verdict> {
     let started = Instant::now();
     let mut probe = [0_u8; 1];
-    while started.elapsed() < ASK_TIME && !ended.load(Ordering::Relaxed) {
+    while started.elapsed() < ASK_TIME {
         match answers.recv_timeout(Duration::from_millis(200)) {
-            Ok(allow) => return Some(allow),
+            Ok(verdict) => return Some(verdict),
             Err(mpsc::RecvTimeoutError::Disconnected) => return None,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
@@ -736,7 +907,8 @@ fn port_after(control_port: u16, step: u16) -> Option<u16> {
 }
 
 /// Asks the sender the time every three seconds, as a receiver is expected to, until the
-/// session ends. The answers are read and dropped: nothing is kept in step with them yet.
+/// session ends. The answers are read and dropped: pictures and sound carry times on the one clock,
+/// so putting them in step needs nothing from them.
 fn start_timing(peer: IpAddr, their_port: u16, control_port: u16, ended: Arc<AtomicBool>) -> u16 {
     let Some(socket) = session_socket(peer, port_after(control_port, 2)) else { return 0 };
     let port = socket.local_addr().map(|address| address.port()).unwrap_or(0);
@@ -771,60 +943,126 @@ fn timing_request(now: SystemTime) -> [u8; 32] {
     request
 }
 
-/// Takes the sound stream's packets and drops them, until the session ends. (Sound is the
-/// next milestone; a sender leaves if the stream is refused.)
-fn start_sound(peer: IpAddr, control_port: u16, ended: Arc<AtomicBool>) -> (u16, u16) {
-    let (Some(data), Some(control)) =
-        (session_socket(peer, port_after(control_port, 3)), session_socket(peer, port_after(control_port, 4)))
-    else {
+/// Takes the sender's sound from now on, in place of any it was sending: gives the ports for its
+/// packets and for its control channel, or 0 for both when there is none to give.
+fn start_sound(shared: &Shared, id: u32, key: [u8; 16], iv: [u8; 16], asked: &plists::Stream) -> (u16, u16) {
+    let plists::Stream::Sound { compression, samples, rate, control_port } = *asked else { return (0, 0) };
+    let before = {
+        let Ok(mut state) = shared.state.lock() else { return (0, 0) };
+        let Some(session) = state.session.as_mut().filter(|session| session.id == id) else { return (0, 0) };
+        session.sounds.retain(|at| at.elapsed() < Duration::from_secs(10));
+        if session.sounds.len() >= MAX_SOUNDS {
+            log("the sender asked for its sound too often; not started again");
+            return (0, 0);
+        }
+        session.sounds.push(Instant::now());
+        (session.sound.take(), session.peer, session.heard.clone())
+    };
+    let (sound, peer, heard) = before;
+    // It ends before the next begins, and its ports are free again.
+    drop(sound);
+    let (Some(data), Some(control)) = (
+        session_socket(peer, port_after(shared.control_port, 3)),
+        session_socket(peer, port_after(shared.control_port, 4)),
+    ) else {
         return (0, 0);
     };
-    let ports = (
-        data.local_addr().map(|address| address.port()).unwrap_or(0),
-        control.local_addr().map(|address| address.port()).unwrap_or(0),
-    );
-    let _ = data.set_read_timeout(Some(Duration::from_millis(200)));
-    let _ = control.set_nonblocking(true);
-    std::thread::spawn(move || {
-        // A sound packet is under 2 KB; anything longer is cut by the read and dropped with it.
-        let mut packet = [0_u8; 2048];
-        while !ended.load(Ordering::Relaxed) {
-            let _ = data.recv_from(&mut packet);
-            for _ in 0..8 {
-                if control.recv_from(&mut packet).is_err() {
-                    break;
-                }
-            }
+    let port = |socket: &UdpSocket| socket.local_addr().map(|address| address.port()).unwrap_or(0);
+    let ports = (port(&data), port(&control));
+    let format = Format::asked(compression, samples, rate);
+    match format {
+        Some(format) => log(format!("the sender asked for the sound stream: {}", format.name())),
+        None => {
+            log(format!("the sound is in a format not known here ({compression}, {samples}, {rate:?})"));
+            say(json!({ "event": "no_sound", "id": id, "why": "format" }));
         }
+    }
+    let sound = Sound::start(sound::Start {
+        peer,
+        their_control: control_port,
+        data,
+        control,
+        format,
+        key,
+        iv,
+        session: id,
+        pictures: shared.pictures.clone(),
+        ffmpeg: shared.config.ffmpeg.clone(),
+        heard,
     });
+    // The session may have ended meanwhile: its sound then ends here, as it is dropped.
+    if let Ok(mut state) = shared.state.lock()
+        && let Some(session) = state.session.as_mut().filter(|session| session.id == id)
+    {
+        session.sound = Some(sound);
+    }
     ports
 }
 
+/// How a stream's pictures go on to SoftPresenter.
+enum Way {
+    /// Decoded here, by FFmpeg.
+    Decoded(Decoder),
+    /// As they are, for the computer's own decoder: with the parameter sets in front of the
+    /// first. `lost` is since when pictures are left out, SoftPresenter having taken none for
+    /// too long: the rest are made from them, so it starts again at the next whole picture.
+    Coded { first: bool, lost: Option<Instant> },
+}
+
+/// How long after a stall a whole picture is waited for before the session ends: a phone may
+/// send none until something calls for it, and the room must not look at a still one.
+const WHOLE_WITHIN: Duration = Duration::from_secs(3);
+
+impl Way {
+    fn start(shared: &Shared, settings: &stream::Settings, session: u32) -> std::io::Result<Way> {
+        let kind = match shared.config.pictures {
+            Wanted::H264 if decode::chip_takes(settings) => return Ok(Way::Coded { first: true, lost: None }),
+            Wanted::H264 | Wanted::Nv12 => Kind::Nv12,
+            Wanted::Rgba => Kind::Rgba,
+        };
+        let (pictures, behind) = (shared.pictures.clone(), shared.behind.clone());
+        Decoder::start(&shared.config.ffmpeg, settings, kind, session, pictures, behind).map(Way::Decoded)
+    }
+
+    /// The size its pictures are shown at.
+    fn size(&self, settings: &stream::Settings) -> (u32, u32) {
+        match self {
+            Way::Decoded(decoder) => (decoder.width, decoder.height),
+            Way::Coded { .. } => (settings.width, settings.height),
+        }
+    }
+}
+
 fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
+    events::about_stranger(peer.ip());
     // Only the sender that was allowed, and only once it has asked for the stream.
     let expected = {
         let Ok(mut state) = shared.state.lock() else { return };
         match state.session.as_mut() {
-            Some(session) if session.allowed && session.peer == peer.ip() && session.video.is_some() => {
+            Some(session) if session.peer == peer.ip() && session.video.is_some() => {
                 session.video_stream = stream.try_clone().ok();
-                session.video.take().map(|cipher| (session.id, cipher, session.ended.clone()))
+                session.video.take().map(|cipher| (session.id, cipher, session.ended.clone(), session.heard.clone()))
             }
             _ => None,
         }
     };
-    let Some((id, mut cipher, ended)) = expected else {
+    let Some((id, mut cipher, ended, heard)) = expected else {
         log(format!("a video connection from {} that nobody was expecting was closed", peer.ip()));
         return;
     };
+    events::let_in();
     log("the video stream connected");
     let _ = stream.set_nodelay(true);
     let mut reader = &stream;
-    let mut decoder: Option<Decoder> = None;
+    let mut way: Option<Way> = None;
     let mut settings: Option<stream::Settings> = None;
     let mut payload = Vec::new();
     let mut annex_b = Vec::new();
     let (mut pictures, mut dropped) = (0_u64, 0_u64);
     let mut size_changes: Vec<Instant> = Vec::new();
+    let mut coming = Lateness::default();
+    let mut held_before = HeldUp::new("before they were read from the network");
+    let mut held_after = HeldUp::new("on their way into FFmpeg");
     let why = loop {
         let mut head = [0_u8; stream::HEADER_LEN];
         if reader.read_exact(&mut head).is_err() {
@@ -838,13 +1076,16 @@ fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
         if reader.read_exact(&mut payload).is_err() {
             break "the video stream closed";
         }
+        if let Ok(mut heard) = heard.lock() {
+            *heard = Instant::now();
+        }
         match head.kind {
             stream::Kind::Settings => {
                 let Some(new) = stream::settings(&head, &payload) else {
                     log(format!("the codec's settings were not understood ({} bytes)", payload.len()));
                     continue;
                 };
-                if settings.as_ref() == Some(&new) && decoder.is_some() {
+                if settings.as_ref() == Some(&new) && way.is_some() {
                     continue;
                 }
                 // A new size (a phone turned on its side) is a new FFmpeg: it would stretch the
@@ -854,22 +1095,26 @@ fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
                     break "the picture changed size too often";
                 }
                 size_changes.push(Instant::now());
-                decoder = None;
-                match Decoder::start(&shared.config.ffmpeg, &new, id, shared.pictures.clone()) {
+                way = None;
+                match Way::start(shared, &new, id) {
                     Ok(started) => {
+                        let (width, height) = started.size(&new);
                         log(format!(
-                            "{} at {}x{}, shown at {}x{}",
+                            "{} at {}x{}, shown at {width}x{height}{}",
                             new.codec.name(),
                             new.width,
                             new.height,
-                            started.width,
-                            started.height
+                            if matches!(started, Way::Coded { .. }) {
+                                ", decoded by the computer's own decoder"
+                            } else {
+                                ""
+                            },
                         ));
                         say(json!({
-                            "event": "picture_size", "id": id, "width": started.width, "height": started.height,
+                            "event": "picture_size", "id": id, "width": width, "height": height,
                             "codec": new.codec.name(),
                         }));
-                        decoder = Some(started);
+                        way = Some(started);
                         settings = Some(new);
                     }
                     Err(error) => {
@@ -879,9 +1124,11 @@ fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
                 }
             }
             stream::Kind::Picture => {
+                let came = Instant::now();
+                held_before.note(coming.of(head.stamp, came));
                 // Every picture is decrypted, shown or not: the cipher runs across them all.
                 cipher.decrypt(&mut payload);
-                let (Some(decoder), Some(settings)) = (decoder.as_mut(), settings.as_ref()) else {
+                let (Some(way), Some(settings)) = (way.as_mut(), settings.as_ref()) else {
                     dropped += 1;
                     continue;
                 };
@@ -893,8 +1140,31 @@ fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
                     continue;
                 }
                 pictures += 1;
-                if !decoder.feed(&annex_b) {
-                    break "FFmpeg stopped";
+                let taken = match way {
+                    Way::Decoded(decoder) => decoder.feed(&annex_b, head.stamp),
+                    Way::Coded { first, lost } => {
+                        let unit = annex_b.as_slice();
+                        if lost.is_some() && !stream::is_whole(unit) {
+                            dropped += 1;
+                        } else {
+                            let sets = if *first { settings.parameter_sets.as_slice() } else { &[] };
+                            let len = (sets.len() + unit.len()) as u32;
+                            let size = (settings.width, settings.height);
+                            let head = decode::header(Kind::H264, id, size, len, head.stamp);
+                            if shared.pictures.queue(id, [&head[..], sets, unit].concat()) {
+                                (*first, *lost) = (false, None);
+                            } else {
+                                *first = true;
+                                lost.get_or_insert_with(Instant::now);
+                                dropped += 1;
+                            }
+                        }
+                        lost.is_none_or(|since| since.elapsed() < WHOLE_WITHIN)
+                    }
+                };
+                held_after.note(came.elapsed());
+                if !taken {
+                    break "the decoder stopped";
                 }
             }
             stream::Kind::Other(_) => {}
@@ -903,7 +1173,7 @@ fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
             break "the session ended";
         }
     };
-    drop(decoder);
+    drop(way);
     log(format!(
         "the video stream ended ({why}): {pictures} pictures in, {dropped} dropped, {} decoded, {} replaced by a newer one before SoftPresenter took them",
         shared.pictures.decoded.load(Ordering::Relaxed),
@@ -933,18 +1203,97 @@ mod tests {
         assert_eq!(port_after(65_530, 9), None);
     }
 
-    #[test]
-    fn one_address_is_admitted_only_so_often_in_a_minute() {
+    fn asking() -> Arc<Shared> {
         let (_, control, video) = bind(false, 0).unwrap();
         let config = Config {
             name: "Test".into(),
             device_id: "AA:BB:CC:DD:EE:FF".into(),
             ask: true,
+            pictures: Wanted::Rgba,
             ffmpeg: PathBuf::from("ffmpeg"),
             model: discovery::MODEL.into(),
             features_2: discovery::FEATURES_2,
         };
-        let shared = Shared::new(config, Identity::from_seed(&[1; 32]).unwrap(), control, video);
+        Shared::new(config, Identity::from_seed(&[1; 32]).unwrap(), control, video)
+    }
+
+    fn session(id: u32, peer: IpAddr) -> Session {
+        Session {
+            id,
+            name: "A phone".into(),
+            peer,
+            video: None,
+            control: None,
+            video_stream: None,
+            sound: None,
+            sounds: Vec::new(),
+            heard: Arc::new(Mutex::new(Instant::now())),
+            ended: Arc::default(),
+        }
+    }
+
+    fn away(why: &'static str, tell: bool) -> TurnedAway {
+        TurnedAway { why, tell }
+    }
+
+    #[test]
+    fn one_that_only_asks_takes_no_others_place_and_the_first_allowed_is_the_session() {
+        let (shared, now) = (asking(), Instant::now());
+        let peers = [1_u8, 2, 3, 4, 5].map(|n| IpAddr::from([10, 0, 0, n]));
+        let (stranger, _held) = shared.ask(peers[0], now).unwrap();
+        // The real phone is asked about too. One question for each address, and four in all.
+        let (phone, answers) = shared.ask(peers[1], now).unwrap();
+        assert_eq!(shared.ask(peers[0], now).unwrap_err(), away("busy", true));
+        let (_, third) = shared.ask(peers[2], now).unwrap();
+        let _fourth = shared.ask(peers[3], now).unwrap();
+        assert_eq!(shared.ask(peers[4], now).unwrap_err(), away("busy", true));
+        // An answer goes to the one it is for.
+        shared.answer(phone, true);
+        assert_eq!((answers.try_recv(), third.try_recv().is_err()), (Ok(Verdict::Allowed), true));
+        shared.asked(phone, Some(Verdict::Allowed), false, now);
+        assert!(shared.let_in(session(phone, peers[1])));
+        // The others' questions end, and a late Allow for one lets nobody in.
+        assert_eq!(third.try_recv(), Ok(Verdict::Busy));
+        shared.asked(stranger, Some(Verdict::Allowed), false, now);
+        assert!(!shared.let_in(session(stranger, peers[0])));
+        assert_eq!(shared.ask(peers[4], now).unwrap_err().why, "busy");
+    }
+
+    #[test]
+    fn one_that_asks_and_hangs_up_again_and_again_is_turned_away_for_a_while() {
+        let (shared, now) = (asking(), Instant::now());
+        let (one, other) = (IpAddr::from([10, 0, 0, 1]), IpAddr::from([10, 0, 0, 2]));
+        // Not answered in time is no fault of the sender's.
+        for _ in 0..5 {
+            let (id, _answers) = shared.ask(one, now).unwrap();
+            shared.asked(id, None, false, now);
+        }
+        for _ in 0..MAX_HUNG_UP {
+            let (id, _answers) = shared.ask(one, now).unwrap();
+            shared.asked(id, None, true, now);
+        }
+        // The operator is told once; another device is asked about as ever.
+        assert_eq!(shared.ask(one, now).unwrap_err(), away("keeps_asking", true));
+        assert_eq!(shared.ask(one, now).unwrap_err(), away("keeps_asking", false));
+        assert!(shared.ask(other, now).is_ok());
+        assert!(shared.ask(one, now + HUNG_UP_TIME).is_ok());
+    }
+
+    #[test]
+    fn only_so_many_requests_are_answered_before_a_sender_is_let_in() {
+        let shared = asking();
+        let (one, other) = (IpAddr::from([10, 0, 0, 1]), IpAddr::from([10, 0, 0, 2]));
+        assert!((1..=MAX_REQUESTS).all(|number| shared.may_request(one, number)));
+        assert!(!shared.may_request(one, MAX_REQUESTS + 1));
+        // Over many connections it is the address that counts.
+        let more = (0..1000).filter(|_| shared.may_request(one, 1)).count() as u32;
+        assert_eq!(more, MAX_REQUESTS_ADDRESS - MAX_REQUESTS - 1);
+        assert!(shared.may_request(other, 1));
+    }
+
+    #[test]
+    fn one_address_is_admitted_only_so_often_in_a_minute() {
+        let shared = asking();
         let one = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
         let other = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
         for _ in 0..MAX_PER_MINUTE {
@@ -964,12 +1313,14 @@ mod tests {
         }
         assert!(!shared.take_place(other));
         // A refused address is remembered; another is not.
-        assert_eq!(shared.refused_lately(one), None);
-        shared.remember_refused(one);
+        let now = Instant::now();
+        let (id, _answers) = shared.ask(one, now).unwrap();
+        shared.asked(id, Some(Verdict::Denied), false, now);
         // The first try again is said to the operator; the ones after are not.
-        assert_eq!(shared.refused_lately(one), Some(true));
-        assert_eq!(shared.refused_lately(one), Some(false));
-        assert_eq!(shared.refused_lately(other), None);
+        assert_eq!(shared.ask(one, now).unwrap_err(), away("denied_lately", true));
+        assert_eq!(shared.ask(one, now).unwrap_err(), away("denied_lately", false));
+        assert!(shared.ask(other, now).is_ok());
+        assert!(shared.ask(one, now + REFUSED_TIME).is_ok());
         // Stopping with nobody connected, or answering a sender that is not there, does nothing.
         shared.stop();
         shared.answer(99, true);

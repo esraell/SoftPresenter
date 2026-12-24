@@ -74,6 +74,7 @@
   "quickhelp.inspector.list": "Маркеры или номера перед каждой строкой.",
   "quickhelp.inspector.margin": "Расстояние между краем блока и его словами с этой стороны.",
   "quickhelp.inspector.ndi_quality": "Качество, в котором принимается источник NDI.",
+  "quickhelp.inspector.mirror_sound": "Слышен ли звук устройства, пока этот блок на экранах для зала.",
   "quickhelp.inspector.ndi_sound": "Нужен ли звук источника.",
   "quickhelp.inspector.ndi_source": "Источник NDI, который показывает этот блок.",
   "quickhelp.inspector.opacity": "Насколько блок непрозрачен. При 100% сквозь него ничего не видно.",

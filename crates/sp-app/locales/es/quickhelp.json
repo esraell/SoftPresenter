@@ -74,6 +74,7 @@
   "quickhelp.inspector.list": "Viñetas o números delante de cada línea.",
   "quickhelp.inspector.margin": "Espacio entre el borde del cuadro y su texto, por este lado.",
   "quickhelp.inspector.ndi_quality": "La calidad con la que se recibe la fuente NDI.",
+  "quickhelp.inspector.mirror_sound": "Si se oye el sonido del dispositivo mientras este cuadro está en las pantallas del público.",
   "quickhelp.inspector.ndi_sound": "Si se quiere el sonido de la fuente.",
   "quickhelp.inspector.ndi_source": "La fuente NDI que muestra este cuadro.",
   "quickhelp.inspector.opacity": "Lo opaco que es el cuadro. Al 100% no se ve nada a través de él.",

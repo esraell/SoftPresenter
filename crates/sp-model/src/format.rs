@@ -241,8 +241,8 @@ mod tests {
         let mut mirrored = song();
         let mut object = crate::Object::mirror();
         assert_eq!(object.name, "AirPlay");
-        assert!(matches!(object.kind, crate::ObjectKind::Mirror { scaling: crate::ImageFit::Fit }));
-        if let crate::ObjectKind::Mirror { scaling } = &mut object.kind {
+        assert!(matches!(object.kind, crate::ObjectKind::Mirror { scaling: crate::ImageFit::Fit, sound: true }));
+        if let crate::ObjectKind::Mirror { scaling, .. } = &mut object.kind {
             *scaling = crate::ImageFit::Fill;
         }
         mirrored.groups[0].slides[0].objects.push(object);
@@ -252,14 +252,15 @@ mod tests {
         assert!(text.contains(r#""version": 5"#) && text.contains(r#""kind": "mirror""#), "{text}");
         assert!(text.contains(r#""scaling": "fill""#));
         assert_eq!(from_json(&text).unwrap(), mirrored);
-        // A box with only its kind reads with the starting setting; it is not text, and an
-        // empty copy of its slide keeps it.
-        let thin = text.replace(r#""scaling": "fill""#, r#""x": 1"#);
+        // A box with only its kind reads with the starting setting, and silent, as one saved before
+        // the device's sound was heard is; it is not text, and an empty copy of its slide keeps it.
+        let thin = text.replace(r#""scaling": "fill""#, r#""x": 1"#).replace(r#""sound": true"#, r#""y": 1"#);
+        assert!(!thin.contains("sound"));
         let read = from_json(&thin).unwrap();
         let slide = &read.groups[0].slides[0];
         let boxed =
             slide.objects.iter().find(|object| matches!(object.kind, crate::ObjectKind::Mirror { .. })).unwrap();
-        assert!(matches!(boxed.kind, crate::ObjectKind::Mirror { scaling: crate::ImageFit::Fit }));
+        assert!(matches!(boxed.kind, crate::ObjectKind::Mirror { scaling: crate::ImageFit::Fit, sound: false }));
         assert!(boxed.as_text().is_none() && boxed.text_style().is_none());
         assert!(
             slide.empty_copy().objects.iter().any(|object| matches!(object.kind, crate::ObjectKind::Mirror { .. }))

@@ -30493,6 +30493,198 @@ fn a_phones_command_as_the_main_comes_back_is_carried_out_as_let_in() {
     boxed.quit().assert_clean(&room_run);
 }
 
+/// A stand-in for `softpresenter-mirror`: it writes down what the app says to it, and says and
+/// sends what the test puts in its folder, a picture going out while it says the next thing, as
+/// the helper's do. (A script, so only where there is a shell.)
+#[cfg(unix)]
+struct StandInMirror {
+    folder: PathBuf,
+}
+
+#[cfg(unix)]
+impl StandInMirror {
+    fn new(run: &Run) -> StandInMirror {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = run.file("mirror");
+        std::fs::create_dir_all(&folder).expect("the stand-in's folder");
+        let script = r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+exec 3<&0
+sender=
+cat <&3 >> heard &
+reader=$!
+echo '{"event":"listening","port":7100,"video_port":7101,"announced":false}' >&2
+while kill -0 $reader 2>/dev/null; do
+  if [ -f say ]; then cat say >&2; rm say; fi
+  if [ -f send ]; then [ -z "$sender" ] || wait $sender; mv send sending; cat sending & sender=$!; fi
+  sleep 0.05
+done
+"#;
+        let program = folder.join("stand-in");
+        std::fs::write(&program, script).expect("the stand-in");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("made to run");
+        StandInMirror { folder }
+    }
+
+    fn program(&self) -> String {
+        self.folder.join("stand-in").to_string_lossy().into_owned()
+    }
+
+    fn give(&self, file: &str, bytes: &[u8]) {
+        let (there, ready) = (self.folder.join(file), self.folder.join("ready"));
+        std::fs::write(&ready, bytes).expect("written");
+        std::fs::rename(&ready, &there).expect("given");
+        let began = Instant::now();
+        while there.exists() {
+            assert!(began.elapsed() < Duration::from_secs(20), "the stand-in did not take {file}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Says one event, as the helper does.
+    fn says(&self, event: &Value) {
+        self.give("say", format!("{event}\n").as_bytes());
+    }
+
+    /// Sends one picture of this device's as two planes, all one colour.
+    fn sends(&self, session: u32) {
+        let (width, height) = (320_u32, 180_u32);
+        let mut bytes = b"SPM2".to_vec();
+        for number in [2, width, height, session, width * height * 3 / 2] {
+            bytes.extend(number.to_le_bytes());
+        }
+        bytes.extend(0_u64.to_le_bytes());
+        bytes.extend([90].repeat((width * height) as usize));
+        bytes.extend([100, 200].repeat((width * height / 4) as usize));
+        self.give("send", &bytes);
+    }
+
+    /// Sends a tenth of a second of this device's sound.
+    fn sounds(&self, session: u32) {
+        let mut bytes = b"SPM2".to_vec();
+        for number in [16, 44_100, 2, session, 4410 * 8] {
+            bytes.extend(u32::to_le_bytes(number));
+        }
+        bytes.extend(1_000_000_000_u64.to_le_bytes());
+        bytes.extend(0.25_f32.to_le_bytes().repeat(4410 * 2));
+        self.give("send", &bytes);
+    }
+
+    fn heard(&self) -> String {
+        std::fs::read_to_string(self.folder.join("heard")).unwrap_or_default()
+    }
+
+    /// A device asks, is allowed, and shows its screen.
+    fn connects(&self, copy: &Copy<'_>, id: u32, name: &str) {
+        self.says(&serde_json::json!({"event": "asks", "id": id, "name": name}));
+        wait_for_mirror(copy, "the question", |mirror| mirror["asking"][0]["id"] == id);
+        copy.ok(&["mirror", "allow"]);
+        let began = Instant::now();
+        while !self.heard().contains(&format!(r#"{{"allow":{id}}}"#)) {
+            assert!(began.elapsed() < Duration::from_secs(20), "{}", self.heard());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // The picture first, as it may come: the app does not yet know the device.
+        let before = copy.ok(&["mirror"]).data["pictures"].as_u64().unwrap_or(0);
+        self.sends(id);
+        self.says(&serde_json::json!({"event": "connected", "id": id, "name": name}));
+        wait_for_mirror(copy, "its picture", |mirror| {
+            mirror["connected"] == name && mirror["pictures"].as_u64().unwrap_or(0) > before
+        });
+    }
+}
+
+#[cfg(unix)]
+fn wait_for_mirror(copy: &Copy<'_>, what: &str, ready: impl Fn(&Value) -> bool) {
+    let began = Instant::now();
+    loop {
+        let mirror = copy.ok(&["mirror"]).data;
+        if ready(&mirror) {
+            return;
+        }
+        assert!(began.elapsed() < Duration::from_secs(20), "{what} didn't come: {mirror}{}", copy.run.context());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// An iPhone's screen is a video input, in a copy with no window (a room's box): added as one,
+/// which switches it on; shown only when somebody shows it, behind the slides; taken off by
+/// Clear; gone with its device, and the next device's never there by itself.
+#[test]
+#[cfg(unix)]
+fn a_phones_screen_is_a_video_input_that_only_a_person_shows() {
+    let Some(run) = Run::new("a_phones_screen_is_a_video_input_that_only_a_person_shows") else { return };
+    let mirror = StandInMirror::new(&run);
+    let copy = run.start_with(&["--screens-only"], &[("SOFTPRESENTER_MIRROR_HELPER", &mirror.program())]);
+    // Off until somebody adds it, and offered among the inputs.
+    assert_eq!(copy.ok(&["mirror"]).data["on"], false);
+    let offered = copy.ok(&["inputs"]).data["inputs"].as_array().cloned().unwrap_or_default();
+    assert_eq!(offered.iter().filter(|input| input["kind"] == "airplay").count(), 1, "{offered:?}");
+    let before = copy.ok(&["media"]).data.as_array().map_or(0, Vec::len);
+    copy.ok(&["media", "input", "add", "AirPlay"]);
+    wait_for_mirror(&copy, "it listening", |mirror| mirror["on"] == true && !mirror["port"].is_null());
+    // One tile, however often it is added.
+    let again = copy.ok(&["media", "input", "add", "AirPlay"]);
+    assert!(again.text.contains("already"), "{}", again.text);
+    assert_eq!(copy.ok(&["media"]).data.as_array().map_or(0, Vec::len), before + 1);
+    // Nobody shows a screen: it says how to, and the screens are left alone.
+    copy.refused(&["media", "show", "AirPlay"], "Screen Mirroring");
+    assert!(copy.status()["media"].is_null());
+
+    // A device not let in shows nothing.
+    mirror.says(&serde_json::json!({"event": "asks", "id": 1, "name": "A stranger"}));
+    wait_for_mirror(&copy, "the question", |mirror| mirror["asking"][0]["name"] == "A stranger");
+    copy.refused(&["media", "show", "AirPlay"], "Screen Mirroring");
+    copy.ok(&["mirror", "deny"]);
+    mirror.says(&serde_json::json!({"event": "refused", "name": "A stranger", "why": "denied"}));
+
+    // One let in is not on the screens until somebody shows it.
+    copy.ok(&["go", "Sample song", "1"]);
+    mirror.connects(&copy, 2, "Anna's iPhone");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(copy.status()["media"].is_null(), "it went on the screens by itself{}", run.context());
+    let on_screen = |copy: &Copy<'_>| {
+        copy.ok(&["media", "show", "AirPlay"]);
+        copy.wait_for("the screen shown", Duration::from_secs(10), |status| status["media"] == "AirPlay")
+    };
+    on_screen(&copy);
+    // Behind the words, which go on over it; the media layer's Clear and Clear All take it off.
+    copy.ok(&["next"]);
+    copy.assert_live("Sample song", 2);
+    assert_eq!(copy.status()["media"], "AirPlay");
+    copy.ok(&["clear", "media"]);
+    assert!(copy.status()["media"].is_null());
+    copy.assert_live("Sample song", 2);
+    on_screen(&copy);
+    copy.ok(&["clear"]);
+    assert_eq!(filled(&copy.status()), [false; 6]);
+
+    // Its device gone, it comes off, and the next device's isn't there until it is shown.
+    on_screen(&copy);
+    mirror.says(&serde_json::json!({"event": "stopped", "id": 2, "name": "Anna's iPhone", "why": "it said goodbye"}));
+    copy.wait_for("it coming off", Duration::from_secs(10), |status| status["media"].is_null());
+    copy.refused(&["media", "show", "AirPlay"], "Screen Mirroring");
+    mirror.connects(&copy, 3, "Tom's iPad");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(copy.status()["media"].is_null(), "the next device's screen went on by itself{}", run.context());
+    on_screen(&copy);
+
+    // Switched off: off the screens, its tile left, which says so. On again adds no tile.
+    copy.ok(&["mirror", "off"]);
+    copy.wait_for("it coming off", Duration::from_secs(10), |status| status["media"].is_null());
+    copy.refused(&["media", "show", "AirPlay"], "switched off");
+    copy.ok(&["mirror", "on"]);
+    assert_eq!(copy.ok(&["media"]).data.as_array().map_or(0, Vec::len), before + 1);
+    // Its tile deleted, nothing is left that shows it: switched off.
+    copy.ok(&["media", "delete", "AirPlay", "--yes"]);
+    wait_for_mirror(&copy, "it switched off", |mirror| mirror["on"] == false);
+    // Switched on without a tile, it stays on (as from Settings, for a box on a slide).
+    copy.ok(&["mirror", "on"]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(copy.ok(&["mirror"]).data["on"], true);
+    copy.quit().assert_clean(&run);
+}
+
 /// At a SoftPresenter Room box that follows its main, renaming what the box's own show has up
 /// (a prop, an input tile, the playlist its song came from), or moving its item in the playlist,
 /// changes nothing people see and leaves the main's picture: from `sp`, from an assistant with
@@ -30791,4 +30983,259 @@ fn a_new_phone_may_take_the_room_once_the_main_lets_go_or_quits() {
     boxed.ok(&["redo"]);
     assert!(!props().contains("Hall Logo"), "{}", props());
     boxed.quit().assert_clean(&room_run);
+}
+
+/// At a room's box, its phones run AirPlay as they run any video input: they add the tile, let
+/// a device in or turn it away, and show it. The switch stays the computer's: once off there, a
+/// phone can't bring it back by taking the tile away and adding it. The box's admin may let a
+/// device in from a page too. On an ordinary computer somebody sits at it: no page and no device
+/// lets anybody in there, whatever its role.
+#[test]
+#[cfg(unix)]
+fn a_room_phone_lets_a_screen_in_at_the_rooms_own_box_only() {
+    let Some(run) = Run::new("a_room_phone_lets_a_screen_in_at_the_rooms_own_box_only") else { return };
+    let mirror = StandInMirror::new(&run);
+    let program = mirror.program();
+    let boxed = run.start_with(&["--screens-only"], &[("SOFTPRESENTER_MIRROR_HELPER", &program)]);
+    let (page, mut phone) = joined_room_phone(&run, &boxed);
+    let ok = |phone: &mut remote::Socket, id: u64, args: &[&str]| {
+        let reply = page.command(phone, id, args);
+        assert_eq!(reply["ok"], true, "{args:?}: {reply}{}", run.context());
+        reply
+    };
+    // The phone adds it, which switches it on.
+    ok(&mut phone, 1, &["media", "input", "add", "AirPlay"]);
+    wait_for_mirror(&boxed, "it listening", |mirror| mirror["on"] == true && !mirror["port"].is_null());
+    let question = |name: &str| {
+        let mut id = String::new();
+        wait_until(&run, "the question in the notices", Duration::from_secs(20), || {
+            let notices = boxed.ok(&["notices"]).data;
+            let found = notices
+                .as_array()
+                .and_then(|all| all.iter().find(|one| one["text"].as_str().is_some_and(|text| text.contains(name))));
+            id = found.map(|one| one["id"].to_string()).unwrap_or_default();
+            !id.is_empty()
+        });
+        id
+    };
+    // The box's admin answers from a page signed in with the password.
+    mirror.says(&serde_json::json!({"event": "asks", "id": 7, "name": "A visitor"}));
+    let asked = question("A visitor");
+    let mut admin = signed_in_page(&page);
+    ok(&mut admin, 1, &["notices", "answer", &asked, "mirror:deny"]);
+    // By a phone, one is turned away, the next let in: nothing is on the screens until it is shown.
+    mirror.says(&serde_json::json!({"event": "asks", "id": 1, "name": "A stranger"}));
+    let asked = question("A stranger");
+    ok(&mut phone, 2, &["notices", "answer", &asked, "mirror:deny"]);
+    mirror.says(&serde_json::json!({"event": "asks", "id": 2, "name": "Anna's iPhone"}));
+    let asked = question("Anna's iPhone");
+    ok(&mut phone, 3, &["notices", "answer", &asked, "mirror:allow"]);
+    wait_until(&run, "both answers at the helper", Duration::from_secs(20), || {
+        [r#"{"deny":7}"#, r#"{"deny":1}"#, r#"{"allow":2}"#].iter().all(|said| mirror.heard().contains(said))
+    });
+    mirror.says(&serde_json::json!({"event": "connected", "id": 2, "name": "Anna's iPhone"}));
+    mirror.sends(2);
+    wait_for_mirror(&boxed, "its picture", |mirror| mirror["pictures"].as_u64().unwrap_or(0) > 0);
+    assert!(boxed.status()["media"].is_null(), "it went on the screens by itself{}", run.context());
+    ok(&mut phone, 4, &["media", "show", "AirPlay"]);
+    boxed.wait_for("the screen shown", Duration::from_secs(10), |status| status["media"] == "AirPlay");
+
+    // The switch is the computer's, on and off, and so is whether it asks.
+    for (id, args) in [(5, &["mirror", "off"][..]), (6, &["mirror", "ask", "off"])] {
+        assert_eq!(page.command(&mut phone, id, args)["ok"], false, "{args:?}");
+    }
+    boxed.ok(&["mirror", "off"]);
+    boxed.ok(&["media", "delete", "AirPlay", "--yes"]);
+    ok(&mut phone, 7, &["media", "input", "add", "AirPlay"]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(boxed.ok(&["mirror"]).data["on"], false, "switched off at the computer stays off");
+    boxed.quit().assert_clean(&run);
+
+    // An ordinary computer, with a window: the question is answered there.
+    let other = run.beside();
+    let copy = other.start_with(&[], &[("SOFTPRESENTER_MIRROR_HELPER", &program)]);
+    let (page, mut phone) = joined_room_phone(&other, &copy);
+    copy.ok(&["mirror", "on"]);
+    wait_for_mirror(&copy, "it listening", |mirror| !mirror["port"].is_null());
+    mirror.says(&serde_json::json!({"event": "asks", "id": 9, "name": "Tom's iPad"}));
+    wait_for_mirror(&copy, "the question", |mirror| mirror["asking"][0]["id"] == 9);
+    let notices = copy.ok(&["notices"]).data;
+    let asked = notices
+        .as_array()
+        .and_then(|all| all.iter().find(|one| one["text"].as_str().is_some_and(|text| text.contains("Tom's iPad"))));
+    let asked = asked.expect("the question")["id"].to_string();
+    let mut admin = signed_in_page(&page);
+    let editing = copy.ok(&["remote", "pair", "--editing"]);
+    let token = page.pair(editing.data["code"].as_str().expect("the code"), "A program that edits");
+    let mut program = page.socket(&token);
+    page.send(&mut program, serde_json::json!({"type": "hello"}));
+    assert_eq!(page.receive_type(&mut program, "snapshot")["you"]["role"], "control");
+    for (who, socket) in [("a room phone", &mut phone), ("the admin's page", &mut admin), ("a program", &mut program)] {
+        for (id, answer) in [(11, "mirror:allow"), (12, "mirror:deny")] {
+            let refused = page.command(socket, id, &["notices", "answer", &asked, answer]);
+            assert_eq!(refused["code"], "refused_here", "{who}, {answer}: {refused}");
+        }
+    }
+    assert!(!mirror.heard().contains(r#""allow":9"#) && !mirror.heard().contains(r#""deny":9"#), "{}", mirror.heard());
+    copy.ok(&["notices", "answer", &asked, "mirror:allow"]);
+    wait_until(&other, "the computer's own answer", Duration::from_secs(20), || {
+        mirror.heard().contains(r#"{"allow":9}"#)
+    });
+    copy.quit().assert_clean(&other);
+}
+
+/// A tile added from a phone or a page switches AirPlay on only while each device is asked about,
+/// and never after somebody switched it off at the computer, though by a version that wrote no
+/// more than `on`: else anyone on the network could show a screen with no question. The reply
+/// says who switches it on.
+#[test]
+#[cfg(unix)]
+fn a_page_never_switches_airplay_on_past_the_computers_choice() {
+    let Some(run) = Run::new("a_page_never_switches_airplay_on_past_the_computers_choice") else { return };
+    let mirror = StandInMirror::new(&run);
+    let program = mirror.program();
+    // The settings as 1.0.1 left them, switched off at the box; asking is on.
+    std::fs::create_dir_all(&run.data).expect("the data folder");
+    std::fs::write(run.data.join("mirror.json"), r#"{"on": false, "ask": true}"#).expect("the settings before");
+    let environment = [("SOFTPRESENTER_MIRROR_HELPER", program.as_str()), ("SOFTPRESENTER_NDI_FOUND", "PC (Lectern)")];
+    let boxed = run.start_with(&["--screens-only"], &environment);
+    let (page, mut phone) = joined_room_phone(&run, &boxed);
+    let mut admin = signed_in_page(&page);
+    // Whether it is on, once the app has gone round its loop.
+    let is_on = || {
+        std::thread::sleep(Duration::from_millis(300));
+        boxed.ok(&["mirror"]).data["on"] == true
+    };
+    let stays_off = |socket: &mut remote::Socket, id: u64, args: &[&str], what: &str| {
+        let reply = page.command(socket, id, args);
+        assert_eq!(reply["ok"], true, "{what}: {reply}{}", run.context());
+        assert_eq!(reply["warnings"][0]["code"], "airplay_off", "{what}: {reply}");
+        let said = reply["warnings"][0]["text"].as_str().unwrap_or_default();
+        assert!(said.contains("Only the room\u{2019}s admin can switch it on"), "{what}: {reply}");
+        assert!(!is_on(), "{what}: AirPlay was switched on{}", run.context());
+        boxed.ok(&["media", "delete", "AirPlay", "--yes"]);
+    };
+    let add = ["media", "input", "add", "AirPlay"];
+    stays_off(&mut phone, 1, &add, "switched off under 1.0.1, a phone's tile");
+    stays_off(&mut admin, 1, &add, "switched off under 1.0.1, the admin's page");
+
+    // On at the box, where nobody is asked; it goes with its last tile, and a page's tile doesn't
+    // bring it back.
+    boxed.ok(&["mirror", "ask", "off"]);
+    let added = boxed.ok(&add);
+    assert!(!added.text.contains("switched off"), "{}", added.text);
+    assert!(is_on(), "the box's own tile switches it on");
+    boxed.ok(&["media", "delete", "AirPlay", "--yes"]);
+    assert!(!is_on(), "it goes with its last tile");
+    stays_off(&mut phone, 2, &add, "nobody is asked, a phone's tile");
+    stays_off(&mut admin, 2, &add, "nobody is asked, the admin's page");
+    boxed.ok(&["media", "input", "add", "Lectern"]);
+    let given = ["media", "input", "set", "Lectern", "to", "AirPlay"];
+    stays_off(&mut phone, 3, &given, "nobody is asked, a tile given AirPlay");
+
+    // Asked about again, a phone's tile switches it on, and says nothing of it.
+    boxed.ok(&["mirror", "ask", "on"]);
+    let reply = page.command(&mut phone, 4, &add);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["warnings"].as_array().is_none_or(Vec::is_empty), "{reply}");
+    assert!(is_on(), "each device is asked about: a phone may{}", run.context());
+    boxed.quit().assert_clean(&run);
+}
+
+/// A page signed in with the password [`joined_room_phone`] sets.
+#[cfg(unix)]
+fn signed_in_page(page: &remote::Page) -> remote::Socket {
+    let origin = page.origin();
+    let headers = [("Origin", origin.as_str()), ("Content-Type", "application/json")];
+    let signed = page.http("POST", "/api/login", &headers, r#"{"password":"a password for this test"}"#);
+    assert_eq!(signed.status, 200, "{}", signed.body);
+    let token = signed
+        .header("set-cookie")
+        .and_then(|cookie| cookie.strip_prefix(&format!("{}=", remote::COOKIE)))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token")
+        .to_owned();
+    let mut socket = page.socket(&token);
+    page.send(&mut socket, serde_json::json!({"type": "hello"}));
+    assert_eq!(page.receive_type(&mut socket, "snapshot")["you"]["role"], "control");
+    socket
+}
+
+/// The remote page switched on in a copy, and a phone let in with the room's code.
+#[cfg(unix)]
+fn joined_room_phone(run: &Run, copy: &Copy<'_>) -> (remote::Page, remote::Socket) {
+    assert!(run.sp_with_input(&["remote", "password"], Some("a password for this test")).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let opened = copy.ok(&["remote", "room", "open"]);
+    let code = opened.data["url"].as_str().and_then(|url| url.rsplit('/').next()).expect("the code").to_owned();
+    let body = serde_json::json!({ "code": code }).to_string();
+    let origin = page.origin();
+    let joined = page.http("POST", "/api/join", &[("Origin", &origin), ("Content-Type", "application/json")], &body);
+    assert_eq!(joined.status, 200, "{}", joined.body);
+    let token = joined
+        .header("set-cookie")
+        .and_then(|cookie| cookie.strip_prefix(&format!("{}=", remote::COOKIE)))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the phone's token")
+        .to_owned();
+    let mut phone = page.socket(&token);
+    page.send(&mut phone, serde_json::json!({"type": "hello"}));
+    assert_eq!(page.receive_type(&mut phone, "snapshot")["you"]["role"], "room");
+    (page, phone)
+}
+
+/// A device's sound goes with its screen: heard while its tile is on the media layer and not
+/// muted, or a box with its sound on is on the slide; never before, and never the next device's.
+#[test]
+#[cfg(unix)]
+fn a_devices_sound_is_heard_while_its_screen_is_shown() {
+    let Some(run) = Run::new("a_devices_sound_is_heard_while_its_screen_is_shown") else { return };
+    let mirror = StandInMirror::new(&run);
+    let copy = run.start_with(&["--screens-only"], &[("SOFTPRESENTER_MIRROR_HELPER", &mirror.program())]);
+    copy.ok(&["media", "input", "add", "AirPlay"]);
+    wait_for_mirror(&copy, "it listening", |mirror| mirror["on"] == true && !mirror["port"].is_null());
+    let heard = |what: &str, wanted: bool| wait_for_mirror(&copy, what, |mirror| mirror["heard"] == wanted);
+    let still_not = |what: &str| {
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(copy.ok(&["mirror"]).data["heard"], false, "{what}{}", run.context());
+    };
+    mirror.connects(&copy, 1, "Anna's iPhone");
+    mirror.says(&serde_json::json!({"event": "sound", "id": 1, "codec": "AAC-ELD"}));
+    mirror.sounds(1);
+    wait_for_mirror(&copy, "its sound", |mirror| mirror["sound"] == "AAC-ELD");
+    still_not("let in, and not shown");
+    copy.ok(&["media", "show", "AirPlay"]);
+    heard("its sound on the media layer", true);
+    copy.ok(&["media", "input", "mute", "AirPlay", "on"]);
+    heard("muted", false);
+    copy.ok(&["media", "input", "mute", "AirPlay", "off"]);
+    heard("not muted", true);
+    copy.ok(&["clear", "media"]);
+    heard("cleared", false);
+    copy.ok(&["media", "show", "AirPlay"]);
+    heard("shown again", true);
+    copy.ok(&["clear"]);
+    heard("all cleared", false);
+    // It leaves while it is heard; the next one's is not heard until it is shown.
+    copy.ok(&["media", "show", "AirPlay"]);
+    heard("shown a third time", true);
+    mirror.says(&serde_json::json!({"event": "stopped", "id": 1, "name": "Anna's iPhone", "why": "it said goodbye"}));
+    heard("gone", false);
+    mirror.connects(&copy, 2, "Tom's iPad");
+    mirror.sounds(2);
+    still_not("the next device");
+    // In a box on the slide.
+    copy.ok(&["object", "add", "slide", "Sample song", "1", "airplay"]);
+    copy.ok(&["go", "Sample song", "1"]);
+    heard("in a box", true);
+    copy.ok(&["object", "set", "slide", "Sample song", "1", "AirPlay", "sound=off"]);
+    copy.ok(&["go", "Sample song", "2"]);
+    heard("another slide", false);
+    copy.ok(&["go", "Sample song", "1"]);
+    still_not("its box is silent");
+    copy.quit().assert_clean(&run);
 }

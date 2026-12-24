@@ -20,7 +20,7 @@ use sp_capture::{Access, Problem, State};
 
 use crate::control::Reply;
 use crate::i18n::{t, tf};
-use crate::ndi_in::{NdiView, Why, is_capture};
+use crate::ndi_in::{NdiView, Why, is_device};
 use crate::notices::Action;
 use crate::on_screen::OnScreen;
 use crate::outside::Waiting;
@@ -259,7 +259,7 @@ impl Help {
             Access::Restricted => Why::Restricted,
             _ => return,
         };
-        for source in media.filter(|source| is_capture(source)) {
+        for source in media.filter(|source| is_device(source)) {
             if view.why(source).is_none() {
                 view.troubled.push((source.to_owned(), why));
             }
@@ -515,7 +515,7 @@ impl crate::App {
     /// A person chose `source` for a tile: a camera's permission is asked for now, if it never
     /// was, and they are told if it is refused.
     pub(crate) fn camera_chosen(&mut self, source: &str) {
-        if !is_capture(source) {
+        if !is_device(source) {
             return;
         }
         if let Some(running) = self.running.as_mut() {
@@ -528,7 +528,7 @@ impl crate::App {
     /// was chosen ([`App::camera_chosen`]), and says how the permission stands: the first camera
     /// has the computer ask, and somebody must answer there.
     pub(crate) fn with_camera_access(&mut self, reply: Reply, source: &str) -> Reply {
-        let Some(running) = self.running.as_mut().filter(|_| is_capture(source)) else { return reply };
+        let Some(running) = self.running.as_mut().filter(|_| is_device(source)) else { return reply };
         let help = &mut running.home_state.camera;
         let now = say_in(reply.clone(), help);
         if let Some(job) = help.looks.last.filter(|_| help.looking) {

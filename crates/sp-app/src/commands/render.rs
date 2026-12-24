@@ -2240,7 +2240,8 @@ Who may send each:
   there, it may send many more than this column shows: [mcp.md](mcp.md) says which it never may.
 
 \"Some shapes\" means the role may send some of the command's shapes and not others: a playlist by
-its number but not its name, say, or a transition with no direction.
+its number but not its name, say, or a transition with no direction. \"At a Room box\" means it is the
+computer's alone anywhere else.
 ";
 
 /// Who may send a row's command, by its examples: each role its row is open to, marked where only
@@ -2268,8 +2269,9 @@ fn who_may(spec: &Spec) -> Vec<String> {
             continue;
         }
         let said = if spec.opens.password { "Admin" } else { said };
+        let said = if spec.opens.only_at_a_box { format!("{said} (at a Room box)") } else { said.to_owned() };
         let open = examples.iter().filter(|args| decide(Principal::Page { role, via: Via::Password }, args).is_ok());
-        who.push(if open.count() == examples.len() { said.to_owned() } else { format!("{said} (some shapes)") });
+        who.push(if open.count() == examples.len() { said } else { format!("{said} (some shapes)") });
     }
     if examples.iter().any(|args| decide(Principal::Assistant, args).is_ok()) {
         who.push("Assistants".to_owned());

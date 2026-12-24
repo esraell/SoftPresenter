@@ -2447,7 +2447,8 @@ impl crate::App {
     /// elsewhere its role may send it: what the box's admin keeps
     /// (`commands::policy::refused_by_room_box`), and changing a theme one of the audience screens draws
     /// with as its own, which is that screen's setup ([`App::edits_a_screens_own_theme`]; a room
-    /// phone's anywhere). With its reply's code; `None` when it may.
+    /// phone's anywhere). And on an ordinary computer, to every page and device, what is only a Room
+    /// box's to leave to them (`Opens::only_at_a_box`). With its reply's code; `None` when it may.
     pub(crate) fn refused_at_a_room_box(
         &self,
         role: policy::Role,

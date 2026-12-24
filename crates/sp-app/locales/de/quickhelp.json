@@ -74,6 +74,7 @@
   "quickhelp.inspector.list": "Punkte oder Nummern vor jeder Zeile.",
   "quickhelp.inspector.margin": "Abstand zwischen dem Rand des Felds und seinem Text, auf dieser Seite.",
   "quickhelp.inspector.ndi_quality": "In welcher Qualität die NDI-Quelle empfangen wird.",
+  "quickhelp.inspector.mirror_sound": "Ob der Ton des Geräts zu hören ist, solange dieses Feld auf den Bildschirmen im Saal ist.",
   "quickhelp.inspector.ndi_sound": "Ob der Ton der Quelle verwendet werden soll.",
   "quickhelp.inspector.ndi_source": "Die NDI-Quelle, die dieses Feld zeigt.",
   "quickhelp.inspector.opacity": "Wie deckend das Feld ist. Bei 100\u00a0% scheint nichts hindurch.",

@@ -1209,7 +1209,7 @@ fn draw_objects(
         if let ObjectKind::Ndi { source, scaling, .. } = &object.kind {
             draw_ndi(scene, fonts, placed, source, *scaling, template, rect, &outline);
         }
-        if let ObjectKind::Mirror { scaling } = &object.kind {
+        if let ObjectKind::Mirror { scaling, .. } = &object.kind {
             draw_mirror(scene, fonts, placed, *scaling, template, rect, &outline);
         }
         if let ObjectKind::Screen { screen, label, .. } = &object.kind {
