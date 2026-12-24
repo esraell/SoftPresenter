@@ -13,6 +13,7 @@
 *.ttf binary
 *.woff2 binary
 *.mp4 binary
+*.mkv binary
 *.h264 binary
 *.hevc binary
 *.sps binary
