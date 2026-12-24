@@ -739,6 +739,14 @@ const OPENED_AGAIN_APART: Duration = Duration::from_secs(1);
 /// [`wait_after`]).
 const OPENED_AGAIN_MOST: Duration = Duration::from_secs(30);
 
+/// The same while another output plays meanwhile: only the computer's own is tried then, which
+/// costs little, and the room should hear the sound where it belongs again soon.
+const BACK_WITHIN: Duration = Duration::from_secs(5);
+
+/// How long the computer's own output has to open again after it broke, before another takes the
+/// sound: one held up for a moment (its driver starting again) never sends it elsewhere.
+const ANOTHER_AFTER: Duration = Duration::from_secs(2);
+
 /// A line of one kind about an output that keeps breaking is written out at most once in this
 /// long.
 const SAID_APART: Duration = Duration::from_secs(60);
@@ -805,6 +813,8 @@ struct Opened<S> {
     stream: S,
     form: Form,
     name: String,
+    /// It is the default output, not another in its place.
+    default: bool,
 }
 
 /// The computer's own outputs, through the sound library.
@@ -934,21 +944,24 @@ impl Computer for System {
                 builder.with_error_callback(tells.clone()).open_stream().ok()
             });
             let stream = asked.map_or_else(|| own.open_stream().map_err(|problem| problem.to_string()), Ok)?;
-            // Asked of an output that has just opened: on Windows the library panics over the name
-            // of one that is no longer there.
-            Ok((stream, device.name().unwrap_or_default()))
+            Ok((stream, device.name().unwrap_or_default(), true))
         });
-        // The other ways and the other outputs, as the sound library's own opening of "the
+        // The other ways and then the other outputs, as the sound library's own opening of "the
         // default output" goes.
-        let (mut stream, name) = opened.or_else(|first| {
-            let mut devices = any.then(|| host.output_devices().ok()).flatten().into_iter().flatten();
-            devices
-                .find_map(|device| {
-                    let builder = OutputStreamBuilder::from_device(device.clone()).ok()?;
-                    let stream = builder.with_error_callback(tells.clone()).open_stream_or_fallback().ok()?;
-                    Some((stream, device.name().unwrap_or_default()))
-                })
-                .ok_or(first)
+        let (mut stream, name, default) = opened.or_else(|first| {
+            let fallback = |device: rodio::cpal::Device| {
+                let builder = OutputStreamBuilder::from_device(device.clone()).ok()?;
+                let stream = builder.with_error_callback(tells.clone()).open_stream_or_fallback().ok()?;
+                Some((stream, device.name().unwrap_or_default()))
+            };
+            if !any {
+                return Err(first);
+            }
+            if let Some((stream, name)) = host.default_output_device().and_then(fallback) {
+                return Ok((stream, name, true));
+            }
+            let mut others = host.output_devices().ok().into_iter().flatten();
+            others.find_map(fallback).map(|(stream, name)| (stream, name, false)).ok_or(first)
         })?;
         #[cfg(target_os = "macos")]
         {
@@ -956,7 +969,7 @@ impl Computer for System {
         }
         stream.log_on_drop(false);
         let form = Form { channels: stream.config().channel_count(), rate: stream.config().sample_rate() };
-        Ok(Opened { stream, form, name })
+        Ok(Opened { stream, form, name, default })
     }
 
     fn play(stream: &Self::Stream, what: Reader) {
@@ -970,6 +983,8 @@ impl Computer for System {
 ///   use, which fades out, hands what plays over where it stands, and is closed. If it can't be
 ///   opened, the one in use plays on.
 /// - The output in use went away or broke: it is closed, and the computer's present one opened.
+///   Should that one not open, it has [`ANOTHER_AFTER`]; then any other takes the sound, and it
+///   goes back as soon as the computer's own opens ([`BACK_WITHIN`]).
 /// - There is none, or none that opens: it is tried again less and less often ([`wait_after`]),
 ///   and as soon as the computer has another. Meanwhile the keeper takes the sound in its place,
 ///   as fast as it would have been played ([`Kept::keep_up`]).
@@ -994,11 +1009,14 @@ struct Keeper<C: Computer> {
     went_on_said: Option<Instant>,
 }
 
+/// What the log says of an output that isn't the default.
+const INSTEAD: &str = "; it isn't the computer's own, which could not be opened and is tried again";
+
 struct Open<C: Computer> {
     /// Held, and never asked anything: the output is closed as it is dropped.
     _stream: C::Stream,
     broken: Broken,
-    /// The default it was opened for.
+    /// The default it is; `None` for another opened in its place, so that it is still looked for.
     default: Option<C::Id>,
     /// Errors told by the look before, short of a broken stream yet.
     seen: u32,
@@ -1039,10 +1057,12 @@ impl<C: Computer> Keeper<C> {
             went_on_said: None,
         };
         match opened {
-            Ok(Opened { stream, name, .. }) => {
+            Ok(Opened { stream, name, default: is_default, .. }) => {
                 C::play(&stream, keeper.kept.next_reader());
-                say(&format!("sound output opened: {name}, {} Hz, {} channels", form.rate, form.channels));
-                keeper.open = Some(Open::new(stream, broken, default));
+                let instead = if is_default { "" } else { INSTEAD };
+                say(&format!("sound output opened: {name}, {} Hz, {} channels{instead}", form.rate, form.channels));
+                keeper.open = Some(Open::new(stream, broken, default.filter(|_| is_default)));
+                keeper.tried_at = (!is_default).then(Instant::now);
             }
             Err(problem) => {
                 keeper.kept.nobody_reads();
@@ -1146,11 +1166,12 @@ impl<C: Computer> Keeper<C> {
         }
         let broken = Broken::default();
         let wanted = Form { channels: self.kept.channels, rate: self.kept.rate };
-        let opened = self.computer.open(Some(wanted), !moves, &broken);
+        let any = !moves && gone_for(&self.gone).is_some_and(|gone| gone >= ANOTHER_AFTER);
+        let opened = self.computer.open(Some(wanted), any, &broken);
         self.tried = self.default.clone();
-        self.apart = wait_after(apart, opened.is_ok());
+        self.apart = wait_after(apart, opened.is_ok(), if moves { BACK_WITHIN } else { OPENED_AGAIN_MOST });
         match opened {
-            Ok(Opened { stream, form, name }) => {
+            Ok(Opened { stream, form, mut name, default }) => {
                 let reader = self.kept.next_reader();
                 let id = reader.id;
                 C::play(&stream, reader);
@@ -1162,17 +1183,24 @@ impl<C: Computer> Keeper<C> {
                 let missed = self.kept.keep_up();
                 self.kept.read_by(id);
                 self.set_gone(false);
-                self.open = Some(Open::new(stream, broken, self.default.clone()));
+                self.open = Some(Open::new(stream, broken, self.default.clone().filter(|_| default)));
                 if let Some(old) = old {
                     std::thread::sleep(PLAYS_OUT);
                     drop(old);
+                }
+                if !default {
+                    name.push_str(INSTEAD);
+                    // Always said: the sound is not where it is looked for.
+                    self.said = true;
                 }
                 self.say_opened(moves, &name, form, wanted, missed, why);
             }
             Err(problem) => {
                 if !std::mem::replace(&mut self.said, true) {
                     say(&if moves {
-                        format!("the computer's new sound output could not be opened yet ({problem}): the old plays on")
+                        format!(
+                            "the computer's sound output could not be opened yet ({problem}): the one in use plays on"
+                        )
                     } else {
                         format!("the sound output stopped working ({why}) and none could be opened yet: {problem}")
                     });
@@ -1212,10 +1240,10 @@ impl<C: Computer> Keeper<C> {
 /// The wait from one opening of an output to the next, given the wait `before` this one and
 /// whether this one `worked`. [`OPENED_AGAIN_APART`] after one that worked, so an output that
 /// plays but breaks often has its sound back within a second each time; twice the wait before,
-/// up to [`OPENED_AGAIN_MOST`], after one that failed, so an output that can't be opened doesn't
-/// keep a processor busy (each opening can try every output in turn).
-fn wait_after(before: Duration, worked: bool) -> Duration {
-    if worked { OPENED_AGAIN_APART } else { (before * 2).min(OPENED_AGAIN_MOST) }
+/// up to `most`, after one that failed, so an output that can't be opened doesn't keep a
+/// processor busy (each opening can try every output in turn).
+fn wait_after(before: Duration, worked: bool, most: Duration) -> Duration {
+    if worked { OPENED_AGAIN_APART } else { (before * 2).min(most) }
 }
 
 /// An output's [`Tap`], which outlives the streams it plays into: a stream opened later plays
@@ -1552,6 +1580,11 @@ pub(crate) mod tests {
     struct Outputs {
         default: Option<u32>,
         refuse: Vec<u32>,
+        /// One that opens when any may, in the default's place.
+        another: Option<u32>,
+        /// How long an opening takes, and whether one is under way.
+        slow: Duration,
+        opening: bool,
         /// The rate of an output that takes only its own.
         only: std::collections::HashMap<u32, u32>,
         open: Vec<FakeOpen>,
@@ -1633,19 +1666,29 @@ pub(crate) mod tests {
 
         fn stays(&mut self) {}
 
-        fn open(&mut self, form: Option<Form>, _any: bool, broken: &Broken) -> Result<Opened<FakeStream>, String> {
+        fn open(&mut self, form: Option<Form>, any: bool, broken: &Broken) -> Result<Opened<FakeStream>, String> {
+            // The outputs that are open play on meanwhile.
+            let slow = {
+                let mut outputs = self.outputs();
+                outputs.opening = true;
+                outputs.slow
+            };
+            std::thread::sleep(slow);
             let mut outputs = self.outputs();
-            let device = outputs.default.ok_or("there is none")?;
+            outputs.opening = false;
+            let mut device = outputs.default.ok_or("there is none")?;
             outputs.opened.push((device, Instant::now()));
-            if outputs.refuse.contains(&device) {
-                return Err("it refuses".to_owned());
+            let default = !outputs.refuse.contains(&device);
+            if !default {
+                device = outputs.another.filter(|_| any).ok_or("it refuses")?;
+                outputs.opened.push((device, Instant::now()));
             }
             let own = outputs.only.get(&device).map(|rate| Form { channels: 2, rate: *rate });
             let form = own.or(form).unwrap_or(Form { channels: 2, rate: RATE });
             let serial = outputs.opened.len();
             let (broken, at) = (broken.clone(), Instant::now());
             outputs.open.push(FakeOpen { serial, device, broken, reader: None, form, dead: false, at, frames: 0 });
-            Ok(Opened { stream: FakeStream(self.clone(), serial), form, name: format!("output {device}") })
+            Ok(Opened { stream: FakeStream(self.clone(), serial), form, name: format!("output {device}"), default })
         }
 
         fn play(stream: &FakeStream, what: Reader) {
@@ -1957,6 +2000,145 @@ pub(crate) mod tests {
         assert!(heard.windows(2).all(|two| (1..=2).contains(&(two[1].1 - two[0].1))), "in order, none missing");
     }
 
+    /// The mixer breaks and can't be opened for some seconds (another program holds it, its driver
+    /// starts again), and stays the output the computer sends its sound to. Another output plays
+    /// meanwhile, but not before the mixer has had its time to come back, and the sound goes back
+    /// to the mixer once it opens, with nothing lost.
+    #[test]
+    fn sound_that_another_output_took_over_goes_back_to_the_computers_own() {
+        let fake = Fake::default();
+        fake.change(Some(1), None);
+        with_keeper(&fake, |mixer, gone| {
+            mixer.add(Counted::new(false));
+            some_time();
+            {
+                let mut outputs = fake.0.lock().unwrap();
+                (outputs.refuse, outputs.another) = (vec![1], Some(2));
+            }
+            fake.change(Some(1), Some(1));
+            until("another plays", || fake.played(2) > 10_000);
+            assert_eq!(gone_for(gone), None);
+            let tries = fake.0.lock().unwrap().opened.len();
+            until("its own is tried again", || fake.0.lock().unwrap().opened.len() > tries);
+            assert_eq!(fake.0.lock().unwrap().closed, [1], "the other plays on meanwhile");
+            fake.0.lock().unwrap().refuse.clear();
+            until("it goes back", || fake.0.lock().unwrap().closed == [1, 2]);
+            some_time();
+            assert_eq!(fake.0.lock().unwrap().open.len(), 1);
+        });
+        let heard = frames_heard(&fake, 1);
+        assert_eq!(heard.last().map(|(on, ..)| *on), Some(1));
+        assert!(heard.windows(2).all(|two| (1..=2).contains(&(two[1].1 - two[0].1))), "in order, none missing");
+        let opened = fake.0.lock().unwrap().opened.clone();
+        let (broke, other) = (opened[1].1, opened.iter().find(|(on, _)| *on == 2).expect("opened").1);
+        assert!(other - broke >= Duration::from_millis(1900), "its own had {:?} to come back", other - broke);
+        assert_eq!(opened.iter().filter(|(on, _)| *on == 2).count(), 1, "the other is opened once");
+    }
+
+    /// While another output plays, trying the computer's own again costs what plays nothing, though
+    /// the opening takes long: the sound goes on during it, every frame in its place.
+    #[test]
+    fn trying_the_computers_own_output_again_costs_what_plays_nothing() {
+        let fake = Fake::default();
+        fake.change(Some(1), None);
+        {
+            let mut outputs = fake.0.lock().unwrap();
+            (outputs.refuse, outputs.another) = (vec![1], Some(2));
+        }
+        with_keeper(&fake, |mixer, _| {
+            mixer.add(Counted::new(false));
+            until("another plays", || fake.played(2) > 1_000);
+            fake.0.lock().unwrap().slow = Duration::from_millis(900);
+            for _ in 0..2 {
+                until("a try begins", || fake.0.lock().unwrap().opening);
+                let before = fake.played(2);
+                std::thread::sleep(Duration::from_millis(500));
+                assert!(fake.0.lock().unwrap().opening, "still trying");
+                let played = fake.played(2) - before;
+                assert!(played > 20_000, "it went on during the try: {played} frames in half a second");
+                until("the try ends", || !fake.0.lock().unwrap().opening);
+            }
+        });
+        // Nothing clicked, and past the fade it was as loud as ever, with no frame missing.
+        let heard = frames_heard(&fake, 1);
+        assert!(heard.windows(2).all(|two| two[1].1 - two[0].1 == 1 && two[1].2 >= two[0].2), "without a gap");
+        assert_eq!(fake.0.lock().unwrap().closed, [2], "closed only as it is let go");
+    }
+
+    /// Somebody chooses the TV as the computer's output while the mixer is away and the TV plays
+    /// in its place: the TV is where the sound belongs then, and it stays there when the mixer
+    /// could be opened again.
+    #[test]
+    fn an_output_chosen_while_it_stood_in_for_another_keeps_the_sound() {
+        let fake = Fake::default();
+        fake.change(Some(1), None);
+        with_keeper(&fake, |mixer, gone| {
+            mixer.add(Counted::new(false));
+            some_time();
+            {
+                let mut outputs = fake.0.lock().unwrap();
+                (outputs.refuse, outputs.another) = (vec![1], Some(2));
+            }
+            fake.change(Some(1), Some(1));
+            until("the TV plays", || fake.played(2) > 1_000);
+            fake.change(Some(2), None);
+            some_time();
+            some_time();
+            fake.0.lock().unwrap().refuse.clear();
+            let opened = fake.0.lock().unwrap().opened.len();
+            // Longer than the longest wait for another try.
+            std::thread::sleep(BACK_WITHIN + Duration::from_millis(1500));
+            let outputs = fake.0.lock().unwrap();
+            assert!(outputs.opened[opened..].iter().all(|(on, _)| *on == 2), "{:?}", &outputs.opened[opened..]);
+            assert!(outputs.open.iter().all(|open| open.device == 2) && outputs.open.len() == 1);
+            drop(outputs);
+            assert_eq!(gone_for(gone), None);
+        });
+        let heard = frames_heard(&fake, 1);
+        assert_eq!(heard.last().map(|(on, ..)| *on), Some(2));
+        assert!(heard.windows(2).all(|two| (1..=2).contains(&(two[1].1 - two[0].1))), "in order, none missing");
+    }
+
+    /// One that comes back at once keeps the sound: no other output is opened.
+    #[test]
+    fn an_output_held_up_for_a_moment_keeps_the_sound() {
+        let fake = Fake::default();
+        fake.change(Some(1), None);
+        with_keeper(&fake, |mixer, gone| {
+            mixer.add(Counted::new(false));
+            some_time();
+            {
+                let mut outputs = fake.0.lock().unwrap();
+                (outputs.refuse, outputs.another) = (vec![1], Some(2));
+            }
+            fake.change(Some(1), Some(1));
+            until("tried", || fake.0.lock().unwrap().opened.len() == 2);
+            fake.0.lock().unwrap().refuse.clear();
+            until("it plays again", || gone_for(gone).is_none());
+        });
+        assert!(fake.0.lock().unwrap().opened.iter().all(|(on, _)| *on == 1));
+    }
+
+    /// The computer's own output can't be opened as the first thing plays: another takes it at
+    /// once, and it goes to its own as soon as that opens.
+    #[test]
+    fn sound_that_began_on_another_output_goes_to_the_computers_own() {
+        let fake = Fake::default();
+        fake.change(Some(1), None);
+        {
+            let mut outputs = fake.0.lock().unwrap();
+            (outputs.refuse, outputs.another) = (vec![1], Some(2));
+        }
+        with_keeper(&fake, |mixer, _| {
+            mixer.add(Counted::new(false));
+            until("another plays", || fake.played(2) > 10_000);
+            fake.0.lock().unwrap().refuse.clear();
+            until("it goes to its own", || fake.0.lock().unwrap().closed == [2]);
+            some_time();
+        });
+        assert_eq!(frames_heard(&fake, 1).last().map(|(on, ..)| *on), Some(1));
+    }
+
     /// An output that breaks at once each time is opened again, but never within a second; an
     /// error a stream went on from, where that can be, closes nothing; and an output that takes
     /// no more sound without a word is broken too.
@@ -2065,11 +2247,13 @@ pub(crate) mod tests {
     #[test]
     fn a_sound_output_that_cannot_be_opened_is_tried_less_and_less_often() {
         let second = Duration::from_secs(1);
-        assert_eq!(wait_after(second, false), second * 2, "failed");
-        assert_eq!(wait_after(second * 2, false), second * 4, "failed again");
-        assert_eq!(wait_after(second * 20, false), OPENED_AGAIN_MOST, "never longer than that");
-        assert_eq!(wait_after(OPENED_AGAIN_MOST, true), OPENED_AGAIN_APART, "opened: back to a second");
-        assert_eq!(wait_after(OPENED_AGAIN_APART, true), OPENED_AGAIN_APART, "and so each time it breaks");
+        let most = OPENED_AGAIN_MOST;
+        assert_eq!(wait_after(second, false, most), second * 2, "failed");
+        assert_eq!(wait_after(second * 2, false, most), second * 4, "failed again");
+        assert_eq!(wait_after(second * 20, false, most), most, "never longer than that");
+        assert_eq!(wait_after(second * 4, false, BACK_WITHIN), BACK_WITHIN, "sooner while another plays");
+        assert_eq!(wait_after(most, true, most), OPENED_AGAIN_APART, "opened: back to a second");
+        assert_eq!(wait_after(OPENED_AGAIN_APART, true, most), OPENED_AGAIN_APART, "and so each time it breaks");
     }
 
     /// What a broken output's stream missed is let go before the next stream plays on, so a
