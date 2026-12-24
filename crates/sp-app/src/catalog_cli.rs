@@ -408,24 +408,30 @@ impl crate::App {
                     None => continue,
                 },
             };
+            if !self.replace_song_quietly(at, song) {
+                done.waiting += 1;
+                continue;
+            }
             match verdict {
                 Verdict::Update => done.updated += 1,
                 Verdict::Offer(_) => done.offered += 1,
                 Verdict::Gone => done.gone += 1,
                 Verdict::Tidy | Verdict::Current => {}
             }
-            self.replace_song_quietly(at, song);
         }
         Some(done)
     }
 
     /// Puts a song changed by an outside source's update (the catalog, TimelyChurch) in its
     /// place: saved, and not a step to undo (nobody changed it; the steps kept for it are let
-    /// go, as they would put back what the update just replaced).
-    pub(crate) fn replace_song_quietly(&mut self, at: usize, song: Presentation) {
-        if let Err(why) = self.put_song(&Change::new(at, song, Kind::Update), Who::Here) {
-            crate::applog::problem("songs", &why);
+    /// go, as they would put back what the update just replaced). False when it wasn't put, as the
+    /// song is being edited at the computer: the update waits, and isn't to be noted as done.
+    pub(crate) fn replace_song_quietly(&mut self, at: usize, song: Presentation) -> bool {
+        let put = self.put_song(&Change::new(at, song, Kind::Update), Who::Here);
+        if let Err(why) = &put {
+            crate::applog::event("songs", why);
         }
+        put.is_ok()
     }
 
     /// Starts a job on a thread of its own: what it makes is its result, and `installed` says a

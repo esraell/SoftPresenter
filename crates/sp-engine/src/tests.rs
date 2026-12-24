@@ -12,6 +12,12 @@ fn at(presentation: usize, slide: usize) -> Option<SlideRef> {
     Some(SlideRef { presentation, slide })
 }
 
+/// Puts the presentation in without one of its slides.
+fn delete(show: &mut Show, presentation: usize, slide: usize) -> Changes {
+    let fewer = show.presentations()[presentation].without_slide(slide).expect("the slide");
+    show.put_presentation(presentation, Arc::new(fewer))
+}
+
 #[test]
 fn starts_with_nothing_live() {
     let s = show();
@@ -140,7 +146,7 @@ fn hidden_words_come_back_with_any_slide_put_on_screen_and_go_with_the_slide() {
     assert_eq!(s.apply(Command::ShowAgain), Changes::default());
     s.apply(Command::GoTo(SlideRef { presentation: 1, slide: 1 }));
     hide(&mut s);
-    s.slides_shifted(1, 1, false);
+    delete(&mut s, 1, 1);
     assert_eq!((s.live(), s.words_hidden()), (None, false));
     assert_eq!(s.apply(Command::ShowAgain), Changes::default());
     let mut s = show();
@@ -587,15 +593,16 @@ fn disabled_slides_are_stepped_over_and_cannot_be_shown() {
 fn removing_or_adding_a_slide_before_the_live_one_keeps_it_live() {
     let mut s = show();
     s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 2 }));
-    s.slides_shifted(0, 0, false);
+    let whole = s.presentations()[0].clone();
+    delete(&mut s, 0, 0);
     assert_eq!(s.live(), at(0, 1));
-    s.slides_shifted(0, 0, true);
+    s.put_presentation(0, whole);
     assert_eq!(s.live(), at(0, 2));
     // Another song's slides do not move it.
-    s.slides_shifted(1, 0, false);
+    delete(&mut s, 1, 0);
     assert_eq!(s.live(), at(0, 2));
     // Removing the live slide takes it off the screen.
-    assert!(s.slides_shifted(0, 2, false).slides);
+    assert!(delete(&mut s, 0, 2).slides);
     assert_eq!(s.live(), None);
 }
 
@@ -793,10 +800,17 @@ fn the_slide_on_screen_follows_its_slide_when_slides_are_moved() {
     let mut show = show();
     show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
     // Slide 0 went to place 2; the others moved up.
-    show.slides_reordered(0, &[2, 0, 1]);
+    let turned = |show: &Show, presentation: usize| {
+        let mut song = (*show.presentations()[presentation]).clone();
+        song.groups[0].slides.rotate_left(1);
+        Arc::new(song)
+    };
+    let moved = turned(&show, 0);
+    show.put_presentation(0, moved);
     assert_eq!(show.live(), at(0, 2));
     // Another presentation's slides moving leaves it alone.
-    show.slides_reordered(1, &[1, 0]);
+    let moved = turned(&show, 1);
+    show.put_presentation(1, moved);
     assert_eq!(show.live(), at(0, 2));
 }
 

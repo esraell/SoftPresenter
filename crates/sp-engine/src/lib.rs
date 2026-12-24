@@ -601,49 +601,6 @@ impl Show {
         places.get(occurrence.unwrap_or(0)).or(places.last()).copied()
     }
 
-    /// Keeps what is live and the cursor on the same slides after a slide was removed from, or
-    /// added to, a song: `at` is where, `added` says which. A removed slide that was live is
-    /// taken off the screen.
-    /// After a presentation's slides were put in another order (`new_of_old[old]` is each
-    /// slide's new place), the slide on screen and the cursor follow their slides.
-    pub fn slides_reordered(&mut self, presentation: usize, new_of_old: &[usize]) {
-        for place in [&mut self.live, &mut self.cursor] {
-            if let Some(here) = place.as_mut().filter(|here| here.presentation == presentation)
-                && let Some(new) = new_of_old.get(here.slide)
-            {
-                here.slide = *new;
-            }
-        }
-        if self.cursor.is_some_and(|c| c.presentation == presentation) {
-            self.refind_step();
-        }
-    }
-
-    pub fn slides_shifted(&mut self, presentation: usize, at: usize, added: bool) -> Changes {
-        let shift = |place: &mut Option<SlideRef>| {
-            if let Some(here) = place.as_mut().filter(|here| here.presentation == presentation) {
-                if added && here.slide >= at {
-                    here.slide += 1;
-                } else if !added && here.slide > at {
-                    here.slide -= 1;
-                } else if !added && here.slide == at {
-                    *place = None;
-                }
-            }
-        };
-        let was = self.live;
-        shift(&mut self.live);
-        if self.live.is_none() {
-            self.held_live = None;
-        }
-        self.words_hidden &= self.live.is_some();
-        shift(&mut self.cursor);
-        if self.cursor.is_some_and(|c| c.presentation == presentation) {
-            self.refind_step();
-        }
-        Changes { slides: was.is_some() && self.live.is_none(), ..Changes::default() }
-    }
-
     pub fn apply(&mut self, command: Command) -> Changes {
         match command {
             Command::Select(index) => {
@@ -869,10 +826,5 @@ impl Show {
         let at = |step: usize| (SlideRef { presentation: self.selected, slide: order[step] }, Some(step));
         let enabled = |(at, _): &(SlideRef, Option<usize>)| self.enabled(*at);
         if last { (0..order.len()).rev().map(at).find(enabled) } else { (0..order.len()).map(at).find(enabled) }
-    }
-
-    /// Finds the cursor's place in the play order again, after its presentation changed.
-    fn refind_step(&mut self) {
-        self.step = self.cursor.and_then(|cursor| self.step_of(cursor));
     }
 }

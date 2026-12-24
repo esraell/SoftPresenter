@@ -6519,7 +6519,7 @@ impl crate::App {
             if let Some(running) = self.running.as_ref() {
                 running.home_window.request_redraw();
             }
-            return done.map(|(removed, stayed)| {
+            return done.map_err(crate::NotStepped::words).map(|(removed, stayed)| {
                 let text = with_language(language, || {
                     let mut change = removed.said(!redo);
                     if !stayed.is_empty() {
@@ -6537,8 +6537,8 @@ impl crate::App {
         let index = self.history.peek(redo).ok_or_else(nothing)?;
         let before = self.show.presentations().get(index).cloned().ok_or("That song is gone.")?;
         // A command's step: nothing is picked for the operator.
-        if let Some(Err(why)) = self.step_show(redo, true) {
-            return Err(why);
+        if let Some(Err(not)) = self.step_show(redo, true) {
+            return Err(not.words());
         }
         let after = self.show.presentations().get(index).cloned().ok_or("That song is gone.")?;
         let text = with_language(language, || {

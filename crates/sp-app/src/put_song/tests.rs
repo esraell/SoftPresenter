@@ -62,6 +62,12 @@ impl Bench {
         put_in(&mut Desk { show: &mut self.show, history: &mut self.history, state, edit_mark: 0 }, change, who)
     }
 
+    /// The history's next step, as `App::step_show` takes it.
+    fn step(&mut self, redo: bool, who: Who) -> Result<Landed, String> {
+        let (at, song) = self.history.peek_song(redo).map(|(at, song)| (at, song.clone())).expect("a step");
+        self.put(&Change::new(at, song, Kind::Step { redo }), who)
+    }
+
     /// As `App::put_media_on_slide` does.
     fn media(&mut self, to: SlideId, into: Option<Uuid>, media: &[Imported]) -> MediaPut {
         let state = Some(&mut self.state);
@@ -213,7 +219,7 @@ fn a_command_is_told_to_wait_and_the_operator_never_is() {
     assert_eq!((bench.held(), bench.draft().at.slide, bench.draft().slide.objects.len()), (held, 0, 2));
 }
 
-const KINDS: [Kind; 16] = [
+const KINDS: [Kind; 17] = [
     Kind::Objects,
     Kind::Words,
     Kind::Slides,
@@ -224,7 +230,8 @@ const KINDS: [Kind; 16] = [
     Kind::Order { runs_on: true },
     Kind::Theme,
     Kind::EditWords,
-    Kind::Step,
+    Kind::Step { redo: false },
+    Kind::Step { redo: true },
     Kind::File,
     Kind::Imported,
     Kind::Tidied,
@@ -245,6 +252,13 @@ fn whatever_changes_a_song_the_typing_and_the_picks_stay_on_their_slides() {
         // The first slide goes, and with it every place moves up one.
         let was = bench.song(HARBOUR);
         let fewer = was.without_slide(0).expect("deleted");
+        // A step is the history's: that song, to take back or to do again.
+        if let Kind::Step { redo } = kind {
+            bench.history.remember(HARBOUR, if redo { was.clone() } else { Arc::new(fewer.clone()) });
+            if redo {
+                bench.history.step(false, Arc::new(fewer.clone()));
+            }
+        }
         let put = bench.put(&Change::new(HARBOUR, fewer, kind), who);
         if kind == Kind::Update {
             assert!(put.is_err(), "an outside update waits for the editor");
@@ -254,7 +268,12 @@ fn whatever_changes_a_song_the_typing_and_the_picks_stay_on_their_slides() {
         put.unwrap_or_else(|why| panic!("{kind:?} {who:?}: {why}"));
         assert_eq!((bench.held(), bench.draft().at), (held, at(0)), "{kind:?} {who:?}");
         let picked = &bench.state.picked_slides;
-        assert!(picked.contains(&at(0)) && picked.contains(&at(2)), "{kind:?} {who:?}: {picked:?}");
+        if matches!(kind, Kind::Step { .. }) && who == Who::Here {
+            // The operator's own Undo or Redo picks what it brings back, here nothing.
+            assert!(picked.is_empty(), "{kind:?}: {picked:?}");
+        } else {
+            assert!(picked.contains(&at(0)) && picked.contains(&at(2)), "{kind:?} {who:?}: {picked:?}");
+        }
         // The last slide was on screen, and still is, though there are fewer places now.
         assert_eq!(bench.show.live(), Some(at(3)), "{kind:?} {who:?}");
         assert_eq!(bench.show.live_slide().expect("on screen").1.id, live, "{kind:?} {who:?}");
@@ -304,12 +323,12 @@ fn a_drag_is_one_step_and_takes_its_place_in_the_editors_order() {
     // With the editor open, one that comes after typing is a step of its own.
     bench.open(HARBOUR, 0);
     titled(&mut bench, "River", true);
-    assert_eq!(bench.state.edit_steps, [EditStep::Song]);
+    let [EditStep::Song(river)] = bench.state.edit_steps[..] else { panic!("{:?}", bench.state.edit_steps) };
     titled(&mut bench, "River b", true);
-    assert_eq!(bench.state.edit_steps, [EditStep::Song]);
+    assert_eq!(bench.state.edit_steps, [EditStep::Song(river)]);
     bench.state.edit_steps.push(EditStep::Slide);
     titled(&mut bench, "River bend", true);
-    assert_eq!(bench.state.edit_steps, [EditStep::Song, EditStep::Slide, EditStep::Song]);
+    assert_eq!(bench.state.edit_steps, [EditStep::Song(river), EditStep::Slide, EditStep::Song(river + 1)]);
 }
 
 #[test]
@@ -318,13 +337,96 @@ fn a_step_taken_from_outside_the_editor_leaves_its_order_and_waits_like_any_chan
     let was = bench.song(HARBOUR);
     let looping = Presentation { loops: true, ..(*was).clone() };
     bench.put(&Change::new(HARBOUR, looping.clone(), Kind::Slides), Who::Command).expect("put");
-    assert_eq!(bench.state.edit_steps, [EditStep::Song]);
-    let (at, back) = bench.history.step(false, bench.song(HARBOUR)).expect("a step");
-    bench.put(&Change::new(at, back, Kind::Step), Who::Command).expect("put");
+    assert_eq!(bench.state.edit_steps.len(), 1);
+    bench.step(false, Who::Command).expect("put");
     assert_eq!((bench.song(HARBOUR), bench.state.edit_steps.len()), (was.clone(), 0));
-    // One that would take the slide typed in waits.
-    let gone = was.without_slide(1).expect("deleted");
-    assert!(bench.put(&Change::new(HARBOUR, gone, Kind::Step), Who::Command).is_err());
+    bench.step(true, Who::Command).expect("done again");
+    assert_eq!(*bench.song(HARBOUR), looping);
+}
+
+/// Undo or Redo from a page or `sp` that would take the slide typed in away waits, and the step stays
+/// as it was, to be taken once the editor has let go of the slide, and then to be done again.
+#[test]
+fn a_step_refused_is_still_the_historys_next() {
+    let mut bench = Bench::new();
+    let was = bench.song(HARBOUR);
+    let more = Arc::new(was.with_slides_after(1, &[was.slide(0).expect("the slide").1.clone()]).expect("copied"));
+    bench.put(&Change::new(HARBOUR, more.clone(), Kind::Slides), Who::Here).expect("put");
+    let next = |bench: &Bench, redo| bench.history.peek_song(redo).map(|(at, song)| (at, song.clone()));
+    // Undo takes the copy (slide 3) away; Redo, with the copy gone, nothing.
+    bench.open(HARBOUR, 2);
+    assert!(bench.step(false, Who::Command).is_err());
+    assert_eq!(bench.song(HARBOUR), more);
+    assert_eq!((next(&bench, false), next(&bench, true)), (Some((HARBOUR, was.clone())), None));
+    bench.state.editing = None;
+    bench.step(false, Who::Command).expect("taken");
+    assert_eq!(bench.song(HARBOUR), was);
+    assert_eq!((next(&bench, false), next(&bench, true)), (None, Some((HARBOUR, more.clone()))));
+    bench.step(true, Who::Command).expect("done again");
+    assert_eq!(bench.song(HARBOUR), more);
+    // A Redo refused stays the next to do again.
+    let fewer = Arc::new(more.without_slide(0).expect("deleted"));
+    bench.put(&Change::new(HARBOUR, fewer.clone(), Kind::Slides), Who::Here).expect("put");
+    bench.step(false, Who::Here).expect("taken");
+    bench.open(HARBOUR, 0);
+    assert!(bench.step(true, Who::Command).is_err());
+    assert_eq!((bench.song(HARBOUR), next(&bench, true)), (more, Some((HARBOUR, fewer))));
+}
+
+/// A song's steps let go leave the editor's order, and another song's steps stay in it.
+#[test]
+fn only_the_song_let_go_loses_its_steps_in_the_editors_order() {
+    let mut bench = Bench::typing(HARBOUR, 1);
+    let looping = |bench: &Bench, at: usize| Presentation { loops: true, ..(*bench.song(at)).clone() };
+    let mut taken = Vec::new();
+    for at in [HARBOUR, LANTERN] {
+        let song = looping(&bench, at);
+        bench.put(&Change::new(at, song, Kind::Order { runs_on: false }), Who::Command).expect("put");
+        taken.push(*bench.state.edit_steps.last().expect("a step"));
+        bench.state.edit_steps.push(EditStep::Slide);
+    }
+    // Harbour's step is the older one, Lantern's the newest.
+    let read = Presentation { title: "Lantern again".to_owned(), ..looping(&bench, LANTERN) };
+    bench.put(&Change::new(LANTERN, read, Kind::File), Who::Command).expect("put");
+    assert_eq!(bench.state.edit_steps, [taken[0], EditStep::Slide, EditStep::Slide]);
+    assert_eq!(bench.history.peek(false), Some(HARBOUR));
+    // And the older one goes alone.
+    let song = Presentation { loops: false, ..looping(&bench, LANTERN) };
+    bench.put(&Change::new(LANTERN, song, Kind::Order { runs_on: false }), Who::Command).expect("put");
+    let lantern = *bench.state.edit_steps.last().expect("a step");
+    let read = Presentation { title: "Harbour again".to_owned(), ..looping(&bench, HARBOUR) };
+    bench.put(&Change::new(HARBOUR, read, Kind::File), Who::Command).expect("put");
+    assert_eq!(bench.state.edit_steps, [EditStep::Slide, EditStep::Slide, lantern]);
+}
+
+/// Who keeps each kind for Undo, who tells the screens of it, and who saves it when.
+#[test]
+fn each_kind_is_kept_told_and_saved_as_written() {
+    let (now, soon, caller) = (Save::Now, Save::Soon, Save::Caller);
+    let table = [
+        (Kind::Slide, Undo::Draft, Screens::LiveEdit, soon),
+        (Kind::Objects, Undo::Step, Screens::LiveEdit, now),
+        (Kind::Words, Undo::Step, Screens::LiveEdit, now),
+        (Kind::Slides, Undo::Step, Screens::Told, now),
+        (Kind::Group, Undo::Step, Screens::LiveEditing, now),
+        (Kind::Detail { runs_on: false }, Undo::Step, Screens::Quiet, soon),
+        (Kind::Detail { runs_on: true }, Undo::RunsOn, Screens::Quiet, soon),
+        (Kind::Order { runs_on: false }, Undo::Step, Screens::WhenOn, now),
+        (Kind::Order { runs_on: true }, Undo::RunsOn, Screens::WhenOn, soon),
+        (Kind::Theme, Undo::Step, Screens::NextShown, now),
+        (Kind::EditWords, Undo::Step, Screens::NextShown, now),
+        (Kind::Step { redo: false }, Undo::Taken { redo: false }, Screens::WhenOn, now),
+        (Kind::Step { redo: true }, Undo::Taken { redo: true }, Screens::WhenOn, now),
+        (Kind::File, Undo::Forget, Screens::WhenOn, caller),
+        (Kind::Imported, Undo::Forget, Screens::WhenOn, now),
+        (Kind::Update, Undo::Forget, Screens::Quiet, soon),
+        (Kind::Tidied, Undo::Forget, Screens::Quiet, caller),
+        (Kind::Unseen, Undo::Forget, Screens::Quiet, caller),
+    ];
+    for (kind, undo, screens, save) in table {
+        assert_eq!(kind.rules(), Rules { undo, screens, save }, "{kind:?}");
+    }
+    assert!(KINDS.iter().all(|kind| table.iter().any(|row| row.0 == *kind)), "a kind not in the table");
 }
 
 #[test]

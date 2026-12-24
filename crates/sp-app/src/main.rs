@@ -926,6 +926,24 @@ struct ShowHistory {
     by: By,
 }
 
+/// Why a step of the history was not carried out, in words for the person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NotStepped {
+    /// It would take away what is being edited at the computer: the step is still there to be taken.
+    Waits(String),
+    /// It can't be done any more (what was deleted has changed since): the step is gone from the
+    /// list, so the one before it can be taken.
+    CouldNot(String),
+}
+
+impl NotStepped {
+    fn words(self) -> String {
+        match self {
+            Self::Waits(why) | Self::CouldNot(why) => why,
+        }
+    }
+}
+
 /// One step of the app's history.
 enum ShowStep {
     /// A song's place, and the song as it was (or, to redo, as it was before the undo).
@@ -936,8 +954,10 @@ enum ShowStep {
 
 impl ShowHistory {
     /// Keeps a song as it is before a change, and drops what could be redone.
-    fn remember(&mut self, index: usize, song: Arc<sp_model::Presentation>) {
+    /// The number the step has from now on, taken back and done again too.
+    fn remember(&mut self, index: usize, song: Arc<sp_model::Presentation>) -> u64 {
         self.keep(ShowStep::Song(index, song));
+        self.next - 1
     }
 
     /// Keeps something just deleted, to put back, and drops what could be redone.
@@ -990,9 +1010,11 @@ impl ShowHistory {
         }
     }
 
-    /// How many steps for songs were taken since `mark`.
-    fn songs_since(&self, mark: u64) -> usize {
-        self.undo.iter().filter(|(step, when, _)| matches!(step, ShowStep::Song(..)) && *when >= mark).count()
+    /// Whether the song's step of this number ([`remember`](Self::remember)) is one to take back (or,
+    /// with `redo`, to do again).
+    fn has_song_step(&self, redo: bool, step: u64) -> bool {
+        let steps = if redo { &self.redo } else { &self.undo };
+        steps.iter().any(|(kept, when, _)| matches!(kept, ShowStep::Song(..)) && *when == step)
     }
 
     /// Where the history is now, for [`forget_before`](Self::forget_before).
@@ -1028,8 +1050,13 @@ impl ShowHistory {
 
     /// The song the next undo (or redo) would change, when it changes a song.
     fn peek(&self, redo: bool) -> Option<usize> {
+        self.peek_song(redo).map(|(index, _)| index)
+    }
+
+    /// The same, with the song as that step would make it.
+    fn peek_song(&self, redo: bool) -> Option<(usize, &Arc<sp_model::Presentation>)> {
         match if redo { self.redo.last() } else { self.undo.last() } {
-            Some((ShowStep::Song(index, _), _, _)) => Some(*index),
+            Some((ShowStep::Song(index, song), _, _)) => Some((*index, song)),
             _ => None,
         }
     }
@@ -10905,18 +10932,17 @@ impl App {
     fn undo_show(&mut self, redo: bool) {
         // Something deleted, when it was the last change: put back (or deleted again), with no
         // notice, as it is there to see; a notice only says why it couldn't be.
-        if let Some(Err(why)) = self.step_show(redo, false)
+        if let Some(Err(not)) = self.step_show(redo, false)
             && let Some(running) = self.running.as_mut()
         {
-            running.home_state.notices.refuse(why);
+            running.home_state.notices.refuse(not.words());
         }
     }
 
-    /// Takes the next undo (or redo) step of the history: `None` when none was taken, else
-    /// whether it could be (a deletion whose things have changed since can't be put back; the
-    /// step is taken all the same). `by_command`: asked for from outside the window
+    /// Takes the next undo (or redo) step of the history: `None` when there was none, else whether
+    /// it was taken, or why not ([`NotStepped`]). `by_command`: asked for from outside the window
     /// ([`Self::undo_removed`]).
-    fn step_show(&mut self, redo: bool, by_command: bool) -> Option<Result<(), String>> {
+    fn step_show(&mut self, redo: bool, by_command: bool) -> Option<Result<(), NotStepped>> {
         self.keep_removed();
         if self.history.removed_next(redo) {
             let done = self.undo_removed(redo, by_command);
@@ -10931,16 +10957,11 @@ impl App {
             }
             return done.map(|done| done.map(|_| ()));
         }
-        let current = self.history.peek(redo).and_then(|index| self.show.presentations().get(index).cloned())?;
-        let was = current.clone();
-        let (index, song) = self.history.step(redo, current)?;
+        let (index, song) = self.history.peek_song(redo).map(|(index, song)| (index, song.clone()))?;
+        self.show.presentations().get(index)?;
         let who = if by_command { Who::Command } else { Who::Here };
-        if let Err(why) = self.put_song(&Change::new(index, song, Kind::Step), who) {
-            // It waits for the person at the computer: the step stays to be taken.
-            self.history.step(!redo, was);
-            return Some(Err(why));
-        }
-        Some(Ok(()))
+        let put = self.put_song(&Change::new(index, song, Kind::Step { redo }), who);
+        Some(put.map(|_| ()).map_err(NotStepped::Waits))
     }
 
     /// Whether an undo (or redo) asked for from outside the window may take this step: refused
@@ -10957,13 +10978,13 @@ impl App {
         &mut self,
         redo: bool,
         by_command: bool,
-    ) -> Option<Result<(removed::Removed, Vec<String>), String>> {
+    ) -> Option<Result<(removed::Removed, Vec<String>), NotStepped>> {
         // The step isn't taken when it would delete what is open in the editor.
         if by_command
             && let Some(next) = self.history.peek_removed(redo)
             && let Err(why) = self.undo_leaves_open(next, redo)
         {
-            return Some(Err(why));
+            return Some(Err(NotStepped::Waits(why)));
         }
         let removed = self.history.step_removed(redo)?;
         // An import whose songs a playlist or library lists now can't be undone; the step is
@@ -10971,7 +10992,7 @@ impl App {
         if let removed::Removed::Import(added) = &removed
             && let Some(why) = self.import_undo_refused(added, redo)
         {
-            return Some(Err(why));
+            return Some(Err(NotStepped::CouldNot(why)));
         }
         let mut stayed = Vec::new();
         if let removed::Removed::Import(added) = &removed {
@@ -10983,7 +11004,7 @@ impl App {
                 .collect();
             // All of them stay: nothing is undone, which is said as any refused step is.
             if matches!(&**added, file_import::Added::AllSongs(all) if !all.is_empty() && all.len() == stayed.len()) {
-                return Some(Err(removed::stayed_words(&stayed)));
+                return Some(Err(NotStepped::CouldNot(removed::stayed_words(&stayed))));
             }
         }
         let done = if removed.in_a_theme() {
@@ -10997,7 +11018,7 @@ impl App {
             let state = &mut self.running.as_mut()?.home_state;
             if by_command { removed.redo_by_command(state, !redo) } else { removed.redo(state, !redo) }
         };
-        Some(if done { Ok((removed, stayed)) } else { Err(removed.changed_since()) })
+        Some(if done { Ok((removed, stayed)) } else { Err(NotStepped::CouldNot(removed.changed_since())) })
     }
 
     /// Turns a song's looping on or off, from its menu.
@@ -25463,14 +25484,11 @@ mod tests {
         let (at, asked) = keyboard.state.slide_request.take().expect("Duplicate asked for");
         assert_eq!(at, sp_engine::SlideRef { presentation: 0, slide: 0 });
         let home::SlideRequest::PasteAfter(copies) = asked else { panic!("{asked:?}") };
-        // The copy put in as the app puts it (`handle_slide_request`): the slide on screen moves
-        // down one place and is still the one on screen.
+        // The copy put in as the door puts it: the slide on screen moves down one place and is still
+        // the one on screen.
         let song = keyboard.show.presentations()[0].clone();
         let made = song.with_slides_after(at.slide, &copies).expect("put in");
-        keyboard.show.replace_presentation(0, Arc::new(made));
-        for _ in 0..copies.len() {
-            keyboard.show.slides_shifted(0, at.slide + 1, true);
-        }
+        keyboard.show.put_presentation(0, Arc::new(made));
         assert_eq!(keyboard.live(), Some((0, 2)));
         assert_eq!(keyboard.show.presentations()[0].slide(2).map(|(_, slide)| slide.id), on_screen);
     }

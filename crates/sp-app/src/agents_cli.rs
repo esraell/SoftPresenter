@@ -306,21 +306,19 @@ impl crate::App {
         for when in plan.take {
             let Some(back) = self.history.lift(when) else { break };
             let label = self.history.undo.last().map(|(step, _, _)| self.undo_label(step)).unwrap_or_default();
-            // Not taken when it would delete what is open in the editor.
-            if let Some(crate::ShowStep::Removed(step)) = self.history.undo.last().map(|(step, _, _)| step)
-                && let Err(said) = self.undo_leaves_open(step, false)
-            {
-                self.history.put_back(back);
-                (stopped, why, code) = (Some(label), Some(said), Code::EditingAtComputer);
-                break;
-            }
             match self.step_show(false, true) {
                 Some(Ok(())) => {
                     taken = true;
                     undone.push(label);
                 }
+                // It would take away what is open in the editor: still there, back in its place.
+                Some(Err(crate::NotStepped::Waits(said))) => {
+                    self.history.put_back(back);
+                    (stopped, why, code) = (Some(label), Some(said), Code::EditingAtComputer);
+                    break;
+                }
                 // Taken all the same, as Undo takes a step it can't carry out.
-                Some(Err(said)) => {
+                Some(Err(crate::NotStepped::CouldNot(said))) => {
                     taken = true;
                     (stopped, why) = (Some(label), Some(said));
                     break;

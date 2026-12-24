@@ -23955,6 +23955,37 @@ fn timelychurchs_newer_version_waits_for_the_slide_open_in_the_editor() {
     copy.quit().assert_clean(&run);
 }
 
+/// The church above, which has deleted Quiet Harbour once changed: it is asked for and isn't there.
+fn church_without_harbour(target: &str, changed: bool) -> (&'static str, Vec<u8>) {
+    let asked = target.split('?').next().unwrap_or("");
+    church_answer(if changed && asked.ends_with("/songs/101") { "/songs/deleted" } else { target }, changed)
+}
+
+/// A song the church deleted while it is open in the Edit view here: its copy is marked so once the
+/// editor lets go of it. (The mark was refused while it was open, and noted as made all the same, so
+/// it never came.)
+#[test]
+fn a_song_gone_from_timelychurch_is_marked_once_the_editor_lets_go_of_it() {
+    let Some(run) = Run::new("a_song_gone_from_timelychurch_is_marked_once_the_editor_lets_go_of_it") else { return };
+    let church = SourceStandIn::serve(church_without_harbour);
+    let address = format!("http://127.0.0.1:{}/api/v1/worship", church.port);
+    let copy = run.start(&[LOOK_OFF, ("SOFTPRESENTER_TIMELYCHURCH_URL", address.as_str())]);
+    pair_with_the_church(&run, &copy);
+    copy.ok(&["select", "Quiet Harbour"]);
+    copy.ok(&["menu", "EditView"]);
+    wait_for(&run, "no Edit view", &|| copy.sp(&["redo"]).text.contains("Edit view"));
+    church.change();
+    copy.ok(&["timelychurch", "check"]);
+    // The other song takes its update in the same pass.
+    wait_for(&run, "the update never came", &|| song_says(&copy, "Open Field", "The newer line"));
+    let marked = || copy.ok(&["timelychurch", "newer"]).text.contains("Quiet Harbour");
+    assert!(!marked(), "marked under the editor{}", run.context());
+    copy.ok(&["view", "service"]);
+    wait_for(&run, "never marked as gone", &marked);
+    assert!(song_says(&copy, "Quiet Harbour", "The first line"), "the copy stays{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// Once Edit Words lets go of a song with nothing changed, the update that waited comes in by
 /// itself, in the same run.
 #[test]

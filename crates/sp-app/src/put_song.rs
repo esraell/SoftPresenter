@@ -150,8 +150,9 @@ pub(crate) enum Kind {
     Theme,
     /// Its words as typed in Edit Words.
     EditWords,
-    /// A step of the history taken back or done again: the history has it already.
-    Step,
+    /// The history's next step taken back, or with `redo` done again. The door takes it off the
+    /// history as the song goes in, so one refused is still there to be taken.
+    Step { redo: bool },
     /// Its file, read again. It is saved as it is.
     File,
     /// Another version of it brought in, by a song pack or Import as Written.
@@ -159,7 +160,8 @@ pub(crate) enum Kind {
     /// An outside source's version (the catalog's, TimelyChurch's), which nobody here made. It
     /// waits while the song is open in the Edit view or in Edit Words.
     Update,
-    /// Tidied with the rest of the library. The caller saves it, keeping the file as it was.
+    /// Tidied with the rest of the library. The caller saves it, keeping the file as it was, and
+    /// tells the screens once for all the songs.
     Tidied,
     /// Nothing anyone sees: a songbook's mark taken off, or the words of a copy just made. The
     /// caller saves it.
@@ -179,7 +181,7 @@ enum Screens {
     LiveEditing,
     /// A slide of the song on them stays as it is until it is next shown.
     NextShown,
-    /// They have nothing new to show.
+    /// They have nothing new to show, or the caller tells them.
     Quiet,
 }
 
@@ -192,8 +194,8 @@ enum Undo {
     RunsOn,
     /// By the editor's draft, while it is open; else as a step of its own.
     Draft,
-    /// It is a step taken: the history has it.
-    Taken,
+    /// It is the history's own next step (or, with `redo`, the next to do again), taken now.
+    Taken { redo: bool },
     /// Not at all, and the song's steps go: they would put back what this replaced.
     Forget,
 }
@@ -208,6 +210,7 @@ enum Save {
     Caller,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Rules {
     undo: Undo,
     screens: Screens,
@@ -226,12 +229,11 @@ impl Kind {
             Kind::Order { runs_on: false } => (Undo::Step, Screens::WhenOn, Save::Now),
             Kind::Order { runs_on: true } => (Undo::RunsOn, Screens::WhenOn, Save::Soon),
             Kind::Theme | Kind::EditWords => (Undo::Step, Screens::NextShown, Save::Now),
-            Kind::Step => (Undo::Taken, Screens::WhenOn, Save::Now),
+            Kind::Step { redo } => (Undo::Taken { redo }, Screens::WhenOn, Save::Now),
             Kind::File => (Undo::Forget, Screens::WhenOn, Save::Caller),
             Kind::Imported => (Undo::Forget, Screens::WhenOn, Save::Now),
             Kind::Update => (Undo::Forget, Screens::Quiet, Save::Soon),
-            Kind::Tidied => (Undo::Forget, Screens::Told, Save::Caller),
-            Kind::Unseen => (Undo::Forget, Screens::Quiet, Save::Caller),
+            Kind::Tidied | Kind::Unseen => (Undo::Forget, Screens::Quiet, Save::Caller),
         };
         Rules { undo, screens, save }
     }
@@ -244,6 +246,18 @@ struct Desk<'a> {
     state: Option<&'a mut HomeState>,
     /// Where the history was when the editor opened (`App::edit_mark`).
     edit_mark: u64,
+}
+
+impl Desk<'_> {
+    /// The editor's order of steps loses the songs' steps the history no longer has where the order
+    /// has them: taken from outside the editor, or let go. Each goes by its own number, so another
+    /// song's stays.
+    fn steps_follow_history(&mut self) {
+        let Some(state) = self.state.as_mut() else { return };
+        for (steps, redo) in [(&mut state.edit_steps, false), (&mut state.edit_redo, true)] {
+            steps.retain(|step| !matches!(step, EditStep::Song(taken) if !self.history.has_song_step(redo, *taken)));
+        }
+    }
 }
 
 /// What is left to do once a song is in its place.
@@ -271,6 +285,10 @@ fn put_in(desk: &mut Desk, change: &Change, who: Who) -> Result<Landed, String> 
     let Change { at, song, kind } = change;
     let at = *at;
     if *was == **song {
+        if let Kind::Step { redo } = *kind {
+            desk.history.step(redo, was);
+            desk.steps_follow_history();
+        }
         return Ok(Landed::default());
     }
     if let Some(state) = desk.state.as_deref() {
@@ -279,7 +297,8 @@ fn put_in(desk: &mut Desk, change: &Change, who: Who) -> Result<Landed, String> 
     let rules = kind.rules();
     let editing = desk.state.as_ref().is_some_and(|state| state.editing.is_some());
     // What it runs on from is the last thing done: with the editor open, by the editor's order.
-    let last = desk.state.as_ref().is_none_or(|state| !editing || state.edit_steps.last() == Some(&EditStep::Song));
+    let last =
+        desk.state.as_ref().is_none_or(|state| !editing || matches!(state.edit_steps.last(), Some(EditStep::Song(_))));
     let runs_on = last && desk.history.peek_own() == Some(at);
     match rules.undo {
         // The draft keeps its own steps. Those of the Service view from before the editor opened
@@ -287,13 +306,15 @@ fn put_in(desk: &mut Desk, change: &Change, who: Who) -> Result<Landed, String> 
         Undo::Draft if editing => desk.history.forget_before(at, desk.edit_mark),
         Undo::RunsOn if runs_on => {}
         Undo::Step | Undo::Draft | Undo::RunsOn => {
-            desk.history.remember(at, was.clone());
+            let taken = desk.history.remember(at, was.clone());
             if let Some(state) = desk.state.as_mut().filter(|_| editing) {
-                state.edit_steps.push(EditStep::Song);
+                state.edit_steps.push(EditStep::Song(taken));
                 state.edit_redo.clear();
             }
         }
-        Undo::Taken => {}
+        Undo::Taken { redo } => {
+            desk.history.step(redo, was.clone());
+        }
         Undo::Forget => desk.history.forget(at),
     }
     let live_edit = desk.state.as_ref().is_some_and(|state| state.live_edit);
@@ -314,16 +335,7 @@ fn put_in(desk: &mut Desk, change: &Change, who: Who) -> Result<Landed, String> 
     };
     if let Some(state) = desk.state.as_mut().filter(|_| rules.undo != Undo::Draft) {
         follow(state, desk.show, at, &was, *kind, who);
-        // A song's step the history no longer has (taken from outside the editor, or let go) isn't
-        // one the editor's Undo has to take.
-        if who == Who::Command || rules.undo == Undo::Forget {
-            let kept = desk.history.songs_since(desk.edit_mark);
-            while state.edit_steps.iter().filter(|step| **step == EditStep::Song).count() > kept
-                && let Some(last) = state.edit_steps.iter().rposition(|step| *step == EditStep::Song)
-            {
-                state.edit_steps.remove(last);
-            }
-        }
+        desk.steps_follow_history();
     }
     let theme = was.theme != change.song.theme;
     let pictures = changed_pictures(&was, &change.song);
@@ -388,7 +400,7 @@ fn follow(state: &mut HomeState, show: &Show, at: usize, was: &Presentation, kin
         Kind::File | Kind::Imported | Kind::Update | Kind::Tidied | Kind::Unseen => {
             return state.song_read_again(was, show, at);
         }
-        Kind::Step => state.picks_follow_step(was, show, at, who == Who::Command),
+        Kind::Step { .. } => state.picks_follow_step(was, show, at, who == Who::Command),
         Kind::Words | Kind::EditWords => {
             state.picks_keep_words(at, was, now);
             state.picks_follow_song(was, show, at);

@@ -448,6 +448,8 @@ impl crate::App {
             self.unsaved.retain(|have| *have != at);
             self.save_song_file(at, Some(backup.clone()));
         }
+        // Once for all: one of them may be on the screens, or come next on the stage's.
+        self.refresh_output();
         let saved = put_right(looked).count();
         crate::applog::event(
             "library",
