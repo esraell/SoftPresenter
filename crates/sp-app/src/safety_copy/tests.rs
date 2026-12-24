@@ -736,6 +736,158 @@ fn a_song_renamed_in_its_capitals_only_stays() {
     }
 }
 
+/// Songs of these names in a copy, each with these words.
+fn songs(names: &[&str], words: &str) -> Files {
+    let held = || Held { bytes: words.as_bytes().to_vec(), mode: None };
+    names.iter().map(|name| (format!("Songs/{name}.sppres"), held())).collect()
+}
+
+/// The song isn't there as the putting back begins (a synced folder, a power cut before): what is
+/// written then is the copy's, though the library as it was calls it by other capitals.
+#[test]
+fn a_song_just_written_is_never_taken_away_by_its_other_capitals() {
+    let library = library("capitals missing");
+    if !ignores_capitals(&library) {
+        return;
+    }
+    let changed = write_back(&library, &songs(&["foo"], "{}"), &songs(&["Foo"], "{}"), &free).unwrap();
+    assert_eq!(changed, Changed { written: 1, removed: 0, left: 0 });
+    assert_eq!(text(&library, "Songs/foo.sppres"), "{}");
+}
+
+/// The same on every disk of a Mac and Linux: a name that leads nowhere as the paths are compared,
+/// and to the copy's song after the writes, stays.
+#[cfg(unix)]
+#[test]
+fn a_name_that_comes_to_the_copys_song_while_it_is_written_stays() {
+    let library = library("there again");
+    let link = library.join("Songs/other.sppres");
+    let gate = |step: Step| -> io::Result<()> {
+        if step == Step::File(0) {
+            assert!(!library.join("Songs/foo.sppres").exists());
+            std::os::unix::fs::symlink("foo.sppres", &link)?;
+        }
+        Ok(())
+    };
+    let changed = write_back(&library, &songs(&["foo"], "{}"), &songs(&["other"], "{}"), &gate).unwrap();
+    assert_eq!(changed, Changed { written: 1, removed: 0, left: 0 });
+    assert_eq!(text(&library, "Songs/other.sppres"), "{}");
+}
+
+/// A song of the copy is gone again after the writes (another computer took it away): whether
+/// another name was that song can't be told any more, so it stays.
+#[test]
+fn what_cant_be_told_is_kept() {
+    let library = library("not told");
+    put(&library, "Songs/a.sppres", "{}");
+    put(&library, "Songs/came since.sppres", "{}");
+    let gate = |step: Step| -> io::Result<()> {
+        if step == Step::Swap(0) {
+            std::fs::remove_file(library.join("Songs/a.sppres"))?;
+        }
+        Ok(())
+    };
+    let changed = write_back(&library, &songs(&["a", "b"], "{}"), &songs(&["a", "came since"], "{}"), &gate).unwrap();
+    assert_eq!(changed, Changed { written: 1, removed: 0, left: 1 });
+    assert_eq!(text(&library, "Songs/came since.sppres"), "{}");
+}
+
+/// Two spellings of one file are one, told on every disk: a second name of it stands in for other
+/// capitals on a Mac and Linux, where a file is told by its number.
+#[test]
+fn two_spellings_of_one_file_are_one() {
+    let library = library("one file");
+    let at = |name: &str| file_at(&library.join(format!("Songs/{name}.sppres"))).ok();
+    put(&library, "Songs/foo.sppres", "{}");
+    put(&library, "Songs/same words.sppres", "{}");
+    let other = if cfg!(unix) { "other" } else { "FOO" };
+    if cfg!(unix) {
+        std::fs::hard_link(library.join("Songs/foo.sppres"), library.join("Songs/other.sppres")).unwrap();
+    }
+    assert!(at("foo").is_some());
+    assert_eq!(at("foo"), at(other));
+    assert_ne!(at("foo"), at("same words"));
+    assert_eq!(at("none"), None);
+
+    // And none that is a file of the copy is taken away; one that only holds the same is.
+    let since = songs(&[other, "same words"], "{}");
+    let changed = write_back(&library, &songs(&["foo"], "{}"), &since, &free).unwrap();
+    assert_eq!(changed, Changed { written: 0, removed: 1, left: 0 });
+    assert!(at("foo").is_some() && at("foo") == at(other));
+    assert_eq!(at("same words"), None);
+
+    // One changed since as well gets the copy's words: it was the library's by its other name.
+    put(&library, "Songs/foo.sppres", "{\"new\":1}");
+    let since = songs(&[other], "{\"new\":1}");
+    let changed = write_back(&library, &songs(&["foo"], "{}"), &since, &free).unwrap();
+    assert_eq!((changed.written, changed.left), (1, 0));
+    assert_eq!(text(&library, "Songs/foo.sppres"), "{}");
+}
+
+/// Two names in Songs that lead to one file, and the song changed since: it is put back once, and
+/// undone once.
+#[cfg(unix)]
+#[test]
+fn two_names_of_one_song_are_put_back() {
+    let library = library("links");
+    put(&library, "Songs/a.sppres", "{\"was\":1}");
+    std::os::unix::fs::symlink("a.sppres", library.join("Songs/b.sppres")).unwrap();
+    let copy = make(&library, &update("1.1.0", "1.2.0", NOW), &free).unwrap();
+    put(&library, "Songs/a.sppres", "{\"new\":1}");
+    put(&library, "services.json", "[]");
+    let is_link = || std::fs::symlink_metadata(library.join("Songs/b.sppres")).unwrap().is_symlink();
+    // The song is swapped first; the services fail.
+    let full = |step| if step == Step::Swap(1) { Err(io::ErrorKind::StorageFull.into()) } else { Ok(()) };
+    let failed = put_back(&library, &copy.name, "1.2.0", NOW + DAY, &full).unwrap_err();
+    assert_eq!(failed.why, Problem::Full);
+    assert_eq!(text(&library, "Songs/a.sppres"), "{\"new\":1}", "undone");
+    assert!(!library.join(FOLDER).join(PUTTING_BACK).exists(), "undone to its end");
+    let back = put_back(&library, &copy.name, "1.2.0", NOW + 2 * DAY, &free).unwrap();
+    assert_eq!(back.changed, Changed { written: 2, removed: 0, left: 0 });
+    assert_eq!(text(&library, "Songs/a.sppres"), "{\"was\":1}");
+    assert!(is_link());
+
+    // A copy that has two songs where there is one now: the first is put back, the other is said.
+    let mut two = songs(&["a"], "{\"a\":1}");
+    two.extend(songs(&["b"], "{\"b\":1}"));
+    let changed = write_back(&library, &two, &songs(&["a", "b"], "{\"was\":1}"), &free).unwrap();
+    assert_eq!(changed, Changed { written: 1, removed: 0, left: 1 });
+    assert_eq!(text(&library, "Songs/a.sppres"), "{\"a\":1}");
+    assert!(is_link());
+}
+
+/// What the version gone back to left out of a song with two names comes back by one write.
+#[cfg(unix)]
+#[test]
+fn a_song_of_two_names_gets_its_fields_back() {
+    let library = library("links brought back");
+    let full = r#"{"objects":[{"id":1,"value_links":{}}]}"#;
+    put(&library, "Songs/a.sppres", full);
+    std::os::unix::fs::symlink("a.sppres", library.join("Songs/b.sppres")).unwrap();
+    went(&library, "1.1.0", "1.0.2", NOW);
+    put(&library, "Songs/a.sppres", r#"{"objects":[{"id":1}]}"#);
+    let (said, log) = at_start(&library, "1.1.0", Some("1.0.2"), NOW + DAY, &free);
+    assert_eq!(said, [Said::BroughtBack], "{log:?}");
+    assert_eq!(value(&library, "Songs/b.sppres"), serde_json::from_str::<Value>(full).unwrap());
+}
+
+/// Two hard links to one song are two places on the disk: each gets the copy's words.
+#[cfg(unix)]
+#[test]
+fn two_hard_links_to_one_song_are_both_put_back() {
+    let library = library("hard links");
+    put(&library, "Songs/a.sppres", "{\"was\":1}");
+    std::fs::hard_link(library.join("Songs/a.sppres"), library.join("Songs/b.sppres")).unwrap();
+    let copy = make(&library, &update("1.1.0", "1.2.0", NOW), &free).unwrap();
+    put(&library, "Songs/a.sppres", "{\"new\":1}");
+    assert_eq!(text(&library, "Songs/b.sppres"), "{\"new\":1}");
+    let back = put_back(&library, &copy.name, "1.2.0", NOW + DAY, &free).unwrap();
+    assert_eq!(back.changed, Changed { written: 2, removed: 0, left: 0 });
+    for name in ["Songs/a.sppres", "Songs/b.sppres"] {
+        assert_eq!(text(&library, name), "{\"was\":1}", "{name}");
+    }
+}
+
 /// Where capitals make two files, they are two: one that came since is taken away though it holds
 /// the same, and the copy's own stays; and both stay where the copy has both.
 #[test]
