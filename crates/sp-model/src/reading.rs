@@ -70,6 +70,11 @@ pub(crate) fn short_name(name: &str) -> String {
     one_line(&start).chars().take(LONGEST_NAME).collect::<String>().trim_end().to_owned()
 }
 
+/// The last part of a path of any system.
+pub(crate) fn base_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
 /// The most nodes (elements and pieces of text), namespace declarations and attributes a song's
 /// XML has. The last two are counted before it is read: the time the XML reader takes grows with
 /// their square.

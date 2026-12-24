@@ -570,7 +570,6 @@
   "notices.import.reason.song_too_long": "одна з пісень у ньому задовга",
   "notices.import.reason.document_too_large": "файл завеликий для пісні",
   "notices.import.reason.document_damaged": "файл пошкоджено, або це не документ пісні",
-  "notices.import.reason.unknown_form": "його збережено у вигляді, якого SoftPresenter не знає",
   "notices.import.reason.not_openlyrics": "файл пошкоджено, або це не файл пісні OpenLyrics",
   "notices.import.reason.no_slides": "у ньому немає слайдів, або це не документ пісні",
   "notices.import.reason.no_words_or_pictures": "у ньому немає ні слів, ні зображень, або це не документ пісні",

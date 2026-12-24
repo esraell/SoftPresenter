@@ -76,8 +76,6 @@ pub enum Reason {
     DocumentTooLarge,
     /// Damaged, or not a song document.
     DocumentDamaged,
-    /// Not damaged, but written another way than the reader knows.
-    UnknownForm,
     /// No slides in it.
     NoSlides,
     /// Neither words nor pictures in it.
@@ -161,7 +159,6 @@ impl fmt::Display for Reason {
             Reason::SongTooLong => "one of its songs is too long to be a song",
             Reason::DocumentTooLarge => "the file is too large to be a song",
             Reason::DocumentDamaged => "the file is damaged or isn't a song document",
-            Reason::UnknownForm => "it is saved in a form SoftPresenter doesn't know",
             Reason::NoSlides => "it has no slides in it, or isn't a song document",
             Reason::NoWordsOrPictures => "it has no words or pictures in it, or isn't a song document",
             Reason::OnlyPictures => "it has pictures or videos but no words, and those don't come across yet",
@@ -264,7 +261,6 @@ pub fn one_of_each() -> Vec<Reason> {
         Reason::SongTooLong,
         Reason::DocumentTooLarge,
         Reason::DocumentDamaged,
-        Reason::UnknownForm,
         Reason::NoSlides,
         Reason::NoWordsOrPictures,
         Reason::OnlyPictures,
@@ -307,7 +303,6 @@ pub fn one_of_each() -> Vec<Reason> {
             | Reason::SongTooLong
             | Reason::DocumentTooLarge
             | Reason::DocumentDamaged
-            | Reason::UnknownForm
             | Reason::NoSlides
             | Reason::NoWordsOrPictures
             | Reason::OnlyPictures
@@ -355,8 +350,8 @@ mod tests {
                 other => format!("reason {:?}", std::mem::discriminant(other)),
             })
             .collect();
-        // 38 kinds of reason besides Damaged, and 17 kinds of damage.
-        assert_eq!(kinds.len(), 38 + 17, "{all:#?}");
+        // 34 kinds of reason besides Damaged, and 17 kinds of damage.
+        assert_eq!(kinds.len(), 34 + 17, "{all:#?}");
         assert!(all.iter().all(|reason| !reason.to_string().is_empty()));
     }
 }

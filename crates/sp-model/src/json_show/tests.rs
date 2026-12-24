@@ -1,12 +1,21 @@
-//! Songs written for these tests, in the form the format's page gives.
+//! Songs written for these tests, in the form the format's page gives and in the one the program
+//! saves.
 
 use serde_json::json;
 
 use super::*;
 use crate::carried::LeftBehind;
 
+fn names(kind: &'static str, number: Option<u32>) -> String {
+    number.map_or_else(|| kind.to_owned(), |number| format!("{kind} {number}"))
+}
+
+fn try_read(text: &str) -> Result<CarriedSong, Reason> {
+    read_json_show(text, "Harbour.show", "Harbour", &names)
+}
+
 fn read(value: &Value) -> CarriedSong {
-    read_json_show(&value.to_string(), "Harbour.show", "Harbour").unwrap()
+    try_read(&value.to_string()).unwrap()
 }
 
 fn words(text: &str) -> Value {
@@ -56,61 +65,66 @@ fn left(kind: LeftKind, count: usize, names: &[&str]) -> LeftBehind {
 
 /// A song with everything the format's page names, and something it doesn't.
 fn everything() -> Value {
-    json!({
-        "name": "Тихая гавань",
-        "category": "hymns",
-        "settings": { "activeLayout": "full", "template": "big" },
-        "timestamps": { "created": 1, "modified": 2, "used": null },
-        "meta": {
-            "number": "412", "title": "Quiet Harbour", "artist": "The Harbour Choir", "author": "A. Writer",
-            "composer": "B. Composer", "publisher": "", "copyright": "© 1987 Harbour Press", "CCLI": 1234567,
-            "year": "", "key": "G", "tune": "Pier"
-        },
-        "slides": {
-            "a": {
-                "group": "Verse", "color": "#5825f5",
-                "settings": { "color": "#101010", "resolution": { "width": 960, "height": 540 } },
-                "children": ["b", "gone"],
-                "notes": " Softly ",
-                "items": [
-                    {
-                        "type": "text", "align": "", "style": "top:10px;",
-                        "lines": [
-                            { "align": "", "text": [{ "value": "Boats at ", "style": "" }, { "value": "rest" }] },
-                            { "text": [{ "value": "beside  the wall" }], "chords": [{ "key": "G" }] }
-                        ]
-                    },
-                    { "type": "text", "language": "ru", "lines": [{ "text": [{ "value": "Лодки спят" }] }] },
-                    {
-                        "type": "text", "style": "top:270px;left:0px;height:270px;width:480px;",
-                        "lines": [{ "text": [{ "value": "Page 9", "style": "color:red;font-size:20px;" }] }]
-                    },
-                    { "type": "dial" }
-                ]
-            },
-            "b": { "group": null, "color": null, "settings": {}, "notes": "", "items": [words("Lamps along the pier")] },
-            "c": slide("Chorus", "Harbour, hold us")
-        },
-        "layouts": {
-            "brief": { "name": "Short", "notes": "", "slides": [{ "id": "c", "background": "two" }] },
-            "full": {
-                "name": "Default", "notes": "Stand",
-                "slides": [
-                    { "id": "a", "background": "sea", "overlays": ["logo"], "sparkle": true },
-                    { "id": "c", "background": "inside", "audio": ["bell", "rain"], "actions": { "x": 1 } },
-                    { "id": "a", "background": "sea" },
-                    { "id": "nowhere" }
-                ]
-            }
-        },
-        "media": {
-            "sea": { "path": "/Pictures/Sea.jpg", "name": "Sea.jpg", "blur": 3 },
-            "two": { "path": "Two.mp4", "name": "Two" },
-            "inside": { "path": "data:image/png;base64,AAAA", "name": "Inside" },
-            "spare": { "path": "Spare.jpg", "name": "Spare" }
-        }
-    })
+    serde_json::from_str(EVERYTHING).unwrap()
 }
+
+const EVERYTHING: &str = r##"{
+    "name": "Тихая гавань",
+    "category": "hymns",
+    "settings": { "activeLayout": "full", "template": "big" },
+    "timestamps": { "created": 1, "modified": 2, "used": null },
+    "meta": {
+        "number": "412", "title": "Quiet Harbour", "artist": "The Harbour Choir", "author": "A. Writer",
+        "composer": "B. Composer", "publisher": "", "copyright": "© 1987 Harbour Press", "CCLI": 1234567,
+        "year": "", "key": "G", "tune": "Pier"
+    },
+    "slides": {
+        "a": {
+            "group": "Verse", "color": "#5825f5",
+            "settings": { "color": "#101010", "resolution": { "width": 960, "height": 540 } },
+            "children": ["b", "gone"],
+            "notes": " Softly ",
+            "items": [
+                {
+                    "type": "text", "align": "", "style": "top:10px;",
+                    "lines": [
+                        { "align": "", "text": [{ "value": "Boats at ", "style": "" }, { "value": "rest" }] },
+                        { "text": [{ "value": "beside  the wall" }], "chords": [{ "key": "G" }] }
+                    ]
+                },
+                { "type": "text", "language": "ru", "lines": [{ "text": [{ "value": "Лодки спят" }] }] },
+                {
+                    "type": "text", "style": "top:270px;left:0px;height:270px;width:480px;",
+                    "lines": [{ "text": [{ "value": "Page 9", "style": "color:red;font-size:20px;" }] }]
+                },
+                { "type": "dial" }
+            ]
+        },
+        "b": {
+            "group": null, "color": null, "settings": {}, "notes": "",
+            "items": [{ "lines": [{ "text": [{ "value": "Lamps along the pier" }] }] }]
+        },
+        "c": { "group": "Chorus", "items": [{ "lines": [{ "text": [{ "value": "Harbour, hold us" }] }] }] }
+    },
+    "layouts": {
+        "brief": { "name": "Short", "notes": "", "slides": [{ "id": "c", "background": "two" }] },
+        "full": {
+            "name": "Default", "notes": "Stand",
+            "slides": [
+                { "id": "a", "background": "sea", "overlays": ["logo"], "sparkle": true },
+                { "id": "c", "background": "inside", "audio": ["bell", "rain"], "actions": { "x": 1 } },
+                { "id": "a", "background": "sea" },
+                { "id": "nowhere" }
+            ]
+        }
+    },
+    "media": {
+        "sea": { "path": "/Pictures/Sea.jpg", "name": "Sea.jpg", "blur": 3 },
+        "two": { "path": "Two.mp4", "name": "Two" },
+        "inside": { "path": "data:image/png;base64,AAAA", "name": "Inside" },
+        "spare": { "path": "Spare.jpg", "name": "Spare" }
+    }
+}"##;
 
 #[test]
 fn everything_in_a_song_comes_or_is_counted() {
@@ -119,12 +133,12 @@ fn everything_in_a_song_comes_or_is_counted() {
     assert_eq!(
         slides(&song),
         [
-            ("Verse", "Boats at rest\nbeside the wall", "Лодки спят"),
-            ("Verse", "Lamps along the pier", ""),
-            ("Chorus", "Harbour, hold us", ""),
+            ("verse", "Boats at rest\nbeside the wall", "Лодки спят"),
+            ("verse", "Lamps along the pier", ""),
+            ("chorus", "Harbour, hold us", ""),
         ]
     );
-    assert_eq!(orders(&song), [("Default", vec!["Verse", "Chorus", "Verse"]), ("Short", vec!["Chorus"])]);
+    assert_eq!(orders(&song), [("Default", vec!["verse", "chorus", "verse"]), ("Short", vec!["chorus"])]);
     let made = song.song.as_ref().unwrap();
     let copyright = &made.copyright;
     assert_eq!((copyright.artist.as_str(), copyright.author.as_str()), ("The Harbour Choir", "A. Writer, B. Composer"));
@@ -149,12 +163,12 @@ fn everything_in_a_song_comes_or_is_counted() {
             // The picture inside the file, and the one no slide has.
             left(LeftKind::Media, 2, &["Inside", "Spare"]),
             left(LeftKind::Boxes, 2, &["dial"]),
-            left(LeftKind::Chords, 1, &[]),
+            left(LeftKind::Chords, 2, &[]),
             // The category, the other title, the number, the tune and the layout's notes.
             left(LeftKind::Notes, 5, &[]),
             left(LeftKind::Actions, 1, &[]),
             left(LeftKind::Looks, 2, &[]),
-            left(LeftKind::Unknown, 5, &["sparkle", "chords", "children", "slides", "blur"]),
+            left(LeftKind::Unknown, 4, &["sparkle", "children", "slides", "blur"]),
         ]
     );
 }
@@ -165,12 +179,12 @@ fn one_layout_in_the_written_order_is_no_order_of_its_own() {
     assert!(orders(&read(&shown(parts.clone(), &["a", "b"]))).is_empty());
     assert_eq!(
         orders(&read(&shown(parts.clone(), &["b", "a", "b"]))),
-        [("Default", vec!["Chorus", "Verse", "Chorus"])]
+        [("Default", vec!["chorus", "verse", "chorus"])]
     );
     // A part the layout doesn't show comes, and isn't sung.
     let brief = read(&shown(parts.clone(), &["b"]));
-    assert_eq!(slides(&brief), [("Chorus", "All", ""), ("Verse", "One", "")]);
-    assert_eq!(orders(&brief), [("Default", vec!["Chorus"])]);
+    assert_eq!(slides(&brief), [("chorus", "All", ""), ("verse", "One", "")]);
+    assert_eq!(orders(&brief), [("Default", vec!["chorus"])]);
     // No layout at all: the slides as they are.
     assert_eq!(slides(&read(&json!({ "slides": parts }))).len(), 2);
 }
@@ -182,7 +196,7 @@ fn slides_that_name_each_other_come_once_each() {
         "b": { "children": ["a"], "items": [words("Two")] }
     });
     let song = read(&json!({ "slides": circle }));
-    assert_eq!(slides(&song), [("Verse", "One", ""), ("Verse", "Two", ""), ("Verse", "One", "")]);
+    assert_eq!(slides(&song), [("verse", "One", ""), ("verse", "Two", ""), ("verse", "One", "")]);
 }
 
 #[test]
@@ -193,21 +207,131 @@ fn a_song_without_words_or_with_broken_letters_says_why() {
     assert_eq!(read(&shown(broken, &["a"])).song, Err(NoWords::Letters));
 }
 
-#[test]
-fn a_file_that_is_no_such_object_is_a_form_not_known() {
-    let song = shown(json!({ "a": slide("Verse", "One") }), &["a"]);
-    for other in [json!(["id", song]), json!({ "name": "No slides" }), json!({ "slides": [] }), json!("text")] {
-        assert_eq!(read_json_show(&other.to_string(), "", "").unwrap_err(), Reason::UnknownForm, "{other}");
+/// A song as the program saves it: a list of its id and the show, with what the format's page
+/// doesn't say.
+fn saved() -> Value {
+    serde_json::from_str(SAVED).unwrap()
+}
+
+const SAVED: &str = r#"["abc123", {
+    "name": "Harbour", "private": false, "category": "hymns", "quickAccess": { "tags": ["sea"] },
+    "settings": { "activeLayout": "main", "template": null, "customAction": "" },
+    "timestamps": { "created": 1, "modified": null, "used": null },
+    "meta": {},
+    "slides": {
+        "a": {
+            "group": "verse", "globalGroup": "verse", "locked": true, "children": ["a2"],
+            "settings": { "backgroundImage": "/Pictures/Pier.jpg" },
+            "items": [{
+                "type": "text", "textFit": "shrinkToFit", "autoFontSize": 80, "clickReveal": true,
+                "scrolling": { "type": "none" },
+                "lines": [{
+                    "align": "", "text": [{ "value": "Boats at rest", "style": "" }],
+                    "chords": [{ "id": "c", "pos": 0, "key": "G" }]
+                }]
+            }]
+        },
+        "a2": { "group": null, "items": [{ "list": { "items": [{ "text": "Lamps" }, { "text": "Ropes" }] } }] },
+        "b": {
+            "group": "", "globalGroup": "verse",
+            "items": [{ "lines": [{ "align": "", "text": [{ "value": "Morning", "style": "" }], "chords": [] }] }]
+        },
+        "c": {
+            "group": "Quiet part", "globalGroup": "chorus",
+            "items": [
+                { "lines": [{ "text": [{ "value": "Hold us" }] }] },
+                {
+                    "type": "media", "src": "/Pictures/Tide.mp4", "loop": true, "muted": true,
+                    "style": "left:0;top:540px;width:960px;height:540px;"
+                },
+                { "type": "camera" }, { "type": "clock" }, { "type": "web" }
+            ]
+        }
+    },
+    "layouts": {
+        "main": {
+            "name": "Main",
+            "slides": [
+                { "id": "a", "nextTimer": 8, "children": { "a2": { "disabled": true } } },
+                { "id": "c", "background": "sky", "transition": { "type": "fade" } },
+                { "id": "b", "disabled": true },
+                { "id": "c", "background": "live" }
+            ]
+        },
+        "other": {
+            "name": "Other",
+            "slides": [{ "id": "b", "actions": { "slideActions": [{}, {}], "slide_shortcut": { "key": "x" } } }]
+        }
+    },
+    "media": {
+        "sky": { "path": "/Videos/Sky.mp4", "name": "Sky", "type": "video", "loop": true, "muted": true },
+        "live": { "id": "cam", "name": "Camera 1", "type": "camera" },
+        "bell": { "path": "/Music/Bell.mp3", "name": "Bell", "type": "audio" }
     }
-    assert_eq!(read_json_show("{ slides: {} }", "", "").unwrap_err(), Reason::DocumentDamaged);
+}]"#;
+
+#[test]
+fn a_song_as_the_program_saves_it_comes_with_its_slides_switched_off_and_timed() {
+    let song = read(&saved());
+    assert_eq!((song.key.as_str(), song.title.as_str()), ("abc123", "Harbour"), "its own id");
+    assert_eq!(
+        slides(&song),
+        [
+            ("verse 1", "Boats at rest", ""),
+            ("verse 1", "Lamps\nRopes", ""),
+            ("Quiet part", "Hold us", ""),
+            ("verse 2", "Morning", ""),
+        ]
+    );
+    let made = song.song.as_ref().unwrap();
+    let all: Vec<&Slide> = made.groups.iter().flat_map(|group| &group.slides).collect();
+    assert_eq!(all.iter().map(|slide| slide.enabled).collect::<Vec<_>>(), [true, false, true, false]);
+    assert_eq!(all.iter().map(|slide| slide.advance).collect::<Vec<_>>(), [Some(8.0), None, None, None]);
+    let file = |path: &str, name: &str, looping| CarriedFile { path: path.into(), name: name.to_owned(), looping };
+    assert_eq!(
+        song.behind,
+        [(all[0].id, file("/Pictures/Pier.jpg", "Pier.jpg", false)), (all[2].id, file("/Videos/Sky.mp4", "Sky", true)),]
+    );
+    let shown = &all[2].objects[1];
+    assert_eq!(shown.frame, Some(SlideRect { x: 0.0, y: 540.0, w: 960.0, h: 540.0 }));
+    assert_eq!(song.boxes, [(shown.id, file("/Pictures/Tide.mp4", "Tide.mp4", true))]);
+    assert_eq!(
+        song.left,
+        [
+            left(LeftKind::Cameras, 1, &[]),
+            left(LeftKind::Timers, 1, &[]),
+            left(LeftKind::WebPages, 1, &[]),
+            // A sound no slide plays.
+            left(LeftKind::Sounds, 1, &["Bell"]),
+            // The camera behind the chorus the second time, where it has a video.
+            left(LeftKind::Media, 1, &[]),
+            left(LeftKind::Playback, 2, &[]),
+            left(LeftKind::Movement, 2, &[]),
+            left(LeftKind::Chords, 1, &[]),
+            left(LeftKind::Notes, 2, &[]),
+            left(LeftKind::Shortcuts, 1, &[]),
+            left(LeftKind::Actions, 2, &[]),
+            // The second verse, switched off in the chosen layout and on in the other.
+            left(LeftKind::Unknown, 1, &["disabled"]),
+        ]
+    );
+}
+
+#[test]
+fn a_file_that_is_no_such_object_is_refused() {
+    let song = shown(json!({ "a": slide("Verse", "One") }), &["a"]);
+    for other in [json!([song]), json!({ "name": "No slides" }), json!({ "slides": [] }), json!("text"), json!([])] {
+        assert_eq!(try_read(&other.to_string()).unwrap_err(), Reason::DocumentDamaged, "{other}");
+    }
+    assert_eq!(try_read("{ slides: {} }").unwrap_err(), Reason::DocumentDamaged);
     assert!(begins_as_json_show(&everything().to_string()));
-    assert!(!begins_as_json_show(&json!(["id", everything()]).to_string()));
+    assert!(begins_as_json_show(&saved().to_string()));
     assert!(!begins_as_json_show("{ \"slides\": {} }"));
 }
 
 #[test]
 fn files_made_to_hold_up_the_reader_are_refused() {
-    let refused = |text: &str| read_json_show(text, "", "").unwrap_err();
+    let refused = |text: &str| try_read(text).unwrap_err();
     assert_eq!(refused(&format!("[{}0]", "0,".repeat(MOST_VALUES))), Reason::DocumentTooLarge);
     assert_eq!(refused(&"[".repeat(100_000)), Reason::DocumentDamaged);
     // A thousand parts that each go on with the same few slides.
@@ -245,15 +369,16 @@ fn what_is_past_the_limits_is_cut_and_counted() {
 
 #[test]
 fn no_cut_and_no_changed_byte_makes_the_reader_panic() {
-    let text = everything().to_string();
-    let bytes = text.as_bytes();
-    for at in 0..bytes.len() {
-        let cut = String::from_utf8_lossy(&bytes[..at]);
-        assert_eq!(read_json_show(&cut, "", "").unwrap_err(), Reason::DocumentDamaged, "cut at {at}");
-        for other in [b'"', b'{', b'}', b'[', b']', b',', b'0', b' ', 0xff] {
-            let mut changed = bytes.to_vec();
-            changed[at] = other;
-            let _ = read_json_show(&String::from_utf8_lossy(&changed), "", "");
+    for text in [everything().to_string(), saved().to_string()] {
+        let bytes = text.as_bytes();
+        for at in 0..bytes.len() {
+            let cut = String::from_utf8_lossy(&bytes[..at]);
+            assert_eq!(try_read(&cut).unwrap_err(), Reason::DocumentDamaged, "cut at {at}");
+            for other in [b'"', b'{', b'}', b'[', b']', b',', b'0', b' ', 0xff] {
+                let mut changed = bytes.to_vec();
+                changed[at] = other;
+                let _ = try_read(&String::from_utf8_lossy(&changed));
+            }
         }
     }
 }

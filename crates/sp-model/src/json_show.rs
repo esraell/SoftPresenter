@@ -2,11 +2,12 @@
 //! boxes of `lines` of pieces of `text`), and `layouts`, the orders the slides are shown in. A
 //! slide with `children` and the slides they name are one part of the song, under the first one's
 //! `group`. `meta` has the song's details, and `media` the pictures and videos behind its slides,
-//! by their ids.
+//! by their ids. The program saves a list of two, the song's id and that object; its published page
+//! gives the object alone.
 //!
-//! From the format's published page, written for people who make such files, and from nothing
-//! else. What that page doesn't name is counted here as unknown, by its name in the file; a file
-//! that isn't one object with slides is refused as a form not known.
+//! The layout was learnt from that page and from the public source of the program, as facts
+//! (docs/licences/song-documents.md says where); none of its code is used. Whatever a file has
+//! that isn't known here is counted, by its name in the file.
 //!
 //! The file isn't trusted: how much JSON is made of it is held down before it is read, and the
 //! slides and their text are added up before they are made, as one slide can be in many parts.
@@ -18,10 +19,10 @@ use serde_json::{Map, Value};
 
 use crate::carried::{CarriedFile, CarriedSong, LeftKind};
 use crate::pro_file::frame_of;
-use crate::reading::{MOST_IN_ORDER, MOST_SLIDES, MOST_TEXT, Tally, one_line, short_name};
+use crate::reading::{MOST_IN_ORDER, MOST_SLIDES, MOST_TEXT, PartNames, Tally, base_name, one_line, short_name};
 use crate::{
-    AS_SUNG, Arrangement, Group, NoWords, Object, ObjectKind, Presentation, Reason, Role, Slide, TextStyle, Uuid,
-    group_color, parse_song_text, year_and_publisher,
+    AS_SUNG, Arrangement, Group, NoWords, Object, ObjectKind, Presentation, Reason, Role, Slide, SlideRect, TextStyle,
+    Uuid, group_color, parse_song_text, year_and_publisher,
 };
 
 /// The most values a file has: with each a few dozen bytes in memory, however small in the file.
@@ -31,40 +32,93 @@ const MOST_LAYOUTS: usize = 50;
 const MOST_BOXES: usize = 100;
 /// The longest path a picture has. Longer, it is the picture itself, written out as text.
 const LONGEST_PATH: usize = 4_096;
+/// The most showings of slides followed, over all of a song's layouts.
+const MOST_USES: usize = 200_000;
+/// The longest a slide waits before it goes on, in seconds: a day.
+const LONGEST_WAIT: f64 = 86_400.0;
 
 type Fields = Map<String, Value>;
 
-/// Whether the first part of a file begins such a song: an object that names its layout and its
-/// times. `false` when they come later than `head`.
+/// Whether the first part of a file begins such a song: it names its layout and its times. `false`
+/// when they come later than `head`.
 pub fn begins_as_json_show(head: &str) -> bool {
-    head.trim_start().starts_with('{') && ["\"activeLayout\"", "\"timestamps\""].iter().all(|name| head.contains(name))
+    head.trim_start().starts_with(['{', '['])
+        && ["\"activeLayout\"", "\"timestamps\""].iter().all(|name| head.contains(name))
 }
 
-/// Reads a song from its file's text. `key` names it in its library, `file_title` is its title
-/// when the file gives none. An error is about the file: damaged, or not such a song.
-pub fn read_json_show(text: &str, key: &str, file_title: &str) -> Result<CarriedSong, Reason> {
+/// Reads a song from its file's text. `key` names it in its library, unless the file has its id;
+/// `file_title` is its title when the file gives none. An error is about the file: damaged, or not
+/// such a song.
+pub fn read_json_show(text: &str, key: &str, file_title: &str, names: PartNames) -> Result<CarriedSong, Reason> {
+    let value = json_value(text)?;
+    let (key, show) = match value.as_array().map(Vec::as_slice) {
+        Some([Value::String(id), show]) if !id.trim().is_empty() => (id.as_str(), show),
+        _ => (key, &value),
+    };
+    let with = With { categories: None, names };
+    song_in(show, key, file_title, &with, &mut Room::default()).ok_or(Reason::DocumentDamaged)
+}
+
+/// A file's JSON, held to [`MOST_VALUES`].
+pub(crate) fn json_value(text: &str) -> Result<Value, Reason> {
     if text.bytes().filter(|byte| matches!(byte, b',' | b'[' | b'{')).count() > MOST_VALUES {
         return Err(Reason::DocumentTooLarge);
     }
     // (serde_json refuses values nested deeper than 128.)
-    let value: Value = serde_json::from_str(text).map_err(|_| Reason::DocumentDamaged)?;
-    let show = value.as_object().ok_or(Reason::UnknownForm)?;
-    let slides = show.get("slides").and_then(Value::as_object).ok_or(Reason::UnknownForm)?;
-    Ok(read_show(show, slides, key, file_title))
+    serde_json::from_str(text).map_err(|_| Reason::DocumentDamaged)
 }
 
-fn read_show(show: &Fields, slides: &Fields, key: &str, file_title: &str) -> CarriedSong {
+/// What a song is read with, besides itself.
+pub(crate) struct With<'a> {
+    /// The categories songs are in, by their ids, where the file has them: a song's library.
+    pub categories: Option<&'a Value>,
+    pub names: PartNames<'a>,
+}
+
+/// How many slides and how much text the songs of one file may still come to.
+pub(crate) struct Room {
+    pub slides: usize,
+    pub text: usize,
+}
+
+impl Default for Room {
+    fn default() -> Room {
+        Room { slides: 200_000, text: 64 * 1024 * 1024 }
+    }
+}
+
+/// The song a show is; `None` when it isn't an object with slides.
+pub(crate) fn song_in(show: &Value, key: &str, file_title: &str, with: &With, room: &mut Room) -> Option<CarriedSong> {
+    let show = show.as_object()?;
+    show.get("slides")?.as_object()?;
+    Some(read_show(show, key, file_title, with, room))
+}
+
+fn read_show(show: &Fields, key: &str, file_title: &str, with: &With, room: &mut Room) -> CarriedSong {
+    let empty = Fields::new();
+    let slides = show.get("slides").and_then(Value::as_object).unwrap_or(&empty);
     let mut tally = Tally::default();
+    let category = show.get("category").map(said).unwrap_or_default();
+    let library = with.categories.and_then(|all| all.get(category.as_str())?.get("name")).map(said);
+    let library = library.filter(|name| !name.is_empty());
     for (name, value) in show {
         match name.as_str() {
-            // (When it was made and used says nothing of the song.)
-            "name" | "slides" | "layouts" | "media" | "meta" | "timestamps" => {}
-            "category" => tally.add(LeftKind::Notes, usize::from(filled(value))),
+            // (When it was made, by what, and whether it was locked or hidden say nothing of the
+            // song.)
+            "name" | "slides" | "layouts" | "media" | "meta" | "timestamps" | "id" | "origin" | "private"
+            | "locked" => {}
+            "category" => tally.add(LeftKind::Notes, usize::from(library.is_none() && filled(value))),
+            "quickAccess" | "metadata" => {
+                tally.add(LeftKind::Notes, usize::from(value.get("tags").is_some_and(filled)));
+            }
+            "reference" => tally.add(LeftKind::Notes, usize::from(filled(value))),
+            "midi" => tally.add(LeftKind::Shortcuts, how_many(value)),
             "settings" => {
                 for (name, value) in fields(value) {
                     match name.as_str() {
                         "activeLayout" => {}
-                        "template" => tally.add(LeftKind::Looks, usize::from(filled(value))),
+                        "template" | "customFonts" => tally.add(LeftKind::Looks, usize::from(filled(value))),
+                        "customAction" => tally.add(LeftKind::Actions, usize::from(filled(value))),
                         _ => unknown(name, value, &mut tally),
                     }
                 }
@@ -80,32 +134,61 @@ fn read_show(show: &Fields, slides: &Fields, key: &str, file_title: &str) -> Car
     }
     song.title.clone_from(&title);
 
-    let mut making =
-        Making { slides, tally, song, made: HashMap::new(), used: HashSet::new(), has_words: false, count: 0, text: 0 };
+    let mut making = Making {
+        slides,
+        tally,
+        song,
+        made: HashMap::new(),
+        places: HashMap::new(),
+        kinds: Vec::new(),
+        boxes: Vec::new(),
+        sounds: HashSet::new(),
+        has_words: false,
+        most: Room { slides: MOST_SLIDES.min(room.slides), text: MOST_TEXT.min(room.text) },
+        count: 0,
+        text: 0,
+    };
     let made = making.make(show);
-    let Making { mut tally, mut song, made: groups, .. } = making;
-    let song_or_why = match made {
-        Err(why) => Err(why),
+    let Making { mut tally, mut song, places, kinds, boxes, sounds, count, text, .. } = making;
+    room.slides = room.slides.saturating_sub(count);
+    room.text = room.text.saturating_sub(text);
+    let made = match made {
         Ok(_) if has_broken_letters(&song) => Err(NoWords::Letters),
-        Ok(layouts) => {
-            let behind = pictures(show, &layouts, &groups, &song, &mut tally);
+        other => other,
+    };
+    let (song, behind, boxes) = match made {
+        Err(why) => (Err(why), Vec::new(), Vec::new()),
+        Ok(uses) => {
+            let behind = follow_uses(show, &uses, &places, sounds, &mut song, &mut tally);
+            name_groups(&mut song, &kinds, with.names);
             song.decode_lyric_references();
-            Ok((song, behind))
+            (Ok(song), behind, boxes)
         }
     };
-    let (song, behind) = match song_or_why {
-        Ok((song, behind)) => (Ok(song), behind),
-        Err(why) => (Err(why), Vec::new()),
-    };
-    CarriedSong {
-        key: key.to_owned(),
-        library: None,
-        title,
-        song,
-        behind,
-        boxes: Vec::new(),
-        wordless: Vec::new(),
-        left: tally.done(),
+    CarriedSong { key: key.to_owned(), library, title, song, behind, boxes, wordless: Vec::new(), left: tally.done() }
+}
+
+/// The program's own kinds of part that have a name here too.
+const PARTS: [(&str, &str); 7] = [
+    ("verse", "verse"),
+    ("chorus", "chorus"),
+    ("pre_chorus", "prechorus"),
+    ("bridge", "bridge"),
+    ("tag", "tag"),
+    ("intro", "intro"),
+    ("outro", "outro"),
+];
+
+/// Names the parts the program names itself: "Verse", and with more than one "Verse 1", "Verse 2".
+/// `kinds`: what each group is; none for one that has a name of the person's own.
+fn name_groups(song: &mut Presentation, kinds: &[Option<&'static str>], names: PartNames) {
+    for (_, kind) in PARTS {
+        let several = kinds.iter().filter(|of| **of == Some(kind)).count() > 1;
+        let these = song.groups.iter_mut().zip(kinds).filter(|(_, of)| **of == Some(kind));
+        for (number, (group, _)) in (1..).zip(these) {
+            group.name = names(kind, several.then_some(number));
+            group.color = group_color(&group.name);
+        }
     }
 }
 
@@ -154,8 +237,20 @@ fn details(show: &Fields, song: &mut Presentation, title: &mut String, tally: &m
     }
 }
 
-/// A layout's slides, as the ids it names and the picture behind each.
-type Shown<'a> = Vec<(&'a str, Option<&'a str>)>;
+/// One showing of a slide, in a layout.
+struct Use<'a> {
+    slide: &'a str,
+    /// Which layout, the chosen one first.
+    layout: usize,
+    off: bool,
+    /// It goes on by itself after so many seconds.
+    seconds: Option<f64>,
+    /// The picture or video behind it, by its id among the song's media.
+    behind: Option<&'a str>,
+}
+
+/// Where a slide is in the song: its group, and its place in that. One can be in many groups.
+type Places<'a> = HashMap<&'a str, Vec<(usize, usize)>>;
 
 /// A song being made of a show's slides.
 struct Making<'a> {
@@ -164,34 +259,39 @@ struct Making<'a> {
     song: Presentation,
     /// The part each slide begins, by the slide's id.
     made: HashMap<&'a str, Uuid>,
-    /// The slides that are in a part.
-    used: HashSet<&'a str>,
+    places: Places<'a>,
+    /// What each group is, for one the program names itself.
+    kinds: Vec<Option<&'static str>>,
+    boxes: Vec<(Uuid, CarriedFile)>,
+    /// The sounds slides play, by their ids among the song's media.
+    sounds: HashSet<&'a str>,
     has_words: bool,
+    /// The most slides and text it may come to.
+    most: Room,
     count: usize,
     text: usize,
 }
 
 impl<'a> Making<'a> {
-    /// Makes the song's groups and orders; gives what each layout shows, the chosen one first.
-    fn make(&mut self, show: &'a Fields) -> Result<Vec<Shown<'a>>, NoWords> {
+    /// Makes the song's groups and orders; gives each showing of a slide, by layout.
+    fn make(&mut self, show: &'a Fields) -> Result<Vec<Use<'a>>, NoWords> {
         let chosen = show.get("settings").and_then(|settings| settings.get("activeLayout")).and_then(Value::as_str);
         let mut layouts: Vec<(&String, &Value)> =
             show.get("layouts").and_then(Value::as_object).into_iter().flatten().collect();
         layouts.sort_by_key(|(id, _)| Some(id.as_str()) != chosen);
         self.tally.add(LeftKind::Cut, layouts.len().saturating_sub(MOST_LAYOUTS));
         layouts.truncate(MOST_LAYOUTS);
-        let mut shown = Vec::new();
+        let mut uses = Vec::new();
         let mut orders: Vec<Arrangement> = Vec::new();
-        for (_, layout) in layouts {
-            let (name, slides) = self.layout(layout);
+        for (at, (_, layout)) in layouts.into_iter().enumerate() {
+            let (name, shown) = self.layout(layout, at, &mut uses);
             let mut order = Vec::new();
-            for &(id, _) in &slides {
+            for id in shown {
                 match self.group(id)? {
                     Some(group) => order.push(group),
                     None => self.tally.named(LeftKind::Unknown, "slides"),
                 }
             }
-            shown.push(slides);
             if !order.is_empty() {
                 let name = if name.is_empty() { AS_SUNG.to_owned() } else { name };
                 orders.push(Arrangement { id: Uuid::new_v4(), name, groups: order, auto: false });
@@ -202,7 +302,7 @@ impl<'a> Making<'a> {
         let slides = self.slides;
         for only_first in [true, false] {
             for id in slides.keys() {
-                if !self.used.contains(id.as_str()) && !(only_first && children.contains(id.as_str())) {
+                if !self.places.contains_key(id.as_str()) && !(only_first && children.contains(id.as_str())) {
                     self.group(id)?;
                 }
             }
@@ -216,21 +316,37 @@ impl<'a> Making<'a> {
             self.song.arrangement = orders.first().map(|order| order.id);
             self.song.arrangements = orders;
         }
-        Ok(shown)
+        Ok(uses)
     }
 
-    /// A layout's name, and what it shows.
-    fn layout(&mut self, layout: &'a Value) -> (String, Shown<'a>) {
+    /// A layout's name, and the ids of the slides it shows; each showing goes into `uses`.
+    fn layout(&mut self, layout: &'a Value, at: usize, uses: &mut Vec<Use<'a>>) -> (String, Vec<&'a str>) {
         let mut name = String::new();
         let mut shown = Vec::new();
         for (field, value) in fields(layout) {
             match field.as_str() {
+                "id" => {}
                 "name" => name = short_name(value.as_str().unwrap_or_default()),
                 "notes" => self.tally.add(LeftKind::Notes, usize::from(filled(value))),
+                "timeline" => self.tally.add(LeftKind::Playback, usize::from(value.get("actions").is_some_and(filled))),
+                "recording" => self.tally.add(LeftKind::Playback, usize::from(filled(value))),
                 "slides" => {
                     let all = list(value);
                     self.tally.add(LeftKind::Cut, all.len().saturating_sub(MOST_IN_ORDER));
-                    shown = all.iter().take(MOST_IN_ORDER).map(|slide| self.cue(slide)).collect();
+                    for slide in all.iter().take(MOST_IN_ORDER) {
+                        let id = slide.get("id").and_then(Value::as_str).unwrap_or_default();
+                        shown.push(id);
+                        uses.push(self.showing(id, Some(slide), at));
+                        // What the slides that go on from it have in this place, by their ids.
+                        let others = slide.get("children");
+                        for child in self.slides.get(id).map(children_of).unwrap_or_default() {
+                            if uses.len() >= MOST_USES {
+                                self.tally.add(LeftKind::Cut, 1);
+                                break;
+                            }
+                            uses.push(self.showing(child, others.and_then(|others| others.get(child)), at));
+                        }
+                    }
                 }
                 _ => unknown(field, value, &mut self.tally),
             }
@@ -238,20 +354,38 @@ impl<'a> Making<'a> {
         (name, shown)
     }
 
-    /// One slide of a layout: its id, and the picture behind it.
-    fn cue(&mut self, cue: &'a Value) -> (&'a str, Option<&'a str>) {
-        let mut background = None;
-        for (field, value) in fields(cue) {
+    /// One showing of a slide, and what it `has` there.
+    fn showing(&mut self, slide: &'a str, has: Option<&'a Value>, layout: usize) -> Use<'a> {
+        let mut shown = Use { slide, layout, off: false, seconds: None, behind: None };
+        for (field, value) in has.into_iter().flat_map(fields) {
+            let one = usize::from(filled(value));
             match field.as_str() {
-                "id" => {}
-                "background" => background = value.as_str().filter(|id| !id.is_empty()),
+                // (The colour is for the program's own list.)
+                "id" | "parent" | "children" | "color" => {}
+                "disabled" => shown.off = value.as_bool() == Some(true),
+                "nextTimer" => shown.seconds = value.as_f64().filter(|seconds| *seconds > 0.0),
+                "background" => shown.behind = value.as_str().filter(|id| !id.is_empty()),
                 "overlays" => self.tally.add(LeftKind::Boxes, how_many(value)),
-                "audio" => self.tally.add(LeftKind::Sounds, how_many(value)),
-                "actions" => self.tally.add(LeftKind::Actions, how_many(value)),
+                "audio" => {
+                    self.tally.add(LeftKind::Sounds, how_many(value));
+                    self.sounds.extend(list(value).iter().filter_map(Value::as_str));
+                }
+                "effects" | "transition" | "mediaTransition" => self.tally.add(LeftKind::Movement, one),
+                "filter" => self.tally.add(LeftKind::Looks, one),
+                "end" | "timer" | "bindings" | "breakDuration" => self.tally.add(LeftKind::Playback, one),
+                "actions" => {
+                    for (field, value) in fields(value) {
+                        match field.as_str() {
+                            "slideActions" => self.tally.add(LeftKind::Actions, how_many(value)),
+                            "slide_shortcut" => self.tally.add(LeftKind::Shortcuts, usize::from(filled(value))),
+                            _ => self.tally.add(LeftKind::Actions, usize::from(filled(value))),
+                        }
+                    }
+                }
                 _ => unknown(field, value, &mut self.tally),
             }
         }
-        (cue.get("id").and_then(Value::as_str).unwrap_or_default(), background)
+        shown
     }
 
     /// The part that begins with a slide, made the first time; `None` when there is no such slide.
@@ -260,27 +394,33 @@ impl<'a> Making<'a> {
             return Ok(Some(*group));
         }
         let Some(first) = self.slides.get(id) else { return Ok(None) };
-        self.used.insert(id);
+        let at = self.song.groups.len();
+        self.places.entry(id).or_default().push((at, 0));
         let mut slides = vec![self.slide(first, false)?];
         for child in children_of(first) {
             let Some(slide) = self.slides.get(child) else {
                 self.tally.named(LeftKind::Unknown, "children");
                 continue;
             };
-            self.used.insert(child);
+            self.places.entry(child).or_default().push((at, slides.len()));
             slides.push(self.slide(slide, true)?);
         }
-        let name = short_name(first.get("group").and_then(Value::as_str).unwrap_or_default());
+        let field = |name: &str| short_name(first.get(name).and_then(Value::as_str).unwrap_or_default());
+        let (written, global) = (field("group"), field("globalGroup"));
+        // Its own name, unless that is only what the program calls such a part.
+        let name = if written.is_empty() { global } else { written };
+        let plain = name.to_lowercase().replace([' ', '-'], "_");
+        self.kinds.push(PARTS.iter().find(|(part, _)| *part == plain).map(|(_, kind)| *kind));
         let group = Group { id: Uuid::new_v4(), color: group_color(&name), name, slides };
-        self.made.insert(id, group.id);
-        let id = group.id;
+        let made = group.id;
+        self.made.insert(id, made);
         self.song.groups.push(group);
-        Ok(Some(id))
+        Ok(Some(made))
     }
 
     fn slide(&mut self, slide: &'a Value, is_child: bool) -> Result<Slide, NoWords> {
         self.count += 1;
-        if self.count > MOST_SLIDES {
+        if self.count > self.most.slides {
             return Err(NoWords::TooLong);
         }
         let mut made = Slide::new(Vec::new());
@@ -288,9 +428,10 @@ impl<'a> Making<'a> {
         for (field, value) in fields(slide) {
             match field.as_str() {
                 // (Its colour is for the program's own list of slides, as a group's is here.)
-                "items" | "color" => {}
+                "items" | "color" | "id" | "locked" | "globalGroup" => {}
                 // A child has no part and no children of its own.
                 "group" | "children" if !is_child => {}
+                "timeline" => self.tally.add(LeftKind::Playback, usize::from(value.get("actions").is_some_and(filled))),
                 "notes" => {
                     if let Some(notes) = value.as_str().filter(|notes| !notes.trim().is_empty()) {
                         self.weigh(notes)?;
@@ -301,7 +442,9 @@ impl<'a> Making<'a> {
                     for (field, value) in fields(value) {
                         match field.as_str() {
                             "resolution" => size = resolution(value).unwrap_or(size),
-                            "color" => self.tally.add(LeftKind::Looks, usize::from(filled(value))),
+                            // (`backgroundImage` is behind the slide: see `follow_uses`.)
+                            "background" | "backgroundImage" => {}
+                            "color" | "template" => self.tally.add(LeftKind::Looks, usize::from(filled(value))),
                             _ => unknown(field, value, &mut self.tally),
                         }
                     }
@@ -311,52 +454,62 @@ impl<'a> Making<'a> {
         }
         let items = slide.get("items").map(list).unwrap_or_default();
         self.tally.add(LeftKind::Cut, items.len().saturating_sub(MOST_BOXES));
+        let items = items.get(..MOST_BOXES).unwrap_or(items);
         let mut boxes = Vec::new();
-        for item in items.iter().take(MOST_BOXES) {
-            if let Some(words) = self.words(item)? {
-                self.has_words = true;
-                boxes.push((words, item));
-            }
+        for item in items {
+            boxes.push((self.words(item)?, item));
         }
         // The main words are the first box that isn't a translation; the first that is one goes
         // with them. Any other keeps its own place.
         let translated = |item: &Value| item.get("language").is_some_and(filled);
-        let main = boxes.iter().position(|(_, item)| !translated(item)).or((!boxes.is_empty()).then_some(0));
-        let translation = boxes.iter().enumerate().position(|(at, (_, item))| Some(at) != main && translated(item));
+        let main = boxes.iter().position(|(words, item)| words.is_some() && !translated(item));
+        let main = main.or_else(|| boxes.iter().position(|(words, _)| words.is_some()));
+        let is_translation = |(at, (words, item)): (usize, &(Option<String>, &Value))| {
+            Some(at) != main && words.is_some() && translated(item)
+        };
+        let translation = boxes.iter().enumerate().position(is_translation);
+        self.has_words |= main.is_some();
         for (at, (words, item)) in boxes.into_iter().enumerate() {
-            made.objects.push(if Some(at) == main {
-                Object::text(Role::primary(), words)
-            } else if Some(at) == translation {
-                Object::text(Role::translation(), words)
-            } else {
-                words_in_place(words, item, size)
-            });
+            let object = match words {
+                None => self.picture(item, size),
+                Some(words) if Some(at) == main => Some(Object::text(Role::primary(), words)),
+                Some(words) if Some(at) == translation => Some(Object::text(Role::translation(), words)),
+                Some(words) => Some(words_in_place(words, item, size)),
+            };
+            made.objects.extend(object);
         }
         Ok(made)
     }
 
     /// The words of a text box; `None` for one without any, and for an item of another kind.
     fn words(&mut self, item: &Value) -> Result<Option<String>, NoWords> {
-        let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
-        if !matches!(kind, "" | "text") {
-            self.tally.named(LeftKind::Boxes, kind);
-            return Ok(None);
+        self.item_has(item);
+        match item.get("type").and_then(Value::as_str).unwrap_or_default() {
+            "" | "text" => return self.text_of(item),
+            // (Its picture is shown: see `picture`.)
+            "media" if path_of(item, "src").is_some() => {}
+            "media" => self.tally.add(LeftKind::Media, 1),
+            "camera" => self.tally.add(LeftKind::Cameras, 1),
+            "timer" | "clock" => self.tally.add(LeftKind::Timers, 1),
+            "web" => self.tally.add(LeftKind::WebPages, 1),
+            other => self.tally.named(LeftKind::Boxes, other),
         }
-        for (field, value) in fields(item) {
-            if !matches!(field.as_str(), "type" | "lines" | "style" | "align" | "language") {
-                unknown(field, value, &mut self.tally);
-            }
-        }
+        Ok(None)
+    }
+
+    fn text_of(&mut self, item: &Value) -> Result<Option<String>, NoWords> {
         let mut words = String::new();
         for line in item.get("lines").map(list).unwrap_or_default() {
             for (field, value) in fields(line) {
-                if !matches!(field.as_str(), "align" | "text") {
-                    unknown(field, value, &mut self.tally);
+                match field.as_str() {
+                    "align" | "text" => {}
+                    "chords" => self.tally.add(LeftKind::Chords, usize::from(filled(value))),
+                    _ => unknown(field, value, &mut self.tally),
                 }
             }
             for piece in line.get("text").map(list).unwrap_or_default() {
                 for (field, value) in fields(piece) {
-                    if !matches!(field.as_str(), "value" | "style") {
+                    if !matches!(field.as_str(), "value" | "style" | "customType" | "sourceDynamicKey") {
                         unknown(field, value, &mut self.tally);
                     }
                 }
@@ -366,81 +519,201 @@ impl<'a> Making<'a> {
             }
             words.push('\n');
         }
+        // A box can hold a list in place of lines.
+        if words.trim().is_empty() {
+            let points = item.get("list").and_then(|points| points.get("items"));
+            for point in points.map(list).unwrap_or_default() {
+                let text = point.get("text").and_then(Value::as_str).unwrap_or_default();
+                self.weigh(text)?;
+                words.push_str(text);
+                words.push('\n');
+            }
+        }
         let lines: Vec<String> = words.trim().lines().map(one_line).collect();
         Ok(Some(lines.join("\n")).filter(|words| !words.is_empty()))
+    }
+
+    /// Counts what a box has besides its words or its picture.
+    fn item_has(&mut self, item: &Value) {
+        for (field, value) in fields(item) {
+            let kind = match field.as_str() {
+                "actions" | "clickReveal" | "lineReveal" | "conditions" => LeftKind::Movement,
+                "scrolling" if value.get("type").and_then(Value::as_str) != Some("none") => LeftKind::Movement,
+                "button" => LeftKind::Actions,
+                "bindings" | "muted" | "volume" | "speed" | "fromTime" | "toTime" => LeftKind::Playback,
+                "cropping" | "filter" | "flipped" | "flippedY" | "blend" | "specialStyle" => LeftKind::Looks,
+                // Its look and place, the size worked out for it, what a box of its kind is made
+                // of (counted as that box), and how the program keeps track of it.
+                "type" | "lines" | "list" | "style" | "align" | "language" | "id" | "linkId" | "textFit"
+                | "autoFontSize" | "chords" | "scrolling" | "decoration" | "fromTemplate" | "src" | "mediaType"
+                | "device" | "fit" | "loop" | "media" | "timer" | "timerId" | "clock" | "events" | "customSvg"
+                | "variable" | "web" | "qr_code" | "tracker" | "weather" | "visualizer" | "captions" | "chart"
+                | "table" => continue,
+                _ => {
+                    unknown(field, value, &mut self.tally);
+                    continue;
+                }
+            };
+            self.tally.add(kind, usize::from(filled(value)));
+        }
+    }
+
+    /// A box with a picture or video: the box, with its file named beside the song.
+    fn picture(&mut self, item: &Value, size: [f64; 2]) -> Option<Object> {
+        let path = path_of(item, "src").filter(|_| item.get("type").and_then(Value::as_str) == Some("media"))?;
+        let name = short_name(base_name(path));
+        let object = Object { frame: Some(place(item, size)), ..Object::image(String::new(), name.clone(), 16, 9) };
+        let looping = item.get("loop").is_some_and(filled);
+        self.boxes.push((object.id, CarriedFile { path: PathBuf::from(path), name, looping }));
+        Some(object)
     }
 
     /// Adds text to what the song holds.
     fn weigh(&mut self, text: &str) -> Result<(), NoWords> {
         self.text += text.trim().len();
-        if self.text > MOST_TEXT { Err(NoWords::TooLong) } else { Ok(()) }
+        if self.text > self.most.text { Err(NoWords::TooLong) } else { Ok(()) }
     }
 }
 
-/// The picture or video behind each slide, by the first layout that has one there.
-fn pictures(
-    show: &Fields,
-    layouts: &[Shown],
-    groups: &HashMap<&str, Uuid>,
-    song: &Presentation,
+/// Puts on each slide what the layouts say of it where they show it: whether it is off, and when it
+/// goes on by itself, by the first layout that shows it; and gives the picture or video behind it,
+/// by the first showing that has one. What another showing has otherwise is counted: a slide is the
+/// same everywhere here.
+fn follow_uses<'a>(
+    show: &'a Fields,
+    uses: &[Use<'a>],
+    places: &Places<'a>,
+    sounds: HashSet<&'a str>,
+    song: &mut Presentation,
     tally: &mut Tally,
 ) -> Vec<(Uuid, CarriedFile)> {
-    let empty = Fields::new();
-    let media = show.get("media").and_then(Value::as_object).unwrap_or(&empty);
-    let first_slides: HashMap<Uuid, Uuid> =
-        song.groups.iter().filter_map(|group| Some((group.id, group.slides.first()?.id))).collect();
-    let mut behind: Vec<(Uuid, CarriedFile)> = Vec::new();
-    let mut taken: HashMap<Uuid, &str> = HashMap::new();
-    let mut used: HashSet<&str> = HashSet::new();
-    for (slide, picture) in layouts.iter().flatten() {
-        let Some(picture) = picture else { continue };
-        let slide = groups.get(slide).and_then(|group| first_slides.get(group));
-        let (Some(slide), Some(entry)) = (slide, media.get(*picture)) else {
-            tally.add(LeftKind::Media, 1);
-            continue;
-        };
-        let is_new = used.insert(picture);
-        let name = short_name(entry.get("name").and_then(Value::as_str).unwrap_or_default());
-        let path = entry.get("path").and_then(Value::as_str).unwrap_or_default().trim();
-        if path.is_empty() || path.len() > LONGEST_PATH || path.starts_with("data:") {
-            if is_new {
-                tally.named(LeftKind::Media, &name);
-            }
-            continue;
+    // Each slide's first layout, whether it is off in all its showings there, and its seconds.
+    let mut first: HashMap<&str, (usize, bool, Option<f64>)> = HashMap::new();
+    for shown in uses {
+        let (layout, off, seconds) = first.entry(shown.slide).or_insert((shown.layout, true, shown.seconds));
+        if *layout == shown.layout {
+            *off &= shown.off;
+            *seconds = seconds.or(shown.seconds);
         }
-        if let Some(there) = taken.get(slide) {
-            // Another picture, in another layout or further on: a slide has one.
-            tally.add(LeftKind::Media, usize::from(there != picture));
-            continue;
-        }
-        taken.insert(*slide, picture);
-        behind.push((*slide, CarriedFile { path: PathBuf::from(path), name, looping: false }));
     }
-    for (id, entry) in media {
-        if !used.contains(id.as_str()) {
-            tally.named(LeftKind::Media, entry.get("name").and_then(Value::as_str).unwrap_or_default());
+    for shown in uses {
+        if let Some((_, off, seconds)) = first.get(shown.slide) {
+            if *off != shown.off {
+                tally.named(LeftKind::Unknown, "disabled");
+            }
+            tally.add(LeftKind::Playback, usize::from(shown.seconds.is_some() && shown.seconds != *seconds));
         }
-        for (field, value) in fields(entry) {
-            if !matches!(field.as_str(), "path" | "name") {
-                unknown(field, value, tally);
+    }
+    let media = show.get("media").and_then(Value::as_object);
+    let mut taken: HashMap<&str, (&str, CarriedFile)> = HashMap::new();
+    let mut used = sounds;
+    for shown in uses {
+        let Some(picture) = shown.behind else { continue };
+        let is_new = used.insert(picture);
+        if let Some((there, _)) = taken.get(shown.slide) {
+            // Another picture, in another layout or further on: a slide has one.
+            tally.add(LeftKind::Media, usize::from(*there != picture));
+        } else if places.contains_key(shown.slide)
+            && let Some(file) = file_of(media.and_then(|media| media.get(picture)), is_new, tally)
+        {
+            taken.insert(shown.slide, (picture, file));
+        }
+    }
+    count_the_rest(media, &used, tally);
+
+    // In the order of the slides; a slide no layout gives a picture may have one of its own.
+    let mut behind = Vec::new();
+    let mut in_order: Vec<_> = places.iter().collect();
+    in_order.sort_by_key(|(_, at)| at.first().copied());
+    for (id, at) in in_order {
+        let own = || {
+            let path = path_of(show.get("slides")?.get(*id)?.get("settings")?, "backgroundImage")?;
+            Some(CarriedFile { path: PathBuf::from(path), name: short_name(base_name(path)), looping: false })
+        };
+        let own = own();
+        let file = match taken.remove(*id) {
+            Some((_, file)) => {
+                tally.add(LeftKind::Media, usize::from(own.is_some_and(|own| own.path != file.path)));
+                Some(file)
+            }
+            None => own,
+        };
+        for (group, slide) in at {
+            let group = song.groups.get_mut(*group);
+            let Some(slide) = group.and_then(|group| group.slides.get_mut(*slide)) else { continue };
+            if let Some((_, off, seconds)) = first.get(*id) {
+                slide.enabled = !off;
+                slide.advance = seconds.map(|seconds| seconds.min(LONGEST_WAIT) as f32);
+            }
+            if let Some(file) = &file {
+                behind.push((slide.id, file.clone()));
             }
         }
     }
     behind
 }
 
+/// The file one of a song's media names. One that shows something else, or has its picture in the
+/// song's own file, is counted once (`is_new`).
+fn file_of(entry: Option<&Value>, is_new: bool, tally: &mut Tally) -> Option<CarriedFile> {
+    let text = |field: &str| entry.and_then(|entry| entry.get(field)).and_then(Value::as_str).unwrap_or_default();
+    let kind = match text("type") {
+        "camera" | "screen" | "ndi" | "omt" | "blackmagic" | "vdo" => LeftKind::Cameras,
+        "player" => LeftKind::WebPages,
+        "effect" => LeftKind::Movement,
+        _ => LeftKind::Media,
+    };
+    let path = entry.and_then(|entry| path_of(entry, "path").or_else(|| path_of(entry, "id")));
+    let Some(path) = path.filter(|_| kind == LeftKind::Media) else {
+        if is_new {
+            tally.named(kind, text("name"));
+        }
+        return None;
+    };
+    let looping = entry.and_then(|entry| entry.get("loop")).is_some_and(filled);
+    Some(CarriedFile { path: PathBuf::from(path), name: short_name(text("name")), looping })
+}
+
+/// Counts the media no slide shows, and what each has besides its file.
+fn count_the_rest(media: Option<&Fields>, used: &HashSet<&str>, tally: &mut Tally) {
+    for (id, entry) in media.into_iter().flatten() {
+        if !used.contains(id.as_str()) {
+            let is_sound = entry.get("type").and_then(Value::as_str) == Some("audio");
+            let kind = if is_sound { LeftKind::Sounds } else { LeftKind::Media };
+            tally.named(kind, entry.get("name").and_then(Value::as_str).unwrap_or_default());
+        }
+        for (field, value) in fields(entry) {
+            match field.as_str() {
+                "id" | "path" | "name" | "type" | "loop" | "base64" | "cloud" | "cameraGroup" => {}
+                "muted" | "videoType" => tally.add(LeftKind::Playback, usize::from(filled(value))),
+                "filters" => tally.add(LeftKind::Looks, usize::from(filled(value))),
+                _ => unknown(field, value, tally),
+            }
+        }
+    }
+}
+
+/// A path in a field; `None` for none, and for a picture written there as text.
+pub(crate) fn path_of<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
+    let path = value.get(field)?.as_str()?.trim();
+    (!path.is_empty() && path.len() <= LONGEST_PATH && !path.starts_with("data:")).then_some(path)
+}
+
+/// Where a box is on the slide, by its style; the whole slide for one that doesn't say.
+fn place(item: &Value, size: [f64; 2]) -> SlideRect {
+    let style = item.get("style").and_then(Value::as_str).unwrap_or_default();
+    // (Without a left or a top it is at the edge.)
+    let [x, y] = ["left", "top"].map(|name| pixels(style, name).unwrap_or(0.0));
+    let bounds = match ["width", "height"].map(|name| pixels(style, name)) {
+        [Some(w), Some(h)] => Some([x, y, w, h]),
+        _ => None,
+    };
+    frame_of(bounds, size).unwrap_or(crate::WHOLE_SLIDE)
+}
+
 /// A text box besides a slide's words, at its own place and in its own size of type. It has no
 /// role, so no theme moves it.
 fn words_in_place(words: String, item: &Value, size: [f64; 2]) -> Object {
-    let style = item.get("style").and_then(Value::as_str).unwrap_or_default();
-    let mut at = ["left", "top", "width", "height"].map(|name| pixels(style, name));
-    // (Without a left or a top it is at the edge.)
-    at[0] = at[0].or(Some(0.0));
-    at[1] = at[1].or(Some(0.0));
-    let bounds = match at {
-        [Some(x), Some(y), Some(w), Some(h)] => Some([x, y, w, h]),
-        _ => None,
-    };
     let of_type = item.get("lines").map(list).unwrap_or_default().iter().find_map(|line| {
         list(line.get("text")?).iter().find_map(|piece| pixels(piece.get("style")?.as_str()?, "font-size"))
     });
@@ -449,7 +722,7 @@ fn words_in_place(words: String, item: &Value, size: [f64; 2]) -> Object {
     Object {
         name: "Text".to_owned(),
         role: None,
-        frame: frame_of(bounds, size).or(Some(crate::WHOLE_SLIDE)),
+        frame: Some(place(item, size)),
         kind: ObjectKind::Text {
             text: words,
             style: TextStyle { size: own, ..TextStyle::default() },
@@ -487,7 +760,7 @@ fn children_of(slide: &Value) -> Vec<&str> {
 }
 
 /// A detail as a line of text: one may be a number.
-fn said(value: &Value) -> String {
+pub(crate) fn said(value: &Value) -> String {
     match value {
         Value::String(text) => one_line(text),
         Value::Number(number) => number.to_string(),
@@ -496,7 +769,7 @@ fn said(value: &Value) -> String {
 }
 
 /// Whether a value says anything.
-fn filled(value: &Value) -> bool {
+pub(crate) fn filled(value: &Value) -> bool {
     match value {
         Value::Null | Value::Bool(false) => false,
         Value::Bool(true) => true,
@@ -507,7 +780,7 @@ fn filled(value: &Value) -> bool {
     }
 }
 
-fn unknown(name: &str, value: &Value, tally: &mut Tally) {
+pub(crate) fn unknown(name: &str, value: &Value, tally: &mut Tally) {
     if filled(value) {
         tally.named(LeftKind::Unknown, name);
     }
@@ -522,11 +795,11 @@ fn how_many(value: &Value) -> usize {
     }
 }
 
-fn list(value: &Value) -> &[Value] {
+pub(crate) fn list(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
-fn fields(value: &Value) -> impl Iterator<Item = (&String, &Value)> {
+pub(crate) fn fields(value: &Value) -> impl Iterator<Item = (&String, &Value)> {
     value.as_object().into_iter().flatten()
 }
 

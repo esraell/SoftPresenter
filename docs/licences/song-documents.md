@@ -134,3 +134,19 @@ into one (Unicode's NFC: и and a breve become й) with the
 Unicode-3.0 licence, a permissive licence that can be combined with the GNU GPL version 3. It
 was already built into SoftPresenter for web addresses (through `idna`); `sp-model` now uses it
 directly, with only its compiled-in data (`compiled_data`), so it brings no other crate.
+
+## FreeShow songs
+
+SoftPresenter can also read the songs FreeShow keeps, one `.show` file each (or `.json`), so a
+church moving from it keeps its songs. The owner agreed on 23 December 2026 that the layout may be
+learnt from FreeShow's public source, which is under the GPL version 3
+(github.com/ChurchApps/FreeShow). Two things were read that day: the format's own page, written for
+people who make such files (freeshow.app/docs/format-show), and the source at commit 9107f605f:
+`src/types/Show.ts` for the names of the fields and what each holds, `src/electron/data/save.ts`
+and `src/electron/data/export.ts` for the list of a song's id and the song that a file is, and
+`src/electron/data/defaults.ts` for the names the program gives a song's parts. Those are facts about
+the format; no code, wording or artwork was copied. The reader
+(`crates/sp-model/src/json_show.rs`) is SoftPresenter's own, it only reads, and it counts what it
+doesn't bring across. Its tests use songs written for them, not files FreeShow saved.
+
+FreeShow is named only to say what can be read. SoftPresenter is not affiliated with it.

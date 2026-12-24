@@ -1,22 +1,28 @@
-//! A song in a file of its own as a JSON object (`sp_model::read_json_show` reads it): telling
-//! such a file from any other, and reading it. The files end in `.show`, or in `.json`. The file
-//! is opened for reading only and read whole at once.
+//! A song in a file of its own as JSON (`sp_model::read_json_show` reads it), and a folder of them:
+//! telling such a file or folder from any other, and reading it. The files end in `.show`, or in
+//! `.json`. They are opened for reading only, and each is read whole at once.
 
 use std::path::Path;
 
-use sp_model::carried::Carried;
+use sp_model::carried::{Carried, CarriedSong, LeftBehind, MOST_CARRIED_SONGS};
+use sp_model::{NoWords, Reason};
 
+use super::library_folder::{add, entries, files_in, is_folder, is_kind, may_be_library, no_words, unknown};
 use super::marked_song::{head_of, read_whole};
-use super::{Refused, Why, file_name, has_extension, title_from_name, unreadable};
+use super::{Refused, Why, file_name, has_extension, openlyrics, title_from_name, unreadable};
 
 /// How much of a file is read to tell what it is.
 const FIRST_READ: u64 = 64 * 1024;
 /// The largest file read: one may have its pictures in it.
 const LARGEST: u64 = 64 * 1024 * 1024;
 
-/// True for a `.show` file of JSON, whatever is in it (so one in a form not known is said, not
-/// passed over), and for a `.json` file that begins as such a song.
+/// True for a `.show` file of JSON, for a `.json` file that begins as such a song, and for a folder
+/// that has `.show` files and no others.
 pub fn is_one(path: &Path) -> bool {
+    if is_folder(path) {
+        let mut shows = entries(path).filter(|entry| is_kind(entry, false)).map(|entry| entry.path()).peekable();
+        return may_be_library(path) && shows.peek().is_some() && shows.all(|file| has_extension(&file, "show"));
+    }
     let is_show = has_extension(path, "show");
     if !is_show && !has_extension(path, "json") {
         return false;
@@ -29,19 +35,57 @@ pub fn is_one(path: &Path) -> bool {
     })
 }
 
-/// The song in the file, handed to `each`, unless `until` says to stop.
+/// The song in the file, or each song in the folder, handed to `each` as it is read, until `until`
+/// says to stop.
 pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Carried)) -> Result<(), Refused> {
+    if is_folder(path) {
+        read_folder(path, until, each);
+        return Ok(());
+    }
     let name = file_name(path);
-    let refused = |why: Why| Refused { said: unreadable(&name, &why.words()), why };
-    let Some(bytes) = read_whole(path, LARGEST, until).map_err(refused)? else { return Ok(()) };
-    let text = sp_model::decode_text(&bytes);
-    drop(bytes);
-    let song = sp_model::read_json_show(&text, &name, &title_from_name(path))
-        .map_err(|reason| refused(Why::Reader(reason)))?;
-    if !until() {
+    let song = song_at(path, &name, until).map_err(|why| Refused { said: unreadable(&name, &why.words()), why })?;
+    if let Some(song) = song
+        && !until()
+    {
         each(Carried::Song(Box::new(song)));
     }
     Ok(())
+}
+
+fn read_folder(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Carried)) {
+    let mut left: Vec<LeftBehind> = Vec::new();
+    for file in files_in(path, MOST_CARRIED_SONGS, until, &mut left) {
+        if until() {
+            return;
+        }
+        let song = if !has_extension(&file.path, "show") {
+            add(&mut left, unknown(&file.path));
+            continue;
+        } else if file.cloud {
+            no_words(&file, NoWords::Missing)
+        } else {
+            match song_at(&file.path, &file.key, until) {
+                Ok(Some(song)) => song,
+                Ok(None) => return,
+                Err(Why::Reader(Reason::DocumentTooLarge)) => no_words(&file, NoWords::TooLong),
+                Err(Why::Reader(_)) => no_words(&file, NoWords::Damaged),
+                Err(_) => no_words(&file, NoWords::Missing),
+            }
+        };
+        each(Carried::Song(Box::new(song)));
+    }
+    if !until() {
+        left.into_iter().for_each(|kind| each(Carried::Left(kind)));
+    }
+}
+
+/// The song in the file; `None` once `until` says to stop.
+fn song_at(path: &Path, key: &str, until: &dyn Fn() -> bool) -> Result<Option<CarriedSong>, Why> {
+    let Some(bytes) = read_whole(path, LARGEST, until)? else { return Ok(None) };
+    let text = sp_model::decode_text(&bytes);
+    drop(bytes);
+    let song = sp_model::read_json_show(&text, key, &title_from_name(path), &openlyrics::part_name);
+    song.map(Some).map_err(Why::Reader)
 }
 
 #[cfg(test)]
@@ -49,46 +93,64 @@ mod tests {
     use super::*;
     use crate::find_songs::tests::Tree;
     use crate::i18n::{Language, with_language};
-    use sp_model::Reason;
 
     const SONG: &str = r#"{ "settings": { "activeLayout": "one" }, "timestamps": {},
         "slides": { "a": { "group": "Verse", "items": [{ "lines": [{ "text": [{ "value": "Boats at rest" }] }] }] } },
         "layouts": { "one": { "name": "Default", "slides": [{ "id": "a" }] } } }"#;
 
-    fn read(path: &Path) -> Result<Vec<Carried>, Refused> {
+    fn read(path: &Path) -> Vec<Carried> {
         let mut all = Vec::new();
-        with_language(Language::English, || read_each(path, &|| false, &mut |thing| all.push(thing)))?;
-        Ok(all)
+        with_language(Language::English, || read_each(path, &|| false, &mut |thing| all.push(thing))).unwrap();
+        all
+    }
+
+    /// Each song's key, its title and why it has no words.
+    fn songs(all: &[Carried]) -> Vec<(&str, &str, Option<NoWords>)> {
+        all.iter()
+            .filter_map(|thing| match thing {
+                Carried::Song(song) => {
+                    Some((song.key.as_str(), song.title.as_str(), song.song.as_ref().err().copied()))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]
     fn a_song_is_told_by_its_ending_and_what_it_holds() {
         let tree = Tree::new("json-show");
-        for name in ["Harbour.show", "Harbour.JSON"] {
-            let path = tree.write(name, SONG.as_bytes());
+        for (name, text, key) in [
+            ("Harbour.show", SONG.to_owned(), "Harbour.show"),
+            ("Harbour.JSON", SONG.to_owned(), "Harbour.JSON"),
+            ("Saved.show", format!("[\"abc\", {SONG}]"), "abc"),
+        ] {
+            let path = tree.write(name, text.as_bytes());
             assert!(is_one(&path), "{name}");
-            let all = read(&path).unwrap();
+            let all = read(&path);
+            assert_eq!(songs(&all), [(key, name.split('.').next().unwrap(), None)]);
             let [Carried::Song(song)] = all.as_slice() else { panic!("{all:?}") };
-            assert_eq!((song.key.as_str(), song.title.as_str()), (name, "Harbour"));
-            assert_eq!(song.song.as_ref().unwrap().groups.len(), 1);
-            assert_eq!(std::fs::read(&path).unwrap(), SONG.as_bytes(), "only read");
+            assert_eq!(song.song.as_ref().unwrap().groups[0].name, "Verse");
+            assert_eq!(std::fs::read(&path).unwrap(), text.as_bytes(), "only read");
         }
         for (name, text) in [("Harbour.txt", SONG), ("Other.json", "{ \"slides\": {} }"), ("Other.show", "PK")] {
             assert!(!is_one(&tree.write(name, text.as_bytes())), "{name}");
         }
         assert!(!is_one(&tree.0) && !is_one(&tree.0.join("gone.show")));
+        let mut given = 0;
+        read_each(&tree.0.join("Harbour.show"), &|| true, &mut |_| given += 1).unwrap();
+        assert_eq!(given, 0, "stopped");
     }
 
     #[test]
-    fn a_file_in_another_form_is_offered_and_says_so() {
-        let tree = Tree::new("json-show-form");
-        let path = tree.write("Harbour.show", format!("[\"id\", {SONG}]").as_bytes());
-        assert!(is_one(&path));
-        let refused = read(&path).unwrap_err();
-        assert_eq!(refused.why, Why::Reader(Reason::UnknownForm));
-        assert_eq!(refused.said, "Harbour.show could not be read (it is saved in a form SoftPresenter doesn't know).");
-        let mut given = 0;
-        read_each(&tree.write("Harbour.show", SONG.as_bytes()), &|| true, &mut |_| given += 1).unwrap();
-        assert_eq!(given, 0, "stopped");
+    fn a_folder_of_songs_is_one_library() {
+        let tree = Tree::new("json-show-folder");
+        tree.write("Shows/Cut.show", b"[\"cut\", {");
+        tree.write("Shows/Harbour.show", format!("[\"abc\", {SONG}]").as_bytes());
+        let folder = tree.0.join("Shows");
+        assert!(is_one(&folder) && !is_one(&tree.0));
+        assert_eq!(songs(&read(&folder)), [("Cut.show", "Cut", Some(NoWords::Damaged)), ("abc", "Harbour", None)]);
+        // With files of other kinds in it, it is a folder of all kinds of things.
+        tree.write("Shows/Notes.txt", b"Buy lamps");
+        assert!(!is_one(&folder));
     }
 }

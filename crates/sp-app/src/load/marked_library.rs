@@ -9,26 +9,31 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use sp_model::carried::{
-    Carried, CarriedPlaylist, CarriedSong, LeftBehind, LeftKind, MOST_CARRIED_PLAYLISTS, MOST_CARRIED_SONGS,
+    Carried, CarriedPlaylist, CarriedSong, LeftBehind, MOST_CARRIED_PLAYLISTS, MOST_CARRIED_SONGS,
 };
 use sp_model::{NoWords, Reason};
 
+use super::library_folder::{add, entries, files_in, is_folder, is_kind, may_be_library, no_words, unknown};
 use super::marked_song::{self, LARGEST, read_whole, song_at, title_of};
 use super::{Refused, Why, file_name, unreadable};
 use crate::find_songs::marks;
 
 const SONGS: &str = "Songs";
 const SETS: &str = "Sets";
-/// How many folders deep songs and sets are looked for, and the most files and folders looked at.
-const DEEPEST: usize = 8;
-const MOST_LOOKED_AT: usize = 100_000;
 /// How many files, and folders in `Songs`, are looked into to tell what a folder is.
 const FIRST: usize = 20;
 
-/// True for a folder with a `Songs` folder that has such a song among its first files, or those
-/// of the folders in it; and for such a `Songs` folder by itself.
+/// True for a `Songs` folder that has such a song among its first files, or those of the folders in
+/// it; and for the folder that has it, when `Sets` is there too. (Without it, a folder of all kinds
+/// of things that has one named `Songs` would count as one library.)
 pub fn is_one(path: &Path) -> bool {
+    if !may_be_library(path) {
+        return false;
+    }
     let Some(songs) = songs_of(path) else { return false };
+    if songs != path && !is_folder(&path.join(SETS)) {
+        return false;
+    }
     let mut folders = vec![songs];
     folders.extend(entries(&folders[0]).filter(|entry| is_kind(entry, true)).take(FIRST).map(|entry| entry.path()));
     let mut files = folders.iter().flat_map(|folder| entries(folder)).filter(|entry| is_kind(entry, false)).take(FIRST);
@@ -39,7 +44,7 @@ pub fn is_one(path: &Path) -> bool {
 /// what stays behind, until `until` says to stop.
 pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Carried)) -> Result<(), Refused> {
     let refused = |why: Why| Refused { said: unreadable(&file_name(path), &why.words()), why };
-    let songs = songs_of(path).ok_or_else(|| refused(Why::Reader(Reason::UnknownForm)))?;
+    let songs = songs_of(path).ok_or_else(|| refused(Why::Reader(Reason::DocumentDamaged)))?;
     std::fs::read_dir(&songs).map_err(|error| refused(Why::System(error.to_string())))?;
     let mut left: Vec<LeftBehind> = Vec::new();
     // Each song by the name of its file, which is how a set names it; `None` for a name that
@@ -106,126 +111,13 @@ fn songs_of(path: &Path) -> Option<PathBuf> {
     is_it.then(|| path.to_owned())
 }
 
-/// A folder that is no link to one.
-fn is_folder(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
-}
-
-/// What a folder holds, but for hidden files; nothing for one that can't be looked in.
-fn entries(folder: &Path) -> impl Iterator<Item = std::fs::DirEntry> + use<> {
-    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    entries.filter(|entry| !entry.file_name().to_string_lossy().starts_with('.') && !marks(entry).hidden)
-}
-
-/// A folder, or a file; never a link.
-fn is_kind(entry: &std::fs::DirEntry, folder: bool) -> bool {
-    entry.file_type().is_ok_and(|kind| if folder { kind.is_dir() } else { kind.is_file() })
-}
-
-/// A file of the library.
-struct File {
-    path: PathBuf,
-    /// Its place in the folder looked through, with `/` between its parts on every system.
-    key: String,
-    /// The folders it is in there, the outermost first.
-    folders: Vec<String>,
-    /// It is only in the cloud.
-    cloud: bool,
-}
-
-/// The files in a folder and the folders in it, each folder's by name, and at most `most` of
-/// them; those past that, and folders too deep or not to be looked in, are counted in `left`.
-fn files_in(root: &Path, most: usize, until: &dyn Fn() -> bool, left: &mut Vec<LeftBehind>) -> Vec<File> {
-    let mut files = Vec::new();
-    let mut looked_at = 0;
-    let mut cut = 0;
-    let mut folders: Vec<(PathBuf, Vec<String>)> = vec![(root.to_owned(), Vec::new())];
-    while let Some((folder, inside)) = folders.pop() {
-        if until() {
-            break;
-        }
-        if std::fs::read_dir(&folder).is_err() {
-            add(left, unknown(&folder));
-            continue;
-        }
-        let mut found: Vec<std::fs::DirEntry> = entries(&folder).take(MOST_LOOKED_AT - looked_at + 1).collect();
-        if found.len() > MOST_LOOKED_AT - looked_at {
-            found.pop();
-            cut += 1;
-        }
-        looked_at += found.len();
-        found.sort_by_key(std::fs::DirEntry::file_name);
-        let mut deeper = Vec::new();
-        for entry in found {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if is_kind(&entry, true) {
-                if inside.len() >= DEEPEST {
-                    cut += 1;
-                } else {
-                    deeper.push((entry.path(), [inside.as_slice(), &[name]].concat()));
-                }
-            } else if !is_kind(&entry, false) {
-                add(left, unknown(&entry.path()));
-            } else if files.len() >= most {
-                cut += 1;
-            } else {
-                files.push(File {
-                    path: entry.path(),
-                    key: [inside.as_slice(), &[name]].concat().join("/"),
-                    folders: inside.clone(),
-                    cloud: marks(&entry).cloud,
-                });
-            }
-        }
-        folders.extend(deeper.into_iter().rev());
-    }
-    if cut > 0 {
-        add(left, LeftBehind { kind: LeftKind::Cut, count: cut, names: Vec::new() });
-    }
-    files
-}
-
-/// A song whose file can't be read, by its file's name.
-fn no_words(file: &File, why: NoWords) -> CarriedSong {
-    CarriedSong {
-        key: file.key.clone(),
-        library: None,
-        title: title_of(&file.path),
-        song: Err(why),
-        behind: Vec::new(),
-        boxes: Vec::new(),
-        wordless: Vec::new(),
-        left: Vec::new(),
-    }
-}
-
-/// A file or folder that isn't read, by its name.
-fn unknown(path: &Path) -> LeftBehind {
-    LeftBehind { kind: LeftKind::Unknown, count: 1, names: vec![file_name(path)] }
-}
-
-/// Adds to the count of a kind, with the first few names.
-fn add(all: &mut Vec<LeftBehind>, more: LeftBehind) {
-    const NAMES: usize = 5;
-    let Some(kind) = all.iter_mut().find(|kind| kind.kind == more.kind) else {
-        all.push(more);
-        return;
-    };
-    kind.count += more.count;
-    for name in more.names {
-        if kind.names.len() < NAMES && !kind.names.contains(&name) {
-            kind.names.push(name);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
 
     use super::*;
     use crate::find_songs::tests::Tree;
-    use sp_model::carried::CarriedItem;
+    use sp_model::carried::{CarriedItem, LeftKind};
 
     fn song(title: &str) -> Vec<u8> {
         format!("<song><title>{title}</title><lyrics>[V1]\n Words of {title}\n</lyrics></song>").into_bytes()
@@ -311,7 +203,7 @@ mod tests {
         tree.write("Songs/Notes", b"Buy lamps");
         assert!(!is_one(&tree.0) && !is_one(&tree.0.join("gone")));
         let refused = read_each(&tree.0.join("gone"), &|| false, &mut |_| {}).unwrap_err();
-        assert_eq!(refused.why, Why::Reader(Reason::UnknownForm));
+        assert_eq!(refused.why, Why::Reader(Reason::DocumentDamaged));
     }
 
     #[cfg(unix)]
