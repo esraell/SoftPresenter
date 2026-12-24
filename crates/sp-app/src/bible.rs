@@ -2711,7 +2711,8 @@ mod tests {
             ("1 Samuel 20:41-42", (20, 41), (20, 43)),
             ("1 Samuel 20:41", (20, 41), (20, 41)),
             ("3 John 1:13-14", (1, 13), (1, 15)),
-            ("Psalm 87:1", (86, 1), (86, 2)),
+            ("Psalm 87:1", (86, 2), (86, 2)),
+            ("Revelation 20:7-9", (20, 7), (20, 9)),
             // Two English verses that are one: it is the end, and there is no verse after it.
             ("Acts 19:40-41", (19, 40), (19, 40)),
             ("2 Corinthians 13:12-14", (13, 12), (13, 13)),
@@ -2928,6 +2929,22 @@ mod tests {
         let shown = slides("1 Samuel 20:42", &english, true).remove(0);
         assert_eq!((count(&shown[1], "иди с миром"), count(&shown[1], "И встал Давид")), (1, 1), "{shown:?}");
         assert!(shown[2].ends_with("20:42-43"), "{shown:?}");
+        // Verses divided elsewhere: every word once, beside the verse that has most of it.
+        let shown = slides("Revelation 20:7-9", &english, true);
+        for (slide, piece) in shown.iter().zip(["Гога и Магога", "Гога и Магога", "окружили стан святых"])
+        {
+            assert_eq!(count(&slide[1], piece), 1, "{slide:?}");
+        }
+        for (typed, first, pieces) in [
+            ("Revelation 20:7-9", &english, ["Гога и Магога", "окружили стан", "ниспал огонь"]),
+            ("Откровение 20:7-9", &russian, ["Gog and Magog", "compassed the camp", "fire came down"]),
+            ("Esther 1:6-8", &english, ["Белые, бумажные", "серебряные ложа", "в золотых сосудах"]),
+            ("Есфирь 1:6-8", &russian, ["white, green, and blue", "vessels of gold", "none did compel"]),
+            ("Psalm 87:1-2", &english, ["Основание его", "врата Сиона", "более всех селений"]),
+        ] {
+            let shown = slides(typed, first, false).remove(0);
+            assert_eq!(pieces.map(|piece| count(&shown[1], piece)), [1; 3], "{shown:?}");
+        }
         // The end of a chapter that ends another there: its words, and the chapter's reference.
         let shown = slides("Romans 16", &english, false).remove(0);
         assert_eq!(count(&shown[1], "Могущему же утвердить вас"), 1, "{shown:?}");

@@ -93,13 +93,16 @@ fn english_verses_land_on_different_russian_verses() {
         shared,
         [
             "LEV 14:55 and LEV 14:56 -> LEV 14:55",
+            "EST 1:7 and EST 1:8 -> EST 1:8",
             "PSA 13:5 and PSA 13:6 -> PSA 12:6",
+            "PSA 87:1 and PSA 87:2 -> PSA 86:2",
             "PSA 90:5 and PSA 90:6 -> PSA 89:6",
             "SOL 1:1 and SOL 1:2 -> SOL 1:1",
             "ISA 3:19 and ISA 3:20 -> ISA 3:19",
             "ACT 19:40 and ACT 19:41 -> ACT 19:40",
             "2CO 11:32 and 2CO 11:33 -> 2CO 11:32",
             "2CO 13:12 and 2CO 13:13 -> 2CO 13:12",
+            "REV 20:7 and REV 20:8 -> REV 20:7",
         ]
     );
 }
