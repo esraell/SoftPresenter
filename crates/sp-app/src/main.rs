@@ -9604,6 +9604,13 @@ impl App {
             }
             // What is the matter with a video that is there, its check says.
             let video = self.show.media().iter().find(|item| item.id == *id && !gone && media::is_video(&item.path));
+            // One known to play goes up without its still: whoever asked for it isn't told that it can't.
+            let plays = |item: &MediaItem| {
+                self.running.as_ref().is_some_and(|running| running.home_state.videos_that_play.contains(&item.path))
+            };
+            if video.is_some_and(plays) {
+                continue;
+            }
             let problem = &video.map_or_else(|| problem.clone(), |item| media_check::still_checked(&item.name));
             // (One the bin had that there was no memory for just then is still being read, for a reply.)
             if self.added_by_hand.contains(id) || self.bin_pictures.short(*id).is_none() {

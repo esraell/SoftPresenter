@@ -15733,6 +15733,59 @@ fn a_video_known_to_play_stays_up_when_its_still_is_refused_before_its_first_pic
     copy.quit().assert_clean(&run);
 }
 
+/// A video just added and asked for while its still is being read goes up though that still is then refused,
+/// as its check has said that it plays: asked for by itself, whose reply says so, and as a media playlist's
+/// only one, which goes on. (Nothing came up and nothing was said, and the playlist stopped.)
+#[test]
+fn a_video_known_to_play_goes_up_when_the_still_it_was_asked_for_during_is_refused() {
+    let name = "a_video_known_to_play_goes_up_when_the_still_it_was_asked_for_during_is_refused";
+    let Some(run) = Run::new(name) else { return };
+    // Testing aids: the bin's readers take 12 s for a still (no longer than a reply waits), and no player
+    // comes to open the videos, whose files are spoilt by then.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_SLOW_PICTURES", "12000:Slow"),
+        ("SOFTPRESENTER_VIDEO_OPEN_SLOW", "600000@Slow"),
+        ("SOFTPRESENTER_VIDEO_WAIT", "300000"),
+    ]);
+    copy.ok(&["media-playlist", "new", "Alone"]);
+    let cases: [(&str, &[&str]); 2] =
+        [("Slow 1.mkv", &["media", "show", "Slow 1.mkv"]), ("Slow 2.mkv", &["media-playlist", "play", "Alone"])];
+    for (file, ask) in cases {
+        let Some(video) = video_of_length(&run, name, file, 5) else { return };
+        let from = run.log().len();
+        copy.ok(&["media", "add", &video.to_string_lossy()]);
+        let in_playlist = ask[0] == "media-playlist";
+        if in_playlist {
+            copy.ok(&["media-playlist", "add", file, "to", "Alone"]);
+        }
+        wait_for_log(&run, from, &format!("{file} plays"), Duration::from_secs(12));
+        std::thread::scope(|scope| {
+            let asked = scope.spawn(|| run.sp(ask));
+            copy.wait_for("it asked for", Duration::from_secs(10), |status| status["media_coming"] == file);
+            // Its still can't be read, and its file looks as it did to its check.
+            let meta = std::fs::metadata(&video).expect("the video");
+            let length = usize::try_from(meta.len()).expect("its length");
+            std::fs::write(&video, vec![0u8; length]).expect("junk");
+            let spoilt = std::fs::File::options().write(true).open(&video).expect("the file");
+            spoilt.set_modified(meta.modified().expect("its date")).expect("its date put back");
+            drop(spoilt);
+            wait_for_log(&run, from, "the still of a video that plays couldn't be read", Duration::from_secs(60));
+            copy.wait_for("the video", Duration::from_secs(5), |status| status["media"] == file);
+            let said = asked.join().expect("a reply");
+            assert!(said.ok, "{file}: {}{}", said.text, run.context());
+        });
+        // (A media playlist is looked at every half second.)
+        std::thread::sleep(Duration::from_millis(1500));
+        let status = copy.status();
+        assert_eq!(status["media"], file, "it stays up{}", run.context());
+        assert!(status["media_coming"].is_null(), "{status}");
+        assert_eq!(status["media_playlist"].is_null(), !in_playlist, "{status}{}", run.context());
+        // (While a video is up, the check of one just added waits.)
+        copy.ok(&["clear", "media"]);
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// A video goes up while its still is being read. Its file turns out to be missing before its first picture
 /// came, so it is taken off, and a picture asked for since still comes.
 #[test]
