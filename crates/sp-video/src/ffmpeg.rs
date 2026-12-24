@@ -26,6 +26,7 @@ use crate::behind::{Behind, Light, Verdict};
 use crate::{Begin, Chroma, Colours, Frame, Lending, Matrix, Planes};
 
 mod linux_decoder;
+pub(crate) mod measuring;
 pub use linux_decoder::{DrawingGpu, set_drawing_gpu};
 
 /// The largest picture asked of FFmpeg: the screens are 1080p.

@@ -1832,7 +1832,6 @@ impl crate::App {
     /// Whether anything is on the screens ([`crate::on_screen`]: a slide, media, an announcement,
     /// a prop, a message, the stage message, a web page). Nothing that restarts SoftPresenter
     /// happens then, and the daily check waits.
-    #[allow(dead_code)] // Kept for a development build's updater: everything here reads the kinds.
     pub(crate) fn screens_in_use(&self) -> bool {
         !self.on_screen().is_empty()
     }

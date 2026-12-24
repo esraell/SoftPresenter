@@ -4346,7 +4346,236 @@ fn a_video_the_computer_falls_behind_on_is_said_once() {
         assert_eq!(notices.matches("keep up with").count(), told, "{notices}{}", run.context());
         assert_eq!(run.log().matches("9.0 pictures shown a second, 30.0 expected").count(), told, "{}", run.context());
         assert!(!run.log().contains("no picture of"), "it gave pictures{}", run.context());
+        // Its tile says so too, at the next start as well, until it is shown and keeps up.
+        let marked = |copy: &Copy| copy.ok(&["media"]).text.contains("(May stutter)");
+        assert_eq!(marked(&copy), told == 1, "{}{}", copy.ok(&["media"]).text, run.context());
         copy.quit().assert_clean(&run);
+        if told == 1 {
+            let copy = run.start(&[("SOFTPRESENTER_VIDEO_BEHIND", "30")]);
+            wait_until(&run, "the mark kept", Duration::from_secs(20), || marked(&copy));
+            copy.ok(&["media", "show", "grey"]);
+            wait_until(&run, "the mark taken off", Duration::from_secs(40), || !marked(&copy));
+            copy.ok(&["clear", "media"]);
+            copy.quit().assert_clean(&run);
+        }
+    }
+}
+
+/// The notices' texts, newest first.
+fn notices_said(copy: &Copy) -> Vec<String> {
+    let reply = copy.ok(&["notices"]);
+    let all = reply.data.as_array().cloned().unwrap_or_default();
+    all.iter().filter_map(|notice| notice["text"].as_str().map(str::to_owned)).collect()
+}
+
+/// A small H.264 video that plays anywhere.
+fn small_video(run: &Run, what: &str, file: &str) -> Option<PathBuf> {
+    let video = run.file(file);
+    let bars = ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=4", "-pix_fmt", "yuv420p", "-c:v", "libx264"];
+    made_with_ffmpeg(what, &video, &bars).then_some(video)
+}
+
+/// A video that can't be played on this computer is told of as it is added, by name and with why,
+/// before anyone shows it. It stays in the bin, marked, its file is left alone, and it is never put on
+/// the screens. It isn't told of again at the next start. A good one is never told of.
+#[test]
+fn a_video_that_cant_play_is_told_of_as_it_is_added_and_stays_marked() {
+    let name = "a_video_that_cant_play_is_told_of_as_it_is_added_and_stays_marked";
+    let Some(run) = Run::new(name) else { return };
+    let Some(good) = small_video(&run, name, "Good.mp4") else { return };
+    let bad = run.file("Welcome loop.mp4");
+    std::fs::write(&bad, vec![7u8; 300_000]).expect("a file that is no video");
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &good.to_string_lossy(), &bad.to_string_lossy()]);
+    let told = |copy: &Copy| notices_said(copy).iter().filter(|text| text.contains("Welcome loop.mp4")).count();
+    wait_until(&run, "the notice", Duration::from_secs(15), || told(&copy) == 1);
+    let bin = copy.ok(&["media"]);
+    assert!(bin.text.contains("Welcome loop.mp4 (Can't play here)"), "marked: {}{}", bin.text, run.context());
+    copy.refused(&["media", "show", "welcome"], "it can't be played");
+    assert!(copy.status()["media"].is_null(), "nothing on the media layer{}", run.context());
+    assert!(bad.is_file(), "its file is left alone");
+    assert_eq!(told(&copy), 1, "{:?}{}", notices_said(&copy), run.context());
+    assert!(!notices_said(&copy).iter().any(|text| text.contains("Good.mp4")), "{:?}", notices_said(&copy));
+    copy.quit().assert_clean(&run);
+
+    let before = run.log().len();
+    let copy = run.start(&[]);
+    wait_until(&run, "it checked again", Duration::from_secs(20), || {
+        run.log()[before..].contains("can't be played here")
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(told(&copy), 0, "told of again: {:?}{}", notices_said(&copy), run.context());
+    assert!(copy.ok(&["media"]).text.contains("Welcome loop.mp4 (Can't play here)"), "still marked{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A picture added by hand that can't be read leaves the bin and is told of, as before there was a check
+/// of videos: that check says nothing of pictures.
+#[test]
+fn a_picture_that_cant_be_read_is_told_of_and_leaves_the_bin() {
+    let Some(run) = Run::new("a_picture_that_cant_be_read_is_told_of_and_leaves_the_bin") else { return };
+    let broken = run.file("Broken.png");
+    std::fs::write(&broken, [&b"\x89PNG\r\n\x1a\n"[..], &[7u8; 4096]].concat()).expect("a broken picture");
+    let copy = run.start(&[]);
+    let said = copy.sp(&["media", "add", &broken.to_string_lossy()]).text;
+    wait_until(&run, "it to be told", Duration::from_secs(15), || {
+        !copy.ok(&["media"]).text.contains("Broken.png")
+            && (said.contains("Broken.png") && !said.contains("Added")
+                || notices_said(&copy).iter().any(|text| text.contains("Broken.png")))
+    });
+    copy.quit().assert_clean(&run);
+}
+
+/// A video added while it is still being copied (its first half there) isn't told of as one that
+/// can't play, and shows its picture and plays once all of it has come.
+#[test]
+fn a_video_still_being_copied_is_not_told_of_and_plays_once_it_is_whole() {
+    let name = "a_video_still_being_copied_is_not_told_of_and_plays_once_it_is_whole";
+    let Some(run) = Run::new(name) else { return };
+    let Some(whole) = small_video(&run, name, "Whole.mp4") else { return };
+    let bytes = std::fs::read(&whole).expect("the video");
+    let copied = run.file("Copied.mp4");
+    std::fs::write(&copied, &bytes[..bytes.len() / 2]).expect("half of it");
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &copied.to_string_lossy()]);
+    std::thread::sleep(Duration::from_secs(2));
+    std::fs::write(&copied, &bytes).expect("all of it");
+    wait_for_log(&run, 0, "Copied.mp4 plays", Duration::from_secs(15));
+    assert!(!notices_said(&copy).iter().any(|text| text.contains("Copied")), "{:?}", notices_said(&copy));
+    wait_until(&run, "it to be shown", Duration::from_secs(10), || {
+        let _ = copy.sp(&["media", "show", "copied"]);
+        copy.status()["media"] == "Copied.mp4"
+    });
+    copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
+}
+
+/// A video this computer decodes too slowly has that on its tile, and no notice; it is measured only
+/// while nothing is on the screens. It can still be shown.
+#[test]
+fn a_video_too_slow_for_this_computer_is_marked_once_the_screens_are_free() {
+    let name = "a_video_too_slow_for_this_computer_is_marked_once_the_screens_are_free";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = small_video(&run, name, "Heavy.mp4") else { return };
+    // Testing aid: SOFTPRESENTER_DECODE_SPEED says how fast a file decodes.
+    let copy = run.start(&[("SOFTPRESENTER_DECODE_SPEED", "Heavy.mp4=0.7")]);
+    copy.ok(&["song", "new", "Alpha", "--words", "Alpha one\n\nAlpha two"]);
+    copy.ok(&["go", "Alpha", "1"]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    wait_for_log(&run, 0, "Heavy.mp4 plays", Duration::from_secs(15));
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!run.log().contains("Heavy.mp4 decodes"), "measured with a slide on the screens{}", run.context());
+    copy.ok(&["clear", "slide"]);
+    wait_for_log(&run, 0, "Heavy.mp4 decodes", Duration::from_secs(10));
+    // Half a minute goes by before it is measured the second time, to be sure of it.
+    wait_until(&run, "the mark", Duration::from_secs(50), || {
+        copy.ok(&["media"]).text.contains("Heavy.mp4 (May stutter)")
+    });
+    assert!(!notices_said(&copy).iter().any(|text| text.contains("Heavy.mp4")), "{:?}", notices_said(&copy));
+    copy.ok(&["media", "show", "heavy"]);
+    copy.wait_for("it on screen", Duration::from_secs(10), |status| status["media"] == "Heavy.mp4");
+    copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
+}
+
+/// A video that can't be played, put in a folder a media playlist follows, comes into the bin marked
+/// and is told of: it used to be left out with a line in the log alone.
+#[test]
+fn a_video_that_cant_play_in_a_followed_folder_is_told_of() {
+    let name = "a_video_that_cant_play_in_a_followed_folder_is_told_of";
+    let Some(run) = Run::new(name) else { return };
+    let folder = run.file("Loops");
+    std::fs::create_dir_all(&folder).expect("the folder");
+    write_png(&folder.join("Blue.png"), [30, 90, 200]);
+    let copy = run.start(&[]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "follow", "Loop", &folder.to_string_lossy()]);
+    std::fs::write(folder.join("Broken.mp4"), vec![7u8; 300_000]).expect("a file that is no video");
+    wait_until(&run, "the notice", Duration::from_secs(40), || {
+        notices_said(&copy).iter().any(|text| text.contains("Broken.mp4: it can't be played"))
+    });
+    copy.quit().assert_clean(&run);
+}
+
+/// A library of 500 videos, twenty of which can't be played, opens as fast as ever and says so once,
+/// with how many.
+#[test]
+fn a_library_of_500_videos_is_checked_quietly_and_told_of_in_one_notice() {
+    let name = "a_library_of_500_videos_is_checked_quietly_and_told_of_in_one_notice";
+    let Some(run) = Run::new(name) else { return };
+    let Some(good) = small_video(&run, name, "Good.mp4") else { return };
+    std::fs::create_dir_all(&run.data).expect("the copy's data folder");
+    let entries: Vec<Value> = (0..500)
+        .map(|n| {
+            let path = run.file(&format!("Video {n}.mp4"));
+            if n % 25 == 0 {
+                std::fs::write(&path, vec![7u8; 10_000]).expect("a file that is no video");
+            } else {
+                std::fs::copy(&good, &path).expect("a video");
+            }
+            serde_json::json!({ "path": path })
+        })
+        .collect();
+    let list = serde_json::json!({ "entries": entries, "playlists": [] });
+    std::fs::write(run.data.join("media.json"), list.to_string()).expect("the media bin's file");
+    let began = Instant::now();
+    let copy = run.start(&[]);
+    println!("{name}: the copy answered {:?} after its start", began.elapsed());
+    let mut slowest = Duration::ZERO;
+    wait_until(&run, "the notice", Duration::from_secs(400), || {
+        let asked = Instant::now();
+        let said = notices_said(&copy);
+        slowest = slowest.max(asked.elapsed());
+        said.iter().any(|text| text.starts_with("20 videos can't be played on this computer."))
+    });
+    println!("{name}: told {:?} after the start; the slowest answer meanwhile took {slowest:?}", began.elapsed());
+    let about: Vec<String> = notices_said(&copy).into_iter().filter(|text| text.contains("video")).collect();
+    assert_eq!(about.len(), 1, "one notice for them all: {about:?}{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// Next takes no longer while a 4K video just added is checked, and quitting in the middle of a
+/// check is clean and leaves no FFmpeg behind.
+#[test]
+fn a_4k_video_being_checked_holds_up_neither_next_nor_quitting() {
+    let name = "a_4k_video_being_checked_holds_up_neither_next_nor_quitting";
+    let Some(run) = Run::new(name) else { return };
+    let video = run.file("Four K.mkv");
+    let noise = ["-f", "lavfi", "-i", "testsrc2=s=3840x2160:r=60:d=12", "-vf", "noise=alls=30:allf=t"];
+    let coded = ["-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "60M"];
+    if !made_with_ffmpeg(name, &video, &[&noise[..], &coded].concat()) {
+        return;
+    }
+    let copy = run.start(&[]);
+    let words: Vec<String> = (1..=60).map(|n| format!("Slide {n}")).collect();
+    copy.ok(&["song", "new", "Alpha", "--words", &words.join("\n\n")]);
+    copy.ok(&["go", "Alpha", "1"]);
+    let next = |times: usize| -> Vec<Duration> {
+        (0..times)
+            .map(|_| {
+                let asked = Instant::now();
+                copy.ok(&["next"]);
+                asked.elapsed()
+            })
+            .collect()
+    };
+    let _ = next(5);
+    let before = next(20);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    let during = next(20);
+    let (calm, checked) = (median(&before), median(&during));
+    println!("{name}: Next took {calm:?} before (median of 20), {checked:?} as the file was checked; {during:?}");
+    assert!(checked < calm * 2 + Duration::from_millis(30), "Next took {checked:?}, {calm:?} before{}", run.context());
+    // The screens free, it is measured: the app is quit in the middle of that.
+    copy.ok(&["clear", "slide"]);
+    std::thread::sleep(Duration::from_millis(700));
+    let asked = Instant::now();
+    copy.quit().assert_clean(&run);
+    println!("{name}: it quit in {:?}", asked.elapsed());
+    #[cfg(unix)]
+    {
+        let left = Command::new("/usr/bin/pgrep").args(["-f", &video.to_string_lossy()]).output().expect("pgrep");
+        assert!(left.stdout.is_empty(), "an FFmpeg was left: {}", String::from_utf8_lossy(&left.stdout));
     }
 }
 

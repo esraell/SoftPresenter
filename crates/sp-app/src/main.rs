@@ -68,6 +68,7 @@ mod macros;
 mod make_cli;
 mod mcp;
 mod media;
+mod media_check;
 mod media_readout;
 mod media_row;
 mod menubar;
@@ -3802,7 +3803,7 @@ fn media_refusal(state: &HomeState, item: &MediaItem) -> Option<String> {
     if state.ndi.keeps_show_of(item) {
         return None;
     }
-    let unavailable = state.media_unavailable.get(&item.id).map(|why| why.refusal(&item.name));
+    let unavailable = state.media_refusal(item);
     unavailable.or_else(|| state.ndi.media_reason(item).map(str::to_owned))
 }
 
@@ -3978,6 +3979,8 @@ struct App {
     /// When the bin's small copies started being read at the start, and how many there are,
     /// until they all have been (for the log).
     bin_started: Option<(Instant, usize)>,
+    /// Whether the library's videos can be played on this computer, looked at as they come in.
+    media_check: media_check::Checks,
     /// Pictures and videos named on the command line, put in the media bin once the start has
     /// opened the window (`fill_media_bin`).
     media_named: Vec<PathBuf>,
@@ -4533,6 +4536,7 @@ impl App {
         }
         reports::gpu_chosen(&chosen);
         reports::drawing::adapters_listed(&context.listed);
+        self.media_check.graphics.clone_from(&chosen.name);
         // On Linux, FFmpeg decodes videos with the decoder of the graphics that draw, where it pays
         // (`sp_video::set_drawing_gpu`): the log says which, and for which videos.
         let drawing = sp_video::DrawingGpu {
@@ -5190,7 +5194,14 @@ impl App {
     /// kept up to date; none when every item can be).
     fn say_unavailable_media(&mut self) {
         let Some(running) = self.running.as_mut() else { return };
-        let told = media::unavailable_told(running.home_state.media_unavailable.len());
+        // A video that is there and can't be read is told of by its check (`media_check`), by name
+        // and with why.
+        let state = &running.home_state;
+        let count = self.show.media().iter().filter(|item| match state.media_unavailable.get(&item.id) {
+            Some(media::Unavailable::Unreadable) => !media::is_video(&item.path),
+            why => why.is_some(),
+        });
+        let told = media::unavailable_told(count.count());
         if told == self.unavailable_said {
             return;
         }
@@ -7088,6 +7099,7 @@ impl App {
     /// Tells the operator, once for each file while the app runs, that this computer doesn't keep up
     /// with a video on the screens.
     fn say_video_behind(&mut self, path: &std::path::Path, (shown, fps): (f64, f64), easier: sp_video::Easier) {
+        self.media_check.played(path, true);
         if !self.videos_behind.insert(path.to_owned()) {
             return;
         }
@@ -7138,6 +7150,9 @@ impl App {
             applog::event("video", &note);
         }
         let behind = player.take_behind().map(|pace| (player.path().to_owned(), pace, player.easier_copy()));
+        if player.take_kept_up() {
+            self.media_check.played(player.path(), false);
+        }
         let handed = player.take_handed_over();
         let id = *id;
         if let Some((path, pace, easier)) = behind {
@@ -9213,12 +9228,28 @@ impl App {
             if let Some((id, (path, changed))) = from_folder {
                 // (The reader logged why it was refused.)
                 if matches!(arrived, Arrived::Refused(..)) {
-                    self.bin_pictures.forget(id);
-                    self.folder_notes.refused.insert(path, changed);
+                    // A video that is there goes in all the same, marked, so that whoever put it
+                    // in the folder is told why it can't be shown (`media_check`).
+                    let there = matches!(arrived, Arrived::Refused(_, _, false));
+                    if there && media::is_video(&path) && self.add_from_folder(id, path.clone(), changed) {
+                        added = true;
+                        if let Some(running) = self.running.as_mut() {
+                            running.home_state.media_unavailable.insert(id, media::Unavailable::Unreadable);
+                        }
+                    } else {
+                        self.bin_pictures.forget(id);
+                        self.folder_notes.refused.insert(path, changed);
+                    }
                 } else {
                     added |= self.add_from_folder(id, path, changed);
                 }
                 continue;
+            }
+            // Its file was read anew, so it may be another than the one that was checked.
+            if let Arrived::Small(id) | Arrived::Refused(id, ..) = &arrived
+                && let Some(item) = self.show.media().iter().find(|item| item.id == *id)
+            {
+                self.media_check.again(&item.path);
             }
             match arrived {
                 Arrived::Full(id) => {
@@ -9250,9 +9281,13 @@ impl App {
                     let Some(index) = self.show.media().iter().position(|item| item.id == id) else { continue };
                     // A media playlist that was to start with it starts with the next instead.
                     let playing = self.media_cycle.as_ref().filter(|cycle| cycle.shown == index).map(|c| c.playlist);
-                    // A video added by hand this run whose picture can't be read says so as it
-                    // leaves the bin: such a file was never let in.
-                    if self.added_by_hand.remove(&id) {
+                    // One added by hand this run that isn't there to read says so as it leaves the
+                    // bin, as does a picture that can't be read. A video that is there stays, marked:
+                    // another computer may play it, and its check tells why this one can't
+                    // (`media_check`).
+                    let by_hand = self.added_by_hand.remove(&id);
+                    let checked = self.show.media().get(index).is_some_and(|item| media::is_video(&item.path));
+                    if by_hand && (gone || !never_read || !checked) {
                         if never_read {
                             if let Some(running) = self.running.as_mut() {
                                 running.home_state.notices.trouble(problem.clone());
@@ -10607,8 +10642,9 @@ impl App {
     /// a few frames after the start, in a quiet run as in a capture: `new` (information only),
     /// `trouble`, `warn` (a warning), `update` (a version ready), `ask` (the song shown changed
     /// outside SoftPresenter), `list` (all of them, with the list open), `open` (the list open, with
-    /// only what the run itself brings), `refuse` (a key refused,
-    /// again every two seconds so a picture finds its cue). Nothing else is changed: no file is
+    /// only what the run itself brings), `refuse` (a key refused, again every two seconds so a
+    /// picture finds its cue), `video`, `videos` or `videos-many` (what the check of videos tells,
+    /// [`media_check::made_up`]). Nothing else is changed: no file is
     /// read or written for it.
     fn notices_testing_aid(&mut self) {
         static LAST_REFUSAL: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
@@ -10628,7 +10664,12 @@ impl App {
             return;
         }
         let selected = self.show.selected();
+        let videos = self.show.media().iter().filter(|item| media::is_video(&item.path)).map(|item| item.path.clone());
+        let videos: Vec<PathBuf> = videos.collect();
         let Some(running) = self.running.as_mut() else { return };
+        if matches!(look.as_str(), "video" | "videos" | "videos-many") {
+            media_check::made_up(&look, videos, &mut running.home_state);
+        }
         let notices = &mut running.home_state.notices;
         if matches!(look.as_str(), "new" | "list") {
             notices.info("\u{201c}Harbour Lights\u{201d} added to Wednesday Evening");
@@ -10645,7 +10686,7 @@ impl App {
         if matches!(look.as_str(), "update" | "list") {
             notices.update("Version 0.9.1 is ready.");
         }
-        if matches!(look.as_str(), "list" | "open") {
+        if matches!(look.as_str(), "list" | "open" | "videos" | "videos-many") {
             egui::Popup::open_id(&running.egui_ctx, notices::list_id());
         }
         running.home_window.request_redraw();
@@ -11557,14 +11598,19 @@ impl App {
             if let Some(have) = self.show.media().iter().find(|item| item.path == path) {
                 return Some(have.id);
             }
-            let (picture, whole) = media::load_small(&path).ok()?;
+            // A video's picture is read by the bin's readers, as for one added by hand: one that
+            // can't be played here comes in all the same, marked, and is told of.
+            let small = if media::is_video(&path) { None } else { Some(media::load_small(&path).ok()?) };
             let mut name = entry.name.clone();
             name.retain(|c| !c.is_control());
             let mut item = MediaItem::new(name, path);
             item.fit = entry.fit;
             item.looping = entry.looping;
             let new = item.id;
-            self.bin_pictures.set_small(new, picture, whole);
+            match small {
+                Some((picture, whole)) => self.bin_pictures.set_small(new, picture, whole),
+                None => self.bin_pictures.read(new, &item.path),
+            }
             self.bin_pictures.read_length(new, &item.path);
             self.show.add_media(item);
             seen.added += 1;
@@ -12626,11 +12672,15 @@ impl App {
                 if let Some(have) = show.media().iter().find(|item| item.path == path) {
                     return Some(have.id);
                 }
-                let (picture, whole) = media::load_small(path).ok()?;
+                // As for a song pack's: a video that can't be played here comes in, marked.
+                let small = if media::is_video(path) { None } else { Some(media::load_small(path).ok()?) };
                 let mut item = MediaItem::new(staged.name.clone(), path.to_owned());
                 item.looping = staged.looping;
                 let id = item.id;
-                pictures.set_small(id, picture, whole);
+                match small {
+                    Some((picture, whole)) => pictures.set_small(id, picture, whole),
+                    None => pictures.read(id, path),
+                }
                 pictures.read_length(id, path);
                 show.add_media(item);
                 if staged.video {
@@ -17072,6 +17122,7 @@ impl App {
     fn begin_quit(&mut self) {
         applog::event("quit", "quitting: saving, then letting go of everything");
         stall::quitting();
+        self.media_check.quit();
         // Whether anything is on the screens as the quit begins, before they close: a newer
         // version goes in at quit only if not.
         self.updates_at_quit_begin();
@@ -18624,6 +18675,8 @@ impl ApplicationHandler<AppEvent> for App {
         let keep_awake_at = self.tick_keep_awake();
         // The media bin's missing files, looked for now and then until they are back.
         let missing_at = self.tick_missing_media();
+        // Videos new to the library, looked at whether they can be played here.
+        let checked_at = self.tick_media_check();
         // Songs and themes changed outside the app, as they are found.
         let outside_at = self.tick_outside();
         // A Theme Editor left with the window not being drawn (minimised, covered), where the
@@ -18708,6 +18761,7 @@ impl ApplicationHandler<AppEvent> for App {
             (end_session_at, "a testing aid's log-off"),
             (keep_awake_at, "keeping the display awake"),
             (missing_at, "the media bin's missing files"),
+            (checked_at, "videos to check"),
             (outside_at, "changes made outside"),
         ];
         let soonest = wake.into_iter().filter_map(|(at, name)| at.map(|at| (at, name))).min_by_key(|(at, _)| *at);
@@ -19583,6 +19637,7 @@ fn main() -> ExitCode {
         backdrop_reader,
         backdrop_sent: None,
         bin_started: None,
+        media_check: media_check::Checks::default(),
         added_by_hand: std::collections::HashSet::new(),
         unsaved: Vec::new(),
         history: ShowHistory::default(),

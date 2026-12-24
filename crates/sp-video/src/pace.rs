@@ -111,6 +111,8 @@ struct KeepsUp {
     shown: u64,
     /// Looks in a row it had fallen behind at, and the pictures a second shown at the last.
     behind: u32,
+    /// Looks in a row it had kept up at.
+    well: u32,
     a_second: f64,
 }
 
@@ -127,6 +129,7 @@ impl KeepsUp {
         // None at all is another thing: no screen is on, or the video gives no picture.
         let behind = fps > 0.0 && self.shown > 0 && self.a_second < fps.min(SMOOTH) * ENOUGH;
         self.behind = if behind { self.behind + 1 } else { 0 };
+        self.well = if self.shown > 0 && fps > 0.0 && !behind { self.well + 1 } else { 0 };
         (self.played, self.shown) = (Duration::ZERO, 0);
     }
 }
@@ -292,6 +295,17 @@ impl Pace {
         Some((counts.keeps_up.a_second, counts.minute.fps))
     }
 
+    /// Whether the screens have steadily kept up with the video, for as long as it takes to say
+    /// that they fell behind; said once, until they have for as long again.
+    pub(crate) fn take_kept_up(&self) -> bool {
+        let mut counts = self.counts();
+        let well = counts.keeps_up.well >= LOOKS;
+        if well {
+            counts.keeps_up.well = 0;
+        }
+        well
+    }
+
     /// Once a minute of counting has passed, or at once with `now_anyway` (the video is
     /// stopping): what was counted, and counting begins again; `None` before then, or when it
     /// didn't play at all. Every minute taken is added to [`take_pace_totals`]'s.
@@ -373,6 +387,7 @@ mod tests {
     /// a 60 fps video on a 30 Hz screen, nor one no screen shows.
     #[test]
     fn a_video_falls_behind_only_when_it_does_steadily() {
+        let kept_up = std::cell::Cell::new(false);
         // The pictures a second shown in each second of play.
         let look = |fps: f64, seconds: &[u32]| {
             let (pace, start) = (pace(fps), Instant::now());
@@ -385,16 +400,22 @@ mod tests {
                     pace.taken_now(at, start + Duration::from_secs_f64(at), start + Duration::from_secs_f64(at));
                 }
                 said.extend(pace.take_behind());
+                kept_up.set(kept_up.get() || pace.take_kept_up());
             }
             said
         };
         assert_eq!(look(30.0, &[30; 60]), []);
+        assert!(kept_up.replace(false));
         assert_eq!(look(24.0, &[23; 60]), []);
         assert_eq!(look(60.0, &[30; 60]), [], "a 30 Hz screen");
+        kept_up.set(false);
         assert_eq!(look(30.0, &[0; 60]), [], "no screen");
+        assert!(!kept_up.get(), "nothing was seen of it");
         let hiccup = [vec![30; 20], vec![5; 10], vec![30; 30]].concat();
         assert_eq!(look(30.0, &hiccup), [], "one hiccup");
+        kept_up.set(false);
         assert_eq!(look(30.0, &[12; 25]), [(12.0, 30.0)]);
+        assert!(!kept_up.get());
     }
 
     #[test]

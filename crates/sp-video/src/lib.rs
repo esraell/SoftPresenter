@@ -37,6 +37,8 @@ pub mod web;
 pub use web::WebPage;
 pub mod web_proxy;
 
+pub mod check;
+
 mod ffmpeg;
 #[cfg(windows)]
 pub use ffmpeg::set_ffmpeg_sha256_reader;
@@ -1192,6 +1194,12 @@ impl Player {
     /// behind (for twenty seconds of play): said once each time it does.
     pub fn take_behind(&mut self) -> Option<(f64, f64)> {
         self.pace.take_behind()
+    }
+
+    /// Whether the screens have steadily kept up with the video, for as long as [`Player::take_behind`]
+    /// waits before it says that they fell behind; said once each time.
+    pub fn take_kept_up(&mut self) -> bool {
+        self.pace.take_kept_up()
     }
 
     /// The copy of it this computer would play more easily. Asks the file nothing: what it is was

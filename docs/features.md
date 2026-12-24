@@ -859,8 +859,27 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   items can't be shown, and is changed or taken back as that changes. A missing file is looked
   for every five seconds, on a thread of its own, and the item comes back by itself once the
   file is there again (a drive plugged back in); one that can't be read is read again when
-  FFmpeg is ready. A video added this run whose picture can't be read still leaves the bin,
-  saying so, as such a file was never let in.
+  FFmpeg is ready. A picture added this run that can't be read, or a video whose file is gone,
+  leaves the bin, saying so; a video that is there and can't be played stays, marked.
+- **Videos are checked as they are added** (`media_check.rs`, with `sp_video::check`), whichever
+  way they come in: the bin, a followed folder, a song pack or bundle, `sp media add`, or a box
+  on a slide, theme, prop or stage layout. A thread of its own decodes a first picture, and the
+  start of the sound, the way the video would be played. One that can't be played on this
+  computer is told of at once in the notices, by name and with why, and its tile says **Can't
+  play here** (or **Needs FFmpeg**, **No picture in it**) with Locate… in its ⋯ menu; its file and its place in the bin are
+  kept, as another computer may play it. One whose sound can't be
+  played here says **No sound here**, with a notice. While nothing is on the screens it is also
+  measured how fast the video decodes, with the decoder playing would use: only when two readings
+  half a minute apart are both slower than it plays, with the computer otherwise calm, does its
+  tile say **May stutter**, and no notice is given. On Windows, which doesn't say how busy it is,
+  nothing is said of speed. A video that did fall behind while it was shown is marked **May stutter** too,
+  until it is shown again and keeps up. Both can still be shown. A file that is away or still being
+  copied is never told of as one that can't play; it is looked at again. The library's own videos
+  are checked a few seconds after the start, one at a time, with rests, and only while nothing is
+  on the screens; several bad ones make one notice with how many. What was found is kept on this
+  computer only (`video-checks.json`, beside the log on a Mac), never with the library, and is
+  found anew after the app, its FFmpeg or the graphics change; the same thing is never told twice
+  of the same file. `sp media` says it beside the name.
 - While the left column lists a playlist, the middle shows **the whole playlist as one scroll**,
   item after item, each under a bar with its name that stays at the top while its slides
   scroll under it. Under the last item there is room, as tall as the view less that item, so

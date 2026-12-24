@@ -3,11 +3,13 @@
 mod cover;
 mod drag;
 mod gpu;
+mod measure;
 mod output;
 mod tap;
 pub use cover::{DisplayWatch, cover_display, terminate_app};
 pub use drag::{DragOffer, drag_offer};
 pub use gpu::{GpuImport, GpuNext};
+pub use measure::{decode_speed, sound_plays};
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};

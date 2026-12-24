@@ -4291,8 +4291,8 @@ impl crate::App {
                 // One missing, or that can't be read, isn't shown: said, and the screens stay.
                 let item = &self.show.media()[at];
                 let capture = item.ndi_source().filter(|source| crate::ndi_in::is_capture(source));
-                if let Some(why) = self.running.as_ref().and_then(|r| r.home_state.media_unavailable.get(&item.id)) {
-                    return Err(why.refusal(&item.name));
+                if let Some(why) = self.running.as_ref().and_then(|r| r.home_state.media_refusal(item)) {
+                    return Err(why);
                 }
                 // An NDI source asked for while the app makes NDI ready by itself is kept, and
                 // shown once NDI is ready, with no second Show (`without_unavailable_media`). The
@@ -4446,7 +4446,17 @@ impl crate::App {
             }
             _ => {
                 let names = self.media_names();
-                Ok(Reply::with(numbered(&names), serde_json::json!(names)))
+                // Beside a name, what is wrong with that video on this computer.
+                let checks = self.running.as_ref().map(|running| &running.home_state.video_checks);
+                let said: Vec<String> = names
+                    .iter()
+                    .zip(self.show.media())
+                    .map(|(name, item)| match checks.and_then(|checks| checks.get(&item.path)) {
+                        Some(marks) => format!("{name} ({})", marks.word()),
+                        None => name.clone(),
+                    })
+                    .collect();
+                Ok(Reply::with(numbered(&said), serde_json::json!(names)))
             }
         }
     }
