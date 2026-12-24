@@ -789,6 +789,34 @@ impl Signal {
     }
 }
 
+/// What a page is told of the picture of the input on the Media layer (`media.input.state`): as
+/// it is now, whatever the notices say. `waiting`: the screens still wait for its first picture
+/// ([`crate::ndi_in::MediaWait::waits_for`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PageSignal {
+    Waiting,
+    Showing,
+    NoPicture,
+}
+
+impl PageSignal {
+    pub(crate) fn of(signal: Signal, waiting: bool) -> PageSignal {
+        match signal {
+            Signal::Live => PageSignal::Showing,
+            Signal::None if waiting => PageSignal::Waiting,
+            Signal::None | Signal::Gone => PageSignal::NoPicture,
+        }
+    }
+
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            PageSignal::Waiting => "waiting",
+            PageSignal::Showing => "showing",
+            PageSignal::NoPicture => "none",
+        }
+    }
+}
+
 /// The input whose time on the screens is counted, and since when: its first picture.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Counting {

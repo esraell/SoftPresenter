@@ -881,7 +881,7 @@
     click('tab:Messages'); ok('a saved message claims no look', !/Band/.test(q('#tabbody').textContent));
     click('tab:Macros'); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { macros: [{ name: 'Lights down', steps: [] }, { name: 'Lights up', steps: [] }] } });
     ok('a macro wears no colour the app didn’t send', DOC.macros.length === 2 && DOC.macros.every(m => m.color === '#808080')); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { macros: macros0 } });
-    click('tab:Audio'); ok('Audio offers no playlist made up here, and no track to rename', !q('#tabbody [data-c="audioPl"]') && !q('#tabbody .lv-plrow') && !q('#tabbody .lv-more') && !q('#tabbody [data-a="audio:add"]'));
+    click('tab:Audio'); ok('Audio says no time left for a track whose length isn’t sent', q('#aLeft').textContent === (REMOTE.parts.audio.length_ms ? q('#aLeft').textContent : '--:--')); ok('Audio offers no playlist made up here, and no track to rename', !q('#tabbody [data-c="audioPl"]') && !q('#tabbody .lv-plrow') && !q('#tabbody .lv-more') && !q('#tabbody [data-a="audio:add"]'));
     click('tab:Timers');
     { const box = document.createElement('div'); put(box, inputDeep({ m: { name: 'Camera' }, x: { kind: 'ndi', id: 'STUDIO (Camera)', from: 'STUDIO', live: true, fmt: '' } }));
       ok('a video input on screen shows no figures the app didn’t send', /STUDIO/.test(box.textContent) && !/dropped|Mbit|kHz|a second/.test(box.textContent)); }
@@ -1172,6 +1172,68 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
       change({ inputs: air({ let_in: true, at_once: true }) }); ok('with an AirPlay box on the screens it says before the tap that the picture shows at once, and its sound with it', warns() && /with its sound if the box has Sound on/.test(asked()));
       i = REMOTE.sent.length; A.remoteAnswer(['31', 'mirror:allow']); ok('and the answer goes to the app', sentSince(i).join('|') === 'notices answer 31 mirror:allow');
     } finally { change({ bin: wasBin, inputs: wasInputs || { ndi: 'looking', sources: [] }, notices: wasAsks || [] }); if (state.sheet) closeSheet(); }
+  });
+  // Nothing is invented (24 December): a source's tile, its card, and what is said of it while it is on screen show only what the
+  // app sent. The first check is general: whatever is drawn there that moves, is lit, is a picture, or speaks of a picture, a
+  // signal, a time, a format or a level is a claim, and with only names sent there may be none.
+  await run('Nothing invented about a video input', async () => {
+    const was = { bin: REMOTE.parts.bin, media: REMOTE.parts.media, inputs: REMOTE.parts.inputs, live: REMOTE.parts.live }, none = { announcements: null, media_playlist: null, showing: null, video: null }, tab = document.body.dataset.ph;
+    const change = parts => remoteTake({ type: 'change', version: REMOTE.version + 1, parts }), NAMES = ['Chapel 1', 'Chapel 2', 'HALL-BOX'];
+    const tiles = [{ id: 'nclip1', number: 81, name: 'Chapel 1', kind: 'input', poster: null, input: { id: 'nin1', name: 'Chapel 1', computer: 'HALL-BOX' } }, { id: 'nclip2', number: 82, name: 'Chapel 2', kind: 'input', poster: null, input: { id: 'nin2', name: 'Chapel 2', computer: 'HALL-BOX' } }];
+    const found = n => ({ ndi: n ? 'found' : 'looking', sources: tiles.slice(0, n).map(t => ({ id: t.input.id, source: `HALL-BOX (${t.name})`, name: t.name, computer: 'HALL-BOX' })) });
+    const media = more => change({ media: { ...none, showing: { id: 'nclip1', name: 'Chapel 1' }, ...more } }), tile = id => q(`.clip[data-a="media:${id}"]`);
+    const places = () => [tile('nclip1'), tile('nclip2'), q('#pgFoot'), q('#phRemote'), ...all('#sheet .ndi-card')].filter(Boolean);
+    const says = e => [e, ...e.querySelectorAll('*')].flatMap(x => [...[...x.childNodes].filter(c => c.nodeType === 3).map(c => c.data), ...['title', 'data-hint', 'aria-label'].map(k => x.getAttribute(k) || '')]).map(t => NAMES.reduce((t, n) => t.split(n).join(''), t).trim()).filter(Boolean);
+    const CLAIM = /\b(live|pictures?|signal|sending|received|dropped|coming in|gone|loud|level|format)\b|\d:\d\d|\d+\s?%|\d+p\d*\b|\bfps\b|Hz\b|Mbit/i;
+    const claims = () => [...new Set(places().flatMap(e => [
+      ...says(e).filter(t => CLAIM.test(t)),
+      ...[...e.querySelectorAll('.lamp.run, .ndi-b i')].filter(x => !x.closest('.vd-snd')).map(() => 'a lit lamp'),      // the Sound key's is the app's own ndi_muted
+      ...[...e.querySelectorAll('.pic, .ndi-pic')].filter(x => x.querySelector('img') || getComputedStyle(x).backgroundImage !== 'none').map(() => 'a picture'),
+      ...e.getAnimations({ subtree: true }).filter(x => x.animationName).map(x => 'moves: ' + x.animationName)]))];
+    const nothing = (what, c = claims()) => ok(`${what}: it claims nothing${c.length ? ` (it does: ${c.join('; ')})` : ''}`, !c.length);
+    const line = () => (q('#pgFoot .in-say') || {}).textContent || '', badge = () => tile('nclip1').querySelector('.ndi-b').textContent.trim(), handle = () => q('#pgFoot .vd-handle b').textContent, lit = () => !!q('#pgFoot .in-lamp.run'), big = () => q('#pgFoot .readout .big').textContent.trim();
+    try {
+      if (phApp()) A.phTab(['media']);
+      change({ live: { ...was.live, live: null, live_item: null }, bin: { ...was.bin, by_id: true, items: [...((was.bin || {}).items || []), ...tiles] }, inputs: found(2) }); await wait(60);
+      nothing('names sent, nothing of them on screen'); ok('its tile and its name are there, marked NDI', /Chapel 1/.test(tile('nclip1').textContent) && badge() === 'NDI');
+      A.addInput([]); await wait(60); ok('the window that chooses one lists both by name', all('#sheet .ndi-card').length === 2 && all('#sheet .ndi-card').every((c, n) => c.textContent.includes(tiles[n].name) && /NDI/.test(c.textContent)));
+      nothing('in the window that chooses one'); closeSheet();
+      media({ ndi_muted: false }); await wait(60); if (!state.inOpen) A.inFold(); await wait(60);
+      nothing('on screen, from an app that doesn’t send whether it has a picture'); ok('and is still named, with its Sound key', /Chapel 1/.test(q('#pgFoot').textContent) && !!q('#pgFoot .in-row .vd-snd'));
+      { const drawn = () => places().map(e => e.outerHTML).join(''), one = drawn(); await wait(1300); ok('nothing in it counts by itself', drawn() === one); }
+      change({ inputs: found(0) }); await wait(60); nothing('while the app still looks for sources'); change({ inputs: found(2) });
+      let i = REMOTE.sent.length; click('#pgFoot .in-row .vd-snd'); ok('its Sound key is the app’s own', sentSince(i).includes('video mute on') && q('#pgFoot .in-row .vd-snd').classList.contains('act'));
+      media({ ndi_muted: true }); await wait(30); ok('and goes dark when the app says so', !!q('#pgFoot .in-row .vd-snd') && !q('#pgFoot .in-row .vd-snd').classList.contains('act') && !q('#pgFoot .vd-snd .lamp.run'));
+
+      media({ ndi_muted: false, input: { id: 'nclip1', state: 'waiting', since: null, volume: 40 } }); await wait(60);
+      ok('waiting: said under the preview and on its tile, with no lamp and no time', line() === 'Waiting for a picture from Chapel 1' && badge() === 'Waiting for a picture' && !lit() && handle() === 'Waiting' && !/\d/.test(big()));
+      A.inFold(); await wait(60);
+      ok('and in sight, where the tap was', q('#pgFoot .in-say').getClientRects().length > 0 && tile('nclip1').querySelector('.ndi-b').getClientRects().length > 0);
+      A.inFold(); await wait(60);
+      ok('its volume is the one the app sent', q('#pgFoot .in-deep #soundPct').textContent === '40%');
+      media({ ndi_muted: false, input: { id: 'nclip1', state: 'none', since: null, volume: 40 } }); await wait(60);
+      ok('no picture: said in both places, with no lamp and no time', line() === 'No picture from Chapel 1' && badge() === 'No picture' && !lit() && handle() === 'No picture' && !/\d/.test(big()));
+      media({ ndi_muted: false, input: { id: 'nclip1', state: 'showing', since: serverNow() - 65000, volume: 40 } }); await wait(60);
+      ok('showing: the line goes, the lamp is lit, and its time is the app’s', !line() && lit() && handle() === 'Live' && /^1:0[5-7]$/.test(big()) && badge() === 'NDI' && !!tile('nclip1').querySelector('.ndi-b i'));
+      ok('no picture is made up for it even then', !q('.ndi-fig') && !q('.ndi-mov') && !q('.in-meter'));
+      { const one = big(); ok('the time goes on', await until(() => big() !== one && /^1:0/.test(big()), 2500)); }
+      { const c = says(tile('nclip2')).filter(t => CLAIM.test(t)); ok('the other tile says nothing of itself', !c.length && !tile('nclip2').querySelector('.ndi-b i')); }
+      media({ ndi_muted: false, input: { id: 'nclip1', state: 'none', since: null, volume: 40 } }); await wait(60);
+      ok('one that sent a picture and stopped is without one again', line() === 'No picture from Chapel 1' && !lit() && !/\d/.test(big()));
+      media({ ndi_muted: false, input: { id: 'nclip2', state: 'showing', since: serverNow(), volume: 40 } }); await wait(60); nothing('told of another item only');
+      // a camera at the computer, which the app never lists among its sources: named, and nothing said of it, whatever NDI does here
+      const cam = kind => ({ id: 'ncam', number: 83, name: 'Chapel 1', kind: 'input', poster: null, input: { id: 'nincam', name: 'Chapel 1', computer: '', ...(kind ? { kind } : {}) } });
+      for (const kind of ['device', '']) for (const inputs of [{ ndi: 'none', sources: [] }, found(1)]) {
+        change({ bin: { ...was.bin, by_id: true, items: [...((was.bin || {}).items || []), cam(kind)] }, inputs, media: { ...none, showing: { id: 'ncam', name: 'Chapel 1' }, ndi_muted: false } }); await wait(60);
+        const t = tile('ncam'), c = [...says(t), ...says(q('#pgFoot'))].filter(x => CLAIM.test(x) || /NDI|installed/.test(x));
+        ok(`a camera at the computer (${kind || 'an app that doesn’t say so'}, NDI ${inputs.ndi}): its name and kind, no more${c.length ? ` (it says: ${c.join('; ')})` : ''}`, !c.length && t.querySelector('.ndi-b').textContent.trim() === 'Video input' && !t.querySelector('.ndi-b i') && !t.classList.contains('ndi-off') && /Chapel 1/.test(t.textContent)); }
+      change({ bin: { ...was.bin, by_id: true, items: [...((was.bin || {}).items || []), cam('device')] }, media: { ...none, showing: { id: 'ncam', name: 'Chapel 1' }, ndi_muted: false, input: { id: 'ncam', state: 'showing', since: serverNow(), volume: 40 } } }); await wait(60);
+      const cam2 = lit() && handle() === 'Live' && !/NDI/.test(tile('ncam').textContent + q('#pgFoot').textContent) && !!tile('ncam').querySelector('.ndi-b i');
+      // a network source whose name has no computer, gone from the network: named so, and the page still draws
+      for (const inputs of [{ ndi: 'none', sources: [] }, found(1)]) { change({ bin: { ...was.bin, by_id: true, items: [...((was.bin || {}).items || []), cam('network')] }, inputs, media: { ...none, showing: { id: 'ncam', name: 'Chapel 1' }, ndi_muted: false } }); await wait(60);
+        ok(`a network source with no computer’s name that isn’t there (NDI ${inputs.ndi}) is said not to be, on its tile`, tile('ncam').querySelector('.ndi-b').textContent.trim() === (inputs.ndi === 'none' ? 'NDI not installed' : 'Not sending') && /Chapel 1/.test(q('#pgFoot').textContent)); }
+      ok('a camera showing is Live and still no NDI source', cam2);
+    } finally { if (state.inOpen) A.inFold(); if (state.sheet) closeSheet(); change({ bin: was.bin, media: was.media, inputs: was.inputs || { ndi: 'looking', sources: [] }, live: was.live }); if (phApp() && tab) A.phTab([tab]); await wait(60); }
   });
   await run('What the app’s test of the page found (14 December)', async () => {
     const was = { bin: REMOTE.parts.bin, media: REMOTE.parts.media, messages: REMOTE.parts.messages, live: REMOTE.parts.live }, none = { announcements: null, media_playlist: null, showing: null, video: null };

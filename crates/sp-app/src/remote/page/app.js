@@ -1948,8 +1948,8 @@ function renderMediaStrip() {
   put('media', html`${mediaRowsOn() && !mediaHid() ? html`<div class="media-grip" data-grip="media" title="Drag to give the media more rows, or fewer" aria-label="Drag to give the media more rows, or fewer"></div>` : ''}${state.mediaLook ? mediaHead(mv, mt) : html`<div class="media-h"><span class="cap">Media</span><kbd class="kh">${keyText('⇧⌘M')} then 1–9</kbd><button class="pill" data-a="menu:mediaSrc">${keepWidthOf(mv ? mv.name : 'All Media', ['All Media', ...DOC.mediaPlaylists.map(p => p.name)], 'capped')} ▾</button>
       ${mv ? html`<button class="btn sm" data-a="playMp:${mv.id}">${I.play} Play this playlist</button>${mv.follow ? html`<span class="pill">Follows ${mv.follow}</span>` : ''}` : ''}
       <span class="sp"></span><button class="pill" data-a="menu:mediaTr">${keepWidthOf(mt.kind === 'Cut' ? 'Cut' : `${mt.kind} ${mt.time}s`, M.mediaTr().map(x => x.t))} ▾</button><button class="iconbtn" data-a="addMedia" title="Add pictures or videos">${I.plus}</button><button class="iconbtn sh-mhide ${mediaHid() ? 'up' : ''}" data-a="mediaHide" title="${mediaHid() ? 'Show the media strip' : 'Hide the media strip'}" aria-label="${mediaHid() ? 'Show the media strip' : 'Hide the media strip'}">${I.chev}</button></div>`}
-    <div class="bin ${mediaRowsOn() ? 'rows' : ''}" ${{ hidden: !!mediaHid(), style: mediaRowsOn() ? `--rows:${mediaRows()}` : null }}>${brokenFile('bin') ? brokenCard('The media bin couldn’t be read', 'Its file', 'Until SoftPresenter starts again, pictures and videos can’t be added to it, removed or changed.') : list.length || ups.length ? list.map(m => { const mi = inputOf(m); return html`<button class="clip ${state.mediaOn === m.id ? 'on' : ''} ${state.mediaPick.includes(m.id) ? 'pickd' : ''} ${mi && !mi.live ? 'ndi-off' : ''}" ${mi ? { title: mi.kind === 'airplay' ? (mi.live ? `AirPlay: ${mi.device}` : mi.off ? 'AirPlay is switched off' : mi.how) : mi.live ? `${mi.plug}: ${mi.from}` : mi.gone ? `${mi.name}: ${mi.gone}. It shows as soon as it is back` : `${mi.from} has no signal now. It shows as soon as it has one` } : m.refused ? { title: m.refused } : null} data-a="media:${m.id}" data-m="media:${m.id}" draggable="true" data-drag="media:${m.id}">
-      <div class="pic ${mi && mi.live ? 'ndi-mov ndi-mov' + mi.look % 3 : ''}" style="background:${m.bg}">${mi && mi.live ? html`<i class="ndi-fig"></i>` : ''}${m.poster ? html`<img class="sl-img" src="${m.poster}" alt="" draggable="false">` : ''}${bdIs(m) ? html`<span class="vlen bd-tag" title="The screens show this picture where they would be black">Backdrop</span>` : ''}${m.video ? state.mediaLook ? html`<span class="vlen mh-v" title="A video${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? ' that plays again from its start' : ''}"><svg width="7" height="8" viewBox="0 0 7 8"><path d="M0 0v8l7-4z" fill="currentColor"/></svg>${m.length ? lenText(m.length) : ''}${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? I.loop : ''}</span>` : html`<span class="vlen">${m.length ? lenText(m.length) : ''}</span>` : ''}${(m.starts || []).length + (m.ends || []).length ? html`<span class="sh-clipacts" aria-label="Does things when it starts or ends">${(m.starts || []).length + (m.ends || []).length}</span>` : ''}${mi && mi.wait ? html`<span class="ap-how">${mi.how}</span>` : ''}${mi ? html`<span class="vlen ndi-b">${mi.live ? html`<i></i>${mi.kind === 'airplay' ? html`<span class="rm-content">${mi.device}</span>` : mi.plug}${m.mute ? ' · muted' : ''}` : mi.kind === 'airplay' ? (mi.off ? 'AirPlay is off' : 'Waiting for a device') : mi.gone ? (mi.kind === 'card' ? 'Not connected' : ndiState() === 'none' ? 'NDI not installed' : 'Not sending') : 'No signal'}</span>` : ''}<span class="sh-clipmore" data-a="menu:media,${m.id}" title="More">${I.more}</span></div><div class="nm" title="${m.name}">${mediaLabel(m)}</div></button>`; }).concat(ups, !mv || state.mediaLook === 3 ? binAddTiles() : [])
+    <div class="bin ${mediaRowsOn() ? 'rows' : ''}" ${{ hidden: !!mediaHid(), style: mediaRowsOn() ? `--rows:${mediaRows()}` : null }}>${brokenFile('bin') ? brokenCard('The media bin couldn’t be read', 'Its file', 'Until SoftPresenter starts again, pictures and videos can’t be added to it, removed or changed.') : list.length || ups.length ? list.map(m => { const mi = inputOf(m); return html`<button class="clip ${state.mediaOn === m.id ? 'on' : ''} ${state.mediaPick.includes(m.id) ? 'pickd' : ''} ${mi && (onApp() ? mi.off || mi.wait || mi.gone || mi.up === 'waiting' || mi.up === 'none' : !mi.live) ? 'ndi-off' : ''}" ${mi ? { title: mi.kind === 'airplay' ? (mi.live ? `AirPlay: ${mi.device}` : mi.off ? 'AirPlay is switched off' : mi.how) : onApp() && inputSays(mi) ? inputSays(mi) : mi.live || (onApp() && !mi.gone) ? `${mi.plug}: ${mi.from || mi.name}` : mi.gone ? `${mi.name}: ${mi.gone}. It shows as soon as it is back` : `${mi.from} has no signal now. It shows as soon as it has one` } : m.refused ? { title: m.refused } : null} data-a="media:${m.id}" data-m="media:${m.id}" draggable="true" data-drag="media:${m.id}">
+      <div class="pic ${mi && mi.live && !onApp() ? 'ndi-mov ndi-mov' + mi.look % 3 : ''}" style="background:${m.bg}">${mi && mi.live && !onApp() ? html`<i class="ndi-fig"></i>` : ''}${m.poster ? html`<img class="sl-img" src="${m.poster}" alt="" draggable="false">` : ''}${bdIs(m) ? html`<span class="vlen bd-tag" title="The screens show this picture where they would be black">Backdrop</span>` : ''}${m.video ? state.mediaLook ? html`<span class="vlen mh-v" title="A video${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? ' that plays again from its start' : ''}"><svg width="7" height="8" viewBox="0 0 7 8"><path d="M0 0v8l7-4z" fill="currentColor"/></svg>${m.length ? lenText(m.length) : ''}${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? I.loop : ''}</span>` : html`<span class="vlen">${m.length ? lenText(m.length) : ''}</span>` : ''}${(m.starts || []).length + (m.ends || []).length ? html`<span class="sh-clipacts" aria-label="Does things when it starts or ends">${(m.starts || []).length + (m.ends || []).length}</span>` : ''}${mi && mi.wait ? html`<span class="ap-how">${mi.how}</span>` : ''}${mi ? html`<span class="vlen ndi-b">${mi.live ? html`<i></i>${mi.kind === 'airplay' ? html`<span class="rm-content">${mi.device}</span>` : mi.plug}${m.mute ? ' · muted' : ''}` : mi.kind === 'airplay' ? (mi.off ? 'AirPlay is off' : 'Waiting for a device') : onApp() && mi.up ? (mi.up === 'waiting' ? 'Waiting for a picture' : 'No picture') : onApp() && !mi.gone ? mi.plug : mi.gone ? (mi.kind === 'card' ? 'Not connected' : ndiState() === 'none' ? 'NDI not installed' : 'Not sending') : 'No signal'}</span>` : ''}<span class="sh-clipmore" data-a="menu:media,${m.id}" title="More">${I.more}</span></div><div class="nm" title="${m.name}">${mediaLabel(m)}</div></button>`; }).concat(ups, !mv || state.mediaLook === 3 ? binAddTiles() : [])
            /* the Add tile, as the app has it: after the last item of All Media, a picture's size; drawn quietly here, a thin plus in an empty frame with Add where a name goes */ : typeof phApp === 'function' && phApp() ? (mv && state.mediaLook !== 3 ? html`<p class="ph-empty">This media playlist is empty</p>` : binAddTiles())      /* a phone on the real page: the two Add tiles, as the desktop page draws them */
       : html`<button class="sh-binempty" data-a="addMedia">${I.plus} ${mv ? 'This media playlist is empty. Add pictures or videos' : 'Add pictures or videos to show behind the words'}</button>${!mv && samplesMissing().length ? html`<button class="sh-binempty sh-binsample" data-a="sampleBackgrounds">Or use the sample backgrounds</button>` : ''}`}</div>`);
 }
@@ -1984,11 +1984,19 @@ const cardInputs = () => state.noCards ? [] : CARD_INPUTS;
 const airplayInput = () => { const real = typeof REMOTE !== 'undefined' && REMOTE.on, a = real ? state.airplay : { id: 'airplay', on: mirrorSet().on, how: `On the iPhone: Control Center, Screen Mirroring, ${mirrorSet().name}`, device: state.mirrorDevice }; if (!a) return [];
   return [{ id: a.id, kind: 'airplay', name: 'AirPlay', from: 'iPhone, iPad or Mac screen', plug: 'AirPlay', fmt: '', live: !!(a.on && a.device), off: !a.on, wait: !!a.on && !a.device, how: a.how, device: a.device || '' }]; };
 /* every input there is now, in one shape: { id, kind: 'ndi' | 'card' | 'airplay', name, from, plug, fmt, live, look } */
-const videoInputs = () => [...ndiFound().map(n => ({ id: n.id, kind: 'ndi', name: n.name, from: n.host, plug: 'NDI', fmt: typeof REMOTE !== 'undefined' && REMOTE.on ? '' : ['1080p59.94', '1080p29.97', '720p60'][NDI_SOURCES.indexOf(n) % 3], live: true }))      /* the real page has no format: the app sends names only */, ...cardInputs(), ...airplayInput()].map(x => ({ ...x, look: inputLook(x.id) }));
+const videoInputs = () => [...ndiFound().map(n => ({ id: n.id, kind: 'ndi', name: n.name, from: n.host, plug: 'NDI', fmt: onApp() ? '' : ['1080p59.94', '1080p29.97', '720p60'][NDI_SOURCES.indexOf(n) % 3], live: !onApp() }))      /* the app sends names only: no format, and nothing of whether it has a picture */, ...cardInputs(), ...airplayInput()].map(x => ({ ...x, look: inputLook(x.id) }));
 const inputLook = id => { const n = [...NDI_SOURCES.map(x => x.id), ...CARD_INPUTS.map(x => x.id)].indexOf(id); return Math.max(0, n) % NDI_BG.length; };
 /* a media item's input as it is now; an NDI one that left the network, or a card pulled out, is still named, with gone: why */
-const inputOf = m => { if (!m || !m.input) return null; const x = videoInputs().find(v => v.id === m.input); if (x) return x; const nd = !m.input.startsWith('card:'), was = nd ? ndiSource(m.input) : CARD_INPUTS.find(c => c.id === m.input);
-  return { id: m.input, kind: nd ? 'ndi' : 'card', name: was ? was.name : m.input, from: was ? was.host || was.from : '', plug: nd ? 'NDI' : was ? was.plug : '', fmt: '', live: false, look: inputLook(m.input), gone: nd ? (ndiState() === 'none' ? 'NDI isn’t installed on this computer' : 'It isn’t sending now') : 'Its card isn’t connected' }; };
+/* On a page that runs the app: what the app says of the picture of the input on the media layer (parts.media.input), `up`: 'waiting', 'showing' or
+   'none'; '' for every other tile, and with an app that doesn't send it. Nothing is said of a picture that the app hasn't said. */
+const inputUp = m => (onApp() && state.mediaOn === m.id && state.inputNow && state.inputNow.id === m.id && ['waiting', 'showing', 'none'].includes(state.inputNow.state) ? state.inputNow.state : '');
+const inputSays = x => x.up === 'waiting' ? `Waiting for a picture from ${x.name}` : x.up === 'none' ? `No picture from ${x.name}` : '';
+const inputOf = m => { const x = inputFound(m); if (!x || !onApp()) return x; const up = inputUp(m), gone = up === 'showing' || (x.kind === 'ndi' && !up && ndiState() === 'looking') ? '' : x.gone;      /* still looking: not found yet is not gone */
+  return { ...x, gone, up, live: x.kind === 'airplay' ? x.live : up === 'showing' }; };
+const inputFound = m => { if (!m || !m.input) return null; const x = videoInputs().find(v => v.id === m.input); if (x) return x;
+  if (onApp() && m.inputKind !== 'network') return { id: m.input, kind: 'card', name: m.inputName || m.name, from: '', plug: m.inputKind === 'airplay' ? 'AirPlay' : 'Video input', fmt: '', live: false, look: 0, gone: '' };      /* a camera or capture card at the computer: its name and kind, as the app lists none of them */
+  const nd = !m.input.startsWith('card:'), was = nd ? ndiSource(m.input) : CARD_INPUTS.find(c => c.id === m.input);
+  return { id: m.input, kind: nd ? 'ndi' : 'card', name: was ? was.name : m.input, from: (was && (was.host || was.from)) || '', plug: nd ? 'NDI' : was ? was.plug : '', fmt: '', live: false, look: inputLook(m.input), gone: nd ? (ndiState() === 'none' ? 'NDI isn’t installed on this computer' : 'It isn’t sending now') : 'Its card isn’t connected' }; };
 const inputUsed = id => DOC.media.some(m => m.input === id);
 const addInput = id => { const x = videoInputs().find(v => v.id === id); if (!x) return; const m = { id: newId('m'), name: x.name, input: id, bg: NDI_BG[x.look], scaling: 'Scale to Fill' };
   mutate(() => { DOC.media.push(m); const mv = state.mediaView && byId(DOC.mediaPlaylists, state.mediaView); if (mv) mv.items.push(m.id); }); const t = document.querySelector(`.clip[data-a="media:${m.id}"]`); if (t) t.scrollIntoView({ block: 'nearest', inline: 'nearest' }); };
@@ -2000,14 +2008,15 @@ A.addMedia = () => pickFiles('image/*,video/*', addMediaFiles);
 /* The window that chooses a video input (the owner: "can we make the ndi select for dropdown better?", "ok i like the popup",
    "can you preview the sources?", "can we polish the popup", "can we make the video input screen popup clenaer? i dont rly
    like how we break up netwrok and capture cards"). One grid of every input there is, four across, however it comes in. A
-   card is its live picture (a moving stand-in here; the light stream in the app) with a lamp while it has a picture, its
+   card is its live picture (a moving stand-in in the sample; the light stream in the app; on a page that runs the app only the
+   kind of input and its name, as no picture is sent, nor whether there is one) with a lamp while it has a picture, its
    name with a lamp beside it as the layer keys have (lit while it has a picture), and one line saying how it comes in and from where ("NDI · STREAM-PC", "SDI · DeckLink Duo 2, Input 1"). An input
    already in the strip has a tick on its picture. One click uses it and closes the window. NDI not being installed is one
    quiet line under the grid, with its key. With id, the same window changes that tile's input. */
 const inputSheet = id => { const m = id && mediaById(id), now = inputOf(m), st = ndiState(), all = videoInputs();
   const card = x => { const on = !!m && m.input === x.id, used = !m && inputUsed(x.id); return html`<button class="ndi-card ${on ? 'on' : ''}" data-a="inputPick:${x.id}" title="${m ? `Show ${x.name} in this tile` : `Add ${x.name} to the media strip`}${x.fmt ? ` (${x.fmt})` : ''}${used ? '. It is already in the strip' : ''}">
-      <span class="ndi-pic ${x.live ? 'ndi-mov ndi-mov' + x.look % 3 : 'ndi-dark'}" style="background:${x.live ? NDI_BG[x.look] : '#0c0c0c'}">${x.live ? html`<i class="ndi-fig"></i>` : x.kind === 'airplay' ? '' : html`<i class="ndi-nosig">No signal</i>`}${on || used ? html`<i class="ndi-tick" title="${on ? 'This tile shows it' : 'Already in the strip'}">${I.check}</i>` : ''}</span>
-      <span class="ndi-nm"><i class="lamp ${x.live ? 'run' : ''}" title="${x.live ? 'It has a picture now' : 'No picture now'}"></i><b>${x.name}</b></span><span class="ndi-sub">${x.kind === 'airplay' ? x.from : `${x.plug} · ${x.from.replace(' · ', ', ')}`}</span></button>`; };
+      <span class="ndi-pic ${x.live && !onApp() ? 'ndi-mov ndi-mov' + x.look % 3 : 'ndi-dark'}" style="background:${x.live && !onApp() ? NDI_BG[x.look] : '#0c0c0c'}">${onApp() ? html`<i class="ndi-nosig rm-content">${x.device || x.plug}</i>` : x.live ? html`<i class="ndi-fig"></i>` : x.kind === 'airplay' ? '' : html`<i class="ndi-nosig">No signal</i>`}${on || used ? html`<i class="ndi-tick" title="${on ? 'This tile shows it' : 'Already in the strip'}">${I.check}</i>` : ''}</span>
+      <span class="ndi-nm">${onApp() ? '' : html`<i class="lamp ${x.live ? 'run' : ''}" title="${x.live ? 'It has a picture now' : 'No picture now'}"></i>`}<b>${x.name}</b></span><span class="ndi-sub">${x.kind === 'airplay' ? x.from : [x.plug, x.from.replace(' · ', ', ')].filter(Boolean).join(' · ')}</span></button>`; };
   openSheet({ key: 'inputPick', wide: true, cls: 'ndi-sheet', inputFor: id || null, title: m ? `Choose the input for “${m.name}”` : 'Add a video input',
     body: html`${now && now.gone ? html`<div class="ndi-lost"><i class="nk ask">!</i><span><b>${now.name}</b>: ${now.gone.charAt(0).toLowerCase() + now.gone.slice(1)}. The tile shows it again as soon as it is back; or choose another.</span></div>` : ''}
       ${all.length ? html`<div class="ndi-grid">${all.map(card)}</div>` : html`<div class="ndi-empty"><b>${st === 'looking' ? 'Looking for video inputs…' : 'No video inputs yet'}</b><span>${typeof REMOTE !== 'undefined' && REMOTE.on ? 'A camera or computer sending over NDI shows here as soon as it is there.' : 'A camera or computer sending over NDI, a capture card or a USB capture device shows here as soon as it is there.'}</span></div>`}
@@ -2283,7 +2292,7 @@ function paintMediaCountdown() {
 }
 function renderRight() {
   document.body.style.setProperty('--lamp', lampTime() + 's');      // before any key is switched, so this change runs at this pace
-  const on = anythingOn(), s = state.on, rv = rowVideo(), v = rv ? rv.v : state.video, vm = rv && rv.m, vk = rv ? rv.key : 'video', m = state.mediaOn && mediaById(state.mediaOn), ri = !vm && m && m.input ? { m, x: inputOf(m) } : null;      /* ri: a video input on screen (a camera over NDI, a capture card) */
+  const on = anythingOn(), s = state.on, rv = rowVideo(), v = rv ? rv.v : state.video, vm = rv && rv.m, vk = rv ? rv.key : 'video', m = state.mediaOn && mediaById(state.mediaOn), ri = !vm && m && m.input ? { m, x: inputRow(m) } : null;      /* ri: a video input on screen (a camera over NDI, a capture card) */
   // In the Edit view the column is the inspector alone, from the top (the owner, 25 November: "Remove it entirely"; the app, e4713a6)
   document.querySelector('.right').classList.toggle('editing', state.mode === 'edit' || state.mode === 'themes');
   document.querySelector('.right').classList.toggle('inspnew', state.inspNew !== false);
@@ -2302,20 +2311,20 @@ function renderRight() {
   const ro = !state.ndiMedia || s || !m || (state.ann && annName()) ? null
     : mp ? { big: html`${two(state.mediaPl.n + 1)}<small>/${two(mp.items.length)}</small>`, l2: `Media playlist${vm ? '' : ' · changes by itself'}` }
     : vm ? { big: html`<span id="roBig">${mmss(Math.max(0, vidEndAt(vm) - v.pos))}</span>`, l2: `${mmss(vidEndAt(vm) - (vm.in || 0))} long · ${({ stop: 'then stops', clear: 'then clears', loop: 'loops', next: v.goesOn === false ? 'then clears' : 'then the next item' })[vidEnd(vm, v)]}` }
-    : ri ? { big: ri.x.live ? html`<span id="roBig">${mmss(inputSecs())}</span>` : html`--`, l2: ri.x.live ? ri.x.fmt : ri.x.gone || 'Nothing is coming in' }
+    : ri ? { big: ri.x.live && inputSince() != null ? html`<span id="roBig">${mmss(inputSecs())}</span>` : html`--`, l2: ri.x.live ? ri.x.fmt : ri.x.gone || (onApp() ? '' : 'Nothing is coming in') }
     : { big: html`--<small>/--</small>`, l2: m.scaling || '' };
   put('pgFoot', html`<div class="readout ${state.ndiMedia ? 'ro-fix' : ''}" ${s ? { 'data-a': 'goLiveSlide', title: 'Go to the slide on screen', role: 'button', tabindex: '0' } : {}}><span class="big">${ro ? ro.big : html`${s ? two(s.n) : '--'}<small>/${s ? two(s.total) : '--'}</small>`}</span>
       <span class="txtline"><span class="l1">${s ? html`${s.group ? html`<b>${s.group}</b> · ` : ''}${s.title}` : state.ann && annName() ? html`<b>Announcements</b> · ${annName()}` : state.mediaOn && mediaById(state.mediaOn) ? html`<b>${mp ? mp.name : mediaById(state.mediaOn).video ? 'Video' : mediaById(state.mediaOn).input ? 'Video input' : 'Picture'}</b> · ${mediaLabel(mediaById(state.mediaOn))}` : backdrop() && state.monitor !== 'Stage' ? html`<b>Backdrop</b> · ${bareName(backdrop().name)}` : html`<span class="say" data-say>Nothing on screen</span>`}</span><span class="l2">${[s && s.hidden ? 'Words hidden' : '', monScreen() ? 'Looking at ' + monScreen().name : '', s && buildSteps(s.slide).length ? `build ${state.build}/${buildSteps(s.slide).length}` : ''].filter(Boolean).join(' · ')}${state.advanceLeft ? html`${monScreen() || (s && buildSteps(s.slide).length) ? ' · ' : ''}next in <span id="lvAdv">${state.advanceLeft}</span>s` : ''}</span><span class="l3" id="lvNext">${(nx => nx ? `Next: ${nx}` : ro ? ro.l2 : '')(nextWhat())}</span></span></div>
     <div class="pg-ctx">${vm ? html`<div class="lv-vid"><button class="vk big" data-a="${vk}:play" title="${v.playing ? 'Pause' : 'Play'}" aria-label="${v.playing ? 'Pause' : 'Play'}">${v.playing ? I.pause : I.play}</button>${state.vidLook === 'a' ? '' : html`<button class="vk" data-a="${vk}:restart" title="Start over">${I.prev}</button>`}${state.vidLook === 'a' ? '' : html`<button class="vk" data-a="${vk}:fwd" title="Forward 10 seconds">${I.fwd}</button>`}
         <span class="tm" id="vGone" hidden>${mmss(v.pos)}</span><input type="range" id="vSeek" data-i="vseek" min="0" max="${vm.length}" value="${v.pos}" style="--p:${vm.length ? v.pos / vm.length * 100 : 0}%;--in:${vm.length ? (vm.in || 0) / vm.length * 100 : 0}%;--out:${vm.length ? vidEndAt(vm) / vm.length * 100 : 100}%" aria-label="Place in the video"><span class="tm" id="vLeft" ${{ hidden: !!videoCountdown }}>-${mmss(Math.max(0, vidEndAt(vm) - v.pos))}</span>${videoCountdown ? html`<span class="tm" id="mediaCountdown" hidden></span>` : ''}
         ${state.vidLook === 'a' ? '' : html`<button class="vk ${v.loop ? 'act' : ''}" data-a="${vk}:loop" title="Loop">${I.loop}</button>`}${state.vidLook === 'a' ? html`<button class="vk wide vd-snd ${v.mute ? '' : 'act'}" data-a="${vk}:mute" title="The video's sound, on or off"><i class="lamp ${v.mute ? '' : 'run'}"></i>Sound</button>` : html`<button class="vk ${v.mute ? '' : 'act'}" data-a="${vk}:mute" title="Sound">${v.mute ? I.mute : I.sound}</button>`}${mp ? html`<button class="vk wide" data-a="clear:media" title="Stop the media playlist ${mp.name}">Stop</button>` : ''}${state.vidLook === 'a' && state.vidMore !== 2 ? html`<button class="vk wide vd-more ${state.vidOpen ? 'act' : ''}" data-a="vidFold" title="More control of the video" aria-expanded="${!!state.vidOpen}">${state.vidMore === 1 ? 'Controls' : 'More'}<span class="sc-chev">${I.chev}</span></button>` : ''}</div>`
-      : ri ? html`<div class="lv-vid in-row"><span class="in-meter ${ri.x.live && !ri.m.mute ? 'on' : ''}" title="${ri.x.live ? (ri.m.mute ? 'Its sound is off' : 'How loud its sound is now') : ''}" aria-hidden="true"><i></i><i></i></span>
-          <button class="vk wide vd-snd ${ri.m.mute ? '' : 'act'}" data-a="inMute" title="This input’s sound, on or off"><i class="lamp ${ri.m.mute ? '' : 'run'}"></i>Sound</button></div>`
+      : ri ? html`<div class="lv-vid in-row"><span class="in-say" role="status">${inputSays(ri.x)}</span>${inputSays(ri.x) ? '' : html`<span class="in-name rm-content">${ri.x.name}</span>`}${onApp() && typeof state.ndiMuted !== 'boolean' ? '' : html`
+          <button class="vk wide vd-snd ${inputMuted(ri.m) ? '' : 'act'}" data-a="${onApp() ? 'video:mute' : 'inMute'}" title="This input’s sound, on or off"><i class="lamp ${inputMuted(ri.m) ? '' : 'run'}"></i>Sound</button>`}</div>`
       : mp ? html`<div class="lv-line"><span>Playing <b>${mp.name}</b> · ${state.mediaPl.n + 1} of ${mp.items.length}</span><button class="vk wide" data-a="clear:media">Stop</button></div>`
       : state.test !== 'off' ? html`<div class="lv-line"><span>Test pattern: <b>${({ bars: 'Colour bars', grid: 'Grid', white: 'White' })[state.test]}</b></span><button class="vk wide" data-a="test:off">Off</button></div>`
       : typeof state.ndiMuted === 'boolean' ? html`<div class="lv-vid"><button class="vk wide vd-snd ${state.ndiMuted ? '' : 'act'}" data-a="video:mute" title="This input’s sound, on or off"><i class="lamp ${state.ndiMuted ? '' : 'run'}"></i>Sound</button>${mp ? html`<button class="vk wide" data-a="clear:media">Stop</button>` : ''}</div>`      /* a network source from the app: its sound key, as a video input's */
       : state.identify ? html`<div class="lv-line"><span>Identifying the screens: <b>the room sees it</b></span><button class="vk wide" data-a="identify" title="Take each screen’s name and colour off it">Stop</button></div>` : ''}
-      ${countdown && !videoCountdown ? html`<div class="lv-line" hidden><span class="rm-content">${m.name}</span><span class="tm" id="mediaCountdown"></span></div>` : ''}</div>${rv && state.vidLook === 'a' && state.vidMore === 2 ? html`<button class="vd-handle ${state.vidOpen ? 'open' : ''}" data-a="vidFold" aria-expanded="${!!state.vidOpen}"><i class="lamp ${rv.v.playing ? 'run' : ''}"></i><b>Video</b>${state.mediaPl ? '' : html`<span class="vd-then">${({ stop: 'Then stops', clear: 'Then clears', loop: 'Loops', next: 'Then next' })[vidEnd(rv.m, rv.v)]}</span>`}<span>${state.vidOpen ? 'Hide' : 'Controls'}</span><span class="sc-chev">${I.chev}</span></button>` : ''}${ri && state.vidLook === 'a' ? html`<button class="vd-handle ${state.inOpen ? 'open' : ''}" data-a="inFold" aria-expanded="${!!state.inOpen}"><i class="lamp in-lamp ${ri.x.live ? 'run' : ''}"></i><b>${ri.x.live ? 'Live' : ri.x.gone ? 'Gone' : 'No signal'}</b><span class="vd-then">${ri.x.plug} · ${ri.x.from.replace(' · ', ', ')}</span><span>${state.inOpen ? 'Hide' : 'Stats'}</span><span class="sc-chev">${I.chev}</span></button>` : ''}${!rv && !ri && state.vidLook === 'a' && state.vidMore === 2 ? html`<div class="vd-room"></div>` : ''}${ri && state.vidLook === 'a' && state.inOpen ? inputDeep(ri) : ''}${rv && state.vidLook === 'a' && state.vidOpen ? vidDeep(rv, 'pre') : ''}`);      // Identify can be stopped from anywhere
+      ${countdown && !videoCountdown ? html`<div class="lv-line" hidden><span class="rm-content">${m.name}</span><span class="tm" id="mediaCountdown"></span></div>` : ''}</div>${rv && state.vidLook === 'a' && state.vidMore === 2 ? html`<button class="vd-handle ${state.vidOpen ? 'open' : ''}" data-a="vidFold" aria-expanded="${!!state.vidOpen}"><i class="lamp ${rv.v.playing ? 'run' : ''}"></i><b>Video</b>${state.mediaPl ? '' : html`<span class="vd-then">${({ stop: 'Then stops', clear: 'Then clears', loop: 'Loops', next: 'Then next' })[vidEnd(rv.m, rv.v)]}</span>`}<span>${state.vidOpen ? 'Hide' : 'Controls'}</span><span class="sc-chev">${I.chev}</span></button>` : ''}${ri && state.vidLook === 'a' ? html`<button class="vd-handle ${state.inOpen ? 'open' : ''}" data-a="inFold" aria-expanded="${!!state.inOpen}"><i class="lamp in-lamp ${ri.x.live ? 'run' : ''}"></i><b>${ri.x.up === 'waiting' ? 'Waiting' : ri.x.up === 'none' ? 'No picture' : ri.x.live ? 'Live' : onApp() ? 'Video input' : ri.x.gone ? 'Gone' : 'No signal'}</b>${(t => t ? html`<span class="vd-then">${t}</span>` : html`<span class="sp"></span>`)([ri.x.plug, ri.x.from.replace(' · ', ', ')].filter(t => t && t !== 'Video input').join(' · '))}<span>${state.inOpen ? 'Hide' : 'Stats'}</span><span class="sc-chev">${I.chev}</span></button>` : ''}${!rv && !ri && state.vidLook === 'a' && state.vidMore === 2 ? html`<div class="vd-room"></div>` : ''}${ri && state.vidLook === 'a' && state.inOpen ? inputDeep(ri) : ''}${rv && state.vidLook === 'a' && state.vidOpen ? vidDeep(rv, 'pre') : ''}`);      // Identify can be stopped from anywhere
   paintMediaCountdown();
 
   // in the order the screens stack them, from the back (the app, 58a7d95); audio is heard, not seen, so it comes last
@@ -2425,23 +2434,27 @@ const vidDeep = (r, where) => { const { m, v, key } = r, end = state.mediaPl ? n
   </div>`; };
 /* A video input on screen (the owner, 11 December: "can it display something in the video preview below section? ... for ndi
    or video input i think it be better to have stats display so if needed they can click dropdown and see stats"). The same
-   two fixed rows a playing video has: a row with how loud its sound is, as wide as the row allows, and a SOUND key; and a handle that says LIVE with
-   the red lamp (the owner: "can we move the live into where the light and input is at? that way we save on space and give
-   more room for the audio bars") and opens what the app knows about the feed. Nothing to play, pause or seek: it is live. */
+   two fixed rows a playing video has: a row with why it has no picture, when the app says it has none, and a SOUND key; and a handle that says LIVE with
+   the red lamp and opens what is known about the feed. Nothing to play, pause or seek: it is live. How loud its sound is, the
+   app doesn't send, so no meter is drawn (24 December: the one here moved by itself). */
 const INPUT_FPS = f => +((f || '').split('p')[1] || 0), INPUT_SIZE = f => ({ 1080: '1920 × 1080', 720: '1280 × 720', 2160: '3840 × 2160' })[(f || '').split('p')[0]] || '';
-const inputSecs = () => Math.max(0, Math.floor((Date.now() - (state.inputAt || Date.now())) / 1000));
+// since when it has had a picture: the app's word, on the app's clock, on a page that runs it; null when that isn't known
+const inputSince = () => onApp() ? (state.inputNow && Number.isFinite(state.inputNow.since) ? state.inputNow.since : null) : state.inputAt || Date.now();
+const inputSecs = () => { const at = inputSince(); return at == null ? 0 : Math.max(0, Math.floor(((onApp() ? serverNow() : Date.now()) - at) / 1000)); };
+const inputRow = m => { const x = inputOf(m); return onApp() ? { ...x, live: x.up === 'showing' } : x; };      // a device showing its screen by AirPlay is named by the app; its picture is there when the app says so
+const inputMuted = m => onApp() ? state.ndiMuted === true : !!m.mute;
 const inputFrames = x => `${Math.round(inputSecs() * INPUT_FPS(x.fmt)).toLocaleString('en-US')} received · 0 dropped`;
 A.inFold = () => { state.inOpen = !state.inOpen; renderRight(); };
 A.inMute = () => { const m = state.mediaOn && mediaById(state.mediaOn); if (m) mutate(() => { m.mute = !m.mute; }); };
 // (what the app doesn't send of a feed, its size, speed and losses, a page that runs the app doesn't show)
-const inputDeep = ({ m, x }) => { const lvl = DOC.settings.sound.video.level, row = (cap, val, id) => html`<div class="vd-row in-stat"><span class="cap">${cap}</span><b class="mono" ${id ? { id } : null}>${val}</b></div>`;
+const inputDeep = ({ m, x }) => { const lvl = !onApp() ? DOC.settings.sound.video.level : x.up && Number.isFinite(state.inputNow.volume) ? state.inputNow.volume : null, row = (cap, val, id) => html`<div class="vd-row in-stat"><span class="cap">${cap}</span><b class="mono" ${id ? { id } : null}>${val}</b></div>`;
   return html`<div class="vd vd-pre in-deep">
-    ${row('Source', x.kind === 'ndi' ? x.id : `${x.from.replace(' · ', ', ')} (${x.plug})`)}
+    ${row('Source', onApp() ? [x.from, x.name].filter(Boolean).join(' · ') : x.kind === 'ndi' ? x.id : `${x.from.replace(' · ', ', ')} (${x.plug})`)}
     ${onApp() ? (x.gone ? row('Signal', x.gone) : '') : html`${row('Signal', x.live ? `${INPUT_SIZE(x.fmt)} · ${INPUT_FPS(x.fmt)} a second` : x.gone || 'No signal: nothing is plugged in, or the camera is off')}
     ${x.live ? html`${row('On screen', mmss(inputSecs()), 'inTime')}${row('Pictures', inputFrames(x), 'inFrames')}
       ${x.kind === 'ndi' ? row('Network', '38 ms behind · 92 Mbit a second') : row('Colour', '10-bit 4:2:2')}
       ${row('Sound', '2 channels · 48 kHz')}` : ''}`}
-    <div class="vd-row"><span class="cap">Volume</span><input type="range" class="${m.mute ? 'off' : ''}" data-i="soundLevel" min="0" max="100" value="${lvl}" style="--p:${lvl}%" aria-label="This input’s volume"><span class="mono vd-pct" id="soundPct">${lvl}%</span></div>
+    ${lvl == null ? '' : html`<div class="vd-row"><span class="cap">Volume</span><input type="range" class="${inputMuted(m) ? 'off' : ''}" data-i="soundLevel" min="0" max="100" value="${lvl}" style="--p:${lvl}%" aria-label="This input’s volume"><span class="mono vd-pct" id="soundPct">${lvl}%</span></div>`}
   </div>`; };
 TAB_VIDEO = () => { const r = rowVideo(); return html`<div class="lv-h"><span class="cap">Video</span></div>${r ? html`<div class="card vd-plate">${vidDeep(r, 'tab')}</div>` : html`<div class="empty">No video is playing.</div>`}`; };
 
@@ -2676,10 +2689,12 @@ A.editLayouts = () => editOther('layout', DOC.stageLayouts[0].id);
 
 const audioPl = () => byId(DOC.audio, state.audio.pl) || DOC.audio[0];
 // Audio: the player first (what is playing, where in it, the keys, the level), then the list it plays from.
+// (the app sends the length of the track playing only: for another there is no time left to say)
+const audioLeft = (tr, a) => onApp() && !(tr && tr.length) ? '--:--' : tr ? '−' + mmss(Math.max(0, tr.length - a.pos)) : '0:00';
 TAB.Audio = () => { const a = state.audio, pl = audioPl(), tr = pl && pl.tracks[a.track], total = pl && pl.tracks.every(t => t.length) ? pl.tracks.reduce((n, t) => n + t.length, 0) : 0;
   const player = html`<div class="lv-audio ${a.playing ? 'playing' : ''}">
       <div class="lv-now"><span class="cap">${a.playing ? 'Playing' : tr ? 'Ready' : 'Nothing to play'}</span><b class="${tr ? 'lv-tname' : ''}">${tr ? tr.name : 'Add a track to this playlist'}</b>${tr && !tr.url && !(typeof REMOTE === 'object' && REMOTE.on) ? html`<span class="sub">A sample track: it runs, but makes no sound</span>` : ''}</div>
-      <div class="lv-seek"><span class="tm mono" id="aGone">${mmss(a.pos)}</span><input type="range" id="aSeek" min="0" max="${tr ? tr.length : 0}" value="${a.pos}" data-i="seek" aria-label="Where in the track" ${{ disabled: !tr }} style="--p:${tr && tr.length ? a.pos / tr.length * 100 : 0}%"><span class="tm mono" id="aLeft">${tr ? '−' + mmss(Math.max(0, tr.length - a.pos)) : '0:00'}</span></div>
+      <div class="lv-seek"><span class="tm mono" id="aGone">${mmss(a.pos)}</span><input type="range" id="aSeek" min="0" max="${tr ? tr.length : 0}" value="${a.pos}" data-i="seek" aria-label="Where in the track" ${{ disabled: !tr }} style="--p:${tr && tr.length ? a.pos / tr.length * 100 : 0}%"><span class="tm mono" id="aLeft">${audioLeft(tr, a)}</span></div>
       <div class="lv-keys"><button class="vk" data-a="audio:prev" title="Previous track">${I.prev}</button><button class="vk wide" data-a="audio:back" title="Back 15 seconds">−15</button><button class="vk big" data-a="audio:play" title="${a.playing ? 'Pause' : 'Play'}" aria-label="${a.playing ? 'Pause' : 'Play'}">${a.playing ? I.pause : I.play}</button>
         <button class="vk wide" data-a="audio:fwd" title="Forward 15 seconds">+15</button><button class="vk" data-a="audio:next" title="Next track">${I.next}</button></div>
       <div class="lv-vol"><button class="iconbtn ${a.muted ? 'lit' : ''}" data-a="audio:mute" title="${a.muted ? 'Sound back on' : 'Mute'}" aria-label="Mute">${a.muted ? I.mute : I.sound}</button><input type="range" min="0" max="100" value="${a.volume}" data-i="volume" aria-label="Volume" style="--p:${a.volume}%"><span class="tm mono" id="aVol">${a.muted ? 'Muted' : a.volume + '%'}</span></div>
@@ -6442,6 +6457,10 @@ const REMOTE_WORDS = {
    "Install NDI…": "NDI installieren…",
    "Already in the strip": "Schon in der Leiste",
    "It has a picture now": "Hat gerade ein Bild",
+   "Video input": "Videoeingang",
+   "Waiting for a picture": "Wartet auf ein Bild",
+   "No picture": "Kein Bild",
+   "Waiting": "Wartet",
    "No picture now": "Hat gerade kein Bild",
    "iPhone, iPad or Mac screen": "Bildschirm von iPhone, iPad oder Mac",
    "AirPlay is off": "AirPlay ist aus",
@@ -6604,6 +6623,16 @@ const REMOTE_WORDS = {
    "Pick a song on the left to see its slides.": "Wähle links ein Lied, um seine Folien zu sehen."
   },
   "patterns": [
+   {
+    "re": "^Waiting for a picture from (.+)$",
+    "to": "Wartet auf ein Bild von {1}",
+    "key": "page.input_waiting"
+   },
+   {
+    "re": "^No picture from (.+)$",
+    "to": "Kein Bild von {1}",
+    "key": "page.input_none"
+   },
    {
     "re": "^macOS kept SoftPresenter from reading these saved sign-ins: (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\. It asks once for each\\.$",
     "to": "macOS hat SoftPresenter diese gespeicherten Anmeldungen nicht lesen lassen: {1}. Es ist nichts verloren. Auf „Erneut versuchen“ drücken und, wenn macOS fragt, „Immer erlauben“ wählen und das Passwort dieses Mac eingeben. Es fragt für jede einmal.",
@@ -7468,6 +7497,10 @@ const REMOTE_WORDS = {
    "Install NDI…": "Instalar NDI…",
    "Already in the strip": "Ya está en la tira",
    "It has a picture now": "Ahora tiene imagen",
+   "Video input": "Entrada de vídeo",
+   "Waiting for a picture": "Esperando una imagen",
+   "No picture": "Sin imagen",
+   "Waiting": "Esperando",
    "No picture now": "Ahora no tiene imagen",
    "iPhone, iPad or Mac screen": "Pantalla de iPhone, iPad o Mac",
    "AirPlay is off": "AirPlay desactivado",
@@ -7630,6 +7663,16 @@ const REMOTE_WORDS = {
    "Pick a song on the left to see its slides.": "Elige una canción a la izquierda para ver sus diapositivas."
   },
   "patterns": [
+   {
+    "re": "^Waiting for a picture from (.+)$",
+    "to": "Esperando una imagen de {1}",
+    "key": "page.input_waiting"
+   },
+   {
+    "re": "^No picture from (.+)$",
+    "to": "Sin imagen de {1}",
+    "key": "page.input_none"
+   },
    {
     "re": "^macOS kept SoftPresenter from reading these saved sign-ins: (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\. It asks once for each\\.$",
     "to": "macOS no dejó que SoftPresenter leyera estos inicios de sesión guardados: {1}. No se ha perdido nada. Pulsa Reintentar y, cuando macOS pregunte, elige «Permitir siempre» y escribe la contraseña de este Mac. Pregunta una vez por cada uno.",
@@ -8494,6 +8537,10 @@ const REMOTE_WORDS = {
    "Install NDI…": "Установить NDI…",
    "Already in the strip": "Уже в ленте медиа",
    "It has a picture now": "Сейчас изображение есть",
+   "Video input": "Видеовход",
+   "Waiting for a picture": "Ожидание изображения",
+   "No picture": "Нет изображения",
+   "Waiting": "Ожидание",
    "No picture now": "Сейчас изображения нет",
    "iPhone, iPad or Mac screen": "Экран iPhone, iPad или Mac",
    "AirPlay is off": "AirPlay выключен",
@@ -8656,6 +8703,16 @@ const REMOTE_WORDS = {
    "Pick a song on the left to see its slides.": "Выберите песню слева, чтобы увидеть её слайды."
   },
   "patterns": [
+   {
+    "re": "^Waiting for a picture from (.+)$",
+    "to": "Ожидание изображения от {1}",
+    "key": "page.input_waiting"
+   },
+   {
+    "re": "^No picture from (.+)$",
+    "to": "Нет изображения от {1}",
+    "key": "page.input_none"
+   },
    {
     "re": "^macOS kept SoftPresenter from reading these saved sign-ins: (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\. It asks once for each\\.$",
     "to": "macOS не дала SoftPresenter прочитать сохранённые входы: {1}. Ничего не потеряно. Нажмите «Повторить» и, когда macOS спросит, выберите «Разрешать всегда» и введите пароль этого Mac. Она спросит по одному разу для каждого.",
@@ -9520,6 +9577,10 @@ const REMOTE_WORDS = {
    "Install NDI…": "Встановити NDI…",
    "Already in the strip": "Уже у стрічці медіа",
    "It has a picture now": "Зараз зображення є",
+   "Video input": "Відеовхід",
+   "Waiting for a picture": "Очікування зображення",
+   "No picture": "Немає зображення",
+   "Waiting": "Очікування",
    "No picture now": "Зараз зображення немає",
    "iPhone, iPad or Mac screen": "Екран iPhone, iPad чи Mac",
    "AirPlay is off": "AirPlay вимкнено",
@@ -9682,6 +9743,16 @@ const REMOTE_WORDS = {
    "Pick a song on the left to see its slides.": "Виберіть пісню ліворуч, щоб побачити її слайди."
   },
   "patterns": [
+   {
+    "re": "^Waiting for a picture from (.+)$",
+    "to": "Очікування зображення від {1}",
+    "key": "page.input_waiting"
+   },
+   {
+    "re": "^No picture from (.+)$",
+    "to": "Немає зображення від {1}",
+    "key": "page.input_none"
+   },
    {
     "re": "^macOS kept SoftPresenter from reading these saved sign-ins: (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\. It asks once for each\\.$",
     "to": "macOS не дала SoftPresenter прочитати збережені входи: {1}. Нічого не втрачено. Натисніть «Повторити» і, коли macOS запитає, виберіть «Дозволяти завжди» та введіть пароль цього Mac. Вона запитає по одному разу для кожного.",
@@ -10259,7 +10330,8 @@ function songObject(key, title, more) {
 }
 // The video inputs the app finds (parts.inputs, 16 December): its NDI sources, by name only (no picture of each comes to the
 // page), each with the app's page id for it, which is all a page sends back. The sample's sources and capture cards go; a tile's
-// source the app doesn't find now is still named, from the bin. A camera or capture card on the app's computer isn't offered.
+// source the app doesn't find now is still named, from the bin. A camera or capture card on the app's computer isn't offered, and
+// not being listed says nothing of its tile (inputKind; '' from an app that doesn't say the kind, of one it names no computer for).
 function remoteInputs() {
   const X = REMOTE.parts.inputs || {}, found = (Array.isArray(X.sources) ? X.sources : []).filter(x => x && okId(x.id));
   NDI_SOURCES.length = 0; CARD_INPUTS.length = 0;
@@ -10267,10 +10339,10 @@ function remoteInputs() {
   const air = found.find(x => x.airplay), A2 = X.airplay || {};
   state.airplay = air ? { id: air.id, on: !!A2.on, how: String(A2.how || ''), device: A2.device ? String(A2.device) : '', atOnce: !!A2.at_once, letIn: !!A2.let_in } : null;
   for (const x of found) if (!x.airplay) NDI_SOURCES.push({ id: x.id, name: String(x.name || x.source || ''), host: String(x.computer || '') });
-  for (const m of DOC.media) if (m.input && !(air && m.input === air.id) && !NDI_SOURCES.some(n => n.id === m.input)) NDI_SOURCES.push({ id: m.input, name: m.inputName, host: m.inputFrom });
+  for (const m of DOC.media) if (m.input && m.inputKind === 'network' && !(air && m.input === air.id) && !NDI_SOURCES.some(n => n.id === m.input)) NDI_SOURCES.push({ id: m.input, name: m.inputName, host: m.inputFrom });
   state.ndi = X.ndi === 'none' ? 'none' : X.ndi === 'found' ? 'found' : 'looking';
   state.ndiEmpty = false; state.noCards = true;
-  state.ndiLost = state.ndi === 'found' ? DOC.media.filter(m => m.input && !found.some(x => x.id === m.input)).map(m => m.input) : [];
+  state.ndiLost = state.ndi === 'found' ? DOC.media.filter(m => m.input && m.inputKind === 'network' && !found.some(x => x.id === m.input)).map(m => m.input) : [];
   if (state.sheet && state.sheet.key === 'inputPick') inputSheet(state.sheet.inputFor);
 }
 // The window that chooses a video input asks the app to look (`inputs`), and again every few seconds while it is
@@ -10291,7 +10363,7 @@ function remoteApply(all, changed = []) {
     DOC.media = ((P.bin || {}).items || []).filter(b => okId(b.id)).map(b => ({ id: b.id, num: b.number, name: b.name, bg: '#151515', poster: b.poster || null, video: b.kind === 'video', length: 0, loop: !!b.loop, scaling: b.fit === 'fit' ? 'Scale to Fit' : 'Scale to Fill',
       refused: typeof b.refused === 'string' ? b.refused : '',      /* why it can't be shown now, in the app's words */
       sent: b.sent === true,      /* sent from a page: its file goes with it when it is deleted (16 December) */
-      ...(b.input && okId(b.input.id) ? { input: b.input.id, inputName: String(b.input.name || b.name || ''), inputFrom: String(b.input.computer || ''), bg: NDI_BG[0] } : {}) }));      /* a video input: the app's page id for its source (16 December) */
+      ...(b.input && okId(b.input.id) ? { input: b.input.id, inputName: String(b.input.name || b.name || ''), inputFrom: String(b.input.computer || ''), inputKind: ['network', 'device', 'airplay'].includes(b.input.kind) ? b.input.kind : b.input.computer ? 'network' : '', bg: '#262626' } : {}) }));      /* a video input: the app's page id for its source (16 December) */
     DOC.mediaPlaylists = ((P.bin || {}).playlists || []).filter(p => okId(p.id)).map(p => ({ id: p.id, name: p.name, items: (Array.isArray(p.items) ? p.items : []).map(x => x && typeof x === 'object' ? x.id : x).filter(okId), follow: null }));      // the app sends each playlist's items (15 December)
   }
   if (has('inputs') || has('bin')) remoteInputs();
@@ -10445,6 +10517,7 @@ function remoteLive() {
   const media = REMOTE.parts.media || {};
   state.mediaOn = media.showing ? media.showing.id : null;
   state.ndiMuted = media.ndi_muted;
+  state.inputNow = media.input && okId(media.input.id) ? media.input : null;      // whether the video input there has a picture; an app from before it sends none, and nothing is said
   state.message = L.message ? ((DOC.messages.find(m => m.name === L.message) || {}).id || null) : null;
   state.propsOn = (L.props || []).map(n => (DOC.props.find(p => p.name === n) || {}).id).filter(Boolean);
   remoteAudio();
@@ -11910,7 +11983,7 @@ document.addEventListener('keydown', e => {
 
 // The audio player's moving parts, without redrawing the tab (a redraw would take the slider out of a dragging hand)
 function paintAudio() { const a = state.audio, pl = audioPl(), tr = pl && pl.tracks[a.track], s = $('aSeek'); if (!s) return;
-  $('aGone').textContent = mmss(a.pos); $('aLeft').textContent = tr ? '−' + mmss(Math.max(0, tr.length - a.pos)) : '0:00';
+  $('aGone').textContent = mmss(a.pos); $('aLeft').textContent = audioLeft(tr, a);
   if (document.activeElement !== s || !pointerHeld) s.value = a.pos; s.style.setProperty('--p', (tr && tr.length ? a.pos / tr.length * 100 : 0) + '%'); }
 
 /* ───────── getting around by keys ───────── */
@@ -12157,6 +12230,7 @@ function paintClock() {
   const r = rowVideo(), m = r && r.m, v = r ? r.v : state.video;
   if (m && $('vSeek')) { if (document.activeElement !== $('vSeek')) $('vSeek').value = v.pos; $('vSeek').style.setProperty('--p', (m.length ? v.pos / m.length * 100 : 0) + '%'); $('vGone').textContent = mmss(v.pos); const left = Math.max(0, vidEndAt(m) - v.pos); $('vLeft').textContent = '-' + mmss(left);
     const soon = state.vidLook && v.playing && vidEnd(m, v) !== 'loop' && left <= 30, last = soon && left <= 10; for (const id of ['vLeft', 'vLeftD']) { const e = $(id); if (e) { e.textContent = '-' + mmss(left); e.classList.toggle('soon', !!soon && !last); e.classList.toggle('last', !!last); } } if ($('vGoneD')) $('vGoneD').textContent = mmss(Math.max(0, v.pos - (m.in || 0))); }
+  if (onApp() && !r && $('roBig') && inputSince() != null) $('roBig').textContent = mmss(inputSecs());      // a video input's time since its first picture came
   const a = state.audio, pl = audioPl(), tr = pl && pl.tracks[a.track];
   paintAudio();
   if ($('lvAdv')) $('lvAdv').textContent = state.advanceLeft;

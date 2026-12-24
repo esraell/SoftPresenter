@@ -5252,6 +5252,9 @@ struct App {
     /// The video input on the Media layer and when its first picture came
     /// (`video_inputs::counting_since`), and when its meter was last read.
     ndi_media_since: Option<video_inputs::Counting>,
+    /// What pages were last told of that input, and whether its time counts: a change is
+    /// published as it comes, not with the next thing that happens.
+    ndi_media_told: Option<(Uuid, video_inputs::PageSignal, bool)>,
     ndi_meter_at: Option<Instant>,
     /// When the log last said how long the capture input on the screens takes on its way in.
     capture_delay_at: Option<Instant>,
@@ -8140,6 +8143,20 @@ impl App {
         self.show.live_media().and_then(|index| self.show.media().get(index)).filter(|item| item.ndi.is_some())
     }
 
+    /// The video input on the Media layer as pages are told of it. None with no input there, and
+    /// for a camera or a capture card no screen shows now: it isn't opened, so nothing is known.
+    pub(crate) fn live_input_signal(&self) -> Option<(Uuid, video_inputs::PageSignal)> {
+        let item = self.live_ndi_item()?;
+        let view = &self.running.as_ref()?.home_state.ndi;
+        let Some(source) = item.ndi_source() else { return Some((item.id, video_inputs::PageSignal::NoPicture)) };
+        if ndi_in::is_device(source) && !self.capture_media_visible() {
+            return None;
+        }
+        let signal = video_inputs::Signal::of(view, source, self.ndi.ready_for_screens(source));
+        let waiting = self.ndi_media_wait.waits_for(source, self.ndi.connecting(source, Instant::now()));
+        Some((item.id, video_inputs::PageSignal::of(signal, waiting)))
+    }
+
     fn sync_ndi_sound(&mut self) {
         let (on_screen, source) = (self.ndi_media_on_screens_item, self.ndi_media_on_screens.as_deref());
         // Behind the gate of a box that follows a main computer, its own media layer's source
@@ -8505,6 +8522,11 @@ impl App {
         }
         self.keep_input_cards();
         let metering = self.keep_input_live(now);
+        let told = self.live_input_signal().map(|(item, signal)| (item, signal, self.ndi_media_since.is_some()));
+        if told != self.ndi_media_told {
+            self.ndi_media_told = told;
+            self.remote.stir();
+        }
         let network_at = self.tick_ndi_network(report.showing_video, now);
         let receiving_at = if self.ndi_media_wait.keeps() || (editing && self.ndi.receiving_any()) {
             Some(now + Duration::from_millis(33))
@@ -23183,6 +23205,7 @@ fn main() -> ExitCode {
         ndi_media_thumbnails: std::collections::HashMap::new(),
         ndi_card_pictures: std::collections::HashMap::new(),
         ndi_media_since: None,
+        ndi_media_told: None,
         ndi_meter_at: None,
         capture_delay_at: None,
         ndi_seen: 0,
