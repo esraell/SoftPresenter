@@ -1040,4 +1040,23 @@ mod tests {
             "Lyrics is the only stage layout, which stays: the stage screens need one."
         );
     }
+
+    /// Layouts beside the one open in the editor are deleted, and the operator types on in his.
+    #[test]
+    fn a_stage_layout_goes_on_being_typed_in_while_others_are_deleted() {
+        let mut state = a_bench();
+        let typed = sp_model::Object::text(sp_model::Role::primary(), "Words being typed");
+        state.stage_layouts[1].objects.push(typed.clone());
+        let mut draft = stage_editor::draft(&state, 1).expect("open");
+        assert!(draft.slide.objects.iter().any(|object| object.id == typed.id));
+        (draft.selected, draft.typing) = (Some(typed.id), Some(typed.id));
+        (state.editing, state.stage_edit) = (Some(draft), (1, None));
+        for (line, now) in [("stage layout delete Clock", 1), ("stage layout delete Lyrics", 0)] {
+            let plan = planned(&state, line);
+            assert!(carry_out(&mut state, &plan).is_ok(), "{line}");
+            let draft = state.editing.as_ref().expect("open");
+            assert_eq!((draft.typing, draft.at.slide), (Some(typed.id), now), "{line}: still typing");
+            assert_eq!(state.stage_edit.0, now, "{line}");
+        }
+    }
 }

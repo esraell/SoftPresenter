@@ -218,7 +218,11 @@ pub fn take_out(state: &mut HomeState, index: usize) -> Option<sp_model::ThemeTe
     if let Some(open) = open {
         let to = if open > index { open - 1 } else { open.min(state.stage_layouts.len() - 1) };
         state.stage_edit = (to, None);
-        state.editing = draft(state, to);
+        if open == index {
+            state.editing = draft(state, to);
+        } else if let Some(draft) = state.editing.as_mut() {
+            draft.at.slide = to;
+        }
     }
     Some(layout)
 }
