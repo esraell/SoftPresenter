@@ -41,6 +41,13 @@ const MOST_BOXES: usize = 5_000;
 /// a group names one, so a small document could otherwise name its slides hundreds of thousands
 /// of times. A song has tens, a long presentation a few hundred.
 pub const MOST_PRO_SLIDES: usize = 2_000;
+/// The most slides read from one document, and the most groups and arrangements; any more are
+/// passed over.
+const MOST_READ: usize = 20_000;
+/// The most text, in bytes, in the slides made from one document: each slide made has its own
+/// copy of its words, notes and names, however often one slide is named. Over it, the document
+/// is refused before any slide is made, as a small one could otherwise fill the memory.
+const MOST_TEXT: usize = 64 * 1024 * 1024;
 
 /// One field of a Protocol Buffers message: its number and its value.
 enum Value<'a> {
@@ -178,6 +185,20 @@ struct Cue {
     /// The size of the document's slide, when it says.
     size: Option<[f64; 2]>,
     left_out: ProLeftOut,
+}
+
+impl Cue {
+    /// How much text, in bytes, a slide made from it has a copy of.
+    fn text_bytes(&self) -> usize {
+        let names = |media: &ProMedia| media.names.iter().map(String::len).sum::<usize>();
+        let words: usize = self.words.iter().map(|(text, _)| text.len()).sum();
+        let said: usize = [&self.label, &self.notes].into_iter().flatten().map(String::len).sum();
+        let boxes = self.boxes.iter().map(|(shows, _)| match shows {
+            ProShows::Media(media) => names(media),
+            ProShows::Web(address) => address.len(),
+        });
+        words + said + self.media.as_ref().map_or(0, names) + boxes.sum::<usize>()
+    }
 }
 
 /// A picture or video a slide of a `.pro` document shows, as the document names its file.
@@ -341,7 +362,7 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
         match number {
             3 => name = text_of(&value),
             10 => selected = first_text(bytes_of(&value), 1)?,
-            11 => {
+            11 if arrangements.len() < MOST_READ => {
                 let (mut id, mut arrangement_name, mut ids) = (String::new(), String::new(), Vec::new());
                 for read in Fields::of(bytes_of(&value)) {
                     match read? {
@@ -353,7 +374,7 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
                 }
                 arrangements.push((id, arrangement_name, ids));
             }
-            12 => {
+            12 if groups.len() < MOST_READ => {
                 let (mut id, mut group_name, mut cue_ids) = (String::new(), String::new(), Vec::new());
                 for read in Fields::of(bytes_of(&value)) {
                     match read? {
@@ -372,7 +393,7 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
                 }
                 groups.push((id, group_name, cue_ids));
             }
-            13 => {
+            13 if cue_order.len() < MOST_READ => {
                 let (id, cue) = read_cue(bytes_of(&value))?;
                 cue_order.push(id.clone());
                 cues.insert(id, cue);
@@ -393,12 +414,22 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
             _ => {}
         }
     }
+    // The slides to be made, as they are below: those the groups name, then those in no group.
+    let placed: std::collections::HashSet<&String> = groups.iter().flat_map(|(_, _, ids)| ids).collect();
+    let named = groups.iter().flat_map(|(_, _, ids)| ids);
+    let loose = cue_order.iter().filter(|id| !placed.contains(id));
+    let mut text = 0;
+    for cue in named.chain(loose).filter_map(|id| cues.get(id)).take(MOST_PRO_SLIDES) {
+        text += cue.text_bytes();
+        if text > MOST_TEXT {
+            return Err(Reason::DocumentTooLarge);
+        }
+    }
     // Whether slides are switched on is written only for the ones that are, in some documents,
     // and not at all in others; with no slide saying, every slide is on.
     let says = cues.values().any(|cue| cue.enabled.is_some());
     let mut song_groups = Vec::new();
     let mut group_ids: HashMap<String, Uuid> = HashMap::new();
-    let mut placed: std::collections::HashSet<String> = std::collections::HashSet::new();
     let ranking = rank_positions(cues.values());
     let main_cyrillic = main_script(cues.values(), &ranking);
     // A document with no words anywhere is a presentation of what else its slides show: its
@@ -433,7 +464,6 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
         let slides: Vec<Slide> =
             cue_ids.iter().filter_map(|cue| cues.get(cue)).take(room).map(&mut make_slide).collect();
         made += slides.len();
-        placed.extend(cue_ids.iter().cloned());
         if slides.is_empty() {
             continue;
         }
@@ -444,7 +474,7 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
     // Slides in no group, if a document has any, come last.
     let loose: Vec<Slide> = cue_order
         .iter()
-        .filter(|id| !placed.contains(*id))
+        .filter(|id| !placed.contains(id))
         .filter_map(|id| cues.get(id))
         .take(MOST_PRO_SLIDES - made)
         .map(&mut make_slide)
@@ -1577,6 +1607,39 @@ mod tests {
         let song = read_pro_document(&doc, "x").unwrap().song;
         assert_eq!(song.slide_count(), MOST_PRO_SLIDES);
         assert_eq!(song.groups.len(), 1, "the group past the most has none left");
+    }
+
+    /// Each slide made has a copy of its words: a small document naming one long slide over and
+    /// over would fill the memory. It is refused before any slide is made.
+    #[test]
+    fn a_document_whose_slides_would_fill_the_memory_is_refused() {
+        let long = format!(r"{{\rtf1 {}}}", "a".repeat(1024 * 1024));
+        let naming = |times: usize| {
+            [field(12, &group("g", "Verse", &vec!["a"; times])), field(13, &cue("a", &[long.as_str()], "", true))]
+                .concat()
+        };
+        assert_eq!(read_pro_document(&naming(MOST_PRO_SLIDES), "x").err(), Some(Reason::DocumentTooLarge));
+        assert_eq!(read_pro_document(&naming(2), "x").unwrap().song.slide_count(), 2);
+        assert!(read_pro_document(&document(), "x").is_ok());
+        // The names of what it shows count too.
+        let address = format!("https://example.org/{}", "a".repeat(1024 * 1024));
+        let boxes = [
+            field(12, &group("g", "Verse", &["a"; MOST_PRO_SLIDES])),
+            field(13, &cue_showing("a", "Words", &[media_action(&address, "", Some(false))])),
+        ]
+        .concat();
+        assert_eq!(read_pro_document(&boxes, "x").err(), Some(Reason::DocumentTooLarge));
+    }
+
+    #[test]
+    fn slides_past_the_most_read_are_not_read() {
+        let ids: Vec<String> = (0..=MOST_READ).map(|n| n.to_string()).collect();
+        let mut doc = field(12, &group("g", "Verse", &[ids[0].as_str(), ids[MOST_READ].as_str()]));
+        for id in &ids {
+            doc.extend(field(13, &cue(id, &[r"{\rtf1 Words}"], "", true)));
+        }
+        let song = read_pro_document(&doc, "x").unwrap().song;
+        assert_eq!(song.groups[0].slides.len(), 1, "the group's second slide is the one past the most");
     }
 
     #[test]
