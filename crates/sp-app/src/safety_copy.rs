@@ -46,7 +46,7 @@
 //! A copy holds what the settings files hold and has their protection: only this user may read it
 //! on a Mac and Linux.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -828,14 +828,38 @@ fn finish_putting_back(library: &Path) -> Option<Made<bool>> {
     Some(done)
 }
 
+/// What tells one file from another on the disk (see [`file_at`]).
+#[cfg(unix)]
+type FileId = (u64, u64);
+#[cfg(not(unix))]
+type FileId = PathBuf;
+
+/// Which file a path leads to: the same for two spellings of one, whatever its letters. An error
+/// where there is none, or it can't be told. On a Mac and Linux it is the file's own number on its
+/// disk: on Linux a disk that ignores capitals (a USB stick, a network folder) gives a path back in
+/// the letters asked with. Writing a file anew gives it another number.
+fn file_at(path: &Path) -> io::Result<FileId> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).map(|meta| (meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::canonicalize(path)
+    }
+}
+
 /// Makes the library's files, which are `from`'s, what `to` has: those that differ are written,
 /// and those `to` hasn't are taken away. Only what another copy has is ever replaced or taken
 /// away: a file that is neither `from`'s nor `to`'s (changed meanwhile, from a synced folder, say)
 /// stays. Doing it again after a stop does what is left.
 ///
-/// Which file a name leads to is asked of the disk, never told from its letters: on most Macs and
-/// Windows computers "foo" and "Foo" are one file, on Linux two. One renamed only in its capitals
-/// since the copy is the copy's file still.
+/// Which file a name leads to is asked of the disk, never told from its letters ([`file_at`]): on
+/// most Macs and Windows computers "foo" and "Foo" are one file, on most Linux disks two. One
+/// renamed only in its capitals since the copy is the copy's file still. It is asked again after
+/// the writes, which make new files. **What can't be told for sure is kept**: a song too many is
+/// better than one too few.
 fn write_back(library: &Path, to: &Files, from: &Files, gate: &Gate) -> Made<Changed> {
     let mut changed = Changed::default();
     let mut writes = Vec::new();
@@ -847,25 +871,31 @@ fn write_back(library: &Path, to: &Files, from: &Files, gate: &Gate) -> Made<Cha
     let left = |name: &str| {
         crate::applog::event("safety copy", &format!("{name} was changed meanwhile: it stays as it is"));
     };
-    // The file itself: where the name is a link, the one it leads to, as every save does.
-    let led_to = |name: &str| {
-        let path = library.join(name);
-        std::fs::canonicalize(&path).unwrap_or(path)
-    };
-    let others: Vec<(PathBuf, &String, &Held)> = from
-        .iter()
-        .filter(|(name, _)| !to.contains_key(*name))
-        .map(|(name, file)| (led_to(name), name, file))
-        .collect();
-    let mut kept = HashSet::new();
+    let others: Vec<(&String, &Held)> = from.iter().filter(|(name, _)| !to.contains_key(*name)).collect();
+    let were: Vec<Option<FileId>> = others.iter().map(|(name, _)| file_at(&library.join(name)).ok()).collect();
+    // What each file is to hold: two names can lead to one, by a link.
+    let mut meant: HashMap<PathBuf, &[u8]> = HashMap::new();
     for (name, file) in to {
-        let path = led_to(name);
-        kept.insert(path.clone());
+        // Where it is a link, the file it leads to, as every save does.
+        let path = library.join(name);
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        if let Some(bytes) = meant.get(&path) {
+            if *bytes != file.bytes.as_slice() {
+                left(name);
+                changed.left += 1;
+            }
+            continue;
+        }
+        meant.insert(path.clone(), &file.bytes);
         let now = read_now(&path, name)?;
         if now.as_ref() == Some(&file.bytes) {
             continue;
         }
-        let renamed = || others.iter().find(|(other, ..)| *other == path).map(|(_, _, file)| *file);
+        let renamed = || {
+            let this = file_at(&path).ok()?;
+            let at = were.iter().position(|file| file.as_ref() == Some(&this))?;
+            Some(others[at].1)
+        };
         if now.is_some() && now.as_ref() != from.get(name).or_else(renamed).map(|file| &file.bytes) {
             left(name);
             changed.left += 1;
@@ -875,8 +905,30 @@ fn write_back(library: &Path, to: &Files, from: &Files, gate: &Gate) -> Made<Cha
     }
     write_all(library, &writes, gate)?;
     changed.written = writes.len();
-    for (_, name, file) in others.iter().filter(|(path, ..)| !kept.contains(path)) {
+    // Where one of `to`'s can't be found now, any of the others may be it.
+    let kept: io::Result<HashSet<FileId>> = if others.is_empty() {
+        Ok(HashSet::new())
+    } else {
+        to.keys().map(|name| file_at(&library.join(name))).collect()
+    };
+    for (name, file) in others {
         let path = library.join(name);
+        let one_of_them = match (&kept, file_at(&path)) {
+            (_, Err(e)) if e.kind() == io::ErrorKind::NotFound => continue,
+            (Ok(kept), Ok(this)) => Ok(kept.contains(&this)),
+            (Err(e), _) => Err(e.to_string()),
+            (_, Err(e)) => Err(e.to_string()),
+        };
+        match one_of_them {
+            Ok(false) => {}
+            Ok(true) => continue,
+            Err(why) => {
+                let said = format!("{name} stays: whether it is a file of the copy can't be told ({why})");
+                crate::applog::event("safety copy", &said);
+                changed.left += 1;
+                continue;
+            }
+        }
         match read_now(&path, name)? {
             None => {}
             Some(now) if now == file.bytes => {
@@ -1152,10 +1204,15 @@ fn bring_back_from(library: &Path, went: &WentBack) -> Made<usize> {
     }
     let full = read(library, &find(library, &went.copy)?)?;
     let mut changed = Vec::new();
+    let mut seen = HashSet::new();
     // Never a file that allows something, nor TimelyChurch's: they are as they were left.
     for (name, file) in full.iter().filter(|(name, _)| goes_back(name) && *name != TIMELYCHURCH) {
         let path = library.join(name);
         let path = std::fs::canonicalize(&path).unwrap_or(path);
+        // Once, where two names lead to one file.
+        if !seen.insert(path.clone()) {
+            continue;
+        }
         let Ok(now) = std::fs::read(&path) else { continue };
         if now == file.bytes {
             continue;
