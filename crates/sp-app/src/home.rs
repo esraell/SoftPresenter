@@ -3223,6 +3223,41 @@ impl HomeState {
         };
     }
 
+    /// After the song at `song`, which was `was`, was read again from its file and its undo
+    /// history forgotten: the slides picked out stay the same slides with the same words, and the
+    /// editor open on one of them stays on it, wherever it now is, with the typing and what is
+    /// picked on it. Its own undo stays only while its slide is just as it was. Gone from the file,
+    /// the slide now at its place (or the last) opens.
+    pub fn song_read_again(&mut self, was: &sp_model::Presentation, show: &Show, song: usize) {
+        let Some(now) = show.presentations().get(song) else { return };
+        self.picks_keep_words(song, was, now);
+        self.picks_follow_song(was, show, song);
+        let Some(open) = self.editing.take_if(|open| open.at.presentation == song) else { return };
+        for steps in [&mut self.edit_steps, &mut self.edit_redo] {
+            steps.retain(|step| *step != EditStep::Song);
+        }
+        let slide_of = |song: &sp_model::Presentation| {
+            song.slides().find(|(_, slide)| slide.id == open.slide.id).map(|(_, slide)| slide.clone())
+        };
+        let draft = open.as_in_song(show);
+        if draft.is_some() && slide_of(was) == slide_of(now) {
+            self.editing = draft;
+            return;
+        }
+        self.edit_steps.clear();
+        self.edit_redo.clear();
+        self.editing = match draft {
+            Some(mut draft) => {
+                draft.forget_steps();
+                Some(draft)
+            }
+            None => {
+                let slide = open.at.slide.min(now.slide_count().saturating_sub(1));
+                EditDraft::of(show, SlideRef { slide, ..open.at })
+            }
+        };
+    }
+
     /// The slides picked out of the song at `song`, and the one a menu or Enter acts on, kept by
     /// place, found again by their ids in the song as it is now (`was`: as it was). One that is
     /// gone isn't picked any more, so Delete never takes another slide in its place.
@@ -7060,7 +7095,9 @@ fn slide_list(
                 .iter()
                 .enumerate()
                 .flat_map(|(at, group)| group.slides.iter().map(move |slide| (at, group, slide)));
+            let mut earlier = slides::Earlier::default();
             for (index, (group_index, group, slide)) in slides.enumerate() {
+                let which = earlier.next(slide.id);
                 let here = SlideRef { presentation: at.presentation, slide: index };
                 let name = slides::strip_name(group, slide);
                 let look = ListPicture {
@@ -7073,7 +7110,7 @@ fn slide_list(
                     renaming: renaming_on == Some(index),
                     hint: t("quickhelp.edit.slide", "Edit this slide. Drag it to another place in the presentation."),
                 };
-                let (response, places) = crate::studio::list_picture(ui, list, index, &look);
+                let (response, places) = crate::studio::list_picture(ui, list, which, &look);
                 rows.push(response.rect);
                 // Only the pictures in sight are drawn, or asked for.
                 if ui.is_rect_visible(places.picture) {
@@ -7302,7 +7339,7 @@ fn prop_list(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut crate::studio
                     renaming,
                     hint: t("quickhelp.edit.prop", "Edit this prop. Its menu is on a right-click."),
                 };
-                let (response, places) = crate::studio::list_picture(ui, list, index, &look);
+                let (response, places) = crate::studio::list_picture(ui, list, prop.id, &look);
                 rows.push(response.rect);
                 if response.dragged() {
                     dragging = Some(index);
@@ -15142,7 +15179,8 @@ mod tests {
         let show = Show::new((0..12).map(|n| Arc::new(parse_song_text(&format!("Song {n:02}"), &words))).collect());
         let at = SlideRef { presentation: 11, slide: 39 };
         let song = &show.presentations()[at.presentation];
-        let picture = egui::Id::unique(("edit slide pictures", song.id)).with(("picture", at.slide));
+        let picture = egui::Id::unique(("edit slide pictures", song.id))
+            .with(("picture", (song.slide(at.slide).map(|(_, slide)| slide.id).expect("the slide"), 0_usize)));
         for playlist_open in [false, true] {
             let ctx = crate::studio::tests::styled();
             let mut state = HomeState { editing: EditDraft::of(&show, at), playlist_open, ..HomeState::default() };
@@ -18512,6 +18550,51 @@ mod tests {
         assert_eq!(in_song(&show), typed);
     }
 
+    /// A song read again from its file while its slide is open: the editor stays on that slide,
+    /// found by its id, typing on, and the slides picked stay the same ones. Its undo stays only
+    /// while the slide is as it was; a slide gone from the file gives its place to the next.
+    #[test]
+    fn a_song_read_again_leaves_the_editor_typing_on_its_slide() {
+        for (slide_changed, slide_gone) in [(false, false), (true, false), (false, true)] {
+            let (mut show, mut state) = song_open(&[("Verse 1", 3)], 2);
+            let was = show.presentations()[0].clone();
+            let id = was.slide(2).map(|(_, slide)| slide.id).expect("slide 3");
+            let draft = state.editing.as_mut().expect("open");
+            let typed_in = draft.slide.objects[0].id;
+            // A step to undo, its change taken back by hand: the slide is as the song has it.
+            draft.record();
+            draft.select_only(Some(typed_in));
+            draft.typing = Some(typed_in);
+            state.edit_steps = vec![EditStep::Song, EditStep::Slide];
+            state.picked_slides = [1, 2].map(|slide| SlideRef { presentation: 0, slide }).to_vec();
+            // The file has no first slide.
+            let mut song = (*was).clone();
+            if slide_changed {
+                song.groups[0].slides[2].label = Some("End".to_owned());
+            }
+            if slide_gone {
+                song.groups[0].slides.remove(2);
+            }
+            song.groups[0].slides.remove(0);
+            show.replace_presentation_following(0, Arc::new(song));
+            state.song_read_again(&was, &show, 0);
+            let picked: Vec<usize> = state.picked_slides.iter().map(|at| at.slide).collect();
+            let open = state.editing.as_ref().expect("still open");
+            if slide_gone {
+                assert_eq!((open.at.slide, open.typing), (0, None));
+                assert_eq!(picked, [0]);
+                assert!(state.edit_steps.is_empty());
+                continue;
+            }
+            assert_eq!((open.at.slide, open.slide.id, open.typing), (1, id, Some(typed_in)));
+            assert_eq!(open.selected, Some(typed_in));
+            assert_eq!(picked, [0, 1]);
+            assert_eq!(open.can_undo(), !slide_changed);
+            let steps: &[EditStep] = if slide_changed { &[] } else { &[EditStep::Slide] };
+            assert_eq!(state.edit_steps, steps, "the song's own steps went with its history");
+        }
+    }
+
     /// Slides picked out in the list, and the one a menu or Enter acts on, are the same slides
     /// after a command deletes or moves some: the operator's Delete never takes another slide.
     #[test]
@@ -19578,6 +19661,26 @@ mod tests {
         let keys = slide_column_place(&ctx, &show, &mut state, "Duplicate");
         drag_slides(&ctx, &show, &mut state, third - vec2(0.0, 60.0), keys, false).drop_without_applying_deltas();
         assert_eq!(state.slide_request, None, "let go over the keys above the list");
+    }
+
+    /// A slide's menu stays on that slide when a command deletes one before it: what is chosen
+    /// there is done to the slide it was opened on.
+    #[test]
+    fn a_slides_open_menu_stays_on_its_slide_when_a_command_deletes_another() {
+        let ctx = crate::studio::tests::styled();
+        let (mut show, mut state) = song_open(&[("Verse 1", 4)], 3);
+        let at = slide_column_place(&ctx, &show, &mut state, "03") - vec2(0.0, 60.0);
+        for events in crate::studio::tests::click_frames(at, egui::PointerButton::Secondary) {
+            slide_column(&ctx, &show, &mut state, events).0.drop_without_applying_deltas();
+        }
+        let was = show.presentations()[0].clone();
+        let mut song = (*was).clone();
+        song.groups[0].slides.remove(0);
+        crate::slide_cli::put_following(&mut show, 0, song);
+        state.slides_follow_song(&was, &show, 0);
+        click_slide_words(&ctx, &show, &mut state, "Move Up");
+        let asked = state.slide_request.take().map(|(_, request)| request);
+        assert_eq!(asked, Some(SlideRequest::Move { slides: vec![1], to: 0, after: false }), "the third, now second");
     }
 
     #[test]

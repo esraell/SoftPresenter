@@ -796,6 +796,106 @@ fn a_change_to_what_an_editor_has_open_leaves_the_operator_typing() {
     }
 }
 
+/// What the log has said, from `from` on, of the box typed in (`SOFTPRESENTER_TYPING_IN`).
+fn typing_said(run: &Run, from: usize) -> Vec<String> {
+    let log = run.log();
+    let lines = log.get(from..).unwrap_or_default().lines();
+    lines.filter_map(|line| Some(line.split_once("Testing aid: ")?.1.to_owned())).collect()
+}
+
+/// Waits until the slide or template open in the editor has `count` objects, as last said there.
+fn wait_for_objects(run: &Run, from: usize, count: usize) {
+    let began = Instant::now();
+    loop {
+        let said = typing_said(run, from);
+        if said.last().is_some_and(|line| line.ends_with(&format!("of {count} objects"))) {
+            return;
+        }
+        assert!(began.elapsed() < Duration::from_secs(20), "never {count} objects: {said:?}{}", run.context());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// While the operator types on a slide, commands move it and delete others, and he types on;
+/// deleting that slide or the box he types in, and reading the song again with other words there,
+/// is refused, and nothing is changed. Undo in the editor of a command's change to that slide
+/// takes it off the slide there too, and Redo puts it back.
+#[test]
+fn commands_leave_the_operator_typing_on_his_slide() {
+    let Some(run) = Run::new("commands_leave_the_operator_typing_on_his_slide") else { return };
+    let copy = run.start_with(&[("SOFTPRESENTER_TYPING_IN", "Typed")]);
+    copy.ok(&["song", "new", "River", "--words", "Alder\n\nBirch\n\nCedar"]);
+    copy.ok(&["object", "add", "slide", "River", "1", "text", "Words being typed", "name=Typed"]);
+    let listed = copy.ok(&["object", "list", "slide", "River", "1"]);
+    let count = listed.data()["objects"].as_array().expect("its objects").len();
+    let from = run.log().len();
+    copy.ok(&["view", "edit"]);
+    wait_for_objects(&run, from, count);
+    let refused = |words: &[&str], why: &str| {
+        let before = copy.ok(&["song", "text", "River"]).text().to_owned();
+        let refused = copy.sp(words);
+        assert!(!refused.ok() && refused.exit == Some(5), "{words:?}: {refused:?}");
+        assert_eq!(refused.reply["code"], "editing_at_computer", "{words:?}: {refused:?}");
+        assert!(refused.text().contains(why), "{words:?}: {refused:?}");
+        assert_eq!(copy.ok(&["song", "text", "River"]).text(), before, "{words:?}: nothing changed");
+    };
+    copy.ok(&["slide", "move", "River", "1", "to", "3"]);
+    refused(&["slide", "delete", "River", "3"], "Slide 3 of River is open in the editor");
+    copy.ok(&["slide", "delete", "River", "1"]);
+    refused(&["slide", "delete", "River", "2"], "Slide 2 of River is open in the editor");
+    refused(&["object", "delete", "slide", "River", "2", "Typed"], "Typed is being edited at the computer");
+
+    copy.ok(&["object", "add", "slide", "River", "2", "shape", "name=Bar"]);
+    wait_for_objects(&run, from, count + 1);
+    copy.ok(&["menu", "Undo"]);
+    wait_for_objects(&run, from, count);
+    copy.ok(&["menu", "Redo"]);
+    wait_for_objects(&run, from, count + 1);
+
+    // Its file as the app wrote it: read again, nothing changes in the editor.
+    copy.ok(&["song", "reload", "River", "--now"]);
+    let file = song_file_with(&run.data, "Words being typed").expect("River's file");
+    let text = std::fs::read_to_string(&file).expect("River's file");
+    std::fs::write(&file, text.replace("Words being typed", "Words from elsewhere")).expect("changed outside");
+    refused(&["song", "reload", "River", "--now"], "Slide 2 of River is open in the editor");
+
+    copy.ok(&["status"]);
+    let said = typing_said(&run, from);
+    assert!(said.iter().all(|line| line.starts_with("typing in Typed, 2 to 5 selected")), "{said:?}");
+    copy.quit();
+}
+
+/// `theme box` on the theme open in the Theme Editor is what the operator's next change there goes
+/// on from: it doesn't put the box back as it was.
+#[test]
+fn the_theme_editors_next_change_keeps_what_a_command_changed() {
+    let Some(run) = Run::new("the_theme_editors_next_change_keeps_what_a_command_changed") else { return };
+    let copy = run.start_with(&[("SOFTPRESENTER_TYPING_IN", "Typed")]);
+    copy.ok(&["theme", "duplicate", "1", "as", "Sunday Look"]);
+    copy.ok(&["theme", "main", "Sunday Look"]);
+    copy.ok(&["object", "add", "template", "Sunday Look", "1", "text", "Words being typed", "name=Typed"]);
+    let objects = || {
+        let listed = copy.ok(&["object", "list", "template", "Sunday Look", "1"]);
+        listed.data()["objects"].as_array().expect("its objects").len()
+    };
+    let boxes = || copy.ok(&["theme", "templates", "Sunday Look"]).data()["templates"][0]["boxes"].clone();
+    let (count, before) = (objects(), boxes());
+    let from = run.log().len();
+    copy.ok(&["view", "themes"]);
+    wait_for_objects(&run, from, count);
+    copy.ok(&["theme", "box", "Sunday Look", "1", "1", "size=61"]);
+    let changed = boxes();
+    assert_ne!(changed, before);
+    copy.ok(&["menu", "InsertText"]);
+    let began = Instant::now();
+    while objects() != count + 1 {
+        assert!(began.elapsed() < Duration::from_secs(20), "the text was never added{}", run.context());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(boxes(), changed, "the editor's change went on from the command's");
+    copy.quit();
+}
+
 /// Waits until River's words hold `gone` no more, and gives them.
 fn river_without(copy: &Copy<'_>, gone: &str) -> String {
     let began = Instant::now();

@@ -2386,7 +2386,8 @@ fn list_caption(name: &str, kind: Option<&str>, fits: impl Fn(&str) -> bool) -> 
 /// One picture of a list in the Edit view's left column, as wide as the room there is, 16 to 9
 /// with a strip under it: its number, its dot if it has one, its name and its kind
 /// ([`list_caption`]: a name too long ends in "…", and the picture's hover text has it whole).
-/// `list` names the list, and the picture is the `index`th of it. Returns what the pointer did
+/// `list` names the list, and `which` the picture in it: by its thing's id where it has one, so a
+/// menu open on it, or a drag, stays on it when a command moves it. Returns what the pointer did
 /// on it, and where its parts are; the response's rect is the whole tile.
 ///
 /// It takes clicks and drags. A list whose pictures can be dragged to another place moves them
@@ -2396,14 +2397,14 @@ fn list_caption(name: &str, kind: Option<&str>, fits: impl Fn(&str) -> bool) -> 
 pub fn list_picture(
     ui: &mut egui::Ui,
     list: egui::Id,
-    index: usize,
+    which: impl std::hash::Hash + std::fmt::Debug,
     look: &ListPicture,
 ) -> (egui::Response, ListPlaces) {
     let width = ui.available_width();
     let inner = width - 2.0 * LIST_PICTURE_INSET;
     let size = vec2(inner, inner * 9.0 / 16.0);
     let (tile, _) = ui.allocate_exact_size(vec2(width, list_picture_height(width)), Sense::hover());
-    let mut response = ui.interact(tile, list.with(("picture", index)), Sense::click_and_drag());
+    let mut response = ui.interact(tile, list.with(("picture", which)), Sense::click_and_drag());
     if look.open {
         ui.painter().rect_filled(tile, 9.0, CARD);
         ui.painter().rect_stroke(tile, 9.0, Stroke::new(2.0, SELECTED), StrokeKind::Outside);

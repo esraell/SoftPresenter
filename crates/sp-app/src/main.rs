@@ -11901,12 +11901,15 @@ impl App {
     fn song_in_use(&self, index: usize, editor_too: bool) -> bool {
         let live = self.show.live().is_some_and(|at| at.presentation == index);
         let announcing = self.announcing.as_ref().is_some_and(|on| on.song() == Some(index));
-        let editing = editor_too
-            && self.running.as_ref().is_some_and(|r| {
-                r.home_state.theme_edit.is_none()
-                    && r.home_state.editing.as_ref().is_some_and(|draft| draft.at.presentation == index)
-            });
-        live || announcing || editing
+        live || announcing || (editor_too && self.open_in_editor(index))
+    }
+
+    /// Whether a slide of the song is open in the editor.
+    fn open_in_editor(&self, index: usize) -> bool {
+        self.running.as_ref().is_some_and(|r| {
+            r.home_state.theme_edit.is_none()
+                && r.home_state.editing.as_ref().is_some_and(|draft| draft.at.presentation == index)
+        })
     }
 
     /// Before a song is opened or used: if its file changed outside the app, reads it again,
@@ -11929,7 +11932,7 @@ impl App {
             self.wait_on(waiting);
             return false;
         }
-        match self.reload_song(index) {
+        match self.reload_song(index, false) {
             Ok((title, _)) => {
                 applog::event("outside", &format!("read {title} again: its file changed outside SoftPresenter"));
                 true
@@ -11950,11 +11953,12 @@ impl App {
         self.unsaved.contains(&index) || self.held_songs.contains(&index) || self.retries.waits(file)
     }
 
-    /// Takes a song's file's version in place of the app's: its undo history goes, and the editor
-    /// on it starts again from the file. A change not saved yet is saved first, so it is in the
-    /// file read. One that can't be, as the file changed outside the app, goes in the library's
-    /// "Not saved" folder. Returns its title, and the name of the file there.
-    fn reload_song(&mut self, index: usize) -> Result<(String, Option<String>), String> {
+    /// Takes a song's file's version in place of the app's: its undo history goes. A change not
+    /// saved yet is saved first, so it is in the file read. One that can't be, as the file changed
+    /// outside the app, goes in the library's "Not saved" folder. `by_command`: asked for by a page
+    /// or `sp`, so refused when the file would take away the slide open in the editor, its words,
+    /// or the box typed in there. Returns its title, and the name of the file there.
+    fn reload_song(&mut self, index: usize, by_command: bool) -> Result<(String, Option<String>), String> {
         let title = self.show.presentations().get(index).map(|song| song.title.clone()).unwrap_or_default();
         let path = self.sources.get(index).cloned().flatten().ok_or_else(|| {
             crate::i18n::tf("notices.reload.no_file", "{title} has no file to read.", &[("title", &title)])
@@ -11997,6 +12001,10 @@ impl App {
         })?;
         // (Before the two are compared: the mark alone is no change to keep.)
         let own = self.keep_as_the_churchs_own(index, &mut song);
+        if by_command && let (Some(running), Some(now)) = (self.running.as_ref(), self.show.presentations().get(index))
+        {
+            running.home_state.keeps_open_words(index, now, &song)?;
+        }
         let mine = self.show.presentations().get(index).filter(|mine| ***mine != song);
         let kept = match mine.filter(|_| self.holds_changes(index, &target)) {
             Some(mine) => {
@@ -12036,15 +12044,20 @@ impl App {
     }
 
     /// Puts a version of a song from its file (`file`) in place of the app's: what was not saved
-    /// goes, as does its undo history, and the editor on it starts again from this version.
-    /// Slides of it picked out are let go: they may be others now. Returns its title.
+    /// goes, as does its undo history. The editor open on it and the slides picked out stay on the
+    /// same slides ([`home::HomeState::song_read_again`]). A version that is just what the app has
+    /// changes nothing there, and the undo history stays. Returns its title.
     fn take_version(&mut self, index: usize, song: Arc<sp_model::Presentation>, file: PathBuf) -> String {
         let key = song_ids::key_for(Some(&file), song.id, &song.title);
         let title = song.title.clone();
         let had = self.show.presentations().get(index).cloned();
         let changes = self.show.replace_presentation_following(index, song);
         self.sources[index] = Some(file);
-        self.history.forget(index);
+        // (`None` when it is as the app had it.)
+        let was = had.as_ref().filter(|had| self.show.presentations().get(index) != Some(*had));
+        if was.is_some() {
+            self.history.forget(index);
+        }
         self.unsaved.retain(|at| *at != index);
         self.held_songs.retain(|at| *at != index);
         if let Some(running) = self.running.as_mut() {
@@ -12057,19 +12070,11 @@ impl App {
                 *have = key;
             }
             state.notices.settle(outside::Waiting::Song(index));
-            state.picked_slides.retain(|at| at.presentation != index);
-            state.picked.take_if(|picked| picked.at.presentation == index);
             if let Some(song) = self.show.presentations().get(index) {
                 state.words_follow(index, || sp_model::to_song_text(song));
             }
-            // The editor on the song starts again from the file's version.
-            let open = state.editing.as_ref().map(|draft| draft.at).filter(|at| at.presentation == index);
-            if let Some(open) = open {
-                let count = self.show.presentations().get(index).map_or(0, |song| song.slide_count());
-                let at = sp_engine::SlideRef { slide: open.slide.min(count.saturating_sub(1)), ..open };
-                state.editing = EditDraft::of(&self.show, at);
-                state.edit_steps.clear();
-                state.edit_redo.clear();
+            if let Some(was) = was {
+                state.song_read_again(was, &self.show, index);
             }
             running.home_window.request_redraw();
         }
@@ -12217,7 +12222,7 @@ impl App {
             return;
         }
         let result = match (what, reload) {
-            (outside::Waiting::Song(index), true) => self.reload_song(index).map(|(title, _)| title),
+            (outside::Waiting::Song(index), true) => self.reload_song(index, false).map(|(title, _)| title),
             (outside::Waiting::Song(index), false) => self.keep_song(index),
             (outside::Waiting::Theme(index), true) => self.reload_theme(index),
             (outside::Waiting::Theme(index), false) => self.keep_theme(index),
@@ -12230,7 +12235,12 @@ impl App {
                 _,
             ) => return,
         };
-        // The answer is noted in the list (a problem with it too, and the question stays).
+        self.outside_answered(result, reload);
+    }
+
+    /// Notes in the list how the answer Reload (or Keep mine) went, for the song or theme it names:
+    /// a problem with it too, and the question stays.
+    fn outside_answered(&mut self, result: Result<String, String>, reload: bool) {
         let said = match result {
             Ok(name) if reload => {
                 Ok(crate::i18n::tf("notices.outside.reloaded", "Read {name} again from its file.", &[("name", &name)]))

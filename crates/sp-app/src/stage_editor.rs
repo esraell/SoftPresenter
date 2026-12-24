@@ -307,7 +307,7 @@ pub fn list(
                     renaming,
                     hint: t("quickhelp.edit.stage_layout", "Edit this stage layout. Its menu is on a right-click."),
                 };
-                let (response, places) = crate::studio::list_picture(ui, list, index, &look);
+                let (response, places) = crate::studio::list_picture(ui, list, layout.id, &look);
                 rows.push(response.rect);
                 if response.dragged() {
                     dragging = Some(index);

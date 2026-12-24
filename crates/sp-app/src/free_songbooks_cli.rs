@@ -699,7 +699,7 @@ impl crate::App {
         let own = own_song(song);
         self.show.replace_presentation(at, own);
         self.note_own_song(at);
-        match self.reload_song(at) {
+        match self.reload_song(at, false) {
             Ok((title, _)) => crate::applog::event(
                 "songbooks",
                 &format!("{title} stays: its file changed outside SoftPresenter while its songbook was removed"),

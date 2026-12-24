@@ -2681,7 +2681,10 @@ or an agent may change one while the app runs:
   adds song files new in the folder; `sp song reload SONG --now` takes the file's version even
   for a song in use (a change in the app not saved yet is saved first; if the
   file changed outside, SoftPresenter's version goes in the Not saved folder and the reply says
-  so); `sp song keep SONG` writes the app's version.
+  so); `sp song keep SONG` writes the app's version. While a slide of the song is open in the editor
+  at the computer, a file without that slide, with other words on it, or without the box being typed
+  in there isn't read: `--now` (and the answer Reload by a command) is refused
+  (`editing_at_computer`), and nothing is changed.
 - A broken file changes nothing: the log says why it can't be read, opening the song reports it,
   and `song keep` writes the app's version back. A song whose file is deleted stays in the library
   and its playlists while the app runs; `song keep` saves it again.
@@ -2875,7 +2878,7 @@ has `data.param` (`not_found`); one that fits several things has `data.candidate
 | `held` | 4 | 403 | no | The person at the computer has held agents back |
 | `signed_out` | 4 | 401 | no | Not signed in: the device was forgotten, its sign-in ran out, or a password or pairing code was wrong |
 | `changed` | 5 | 409 | no | What it acts on changed since it was read (`data.moved`) |
-| `editing_at_computer` | 5 | 409 | no | The Edit view is open at the computer on what it would change, or on a slide it would take away (`slide delete`, `song words`, `song text`, `song delete`, `catalog use-newer`, `timelychurch use-newer`) or give other words (`song words`, `song text`), or on a box being typed in or an object picked there that it would take away (`object delete`) |
+| `editing_at_computer` | 5 | 409 | no | The Edit view is open at the computer on what it would change, or on a slide it would take away (`slide delete`, `song words`, `song text`, `song delete`, `catalog use-newer`, `timelychurch use-newer`) or give other words (`song words`, `song text`, `song reload SONG --now`), or on a box being typed in or an object picked there that it would take away (`object delete`) |
 | `nothing_done` | 5 | 409 | no | Taken, but there was nothing for it to act on (`sp menu Bold` with no slide open in the editor) |
 | `needs_confirmation` | 5 | 428 | no | It needs a yes first (`data.ask`; for an AI assistant, `data.confirm`, answered in the window) |
 | `not_running` | 6 | 503 | no | SoftPresenter isn't running, or isn't listening for commands |
