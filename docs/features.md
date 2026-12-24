@@ -1053,9 +1053,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   project's release `ffmpeg-windows-9.0.2-2` publishes, refused unless it has the size and
   SHA-256 the app was built with, of which only its five files are unpacked. Once checked, that
   folder is where FFmpeg is looked for first; then beside the program, then the search path.
-  Nothing is ever written beside the program. The log says "FFmpeg installed at … (copied from
-  the package | fetched)" and which FFmpeg is used. A video added or played while FFmpeg is
-  missing starts a fetch too; the notices say "Getting FFmpeg for videos (23 MB)…", then
+  Nothing is ever written beside the program. An older FFmpeg in that folder that is in use just
+  then (a video plays, or a second copy of the app runs) is never deleted: it stays and plays
+  videos, and one fetched waits beside it in `ffmpeg.next` and goes in its place without being
+  fetched again, tried every half minute for five minutes and then at each start. The log says "FFmpeg installed at … (copied from
+  the package | fetched | fetched at an earlier start)", or that the older one is in use, and which FFmpeg is used. A video added or played while FFmpeg is
+  missing starts a fetch too; the notices say "Getting FFmpeg for videos (25 MB)…", then
   "FFmpeg is ready: videos play again" (or why not), and a video added meanwhile goes in the
   media bin once FFmpeg is ready, and the media on screen plays. One at a time; after a failed
   fetch another is made only when a video is added or at the next start. A test copy never

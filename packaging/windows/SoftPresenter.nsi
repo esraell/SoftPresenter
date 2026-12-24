@@ -444,6 +444,7 @@ Section "Uninstall"
   ; FFmpeg, the control socket's folder, its packed copy of the song files, the sp command's
   ; folder.
   !insertmacro RMDIR_TREE "un." "$LOCALAPPDATA\SoftPresenter\ffmpeg"
+  !insertmacro RMDIR_TREE "un." "$LOCALAPPDATA\SoftPresenter\ffmpeg.next"
   !insertmacro RMDIR_TREE "un." "$LOCALAPPDATA\SoftPresenter\ffmpeg.part"
   !insertmacro RMDIR_TREE "un." "$LOCALAPPDATA\SoftPresenter\control"
   Delete "$LOCALAPPDATA\SoftPresenter\songs-at-start.cache"
