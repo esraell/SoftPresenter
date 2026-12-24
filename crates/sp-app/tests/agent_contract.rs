@@ -482,6 +482,40 @@ fn a_copy_whose_song_changed_outside(run: &Run) -> Copy<'_> {
 // ---------------------------------------------------------------------------------------------
 // Pinning tests: the replies agents meet today
 
+/// The question a song changed outside waits with, answered Reload while a slide the file changes is
+/// open in the editor: refused, and the question stays; the editor closed, the file is read.
+#[test]
+fn a_changed_songs_question_answered_reload_leaves_the_slide_in_the_editor() {
+    let Some(run) = Run::new("a_changed_songs_question_answered_reload_leaves_the_slide_in_the_editor") else { return };
+    let copy = a_copy_whose_song_changed_outside(&run);
+    copy.ok(&["view", "edit"]);
+    let began = Instant::now();
+    let question = loop {
+        let listed = copy.ok(&["notices"]).data().clone();
+        let open = copy.sp(&["menu", "SelectAll"]).ok();
+        let found =
+            listed.as_array().into_iter().flatten().find(|notice| notice.to_string().contains("outside:reload"));
+        if let (Some(notice), true) = (found, open) {
+            break notice["id"].as_u64().expect("its number").to_string();
+        }
+        assert!(began.elapsed() < Duration::from_secs(30), "no question, or no editor: {listed}{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let answer = ["notices", "answer", &question, "outside:reload"];
+    let refused = copy.sp(&answer);
+    assert_eq!(refused.reply["code"], "editing_at_computer", "{refused:?}");
+    assert!(refused.text().contains("Slide 1 of River is open in the editor"), "{refused:?}");
+    assert_eq!(words_of(&copy, "River", 1), "The river flows", "nothing read");
+    copy.ok(&["view", "service"]);
+    let began = Instant::now();
+    while !copy.sp(&answer).ok() {
+        assert!(began.elapsed() < Duration::from_secs(20), "never answered{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(words_of(&copy, "River", 1), "The river turned, outside");
+    copy.quit();
+}
+
 /// `sp menu Bold` with no editor open: the window does nothing, and the command says so, with the
 /// code `nothing_done` (exit 5), the slide as it was.
 #[test]

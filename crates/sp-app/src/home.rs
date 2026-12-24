@@ -19851,6 +19851,40 @@ mod tests {
         assert!(state.leaves_open_item(id, "Logo").is_err(), "named in the Edit view's list");
     }
 
+    /// In the Service view too, a tile's menu stays on its slide when a command deletes one before
+    /// it: Cut takes the slide it was opened on.
+    #[test]
+    fn a_tiles_open_menu_stays_on_its_slide_when_a_command_deletes_another() {
+        let ctx = crate::studio::tests::styled();
+        let (mut show, _) = song_open(&[("Verse 1", 4)], 0);
+        let mut state = HomeState::default();
+        let mut time = 0.0;
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            time += 0.1;
+            texts = frame_texts(&ctx, &show, &mut state, Vec::new(), time);
+        }
+        let at = drawn_at(&texts, "03").expect("the third tile's number");
+        for events in crate::studio::tests::click_frames(at, egui::PointerButton::Secondary) {
+            time += 0.1;
+            frame_texts(&ctx, &show, &mut state, events, time);
+        }
+        let was = show.presentations()[0].clone();
+        let mut song = (*was).clone();
+        song.groups[0].slides.remove(0);
+        crate::slide_cli::put_following(&mut show, 0, song);
+        state.slides_follow_song(&was, &show, 0);
+        time += 0.1;
+        let texts = frame_texts(&ctx, &show, &mut state, Vec::new(), time);
+        let cut = drawn_at(&texts, "Cut").expect("the menu is still open");
+        for events in crate::studio::tests::click_frames(cut, egui::PointerButton::Primary) {
+            time += 0.1;
+            frame_texts(&ctx, &show, &mut state, events, time);
+        }
+        let asked = state.slide_request.take().map(|(_, request)| request);
+        assert_eq!(asked, Some(SlideRequest::DeleteMany(vec![1])), "the third, now second");
+    }
+
     /// A slide's menu stays on that slide when a command deletes one before it: what is chosen
     /// there is done to the slide it was opened on.
     #[test]
