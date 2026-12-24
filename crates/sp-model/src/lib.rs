@@ -4,6 +4,7 @@
 mod action;
 pub mod bounded_zip;
 mod build;
+pub mod carried;
 mod chorus_after;
 mod format;
 mod html_references;
