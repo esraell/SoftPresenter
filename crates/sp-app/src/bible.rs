@@ -600,11 +600,13 @@ impl Making {
         if self.short_names { format!("{text} ({})", row.bible.info.short) } else { text }
     }
 
-    /// The words of some of the verses, in one translation.
+    /// The words of some of the verses, in one translation. Verses following each other that are one
+    /// in its numbering (a psalm's title and first verse) are said once.
     fn words(&self, row: &RowChoice, verses: &[VerseRef]) -> String {
         let mut text = String::new();
-        for place in verses {
-            let there = self.in_row(row, *place);
+        let mut there: Vec<VerseRef> = verses.iter().map(|place| self.in_row(row, *place)).collect();
+        there.dedup();
+        for there in there {
             let Some(words) = row.bible.verse(there) else { continue };
             if !text.is_empty() {
                 text.push(' ');
@@ -2726,6 +2728,25 @@ mod tests {
             build_passage("Пс 22:1", &russian_first, &BibleOptions::default(), None, &mut Asking::nothing()).unwrap();
         let shown = texts(passage.slide(0).unwrap().1).join(" | ");
         assert!(shown.contains("Пастырь мой") && shown.contains("The LORD is my shepherd"), "{shown}");
+    }
+
+    /// The Russian Bible counts a psalm's title as verses, which are all the English one's first.
+    #[test]
+    fn a_whole_passage_says_a_verse_once_where_the_other_bible_has_it_as_several() {
+        let mut shelf = Shelf::shipped();
+        let options = BibleOptions { break_on_new_verse: false, show_verse_numbers: true, ..BibleOptions::default() };
+        let russian_first = rows(&mut shelf, &[("syn", main(), None), ("kjv", translation(), None)]);
+        let whole = build_passage("Пс 50:1-4", &russian_first, &options, None, &mut Asking::nothing()).unwrap();
+        let shown = texts(whole.slide(0).unwrap().1);
+        assert_eq!(shown[1].matches("Have mercy upon me").count(), 1, "{shown:?}");
+        assert!(shown[1].contains(" ²\u{2009}Wash me"), "and the next follows it: {shown:?}");
+        // One verse a slide: each has its English beside it still.
+        let each =
+            build_passage("Пс 50:1-3", &russian_first, &BibleOptions::default(), None, &mut Asking::nothing()).unwrap();
+        assert_eq!(each.slide_count(), 3);
+        for at in 0..3 {
+            assert!(texts(each.slide(at).unwrap().1)[1].contains("Have mercy upon me"), "slide {at}");
+        }
     }
 
     #[test]
