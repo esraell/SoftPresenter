@@ -14,10 +14,16 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::i18n::{quoted, tf};
 use crate::media::{Unavailable, is_video};
 use crate::media_check::{Cant, Marks};
+
+/// How long a video found damaged while it was new may still turn out to be one whose copying stood
+/// still: its check looks at it again 10, 30 and 70 s after it said so (`media_check`), and one that goes
+/// on being copied by then counts as unchecked again.
+const MAY_COME_WHOLE: Duration = Duration::from_secs(80);
 
 #[derive(Default)]
 struct Facts {
@@ -25,6 +31,8 @@ struct Facts {
     picture: Option<Unavailable>,
     /// What its check found, once it has answered: no marks for a good one.
     check: Option<Marks>,
+    /// Since when its check says that it can't be played, of a file changed just before that.
+    not_whole_since: Option<Instant>,
     /// Its check had a picture of the video: it plays here, whether or not its tile has a still.
     plays: bool,
     /// Why playing it on the screens failed.
@@ -65,12 +73,29 @@ impl FileFacts {
     /// What its check answered. A video in which it found nothing that keeps it from being played can be
     /// shown, though no still of it could be read.
     pub fn checked(&mut self, path: &Path, marks: Marks) {
+        let since = self.of.get(path).and_then(|facts| facts.not_whole_since).unwrap_or_else(Instant::now);
+        self.put(path, |facts| &mut facts.not_whole_since, marks.not_whole.then_some(since));
         self.put(path, |facts| &mut facts.plays, marks.cant.is_none());
         self.put(path, |facts| &mut facts.check, Some(marks));
     }
 
+    /// It is being written again since its check answered: that no longer counts.
+    pub fn check_anew(&mut self, path: &Path) {
+        self.put(path, |facts| &mut facts.not_whole_since, None);
+        self.put(path, |facts| &mut facts.plays, false);
+        self.put(path, |facts| &mut facts.check, None);
+    }
+
+    /// Until when a video that can't be played may yet turn out not to have been copied whole.
+    pub fn may_come_whole_until(&self, path: &Path) -> Option<Instant> {
+        let facts = self.of.get(path)?;
+        let since = facts.not_whole_since.filter(|_| facts.picture == Some(Unavailable::Unreadable))?;
+        Some(since + MAY_COME_WHOLE)
+    }
+
     /// Its check is over, and couldn't say whether it plays here.
     pub fn check_gave_up(&mut self, path: &Path) {
+        self.put(path, |facts| &mut facts.not_whole_since, None);
         self.put(path, |facts| &mut facts.plays, false);
         self.put(path, |facts| &mut facts.check, Some(Marks::default()));
     }
@@ -222,6 +247,28 @@ mod tests {
         facts.no_picture(picture, Unavailable::Unreadable);
         facts.checked(picture, Marks::default());
         assert_eq!(facts.unavailable(picture), Some(Unavailable::Unreadable));
+    }
+
+    #[test]
+    fn a_video_found_damaged_while_new_may_yet_come_whole_for_a_while() {
+        let mut facts = FileFacts::default();
+        let video = Path::new("/a.mp4");
+        let damaged = |not_whole| Marks { cant: Some(Cant::Unreadable), not_whole, ..Marks::default() };
+        // Its check may answer before its still has been tried.
+        facts.checked(video, damaged(true));
+        assert_eq!(facts.may_come_whole_until(video), None);
+        facts.no_picture(video, Unavailable::Unreadable);
+        let until = facts.may_come_whole_until(video).expect("an end");
+        assert!(until > Instant::now());
+        facts.checked(video, damaged(true));
+        assert_eq!(facts.may_come_whole_until(video), Some(until), "the end stays where it was");
+        facts.check_anew(video);
+        assert!(facts.unchecked(video) && facts.may_come_whole_until(video).is_none(), "it is being copied on");
+        facts.checked(video, damaged(false));
+        assert_eq!(facts.may_come_whole_until(video), None, "damaged for long");
+        facts.checked(video, damaged(true));
+        facts.checked(video, Marks::default());
+        assert_eq!(facts.may_come_whole_until(video), None, "it plays");
     }
 
     /// Whatever was wrong with a file that is there, asking for it has it looked at again: it may be

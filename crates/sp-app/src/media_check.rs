@@ -143,6 +143,8 @@ pub struct Marks {
     pub silent: bool,
     /// A picture's file ends before the picture does ([`crate::picture_reading::cut_short`]).
     pub cut: bool,
+    /// It can't be played, and was changed just before that was found: its copying may only stand still.
+    pub not_whole: bool,
 }
 
 impl Marks {
@@ -336,6 +338,9 @@ struct Kept {
     /// Asked about in this run.
     #[serde(skip)]
     used: bool,
+    /// [`Marks::not_whole`].
+    #[serde(skip)]
+    not_whole: bool,
 }
 
 impl Kept {
@@ -346,6 +351,7 @@ impl Kept {
             easier: None,
             silent: self.cant.is_none() && self.silent,
             cut: self.cut,
+            not_whole: self.cant.is_some() && self.not_whole,
         }
     }
 
@@ -493,6 +499,8 @@ enum Ask {
 enum Found {
     /// Nothing can be said of a video: it is marked with nothing, and nobody waits for its check.
     Unknown(PathBuf),
+    /// One said to be damaged is being written again: its copying had only stood still.
+    Anew(PathBuf),
     /// What is so of a video, or a picture, now.
     Video { path: PathBuf, marks: Marks },
     /// A picture's file is quiet, and as this says: one read before it was so is read again.
@@ -660,6 +668,7 @@ impl Worker {
                         holds: false,
                         ffmpeg: String::new(),
                         used: true,
+                        not_whole: false,
                     };
                     self.found_of(&played, false);
                     return;
@@ -831,11 +840,24 @@ impl Worker {
             // A file still being copied looks damaged. It counts only once the file is as it was
             // at the look before.
             Err(why) if why.may_be_half_copied() && job.was != Some(stamp) && (!same || fresh(&job.path)) => {
+                if self.kept.get(&job.path).is_some_and(|kept| kept.used && kept.cant.is_some() && kept.stamp != stamp)
+                {
+                    self.kept.remove(&job.path);
+                    for untold in &mut self.untold {
+                        untold.retain(|(path, _)| *path != job.path);
+                    }
+                    self.changed = true;
+                    self.say(Found::Anew(job.path.clone()));
+                    return self.look_again(Job { tries: 0, ..job }, Some(stamp));
+                }
                 return self.look_again(job, Some(stamp));
             }
             Err(why) => Cant::of(why, &job.path),
             Ok(_) => None,
         };
+        let not_whole = job.was.is_some() && matches!(cant, Some(Cant::Unreadable | Cant::OnlySound));
+        // (Looked at again soon, however many looks it took to find it standing still.)
+        let job = if not_whole { Job { tries: 0, ..job } } else { job };
         let silent = check.sound == Sound::CantDecode;
         let said = match &cant {
             Some(cant) => format!("{} can't be played here: {cant:?}", job.path.display()),
@@ -860,6 +882,7 @@ impl Worker {
             holds: true,
             ffmpeg: (self.tools.ffmpeg)(),
             used: true,
+            not_whole,
         };
         self.found_of(&kept, job.library);
         if same {
@@ -909,6 +932,7 @@ impl Worker {
             holds: true,
             ffmpeg: String::new(),
             used: true,
+            not_whole: false,
         };
         self.found_of(&kept, job.library);
         self.watch(&kept, job);
@@ -1409,6 +1433,12 @@ impl crate::App {
                     }
                     state.files.check_gave_up(&path);
                 }
+                Found::Anew(path) => {
+                    if let Some(said) = self.media_check.said.remove(&path) {
+                        state.notices.withdraw(&said);
+                    }
+                    state.files.check_anew(&path);
+                }
                 Found::Quiet(path, now) => {
                     if let Some(item) = self.show.media().iter().find(|item| item.path == path) {
                         self.bin_pictures.read_if_changed(item.id, &path, now);
@@ -1537,7 +1567,7 @@ mod tests {
     fn last_marks(found: &[Found]) -> Marks {
         let of = |found: &Found| match found {
             Found::Video { marks, .. } => Some(marks.clone()),
-            Found::Tell(_) | Found::Unknown(_) | Found::Quiet(..) => None,
+            Found::Tell(_) | Found::Unknown(_) | Found::Anew(_) | Found::Quiet(..) => None,
         };
         found.iter().rev().find_map(of).unwrap_or_default()
     }
@@ -1547,7 +1577,7 @@ mod tests {
             .iter()
             .flat_map(|found| match found {
                 Found::Tell(told) => told.iter().map(|(_, what)| what.clone()).collect(),
-                Found::Video { .. } | Found::Unknown(_) | Found::Quiet(..) => Vec::new(),
+                Found::Video { .. } | Found::Unknown(_) | Found::Anew(_) | Found::Quiet(..) => Vec::new(),
             })
             .collect()
     }
@@ -1736,7 +1766,16 @@ mod tests {
         let short = dir.join("short.mp4");
         std::fs::write(&short, "some").expect("a cut short one");
         run.new_file(&short);
-        assert_eq!(told(&run.all(SETTLE + QUIET)), [What::Cant(Cant::Unreadable)]);
+        let found = run.all(SETTLE + QUIET);
+        assert_eq!(told(&found), [What::Cant(Cant::Unreadable)]);
+        assert!(last_marks(&found).not_whole, "{found:?}");
+        // Its copying had only stood still: that is said once it goes on, and it is looked at till the end.
+        std::thread::sleep(AGAIN - (SETTLE + QUIET) - QUIET);
+        std::fs::write(&short, "some more").expect("more of it");
+        assert_eq!(run.found.recv_timeout(AGAIN), Ok(Found::Anew(short.clone())));
+        std::fs::write(&short, "some more, and the end").expect("all of it");
+        let found = run.all(SETTLE + QUIET);
+        assert!(matches!(found.first(), Some(Found::Video { marks, .. }) if marks.cant.is_none()), "{found:?}");
         run.end();
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1897,6 +1936,7 @@ mod tests {
             holds: false,
             ffmpeg: String::new(),
             used: false,
+            not_whole: false,
         };
         let saved = |cant| Saved { computer: "this".into(), with: "1".into(), videos: vec![kept(cant)] };
         assert!(saved(None).for_this("another", "1").is_empty(), "a library moved to another computer");

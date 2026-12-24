@@ -134,6 +134,8 @@ pub(crate) struct AwaitsStill {
     stand_in: Uuid,
     /// Since when it is known to play without a still, while that is read once more.
     plays_since: Option<Instant>,
+    /// Until when it is waited for though it can't be played: its copying may only stand still.
+    whole_until: Option<Instant>,
     /// Its check was asked for, for this.
     check_asked: bool,
     /// The notice that says that it waits for its check.
@@ -141,9 +143,14 @@ pub(crate) struct AwaitsStill {
 }
 
 impl AwaitsStill {
+    /// When what it waits for now is over.
+    pub(crate) fn until(&self) -> Option<Instant> {
+        self.whole_until.or_else(|| self.still_until())
+    }
+
     /// Until when it waits for its still to be read once more: a file that doesn't answer (its drive
     /// has gone) isn't waited for any longer than a reader waits for one.
-    pub(crate) fn until(&self) -> Option<Instant> {
+    fn still_until(&self) -> Option<Instant> {
         self.plays_since.map(|since| since + crate::video_wait::limit())
     }
 
@@ -153,9 +160,9 @@ impl AwaitsStill {
         self.plays_since = so.then(|| self.plays_since.unwrap_or(now));
     }
 
-    /// Whether that is over.
+    /// Whether the wait for its still is over.
     fn is_over(&self, now: Instant) -> bool {
-        self.until().is_some_and(|until| until <= now)
+        self.still_until().is_some_and(|until| until <= now)
     }
 }
 
@@ -243,6 +250,15 @@ fn waits_for_its_check(name: &str) -> String {
     )
 }
 
+/// What is said of a video that was still being copied, it seemed, and never came whole.
+fn never_came_whole(name: &str) -> String {
+    tf(
+        "notices.video.not_whole",
+        "{name} wasn\u{2019}t added to the slide: it still can\u{2019}t be played. If it is still being copied, add it again when that is done.",
+        &[("name", name)],
+    )
+}
+
 fn no_longer_in_the_bin(name: &str) -> String {
     tf(
         "notices.images.item_gone",
@@ -311,6 +327,7 @@ impl App {
             picked,
             stand_in,
             plays_since: None,
+            whole_until: None,
             check_asked: false,
             told: None,
         });
@@ -442,12 +459,18 @@ impl App {
             let video = self.video_as_linked(&item, waits.is_over(now));
             let Some(running) = self.running.as_mut() else { continue };
             let state = &mut running.home_state;
+            let unchecked = state.files.unchecked(&item.path);
+            // Its copying may only have stood still when it was found damaged.
+            let whole_until = state.files.may_come_whole_until(&item.path).filter(|until| *until > now);
             let problem = match video {
                 // (Its check may still say that it plays without a still.)
-                None => match state.media_refusal(&item).filter(|_| !state.files.unchecked(&item.path)) {
+                None => match state.media_refusal(&item).filter(|_| !unchecked && whole_until.is_none()) {
                     None => {
-                        let unchecked = state.files.unchecked(&item.path);
-                        let once_more = !unchecked && state.files.picture_refused(&item.path);
+                        waits.whole_until = whole_until;
+                        let once_more = !unchecked && whole_until.is_none() && state.files.picture_refused(&item.path);
+                        if !unchecked && let Some(told) = waits.told.take() {
+                            state.notices.withdraw_warning(&told);
+                        }
                         waits.reads_once_more(once_more, now);
                         if unchecked {
                             // One of the library's own would wait until the screens are free, all through
@@ -465,6 +488,9 @@ impl App {
                         }
                         self.bringing.stills.push(waits);
                         continue;
+                    }
+                    Some(_) if waits.whole_until.is_some() && state.files.picture_refused(&item.path) => {
+                        Some(never_came_whole(&waits.name))
                     }
                     Some(why) => Some(why),
                 },
@@ -987,6 +1013,7 @@ mod tests {
             picked: None,
             stand_in: Uuid::new_v4(),
             plays_since: None,
+            whole_until: None,
             check_asked: false,
             told: None,
         };
@@ -999,6 +1026,9 @@ mod tests {
         // Another file was located for it: one that is over but can't go in would wake the window for ever.
         waits.reads_once_more(false, until);
         assert!(waits.until().is_none() && !waits.is_over(until));
+        // Nor does the end of the wait for the rest of its file put it in without its shape.
+        waits.whole_until = Some(now);
+        assert!(waits.until() == Some(now) && !waits.is_over(until));
     }
 
     #[test]

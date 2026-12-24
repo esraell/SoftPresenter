@@ -25803,6 +25803,33 @@ fn an_upright_video_still_being_copied_has_a_box_of_its_own_shape() {
     slow.copy.quit().assert_clean(&run);
 }
 
+/// One that never comes whole isn't waited for without end: it is said that it isn't on the slide.
+#[test]
+fn a_video_never_copied_whole_is_said_not_to_be_on_the_slide() {
+    let name = "a_video_never_copied_whole_is_said_not_to_be_on_the_slide";
+    let Some(run) = Run::new(name) else { return };
+    let video = run.file("Slow half.mkv");
+    std::fs::write(&video, "not a video").expect("the start of it");
+    let asked = run.file("Put this");
+    let copy = run
+        .start(&[("SOFTPRESENTER_SLOW_PICTURES", "2000:Slow"), ("SOFTPRESENTER_PUT_WHEN", &asked.to_string_lossy())]);
+    let slow = SlowFiles { copy, asked };
+    slow.copy.ok(&["song", "new", "Alpha", "--words", "Alpha one"]);
+    slow.hand(&["slide", "Alpha", "1"]);
+    std::thread::scope(|scope| {
+        adding(scope, &run, &["Slow half.mkv"]);
+        // (Changed just now, it may still be being copied.)
+        std::fs::write(&video, "not a video yet").expect("more of it");
+        slow.hand(&["add", "Slow half.mkv"]);
+        wait_for_log(&run, 0, "marked Unreadable", Duration::from_secs(60));
+    });
+    let said =
+        || notices_said(&slow.copy).iter().any(|text| text.contains("Slow half.mkv wasn\u{2019}t added to the slide"));
+    wait_until(&run, "that it wasn't added", Duration::from_secs(130), said);
+    assert!(slow.pictures(&["slide", "Alpha", "1"]).is_empty(), "nothing of it is there{}", run.context());
+    slow.copy.quit().assert_clean(&run);
+}
+
 /// A video the library had at the start, whose still can't be read, put on a slide during a service: it
 /// isn't checked beside the background that plays, which is said, and is as soon as that is off, though
 /// words are still on the screens. It waited until they were free, with nothing said.
