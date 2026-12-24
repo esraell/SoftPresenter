@@ -490,7 +490,7 @@ impl App {
     /// say.
     pub(crate) fn stop_coming_in(&mut self) -> Vec<String> {
         // The one of Find too: its songs are in their libraries, and it has its report.
-        let mut lost: Vec<String> = self.stop_import().into_iter().collect();
+        let mut lost: Vec<String> = self.stop_import(true).into_iter().collect();
         let mut unsaved = false;
         for coming in std::mem::take(&mut self.coming_in) {
             match coming {

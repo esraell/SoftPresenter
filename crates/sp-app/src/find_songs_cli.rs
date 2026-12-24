@@ -691,9 +691,10 @@ impl crate::App {
         self.finding.importing.as_ref().map(|importing| importing.names.join(", "))
     }
 
-    /// Stops the import under way: the songs in stay in, and no more come. Gives what a quit says at
-    /// the next start of one that wasn't whole.
-    pub(crate) fn stop_import(&mut self) -> Option<String> {
+    /// Stops the import under way: the songs in stay in, and no more come. An `sp` waiting for one
+    /// that a quit (`quits`) cuts short is told that. Gives what a quit says at the next start of one
+    /// that wasn't whole.
+    pub(crate) fn stop_import(&mut self, quits: bool) -> Option<String> {
         let mut importing = self.finding.importing.take()?;
         importing.stop.store(true, Ordering::Relaxed);
         importing.stopped = !(importing.songs_in() && importing.lists.is_empty());
@@ -706,6 +707,12 @@ impl crate::App {
             let all = importing.expected.max(importing.taken);
             crate::coming_in::part_in(&importing.names.join(", "), importing.taken, all)
         });
+        if quits && importing.stopped {
+            let came = importing.done.titles.len();
+            let job = self.finding.import_job.take();
+            let said = format!("SoftPresenter is quitting: {came} songs came in, and the rest didn't.");
+            self.finish_job(job, Err(said));
+        }
         self.finish_import(importing);
         rest
     }
@@ -796,7 +803,7 @@ impl crate::App {
                 Ask::Find => self.start_find(None),
                 Ask::Stop => {
                     self.end_search(Ended::Stopped);
-                    self.stop_import();
+                    self.stop_import(false);
                     Ok(())
                 }
                 Ask::AnotherFolder => {
