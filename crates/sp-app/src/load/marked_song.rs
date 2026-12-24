@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::Path;
 
 use sp_model::Reason;
-use sp_model::carried::Carried;
+use sp_model::carried::{Carried, CarriedSong};
 
 use super::{Refused, Why, file_name, has_extension, openlyrics, title_from_name, unreadable};
 
@@ -14,7 +14,7 @@ use super::{Refused, Why, file_name, has_extension, openlyrics, title_from_name,
 /// title and details.
 const FIRST_READ: u64 = 64 * 1024;
 /// The largest file read. A song comes to a few kilobytes; one may have its own background in it.
-const LARGEST: u64 = 16 * 1024 * 1024;
+pub(super) const LARGEST: u64 = 16 * 1024 * 1024;
 
 /// Whether a file's name has an ending. The files are named after their songs, and a title may have
 /// a full stop in it ("St. Anne", "No.23"): what follows that has a space, is long or is a number.
@@ -54,19 +54,30 @@ pub(super) fn head_of(path: &Path, length: u64) -> Option<String> {
 /// The song in the file, handed to `each`, unless `until` says to stop.
 pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Carried)) -> Result<(), Refused> {
     let name = file_name(path);
-    let refused = |why: Why| Refused { said: unreadable(&name, &why.words()), why };
-    let Some(bytes) = read_whole(path, LARGEST, until).map_err(refused)? else { return Ok(()) };
-    let text = sp_model::decode_text(&bytes);
-    let title = if has_ending(path) { title_from_name(path) } else { name.clone() };
-    let mut song = sp_model::read_marked_song(&text, &name, &title, &openlyrics::part_name)
-        .map_err(|reason| refused(Why::Reader(reason)))?;
-    if let Ok(song) = &mut song.song {
-        song.name_chorus_after(&crate::home::chorus_after_name());
-    }
-    if !until() {
+    let song = song_at(path, &name, until).map_err(|why| Refused { said: unreadable(&name, &why.words()), why })?;
+    if let Some(song) = song
+        && !until()
+    {
         each(Carried::Song(Box::new(song)));
     }
     Ok(())
+}
+
+/// The song in the file, by `key` in its library; `None` once `until` says to stop.
+pub(super) fn song_at(path: &Path, key: &str, until: &dyn Fn() -> bool) -> Result<Option<CarriedSong>, Why> {
+    let Some(bytes) = read_whole(path, LARGEST, until)? else { return Ok(None) };
+    let text = sp_model::decode_text(&bytes);
+    let mut song =
+        sp_model::read_marked_song(&text, key, &title_of(path), &openlyrics::part_name).map_err(Why::Reader)?;
+    if let Ok(song) = &mut song.song {
+        song.name_chorus_after(&crate::home::chorus_after_name());
+    }
+    Ok(Some(song))
+}
+
+/// The title a file's name gives it.
+pub(super) fn title_of(path: &Path) -> String {
+    if has_ending(path) { title_from_name(path) } else { file_name(path) }
 }
 
 /// The file's bytes, a piece at a time and no more than `largest`; `None` once `until` says to

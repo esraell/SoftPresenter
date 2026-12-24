@@ -1114,7 +1114,7 @@ pub struct Marks {
 /// What the system says of an entry of a folder ([`system_marks`]); in a test copy with
 /// `SOFTPRESENTER_FIND_SONGS_CLOUD`, a file whose name holds one of its words is only in the
 /// cloud.
-fn marks(entry: &std::fs::DirEntry) -> Marks {
+pub(crate) fn marks(entry: &std::fs::DirEntry) -> Marks {
     let marks = system_marks(entry);
     let name = entry.file_name().to_string_lossy().into_owned();
     if cloud_words().iter().any(|word| name.contains(word.as_str())) { Marks { cloud: true, ..marks } } else { marks }

@@ -11,6 +11,7 @@ mod html_references;
 mod import;
 mod json_show;
 mod link;
+mod marked_set;
 mod marked_song;
 mod names;
 mod pro_file;
@@ -40,6 +41,7 @@ pub use import::{
 };
 pub use json_show::{begins_as_json_show, read_json_show};
 pub use link::{ClockFormat, ClockHours, FillLink, TextLink, TimerFormat, ValueLinks};
+pub use marked_set::read_marked_set;
 pub use marked_song::{begins_as_marked_song, read_marked_song};
 pub use names::{repair_garbled, zip_entry_name};
 #[cfg(any(test, feature = "test-documents"))]
