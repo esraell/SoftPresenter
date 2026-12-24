@@ -640,6 +640,8 @@
       ok('nothing here changed the page’s copy, or what the congregation sees', made() === page0 && on() === shown);
       // who may
       asRole('room', () => { ok('a phone in a room may rename a playlist, and isn’t offered to delete it', pageRole() === 'room' && !line(M.pl([other().id]), 'Delete') && !!line(M.pl([other().id]), 'Rename')); });
+      { const you = REMOTE.you, has = box => { REMOTE.you = { ...(you || {}), room_box: box }; try { return asRole('room', () => !!line(M.media([DOC.media[0].id]), 'Delete')); } finally { REMOTE.you = you; } };
+        ok('it is offered to delete a picture at a Room box, where the app takes that from it, and not at an ordinary computer', has(true) && !has(false) && !!line(M.media([DOC.media[0].id]), 'Delete')); }
       asRole('buttons', () => { ok('a page of buttons has no playlist menus', pageRole() === 'buttons' && !['pl', 'item', 'song', 'addItem'].some(remoteHasMenu)); });
       s = await sent(async () => { const back = { ...REMOTE.you }; asRole('buttons', () => { moveItems([key(3)], 1); fillItem(key(6), { song: HARB().song }); playlistDelete(other().id); removeItems([key(3)]); }); REMOTE.you = back; }); ok('and sends none of it', !s.length && !state.sheet);
       if (phApp()) { click('phTab:playlist'); await wait(80); const k = q('.ph-svc [data-a="phEdit"]'); ok('the phone has Reorder or Remove', !!k && k.getClientRects().length > 0); click(k); await wait(30);

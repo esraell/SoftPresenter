@@ -656,7 +656,7 @@ for (const name of ['transSheet', 'messageEdit', 'timerEdit', 'propNew', 'macroN
 /* ───────── the menus ───────── */
 // A menu here holds what the app takes from a page like this one, and nothing else. Its lines say so where they are written
 // (`app`, see openMenu). A heading, a rule or a line that leads to more goes when nothing is left under it.
-const remoteMay = who => who === 'show' || (!!who && pageRole() !== 'buttons' && !(who === 'password' && pageRole() === 'room'));
+const remoteMay = who => who === 'show' || (!!who && pageRole() !== 'buttons' && (pageRole() !== 'room' || (who !== 'password' && (who !== 'box' || atBox()))));
 function remoteLines(items) {
   const kept = [], out = [];
   for (const it of items) { if (!it) continue;

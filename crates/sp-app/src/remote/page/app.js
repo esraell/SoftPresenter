@@ -591,7 +591,7 @@ const onApp = () => typeof REMOTE === 'object' && REMOTE.on;
 // Whether a thing's own menu (its ⋯) holds anything: on a page that runs the app only what the app takes from it (remoteLines)
 const hasMenu = kind => !onApp() || remoteHasMenu(kind);
 // A menu: [{ t: label, f: what it does, on: ticked, sub: [...], sep: true, dim: true, app: who may on a page that runs the app }]
-// (app: 'show', it runs the show; 'change', it changes what is kept; 'password', a change a phone in a room may not make: see
+// (app: 'show', it runs the show; 'change', it changes what is kept; 'box', one a phone in a room may make at a Room box alone; 'password', one it may not make: see
 // remoteLines. A line without it is done at the computer, and isn't offered there.)
 function openMenu(items, x, y) { if (!items.some(Boolean)) return; state.menu = { stack: [items.filter(Boolean)], x, y }; renderMenu(); }
 function closeMenu() { if (state.menu) { state.menu = null; renderMenu(); } }
@@ -2059,7 +2059,7 @@ M.media = ([id]) => { const m = mediaById(id), d = decks().find(x => x.key === s
   { t: 'Media Playlists', sub: DOC.mediaPlaylists.map(p => ({ t: p.name, on: p.items.includes(id), f: () => mutate(() => { p.items.includes(id) ? p.items.splice(p.items.indexOf(id), 1) : p.items.push(id); }) })) },
   // by keyboard or menu, the same move as a drag: one place at a time, greyed at either end
   ...(L => { const i = L.indexOf(id); return [{ sep: true }, { t: mediaRowsOn() ? 'Move Earlier' : 'Move Left', dim: i <= 0, f: () => mutate(() => mediaMove(id, L[i - 1], false)) }, { t: mediaRowsOn() ? 'Move Later' : 'Move Right', dim: i < 0 || i >= L.length - 1, f: () => mutate(() => mediaMove(id, L[i + 1], true)) }]; })(mediaShown()),
-  { sep: true }, state.mediaView ? (() => { const mp = byId(DOC.mediaPlaylists, state.mediaView), all = state.mediaPick.includes(id) ? state.mediaPick : [id]; return mp.follow ? { t: `Remove from “${mp.name}”`, dim: true, f: () => refuse('It follows a folder: what is in the folder is in it, by name') } : { t: all.length > 1 ? `Remove ${all.length} Items from “${mp.name}”` : `Remove from “${mp.name}”`, f: () => mutate(() => { mp.items = mp.items.filter(x => !all.includes(x)); state.mediaPick = []; }) }; })() : { t: 'Delete…', app: 'change', f: () => onApp() ? remoteDeleteMedia(m) : confirmDo(`Delete “${m.name}” from the media bin?`, 'The file stays where it is on the computer. This can’t be undone.', 'Delete', () => mutate(() => { DOC.media.splice(DOC.media.indexOf(m), 1); DOC.mediaPlaylists.forEach(p => { p.items = p.items.filter(x => x !== id); }); if (state.mediaOn === id) state.mediaOn = null; })) }]; };
+  { sep: true }, state.mediaView ? (() => { const mp = byId(DOC.mediaPlaylists, state.mediaView), all = state.mediaPick.includes(id) ? state.mediaPick : [id]; return mp.follow ? { t: `Remove from “${mp.name}”`, dim: true, f: () => refuse('It follows a folder: what is in the folder is in it, by name') } : { t: all.length > 1 ? `Remove ${all.length} Items from “${mp.name}”` : `Remove from “${mp.name}”`, f: () => mutate(() => { mp.items = mp.items.filter(x => !all.includes(x)); state.mediaPick = []; }) }; })() : { t: 'Delete…', app: 'box', f: () => onApp() ? remoteDeleteMedia(m) : confirmDo(`Delete “${m.name}” from the media bin?`, 'The file stays where it is on the computer. This can’t be undone.', 'Delete', () => mutate(() => { DOC.media.splice(DOC.media.indexOf(m), 1); DOC.mediaPlaylists.forEach(p => { p.items = p.items.filter(x => x !== id); }); if (state.mediaOn === id) state.mediaOn = null; })) }]; };
 // When it starts / When it ends (automation slice 1, 26 November): a picture's or video's own lists of steps, run wherever it
 // plays (Media or Announcements layer) as the operator puts it live; "ends" is any way it leaves the screen. One sheet, opened
 // from the tile's ⋯ menu, two lists in the macro editor's rows, each with Add an Action (the same grouped menu).
@@ -10351,7 +10351,7 @@ for (const name of ['transSheet', 'messageEdit', 'timerEdit', 'propNew', 'macroN
 /* ───────── the menus ───────── */
 // A menu here holds what the app takes from a page like this one, and nothing else. Its lines say so where they are written
 // (`app`, see openMenu). A heading, a rule or a line that leads to more goes when nothing is left under it.
-const remoteMay = who => who === 'show' || (!!who && pageRole() !== 'buttons' && !(who === 'password' && pageRole() === 'room'));
+const remoteMay = who => who === 'show' || (!!who && pageRole() !== 'buttons' && (pageRole() !== 'room' || (who !== 'password' && (who !== 'box' || atBox()))));
 function remoteLines(items) {
   const kept = [], out = [];
   for (const it of items) { if (!it) continue;

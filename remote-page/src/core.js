@@ -158,7 +158,7 @@ const onApp = () => typeof REMOTE === 'object' && REMOTE.on;
 // Whether a thing's own menu (its ⋯) holds anything: on a page that runs the app only what the app takes from it (remoteLines)
 const hasMenu = kind => !onApp() || remoteHasMenu(kind);
 // A menu: [{ t: label, f: what it does, on: ticked, sub: [...], sep: true, dim: true, app: who may on a page that runs the app }]
-// (app: 'show', it runs the show; 'change', it changes what is kept; 'password', a change a phone in a room may not make: see
+// (app: 'show', it runs the show; 'change', it changes what is kept; 'box', one a phone in a room may make at a Room box alone; 'password', one it may not make: see
 // remoteLines. A line without it is done at the computer, and isn't offered there.)
 function openMenu(items, x, y) { if (!items.some(Boolean)) return; state.menu = { stack: [items.filter(Boolean)], x, y }; renderMenu(); }
 function closeMenu() { if (state.menu) { state.menu = null; renderMenu(); } }
