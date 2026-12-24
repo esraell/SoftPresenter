@@ -539,6 +539,7 @@
   "notices.import.no_words.empty": "слова порожні",
   "notices.import.no_words.too_long": "задовга для пісні",
   "notices.import.no_words.letters": "деякі її літери не вдалося прочитати",
+  "notices.import.no_words.in_cloud": "вона лише у хмарі: нехай хмарний диск зберігає її папку на цьому компʼютері, потім пошукайте знову",
   "notices.import.no_words.damaged": "її слова у файлі пошкоджені",
   "notices.import.titles_unsure": "Невідомо напевно, якою абеткою записані назви пісень у {name}: перевірте, що їх перенесено правильно.",
   "notices.import.no_words.unlisted": "слова, що лишилися від пісні, якої вже немає у списку",

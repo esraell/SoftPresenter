@@ -190,6 +190,10 @@ pub fn no_words(why: NoWords) -> &'static str {
         NoWords::TooLong => t("notices.import.no_words.too_long", "it is too long to be a song"),
         NoWords::Letters => t("notices.import.no_words.letters", "some of its letters can\u{2019}t be read"),
         NoWords::Damaged => t("notices.import.no_words.damaged", "its words are damaged in the file"),
+        NoWords::InCloud => t(
+            "notices.import.no_words.in_cloud",
+            "it is only in the cloud: have the cloud drive keep its folder on this computer, then look again",
+        ),
         NoWords::Unlisted => {
             t("notices.import.no_words.unlisted", "words left there of a song that is no longer in the list")
         }

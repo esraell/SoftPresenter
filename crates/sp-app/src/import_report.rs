@@ -132,12 +132,20 @@ pub fn why_id(why: NoWords) -> &'static str {
         NoWords::Letters => "letters",
         NoWords::Unlisted => "unlisted",
         NoWords::Damaged => "damaged",
+        NoWords::InCloud => "in-cloud",
     }
 }
 
 fn why_words(id: &str) -> &'static str {
-    let all =
-        [NoWords::Missing, NoWords::Empty, NoWords::TooLong, NoWords::Letters, NoWords::Unlisted, NoWords::Damaged];
+    let all = [
+        NoWords::Missing,
+        NoWords::Empty,
+        NoWords::TooLong,
+        NoWords::Letters,
+        NoWords::Unlisted,
+        NoWords::Damaged,
+        NoWords::InCloud,
+    ];
     match all.into_iter().find(|why| why_id(*why) == id) {
         Some(why) => crate::load::song_pair::no_words(why),
         None => t("settings.import_report.why_unknown", "it couldn\u{2019}t be read"),

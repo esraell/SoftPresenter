@@ -57,6 +57,8 @@ pub enum NoWords {
     Unlisted,
     /// They are damaged in the file, and the song would come out wrong or short.
     Damaged,
+    /// Its file is only in the cloud, not on this computer: reading it would fetch it.
+    InCloud,
 }
 
 /// A song as it is handed on: named by `key`, with what became of its words. (Its own title, empty

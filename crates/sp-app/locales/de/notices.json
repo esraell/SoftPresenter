@@ -539,6 +539,7 @@
   "notices.import.no_words.empty": "der Text ist leer",
   "notices.import.no_words.too_long": "zu lang für ein Lied",
   "notices.import.no_words.letters": "einige seiner Buchstaben sind nicht lesbar",
+  "notices.import.no_words.in_cloud": "es liegt nur in der Cloud: Lass das Cloud-Laufwerk seinen Ordner auf diesem Computer behalten und suche dann noch einmal",
   "notices.import.no_words.damaged": "sein Text ist in der Datei beschädigt",
   "notices.import.titles_unsure": "Es ist nicht sicher, in welchem Alphabet die Titel in {name} geschrieben sind: Prüfe, ob sie richtig übernommen wurden.",
   "notices.import.no_words.unlisted": "Text, der von einem Lied übrig ist, das nicht mehr in der Liste steht",

@@ -12,6 +12,7 @@ use sp_model::{
 
 mod reasons;
 pub use reasons::{Why, said_words, words as reason_words};
+pub mod library;
 pub mod openlyrics;
 pub mod song_pair;
 
@@ -643,11 +644,13 @@ pub struct ImportedFile {
     /// The names of its parts that have no words, which aren't in the song
     /// (`sp_model::carried::CarriedSong::wordless`).
     pub wordless: Vec<String>,
+    /// The library it goes into, where the one it comes from says so for each song.
+    pub library: Option<String>,
 }
 
 impl ImportedFile {
     pub fn words(song: Presentation) -> Self {
-        Self { song, shown: None, as_written: None, other_keys: Vec::new(), wordless: Vec::new() }
+        Self { song, shown: None, as_written: None, other_keys: Vec::new(), wordless: Vec::new(), library: None }
     }
 }
 

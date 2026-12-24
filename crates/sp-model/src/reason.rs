@@ -350,8 +350,16 @@ mod tests {
                 other => format!("reason {:?}", std::mem::discriminant(other)),
             })
             .collect();
-        // 34 kinds of reason besides Damaged, and 17 kinds of damage.
-        assert_eq!(kinds.len(), 34 + 17, "{all:#?}");
+        // As many as the two enums have (Damaged counts by its kinds).
+        let source = include_str!("reason.rs");
+        let of = |start: &str| {
+            let (_, after) = source.split_once(start).unwrap();
+            let inside = after.lines().skip(1).take_while(|line| *line != "}");
+            inside
+                .filter(|line| line.strip_prefix("    ").is_some_and(|line| line.starts_with(char::is_uppercase)))
+                .count()
+        };
+        assert_eq!(kinds.len(), of("pub enum Reason {") - 1 + of("pub enum Damage {"), "{all:#?}");
         assert!(all.iter().all(|reason| !reason.to_string().is_empty()));
     }
 }

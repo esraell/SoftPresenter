@@ -542,7 +542,7 @@ impl crate::App {
                     queue.pop_front();
                     return !queue.is_empty();
                 };
-                let library = names.get(at).cloned();
+                let library = read.library.clone().or_else(|| names.get(at).cloned());
                 let shown = read.shown.as_ref();
                 let song_came = Came {
                     lost: shown.map(|shown| import_report::lost(&shown.left_out)).unwrap_or_default(),
