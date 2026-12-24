@@ -23,7 +23,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::behind::{Behind, Light, Verdict};
+use crate::behind::{Behind, Light, Verdict, light_at_start};
 use crate::room::Room;
 use crate::{Begin, Chroma, Colours, Frame, Lending, Matrix, Planes};
 
@@ -3042,16 +3042,13 @@ impl Pictures {
             Some((PlaneLayout::Yuv420pFramed, _)) => "yuv4mpegpipe",
             _ => "rawvideo",
         };
-        // (The filter gives pictures no faster than that many times as fast as they play.)
-        let slowed = slow_decoding(path).filter(|_| self.light == Light::Whole);
-        let slowed = slowed.map_or(String::new(), |speed| format!(",realtime=speed={speed}"));
         // Pictures are counted from the run's first. A run that begins inside a damaged stretch gets
         // its first from after it, and a film with pictures alone would go on that much ahead of its
         // time (with a sound, FFmpeg fills it): after a stop they are counted from where the run
         // starts, and the first is held from there.
         let start = if self.after_a_stop { ":start_time=0" } else { "" };
         command
-            .args(["-an", "-sn", "-vf", &format!("fps={:.4}{start},{scale},setsar=1{slowed}", info.fps)])
+            .args(["-an", "-sn", "-vf", &format!("fps={:.4}{start},{scale},setsar=1", info.fps)])
             .args(["-pix_fmt", format, "-f", written, "pipe:1"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -3615,7 +3612,10 @@ impl Direct {
             paused: true,
             volume: 1.0,
             hardware,
-            light: remembered_light(&LIGHT, LightKind::of(hardware, &info, planes.is_some())),
+            light: light_at_start(
+                crate::room::planes_lent(),
+                remembered_light(&LIGHT, LightKind::of(hardware, &info, planes.is_some())),
+            ),
             scale_on_chip: None,
             scale_stamp: None,
             #[cfg(target_os = "linux")]
@@ -4017,7 +4017,8 @@ impl Direct {
                 // Pictures being started again, while the ones before go on being shown: the
                 // screens stood for 1.5 s on a 2014 Mac mini while the FFmpeg before was ended first.
                 let mut starting: Option<Starting> = None;
-                let mut behind = Behind::new(fps, light);
+                // (Only a Room box's pictures are kept with the sound: `stays_with_sound`.)
+                let mut behind = Behind::on(crate::room::planes_lent(), fps, light);
                 // (For `Behind::early`: FFmpeg was started just before this thread.)
                 let thread_began = Instant::now();
                 // The room of a picture skipped, for the next.
@@ -4312,9 +4313,9 @@ impl Direct {
                     if shown == 0 && drm_first.as_ref().is_some_and(|first| first.set(true).is_err()) {
                         return;
                     }
-                    // On a Room box (a display lends its memory) a decoder plainly too slow is given
-                    // up on early, and a start is asked as far ahead as this one took.
-                    if shown == 0 && crate::room::planes_lent() {
+                    // Where the rule is in force, a decoder plainly too slow is given up on early, and
+                    // a start is asked as far ahead as this one took.
+                    if shown == 0 {
                         behind.early(thread_began.elapsed().as_secs_f64());
                     }
                     if !sound_drives {
@@ -4361,8 +4362,8 @@ impl Direct {
                         trace_picture(due, &clock_v, wait, heard_after);
                     }
                     pace.decoded();
-                    // A picture that comes after its time has wholly passed is not shown, and pictures
-                    // that stay behind are started again where the clock is, decoded lighter if the
+                    // On a Room box a picture that comes after its time has wholly passed is not shown, and
+                    // pictures that stay behind are started again where the clock is, decoded lighter if the
                     // decoder can't keep up (see `crate::behind`): the sound is the clock, and the
                     // pictures stay with it. The run's first picture is out before the clock starts.
                     let now = clock_v.elapsed().map(|now| now - wait);
@@ -4996,30 +4997,6 @@ struct Opening {
     pace: Arc<crate::pace::Pace>,
     /// See [`Player::open`].
     played: bool,
-}
-
-/// Testing aid: SOFTPRESENTER_VIDEO_DECODES_AT=<times> has FFmpeg give a video's pictures only
-/// that many times as fast as they play (0.9: a tenth too slow) while every one is decoded, as on
-/// a computer whose decoder can't keep up with it; decoded lighter, they come as fast as they do:
-/// to see its pictures stay with its sound. `<times>@<words>` slows only a file whose name holds
-/// the words.
-fn slow_decoding(path: &Path) -> Option<f64> {
-    // The tests name the file so (their process has no switches of its own).
-    let said = if cfg!(test) {
-        Some("0.7@decodes-too-slowly".to_owned())
-    } else {
-        crate::testing_aid("SOFTPRESENTER_VIDEO_DECODES_AT")
-    };
-    slow_decoding_for(&said?, path)
-}
-
-/// How fast [`slow_decoding`]'s words (`<times>` or `<times>@<words>`) let this file's pictures
-/// come; `None` for as fast as they do.
-fn slow_decoding_for(said: &str, path: &Path) -> Option<f64> {
-    let (times, only) = said.split_once('@').map_or((said, None), |(times, words)| (times, Some(words)));
-    let named = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let times = times.trim().parse::<f64>().ok().filter(|times| (0.05..=100.0).contains(times));
-    times.filter(|_| only.is_none_or(|words| named.contains(words)))
 }
 
 /// Testing aid: SOFTPRESENTER_VIDEO_OPEN_SLOW=<ms> makes every video FFmpeg plays that many
@@ -8681,61 +8658,6 @@ pub(crate) mod tests {
     }
 
     /// The testing aid holds back every video, or with `@words` only one whose name holds them.
-    /// A decoder that gives 0.7 s of pictures a second: they fall behind, are decoded lighter,
-    /// and are with the clock again within seconds, all of them. Shown as they came, they were
-    /// 2.4 s behind after eight seconds, and still falling back.
-    #[test]
-    fn a_video_decoded_too_slowly_is_with_its_clock_again_within_seconds() {
-        let Some((dir, grey)) = grey_video("decodes-too-slowly", 13) else { return };
-        let path = dir.join("decodes-too-slowly.mkv");
-        std::fs::rename(grey, &path).unwrap();
-        // What another test of this program found of videos of this kind would have it decoded lighter
-        // from its start; and what this one finds is no other's.
-        let forget = || LIGHT.lock().unwrap_or_else(PoisonError::into_inner).known.clear();
-        forget();
-        let mut player =
-            Player::open_with(&path, false, Arc::default(), Begin::default(), None, Duration::ZERO).expect("it opens");
-        player.play();
-        let frames = player.frames();
-        // Where the video was when each new picture was there, and how far behind that it was.
-        let (mut seen, began) = (Vec::new(), Instant::now());
-        while began.elapsed() < Duration::from_secs(30) && player.position() < 12.0 && player.problem().is_none() {
-            std::thread::sleep(player.tick().min(Duration::from_millis(2)));
-            let at = frames.slot.lock().unwrap().frame.take().map(|picture| picture.at);
-            if let Some(at) = at {
-                let now = player.position();
-                seen.push((now, now - at));
-            }
-        }
-        let problem = player.problem();
-        drop(player);
-        forget();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(problem.is_none(), "{problem:?}");
-        let fell = seen.iter().map(|(_, behind)| *behind).fold(0.0, f64::max);
-        assert!(fell > 0.1, "the decoder was too slow for it at first: {fell:.3} s behind at most");
-        let late: Vec<_> = seen.iter().filter(|(now, _)| *now >= 8.0).collect();
-        assert!(late.len() > 80, "{} of the last four seconds' 120 pictures were shown", late.len());
-        // (A busy computer alone shows one late now and then; without the lighter decoding all were.)
-        let most = late.iter().map(|(_, behind)| *behind).fold(0.0, f64::max);
-        let with_it = late.iter().filter(|(_, behind)| *behind < 0.25).count();
-        assert!(
-            with_it * 10 >= late.len() * 9,
-            "from eight seconds in, {with_it} of {} were with the clock, the worst {most:.3} s behind",
-            late.len()
-        );
-    }
-
-    #[test]
-    fn the_slow_decoding_aid_can_slow_one_file() {
-        let (slow, other) = (Path::new("/videos/Slow one.mkv"), Path::new("/videos/Other.mkv"));
-        assert_eq!(slow_decoding_for("0.9", other), Some(0.9));
-        assert_eq!(slow_decoding_for("0.9@Slow", slow), Some(0.9));
-        assert_eq!(slow_decoding_for("0.9@Slow", other), None);
-        assert_eq!(slow_decoding_for("0", other), None);
-        assert_eq!(slow_decoding_for("fast", other), None);
-    }
-
     #[test]
     fn the_slow_open_aid_can_hold_back_one_file() {
         let (slow, other) = (Path::new("/videos/Slow one.mkv"), Path::new("/videos/Grey.mkv"));
