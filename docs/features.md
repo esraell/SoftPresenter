@@ -4705,7 +4705,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   only if it still reads as it did under the pointer; if not, it is opened to be read. Only a plain click
   does it, or a tap, which may wobble more than a mouse may (16 pixels, not 6): a drag, a press held longer than 0.8 seconds, a click with ⌘ or Control, one that closes a menu or brings the
   window to the front, or one no pointer made, only looks the verse up. Shift-click looks up the verses
-  from the one open to it, and the verse keys at the left only look up. **Show** puts the passage open
+  from the one open to it, and the verse keys at the left only look up. A verse that goes up partly under the fade at the
+  foot is scrolled just clear of it, unless the operator is scrolling. **Show** puts the passage open
   on screen, and so does the key set to Show Selected. With nothing on screen, Space and Page Down do
   too; the arrows, Previous and the Next key on the page (dim then) put nothing up, and no key
   starts the item open in Service. A Next pressed before the app has answered a Show waits for the
