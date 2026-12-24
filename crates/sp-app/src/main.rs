@@ -11710,7 +11710,7 @@ impl App {
             }
             // Read by the bin's readers, as for one added by hand. A video that can't be played here
             // comes in all the same, marked, and is told of.
-            if !media::is_video(&path) && !media::opens_here(&path) {
+            if !media::is_video(&path) && !media::picture_opens_here(&path) {
                 return None;
             }
             let mut name = entry.name.clone();
@@ -12785,7 +12785,7 @@ impl App {
                     return Some(have.id);
                 }
                 // As for a song pack's: a video that can't be played here comes in, marked.
-                if !media::is_video(path) && !media::opens_here(path) {
+                if !media::is_video(path) && !media::picture_opens_here(path) {
                     return None;
                 }
                 let mut item = MediaItem::new(staged.name.clone(), path.to_owned());

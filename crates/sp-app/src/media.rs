@@ -979,11 +979,10 @@ pub fn not_media(path: &Path) -> String {
     )
 }
 
-/// Whether a file that comes with a song may go in the bin: a picture whose start says it is
-/// one, and not too large; a video, where videos can be read. Quick: it is unpacked later, by
-/// the bin's readers.
-pub fn opens_here(path: &Path) -> bool {
-    if is_video(path) { !needs_missing_ffmpeg(path) && path.is_file() } else { picture_size(path).is_ok() }
+/// Whether a picture that comes with a song may go in the bin: its start says that it is one, and
+/// not too large. Quick: it is unpacked later, by the bin's readers.
+pub fn picture_opens_here(path: &Path) -> bool {
+    picture_size(path).is_ok()
 }
 
 fn shown_name(path: &Path) -> String {
