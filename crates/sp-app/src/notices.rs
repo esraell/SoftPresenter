@@ -1095,13 +1095,19 @@ fn list(ui: &mut egui::Ui, state: &mut crate::home::HomeState, form: &crate::clo
         } else if let Some(act) = crate::camera_access::Act::of(&action) {
             state.camera.press(act, &mut state.clear_all_asked);
         } else if let Some(choice) = state.notices.answer(id, &action) {
-            if action == LOOK {
-                // Its window opens over the page: the list doesn't stay over it.
+            if leads_away(&action) {
                 egui::Popup::close_id(ui.ctx(), list_id());
             }
             state.waiting_choice = Some(choice);
         }
     }
+}
+
+/// Whether a notice's key opens something in the window (a window over the page, or a playlist in the
+/// left column): the list then closes, as it would be in front of it. Every other key is answered in the
+/// list, which stays for the next.
+fn leads_away(action: &str) -> bool {
+    action == LOOK || action == GO_TO
 }
 
 /// How long, in seconds, an assistant's question is on show where it is before its Allow takes a
@@ -1663,6 +1669,55 @@ mod tests {
         // The same question moved down the list: it waits where it is now.
         frame(&other, 60.0, 3.0, away, None);
         assert_eq!(click(&other, 60.0, 3.1, allow + vec2(0.0, 60.0)), None, "moved under the pointer");
+    }
+
+    /// A key that opens something closes the list over it; one that is answered in place doesn't.
+    #[test]
+    fn a_key_that_opens_something_closes_the_list() {
+        let form = crate::clock::TimeForm::default();
+        let key = Rect::from_min_size(pos2(420.0, 10.0), vec2(120.0, 32.0));
+        // The notice, the place of the key pressed, and whether the list is open after it.
+        let open_after = |raise: fn(&mut Notices), which: usize| {
+            let ctx = egui::Context::default();
+            crate::studio::apply_style(&ctx);
+            let mut state = crate::home::HomeState::default();
+            raise(&mut state.notices);
+            let id = state.notices.entries().next().expect("a notice").id;
+            let mut frame = |step: u32, events: Vec<egui::Event>| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 800.0))),
+                    time: Some(f64::from(step) * 0.1),
+                    events,
+                    ..egui::RawInput::default()
+                };
+                ctx.run_ui(input, |ui| {
+                    if step == 1 {
+                        egui::Popup::open_id(ui.ctx(), list_id());
+                    }
+                    button(ui, &mut state, key, &form);
+                })
+                .drop_without_applying_deltas();
+            };
+            (0..4).for_each(|step| frame(step, Vec::new()));
+            assert!(list_open(&ctx));
+            let at = ctx.read_response(list_id().with((id, which))).expect("the key").rect.center();
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            frame(4, vec![egui::Event::PointerMoved(at), press(true)]);
+            frame(5, vec![press(false)]);
+            let open = list_open(&ctx);
+            assert!(state.waiting_choice.is_some(), "the key was pressed");
+            open
+        };
+        assert!(!open_after(|notices| notices.came_in("In.".to_owned(), "Sunday".to_owned()), 0), "Go to It");
+        let pack = |notices: &mut Notices| notices.ask_about_pack(1, "Sunday.sppack is ready.".to_owned());
+        assert!(!open_after(pack, 0), "Look Inside");
+        assert!(open_after(pack, 2), "Cancel: the next can be answered");
+        assert!(open_after(|notices| notices.ask(Waiting::Theme(0), "Changed."), 0), "Reload");
     }
 
     /// A list left open grows for a longer notice that comes, as tall as one opened then.
