@@ -86,8 +86,10 @@ fn mix_over(@builtin(position) place: vec4<f32>) -> @location(0) vec4<f32> {
     let at = vec2<i32>(place.xy);
     let before = textureLoad(from_picture, at, 0);
     let after = textureLoad(to_picture, at, 0);
-    let below = mixing.weights.x * (1.0 - before.a) + mixing.weights.y * (1.0 - after.a);
-    let slides = before.rgb * (before.a * mixing.weights.x) + after.rgb * (after.a * mixing.weights.y);
+    // (A whole picture before is solid.)
+    let solid = max(before.a, mixing.weights.z);
+    let below = mixing.weights.x * (1.0 - solid) + mixing.weights.y * (1.0 - after.a);
+    let slides = before.rgb * (solid * mixing.weights.x) + after.rgb * (after.a * mixing.weights.y);
     return vec4<f32>(slides + mixing.plus.rgb, 1.0 - clamp(below, 0.0, 1.0));
 }
 ";
@@ -205,18 +207,19 @@ impl FadeBlend {
         true
     }
 
-    /// True when [`FadeBlend::draw_over`] can draw these two sides into `target`: both are
-    /// slides kept over a part drawn live ([`Painter::cache_split`](crate::Painter::cache_split)),
-    /// of the target's size.
+    /// True when [`FadeBlend::draw_over`] can draw these two sides into `target`: `to` is a slide
+    /// kept over a part drawn live ([`Painter::cache_split`](crate::Painter::cache_split)), `from`
+    /// is another or a whole solid picture, and both are of the target's size.
     pub fn fits_over(&self, from: &CachedSide, to: &CachedSide, target: &wgpu::Texture) -> bool {
         let size = (target.width(), target.height());
-        from.is_split() && to.is_split() && from.size() == size && to.size() == size
+        to.is_split() && from.size() == size && to.size() == size
     }
 
     /// Draws `weights` of two slides kept over a part drawn live (a playing video's picture)
     /// into `target`, over what it holds: the caller has just painted that lower part into it,
     /// whole and solid ([`CachedSide::under`], the same for both sides), and this adds the two
-    /// slides' own parts and takes away the share of the lower part they cover. The result is
+    /// slides' own parts and takes away the share of the lower part they cover. (A `from` that is
+    /// a whole picture covers all of it, by its share of the step.) The result is
     /// the same sum [`FadeBlend::draw`] makes of the two whole pictures, with the lower part as
     /// it is now. Submits it. False, with nothing drawn, when [`FadeBlend::fits_over`] is.
     pub fn draw_over(
@@ -246,7 +249,8 @@ impl FadeBlend {
         weights: Weights,
         target: &wgpu::Texture,
     ) {
-        let words = [weights.from, weights.to, 0.0, 0.0, weights.plus[0], weights.plus[1], weights.plus[2], 0.0];
+        let whole = if from.is_split() { 0.0 } else { 1.0 };
+        let words = [weights.from, weights.to, whole, 0.0, weights.plus[0], weights.plus[1], weights.plus[2], 0.0];
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         queue.write_buffer(&self.uniform, 0, &bytes);
         // (A side painted on the processor may not have been sent to its texture yet.)

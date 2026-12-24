@@ -3747,10 +3747,38 @@ fn a_fade_blended_over_a_changing_picture_matches_the_fade_drawn_from_the_slides
                 }
             }
         }
-        // The pass refuses whole pictures and another size, and the plain blend refuses these.
+        // From a whole picture without the video (an empty screen, a photo) to a slide over it.
+        let photo = sp_render::Picture::from_rgba(w, h, video_rows(w, h, 77)).expect("a photo");
+        let empty = sp_render::Layers::default();
+        for (what, layers) in [("an empty screen", empty), ("a photo with words", layers_of(&photo, &first))] {
+            let before = sp_render::build_layers(&mut fonts, &layers, &theme, w, h).scene;
+            assert!(!sp_render::draws_picture(&before, &video) && sp_render::draws_picture(&to, &video), "{what}");
+            let whole_before = painter.cache_whole(device, queue, &before, w, h).expect("cache");
+            for kind in kinds {
+                for step in [0, 1, 3, 5, 8, 10u8] {
+                    let amount = f32::from(step) / 10.0;
+                    assert!(painter.show_rows(queue, &moving, &video_rows(w, h, step * 20), (w * 4) as usize));
+                    let whole = sp_render::transition(kind, Direction::FromLeft, &before, &to, amount, w, h);
+                    let want = paint_to_pixels(&mut painter, &whole, w, h);
+                    let weights = sp_render::blend_weights(kind, amount).expect("a sum of the two");
+                    let under = kept_new.under().expect("a slide kept over a part drawn live");
+                    painter.paint(device, queue, under, &view, w, h).expect("paint");
+                    assert!(blend.draw_over(device, queue, &whole_before, &kept_new, weights, &texture));
+                    let got = read_pixels(device, queue, &texture).expect("read back");
+                    let (mean, worst, far) = compare(&want, &got, MAX_CHANNEL_DIFFERENCE);
+                    let max_mean = if kind == TransitionKind::Dissolve { MAX_DISSOLVE_MEAN } else { MAX_FADE_MEAN };
+                    if mean > max_mean || far > 0 {
+                        failures.push(format!(
+                            "processor {on_processor} from {what}, {kind:?} at {amount}: mean {mean:.4} worst {worst} far {far}"
+                        ));
+                    }
+                }
+            }
+        }
+        // The pass refuses to go to a whole picture, and another size, and the plain blend refuses these.
         let whole_side = painter.cache_whole(device, queue, &to, w, h).expect("cache");
         let weights = sp_render::blend_weights(TransitionKind::Dissolve, 0.5).expect("weights");
-        assert!(!blend.draw_over(device, queue, &whole_side, &kept_new, weights, &texture));
+        assert!(!blend.draw_over(device, queue, &kept_old, &whole_side, weights, &texture));
         assert!(!blend.draw_over(device, queue, &kept_old, &kept_new, weights, &target_texture(device, w / 2, h / 2)));
         assert!(!blend.draw(device, queue, &kept_old, &kept_new, weights, &texture));
     }

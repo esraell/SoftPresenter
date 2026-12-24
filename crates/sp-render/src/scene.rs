@@ -207,6 +207,14 @@ pub fn draws_nothing(scene: &Scene) -> bool {
     encoding.is_empty() && encoding.resources.glyph_runs.is_empty()
 }
 
+/// Whether a scene is drawn with this very picture (a moving picture is the same one whatever
+/// pixels it has been sent).
+pub fn draws_picture(scene: &Scene, picture: &Picture) -> bool {
+    use vello::low_level::vello_encoding::Patch;
+    let mut patches = scene.encoding().resources.patches.iter();
+    patches.any(|patch| matches!(patch, Patch::Image { image, .. } if image.data.id() == picture.image.data.id()))
+}
+
 /// Draws every layer as [`build_layers`] does, but in the two parts of [`Parts`].
 pub fn build_layer_parts(fonts: &mut Fonts, layers: &Layers, theme: &Theme, target_w: u32, target_h: u32) -> Parts {
     let under = build_under(layers, theme, target_w, target_h);
@@ -247,6 +255,16 @@ pub struct UnderOf {
 }
 
 impl UnderOf {
+    /// Whether the media is a live input's picture.
+    pub fn is_input(&self) -> bool {
+        self.ndi.is_some()
+    }
+
+    /// The newest picture of the live input that is the media, as [`input_behind`] gives it.
+    pub fn input_now(&self) -> Option<Picture> {
+        self.ndi.as_ref().and_then(|(source, _)| whole_input(source))
+    }
+
     /// How the media is fitted, when all that is seen of the lower part is the media, on
     /// black where it leaves any ([`UnderOf::alone_under`]). (The media is then all that need
     /// be shown below the slide, as a video on a display plane of its own is.) `None` for any
@@ -351,7 +369,11 @@ fn fitted(slide: Area, size: (u32, u32), fit: ImageFit) -> Area {
 /// The newest picture of the live input that is these layers' media, while it is shown at full
 /// strength: one that fades out, or back in, is the renderer's to draw.
 pub fn input_behind(layers: &Layers) -> Option<Picture> {
-    let shown = crate::pictures::ndi_shown(layers.ndi_media?);
+    whole_input(layers.ndi_media?)
+}
+
+fn whole_input(source: &str) -> Option<Picture> {
+    let shown = crate::pictures::ndi_shown(source);
     shown.picture.filter(|_| shown.visible >= 1.0)
 }
 
