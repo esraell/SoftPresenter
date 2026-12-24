@@ -281,6 +281,21 @@ impl crate::App {
         Ok(())
     }
 
+    /// The songs the writer didn't delete after all are in the list again, and in their libraries;
+    /// whether there were any. A quit asks too, once the writer is done: the libraries are saved
+    /// again then.
+    pub(crate) fn take_in_stays(&mut self) -> bool {
+        let mut any = false;
+        while let Ok(stay) = self.free_songbooks.stayed_rx.try_recv() {
+            any = true;
+            match stay {
+                Stay::Files(files) => files.iter().for_each(|file| self.bring_back_song(file)),
+                Stay::Import { songs, whole } => self.import_songs_stay(songs, whole),
+            }
+        }
+        any
+    }
+
     /// Takes in the downloads that have ended: a failure is said at once; a songbook read waits
     /// until nothing is on screen, and its songs then come into the library. Called from the idle
     /// loop and when a download's thread wakes the app; returns when it next wants to be called.
@@ -299,12 +314,7 @@ impl crate::App {
             }
             self.take_out_songbook(looked);
         }
-        while let Ok(stay) = self.free_songbooks.stayed_rx.try_recv() {
-            match stay {
-                Stay::Files(files) => files.iter().for_each(|file| self.bring_back_song(file)),
-                Stay::Import { songs, whole } => self.import_songs_stay(songs, whole),
-            }
-        }
+        self.take_in_stays();
         while let Ok(done) = self.free_songbooks.rx.try_recv() {
             // (One that comes after the quit began has been told of: `stop_songbooks`.)
             if quitting {

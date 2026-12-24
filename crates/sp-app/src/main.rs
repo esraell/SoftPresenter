@@ -18809,6 +18809,11 @@ impl App {
         self.paced.flush(&self.writer);
         self.finish_saves();
         self.writer.drain();
+        // (Songs whose files stay after all are in their libraries again: see `quit`.)
+        if self.take_in_stays() {
+            self.hand_over_lists(true);
+            self.writer.drain();
+        }
         self.finish_saves();
         // A song the writer refused as it finished (its file changed outside meanwhile) is held
         // only now: it is kept aside too, so no change is lost on the way out.
@@ -18961,6 +18966,12 @@ impl App {
                 ));
                 running.home_window.request_redraw();
             }
+            return;
+        }
+        // Songs of an import just taken back whose files stay after all: their libraries, saved
+        // without them as the quit began, are saved again, and the writer is waited for once more.
+        if self.take_in_stays() {
+            self.hand_over_lists(true);
             return;
         }
         // A song the writer refused as it finished (its file changed outside meanwhile) is held
