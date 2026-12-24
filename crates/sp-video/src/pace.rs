@@ -654,7 +654,8 @@ mod tests {
     /// against the pictures after it, nor is the time in which no screen took any.
     #[test]
     fn pictures_far_behind_are_counted_afresh_after_a_pause_a_seek_or_a_join() {
-        let afresh: [(&str, fn(&Pace, Instant)); 5] = [
+        type Does = fn(&Pace, Instant);
+        let afresh: [(&str, Does); 5] = [
             ("paused", |pace, now| {
                 pace.tick_now(false, now);
                 pace.tick_now(true, now);
@@ -666,7 +667,7 @@ mod tests {
         ];
         for (what, does) in afresh {
             let every_nine = |pace: &Pace, second: u32, now: Instant| {
-                if second % 9 == 0 {
+                if second.is_multiple_of(9) {
                     does(pace, now);
                 }
             };
