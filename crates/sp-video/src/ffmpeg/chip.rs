@@ -1163,6 +1163,47 @@ mod tests {
         assert_eq!(joined_times(None, origin, 13_000, 17), 13_000, "after no picture: from the place asked for");
     }
 
+    /// FFmpeg itself, asked as a run asks it but with the times 14 s before each container's
+    /// clock starts again (as a background that has gone round for a day, or for weeks): the
+    /// 30 s video's pictures come one after another, none back at 0.
+    #[test]
+    fn ffmpegs_times_go_on_past_the_end_of_each_containers_clock() {
+        let Some(ffmpeg) = super::super::tool("ffmpeg") else {
+            crate::skipped("FFmpeg isn't on this computer: its times past a container's clock weren't read");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("softpresenter-long-times-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (own, codec, offset) in [(Own::Hevc, "libx265", 95_430), (Own::H264, "libx264", 2_147_470)] {
+            let clip = dir.join(format!("{codec}.mp4"));
+            let made = Command::new(&ffmpeg)
+                .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=30"])
+                .args(["-c:v", codec, "-preset", "ultrafast", "-bf", "2", "-pix_fmt", "yuv420p"])
+                .arg(&clip)
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success());
+            if !made {
+                crate::skipped(&format!("this FFmpeg has no {codec}: its times past the clock weren't read"));
+                continue;
+            }
+            let asked = command(&ffmpeg, &clip, 0.0, false, None, own);
+            let mut args: Vec<std::ffi::OsString> = asked.get_args().map(Into::into).collect();
+            let at = args.iter().position(|arg| arg == "-output_ts_offset").expect("an offset");
+            args[at + 1] = offset.to_string().into();
+            let said = Command::new(&ffmpeg).args(&args).stdin(Stdio::null()).output().expect("FFmpeg runs");
+            assert!(said.status.success(), "{}", String::from_utf8_lossy(&said.stderr));
+            let mut units = Units::new(&said.stdout[..], own);
+            let mut millis: Vec<i64> =
+                std::iter::from_fn(|| units.next_unit().expect("read")).map(|unit| unit.millis).collect();
+            millis.sort_unstable();
+            assert_eq!(millis.len(), 900, "{codec}");
+            assert_eq!(millis[0], offset * 1000, "{codec}");
+            assert!(millis.windows(2).all(|two| (32..=35).contains(&(two[1] - two[0]))), "{codec}: {millis:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_unit_is_one_nothing_is_made_from_when_all_its_slices_say_so() {
         const UNUSED: &[u8] = &[0x01, 3];

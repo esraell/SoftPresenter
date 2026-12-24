@@ -231,6 +231,22 @@ mod tests {
         assert_eq!(late, (1i64 << 32) / 90 + 1);
     }
 
+    /// The stream's clock has 33 bits and starts again at 0 after 26.5 hours, which a looping
+    /// background reaches. FFmpeg gives the times like that; the pictures' own go on. Units of
+    /// pictures shown before the one ahead of them (B pictures) come on either side of the join.
+    #[test]
+    fn times_go_on_where_the_streams_clock_starts_again() {
+        const ROUND: i64 = 1 << 33;
+        let shown = [-6_000, 3_000, -3_000, 0, 12_000, 6_000, 9_000];
+        // The first join, and (some way in each time, as a video's units come) the second.
+        let far = (1..=5).map(|third| third * ROUND / 3 + ROUND);
+        let ticks = shown.iter().map(|at| ROUND + at).chain(far).chain(shown.iter().map(|at| 3 * ROUND + at));
+        let ticks: Vec<i64> = ticks.collect();
+        let bytes: Vec<u8> = ticks.iter().flat_map(|at| start(0x100, at % ROUND, &[0, 0, 1, 2])).collect();
+        let millis: Vec<i64> = units(&bytes).expect("a stream").iter().map(|unit| unit.millis).collect();
+        assert_eq!(millis, ticks.iter().map(|at| at / 90).collect::<Vec<_>>());
+    }
+
     fn units_of_one(ticks: i64) -> i64 {
         units(&start(0x100, ticks, &[0, 0, 1, 2])).expect("a stream")[0].millis
     }

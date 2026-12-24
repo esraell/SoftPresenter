@@ -273,6 +273,23 @@ mod tests {
         assert_eq!(flv.next_unit().expect("the end"), None);
     }
 
+    /// FFmpeg writes 31 bits of a unit's milliseconds, so its times start again at 0 after 24.9
+    /// days of a looping background; the pictures' own go on.
+    #[test]
+    fn times_go_on_where_ffmpegs_start_again() {
+        const ROUND: i64 = 1 << 31;
+        let body = [0, 0, 0, 1, 0x41];
+        // When each is decoded, and how much later it is shown.
+        let units = [(-50, 33), (-17, 100), (16, 0), (49, 0), (83, 33)];
+        let mut stream = header();
+        for (at, after) in units {
+            stream.extend(tag(9, ((ROUND + at) % ROUND) as u32, &video(false, 1, after, &body)));
+        }
+        let mut flv = Flv::new(&stream[..]);
+        let millis: Vec<i64> = std::iter::from_fn(|| flv.next_unit().expect("read")).map(|unit| unit.millis).collect();
+        assert_eq!(millis, units.map(|(at, after)| ROUND + at + i64::from(after)));
+    }
+
     #[test]
     fn broken_streams_are_errors_not_panics() {
         let mut stream = header();
