@@ -1015,6 +1015,27 @@ fn a_flood_of_requests_before_a_sender_is_let_in_is_cut_off_and_hardly_said() {
     helper.finish();
 }
 
+/// Nobody answers for half a minute: that is a no, and the sender may ask again at once.
+#[test]
+fn a_sender_nobody_answers_is_turned_away_after_half_a_minute() {
+    let helper = Helper::start(true, None);
+    let mut sender = Sender::connect(helper.control);
+    sender.stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    let (ekey, _) = sender.begin(1);
+    let asked_at = Instant::now();
+    sender.setup_session(&ekey, "Someone");
+    let id = helper.expect("asks")["id"].as_u64();
+    assert_eq!(sender.answer().unwrap().0, 401);
+    let waited = asked_at.elapsed();
+    assert!((29..45).contains(&waited.as_secs()), "{waited:?}");
+    let refused = helper.expect("refused");
+    assert_eq!((refused["id"].as_u64(), refused["why"].as_str()), (id, Some("timeout")));
+    let mut sender = Sender::connect(helper.control);
+    let (ekey, _) = sender.begin(1);
+    sender.setup_session(&ekey, "Someone");
+    assert_ne!(helper.expect("asks")["id"].as_u64(), id);
+}
+
 /// One that asks, hangs up and asks again, over and over, is turned away for a while.
 #[test]
 fn a_sender_that_keeps_asking_and_hanging_up_is_turned_away() {
