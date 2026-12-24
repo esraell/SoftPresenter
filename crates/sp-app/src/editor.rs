@@ -866,6 +866,7 @@ impl EditDraft {
             stepped: false,
             keeps_roles: false,
             layered: false,
+            least_sizes: Vec::new(),
         })
     }
 
