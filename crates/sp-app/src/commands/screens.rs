@@ -676,6 +676,31 @@ pub(crate) fn carry_out(app: &mut crate::App, planned: Planned) -> Outcome {
     }
 }
 
+impl crate::App {
+    /// Add a Screen for the Stream in the window has asked for one: added by the same step as
+    /// `screen add stream`, and the window is told which it is. Refused, that window closes.
+    pub(crate) fn handle_stream_request(&mut self) {
+        let Some(state) = self.running.as_mut().map(|running| &mut running.home_state) else { return };
+        if !std::mem::take(&mut state.stream_request) {
+            return;
+        }
+        let before = state.screens.len();
+        let words = ["screen", "add", "stream"].map(str::to_owned);
+        if let Err(why) = self.ctl_screen(&words) {
+            crate::applog::problem("screens", &why);
+        }
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
+        let added = state.screens.get(before).map(|screen| screen.id);
+        if let (Some(id), Some(adding)) = (added, state.stream_adding.as_mut()) {
+            adding.screen = Some(id);
+        } else {
+            state.stream_adding = None;
+        }
+        running.home_window.request_redraw();
+    }
+}
+
 /// The theme a screen for the stream is drawn with, put last among the themes where it isn't
 /// there yet: the main theme and every other stay as they are, and one the church has changed is
 /// used as it is.

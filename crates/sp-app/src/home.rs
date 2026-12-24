@@ -26,6 +26,7 @@ pub(crate) mod backdrop_sheet;
 mod new_sheet;
 pub(crate) mod settings;
 mod slides;
+pub(crate) mod stream_sheet;
 pub(crate) use new_sheet::playlist_listed;
 pub use new_sheet::{NewFiles, NewStart, SlidesChoice};
 mod song_report_sheet;
@@ -705,6 +706,12 @@ pub struct HomeState {
     /// The line a screen for the stream is being tried with: that screen, and when the line goes
     /// (`screens::test_line_still`).
     pub test_line: Option<(sp_model::Uuid, std::time::Instant)>,
+    /// The Add a Screen for the Stream window, while it is open (`home/stream_sheet.rs`).
+    pub stream_adding: Option<stream_sheet::Adding>,
+    /// That window asks for a screen for the stream; the app adds it (`commands::screens`).
+    pub stream_request: bool,
+    /// What NDI says of each screen for the stream, kept by the app for that window.
+    pub stream_status: Vec<(sp_model::Uuid, crate::output::NdiStatus)>,
     /// On a Mac, the offer to move the app into the Applications folder, while it waits for an
     /// answer or the move goes on (`move_app.rs`).
     pub move_offer: Option<crate::move_app::Offer>,
@@ -2877,6 +2884,9 @@ impl Default for HomeState {
             backdrop_request: None,
             backdrop_choosing: None,
             test_line: None,
+            stream_adding: None,
+            stream_request: false,
+            stream_status: Vec::new(),
             backdrop_small: None,
             backdrop_texture: None,
             library_search: None,
@@ -3156,6 +3166,7 @@ impl HomeState {
         }
         self.keys_card.stop();
         self.backdrop_choosing = None;
+        self.stream_adding = None;
         self.test_line = None;
         self.whats_new.close();
         crate::end_look::settings_closed(self);
@@ -3173,6 +3184,7 @@ impl HomeState {
                 || self.report_request.shown
                 || self.ndi_download.shown_in().is_some()
                 || self.backdrop_choosing.is_some()
+                || self.stream_adding.is_some()
                 || self.end_look.is_some_and(|open| open.door == crate::end_look::Door::Settings))
     }
 
@@ -5163,6 +5175,8 @@ fn home_view(
     crate::video_inputs::window(ui, show, state, &mut *thumb);
     // Choose a Backdrop, from the Backdrop's card in Settings › Screens.
     backdrop_sheet::window(ui, show, state, &mut *thumb);
+    // Add a Screen for the Stream, from its card in Settings › Screens.
+    stream_sheet::window(ui, show, state);
     // The Free Songbooks window, from the File menu (its downloads go on when it is closed).
     if state.free_songbooks.open {
         crate::free_songbooks::window(ui.ctx(), &mut state.free_songbooks);
@@ -10401,7 +10415,7 @@ fn confirm_delete_theme(ui: &mut egui::Ui, state: &mut HomeState) {
             "It is the main theme: presentations and Bible slides will use the built-in theme instead.",
         )
     } else {
-        ""
+        crate::screens::theme_delete_note(&state.screens, state.theme_ids.get(index).copied())
     };
     let question = tf("dialogs.delete_theme", "Delete the theme \"{name}\"?", &[("name", &name)]);
     if let Some(delete) = confirm_delete(ui, &question, in_use) {

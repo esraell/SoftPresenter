@@ -792,6 +792,19 @@ fn same_name(one: &str, other: &str) -> bool {
     one.trim().to_lowercase() == other.trim().to_lowercase()
 }
 
+/// What the question that deletes a theme (no main theme) adds: that a stream is drawn with it, and
+/// what the stream gets without it. Nothing for any other theme.
+pub fn theme_delete_note(screens: &[Screen], theme: Option<Uuid>) -> &'static str {
+    if theme.is_some() && screens.iter().any(|screen| screen.is_stream() && screen.theme == theme) {
+        t(
+            "dialogs.delete_theme.stream",
+            "The screen for the stream uses it: without it, the stream gets the main theme\u{2019}s words, over the whole picture.",
+        )
+    } else {
+        ""
+    }
+}
+
 /// The line a screen for the stream is being tried with, as it still stands: that screen's id and
 /// when the line goes. None once its time is up, its screen is gone, switched off or no longer one
 /// for the stream, or every screen shows its name (which covers it, and it isn't put back).
@@ -1434,6 +1447,21 @@ mod tests {
         // An NDI name somebody typed already, in other capitals, is passed over.
         let typed = [Screen::new("Web".to_owned(), Output::Ndi("softpresenter foyer".to_owned()))];
         assert_eq!(free_ndi_name(&typed, "Foyer"), "SoftPresenter Foyer 2");
+    }
+
+    /// The question that deletes a theme says so only for the one a stream is drawn with.
+    #[test]
+    fn deleting_the_streams_theme_says_what_the_stream_gets() {
+        let own = Uuid::new_v4();
+        let main = Screen { theme: Some(own), ..Screen::new("Main".to_owned(), Output::Window) };
+        let stream = Screen::stream("Stream".to_owned(), "SoftPresenter Stream".to_owned());
+        let screens = [main.clone(), stream];
+        assert!(!theme_delete_note(&screens, Some(sp_model::STREAM_THEME.0)).is_empty());
+        for (screens, theme) in
+            [(&screens[..], Some(own)), (&screens[..1], Some(sp_model::STREAM_THEME.0)), (&screens[..], None)]
+        {
+            assert!(theme_delete_note(screens, theme).is_empty(), "{theme:?}");
+        }
     }
 
     /// The line a stream is tried with stands only while its time lasts and its screen is one for

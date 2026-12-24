@@ -16360,6 +16360,11 @@ impl App {
                 Placed::Nothing(_) => (screens::describe(place, &displays), false),
             })
             .collect();
+        home_state.stream_status = list
+            .iter()
+            .filter(|screen| screen.is_stream())
+            .map(|screen| (screen.id, output.ndi_status(screen.id)))
+            .collect();
         // A screen switched off on NDI or a DeckLink output sends black: it isn't going out.
         for (screen, (doing, shown)) in list.iter().zip(home_state.screen_status.iter_mut()) {
             if screen.sends_while_off() && *shown {
@@ -17283,6 +17288,13 @@ impl App {
                     "backdrop-choose" => {
                         state.preferences_pane = home::Pane::Screens;
                         state.backdrop_choosing = Some(Default::default());
+                    }
+                    // Testing aid: Screens with the Add a Screen for the Stream window open over
+                    // it, which adds that screen (with SOFTPRESENTER_NDI_DEMO=none, it offers to
+                    // install NDI and adds none).
+                    "stream-screen" => {
+                        state.preferences_pane = home::Pane::Screens;
+                        home::stream_sheet::open(state);
                     }
                     // Any page by its name ("phone-remote", "key mappings", "mcp").
                     other => {
@@ -19487,6 +19499,7 @@ impl App {
         self.handle_reflow();
         self.handle_media_request();
         self.handle_backdrop_request();
+        self.handle_stream_request();
         self.handle_picture_request();
         self.handle_prop_pictures();
         self.handle_bible_file_request();
@@ -23937,6 +23950,11 @@ mod tests {
         assert!(!enter_key_is_free(&state, &ctx));
         state.backdrop_choosing = None;
         assert!(!state.settings_dialog_open() && !window_over_the_window(&state));
+        // And so under Add a Screen for the Stream.
+        home::stream_sheet::open(&mut state);
+        assert!(state.settings_dialog_open() && window_over_the_window(&state));
+        assert!(show_key_held_back(&state, &ctx, &us(&escape), true));
+        assert!(show_key_held_back(&state, &ctx, &us(&space), true));
     }
 
     #[test]

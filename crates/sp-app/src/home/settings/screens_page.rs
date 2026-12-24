@@ -1,8 +1,9 @@
 //! Settings › Screens, as the design's cards (22 November), on the screens as the app keeps
 //! them: how many are going out and how many need attention; the check strip (mark each screen
 //! with its name and colour, a test pattern on every screen); the audience and stage screens'
-//! switches and Details; then a card for each screen, audience screens first, and one that adds
-//! a screen. A card opens the screen's editor in the same Settings section.
+//! switches and Details; then a card for each screen, audience screens first, one that adds a
+//! screen and one that adds a screen for the stream (`home/stream_sheet.rs`). A screen's card
+//! opens its editor in the same Settings section.
 
 use egui::{Color32, FontId, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use sp_engine::Show;
@@ -650,38 +651,67 @@ fn technical(screen: &Screen, state: &HomeState) -> Vec<String> {
     vec![output, parts.join(" \u{b7} ")]
 }
 
-/// The cards, three across where there is room (fewer in a narrower window), then Add a screen.
+/// A place in the grid of cards.
+enum Item<'a> {
+    Screen(&'a CardView),
+    /// Add a screen.
+    Add,
+    /// Add a screen for the stream.
+    AddStream,
+}
+
+/// The cards, three across where there is room (fewer in a narrower window), then Add a screen
+/// and Add a screen for the stream.
 fn grid(ui: &mut egui::Ui, state: &mut HomeState, show: &Show, order: &[(usize, Tone)]) {
     let width = ui.available_width();
     let across = (((width + CARD_GAP) / (LEAST_CARD + CARD_GAP)).floor() as usize).clamp(1, 3);
     let card_width = (width - CARD_GAP * (across - 1) as f32) / across as f32;
     let cards: Vec<CardView> =
         order.iter().map(|(index, tone)| card_view(ui, state, show, *index, *tone, card_width)).collect();
-    // The cards and, last, the Add card (None), a row of the grid at a time.
-    let mut items: Vec<Option<&CardView>> = cards.iter().map(Some).collect();
-    items.push(None);
+    // The cards and, last, the two that add one, a row of the grid at a time.
+    let items: Vec<Item<'_>> = cards.iter().map(Item::Screen).chain([Item::Add, Item::AddStream]).collect();
     let mut opened = None;
     let mut add = false;
+    let mut add_stream = false;
     let mut asked = None;
     for (number, row) in items.chunks(across).enumerate() {
         if number > 0 {
             ui.add_space(CARD_GAP);
         }
-        let height = row.iter().map(|item| item.map_or(ADD_LEAST, |card| card.height(card_width))).fold(0.0, f32::max);
+        let tall = |item: &Item<'_>| match item {
+            Item::Screen(card) => card.height(card_width),
+            Item::Add | Item::AddStream => ADD_LEAST,
+        };
+        let height = row.iter().map(tall).fold(0.0, f32::max);
         let (place, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         for (column, item) in row.iter().enumerate() {
             let x = place.min.x + column as f32 * (card_width + CARD_GAP);
+            // Every card of a row as tall as the tallest, as the design's grid has them.
+            let rect = Rect::from_min_size(pos2(x, place.min.y), vec2(card_width, height));
             match item {
-                // Every card of a row as tall as the tallest, as the design's grid has them.
-                Some(card) => {
-                    let rect = Rect::from_min_size(pos2(x, place.min.y), vec2(card_width, height));
+                Item::Screen(card) => {
                     if let Some(what) = draw_card(ui, rect, card, &state.screens[card.index], state.identify) {
                         asked = Some((card.index, what));
                     }
                 }
-                None => {
-                    let rect = Rect::from_min_size(pos2(x, place.min.y), vec2(card_width, height));
-                    add = add_card(ui, rect);
+                Item::Add => {
+                    let words = (
+                        t("settings.screens.add", "Add a screen"),
+                        t("settings.screens.add.about", "Choose where it goes and how it looks"),
+                    );
+                    let hint = t("quickhelp.screens.add", "Add a screen, starting from what it is for.");
+                    add = add_card(ui, rect, "add a screen", words, hint);
+                }
+                Item::AddStream => {
+                    let words = (
+                        t("settings.screens.add_stream", "Add a screen for the stream"),
+                        t("settings.screens.add_stream.about", "The words, low on the picture, over your camera"),
+                    );
+                    let hint = t(
+                        "quickhelp.screens.add_stream",
+                        "Send the words over your network to the program that streams your service. The other screens stay as they are.",
+                    );
+                    add_stream = add_card(ui, rect, "add a screen for the stream", words, hint);
                 }
             }
         }
@@ -715,6 +745,9 @@ fn grid(ui: &mut egui::Ui, state: &mut HomeState, show: &Show, order: &[(usize, 
         state.screens.push(Screen::new(name, Output::Off));
         state.screens_changed = true;
         opened = Some(state.screens.len() - 1);
+    }
+    if add_stream {
+        crate::home::stream_sheet::open(state);
     }
     if let Some(index) = opened {
         state.configure_screens(Some(index));
@@ -876,11 +909,9 @@ fn paint_picture(ui: &egui::Ui, picture: Rect, card: &CardView, screen: &Screen,
     }
 }
 
-/// The dashed card that adds a screen. True when clicked.
-fn add_card(ui: &egui::Ui, rect: Rect) -> bool {
-    let response = ui
-        .interact(rect, ui.scope_id().with("add a screen"), Sense::click())
-        .hint(t("quickhelp.screens.add", "Add a screen, starting from what it is for."));
+/// A dashed card that adds a screen, with its title and the line under it. True when clicked.
+fn add_card(ui: &egui::Ui, rect: Rect, salt: &str, (title, about): (&str, &str), hint: &'static str) -> bool {
+    let response = ui.interact(rect, ui.scope_id().with(salt), Sense::click()).hint(hint);
     let hovered = response.hovered();
     let edge = if hovered { TEXT_FAINT } else { LINE };
     let mut outline = parts::rounded_outline(rect.shrink(0.75), CARD_CORNER);
@@ -890,14 +921,8 @@ fn add_card(ui: &egui::Ui, rect: Rect) -> bool {
     ui.painter().extend(egui::Shape::dashed_line(&outline, Stroke::new(1.5, edge), 5.0, 4.0));
     let ink = if hovered { TEXT } else { TEXT_FAINT };
     let room = rect.width() - 32.0;
-    let title = centred(ui, t("settings.screens.add", "Add a screen"), semibold(14.0), TEXT, room);
-    let about = centred(
-        ui,
-        t("settings.screens.add.about", "Choose where it goes and how it looks"),
-        FontId::proportional(12.0),
-        ink,
-        room,
-    );
+    let title = centred(ui, title, semibold(14.0), TEXT, room);
+    let about = centred(ui, about, FontId::proportional(12.0), ink, room);
     let height = 20.0 + 6.0 + title.size().y + 6.0 + about.size().y;
     let mut y = rect.center().y - height / 2.0;
     let plus = Rect::from_center_size(pos2(rect.center().x, y + 10.0), vec2(20.0, 20.0));
@@ -1041,6 +1066,7 @@ mod tests {
             "Stage \u{b7} A window",
             "Use a window for now",
             "Add a screen",
+            "Add a screen for the stream",
         ] {
             assert!(has(wanted), "{wanted}");
         }
@@ -1067,6 +1093,18 @@ mod tests {
             let said = line(&stream, &state);
             assert!(said.ends_with("every layer \u{b7} no VoxLive captions"), "outside the layers' count: {said}");
         });
+    }
+
+    /// The card for the stream opens its window, and by itself adds and changes no screen.
+    #[test]
+    fn the_streams_card_opens_its_window_and_changes_no_screen() {
+        let show = Show::new(Vec::new());
+        let mut state = state();
+        let before = state.screens.clone();
+        let words = drawn(&mut state, &show, 1100.0, vec![]);
+        click(&mut state, &show, place(&words, "Add a screen for the stream").center());
+        assert_eq!(state.stream_adding, Some(crate::home::stream_sheet::Adding::default()));
+        assert!(state.screens == before && !state.screens_changed && !state.screen_details_open);
     }
 
     #[test]

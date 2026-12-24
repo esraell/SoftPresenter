@@ -187,6 +187,8 @@
   "settings.screens.back": "Все экраны",
   "settings.screens.add": "Добавить экран",
   "settings.screens.add.about": "Выберите, куда он выводится и как выглядит",
+  "settings.screens.add_stream": "Добавить экран для трансляции",
+  "settings.screens.add_stream.about": "Слова внизу картинки, поверх камеры",
   "settings.screens.tech.unplugged": "{name} · не подключён",
   "settings.screens.tech.ndi": "NDI {name} · 1920 × 1080 · {rate}",
   "settings.screens.tech.fill_key": "заливка и ключ",

@@ -336,7 +336,8 @@ fn question(app: Option<&App>, args: &[String], names_as: Names) -> Option<Ask> 
                     "It is the main theme: presentations and Bible slides will use the built-in theme instead.",
                 )
             } else {
-                ""
+                let screens = state.map_or(&[][..], |state| state.screens.as_slice());
+                crate::screens::theme_delete_note(screens, at.map(|at| themes[at].id))
             };
             (tf("dialogs.delete_theme", "Delete the theme \"{name}\"?", &[("name", &name)]), cant_undo(note), delete())
         }
