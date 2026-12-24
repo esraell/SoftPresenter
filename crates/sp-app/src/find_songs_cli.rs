@@ -413,7 +413,7 @@ impl crate::App {
                 }
             }
         }
-        if importing.looked {
+        if importing.looked && importing.pace.not_yet().is_none() {
             let Importing { known, pace, queue, names, done, came, brought_at, twice, left_out, taken, .. } =
                 &mut importing;
             self.take_slice(pace, |app, until| {
@@ -464,9 +464,9 @@ impl crate::App {
             running.home_window.request_redraw();
         }
         self.redraw_settings();
-        let busy = !importing.queue.is_empty();
+        let (busy, due) = (!importing.queue.is_empty(), importing.pace.not_yet());
         self.finding.importing = Some(importing);
-        busy.then(|| Instant::now() + Duration::from_millis(4))
+        busy.then(|| due.unwrap_or_else(|| Instant::now() + Duration::from_millis(4)))
     }
 
     /// What an import of found songs that isn't done takes songs from.

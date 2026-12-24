@@ -1063,7 +1063,10 @@ pub(crate) fn add_media(app: &mut crate::App, words: &[String]) -> Result<Reply,
                     };
                     let opened = look_up(app, asked.target.clone(), song).map_err(|_| gone())?;
                     let built = build(app, opened, &asked, |_| Ok(brought.picture().clone()))?;
-                    let reply = put(app, built)?;
+                    // Its change comes after the command that asked for it, so it is named here.
+                    let before = app.revs_before();
+                    let mut reply = put(app, built)?;
+                    app.name_changes(before, &mut reply);
                     brought.keep();
                     Ok(reply)
                 })

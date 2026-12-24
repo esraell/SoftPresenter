@@ -124,7 +124,10 @@ the changes add none.
   wait ran out, the published crate called it an unexpected error, after which wgpu-core counts
   the whole graphics device as lost: one picture over a second late ended all drawing, in every
   window. Now the picture taken is kept, the asking ends with a timeout, and the next one waits
-  for the same picture. This holds for every thread.
+  for the same picture. This holds for every thread. It is wgpu's issue 9029
+  (<https://github.com/gfx-rs/wgpu/issues/9029>), mended in its pull request 11000
+  (<https://github.com/gfx-rs/wgpu/pull/11000>, merged on 6 December 2026, in no release on
+  23 December: 31.0.1 is older).
 - **`src/vulkan/instance.rs`, `src/vulkan/swapchain/mod.rs`, `src/vulkan/swapchain/native.rs`:**
   such a picture has its fence, its semaphore and its swapchain in use by the window system, and
   Vulkan allows none of them to be destroyed then; the published crate destroyed them (after the
@@ -181,6 +184,6 @@ on an Intel HD Graphics 5500 itself.
 
 As for `third_party/naga`: when wgpu takes a fix for issue 5827, drop both copies, but only
 once the wgpu taken waits at least as long for the OpenGL context on Windows (`wgl.rs`) and
-can tell of a long wait; or with these changes carried over to it. The testing aid goes with
-the copy, and with it the end-to-end tests that use it; the app's call to
+can tell of a long wait, and has pull request 11000 (a late picture, above); or with
+these changes carried over to it. The testing aid goes with the copy, and with it the end-to-end tests that use it; the app's call to
 `tell_long_context_waits` goes too, or is moved to what wgpu gives instead.

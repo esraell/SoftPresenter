@@ -81,7 +81,12 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-# Calling Windows needs `unsafe`; this crate allows it only in its `windows` module. Every
+# Being told to stop on a Mac and Linux (stop_signal.rs), with the nix already in Cargo.lock.
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32", features = ["signal"] }
+
+# Calling Windows needs `unsafe`, and so does setting a signal's handler; this crate allows it only
+# in its `windows` and `stop_signal` modules. Every
 # unsafe block says why it is sound.
 [lints.rust]
 unsafe_code = "deny"

@@ -201,8 +201,9 @@ fn current() -> Option<&'static Chosen> {
 /// 4K, 2 larger) on the chip through `decoder` pays, against FFmpeg's own decoder on the
 /// processor; for a still (`still`), or for playing.
 ///
-/// - **AV1 always,** where the decoder takes it: our FFmpeg has no AV1 decoder of its own (its
-///   `av1` decoder works only through a chip's), so the processor can't play it at all.
+/// - **AV1 always,** where the decoder takes it. The processor plays it too (dav1d, in our
+///   FFmpeg), for more work than other codecs; an FFmpeg without dav1d can't play it at all.
+///   Its stills too.
 /// - **Stills never** otherwise: one picture doesn't pay for setting the chip's decoder up.
 /// - **Up to 1080p, the processor:** on r1 (a 16-core Ryzen, RTX 2080 Ti) the processor plays
 ///   1080p for about a third of a core, and NVDEC saves part of that but holds more memory and
@@ -343,8 +344,8 @@ mod tests {
         );
     }
 
-    /// The chip pays for videos larger than 1080p and for AV1 (which our FFmpeg can't decode on
-    /// the processor), for the codecs FFmpeg has its decoder for; never for a still.
+    /// The chip pays for videos larger than 1080p and for AV1 (the most work for the
+    /// processor), for the codecs FFmpeg has its decoder for; never for another codec's still.
     #[test]
     fn the_chip_is_asked_for_large_videos_and_av1_only() {
         for decoder in DECODERS {

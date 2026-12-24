@@ -594,7 +594,8 @@ fn file_name(path: &Path) -> String {
 #[derive(Debug, PartialEq, Eq)]
 enum Kind {
     /// Half-written by a save that was cut short, or a settings file the start couldn't read,
-    /// kept aside as it was (`screens (could not be read).json`, `whole_file::set_aside`): read as
+    /// kept aside as it was (`screens (could not be read).json`, `whole_file::set_aside`), or one
+    /// changed elsewhere, kept before a save (`whole_file::keep_changed_elsewhere`): read as
     /// far as it goes, for the ids in it, and never stops the tidy, as it is damaged.
     Leftover,
     /// One of the app's own (a song, a theme, a settings file): must read whole.
@@ -608,7 +609,10 @@ enum Kind {
 fn kind_of(path: &Path) -> Kind {
     let name = file_name(path);
     let ending = path.extension().map(|ext| ext.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if ["part", "saving", "ids-part", "renaming"].contains(&ending.as_str()) || name.contains(" (could not be read") {
+    if ["part", "saving", "ids-part", "renaming"].contains(&ending.as_str())
+        || name.contains(" (could not be read")
+        || name.contains(crate::whole_file::CHANGED_ELSEWHERE)
+    {
         Kind::Leftover
     } else if OWN_ENDINGS.contains(&ending.as_str()) {
         Kind::Own
@@ -971,6 +975,9 @@ mod tests {
             &format!("{{\"entries\": [{{\"id\": \"{USED}\", \"path\": \"/l/Images/{USED}.png\"}}, {{\"id\": "),
         );
         write(&library.join("screens (could not be read 2).json"), "\0\0\0\0");
+        // One changed elsewhere and kept before a save, half written when it was.
+        let changed = format!("preferences{}2026-12-23 23.20.05).json", crate::whole_file::CHANGED_ELSEWHERE);
+        write(&library.join(changed), "{\"half");
         let (outcome, moved) = tidy(&library, month_on());
         assert!(!outcome.unread && outcome.stopped.is_none(), "{outcome:?}");
         assert_eq!(moved, [format!("{UNUSED}.png")], "{outcome:?}");

@@ -347,6 +347,7 @@ impl Output {
             debt: super::Debt::default(),
             passed_over: None,
             passed_over_said: false,
+            minimised: false,
             pretend_panic: false,
             picture_in_hand: false,
             close: None,
@@ -1718,7 +1719,7 @@ impl Output {
         let (Ok(wide), Ok(tall)) = (u16::try_from(w), u16::try_from(h)) else { return };
         let Some(pixels) = sp_render::Pixels::from_bytes(&still, wide, tall) else { return };
         self.live_preview.set_pixels(Some((pixels, w, h)));
-        self.previewed_at = Instant::now();
+        self.previewed_at[0] = Instant::now();
         self.preview_debts[0] = super::Debt::default();
         let front = self.live_preview.newest().0;
         self.live_preview.painted(front, false, false);
@@ -1733,7 +1734,7 @@ impl Output {
             return;
         }
         self.live_preview.set_pixels(Some((pixels.clone(), w, h)));
-        self.previewed_at = Instant::now();
+        self.previewed_at[0] = Instant::now();
         self.preview_debts[0] = super::Debt::default();
         let front = self.live_preview.newest().0;
         self.live_preview.painted(front, false, false);

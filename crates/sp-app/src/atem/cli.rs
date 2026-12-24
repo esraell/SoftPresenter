@@ -293,15 +293,25 @@ pub(crate) fn change_of(atem: &Atem, args: &[String]) -> Result<Change, String> 
     }
 }
 
-/// Makes the change, and says what it did.
+/// Makes the change, and says what it did, and that it isn't saved when it isn't.
 pub(crate) fn carry_out(atem: &mut Atem, change: Change) -> Result<Reply, String> {
+    // What is done on the switcher changes no setting.
+    let sets = !matches!(change, Change::Act(_));
+    let mut reply = carried_out(atem, change)?;
+    if let Some(why) = atem.unsaved.why().filter(|_| sets) {
+        reply.not_saved(why);
+    }
+    Ok(reply)
+}
+
+fn carried_out(atem: &mut Atem, change: Change) -> Result<Reply, String> {
     match change {
         Change::Connect(typed) => {
             let to = atem.connect(&typed)?;
             Ok(Reply::done(format!("Connecting to the ATEM at {to}; sp atem says how it went.")))
         }
         Change::Disconnect => {
-            atem.disconnect()?;
+            atem.disconnect();
             Ok(Reply::done("Disconnected from the ATEM."))
         }
         Change::Switch(on) => {
@@ -313,12 +323,12 @@ pub(crate) fn carry_out(atem: &mut Atem, change: Change) -> Result<Reply, String
         }
         Change::Allow { switches, on } => {
             for switch in switches {
-                atem.allow(switch, on)?;
+                atem.allow(switch, on);
             }
             Ok(status(atem))
         }
         Change::Keyer(wanted) => {
-            atem.set_keyer(wanted)?;
+            atem.set_keyer(wanted);
             Ok(status(atem))
         }
         Change::Act(action) => {
