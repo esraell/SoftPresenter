@@ -52,6 +52,8 @@ pub(crate) struct Pace {
     /// The libraries have songs that aren't written yet, and when they last were.
     pub(crate) unsaved: bool,
     saved: Option<Instant>,
+    /// When the next pass may come.
+    due: Option<Instant>,
     /// The passes so far, how long they took together and the longest.
     passes: u32,
     all: Duration,
@@ -59,6 +61,19 @@ pub(crate) struct Pace {
 }
 
 impl Pace {
+    /// When the next pass comes, if that isn't yet: the loop goes round for every command, key and
+    /// picture too, and none of them brings it sooner.
+    pub(crate) fn not_yet(&self) -> Option<Instant> {
+        self.due.filter(|due| Instant::now() < *due)
+    }
+
+    /// A pass that began then is over.
+    fn passed(&mut self, began: Instant) {
+        let took = began.elapsed();
+        (self.passes, self.all, self.longest) = (self.passes + 1, self.all + took, self.longest.max(took));
+        self.due = Some(Instant::now() + slow_songs().unwrap_or(NEXT));
+    }
+
     /// How long it took, for the log.
     pub(crate) fn said(&self) -> String {
         let (all, passes, longest) = (self.all.as_millis(), self.passes, self.longest.as_millis());
@@ -71,6 +86,15 @@ pub(crate) enum Coming {
     Songs(Box<ComingIn>),
     /// A song pack (`pack_in`).
     Pack(Box<Waiting>),
+}
+
+impl Coming {
+    fn not_yet(&self) -> Option<Instant> {
+        match self {
+            Coming::Songs(coming) => coming.pace.not_yet(),
+            Coming::Pack(waiting) => waiting.going.not_yet(),
+        }
+    }
 }
 
 /// Where the operator is in the window: an import leaves one who has gone elsewhere since alone.
@@ -310,8 +334,7 @@ impl App {
             (pace.unsaved, pace.saved) = (false, Some(Instant::now()));
         }
         self.with_state(|state| state.libraries_changed = waiting || save);
-        let took = began.elapsed();
-        (pace.passes, pace.all, pace.longest) = (pace.passes + 1, pace.all + took, pace.longest.max(took));
+        pace.passed(began);
         more
     }
 
@@ -326,6 +349,9 @@ impl App {
         // The libraries are saved as a quit begins, and not again.
         if self.quitting.is_some() {
             return (None, false);
+        }
+        if let Some(due) = self.coming_in.front().and_then(Coming::not_yet) {
+            return (Some(due), false);
         }
         let Some(coming) = self.coming_in.pop_front() else { return (None, false) };
         let _stall = crate::stall::inside(crate::stall::Doing::Importing);
@@ -354,7 +380,7 @@ impl App {
         if let Some(rest) = rest {
             self.coming_in.push_front(rest);
         }
-        let next = (!self.coming_in.is_empty()).then(|| Instant::now() + slow_songs().unwrap_or(NEXT));
+        let next = self.coming_in.front().map(|coming| coming.not_yet().unwrap_or_else(Instant::now));
         (next, ended)
     }
 
