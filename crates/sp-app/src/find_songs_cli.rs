@@ -95,8 +95,11 @@ enum Taken {
     Songs(usize, Vec<find_songs::ReadSong>, Box<pack::Brought>),
     /// What the operator should be told of a source (a file that couldn't be read).
     Problems(Vec<String>),
-    /// What the import had no more room for: told before the other problems.
+    /// What the import has had no more room for, all of it so far.
     NoRoom(Vec<String>),
+    /// How many songs of a source (its place in the import) the library has already: they aren't
+    /// handed over. And where those are that its playlists name.
+    Here(usize, usize, Vec<(String, find_songs::There)>),
     /// Songs of a source that can't come in, each with why.
     Out(Vec<find_songs::LeftOut>),
     Done,
@@ -129,6 +132,8 @@ struct Importing {
     brought_at: HashSet<usize>,
     twice: usize,
     problems: Vec<String>,
+    /// What there was no room for: told before the other problems.
+    no_room: Vec<String>,
     /// How many songs pass through (new and here), and how many have.
     expected: usize,
     taken: usize,
@@ -145,7 +150,7 @@ struct Importing {
     /// The libraries that come, by name, of a source with others left out: for `sp`.
     only: Vec<String>,
     /// Where the songs are in the library, those here before too, by their source and key there.
-    landed: HashMap<(usize, String), usize>,
+    landed: find_songs::Landed,
 }
 
 impl Importing {
@@ -478,15 +483,26 @@ impl crate::App {
                     let have: HashMap<_, _> =
                         compare.iter().map(|(at, song)| (crate::load::import_key(song), *at)).collect();
                     let _ = tx.send(Taken::Have(have.clone()));
+                    let ids = compare.iter().map(|(at, song)| (song.id, *at)).collect();
+                    let mut look = find_songs::Wanted { have, ids, without, ..Default::default() };
                     wake();
                     let mut room = crate::import_ahead::Room::here();
                     for (at, source) in reading.iter().enumerate() {
                         let mut out = Vec::new();
                         let until = || stopping.load(Ordering::Relaxed);
-                        let (songs, problems) = find_songs::read_within(source, &until, &mut out, &mut room);
+                        look.named.clone_from(&wanted[at]);
+                        look.only_named = !with_songs[at];
+                        let (songs, problems) = find_songs::read_within(source, &until, &mut out, &mut look, &mut room);
+                        // Told after each, so that what goes wrong in a later one loses none of it.
+                        let no_room = room.said();
+                        if !no_room.is_empty() {
+                            let _ = tx.send(Taken::NoRoom(no_room));
+                        }
                         if until() {
                             break;
                         }
+                        let _ =
+                            tx.send(Taken::Here(at, std::mem::take(&mut look.here), std::mem::take(&mut look.there)));
                         if !problems.is_empty() {
                             let _ = tx.send(Taken::Problems(problems));
                         }
@@ -494,21 +510,15 @@ impl crate::App {
                         if with_songs[at] && !out.is_empty() {
                             let _ = tx.send(Taken::Out(out));
                         }
-                        let ticked = with_songs[at].then_some(&without);
-                        let mut songs = to_take(source, songs, &wanted[at], ticked).peekable();
+                        let ticked = with_songs[at].then_some(&look.without);
+                        let mut songs = to_take(source, songs, &look.named, ticked).peekable();
                         while songs.peek().is_some() {
                             let batch: Vec<_> = songs.by_ref().take(if slow.is_zero() { BATCH } else { 1 }).collect();
                             if !slow.is_zero() {
                                 std::thread::sleep(slow);
                             }
-                            // What a song shows that the library has already isn't copied.
-                            for (read, path) in &batch {
-                                if let Some(shown) = &read.shown {
-                                    let song = crate::load::as_imported(read.song.clone(), path);
-                                    if !have.contains_key(&crate::load::import_key(&song)) {
-                                        ahead.document(shown);
-                                    }
-                                }
+                            for shown in batch.iter().filter_map(|(read, _)| read.shown.as_ref()) {
+                                ahead.document(shown);
                             }
                             let brought = Box::new(ahead.hand_over());
                             if tx.send(Taken::Songs(at, batch, brought)).is_err() {
@@ -516,10 +526,6 @@ impl crate::App {
                             }
                             wake();
                         }
-                    }
-                    let left_out = room.said();
-                    if !left_out.is_empty() {
-                        let _ = tx.send(Taken::NoRoom(left_out));
                     }
                 }));
                 let _ = tx.send(if read.is_ok() { Taken::Done } else { Taken::Failed });
@@ -546,6 +552,7 @@ impl crate::App {
             brought_at: HashSet::new(),
             twice: 0,
             problems: Vec::new(),
+            no_room: Vec::new(),
             expected: passed,
             taken: 0,
             read_all: false,
@@ -555,7 +562,7 @@ impl crate::App {
             all_lists: lists.len(),
             only: sources.iter().flat_map(libraries_taken).collect(),
             lists,
-            landed: HashMap::new(),
+            landed: find_songs::Landed::default(),
         });
         self.finding.import_job = job;
         if let Some(running) = self.running.as_mut() {
@@ -619,7 +626,12 @@ impl crate::App {
                 }
                 Ok(Taken::Songs(at, songs, brought)) => importing.queue.push_back((at, songs.into(), brought)),
                 Ok(Taken::Problems(problems)) => importing.problems.extend(problems),
-                Ok(Taken::NoRoom(said)) => find_songs::tell_first(&mut importing.problems, said),
+                Ok(Taken::NoRoom(said)) => importing.no_room = said,
+                Ok(Taken::Here(at, songs, there)) => {
+                    importing.landed.there(at, there);
+                    importing.left_out += songs;
+                    importing.taken += songs;
+                }
                 Ok(Taken::Out(out)) => importing.out.extend(out),
                 Ok(Taken::Done) => importing.read_all = true,
                 Ok(Taken::Failed) => (importing.read_all, importing.failed) = (true, true),
@@ -673,7 +685,7 @@ impl crate::App {
                 };
                 let wordless_here =
                     (!read.wordless.is_empty()).then(|| (read.song.title.clone(), read.wordless.clone()));
-                let key = read.key.clone().filter(|_| *all_lists > 0);
+                let (key, hash) = (read.key.clone(), read.hash);
                 let (before, landed, not_copied) = (done.titles.len(), done.landed.len(), done.not_copied);
                 app.take_song(
                     read.song,
@@ -690,8 +702,8 @@ impl crate::App {
                 // Where it landed tells a song that came in now (from another source, or earlier
                 // in this one) from one the library had before.
                 let at_now = done.landed.get(landed).copied();
-                if let (Some(key), Some(index)) = (key, at_now) {
-                    places.insert((at, key), index);
+                if let Some(index) = at_now.filter(|_| *all_lists > 0) {
+                    places.came(at, key, hash, index);
                 }
                 if done.titles.len() > before {
                     came[at] += 1;
@@ -736,7 +748,7 @@ impl crate::App {
         let more = self.take_slice(pace, |app, _| {
             let Some((source, found)) = lists.pop_front() else { return false };
             let at = *all_lists - lists.len();
-            app.take_list(&found, at, gathered, |key| landed.get(&(source, key.to_owned())).copied());
+            app.take_list(&found, at, gathered, |key| landed.place(source, key));
             !lists.is_empty()
         });
         // The playlists are saved whole: once, when the last is in.
@@ -783,7 +795,8 @@ impl crate::App {
 
     /// The import has taken in every song: the card and a notice say what came in, from where,
     /// and how many were left out, and an `sp` waiting for it is told.
-    fn finish_import(&mut self, importing: Importing) {
+    fn finish_import(&mut self, mut importing: Importing) {
+        find_songs::tell_first(&mut importing.problems, std::mem::take(&mut importing.no_room));
         let brought = Brought {
             came: importing.done.titles.len(),
             from: importing.names.iter().cloned().zip(importing.came.iter().copied()).collect(),

@@ -644,6 +644,8 @@ pub struct ImportedFile {
     pub library: Option<String>,
     /// Its key in the library it comes from, by which that one's playlists name it.
     pub key: Option<String>,
+    /// The hash an import of songs found knows it by (`find_songs::key_hash`), once it has looked it up.
+    pub hash: u64,
 }
 
 impl ImportedFile {
@@ -656,6 +658,7 @@ impl ImportedFile {
             wordless: Vec::new(),
             library: None,
             key: None,
+            hash: 0,
         }
     }
 

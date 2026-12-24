@@ -159,7 +159,8 @@ impl crate::App {
         let Some(running) = self.running.as_mut() else { return };
         let (songs, state) = (self.show.presentations(), &mut running.home_state);
         let song = |key: &str| {
-            let at = place(key)?;
+            // (One deleted while the import went on isn't there.)
+            let at = place(key).filter(|at| !state.removed_songs.contains(at))?;
             Some(Item::song(state.song_keys.get(at)?.clone(), songs.get(at)?.title.clone()))
         };
         let (list, mut came) = playlists_in::made(&found.list, playlists_in::mark(gathered.id, at, &found.list), song);

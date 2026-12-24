@@ -198,6 +198,17 @@ impl Room {
         self.held
     }
 
+    /// Whether a file that holds this much fits in the place of one that `had` this much; it has it
+    /// then.
+    pub(crate) fn swaps(&mut self, had: usize, size: usize) -> bool {
+        let others = self.held.saturating_sub(had);
+        let fits = size <= self.most.saturating_sub(others);
+        if fits {
+            self.held = others + size;
+        }
+        fits
+    }
+
     /// Gives back what was taken since this much was held.
     pub(crate) fn back_to(&mut self, held: usize) {
         self.held = held;

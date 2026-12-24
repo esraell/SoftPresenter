@@ -1814,42 +1814,152 @@ pub type ReadSong = (load::ImportedFile, PathBuf);
 /// A song that couldn't come in: its title, and why.
 pub type LeftOut = (String, NoWords);
 
+/// Which of the songs read again an import brings in: those the library has already and those
+/// unticked one by one are let go as they are read, and take none of its room. Where a song let go
+/// is, is kept when a playlist names it.
+#[derive(Default)]
+pub(crate) struct Wanted {
+    /// The library's songs, by the import's key and by id, with their places.
+    pub(crate) have: HashMap<(String, String), usize>,
+    pub(crate) ids: HashMap<Uuid, usize>,
+    /// The songs unticked.
+    pub(crate) without: HashSet<u64>,
+    /// The songs the playlists of this source name, by their keys there: they come in whatever is
+    /// ticked.
+    pub(crate) named: HashSet<String>,
+    /// Nothing else of this source comes.
+    pub(crate) only_named: bool,
+    /// The songs handed over so far, of every source.
+    pub(crate) came: HashSet<u64>,
+    /// How many were in the library already.
+    pub(crate) here: usize,
+    /// Where the songs named are that weren't handed over, by their keys there.
+    pub(crate) there: Vec<(String, There)>,
+}
+
+/// Where a song is that an import didn't hand over.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum There {
+    /// At this place among the app's songs.
+    At(usize),
+    /// Where the one of this hash comes in, which was handed over before it.
+    With(u64),
+}
+
+impl Wanted {
+    /// The hash a song read is known by ([`key_hash`]), if it is to come in.
+    fn look(&mut self, read: &load::ImportedFile, path: &Path) -> Option<u64> {
+        let named = read.key.as_ref().is_some_and(|key| self.named.contains(key));
+        if self.only_named && !named {
+            return None;
+        }
+        let song = load::as_imported(read.song.clone(), path);
+        let key = load::import_key(&song);
+        let by_key = std::iter::once(&key).chain(&read.other_keys).find_map(|key| self.have.get(key));
+        if let Some(at) = by_key.or_else(|| self.ids.get(&song.id)).copied() {
+            self.here += 1;
+            self.note(read.key.as_ref(), There::At(at));
+            return None;
+        }
+        Some(key_hash(&key)).filter(|song| named || !self.without.contains(song))
+    }
+
+    /// Keeps where a song that isn't handed over is, if a playlist names it.
+    fn note(&mut self, key: Option<&String>, there: There) {
+        if let Some(key) = key.filter(|key| self.named.contains(*key)) {
+            self.there.push((key.clone(), there));
+        }
+    }
+}
+
+/// Where the songs of an import are among the app's, those here before too: its playlists are made
+/// of them.
+#[derive(Default)]
+pub(crate) struct Landed {
+    /// By their source's place in the import and their key there.
+    keys: HashMap<(usize, String), There>,
+    /// Those handed over, by their hashes.
+    came: HashMap<u64, usize>,
+}
+
+impl Landed {
+    /// A song handed over is at this place now. (One of a songbook or a file has no key.)
+    pub(crate) fn came(&mut self, source: usize, key: Option<String>, hash: u64, at: usize) {
+        if let Some(key) = key {
+            self.keys.insert((source, key), There::At(at));
+        }
+        self.came.insert(hash, at);
+    }
+
+    /// Songs of this source that weren't handed over ([`Wanted::there`]).
+    pub(crate) fn there(&mut self, source: usize, songs: Vec<(String, There)>) {
+        self.keys.extend(songs.into_iter().map(|(key, there)| ((source, key), there)));
+    }
+
+    /// Where the song of this key in this source is.
+    pub(crate) fn place(&self, source: usize, key: &str) -> Option<usize> {
+        match self.keys.get(&(source, key.to_owned()))? {
+            There::At(at) => Some(*at),
+            There::With(hash) => self.came.get(hash).copied(),
+        }
+    }
+}
+
 /// Reads a source again to import it, through the import's own readers: its songs, each with
 /// the file it came from, and anything the operator should be told of it. The songs of another
-/// program's library that can't come go to `out`. `until`: stop part way. The sources of an import share
-/// `room`: a file it has no more room for is left out, a songbook or library is read as far as
-/// there is room, and once it is full the rest are passed over. `Room::said` names them.
+/// program's library that can't come go to `out`, and only those `wanted` are given. `until`: stop
+/// part way. The sources of an import share `room`: a file it has no more room for is left out, a
+/// songbook or library gives its songs as far as there is room, and once it is full the rest are
+/// passed over, but for a library whose playlists come: which of their songs are here already is
+/// still looked up. `Room::said` names them.
 pub(crate) fn read_within(
     source: &Source,
     until: &dyn Fn() -> bool,
     out: &mut Vec<LeftOut>,
+    wanted: &mut Wanted,
     room: &mut Room,
 ) -> (Vec<ReadSong>, Vec<String>) {
-    if room.is_full() {
+    if room.is_full() && wanted.named.is_empty() {
         room.leave_out(source.name.clone());
         return (Vec::new(), Vec::new());
     }
     if let Read::Files(files) = &source.read {
-        return read_files(files, until, room);
+        return read_files(files, until, wanted, room);
     }
     let before = room.held();
     let mut songs = Vec::new();
-    // Each song is counted as it is made: a small database can make gigabytes of them.
-    let full = std::cell::Cell::new(false);
-    let stop = || full.get() || until();
+    // Each song is counted as it is made: a small database can make gigabytes of them. Past the
+    // first there is no room for, none is kept: only how many there are, each once.
+    // (`new`: those of this source, with their places in `songs`.)
+    let (mut new, mut missing) = (HashMap::new(), HashSet::new());
     let mut take = |mut read: load::ImportedFile, file: &Path| {
+        let Some(song) = wanted.look(&read, file) else { return };
         read.shrink_to_fit();
-        if !full.get() && room.takes(held(&read)) {
+        read.hash = song;
+        if missing.is_empty() && room.takes(held(&read)) {
+            if wanted.came.insert(song) {
+                new.insert(song, songs.len());
+            }
             songs.push((read, file.to_owned()));
+        } else if wanted.came.contains(&song) {
+            let out = |read: &load::ImportedFile| source.is_out(read.library.as_deref());
+            match new.get(&song).copied().and_then(|at: usize| songs.get_mut(at)) {
+                // Its copy of a library left out gives way to the one of a library that comes.
+                Some(have) if out(&have.0) && !out(&read) && room.swaps(held(&have.0), held(&read)) => {
+                    wanted.note(have.0.key.as_ref(), There::With(song));
+                    *have = (read, file.to_owned());
+                }
+                _ => wanted.note(read.key.as_ref(), There::With(song)),
+            }
         } else {
-            full.set(true);
+            missing.insert(song);
         }
     };
     let read = match &source.read {
-        Read::Library { at } if let Some(files) = load::library::song_files(at, &stop) => files.map(|files| {
+        Read::Library { at } if let Some(files) = load::library::song_files(at, until) => files.map(|files| {
             let mut problems = Vec::new();
             for file in files {
-                if stop() {
+                if until() {
                     break;
                 }
                 if source.passes(file.library.as_deref(), &file.key) {
@@ -1869,7 +1979,7 @@ pub(crate) fn read_within(
             }
             problems
         }),
-        Read::Library { at } => load::library::read_each(at, &stop, &mut |carried| match carried {
+        Read::Library { at } => load::library::read_each(at, until, &mut |carried| match carried {
             Carried::Song(stored) if source.passes(stored.library.as_deref(), &stored.key) => {}
             Carried::Song(stored) => match stored.song {
                 Ok(song) => {
@@ -1890,7 +2000,7 @@ pub(crate) fn read_within(
             Carried::Playlist(_) | Carried::Media(_) | Carried::Look(_) | Carried::Left(_) => {}
         })
         .map(|()| Vec::new()),
-        Read::Songbook { file, book } => load::read_songbook_file_each(file, &stop, &mut |song, name| {
+        Read::Songbook { file, book } => load::read_songbook_file_each(file, until, &mut |song, name| {
             if name == *book {
                 take(load::ImportedFile::words(song), file);
             }
@@ -1900,23 +2010,30 @@ pub(crate) fn read_within(
     };
     match read {
         Ok(cautions) => {
-            if full.get() {
-                let missing = source.songs.saturating_sub(source.passed_over() + songs.len()).max(1);
-                room.read_partly(source.name.clone(), missing, before == 0);
+            if !missing.is_empty() {
+                room.read_partly(source.name.clone(), missing.len(), before == 0);
             }
             (songs, cautions)
         }
         // None of its songs come in, so they take no room.
         Err(refused) => {
             room.back_to(before);
+            for song in new.into_keys() {
+                wanted.came.remove(&song);
+            }
             (Vec::new(), vec![refused.said])
         }
     }
 }
 
 /// Reads song files again to import them, one after another, until `until`; `room` keeps the names
-/// of those it has no more room for.
-fn read_files(files: &[PathBuf], until: &dyn Fn() -> bool, room: &mut Room) -> (Vec<ReadSong>, Vec<String>) {
+/// of those `wanted` it has no more room for.
+fn read_files(
+    files: &[PathBuf],
+    until: &dyn Fn() -> bool,
+    wanted: &mut Wanted,
+    room: &mut Room,
+) -> (Vec<ReadSong>, Vec<String>) {
     let mut songs = Vec::new();
     let mut problems = Vec::new();
     for file in files {
@@ -1931,10 +2048,13 @@ fn read_files(files: &[PathBuf], until: &dyn Fn() -> bool, room: &mut Room) -> (
         };
         match song {
             Ok(mut read) => {
+                let Some(song) = wanted.look(&read, file) else { continue };
                 read.shrink_to_fit();
+                read.hash = song;
                 if room.takes(held(&read)) {
+                    wanted.came.insert(song);
                     songs.push((read, file.clone()));
-                } else {
+                } else if !wanted.came.contains(&song) {
                     room.leave_out(name);
                 }
             }
@@ -3416,7 +3536,7 @@ pub(crate) mod tests {
     /// A source read again by itself, with all the room this computer has.
     fn read_again(source: &Source, until: &dyn Fn() -> bool, out: &mut Vec<LeftOut>) -> (Vec<ReadSong>, Vec<String>) {
         let mut room = Room::here();
-        let (songs, mut problems) = read_within(source, until, out, &mut room);
+        let (songs, mut problems) = read_within(source, until, out, &mut Wanted::default(), &mut room);
         problems.extend(room.said());
         (songs, problems)
     }
@@ -3446,15 +3566,135 @@ pub(crate) mod tests {
                 source.name
             );
             let mut room = Room::of(two);
-            let read = read_within(source, &|| false, &mut Vec::new(), &mut room);
+            let read = read_within(source, &|| false, &mut Vec::new(), &mut Wanted::default(), &mut room);
             assert_eq!((read.0.len(), read.1.len()), (2, 0));
             assert_eq!((room.held(), room.said()), (two, vec![said.clone()]));
             // After other files, it may fit by itself.
             let mut room = Room::of(two + 1);
             assert!(room.takes(1));
-            assert_eq!(read_within(source, &|| false, &mut Vec::new(), &mut room).0.len(), 2);
+            assert_eq!(read_within(source, &|| false, &mut Vec::new(), &mut Wanted::default(), &mut room).0.len(), 2);
             assert_eq!(room.said(), [format!("{said} Import it by itself.")]);
         }
+    }
+
+    /// A library brought in only in part goes on where it ended when it is imported again: the
+    /// songs here already, and those unticked, take no room and aren't said to be missing.
+    #[test]
+    fn a_library_imported_again_goes_on_where_there_was_no_more_room() {
+        use sp_model::song_database_example::{Song, files, rich_text};
+        let tree = Tree::new("room-library-again");
+        let words = || rich_text(&[("Verse 1", &["A line made up for this test"])]);
+        let titles = ["Song 1", "Song 2", "Song 3", "Song 4", "Song 5", "Song 6"];
+        let (songs, words) = files(&titles.map(|title| Song::new(title, words())));
+        tree.write("Data/SongWords.db", &words);
+        tree.write("Data/Songs.db", &songs);
+        let found = search(at(&tree, &["Data"]), Library::default(), Vec::new());
+        let [source] = found.as_slice() else { panic!("one library: {found:#?}") };
+        let whole = read_again(source, &|| false, &mut Vec::new()).0;
+        let two: usize = whole[..2].iter().map(|(read, _)| held(read)).sum();
+        let key = |(read, path): &ReadSong| load::import_key(&load::as_imported(read.song.clone(), path));
+        let mut wanted = Wanted { without: HashSet::from([key_hash(&key(&whole[2]))]), ..Wanted::default() };
+        let import = |wanted: &mut Wanted| {
+            let mut room = Room::of(two);
+            let read = read_within(source, &|| false, &mut Vec::new(), wanted, &mut room).0;
+            wanted.have.extend(read.iter().map(|song| (key(song), 0)));
+            let titles: Vec<String> = read.into_iter().map(|(read, _)| read.song.title).collect();
+            (titles, room.said())
+        };
+        let (first, said) = import(&mut wanted);
+        assert_eq!((first, wanted.here), (vec!["Song 1".to_owned(), "Song 2".to_owned()], 0));
+        assert!(said.len() == 1 && said[0].contains(": 3 songs were left out"), "{said:?}");
+        let (second, said) = import(&mut wanted);
+        assert_eq!((second, wanted.here), (vec!["Song 4".to_owned(), "Song 5".to_owned()], 2));
+        assert!(said.len() == 1 && said[0].contains(": 1 song was left out"), "{said:?}");
+        assert_eq!(import(&mut wanted), (vec!["Song 6".to_owned()], Vec::new()));
+    }
+
+    /// Of a library half here already, a playlist has both halves: the songs that come now, and those
+    /// that don't, as they are here or came in before. Unticked songs come when it names them.
+    #[test]
+    fn a_playlist_finds_the_songs_here_already_and_those_that_came_from_another_copy() {
+        use load::library::made_up::{LIST, PLAYLIST};
+        let tree = Tree::new("half-here");
+        let sunday = format!("{PLAYLIST}Sunday|River|New/Harbour|Hill|Old/Harbour|Gone");
+        let list = format!("River\nNew/Harbour\nHill\nValley\nMorning\nOld/Harbour\n{sunday}");
+        tree.write(&format!("Church/{LIST}"), list.as_bytes());
+        let found = search(at(&tree, &["Church"]), Library::default(), Vec::new());
+        let [source] = found.as_slice() else { panic!("one library: {found:#?}") };
+        let whole = read_again(source, &|| false, &mut Vec::new()).0;
+        let key = |at: usize| load::import_key(&load::as_imported(whole[at].0.song.clone(), &whole[at].1));
+        assert_eq!((whole.len(), key(1) == key(5)), (6, true), "Harbour is in both");
+        let all = || Wanted {
+            have: HashMap::from([(key(0), 7), (key(2), 3), (key(4), 5)]),
+            without: HashSet::from([key_hash(&key(1)), key_hash(&key(3))]),
+            named: playlists_in::songs_of(&source.playlists),
+            ..Wanted::default()
+        };
+        // Room for one Harbour, not for both.
+        let mut room = Room::of(held(&whole[1].0));
+        let mut first = all();
+        let (songs, told) = read_within(source, &|| false, &mut Vec::new(), &mut first, &mut room);
+        let keys: Vec<Option<&str>> = songs.iter().map(|(read, _)| read.key.as_deref()).collect();
+        assert_eq!((keys, first.here, told, room.said()), (vec![Some("New/Harbour")], 3, Vec::new(), Vec::new()));
+        let mut landed = Landed::default();
+        for (read, _) in songs {
+            landed.came(0, read.key, read.hash, 10);
+        }
+        landed.there(0, std::mem::take(&mut first.there));
+        // Another copy of it in the same import: all of it is here or came, and nothing is missing.
+        assert!(room.is_full());
+        assert!(read_within(source, &|| false, &mut Vec::new(), &mut first, &mut room).0.is_empty());
+        assert!(room.said().is_empty(), "{:?}", room.said());
+        landed.there(1, first.there);
+        for copy in [0, 1] {
+            let places = ["River", "New/Harbour", "Hill", "Old/Harbour", "Gone"].map(|key| landed.place(copy, key));
+            assert_eq!(places, [Some(7), Some(10), Some(3), Some(10), None]);
+        }
+        // From a songbook, whose songs have no keys, it is found too.
+        let mut landed = Landed::default();
+        landed.came(0, None, key_hash(&key(1)), 10);
+        landed.there(1, vec![("Old/Harbour".to_owned(), There::With(key_hash(&key(5))))]);
+        assert_eq!((landed.place(1, "Old/Harbour"), landed.place(0, "Old/Harbour")), (Some(10), None));
+        // Read first from a library left out, for the playlist, it still comes from the one that comes.
+        let mut source = source.clone();
+        source.leave_out("New", true);
+        source.libraries.but = playlists_in::songs_of(&source.playlists);
+        let mut wanted = Wanted { without: HashSet::new(), ..all() };
+        wanted.have.insert(key(3), 6);
+        let mut room = Room::of(held(&whole[1].0));
+        let songs = read_within(&source, &|| false, &mut Vec::new(), &mut wanted, &mut room).0;
+        assert_eq!((songs.len(), songs[0].0.library.as_deref()), (1, Some("Old")));
+        assert!(wanted.there.contains(&("New/Harbour".to_owned(), There::With(songs[0].0.hash))));
+        source.leave_out("New", false);
+        // With only its playlists ticked nothing else is looked at; a song without room is told of.
+        let mut lists = Wanted { only_named: true, ..all() };
+        let mut room = Room::of(0);
+        assert!(read_within(&source, &|| false, &mut Vec::new(), &mut lists, &mut room).0.is_empty());
+        assert_eq!((lists.here, lists.there.len()), (2, 2));
+        assert!(room.said().len() == 1 && room.said()[0].contains(": 1 song was left out"), "{:?}", room.said());
+    }
+
+    /// The same for a library that keeps each song in a document, and for a song the library knows
+    /// by its id alone, as its title was changed here.
+    #[test]
+    fn a_song_document_here_already_isnt_handed_over_and_its_playlist_finds_it() {
+        let tree = load::pro_library::tests::library("pro-library-half-here");
+        let found = search(at(&tree, &["Church"]), Library::default(), Vec::new());
+        let source = &found[0];
+        let whole = read_again(source, &|| false, &mut Vec::new()).0;
+        let key = load::import_key(&load::as_imported(whole[0].0.song.clone(), &whole[0].1));
+        let named = playlists_in::songs_of(&source.playlists);
+        let mut wanted = Wanted { have: HashMap::from([(key, 4)]), named, ..Wanted::default() };
+        let (songs, _) = read_within(source, &|| false, &mut Vec::new(), &mut wanted, &mut Room::here());
+        let keys: Vec<Option<&str>> = songs.iter().map(|(read, _)| read.key.as_deref()).collect();
+        assert_eq!(keys, [Some("Youth/Harbour Lights.pro")]);
+        assert_eq!(wanted.there, [("Main/Lantern Song.pro".to_owned(), There::At(4))]);
+        let song = sp_model::parse_song_text("River", "[Verse 1]\nA line");
+        let read = load::ImportedFile { key: Some("River".to_owned()), ..load::ImportedFile::words(song) };
+        let ids = HashMap::from([(read.song.id, 2)]);
+        let mut wanted = Wanted { ids, named: HashSet::from(["River".to_owned()]), ..Wanted::default() };
+        assert_eq!(wanted.look(&read, Path::new("River.txt")), None);
+        assert_eq!((wanted.here, wanted.there), (1, vec![("River".to_owned(), There::At(2))]));
     }
 
     /// Files that can't be read don't hide from the notice what there was no room for.
@@ -3476,20 +3716,24 @@ pub(crate) mod tests {
         assert_eq!(found.iter().map(|source| source.songs).collect::<Vec<_>>(), [2, 1]);
         let whole = read_again(&found[0], &|| false, &mut Vec::new()).0;
         let mut room = Room::of(whole.iter().map(|(read, _)| held(read)).sum());
-        let mut read = |source: &Source| read_within(source, &|| false, &mut Vec::new(), &mut room);
+        let mut read =
+            |source: &Source| read_within(source, &|| false, &mut Vec::new(), &mut Wanted::default(), &mut room);
         let (first, second) = (read(&found[0]), read(&found[1]));
         assert_eq!((first.0.len(), first.1.len()), (2, 0));
         assert!(second.0.is_empty() && second.1.is_empty());
         // Once it is full the next source isn't read, whatever its kind.
         tree.write("Books/Hymns.sps", sp_model::songbook_examples::SONGBOOK);
         let books = search(at(&tree, &["Books"]), Library::default(), Vec::new());
-        assert!(read_within(&books[0], &|| false, &mut Vec::new(), &mut room).0.is_empty());
+        assert!(read_within(&books[0], &|| false, &mut Vec::new(), &mut Wanted::default(), &mut room).0.is_empty());
         let named = [&found[1].name, &books[0].name].map(|name| crate::import_ahead::too_large_together(name, 2));
         assert_eq!(room.said(), named);
         // Stopped between two files, the next isn't read.
         let times = std::cell::Cell::new(0);
         let until = || times.replace(times.get() + 1) >= 1;
-        assert_eq!(read_within(&found[0], &until, &mut Vec::new(), &mut Room::here()).0.len(), 1);
+        assert_eq!(
+            read_within(&found[0], &until, &mut Vec::new(), &mut Wanted::default(), &mut Room::here()).0.len(),
+            1
+        );
     }
 
     #[test]
