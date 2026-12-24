@@ -3538,8 +3538,11 @@ mod room_link {
         // The box stands still.
         let held = test.shared.follow.lock().unwrap();
         show(&tee, "Not answered");
-        wait_for("the link dropped", || !link.status().connected);
-        assert!(link.status().problem.is_some_and(|problem| problem.contains("stopped answering")));
+        // (Why is said just after it is let go.)
+        wait_for("the link dropped, and why", || {
+            let status = link.status();
+            !status.connected && status.problem.is_some_and(|problem| problem.contains("stopped answering"))
+        });
         drop(held);
         wait_for("the link again", || link.status().connected && applied_seq(&test) == Some(2));
     }
