@@ -445,7 +445,8 @@ pub struct HomeState {
     pub announced_last: Option<crate::announcements::Announce>,
     /// A picture, video or media playlist clicked (or started by the keys) that belongs to the
     /// announcements: it plays there, a media playlist from the item clicked when one was, unless
-    /// the layer shows it already.
+    /// the layer shows it already. Or a song asked to play there from one of its slides (by the
+    /// slide's id), from the slide's menu.
     pub announcement_click: Option<(crate::announcements::Announce, Option<sp_model::Uuid>)>,
     /// The picture or video the Announcements layer shows, as the window shows it (its ring in
     /// the media strip, its video's keys under the preview), and what the operator asked of that

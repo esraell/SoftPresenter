@@ -638,6 +638,8 @@ const ITEM_NUMBER: Param = Param::Number { key: "item", min: 1.0, max: f64::MAX,
 const PLACE: Param = Param::Number { key: "to", min: 1.0, max: f64::MAX, unit: Unit::Place };
 const SLIDE: Param = Param::Number { key: "slide", min: 1.0, max: f64::MAX, unit: Unit::Place };
 const OPT_SLIDE: Param = Param::Optional(&SLIDE);
+const FROM_SLIDE: Param =
+    Param::Optional(&Param::Number { key: "--slide", min: 1.0, max: f64::MAX, unit: Unit::Place });
 /// Which layer's video, after what it is to do: the media layer's unless it names the
 /// Announcements layer's.
 const VIDEO_LAYER: Param = Param::Optional(&Param::Choice { key: "--layer", values: &["media", "announcements"] });
@@ -1962,9 +1964,9 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["macro run Start"]),
     row("announce", Show, &["announce"], Live, Everyone).shows()
         .room()
-        .params(&[SONG])
-        .says("Play a song on the Announcements layer.")
-        .ex(&["announce Notices"]),
+        .params(&[SONG, FROM_SLIDE])
+        .says("Play a song on the Announcements layer, round and round, from its first slide or the one given.")
+        .ex(&["announce Notices", "announce Notices --slide 2"]),
     row("announce.media", Show, &["announce", "media"], Live, Everyone).shows()
         .room()
         .params(&[MEDIA])

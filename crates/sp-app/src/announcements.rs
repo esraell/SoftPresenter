@@ -504,6 +504,20 @@ pub fn nothing_to_play() -> &'static str {
     t("tools.announce.playlist_empty", "That media playlist has nothing in it to play.")
 }
 
+fn slide_gone() -> String {
+    t("tools.announce.slide_gone", "That slide isn\u{2019}t in the presentation any more.").to_owned()
+}
+
+/// Where a song asked to play on the layer from its slide `from` starts, by the slide's place in
+/// it. Else why it can't, in words.
+fn slide_to_start(song: &sp_model::Presentation, from: Uuid) -> Result<usize, String> {
+    match song.slides().enumerate().find(|(_, (_, slide))| slide.id == from) {
+        Some((at, (_, slide))) if slide.enabled => Ok(at),
+        Some(_) => Err(t("tools.announce.slide_off", "That slide is disabled. Enable it first.").to_owned()),
+        None => Err(slide_gone()),
+    }
+}
+
 /// The name a file's box shows it under on the layer: its path, so a file not read yet is read
 /// for the screens as any picture on a slide is.
 fn shown_name(path: &std::path::Path) -> String {
@@ -577,8 +591,8 @@ impl crate::App {
     }
 
     /// Puts something on the Announcements layer in place of what was there: a media playlist from
-    /// its item `from`, when there is one. Refused, it changes nothing (what plays there goes on),
-    /// says why, and returns it.
+    /// its item `from`, or a song from its slide `from`, when there is one. Refused, it
+    /// changes nothing (what plays there goes on), says why, and returns it.
     fn start_announcement(&mut self, what: Announce, from: Option<Uuid>) -> Result<(), String> {
         match self.place_to_announce(what, from) {
             Ok((at, first)) => {
@@ -616,9 +630,16 @@ impl crate::App {
         }
     }
 
-    /// Where `what` starts (a media playlist from its item `from`): its place in the media
-    /// playlist, and what [`Self::first_to_announce`] gives. Else why it can't play, in words.
+    /// Where `what` starts (a media playlist from its item `from`, a song from its slide `from`):
+    /// its place in the media playlist, and what [`Self::first_to_announce`] gives. Else why it
+    /// can't play, in words.
     pub(crate) fn place_to_announce(&self, what: Announce, from: Option<Uuid>) -> Result<(usize, usize), String> {
+        if let (Announce::Song(song), Some(from)) = (what, from) {
+            // One switched off is refused, as the round passes over it: another is not what was
+            // asked for.
+            let song = self.show.presentations().get(song);
+            return song.map_or(Err(slide_gone()), |song| slide_to_start(song, from)).map(|at| (0, at));
+        }
         if let (Announce::MediaPlaylist(id), Some(from)) = (what, from)
             && let Some(index) = self.show.media().iter().position(|have| have.id == from)
         {
@@ -1832,6 +1853,20 @@ mod tests {
         let whole = refitted(&filling, Fit).expect("another scaling");
         assert!(matches!(&whole.objects[0].kind, sp_model::ObjectKind::Image { fit: Fit, .. }));
         assert_eq!(refitted(&whole, Fill), Some(filling), "nothing else of it changed");
+    }
+
+    /// A song asked to play on the layer from one of its slides starts there; from one that is
+    /// disabled, or gone, it is refused.
+    #[test]
+    fn a_song_starts_on_the_layer_from_the_slide_asked_for() {
+        let mut song = sp_model::parse_song_text("Notices", "One\n\nTwo\n\nThree\n");
+        let ids: Vec<Uuid> = song.slides().map(|(_, slide)| slide.id).collect();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(slide_to_start(&song, ids[1]), Ok(1));
+        song.groups[0].slides[1].enabled = false;
+        let refused = slide_to_start(&song, ids[1]).expect_err("disabled");
+        assert_ne!(slide_to_start(&song, Uuid::new_v4()).expect_err("gone"), refused);
+        assert_eq!(slide_to_start(&song, ids[2]), Ok(2), "the others keep their places");
     }
 
     /// A media playlist whose clicks are set to the Announcements layer: a click on it, or in the

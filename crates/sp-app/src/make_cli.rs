@@ -556,6 +556,10 @@ impl crate::App {
                 let at = named("version", state.versions.iter().map(|v| (v.name.clone(), v.id)).unzip(), name)?;
                 Ok(ShowAction::Version { id: Some(state.versions[at].id), keep })
             }
+            // A step names the song alone.
+            ("announce", _) if words.iter().any(|word| word.eq_ignore_ascii_case("--slide")) => {
+                Err("A macro's step plays a song from its first slide: announce SONG.".to_owned())
+            }
             ("announce", _) => {
                 let at = self.find_song_as_is(&rest(1))?;
                 let key = state.song_keys.get(at).cloned().ok_or("That song can't be played as announcements.")?;

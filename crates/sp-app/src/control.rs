@@ -2863,7 +2863,8 @@ Layers and controls
   macro move NAME N to M       step N becomes step M
   macro startup NAME on|off    run it when SoftPresenter opens, or not
   macro run NAME
-  announce SONG | announce media ITEM | announce media-playlist NAME | announce stop
+  announce SONG [--slide N] | announce media ITEM | announce media-playlist NAME | announce stop
+                               goes round by itself until announce stop, or a slide goes on screen
   audio play TRACK | audio pause [on|off] | audio stop | audio volume 0-100 | audio mute on|off
   audio next|previous | audio shuffle on|off | audio through on|off | audio crossfade SECONDS
   audio loop on|off            after the last track, the first again (Play through off: the same one)
@@ -6437,10 +6438,14 @@ impl crate::App {
         if self.run_actions() { Ok(()) } else { Err(format!("Not done. {CHAIN_STOPPED}")) }
     }
 
-    /// `announce SONG | announce media ITEM | announce media-playlist NAME | announce stop`:
+    /// `announce SONG [--slide N] | announce media ITEM | announce media-playlist NAME | announce stop`:
     /// something going round on the Announcements layer, or nothing.
     fn ctl_announce(&mut self, args: &[String]) -> Result<Reply, String> {
         use crate::announcements::Announce;
+        // A song from one of its slides (`--slide N`).
+        if let Some(at) = args.iter().position(|word| word.eq_ignore_ascii_case("--slide")) {
+            return self.announce_from_slide(&args[1..at], &args[at + 1..]);
+        }
         let typed = rest(args, 1);
         if typed.eq_ignore_ascii_case("stop") || typed.trim().is_empty() {
             return Ok(self.announce_stop());
@@ -6479,6 +6484,21 @@ impl crate::App {
             return Err(why.unwrap_or_else(|| format!("{name} could not be played on the Announcements layer.")));
         }
         Ok(Reply::done(format!("Playing {name} on the Announcements layer.")))
+    }
+
+    /// `announce SONG --slide N`: the song on the Announcements layer from that slide, by its number
+    /// or its id, going round from there.
+    fn announce_from_slide(&mut self, song: &[String], slide: &[String]) -> Result<Reply, String> {
+        let ([_, ..], [number]) = (song, slide) else {
+            return Err("announce SONG --slide N".to_owned());
+        };
+        let at = self.find_song(&song.join(" "))?;
+        let place = self.go_slide(at, Some(number))?;
+        let presentation = &self.show.presentations()[at];
+        let title = presentation.title.clone();
+        let from = presentation.slide(place).map(|(_, slide)| slide.id);
+        self.announce_clicked(crate::announcements::Announce::Song(at), from)?;
+        Ok(Reply::done(format!("Playing {title} on the Announcements layer, from slide {}.", place + 1)))
     }
 
     fn ctl_audio(&mut self, args: &[String]) -> Result<Reply, String> {

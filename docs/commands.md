@@ -55,7 +55,7 @@ its number but not its name, say, or, for a phone away from a Room box, a transi
 | `audience` | `audience on` | Switch the audience screens on or off. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `stage` | `stage on` | Switch the stage screens on or off. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `view` | `view service` | Which view the operator's window shows. | Computer, Control, Buttons, Room | What is on screen or playing |
-| `announce` | `announce Notices` | Play a song on the Announcements layer. | Computer, Control, Buttons, Room | What is on screen or playing |
+| `announce` | `announce Notices` | Play a song on the Announcements layer, round and round, from its first slide or the one given. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `announce media` | `announce media 2` | Play a picture or video on the Announcements layer. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `announce media-playlist` | `announce media-playlist Loop` | Play a media playlist on the Announcements layer. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `announce stop` | `announce stop` | Stop what plays on the Announcements layer. | Computer, Control, Buttons, Room | What is on screen or playing |

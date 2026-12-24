@@ -1,6 +1,8 @@
 {
   "_note": "Russian; see topbar.json. The right column's tool tabs (Timers, Messages, Props, Macros, Stage, Audio, VoxLive) and what they draw: cards, menus, fields, empty states, timer kinds, macro steps, stage layout items and the stage screens' NEXT label (ДАЛЕЕ), and what saving these things says. The captions in capitals (PLAYING, CROSSFADE, the VoxLive note) are capitals here too: the app draws them as written. Rows ending in .short are used where the usual words don't fit their room (the Props card's second line, the Stage tab's screen picker and its heading, the Audio level's Muted). The media bin is медиатека.",
   "tools.announce.no_slide": "В этой презентации нет ни одного включённого слайда.",
+  "tools.announce.slide_gone": "Этого слайда больше нет в презентации.",
+  "tools.announce.slide_off": "Этот слайд отключён. Сначала включите его.",
   "tools.announce.media_gone": "Этой картинки или видео больше нет в медиатеке.",
   "tools.announce.playlist_empty": "В этом медиасписке нечего воспроизводить.",
   "tools.announce.input": "{name} — это видеовход; на слое объявлений он не показывается.",

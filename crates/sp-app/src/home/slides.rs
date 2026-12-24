@@ -3983,6 +3983,24 @@ fn slide_menu(
             }
         });
     }
+    ui.separator();
+    announce_from(ui, state, here, slide);
+}
+
+/// Play on Announcements Layer from This Slide, last in a slide's menu, away from what edits it:
+/// the song goes round there by itself from this slide, over the slides. Next and the slide on
+/// screen are as ever. Only the pointer's click starts it, never Return or Space on it.
+fn announce_from(ui: &mut egui::Ui, state: &mut HomeState, here: SlideRef, slide: &Slide) {
+    let words = t("slides.menu.announce", "Play on Announcements Layer from This Slide");
+    let button = ui.add_enabled(slide.enabled, egui::Button::new(words)).hint(t(
+        "slides.menu.announce.hint",
+        "From here it goes round by itself over the slides, each for its Go to Next time or 8 seconds. Clear Announcements stops it, and so does putting a slide on screen",
+    ));
+    let off = t("slides.menu.announce.off", "This slide is disabled. Enable it first");
+    if crate::studio::clicked_by_pointer(&button.reason(off)) {
+        state.announcement_click = Some((crate::announcements::Announce::Song(here.presentation), Some(slide.id)));
+        ui.close();
+    }
 }
 
 /// Whether a slide's label is this one of the Label menu's, given in any language: a slide
@@ -4141,6 +4159,27 @@ mod tests {
             drawn(&ctx, events, |ui| slide_menu(ui, show, state, &song, here, &slide)).drop_without_applying_deltas();
         }
         state.slide_request.take().map(|(_, request)| request)
+    }
+
+    /// A slide's menu plays its song on the Announcements layer from that slide, and changes nothing
+    /// of the song; on a disabled slide the line takes no click.
+    #[test]
+    fn a_slides_menu_plays_its_song_as_announcements_from_that_slide() {
+        const LINE: &str = "Play on Announcements Layer from This Slide";
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let mut second = parse_song_text("Notices", "One\n\nTwo\n");
+            let id = second.slide(1).expect("a slide").1.id;
+            let here = SlideRef { presentation: 1, slide: 1 };
+            let show = Show::new(vec![song("First", 2), Arc::new(second.clone())]);
+            let mut state = HomeState::default();
+            assert_eq!(slide_menu_click(&show, &mut state, here, LINE), None);
+            let asked = state.announcement_click.take();
+            assert_eq!(asked, Some((crate::announcements::Announce::Song(1), Some(id))));
+            second.groups[0].slides[1].enabled = false;
+            let show = Show::new(vec![song("First", 2), Arc::new(second)]);
+            assert_eq!(slide_menu_click(&show, &mut state, here, LINE), None);
+            assert_eq!(state.announcement_click, None, "greyed");
+        });
     }
 
     #[test]

@@ -1,6 +1,8 @@
 {
   "_note": "Ukrainian; see topbar.json and docs/translating.md. The right column's tool tabs (Timers, Messages, Props, Macros, Stage, Audio, VoxLive) and what they draw: cards, menus, fields, empty states, timer kinds, macro steps, stage layout items and the stage screens' NEXT label (ДАЛІ, in capitals), and what saving these things says. Rows in capitals (PLAYING, CROSSFADE, the VoxLive note) are drawn as written. A count of seconds is written with «с» so the number needs no plural. Rows ending in .short are used where the usual words don't fit their room (the Props card's second line, the Stage tab's screen picker and its heading, the Audio level's Muted). Names the app gives and saves (a new timer, message, prop, macro, audio playlist, Quick message) are plain Ukrainian names.",
   "tools.announce.no_slide": "У цій презентації немає жодного увімкненого слайда.",
+  "tools.announce.slide_gone": "Цього слайда вже немає в презентації.",
+  "tools.announce.slide_off": "Цей слайд вимкнено. Спершу увімкніть його.",
   "tools.announce.media_gone": "Цього зображення чи відео вже немає в медіатеці.",
   "tools.announce.playlist_empty": "У цьому медіасписку немає нічого для відтворення.",
   "tools.announce.input": "{name} — це відеовхід; на шарі оголошень він не відтворюється.",

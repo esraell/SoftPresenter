@@ -8003,6 +8003,10 @@ fn an_announcement_refused_leaves_the_one_playing_and_a_clear_takes_it_off() {
         copy.ok(&["announce", "Notices"]);
         copy.refused(&["announce", "Silent"], "has no slide that is on");
         playing("a song with every slide off");
+        copy.refused(&["announce", "Silent", "--slide", "1"], "That slide is disabled");
+        playing("a slide that is off");
+        copy.refused(&["announce", "Notices", "--slide", "9"], "");
+        playing("a slide that isn't there");
         copy.refused(&["announce", "media", "Gone.png"], "isn't on this computer");
         playing("a picture that is missing");
         copy.refused(&["playlist", "go", "1", "1"], "isn't on this computer");
@@ -8014,6 +8018,13 @@ fn an_announcement_refused_leaves_the_one_playing_and_a_clear_takes_it_off() {
         copy.ok(clear);
         assert!(copy.status()["announcements"].is_null(), "{clear:?}: {}", copy.status());
     }
+    // A song from one of its slides, which a slide going on screen takes off as any other.
+    copy.ok(&["song", "new", "Two", "--words", "One\n\nTwo"]);
+    copy.ok(&["announce", "Two", "--slide", "2"]);
+    assert_eq!(copy.status()["announcements"], "Two, slide 2", "{}", copy.status());
+    copy.ok(&["go", "Notices", "1"]);
+    assert_ne!(copy.status()["announcements"], "Two, slide 2", "{}", copy.status());
+    copy.ok(&["clear"]);
     // A macro says which step can't be shown and why, each time it is run.
     for _ in 0..2 {
         let ran = copy.ok(&["macro", "run", "Picture"]);

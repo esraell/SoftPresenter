@@ -1766,7 +1766,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   right-click (and ⋯) menu of a song, a picture or video in the media bin, a picture, video or
   media playlist in a playlist, and in the menu of the first key over the media (All Media) for the media playlist shown. A
   song's slides go round by themselves (each for its Go to Next time, or 8 seconds), dissolving
-  from one to the next; a picture stays; a video loops (such as the church's one announcements
+  from one to the next, from the first; **Play on Announcements Layer from This Slide**, last in a
+  slide's menu (`sp announce SONG --slide N`), starts at that slide, goes on by itself and comes
+  round to the first. Next, the slide on screen and the song itself are as they were: it is
+  stopped as any announcement is, by the Announce key, Clear Announcements, Clear All or a slide
+  going on screen; a picture stays; a video loops (such as the church's one announcements
   video); a media playlist shows its pictures (each for its time: its own in the playlist, the
   playlist's, or 8 seconds) and videos (to their end, or for a time of their own) in turn, round and round, past the items
   switched off in it, and one video alone loops. To leave a song's slide out of the round

@@ -766,7 +766,7 @@ playlists use the picture time for NDI items, including any time set for the ind
 | `macro step NAME N STEP` | Step N does STEP instead, at the same point among the steps (STEP in the words `macro add` takes; one step) |
 | `macro move NAME N to M` | Step N becomes step M; the steps between close up |
 | `macro startup NAME on\|off` | Runs the macro when SoftPresenter opens, or not (start-up is a macro: Settings has no start-up choice of its own) |
-| `announce SONG`, `announce media ITEM`, `announce media-playlist NAME`, `announce stop` | Plays something on the Announcements layer, going round until it is cleared: a song's slides in turn, a picture, a video (looping), or a media playlist's pictures and videos in turn; `stop` clears the layer |
+| `announce SONG [--slide N]`, `announce media ITEM`, `announce media-playlist NAME`, `announce stop` | Plays something on the Announcements layer, going round until it is cleared: a song's slides in turn (from its first, or from slide N, by its number or id; a disabled one is refused), each for its Go to Next time or 8 seconds, a picture, a video (looping), or a media playlist's pictures and videos in turn. It goes round by itself: `stop` (or `clear announcements`) ends it, and a slide going on screen takes it off every screen that shows slides. A macro's step has no `--slide` |
 
 Each entry in `messages --json` has `quick: true` for the message used by the typing field and
 `message show --text`, or `quick: false` for a saved message.
