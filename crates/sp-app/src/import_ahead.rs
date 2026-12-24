@@ -367,6 +367,8 @@ fn read_within(asked: Asked, until: &dyn Fn() -> bool, mut room: Room) -> Read {
     let mut ahead = Ahead::new(data.as_deref(), copies);
     let mut lookup = Lookup::new(library, bin);
     let mut songs = Vec::new();
+    // How many are taken for the library's by the names of their files alone.
+    let mut by_name = 0;
     for (path, folder) in &files {
         if until() {
             break;
@@ -390,6 +392,7 @@ fn read_within(asked: Asked, until: &dyn Fn() -> bool, mut room: Room) -> Read {
                             continue;
                         }
                         let settled = lookup.settle_read(read, path, until);
+                        by_name += usize::from(settled.by_name);
                         let Some(shown) = &read.shown else { continue };
                         // What a song shows that the library has already isn't copied.
                         if settled.at.is_some()
@@ -405,8 +408,9 @@ fn read_within(asked: Asked, until: &dyn Fn() -> bool, mut room: Room) -> Read {
                         for at in 0..opened.songs.len() {
                             let read = &opened.songs[at];
                             let song = load::as_imported(read.song.clone(), path);
-                            let apart = lookup.settle(&song, &Files::Bundle(read, &opened.files), until).apart;
-                            opened.songs[at].apart = apart;
+                            let settled = lookup.settle(&song, &Files::Bundle(read, &opened.files), until);
+                            by_name += usize::from(settled.by_name);
+                            opened.songs[at].apart = settled.apart;
                         }
                         if let Some(data) = &data {
                             ahead.bundle(opened, data, until);
@@ -427,6 +431,9 @@ fn read_within(asked: Asked, until: &dyn Fn() -> bool, mut room: Room) -> Read {
             done.refuse(&said, path);
             done.problems.push(said);
         }
+    }
+    if by_name > 0 {
+        done.notes.push(crate::find_songs::by_name_words(by_name));
     }
     // First, as the notice says only the first problem.
     crate::find_songs::tell_first(&mut done.problems, room.said());
@@ -822,6 +829,9 @@ mod tests {
         let [SongRead::Document { read, .. }] = read.songs.as_slice() else { panic!("a document") };
         let found: Vec<_> = read.other_keys.iter().filter_map(|key| have.get(key)).collect();
         assert_eq!(found, [&3]);
+        // The notice says how it is known.
+        let [note] = read.done.notes.as_slice() else { panic!("one note: {:?}", read.done.notes) };
+        assert!(note.starts_with("1 presentation is taken for one you have, by the names of its pictures"), "{note}");
     }
 
     /// A song of this many slides of one box each, as a lyric file holds it.

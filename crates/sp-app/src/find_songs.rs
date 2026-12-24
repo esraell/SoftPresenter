@@ -40,7 +40,8 @@ use crate::which_library;
 pub const MOST_DEPTH: usize = 8;
 /// How many files and folders a search looks at, at most.
 pub const MOST_ENTRIES: usize = 200_000;
-/// How long a search looks, at most.
+/// How long a search looks for more, at most. What it found by then is read to its end: only Stop cuts
+/// that short.
 pub const MOST_TIME: Duration = Duration::from_secs(90);
 /// How many bytes the playlists of all the libraries a search finds may hold together, at most.
 pub const MOST_LISTS: usize = 64 * 1024 * 1024;
@@ -342,6 +343,8 @@ pub struct Source {
     pub songs: usize,
     /// How many of them the library has already.
     pub here: usize,
+    /// How many of those are taken for the library's by the names of their files alone.
+    pub by_name: usize,
     /// How many of them are in it twice over (or more): each such song comes in once.
     pub twice: usize,
     /// Why it couldn't be read: the importer's own reason, said when it is shown.
@@ -380,6 +383,9 @@ impl Source {
                 t("settings.find.words_only", "How its songs looked and their pictures don\u{2019}t come in")
                     .to_owned(),
             );
+        }
+        if self.by_name > 0 {
+            all.push(by_name_words(self.by_name).trim_end_matches('.').to_owned());
         }
         if !self.libraries.out.is_empty() {
             let mut out: Vec<&str> = self.libraries.out.iter().map(|name| &**name).collect();
@@ -540,6 +546,8 @@ struct Counted {
     all: usize,
     here: usize,
     twice: usize,
+    /// How many are taken for the library's by the names of their files alone.
+    by_name: usize,
     seen: HashSet<u64>,
     new: Vec<u64>,
     listed: Vec<Listed>,
@@ -566,6 +574,7 @@ impl Counted {
             || other_keys.iter().any(|key| songs.keys.contains_key(key))
         {
             self.here += 1;
+            self.by_name += usize::from(settled.by_name);
             self.listed.push(Listed { title: song.title, is: Is::Here, library: None });
         } else if others().any(|key| self.seen.contains(&key)) || !self.seen.insert(hash) {
             self.twice += 1;
@@ -954,6 +963,8 @@ struct Walk<'a> {
     wake: &'a dyn Fn(),
     began: Instant,
     limits: Limits,
+    /// The limit that kept it from looking at more; `Everywhere` when none did.
+    held: std::cell::Cell<Ended>,
     entries: usize,
     /// The folders looked in already (a folder added inside Documents is looked in once).
     walked: HashSet<PathBuf>,
@@ -1001,6 +1012,7 @@ impl<'a> Walk<'a> {
             wake,
             began: Instant::now(),
             limits,
+            held: std::cell::Cell::default(),
             entries: 0,
             walked: HashSet::new(),
             libraries: Vec::new(),
@@ -1013,23 +1025,25 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Whether to look no further: stopped, or past a limit. Asked between files, and between
-    /// the songs of a file being read.
+    /// Whether to look no further: stopped, or past a limit. Asked before each place and folder, and
+    /// as a folder is listed. What a listed folder has is read to its end, however long that takes.
     fn cut(&self) -> bool {
+        if self.entries >= self.limits.entries {
+            self.held.set(Ended::TooMany);
+        } else if self.began.elapsed() >= self.limits.time {
+            self.held.set(Ended::TooLong);
+        }
         self.ended() != Ended::Everywhere
+    }
+
+    /// Whether the person stopped it. Asked between files, and between the songs of a file being read.
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
     }
 
     /// How it has ended so far: `Everywhere` while it may go on.
     fn ended(&self) -> Ended {
-        if self.stop.load(Ordering::Relaxed) {
-            Ended::Stopped
-        } else if self.entries >= self.limits.entries {
-            Ended::TooMany
-        } else if self.began.elapsed() >= self.limits.time {
-            Ended::TooLong
-        } else {
-            Ended::Everywhere
-        }
+        if self.stopped() { Ended::Stopped } else { self.held.get() }
     }
 
     fn say(&self, found: Found) {
@@ -1065,6 +1079,7 @@ impl<'a> Walk<'a> {
                     read: Read::Nothing,
                     songs: 0,
                     here: 0,
+                    by_name: 0,
                     twice: 0,
                     why: Some(not_allowed(&e)),
                     caution: None,
@@ -1147,7 +1162,7 @@ impl<'a> Walk<'a> {
             self.libraries.extend(own.these);
             for kind in kinds {
                 if let Ok(mut source) =
-                    library_source(dir, at, (Kind::Folder, kind), self.known, &self.lists, &|| self.cut())
+                    library_source(dir, at, (Kind::Folder, kind), self.known, &self.lists, &|| self.stopped())
                 {
                     self.say_older(&mut source, dir);
                     self.say(Found::Source(Box::new(source)));
@@ -1163,7 +1178,7 @@ impl<'a> Walk<'a> {
         // many song files and whether a song document is among them.
         let (mut cloud_books, mut cloud_files, mut cloud_documents) = (Vec::new(), 0, false);
         for entry in &entries {
-            if self.cut() {
+            if self.stopped() {
                 return Ok(());
             }
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -1245,6 +1260,7 @@ impl<'a> Walk<'a> {
                 read: Read::Nothing,
                 songs: 0,
                 here: 0,
+                by_name: 0,
                 twice: 0,
                 why: None,
                 caution: None,
@@ -1257,9 +1273,8 @@ impl<'a> Walk<'a> {
                 libraries: Libraries::default(),
             })));
         }
-        // A file being read when the search is stopped (or runs out of time) is left part way,
-        // and nothing of it is listed.
-        let until = || self.cut();
+        // A file being read when the search is stopped is left part way, and nothing of it is listed.
+        let until = || self.stopped();
         for book in books {
             let Ok(sources) = songbook_sources(&book, at, self.known, &self.lists, &until) else { return Ok(()) };
             for source in sources {
@@ -1488,6 +1503,7 @@ fn songbook_sources(
         read: Read::Songbook { file: path.to_owned(), book },
         songs: 0,
         here: 0,
+        by_name: 0,
         twice: 0,
         why: None,
         caution: None,
@@ -1524,6 +1540,7 @@ fn songbook_sources(
                     listed: counted.by_title(),
                     songs: counted.all,
                     here: counted.here,
+                    by_name: counted.by_name,
                     twice: counted.twice,
                     new: counted.new,
                     caution,
@@ -1635,6 +1652,7 @@ fn library_source(
         read: if why.is_some() { Read::Nothing } else { Read::Library { at: path.to_owned(), kind: by } },
         songs: counted.all,
         here: counted.here,
+        by_name: counted.by_name,
         twice: counted.twice,
         why,
         caution,
@@ -1851,7 +1869,7 @@ fn folder_source(
     let cloud = readable.is_empty() && why.is_none();
     readable.append(&mut refused);
     let listed = counted.by_title();
-    let Counted { all: songs, here, twice, new, .. } = counted;
+    let Counted { all: songs, here, twice, by_name, new, .. } = counted;
     // A folder inside a place is named by itself, and is in the place's folders above it; a
     // place's own folder is named by the place and is in it.
     let (name, place) = match at.parts.split_last() {
@@ -1867,6 +1885,7 @@ fn folder_source(
         read: Read::Files(readable),
         songs,
         here,
+        by_name,
         twice,
         why,
         caution,
@@ -2243,6 +2262,17 @@ pub fn here_words(songs: usize) -> String {
         songs as u64,
         "{n} already in your library was left out.",
         "{n} already in your library were left out.",
+        &[],
+    )
+}
+
+/// How many presentations are taken for the library's by the names of their files alone.
+pub fn by_name_words(songs: usize) -> String {
+    tn(
+        "settings.import_report.by_name",
+        songs as u64,
+        "{n} presentation is taken for one you have, by the names of its pictures: their files can\u{2019}t be found.",
+        "{n} presentations are taken for ones you have, by the names of their pictures: their files can\u{2019}t be found.",
         &[],
     )
 }
@@ -4009,6 +4039,12 @@ pub(crate) mod tests {
         assert_eq!(counts(library.clone()), (2, 2, 0, 0), "its picture has another name");
         library.bin.values_mut().for_each(|(name, _)| "Slide1.png".clone_into(name));
         assert_eq!(counts(library.clone()), (2, 0, 2, 0));
+        // The row says so, and so does sp when nothing there is new.
+        let source = &search(at(&tree, &["Church"]), library.clone(), Vec::new())[0];
+        let known = "2 presentations are taken for ones you have, by the names of their pictures";
+        assert!(source.notes().is_some_and(|notes| notes.contains(known)), "{:?}", source.notes());
+        let said = crate::find_songs_cli::nothing_new("Church", source);
+        assert!(said.starts_with("Church: everything here is already in your library. 2 pres"), "{said}");
         // The import counts them, to say so.
         let source = &search(at(&tree, &["Church"]), Library::default(), Vec::new())[0];
         let have = load::Lookup::new([(7, library.songs[0].clone())], library.bin.clone());
@@ -4215,6 +4251,38 @@ pub(crate) mod tests {
             Ended::TooMany.words().unwrap(),
             "It stopped after looking at 200,000 files and folders, the most it looks at, before it had looked everywhere."
         );
+    }
+
+    /// The time ends the looking for more, never the reading of what was found: a library on a slow
+    /// share may take longer than that.
+    #[test]
+    fn what_was_found_is_read_to_its_end_when_the_time_is_over() {
+        const TIME: Duration = Duration::from_secs(3);
+        let tree = Tree::new("slow-library");
+        for (folder, title) in [("First", "Hill"), ("Second", "Tide")] {
+            tree.write(&format!("{folder}/{title}.cho"), song_text(title).as_bytes());
+        }
+        // (The system is asked about a file once its folder is listed.)
+        let begin = |places: &[&str]| Begin {
+            id: 9,
+            places: at(&tree, places),
+            programs: which_library::Asked::default(),
+            library: Library::default(),
+            skip: Vec::new(),
+            limits: Limits { time: TIME, ..Limits::NORMAL },
+            after: None,
+            marks: |_| {
+                std::thread::sleep(TIME);
+                Marks { hidden: false, cloud: false }
+            },
+        };
+        let start = |places: &[&str]| start_with(Arc::new(AtomicBool::new(false)), begin(places), || {}).unwrap();
+        let (two, one) = (start(&["First", "Second"]), start(&["First"]));
+        for (search, ended) in [(two, Ended::TooLong), (one, Ended::Everywhere)] {
+            let (found, how) = listen(&search);
+            let rows: Vec<(&str, usize)> = found.iter().map(|source| (source.name.as_str(), source.songs)).collect();
+            assert_eq!((rows, how), (vec![("First", 1)], ended));
+        }
     }
 
     #[test]

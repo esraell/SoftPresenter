@@ -200,6 +200,16 @@ fn to_take(
     })
 }
 
+/// Why nothing of a source is brought in: the library has all of it, some of it by its files' names alone.
+pub(crate) fn nothing_new(name: &str, source: &Source) -> String {
+    let mut said = format!("{name}: everything here is already in your library.");
+    if source.by_name > 0 {
+        let known = || find_songs::by_name_words(source.by_name);
+        said = format!("{said} {}", crate::i18n::with_language(crate::i18n::Language::English, known));
+    }
+    said
+}
+
 /// The libraries of a source that come, by name, when others of it are left out.
 fn libraries_taken(source: &Source) -> Vec<String> {
     if source.libraries.out.is_empty() {
@@ -1105,7 +1115,7 @@ impl crate::App {
                 return Err(format!("{} couldn't be read: {}", names[*at], why.english()));
             }
             if !source.can_import() && !(with_lists && !source.playlists.is_empty()) {
-                return Err(format!("{}: everything here is already in your library.", names[*at]));
+                return Err(nothing_new(&names[*at], source));
             }
         }
         let mut places = places;

@@ -988,6 +988,7 @@ pub(crate) mod tests {
             read: Read::Nothing,
             songs,
             here,
+            by_name: 0,
             twice: 0,
             why: None,
             caution: None,

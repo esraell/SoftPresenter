@@ -460,14 +460,7 @@ impl Report {
             parts.push(alone(crate::find_songs::here_words(self.here), false));
         }
         if self.by_name > 0 {
-            let said = tn(
-                "settings.import_report.by_name",
-                self.by_name as u64,
-                "{n} presentation is taken for one you have, by the names of its pictures: their files can\u{2019}t be found.",
-                "{n} presentations are taken for ones you have, by the names of their pictures: their files can\u{2019}t be found.",
-                &[],
-            );
-            parts.push(alone(said, true));
+            parts.push(alone(crate::find_songs::by_name_words(self.by_name), true));
         }
         if self.twice > 0 {
             parts.push(alone(crate::find_songs::twice_words(self.twice), false));

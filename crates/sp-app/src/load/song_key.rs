@@ -283,28 +283,30 @@ impl Looks {
         }
     }
 
-    /// Whether this one, read for an import, shows what `had` does. `by_name`: by the names of the
-    /// files too, where some of this can't be looked into, as their folder was moved or their disk
-    /// isn't there. That is for the library's songs: two of one import are never one by their names.
-    /// One name that agrees is enough, when no file is another: the library keeps files that are the
-    /// same as one, under the first one's name or that of one it had.
-    fn is(&self, had: &Looks, by_name: bool, marks: &mut Marks, until: &dyn Fn() -> bool) -> bool {
+    /// Whether this one, read for an import, shows what `had` does.
+    fn is(&self, had: &Looks, marks: &mut Marks, until: &dyn Fn() -> bool) -> bool {
+        self.alike(had, false, marks, until).is_some()
+    }
+
+    /// In how many of its files this one, read for an import, is as `had`; `None` when it is another.
+    /// `by_name`: by the names of the files too, where some of this can't be looked into, as their
+    /// folder was moved or their disk isn't there. That is for the library's songs: two of one import
+    /// are never one by their names. One name that agrees is enough, when no file is another: the
+    /// library keeps files that are the same as one, under the first one's name or that of one it had.
+    fn alike(&self, had: &Looks, by_name: bool, marks: &mut Marks, until: &dyn Fn() -> bool) -> Option<usize> {
         if self.text != had.text || self.files.len() != had.files.len() {
-            return false;
+            return None;
         }
-        let (mut all_are, mut named) = (true, false);
+        let (mut same, mut named) = (0, 0);
         for (read, had) in self.files.iter().zip(&had.files) {
             match marks.are_one(read, had, until) {
-                Some(true) => {}
-                Some(false) if read.path.is_file() => return false,
-                _ if !by_name => return false,
-                _ => {
-                    all_are = false;
-                    named |= had.may_be_copy_of(read);
-                }
+                Some(true) => same += 1,
+                Some(false) if read.path.is_file() => return None,
+                _ if !by_name => return None,
+                _ => named += usize::from(had.may_be_copy_of(read)),
             }
         }
-        all_are || named
+        (named > 0 || same == self.files.len()).then_some(same + named)
     }
 }
 
@@ -382,7 +384,7 @@ impl Lookup {
             }
             // (One whose picture isn't in the bin any more is no other.)
             let Some(looks) = Looks::of(&song, &Files::Library(&self.bin), marks) else { continue };
-            let same = titled.seen.iter().find(|had| looks.is(&had.looks, false, marks, until));
+            let same = titled.seen.iter().find(|had| looks.is(&had.looks, marks, until));
             let apart = match same {
                 Some(had) => had.apart,
                 None => apart(&looks, marks, until),
@@ -396,16 +398,17 @@ impl Lookup {
                 marks.inside(&file.path, until);
             }
         }
-        let mut place = titled.seen.iter().position(|had| looks.is(&had.looks, false, marks, until));
+        let mut place = titled.seen.iter().position(|had| looks.is(&had.looks, marks, until));
         if place.is_none() {
-            // One not found yet first: two of one title and the same names are two in the library.
-            let named = titled.seen.iter().enumerate();
-            let mut find = |again: bool| {
-                named
-                    .clone()
-                    .find(|(_, had)| had.at.is_some() && had.found == again && looks.is(&had.looks, true, marks, until))
-            };
-            place = find(false).or_else(|| find(true)).map(|(place, _)| place);
+            // The one with the most files that agree: each month's may begin with the same picture. Of
+            // several, one not found yet: two of one title and the same names are two in the library.
+            let named = titled.seen.iter().enumerate().filter(|(_, had)| had.at.is_some());
+            let ranked = named.filter_map(|(place, had)| {
+                let agree = looks.alike(&had.looks, true, marks, until)?;
+                Some(((agree, !had.found), place))
+            });
+            // (The first of those that are equal, which `max_by_key` would give the last of.)
+            place = ranked.max_by_key(|(rank, place)| (*rank, std::cmp::Reverse(*place))).map(|(_, place)| place);
         }
         if let Some(had) = place.and_then(|place| titled.seen.get_mut(place)) {
             had.found = true;
@@ -443,7 +446,8 @@ impl Lookup {
 /// What a song's key needs besides what it shows, as another may show files of the same lengths: what
 /// is in its files, or where they are when they can't be read. It hangs on the song alone, never on
 /// what was read before it, so a song that Find noted has the same key when its import reads it.
-/// `None` for one that shows no file.
+/// `None` for one that shows no file. (So one presentation of two libraries, the one's picture here and
+/// the other's only in the cloud, is two the first time they come: nothing tells that they are one.)
 fn apart(looks: &Looks, marks: &mut Marks, until: &dyn Fn() -> bool) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     if looks.files.is_empty() {
@@ -451,6 +455,9 @@ fn apart(looks: &Looks, marks: &mut Marks, until: &dyn Fn() -> bool) -> Option<u
     }
     let mut hasher = std::hash::DefaultHasher::new();
     for file in &looks.files {
+        if until() {
+            break;
+        }
         match marks.inside(&file.path, until) {
             Some(inside) => inside.hash(&mut hasher),
             None => file.path.hash(&mut hasher),
@@ -596,6 +603,26 @@ mod tests {
         let gone = |folder: &str| tree.0.join(folder).join("Slide1.png");
         let places = ["Hall", "Garden", "Again"].map(|folder| settled(&mut lookup, &gone(folder)).0);
         assert_eq!(places, [Some(7), Some(8), Some(7)]);
+    }
+
+    /// Each month's begins with the same picture, and one name that agrees is enough: the one that
+    /// agrees in the most is it, however often it comes.
+    #[test]
+    fn of_two_songs_whose_files_are_gone_the_one_with_the_most_names_is_it() {
+        let tree = Tree::new("most-names");
+        let [logo, may, june] =
+            ["Logo.png", "May.png", "June.png"].map(|name| tree.write(&format!("Media/{name}"), name.as_bytes()));
+        let gone = |name: &str| tree.0.join("Hall").join(name);
+        let mut lookup = library(&[&[&logo, &may], &[&logo, &june]]);
+        let mut at = |month: &str| settled_all(&mut lookup, &[&gone("Logo.png"), &gone(month)]).at;
+        assert_eq!(
+            [at("June.png"), at("June.png"), at("May.png"), at("May.png")],
+            [Some(8), Some(8), Some(7), Some(7)]
+        );
+        // Neither month: the first not found yet.
+        let mut lookup = library(&[&[&logo, &may], &[&logo, &june]]);
+        let mut at = |month: &str| settled_all(&mut lookup, &[&gone("Logo.png"), &gone(month)]).at;
+        assert_eq!([at("July.png"), at("August.png")], [Some(7), Some(8)]);
     }
 
     /// Two whose files are as long: the key of each is its own, whichever is read first, or alone.

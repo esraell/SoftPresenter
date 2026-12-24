@@ -693,7 +693,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   looks into hidden folders (named with a dot, or
   marked hidden on Windows), app or library bundles, Safari's downloads under way,
   `node_modules` and caches, never through a link (on Windows a junction or a mounted drive is
-  one too), eight folders deep, 200,000 files and 90 seconds at most, and never in
+  one too), eight folders deep, 200,000 files and 90 seconds at most
+  (a library or folder found by then is read to its end, however long that takes, unless it is
+  stopped), and never in
   SoftPresenter's own library. A file only in the cloud (iCloud Drive's on a Mac, a OneDrive
   placeholder on Windows) is never opened, which would download it: a songbook there is a row
   saying "In the cloud, not on this computer", and a folder's song files there are said under
@@ -827,7 +829,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Pictures of one length are told apart by their first and last 64 KB (a BMP, TIFF or PSD by all of
   it). When its pictures can't be looked into, as their folder was moved or they are only in the cloud,
   one of the same title in the library, with as many pictures, one of them of the same name and none
-  that can be opened another, is it; the report of an import from Find says how many were known so. Bundles
+  that can be opened another, is it (of several, the one with the most names the same). How many were
+  known so is said on Find's row, in its import's report and in the notice of an import by hand. Bundles
   exported by the program (pictures kept under the paths they had on the computer they came
   from) and ones written by other tools (bare file names) are both read. A picture or video the
   bundle doesn't hold is named in the window's notice and the song's words come in all the same;
