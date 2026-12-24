@@ -825,13 +825,13 @@ mod tests {
         let bin = load::Bin::from([(id, ("Slide1 2.png".to_owned(), copy))]);
         let read =
             read_within(Asked { songs: vec![(3, Arc::new(song))], bin, ..asked(&file) }, &|| false, Room::here());
+        // The notice says how it is known.
+        let [note] = read.done.notes.as_slice() else { panic!("one note: {:?}", read.done.notes) };
+        assert!(note.starts_with("1 presentation is taken for one you have, by the names of its pictures"), "{note}");
         let have = read.have.unwrap();
         let [SongRead::Document { read, .. }] = read.songs.as_slice() else { panic!("a document") };
         let found: Vec<_> = read.other_keys.iter().filter_map(|key| have.get(key)).collect();
         assert_eq!(found, [&3]);
-        // The notice says how it is known.
-        let [note] = read.done.notes.as_slice() else { panic!("one note: {:?}", read.done.notes) };
-        assert!(note.starts_with("1 presentation is taken for one you have, by the names of its pictures"), "{note}");
     }
 
     /// A song of this many slides of one box each, as a lyric file holds it.

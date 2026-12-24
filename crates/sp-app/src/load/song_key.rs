@@ -99,8 +99,13 @@ fn inside(path: &Path, until: &dyn Fn() -> bool) -> std::io::Result<u64> {
     const PIECE: u64 = 1024 * 1024;
     let plain =
         |ending: &std::ffi::OsStr| ["bmp", "tif", "tiff", "psd"].iter().any(|kind| ending.eq_ignore_ascii_case(kind));
+    // (Opening a pipe would wait for ever.)
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(std::io::Error::other("no file"));
+    }
+    let length = meta.len();
     let mut file = std::fs::File::open(path)?;
-    let length = file.metadata()?.len();
     let mut hasher = std::hash::DefaultHasher::new();
     let mut bytes = Vec::new();
     if length > 2 * END && !path.extension().is_some_and(plain) {
@@ -706,6 +711,15 @@ mod tests {
         assert_eq!(place(&mut here(&copy), "Away/Slide1.tif", b"red"), Some(7));
         assert_eq!(place(&mut here(&copy), "Away/Slide3.tif", b"red"), None);
         assert_eq!(place(&mut here(&copy), "Away/Slide1.tif", b"green"), None);
+    }
+
+    /// What is no file isn't opened. (A device that never ends, as a pipe nobody writes to never begins.)
+    #[cfg(unix)]
+    #[test]
+    fn what_is_no_file_is_not_opened_to_look_into_it() {
+        let asked = std::cell::Cell::new(false);
+        assert!(inside(Path::new("/dev/zero"), &|| asked.replace(true)).is_err());
+        assert!(!asked.get(), "none of it is read");
     }
 
     /// What the library's songs show is looked at when a song of their title comes, and no sooner.
