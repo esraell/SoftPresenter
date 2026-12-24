@@ -1590,6 +1590,17 @@ pub fn made_up(word: &str) -> Option<Report> {
         }
         "good-but" => report.unchecked = vec![Unchecked::Videos { count: 2 }, Unchecked::WebPages { count: 1 }],
         "few" | "changed" => report.findings = few,
+        "newest" => {
+            let wall = Goto::Screen(Uuid::nil());
+            report.findings = vec![
+                found(Fault::TestPictureOn { name: named("Wall") }, wall),
+                found(Fault::PartDoesntFit { name: named("Wall") }, wall),
+                found(Fault::AirPlayOff, Goto::Settings(crate::home::Pane::PhoneScreens)),
+                found(Fault::ComingIn, Goto::Again),
+                found(Fault::AboutToRestart, Goto::Again),
+            ];
+            report.unchecked = vec![Unchecked::AirPlayWaiting];
+        }
         "many" => {
             report.findings = few;
             for at in 1..=5 {

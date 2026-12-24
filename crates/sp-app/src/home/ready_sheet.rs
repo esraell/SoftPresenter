@@ -132,7 +132,8 @@ impl ReadySheet {
 /// Testing aid: `SOFTPRESENTER_READY_SHOW=<state>` opens the window as a test copy starts, with a
 /// made-up report that nothing on the computer has to be broken for: `good`, `good-untold` (a
 /// sound output that doesn't tell its level), `good-but` (some
-/// things couldn't be checked), `few`, `many`, `changed` (the few, taken back), `checking` or
+/// things couldn't be checked), `few`, `many`, `newest` (the kinds of finding
+/// that came last), `changed` (the few, taken back), `checking` or
 /// `stopped`.
 fn shown_by_an_aid(state: &mut HomeState) {
     static OPENED: std::sync::Once = std::sync::Once::new();
@@ -682,7 +683,7 @@ mod tests {
     #[test]
     fn it_fits_a_small_window_in_every_language() {
         for (size, word) in [vec2(1100.0, 700.0), vec2(920.0, 428.0)].into_iter().flat_map(|size| {
-            ["many", "few", "good", "good-untold", "good-but", "changed", "checking", "stopped"]
+            ["many", "newest", "few", "good", "good-untold", "good-but", "changed", "checking", "stopped"]
                 .map(|word| (size, word))
         }) {
             for language in Language::ALL {
@@ -696,11 +697,14 @@ mod tests {
                     let what = format!("{language:?}, {word}, {size:?}");
                     let first =
                         if word == "checking" { t("ready.stop", "Stop") } else { t("ready.again", "Check Again") };
-                    for key in [first, t("import.close", "Close")] {
-                        let foot = drawn.iter().filter(|(_, words, _)| *words == key.to_uppercase()).map(|(at, ..)| at);
-                        let lowest = foot.map(|at| at.max.y).fold(f32::NAN, f32::max);
-                        assert!(lowest < size.y - 10.0, "{what}: {key} at {lowest}");
-                    }
+                    let ends = |key: &str| {
+                        let key = key.to_uppercase();
+                        drawn.iter().filter(move |(_, words, _)| *words == key).map(|(at, ..)| at.max.y)
+                    };
+                    let foot = ends(t("import.close", "Close")).fold(f32::NAN, f32::max);
+                    assert!(foot < size.y - 10.0, "{what}: the foot's keys at {foot}");
+                    // (A line of the list may have a key of the same name, which scrolls with it.)
+                    assert!(ends(first).any(|end| (end - foot).abs() < 1.0), "{what}: {first} isn't at the foot");
                     for (at, words, cut) in &drawn {
                         assert!(!cut, "{what}: {words} is cut");
                         assert!(at.min.x >= 0.0 && at.max.x <= size.x, "{what}: {words} at {at:?}");
