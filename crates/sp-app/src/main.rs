@@ -14049,7 +14049,8 @@ impl App {
     /// Chooses song files for first-start setup.
     fn choose_songs_to_import(&mut self) {
         let kind = crate::i18n::t("notices.dialog.filter.song_files", "Song files");
-        let endings = load::song_file_endings();
+        let mut endings = load::song_file_endings();
+        endings.push(load::SONG_PAIR_ENDING);
         let window = dialogs::Files::new(
             dialogs::Choose::Files,
             crate::i18n::t("notices.dialog.import_song_files", "Import Song Files"),
@@ -16226,8 +16227,9 @@ impl App {
                     // Settings › Song files with Find pressed at once (find-songs), and with Import
                     // pressed too once the search has ended (find-songs-import: see
                     // `find_songs_cli::end_search`), or Stop once it has found two
-                    // (find-songs-stop: see `find_songs_cli::tick_find_songs`).
-                    "find-songs" | "find-songs-import" | "find-songs-stop" => {
+                    // (find-songs-stop: see `find_songs_cli::tick_find_songs`), or the songs of the
+                    // first source to choose from (find-songs-choose: see `end_search`).
+                    "find-songs" | "find-songs-import" | "find-songs-stop" | "find-songs-choose" => {
                         state.preferences_pane = home::Pane::SongFiles;
                         state.find_songs.asks.push(find_songs::Ask::Find);
                     }

@@ -24,6 +24,12 @@ pub enum Why {
     NotAllowed,
     /// The system couldn't open the file or look in the place: its own words.
     System(String),
+    /// The program the file belongs to has it open, with changes not in it yet.
+    OpenElsewhere,
+    /// A library kept in two files side by side, without the other one.
+    OtherFileMissing,
+    /// A library of an older version of the program, kept another way.
+    OlderLibrary,
     /// What the songbook's reader said.
     Reader(Reason),
 }
@@ -50,6 +56,21 @@ impl Why {
             )
             .to_owned(),
             Why::NotAllowed => t("settings.find.denied", "SoftPresenter isn\u{2019}t allowed to look there").to_owned(),
+            Why::OpenElsewhere => t(
+                "notices.import.why.open_elsewhere",
+                "it is open in the program it belongs to. Close that program first, then try again",
+            )
+            .to_owned(),
+            Why::OtherFileMissing => t(
+                "notices.import.why.other_file_missing",
+                "its songs are in two files, Songs.db and SongWords.db, and the other one isn't beside it",
+            )
+            .to_owned(),
+            Why::OlderLibrary => t(
+                "notices.import.why.older_library",
+                "it is from an older version of its program, which SoftPresenter doesn't read yet",
+            )
+            .to_owned(),
             Why::System(said) => said.clone(),
             Why::Reader(reason) => words(reason),
         }
@@ -313,9 +334,17 @@ mod tests {
 
     #[test]
     fn the_imports_own_reasons_are_said_in_the_language_set_and_in_english_for_sp() {
-        for why in
-            [Why::NotSongbook, Why::NoSongs, Why::NoSongbookInZip, Why::ZipTooMuch, Why::ZipDamaged, Why::NotAllowed]
-        {
+        for why in [
+            Why::NotSongbook,
+            Why::NoSongs,
+            Why::NoSongbookInZip,
+            Why::ZipTooMuch,
+            Why::ZipDamaged,
+            Why::NotAllowed,
+            Why::OpenElsewhere,
+            Why::OtherFileMissing,
+            Why::OlderLibrary,
+        ] {
             let english = why.english();
             for language in [Language::Spanish, Language::Russian, Language::Ukrainian, Language::German] {
                 let said = with_language(language, || why.words());

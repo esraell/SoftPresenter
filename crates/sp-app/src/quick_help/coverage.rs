@@ -316,6 +316,13 @@ fn cases() -> Vec<(String, Drawn)> {
         let mut state = HomeState::default();
         case(&format!("Settings, {pane:?}"), settings(&show, &mut state, pane));
     }
+    // Song files: what was found, then its songs to choose from.
+    let mut state = HomeState::default();
+    state.find_songs.phase = crate::find_songs::Phase::Found;
+    state.find_songs.add(crate::home::settings::find_card::tests::library());
+    case("Settings, Songs found", settings(&show, &mut state, Pane::SongFiles));
+    state.find_songs.choosing = Some(crate::find_songs::Choosing::of(0));
+    case("Settings, Choose Songs", settings(&show, &mut state, Pane::SongFiles));
     let mut state = HomeState::default();
     state.canva.open = true;
     state.canva.status = crate::canva::Status::NotConnected;

@@ -201,6 +201,7 @@ impl Batch {
 /// PDFs, pictures and videos.
 fn import_endings() -> Vec<&'static str> {
     let mut endings = load::song_file_endings();
+    endings.push(load::SONG_PAIR_ENDING);
     endings.extend(load::words_endings());
     endings.extend(load::bundle_endings());
     endings.extend(deck::DECK_ENDINGS);

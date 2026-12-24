@@ -1,0 +1,223 @@
+//! A song library another worship program keeps in two databases side by side, `Songs.db` and
+//! `SongWords.db` (`sp_model::read_song_database` reads them): telling the pair from any other
+//! file, and reading it without a trace. Both files are opened for reading only and read whole
+//! into memory at once, so nothing of theirs is changed or locked, and no file is left beside
+//! them. While the program has them open with changes not yet in them (a `-wal` or `-journal`
+//! file beside one), or they change while they are read, nothing is read: half of a library is
+//! never brought in as if it were all.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use super::{Caution, EachSong, Refused, Why};
+use crate::i18n::{count, t, tf, tn};
+use sp_model::{NoWords, StoredSong};
+
+/// The two files' names, in any case.
+const SONGS: &str = "songs.db";
+const WORDS: &str = "songwords.db";
+/// What the same program's older versions keep beside their `Songs.DB`, a database of another
+/// kind.
+const OLDER_WORDS: &str = "songs.mb";
+
+/// The largest of the two files that is read: some twenty times the largest libraries there are
+/// (5,000 songs come to about 20 MB).
+const LARGEST: u64 = 256 * 1024 * 1024;
+/// How often the files are read again when they changed while they were read.
+const TRIES: usize = 3;
+
+fn is_named(path: &Path, name: &str) -> bool {
+    path.file_name().is_some_and(|have| have.eq_ignore_ascii_case(name))
+}
+
+/// The file of that name (in any case) beside `path`.
+fn beside(path: &Path, name: &str) -> Option<PathBuf> {
+    let exact = path.with_file_name(match name {
+        SONGS => "Songs.db",
+        WORDS => "SongWords.db",
+        _ => "Songs.MB",
+    });
+    if exact.is_file() {
+        return Some(exact);
+    }
+    // A disk that tells capitals apart has them as they were copied.
+    let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::read_dir(folder)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|entry| is_named(entry, name) && entry.is_file())
+}
+
+/// True for either of the two files, by its name: what an import is given is told by
+/// [`read_each`] what is wrong with it, if anything.
+pub fn is_one(path: &Path) -> bool {
+    is_named(path, SONGS) || is_named(path, WORDS)
+}
+
+/// True for a `Songs.db` with its other file beside it, of this kind or the older one: what a
+/// search of the computer lists. Any other `Songs.db` may be any program's.
+pub fn is_library(path: &Path) -> bool {
+    is_named(path, SONGS) && (beside(path, WORDS).is_some() || beside(path, OLDER_WORDS).is_some())
+}
+
+/// The other file of a `Songs.db`, when it is there.
+pub fn words_file(songs: &Path) -> Option<PathBuf> {
+    beside(songs, WORDS)
+}
+
+/// Takes each `SongWords.db` whose `Songs.db` is among the files too out of them: the two are one
+/// library.
+pub fn once_each(files: &mut Vec<(PathBuf, Option<String>)>) {
+    let folders: std::collections::HashSet<PathBuf> =
+        files.iter().filter(|(file, _)| is_named(file, SONGS)).filter_map(|(file, _)| folder_of(file)).collect();
+    files.retain(|(file, _)| !is_named(file, WORDS) || !folder_of(file).is_some_and(|at| folders.contains(&at)));
+}
+
+fn folder_of(file: &Path) -> Option<PathBuf> {
+    file.parent().map(Path::to_owned)
+}
+
+/// Every song of the library `path` is a file of, handed to `each` as it is made, with those
+/// that can't come and why.
+pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(StoredSong)) -> Result<(), Refused> {
+    let refused = |why: Why| {
+        let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let said = match &why {
+            Why::OpenElsewhere => tf(
+                "notices.import.open_elsewhere",
+                "{name} is open in the program it belongs to. Close that program first, then try again.",
+                &[("name", &name)],
+            ),
+            why => tf(
+                "notices.import.unreadable",
+                "{name} could not be read ({error}).",
+                &[("name", &name), ("error", &why.words())],
+            ),
+        };
+        Refused { said, why }
+    };
+    let songs = if is_named(path, WORDS) { beside(path, SONGS) } else { Some(path.to_owned()) };
+    let Some(songs) = songs else { return Err(refused(Why::OtherFileMissing)) };
+    let Some(words) = beside(&songs, WORDS) else {
+        let older = beside(&songs, OLDER_WORDS).is_some();
+        return Err(refused(if older { Why::OlderLibrary } else { Why::OtherFileMissing }));
+    };
+    let (songs, words) = read_both(&songs, &words, &|| {}).map_err(refused)?;
+    sp_model::read_song_database(&songs, &words, until, each).map_err(|reason| refused(Why::Reader(reason)))
+}
+
+/// What a file looks like from outside, to tell whether it changed.
+type Look = (u64, Option<std::time::SystemTime>);
+
+fn look(path: &Path) -> Result<Look, Why> {
+    let meta = std::fs::metadata(path).map_err(|e| Why::System(e.to_string()))?;
+    Ok((meta.len(), meta.modified().ok()))
+}
+
+/// Both files as they are at one moment. `between`: called between the two (tests change them
+/// there).
+fn read_both(songs: &Path, words: &Path, between: &dyn Fn()) -> Result<(Vec<u8>, Vec<u8>), Why> {
+    for _ in 0..TRIES {
+        if has_changes_waiting(songs) || has_changes_waiting(words) {
+            return Err(Why::OpenElsewhere);
+        }
+        let before = (look(songs)?, look(words)?);
+        let read = (read_whole(songs)?, read_whole(words)?);
+        between();
+        if before == (look(songs)?, look(words)?) && !has_changes_waiting(songs) && !has_changes_waiting(words) {
+            return Ok(read);
+        }
+    }
+    Err(Why::OpenElsewhere)
+}
+
+fn read_whole(path: &Path) -> Result<Vec<u8>, Why> {
+    let system = |e: std::io::Error| Why::System(e.to_string());
+    let file = std::fs::File::open(path).map_err(system)?;
+    let mut bytes = Vec::new();
+    file.take(LARGEST + 1).read_to_end(&mut bytes).map_err(system)?;
+    if bytes.len() as u64 > LARGEST {
+        return Err(Why::Reader(sp_model::Reason::TooMuch));
+    }
+    Ok(bytes)
+}
+
+/// Whether a database has changes that aren't in it yet: a write-ahead log with anything in it, or
+/// a journal of a change under way (one kept from a change that ended starts with nothing).
+fn has_changes_waiting(database: &Path) -> bool {
+    const JOURNAL: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+    let other = |ending: &str| {
+        let mut name = database.as_os_str().to_owned();
+        name.push(ending);
+        PathBuf::from(name)
+    };
+    if std::fs::metadata(other("-wal")).is_ok_and(|meta| meta.is_file() && meta.len() > 0) {
+        return true;
+    }
+    let mut head = Vec::new();
+    std::fs::File::open(other("-journal")).is_ok_and(|file| file.take(8).read_to_end(&mut head).is_ok())
+        && head == JOURNAL
+}
+
+/// Why a song has no words to bring, as the end of a sentence or on its own.
+pub fn no_words(why: NoWords) -> &'static str {
+    match why {
+        NoWords::Missing => t("notices.import.no_words.missing", "it has no words there"),
+        NoWords::Empty => t("notices.import.no_words.empty", "its words are empty"),
+        NoWords::TooLong => t("notices.import.no_words.too_long", "it is too long to be a song"),
+        NoWords::Letters => {
+            t("notices.import.no_words.letters", "its letters are in an alphabet SoftPresenter can\u{2019}t read yet")
+        }
+        NoWords::Unlisted => {
+            t("notices.import.no_words.unlisted", "words left there of a song that is no longer in the list")
+        }
+    }
+}
+
+/// The title a song left out is named by.
+pub fn title_words(title: &str) -> String {
+    if title.is_empty() { t("notices.import.no_title", "A song without a title").to_owned() } else { title.to_owned() }
+}
+
+/// The songs of the library for an import of files, and what is said of those left out, the first
+/// few by name (Find songs on this computer lists every one).
+pub(super) fn import(path: &Path, until: &dyn Fn() -> bool, each: EachSong) -> Result<Vec<Caution>, Refused> {
+    const NAMED: usize = 5;
+    let (mut came, mut left) = (0_usize, Vec::new());
+    read_each(path, until, &mut |stored| match stored.song {
+        Ok(song) => {
+            came += 1;
+            each(song, None);
+        }
+        Err(why) => left.push((stored.title, why)),
+    })?;
+    if left.is_empty() {
+        if came == 0 && !until() {
+            let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+            let said = tf("notices.import.no_songs", "{name} has no songs in it.", &[("name", &name)]);
+            return Err(Refused { said, why: Why::NoSongs });
+        }
+        return Ok(Vec::new());
+    }
+    let mut named: Vec<String> =
+        left.iter().take(NAMED).map(|(title, why)| format!("{} ({})", title_words(title), no_words(*why))).collect();
+    if left.len() > NAMED {
+        named.push(tf(
+            "notices.import.left_more",
+            "and {n} more, all listed by Settings \u{203a} Song files \u{203a} Find",
+            &[("n", &count((left.len() - NAMED) as u64))],
+        ));
+    }
+    let said = tn(
+        "notices.import.left_out",
+        left.len() as u64,
+        "{n} song was left out: {list}.",
+        "{n} songs were left out: {list}.",
+        &[("list", &named.join("; "))],
+    );
+    Ok(vec![Caution { short: said.clone(), said, whole_file: false }])
+}
+
+#[cfg(test)]
+mod tests;

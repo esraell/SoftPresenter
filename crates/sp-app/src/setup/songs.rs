@@ -233,6 +233,13 @@ fn already_here(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env
                 }
             });
         }
+        Phase::Found if card.choosing.is_some() => {
+            // Over the songs: the source's name, the keys and the field; under them, the line.
+            let height = list(ui, 118.0 + 8.0 + 2.0 * 17.0);
+            find_card::choose_songs(ui, card, height);
+            ui.add_space(8.0);
+            super::small(ui, &coming_words(card.new_ticked(), setup.again()), 2);
+        }
         Phase::Found => {
             // Two lines' room for the line under the rows, in every language.
             let height = list(ui, 8.0 + 2.0 * 17.0);
@@ -260,7 +267,9 @@ fn already_here(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env
                 "Bringing in {n} songs\u{2026} {percent}",
                 &[("percent", &percent)],
             );
-            find_card::progress_line(ui, &words, None);
+            if find_card::progress_line(ui, &words, Some(t("settings.find.stop", "Stop"))) {
+                card.asks.push(Ask::Stop);
+            }
             let chosen = card.chosen();
             let height = list(ui, 0.0);
             egui::ScrollArea::vertical().id_salt("setup songs found").max_height(height).show(ui, |ui| {
@@ -273,6 +282,8 @@ fn already_here(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env
                 let said = brought_words(brought).concat();
                 super::words(ui, &said, FontId::proportional(12.5), TEXT_DIM, 18.0, 1);
                 ui.add_space(10.0);
+                let height = list(ui, 52.0);
+                find_card::left_out_rows(ui, &brought.out, height);
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;

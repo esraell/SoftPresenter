@@ -14,6 +14,7 @@ mod pro_file;
 mod reason;
 mod rtf;
 mod softprojector;
+mod song_database;
 mod song_text;
 mod spans;
 pub mod sqlite_read;
@@ -58,6 +59,10 @@ pub mod songbook_examples {
     /// One exported songbook, "Zpěvník pro zkoušku", 7 songs.
     pub const SONGBOOK: &[u8] = include_bytes!("../tests/songbooks/songbook.sps");
 }
+#[cfg(any(test, feature = "test-documents"))]
+#[doc(hidden)]
+pub use song_database::example as song_database_example;
+pub use song_database::{NoWords, StoredSong, read_song_database};
 pub use song_text::{
     GROUP_KEYS, clean_box_text, group_color, group_name_in_english, groups_for_key, key_for_group, parse_song_text,
     same_part, to_song_text,

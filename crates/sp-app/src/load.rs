@@ -13,6 +13,7 @@ use sp_model::{
 mod reasons;
 pub use reasons::{Why, words as reason_words};
 pub mod openlyrics;
+pub mod song_pair;
 
 /// The song shown when the program is started without any files.
 pub const SAMPLE_SONG: &str = include_str!("../../../samples/sample-song.txt");
@@ -213,6 +214,9 @@ pub const BUNDLE_ENDING: &str = crate::bundle::ENDING;
 /// SoftProjector's songbooks: its own database, or a songbook exported from it. Both are
 /// SQLite files holding many songs.
 pub const SONGBOOK_ENDINGS: [&str; 2] = ["sps", "sqlite"];
+/// A song library kept as a pair of files ([`song_pair`]). Other programs' databases end so too,
+/// so it is only among a file window's endings: which file it is goes by its whole name.
+pub const SONG_PAIR_ENDING: &str = "db";
 /// Songbooks are passed around zipped; a zip is one when it holds a songbook.
 pub const SONGBOOK_ZIP_ENDING: &str = "zip";
 /// A song file is a few kilobytes; anything far bigger is not one, and isn't read into memory.
@@ -228,12 +232,14 @@ pub fn is_importable(path: &Path) -> bool {
         .chain(&SONGBOOK_ENDINGS)
         .any(|ending| has_extension(path, ending))
         || is_songbook_zip(path)
+        || song_pair::is_one(path)
         || openlyrics::is_openlyrics(path)
 }
 
-/// True for a file of many songs: a SoftProjector database or songbook, or a zip holding some.
+/// True for a file of many songs: a SoftProjector database or songbook, a zip holding some, or
+/// one of the two files of a song library kept as a pair ([`song_pair`]).
 pub fn is_songbook(path: &Path) -> bool {
-    is_songbook_file(path) || is_songbook_zip(path)
+    is_songbook_file(path) || is_songbook_zip(path) || song_pair::is_one(path)
 }
 
 /// True for a name with a songbook's own ending.
@@ -428,6 +434,9 @@ pub fn read_songbook_file_each(path: &Path, until: &dyn Fn() -> bool, each: Each
     if has_extension(path, SONGBOOK_ZIP_ENDING) {
         return import_zipped_songbooks(path, &name, until, each);
     }
+    if song_pair::is_one(path) {
+        return song_pair::import(path, until, each);
+    }
     let file = std::fs::File::open(path).map_err(|e| Refused {
         said: tf(
             "notices.import.not_found",
@@ -562,6 +571,7 @@ pub fn files_to_import(paths: &[PathBuf]) -> Vec<(PathBuf, Option<String>)> {
             files.extend(listed(folder).into_iter().filter(|p| wanted(p)).map(|p| (p, name_of(folder))));
         }
     }
+    song_pair::once_each(&mut files);
     files
 }
 

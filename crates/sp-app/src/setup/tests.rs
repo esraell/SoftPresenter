@@ -656,6 +656,7 @@ fn source(name: &str, songs: usize) -> crate::find_songs::Source {
         caution: None,
         cloud: false,
         new: (0..songs as u64).map(|n| n + songs as u64 * 1000).collect(),
+        listed: Vec::new(),
     }
 }
 
