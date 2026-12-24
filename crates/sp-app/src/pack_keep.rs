@@ -1,13 +1,13 @@
 //! The songs a song pack is to go over, copied first: before a pack's songs replace the library's
-//! (`App::apply_pack`), each one goes into a new dated folder of the library's, "Backup before
+//! (`pack_in`), each one goes into a new dated folder of the library's, "Backup before
 //! replacing 2026-12-23", as a tidy keeps its copies: its file as it is, and the song as the app
 //! has it when that isn't what the file holds (a change not saved, or a file changed or damaged
 //! outside).
 //!
 //! The copies are made on a thread of their own, each flushed to the disk (500 flushes take
 //! seconds on some disks), while the window, the keys and the screens go on. Nothing of the pack
-//! comes in before they are all made. Then each song is looked at again: one edited or saved
-//! meanwhile is copied again first, a song that can't be copied isn't replaced, and a file
+//! comes in before they are all made. Each song is looked at again as its turn comes: one edited
+//! or saved meanwhile is copied again first, a song that can't be copied isn't replaced, and a file
 //! changed outside after its copy isn't written over ([`App::pack_guard`]).
 
 use std::collections::{HashMap, HashSet};
@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use sp_model::{Presentation, Uuid};
 
 use crate::outside::{self, Stamp};
+use crate::pack_in::Progress;
 use crate::{App, AppEvent, PackJob, applog, load, notices, pack, tidy_cli, whole_file, writer};
 
 /// How many times the songs changed while they were copied are copied again; one still changing
@@ -26,7 +27,7 @@ use crate::{App, AppEvent, PackJob, applog, load, notices, pack, tidy_cli, whole
 const ROUNDS: u32 = 4;
 
 /// A song to copy, as the window's thread had it when the copying began.
-struct Wanted {
+pub(crate) struct Wanted {
     song: Arc<Presentation>,
     file: Option<PathBuf>,
     /// The file as the app last saw it.
@@ -72,6 +73,17 @@ impl Kept {
     /// Why songs couldn't be copied: the first one's reason (a full disk is all of theirs).
     pub fn why(&self) -> String {
         self.why.clone().unwrap_or_default()
+    }
+
+    /// How many songs were copied, into which folder and how long it took. With none copied, the
+    /// folder goes.
+    pub(crate) fn copied(&self) -> Option<(usize, &Path, Duration)> {
+        let folder = self.folder.as_deref()?;
+        if self.songs.is_empty() {
+            let _ = std::fs::remove_dir_all(folder);
+            return None;
+        }
+        Some((self.songs.len(), folder, self.took))
     }
 
     fn leave_out(&mut self, id: Uuid, why: impl FnOnce() -> String) {
@@ -168,14 +180,11 @@ fn copy_one(folder: &Path, wanted: Wanted) -> std::io::Result<Copied> {
 /// and waits for that, and what was copied is taken away with the opened pack: nothing was
 /// replaced.
 pub struct Copying {
+    pub(crate) job: Option<u64>,
+    /// When some of the pack's songs are in already: its name, how many, and how many it has.
+    pub(crate) part: Option<(String, usize, usize)>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Copying {
-    pub fn is_finished(&self) -> bool {
-        self.thread.as_ref().is_none_or(std::thread::JoinHandle::is_finished)
-    }
 }
 
 impl Drop for Copying {
@@ -190,20 +199,33 @@ impl Drop for Copying {
 /// A pack opened and what is to be done with it, waiting for its copies.
 pub struct Waiting {
     pub job: Option<u64>,
-    opened: Box<pack::Opened>,
-    same: Option<pack::Same>,
-    library: Option<Uuid>,
-    kept: Kept,
+    pub(crate) opened: Box<pack::Opened>,
+    pub(crate) same: Option<pack::Same>,
+    pub(crate) library: Option<Uuid>,
+    pub(crate) kept: Kept,
     /// Its pictures and videos, once a thread has put them in the library.
-    brought: Option<pack::Brought>,
+    pub(crate) brought: Option<pack::Brought>,
+    /// How far its songs are in.
+    pub(crate) going: Progress,
+}
+
+impl Waiting {
+    /// The rest of the pack won't come in. The copies stay if songs were gone over already.
+    pub(crate) fn give_up(self) {
+        let _ = std::fs::remove_dir_all(&self.opened.staging);
+        if self.going.came() == 0 {
+            self.kept.discard();
+        }
+    }
 }
 
 /// How far bringing a pack in got.
 pub enum Step {
     /// It is in (or refused): the sentence that says so.
     Done(Result<String, String>),
-    /// Its files are being put in the library, or the songs it goes over copied;
-    /// [`PackJob::Kept`] follows. The sentence for the window meanwhile, if there is one.
+    /// Its files are being put in the library, the songs it goes over copied, or its songs are
+    /// coming in; [`App::pack_finished`] follows. The sentence for the window meanwhile, if there
+    /// is one.
     Copying(String),
 }
 
@@ -227,7 +249,14 @@ impl App {
         library: Option<Uuid>,
         job: Option<u64>,
     ) -> Step {
+        // (Told of as the quit began: `stop_packs`.)
+        if self.quitting.is_some() {
+            let _ = std::fs::remove_dir_all(&opened.staging);
+            return Step::Copying(String::new());
+        }
+        let going = Progress::of(&opened);
         self.go_on_with_pack(Waiting {
+            going,
             job,
             opened: Box::new(opened),
             same,
@@ -239,10 +268,10 @@ impl App {
 
     /// A thread has made a pack's copies: what to do next.
     pub(crate) fn pack_songs_copied(&mut self, waiting: Waiting) -> Option<(Option<u64>, Result<String, String>)> {
-        self.packs_copying.retain(|copying| !copying.is_finished());
+        // (Its thread has ended, or is about to.)
+        self.packs_copying.retain(|copying| copying.job != waiting.job);
         if self.quitting.is_some() {
-            let _ = std::fs::remove_dir_all(&waiting.opened.staging);
-            waiting.kept.discard();
+            waiting.give_up();
             return None;
         }
         let job = waiting.job;
@@ -252,8 +281,10 @@ impl App {
         }
     }
 
-    fn go_on_with_pack(&mut self, mut waiting: Waiting) -> Step {
-        let Some(brought) = waiting.brought.take() else { return self.put_pack_files(waiting) };
+    pub(crate) fn go_on_with_pack(&mut self, mut waiting: Waiting) -> Step {
+        if waiting.brought.is_none() {
+            return self.put_pack_files(waiting);
+        }
         self.finish_saves();
         let mut wanted = self.songs_to_copy(&waiting);
         // With no window yet, there is nothing to keep going: copied here.
@@ -274,7 +305,6 @@ impl App {
                 }
             }
             if self.running.is_some() && waiting.kept.folder.is_some() {
-                waiting.brought = Some(brought);
                 return self.copy_on_a_thread(waiting, wanted);
             }
             waiting.kept.copy(wanted, &AtomicBool::new(false));
@@ -286,26 +316,7 @@ impl App {
                 crate::i18n::t("notices.pack.still_changing", "still being changed").to_owned()
             });
         }
-        let Waiting { opened, same, library, kept, .. } = waiting;
-        let copied = kept.folder.as_ref().map(|folder| (kept.songs.len(), folder.clone(), kept.took));
-        if let Some((0, folder, _)) = &copied {
-            let _ = std::fs::remove_dir_all(folder);
-        }
-        let began = Instant::now();
-        let result = self.apply_pack(*opened, same, library, &kept, brought);
-        if let Some((songs @ 1.., folder, took)) = copied {
-            applog::event(
-                "songs",
-                &format!(
-                    "{songs} songs copied into {} before a pack's go over them, in {} ms on a thread; the pack's \
-                     then came in in {} ms on the window's",
-                    folder.display(),
-                    took.as_millis(),
-                    began.elapsed().as_millis()
-                ),
-            );
-        }
-        Step::Done(result)
+        self.pack_comes_in(waiting)
     }
 
     fn copy_on_a_thread(&mut self, mut waiting: Waiting, wanted: Vec<Wanted>) -> Step {
@@ -360,13 +371,15 @@ impl App {
 
     /// Does a part of bringing a pack in on a thread; [`App::pack_songs_copied`] goes on with it.
     fn on_a_thread(&mut self, mut waiting: Waiting, work: impl FnOnce(&mut Waiting, &AtomicBool) + Send + 'static) {
+        let came = waiting.going.came();
+        let part = (came > 0).then(|| (waiting.opened.name.clone(), waiting.going.here(), waiting.opened.songs.len()));
+        let job = waiting.job;
         let stop = Arc::new(AtomicBool::new(false));
         let (stopped, tx, waker) = (stop.clone(), self.pack_tx.clone(), self.waker.clone());
         let thread = std::thread::spawn(move || {
             work(&mut waiting, &stopped);
             if stopped.load(Relaxed) {
-                let _ = std::fs::remove_dir_all(&waiting.opened.staging);
-                waiting.kept.discard();
+                waiting.give_up();
                 return;
             }
             let _ = tx.send(PackJob::Kept(Box::new(waiting)));
@@ -374,35 +387,35 @@ impl App {
                 let _ = waker.send_event(AppEvent::PackDone);
             }
         });
-        self.packs_copying.push(Copying { stop, thread: Some(thread) });
+        self.packs_copying.push(Copying { job, part, stop, thread: Some(thread) });
     }
 
-    /// The songs this pack is to go over that have no copy, or one that is no longer what the app
-    /// or the file has.
+    /// The songs this pack is still to go over that have no copy, or one that is no longer what the
+    /// app or the file has.
     fn songs_to_copy(&self, waiting: &Waiting) -> Vec<Wanted> {
         if waiting.same != Some(pack::Same::Replace) {
             return Vec::new();
         }
-        let places = self.places_by_id();
-        let unreadable = self.unreadable_song_ids();
-        let wanted = waiting.opened.songs.iter().filter(|song| !unreadable.contains(&song.id)).filter_map(|song| {
-            let at = *places.get(&song.id)?;
-            let have = self.show.presentations().get(at)?;
-            let file = self.sources.get(at).cloned().flatten().map(|path| load::song_file_for(&path));
-            let writing = file.as_ref().is_some_and(|file| self.stamps.is_writing(file));
-            let seen = file.as_ref().and_then(|file| self.stamps.last_seen(file));
-            let stands = waiting.kept.songs.get(&song.id).is_some_and(|copied| {
-                Arc::ptr_eq(&copied.song, have)
-                    && copied.file == file
-                    && (copied.own || (!writing && copied.seen == seen))
-            });
-            if stands || waiting.kept.failed.contains(&song.id) {
-                return None;
-            }
-            let changed = writing || file.as_ref().is_none_or(|file| self.holds_changes(at, file));
-            Some(Wanted { song: have.clone(), file, seen, changed })
+        let (places, unreadable) = (self.places_by_id(), self.unreadable_song_ids());
+        let ids = waiting.going.left.iter().map(|n| waiting.opened.songs[*n].id);
+        let wanted = ids.filter(|id| !unreadable.contains(id));
+        wanted.filter_map(|id| self.pack_song_to_copy(&waiting.kept, id, *places.get(&id)?)).collect()
+    }
+
+    /// The library's song at a place, if a pack can't go over it before it is copied (again).
+    pub(crate) fn pack_song_to_copy(&self, kept: &Kept, id: Uuid, at: usize) -> Option<Wanted> {
+        let have = self.show.presentations().get(at)?;
+        let file = self.sources.get(at).cloned().flatten().map(|path| load::song_file_for(&path));
+        let writing = file.as_ref().is_some_and(|file| self.stamps.is_writing(file));
+        let seen = file.as_ref().and_then(|file| self.stamps.last_seen(file));
+        let stands = kept.songs.get(&id).is_some_and(|copied| {
+            Arc::ptr_eq(&copied.song, have) && copied.file == file && (copied.own || (!writing && copied.seen == seen))
         });
-        wanted.collect()
+        if stands || kept.failed.contains(&id) {
+            return None;
+        }
+        let changed = writing || file.as_ref().is_none_or(|file| self.holds_changes(at, file));
+        Some(Wanted { song: have.clone(), file, seen, changed })
     }
 
     /// Where each song of the library is, by its id: not a Bible passage, nor one deleted.

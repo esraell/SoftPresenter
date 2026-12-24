@@ -41,6 +41,7 @@ pub fn is_presentation_file(path: &Path) -> bool {
 /// The pictures directly inside a folder, in the order people number them (Slide2 before
 /// Slide10), or `None` when there are none or the folder holds songs, which go in as songs.
 pub fn pictures_in(folder: &Path) -> Option<Vec<PathBuf>> {
+    crate::bringing::window_reads("a folder looked through for pictures");
     let mut pictures = Vec::new();
     for entry in std::fs::read_dir(folder).ok()?.flatten() {
         let path = entry.path();
@@ -57,6 +58,34 @@ pub fn pictures_in(folder: &Path) -> Option<Vec<PathBuf>> {
     }
     pictures.sort_by(|a, b| natural_order(&a.to_string_lossy(), &b.to_string_lossy()));
     (!pictures.is_empty()).then_some(pictures)
+}
+
+/// A file or folder of an import, and whether slides are made of it (else songs are read from it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Found {
+    pub(crate) path: PathBuf,
+    pub(crate) slides: bool,
+}
+
+/// Which of an import's files slides are made of, when their names tell: `None` when one may be a
+/// folder, which [`look_at`] looks into.
+pub(crate) fn told_by_names(paths: &[PathBuf]) -> Option<Vec<Found>> {
+    let told = |path: &PathBuf| {
+        let slides = is_presentation_file(path) || is_pdf(path);
+        (!crate::file_drop::may_be_a_folder(path)).then(|| Found { path: path.clone(), slides })
+    };
+    paths.iter().map(told).collect()
+}
+
+/// Which of an import's files and folders slides are made of: a folder of pictures too. It looks
+/// through the folders: on a thread.
+pub(crate) fn look_at(paths: Vec<PathBuf>) -> Vec<Found> {
+    let look = |path: PathBuf| {
+        let folder = crate::file_drop::may_be_a_folder(&path);
+        let slides = is_presentation_file(&path) || is_pdf(&path) || (folder && pictures_in(&path).is_some());
+        Found { path, slides }
+    };
+    paths.into_iter().map(look).collect()
 }
 
 /// Compares names the way people number things: runs of digits by their value, so "Slide2"

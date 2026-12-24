@@ -508,6 +508,8 @@ pub(crate) fn shown(name: &str) -> String {
 
 /// A pack read and checked, its pictures and videos put in a folder of the app's own.
 pub struct Opened {
+    /// The pack's file, as it is called.
+    pub name: String,
     pub songs: Vec<Presentation>,
     pub themes: HashMap<Uuid, Theme>,
     /// Each picture and video by its name in the pack, and where it was put.
@@ -621,6 +623,7 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
         media_playlists: Vec::new(),
         ignored,
         staging: staging.to_path_buf(),
+        name: name.clone(),
     };
     let mut written: u64 = 0;
     let mut words_read: u64 = 0;
@@ -1282,6 +1285,7 @@ mod tests {
         std::fs::write(staging.join("p"), [1u8]).unwrap();
         std::fs::write(staging.join("v"), [2u8]).unwrap();
         let opened = Opened {
+            name: "Test.sppack".to_owned(),
             songs: Vec::new(),
             themes: HashMap::new(),
             pictures: HashMap::from([("a.png".to_owned(), staging.join("p"))]),
@@ -1291,6 +1295,7 @@ mod tests {
             media_playlists: Vec::new(),
             ignored: Vec::new(),
             staging: staging.clone(),
+            name: String::new(),
         };
         let mut brought = Brought::default();
         let picture = bring_file("a.png", &opened, &library, &mut brought).unwrap();
@@ -1325,6 +1330,7 @@ mod tests {
         std::fs::create_dir_all(&staging).unwrap();
         std::fs::write(staging.join("p"), &picture).unwrap();
         let opened = Opened {
+            name: "Test.sppack".to_owned(),
             songs: Vec::new(),
             themes: HashMap::new(),
             pictures: HashMap::from([("x.png".to_owned(), staging.join("p"))]),

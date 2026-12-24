@@ -152,14 +152,6 @@ pub(crate) fn take_import_options(words: &mut Vec<String>) -> Result<ImportOptio
     Ok(options)
 }
 
-/// Whether a file is one New Presentation › Files makes slides from: a presentation file, a PDF,
-/// or a folder of pictures.
-fn makes_slides(path: &std::path::Path) -> bool {
-    crate::deck::is_presentation_file(path)
-        || crate::deck::is_pdf(path)
-        || (path.is_dir() && crate::deck::pictures_in(path).is_some())
-}
-
 /// Where `song import … --playlist P [at N]` puts what it imports.
 pub(crate) struct ImportPlace {
     list: usize,
@@ -180,16 +172,16 @@ impl crate::App {
     /// ([`App::put_at_place`]).
     pub(crate) fn import_into(
         &self,
-        paths: &[std::path::PathBuf],
+        found: &[crate::deck::Found],
         options: &ImportOptions,
         to: crate::SongsTo,
     ) -> Result<(crate::SongsTo, Option<ImportPlace>), String> {
-        let decks = paths.iter().filter(|path| makes_slides(path)).count();
-        if (options.name.is_some() || options.theme.is_some()) && decks < paths.len() {
+        let decks = found.iter().filter(|found| found.slides).count();
+        if (options.name.is_some() || options.theme.is_some()) && decks < found.len() {
             return Err("--name and --theme are for slides made from a presentation file, a PDF or a folder of pictures,                         as New Presentation's Files makes them."
                 .to_owned());
         }
-        if options.name.is_some() && paths.len() > 1 {
+        if options.name.is_some() && found.len() > 1 {
             return Err(
                 "--name names one presentation: give one file (several are each named after their file).".to_owned()
             );

@@ -101,6 +101,13 @@ pub(super) struct OnPlanes {
     pair_said: Option<sp_kms::PairFacts>,
 }
 
+impl OnPlanes {
+    /// The display itself, let go of with nothing of the graphics device it was drawn with.
+    pub(super) fn into_screen(self) -> sp_kms::Screen {
+        self.screen
+    }
+}
+
 /// How solid a live source's plane is (`frames`, the video playing): as the screens paint a
 /// source, whole while it sends and for two seconds after its last picture, then fading out over
 /// half a second, and in again when it is back (`sp_render::ndi_visibility`). Before, its last

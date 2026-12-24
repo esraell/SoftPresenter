@@ -4178,7 +4178,10 @@ fn a_picture_painted_aside_waits_for_nothing_and_nothing_waits_for_it() {
     let expected = easel.paint(&scene, 640, 360).expect("paint");
     easel.painter.wait_at_most(Some(std::time::Duration::from_millis(50)));
     let stuck = easel.painter.pretend_unfinished(2, 0);
-    assert!(matches!(easel.paint(&scene, 640, 360), Err(sp_render::PaintError::NotNow(_))));
+    let texture = target_texture(&easel.device, 640, 360);
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let given_up = easel.painter.paint(&easel.device, &easel.queue, &scene, &view, 640, 360);
+    assert!(matches!(given_up, Err(sp_render::PaintError::NotNow(_))));
     assert!(easel.painter.room_aside(&easel.device));
     assert!(!easel.painter.set_aside(true));
     let aside = easel.paint(&scene, 640, 360).expect("paint aside");

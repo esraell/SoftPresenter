@@ -1129,7 +1129,8 @@ impl App {
     /// anything happening first.
     pub(crate) fn tick_streamdeck(&mut self) -> Option<Instant> {
         self.start_streamdeck();
-        if self.streamdeck.decks.is_empty() {
+        // (Nothing can be drawn for a key while the graphics are lost: they catch up after.)
+        if self.streamdeck.decks.is_empty() || self.graphics_away() {
             return None;
         }
         let now = Instant::now();
