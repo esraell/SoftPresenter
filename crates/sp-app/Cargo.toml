@@ -34,6 +34,11 @@ sp-render.workspace = true
 winit.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true
+# The graphics library itself, for its device that does no work (`graphics_lost::stand_in`). The version
+# is the one Vello and egui-wgpu use.
+wgpu = { version = "30", default-features = false, features = ["noop"] }
+# Its lowest layer (our copy, already linked), only for the feature below.
+wgpu-hal = { version = "30", default-features = false, optional = true }
 egui-winit.workspace = true
 pollster.workspace = true
 png.workspace = true
@@ -88,6 +93,11 @@ webpki-roots = "1"
 # so a program can list this computer: the same responder, at the same version, that
 # softpresenter-mirror uses, so no crate is new.
 mdns-sd = { version = "=0.23.0", default-features = false }
+
+[features]
+# For a test build only, never a released one: SOFTPRESENTER_LOSE_GPU has Windows itself remove
+# the device through DirectX 12 (`graphics_lost::aid`).
+remove-device = ["dep:wgpu-hal", "wgpu-hal/remove-device"]
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 # Get interface addresses and flags for NDI's network notice, using the nix already in Cargo.lock.

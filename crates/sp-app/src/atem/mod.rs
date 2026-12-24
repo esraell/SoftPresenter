@@ -54,7 +54,9 @@ pub use client::{Known, Log, Status};
 pub use state::{AtemState, Event, MixOption};
 pub use triggers::Trigger;
 
+use crate::gear::here;
 use crate::i18n::t;
+use crate::whole_file::{Unread, What};
 
 /// The port a switcher listens on.
 pub const PORT: u16 = 9910;
@@ -78,8 +80,14 @@ pub struct Config {
     /// The switcher's address; empty while none is set up, and then nothing is ever sent.
     pub address: String,
     /// Connects to the address as the app starts. Off keeps the address and connects to nothing
-    /// (`atem off`), until it is turned on again.
+    /// (`atem off`), until it is turned on again. Of this computer alone, and not in this file
+    /// (`gear::here`).
+    #[serde(skip)]
     pub connect: bool,
+    /// The switcher is set up with this library and nobody has switched it on or off at this
+    /// computer: it is left alone, and the notices say so.
+    #[serde(skip)]
+    pub never_here: bool,
     /// The inputs our fill and key go into, the downstream keyer that shows them (from 0), and
     /// whether the fill is premultiplied.
     pub fill: u16,
@@ -94,7 +102,8 @@ impl Default for Config {
     fn default() -> Config {
         Config {
             address: String::new(),
-            connect: true,
+            connect: false,
+            never_here: false,
             fill: 7,
             key: 8,
             keyer: 0,
@@ -109,23 +118,32 @@ pub fn file() -> Option<PathBuf> {
     crate::bible_store::data_dir().map(|dir| dir.join(FILE))
 }
 
-/// What was kept; nothing kept (or a file that can't be read) is no switcher, every switch off.
-pub fn load(path: Option<&Path>) -> Config {
-    path.and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+impl here::Gear for Config {
+    fn set_up(&self) -> bool {
+        !self.address.is_empty()
+    }
+
+    fn offered(self) -> Config {
+        Config { allowed: Switches::default(), ..self }
+    }
 }
 
-/// Keeps it. The error is a sentence.
-pub fn save(path: Option<&Path>, config: &Config) -> Result<(), String> {
+/// What `computer` goes by: its own settings, or the library's, not connecting and with nothing
+/// allowed (`gear::here`).
+/// Nothing kept (or a file that can't be read) is no switcher, every switch off. A file that can't
+/// be read is kept beside itself, and is the second given, for the operator to be told
+/// (`whole_file`).
+pub fn load(path: Option<&Path>, computer: Option<&str>) -> (Config, Option<Unread>) {
+    let Some(path) = path else { return (Config::default(), None) };
+    let kept = here::settings::<Config>(path, What::Atem, computer);
+    let config = Config { connect: kept.connect, never_here: kept.never_here, ..kept.settings };
+    (config, kept.unread)
+}
+
+/// Keeps it as `computer`'s own. The error is a sentence.
+pub fn save(path: Option<&Path>, config: &Config, computer: Option<&str>) -> Result<(), String> {
     let Some(path) = path else { return Ok(()) };
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| crate::notices::write_problem(&e))?;
-    }
-    let partial = path.with_extension("json.part");
-    std::fs::write(&partial, serde_json::to_string_pretty(config).unwrap_or_default())
-        .and_then(|()| std::fs::rename(&partial, path))
-        .map_err(|e| crate::notices::write_problem(&e))
+    here::save(path, What::Atem, computer, config, (config.connect, false))
 }
 
 /// The switcher's address from what was typed: an IP address, with a port after a colon if it
@@ -153,6 +171,10 @@ fn not_connected() -> String {
 /// The switcher, as the app holds it: what is kept, and the one connection.
 pub struct Atem {
     path: Option<PathBuf>,
+    /// This computer, by which what is switched on here is kept (`gear::here`).
+    computer: Option<String>,
+    /// The settings file, if it was there and couldn't be read: for the notices, once.
+    pub unread: Option<Unread>,
     config: Config,
     client: Option<client::Client>,
     timing: session::Timing,
@@ -162,8 +184,14 @@ pub struct Atem {
 impl Atem {
     /// Reads what was kept. Connects to nothing: [`Atem::start`] does.
     pub fn new(path: Option<PathBuf>, log: Log) -> Atem {
-        let config = load(path.as_deref());
-        Atem { path, config, client: None, timing: session::Timing::default(), log }
+        let computer = path.as_ref().and_then(|_| crate::mcp::this_computer());
+        Atem::at(path, log, computer)
+    }
+
+    /// [`Atem::new`], at the computer named.
+    pub(crate) fn at(path: Option<PathBuf>, log: Log, computer: Option<String>) -> Atem {
+        let (config, unread) = load(path.as_deref(), computer.as_deref());
+        Atem { path, computer, unread, config, client: None, timing: session::Timing::default(), log }
     }
 
     /// For the app: its data folder's file, and its log.
@@ -175,7 +203,20 @@ impl Atem {
         &self.config
     }
 
-    /// Connects to the address kept, if there is one and it wasn't switched off.
+    /// Whether the switcher is set up with this library and nobody has switched it on at this
+    /// computer, for the notices: said once, as from then on it is kept as off here.
+    pub fn take_never_here(&mut self) -> bool {
+        let never_here = std::mem::take(&mut self.config.never_here);
+        if never_here
+            && let Some(path) = &self.path
+            && let Err(problem) = here::told(path, What::Atem, self.computer.as_deref())
+        {
+            (self.log)(&problem);
+        }
+        never_here
+    }
+
+    /// Connects to the address kept, if there is one and it is on at this computer.
     pub fn start(&mut self) -> Result<(), String> {
         if self.config.address.is_empty() || !self.config.connect || self.client.is_some() {
             return Ok(());
@@ -199,8 +240,11 @@ impl Atem {
         let to = address(typed)?;
         self.config.address = to.to_string();
         self.config.connect = true;
-        save(self.path.as_deref(), &self.config)?;
+        self.config.never_here = false;
+        // Connected first: a file that can't be saved now leaves it connected until SoftPresenter
+        // quits.
         self.open(to)?;
+        save(self.path.as_deref(), &self.config, self.computer.as_deref())?;
         Ok(to)
     }
 
@@ -210,18 +254,22 @@ impl Atem {
         if !on {
             self.client = None;
         }
-        if self.config.connect != on {
-            self.config.connect = on;
-            save(self.path.as_deref(), &self.config)?;
+        let changed = std::mem::take(&mut self.config.never_here) || self.config.connect != on;
+        self.config.connect = on;
+        let saved = if changed { save(self.path.as_deref(), &self.config, self.computer.as_deref()) } else { Ok(()) };
+        // Connected even when it couldn't be saved: it holds until SoftPresenter quits.
+        if on {
+            self.start()?;
         }
-        if on { self.start() } else { Ok(()) }
+        saved
     }
 
     /// Says goodbye and forgets the address, so nothing connects at the next start.
     pub fn disconnect(&mut self) -> Result<(), String> {
         self.client = None;
         self.config.address.clear();
-        save(self.path.as_deref(), &self.config)
+        (self.config.connect, self.config.never_here) = (false, false);
+        save(self.path.as_deref(), &self.config, self.computer.as_deref())
     }
 
     /// How the connection stands and what the switcher last said; `None` with no connection.
@@ -248,7 +296,7 @@ impl Atem {
         if let Some(client) = &self.client {
             client.set_switches(self.config.allowed.clone());
         }
-        save(self.path.as_deref(), &self.config)
+        save(self.path.as_deref(), &self.config, self.computer.as_deref())
     }
 
     /// Where the fill and key go, and the keyer that shows them.
@@ -257,7 +305,7 @@ impl Atem {
         self.config.fill = wanted.fill;
         self.config.key = wanted.key;
         self.config.premultiplied = wanted.premultiplied;
-        save(self.path.as_deref(), &self.config)
+        save(self.path.as_deref(), &self.config, self.computer.as_deref())
     }
 
     /// Does something on the switcher, without waiting for it: refused, with the reason, when
@@ -282,6 +330,11 @@ impl Atem {
     /// it).
     pub fn action(&self, words: &[&str]) -> Result<Action, String> {
         Action::parse(words, &self.state()?)
+    }
+
+    /// The number (from 1) and the name of the macro an action runs ([`Action::macro_run_by`]).
+    pub(crate) fn macro_run_by(&self, action: &Action) -> Option<(u32, String)> {
+        action.macro_run_by(&self.state().ok()?)
     }
 
     pub fn wanted(&self) -> KeyerWanted {

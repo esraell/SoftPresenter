@@ -4,8 +4,14 @@
 //! backoff or the wait the server asked for (`retry:`), whichever is longer. An event (or a line)
 //! bigger than [`Limits::message`] ends the connection; nothing heard for [`Limits::idle`] opens
 //! it again.
+//!
+//! The stream is read on a thread of its own, so that the source looks up every
+//! [`Limits::poll`]: whether it was stopped, and to say that its values still hold while nothing
+//! new comes. That thread ends with the connection or, once the source has let go of it, at the
+//! next line or the idle time.
 
 use std::io::{BufRead, BufReader};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::time::Duration;
 
 use super::mapping::{self, Picked};
@@ -44,24 +50,28 @@ pub struct Resume {
 
 /// One connection, until it ends: why, and whether any event came.
 fn session(agent: &net::Agents, ctx: &mut Ctx, resume: &mut Resume) -> (Trouble, bool) {
-    let mut reader = match open(agent, &ctx.config, resume, None) {
-        Ok(reader) => reader,
+    let opened = open(agent, &ctx.config, resume, None);
+    let lines = match opened.and_then(|reader| read_on_its_own(reader, ctx.limits.message)) {
+        Ok(lines) => lines,
         Err(trouble) => return (trouble, false),
     };
-    ctx.heard();
-    ctx.live(None);
+    ctx.opened();
     let mut heard = false;
     let mut parser = Parser::new(ctx.limits.message, resume.last_id.clone());
-    let mut line = Vec::new();
     loop {
         if !ctx.running() {
             return (Trouble::Closed, heard);
         }
-        match read_line(&mut reader, &mut line, ctx.limits.message) {
-            Ok(true) => {}
-            Ok(false) => return (Trouble::Closed, heard),
-            Err(trouble) => return (trouble, heard),
-        }
+        let line = match lines.recv_timeout(ctx.limits.poll) {
+            Ok(Ok(line)) => line,
+            Ok(Err(trouble)) => return (trouble, heard),
+            // Quiet, but not for the idle time yet: the thread reading it says so then.
+            Err(RecvTimeoutError::Timeout) => {
+                ctx.quiet();
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return (Trouble::Closed, heard),
+        };
         let event = match parser.line(&String::from_utf8_lossy(&line)) {
             Ok(event) => event,
             Err(trouble) => return (trouble, heard),
@@ -72,15 +82,38 @@ fn session(agent: &net::Agents, ctx: &mut Ctx, resume: &mut Resume) -> (Trouble,
         if let Some(event) = event {
             heard = true;
             match picked(&ctx.config, &event) {
-                Ok(picked) => {
-                    ctx.values(picked.batch);
-                    ctx.live(None);
-                }
-                // The connection is fine; this one event couldn't be read.
-                Err(trouble) => ctx.live(Some(trouble)),
+                Ok(picked) => ctx.message(picked),
+                Err(trouble) => ctx.unreadable(trouble),
             }
         }
     }
+}
+
+/// How many lines may wait to be taken in before the stream is read no further.
+const LINES_WAITING: usize = 4;
+
+/// A line of the stream, or why it can't be read on.
+type Line = Result<Vec<u8>, Trouble>;
+
+/// The stream's lines, each as it comes, read on a thread of their own; closed when it ends.
+fn read_on_its_own(mut reader: impl BufRead + Send + 'static, most: usize) -> Result<Receiver<Line>, Trouble> {
+    let (to, lines) = sync_channel::<Line>(LINES_WAITING);
+    let read = move || {
+        loop {
+            let mut line = Vec::new();
+            let read = match read_line(&mut reader, &mut line, most) {
+                Ok(true) => Ok(line),
+                Ok(false) => return,
+                Err(trouble) => Err(trouble),
+            };
+            let last = read.is_err();
+            if to.send(read).is_err() || last {
+                return;
+            }
+        }
+    };
+    std::thread::Builder::new().name("source stream".to_owned()).spawn(read).map_err(|_| Trouble::Network)?;
+    Ok(lines)
 }
 
 /// The stream opened: a `200`, read line by line.

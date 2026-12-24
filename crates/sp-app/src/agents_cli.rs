@@ -130,9 +130,7 @@ impl crate::App {
         let running = self.running.as_mut().ok_or("The app isn't ready.")?;
         let state = &mut running.home_state;
         let changed = state.mcp.set_live_lock(on);
-        for number in state.mcp.take_ended_asks(Instant::now()) {
-            state.notices.settle(crate::outside::Waiting::Agent(number));
-        }
+        crate::mcp::confirm::settle_notices(state, Instant::now());
         running.home_window.request_redraw();
         let text = match (on, changed) {
             (true, true) => {
@@ -152,12 +150,7 @@ impl crate::App {
         let ended = state.mcp.stop();
         // The questions assistants asked end with it, and come out of the window's list, with the
         // notices that said who had full control.
-        for number in state.mcp.take_ended_asks(Instant::now()) {
-            state.notices.settle(crate::outside::Waiting::Agent(number));
-        }
-        for words in state.mcp.take_withdrawn() {
-            state.notices.withdraw_warning(&words);
-        }
+        crate::mcp::confirm::settle_notices(state, Instant::now());
         running.home_window.request_redraw();
         let text = if ended {
             "Full control ended for every AI assistant; the level is back to the one chosen before it."
@@ -227,6 +220,11 @@ impl crate::App {
         let plan = self.history.plan_undo_by(session, |index| presentations.get(index).copied());
         let step = plan.take.first().and_then(|when| self.history.undo.iter().find(|(_, at, _)| at == when));
         if let Some((step, _, _)) = step {
+            if let crate::ShowStep::Removed(removed) = step
+                && let Err(why) = self.undo_leaves_open(removed, false)
+            {
+                return Err(Reply::refused(Code::EditingAtComputer, why));
+            }
             return Ok(self.undo_label(step));
         }
         Err(Reply::refused(
@@ -297,7 +295,7 @@ impl crate::App {
         // Where it stopped, and why when the step itself couldn't be taken back (else: someone
         // else changed the same kind of thing after it).
         let (mut stopped, mut why) = (plan.stopped.clone(), None);
-        let mut taken = false;
+        let (mut taken, mut code) = (false, Code::NothingDone);
         for when in plan.take {
             let Some(back) = self.history.lift(when) else { break };
             let label = self.history.undo.last().map(|(step, _, _)| self.undo_label(step)).unwrap_or_default();
@@ -306,8 +304,14 @@ impl crate::App {
                     taken = true;
                     undone.push(label);
                 }
+                // It would take away what is open in the editor: still there, back in its place.
+                Some(Err(crate::NotStepped::Waits(said))) => {
+                    self.history.put_back(back);
+                    (stopped, why, code) = (Some(label), Some(said), Code::EditingAtComputer);
+                    break;
+                }
                 // Taken all the same, as Undo takes a step it can't carry out.
-                Some(Err(said)) => {
+                Some(Err(crate::NotStepped::CouldNot(said))) => {
                     taken = true;
                     (stopped, why) = (Some(label), Some(said));
                     break;
@@ -336,7 +340,7 @@ impl crate::App {
                 Some(at) => format!("Nothing undone. Stopped at {}", reason(at)),
                 None => "Nothing undone: the history keeps no change by that session.".to_owned(),
             };
-            return refused_with(Code::NothingDone, text, data);
+            return refused_with(code, text, data);
         }
         let mut text = format!("Undid {} of session {session}: {}.", count(undone.len()), undone.join("; "));
         if let Some(at) = &stopped {

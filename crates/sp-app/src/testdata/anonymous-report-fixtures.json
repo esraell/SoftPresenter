@@ -107,7 +107,13 @@
             "over50": 1,
             "over100": 0,
             "shown": 3600,
-            "not_shown": 0
+            "not_shown": 9,
+            "not_shown_by": {
+              "late": 4,
+              "timed_out": 2,
+              "covered": 3,
+              "set_up": 0
+            }
           },
           "scene": [
             "video_1080p30",
@@ -119,7 +125,11 @@
             "clicks": 3,
             "remote": 0
           },
-          "outputs_on": 2
+          "outputs_on": 2,
+          "windows_on": {
+            "full": 1,
+            "window": 1
+          }
         }
       ],
       "events": [
@@ -137,6 +147,13 @@
           "t": 410,
           "kind": "notice",
           "id": "media.missing"
+        },
+        {
+          "t": 611.3,
+          "kind": "slow_frame",
+          "ms": 1003.4,
+          "step": "acquire",
+          "step_ms": 1000.2
         }
       ],
       "features": {
@@ -153,6 +170,17 @@
         "minutes": 0,
         "events": 0,
         "problems": 3
+      },
+      "drawing": {
+        "window_present": "fifo_relaxed",
+        "screen_present": "fifo",
+        "adapters": {
+          "integrated": 1,
+          "discrete": 1,
+          "virtual": 0,
+          "cpu": 1,
+          "other": 0
+        }
       }
     },
     "crash": {
@@ -212,6 +240,160 @@
         "thread": "main",
         "backtrace": "   0: std::backtrace::Backtrace::force_capture\n   1: sp_app::reports::on_panic\n             at crates/sp-app/src/reports.rs:210:24\n   2: core::panicking::panic_bounds_check\n             at /rustc/17067e9ac6d7e6f9c0d6ab1e0e5d5e8f3a2b1c0d/library/core/src/panicking.rs:274:5\n   3: sp_app::deck::Deck::show\n             at crates/sp-app/src/deck.rs:412:17\n   4: wgpu::api::device::Device::poll\n             at wgpu-27.0.1/src/api/device.rs:88:9",
         "uptime_s": 1320
+      }
+    },
+    "full_from_1_0_0": {
+      "v": 1,
+      "kind": "report",
+      "install_id": "5f0c1e7a9b3d4c2e8a6f0b1d2c3e4f5a",
+      "session": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+      "sent_at": 1795608000,
+      "app": {
+        "version": "0.1.0",
+        "commit": "69dd8c2",
+        "channel": "release"
+      },
+      "os": {
+        "name": "windows",
+        "version": "Windows 11 Pro (build 26100)",
+        "arch": "x86_64"
+      },
+      "cpu": {
+        "model": "Intel(R) Core(TM) i7-12700 CPU @ 2.10GHz",
+        "cores": 20
+      },
+      "ram_gb": 16,
+      "gpu": {
+        "name": "Intel(R) UHD Graphics 770",
+        "driver": "Intel Corporation 31.0.101.2125",
+        "backend": "dx12",
+        "type": "integrated"
+      },
+      "displays": [
+        {
+          "w": 1920,
+          "h": 1080,
+          "scale": 1,
+          "hz": 60,
+          "main": true
+        },
+        {
+          "w": 3840,
+          "h": 2160,
+          "scale": 1.5,
+          "hz": 59.94,
+          "main": false
+        }
+      ],
+      "outputs": {
+        "audience": 1,
+        "stage": 1,
+        "on": 2,
+        "display": 1,
+        "window": 0,
+        "ndi": 1,
+        "decklink": 0
+      },
+      "integrations": {
+        "ndi": true,
+        "decklink": false,
+        "ffmpeg": true
+      },
+      "language": "ru",
+      "uptime_s": 905,
+      "minutes": [
+        {
+          "at": 1795607940,
+          "up_s": 845,
+          "ticks": 12,
+          "cpu": {
+            "app": [
+              12.5,
+              31
+            ],
+            "video": [
+              40.1,
+              55.2
+            ],
+            "system": [
+              35,
+              62.3
+            ]
+          },
+          "mem_mb": {
+            "app": [
+              612.4,
+              640
+            ],
+            "video": [
+              180,
+              181.5
+            ],
+            "free_least": 5230.5
+          },
+          "ui": {
+            "view": "service",
+            "frames": 1410,
+            "p50": 3.1,
+            "p95": 7.9,
+            "max": 41.2,
+            "over50": 0,
+            "over100": 0
+          },
+          "screens": {
+            "passes": 3600,
+            "p50": 2.2,
+            "p95": 4.8,
+            "max": 61.5,
+            "over50": 1,
+            "over100": 0,
+            "shown": 3600,
+            "not_shown": 0
+          },
+          "scene": [
+            "video_1080p30",
+            "player_ffmpeg",
+            "song"
+          ],
+          "actions": {
+            "keys": 14,
+            "clicks": 3,
+            "remote": 0
+          },
+          "outputs_on": 2
+        }
+      ],
+      "events": [
+        {
+          "t": 12.4,
+          "kind": "display_added",
+          "n": 2
+        },
+        {
+          "t": 300.2,
+          "kind": "slow_pass",
+          "ms": 61.5
+        },
+        {
+          "t": 410,
+          "kind": "notice",
+          "id": "media.missing"
+        }
+      ],
+      "features": {
+        "view_service": 4,
+        "view_songs": 2,
+        "tool_bible": 7,
+        "search": 12
+      },
+      "problems": [
+        "[video] the decoder stopped: error -1094995529",
+        "[screens] surface lost; made again"
+      ],
+      "dropped": {
+        "minutes": 0,
+        "events": 0,
+        "problems": 3
       }
     },
     "crash_native": {
@@ -825,6 +1007,187 @@
       ],
       "value": "could not bind 2001:db8::7",
       "error": "network address"
+    },
+    {
+      "name": "a slow frame's step that is not on the list",
+      "from": "full",
+      "path": [
+        "events",
+        3,
+        "step"
+      ],
+      "value": "waiting",
+      "error": "step"
+    },
+    {
+      "name": "a slow frame's step in words",
+      "from": "full",
+      "path": [
+        "events",
+        3,
+        "step"
+      ],
+      "value": "Drawing Amazing Grace",
+      "error": "step"
+    },
+    {
+      "name": "a slow frame's step as a number",
+      "from": "full",
+      "path": [
+        "events",
+        3,
+        "step"
+      ],
+      "value": 4,
+      "error": "step"
+    },
+    {
+      "name": "a step's time below nought",
+      "from": "full",
+      "path": [
+        "events",
+        3,
+        "step_ms"
+      ],
+      "value": -1,
+      "error": "step_ms"
+    },
+    {
+      "name": "a step's time as text",
+      "from": "full",
+      "path": [
+        "events",
+        3,
+        "step_ms"
+      ],
+      "value": "1000 ms",
+      "error": "step_ms"
+    },
+    {
+      "name": "an unknown reason for a picture not shown",
+      "from": "full",
+      "path": [
+        "minutes",
+        0,
+        "screens",
+        "not_shown_by",
+        "blocked"
+      ],
+      "value": 1,
+      "error": "does not take"
+    },
+    {
+      "name": "half a picture not shown",
+      "from": "full",
+      "path": [
+        "minutes",
+        0,
+        "screens",
+        "not_shown_by",
+        "late"
+      ],
+      "value": 1.5,
+      "error": "not_shown_by.late"
+    },
+    {
+      "name": "the reasons for pictures not shown as text",
+      "from": "full",
+      "path": [
+        "minutes",
+        0,
+        "screens",
+        "not_shown_by"
+      ],
+      "value": "covered",
+      "error": "not_shown_by"
+    },
+    {
+      "name": "more windows than a computer has",
+      "from": "full",
+      "path": [
+        "minutes",
+        0,
+        "windows_on",
+        "full"
+      ],
+      "value": 65,
+      "error": "windows_on.full"
+    },
+    {
+      "name": "a window's name",
+      "from": "full",
+      "path": [
+        "minutes",
+        0,
+        "windows_on",
+        "name"
+      ],
+      "value": "Sanctuary Projector",
+      "error": "does not take"
+    },
+    {
+      "name": "an unknown field in the drawing",
+      "from": "full",
+      "path": [
+        "drawing",
+        "adapter_name"
+      ],
+      "value": "NVIDIA GeForce GTX 1050",
+      "error": "does not take"
+    },
+    {
+      "name": "a present mode as the graphics library writes it",
+      "from": "full",
+      "path": [
+        "drawing",
+        "window_present"
+      ],
+      "value": "FifoRelaxed",
+      "error": "window_present"
+    },
+    {
+      "name": "a screen's present mode that is not on the list",
+      "from": "full",
+      "path": [
+        "drawing",
+        "screen_present"
+      ],
+      "value": "vsync",
+      "error": "screen_present"
+    },
+    {
+      "name": "an unknown type of graphics adapter",
+      "from": "full",
+      "path": [
+        "drawing",
+        "adapters",
+        "external"
+      ],
+      "value": 1,
+      "error": "does not take"
+    },
+    {
+      "name": "too many graphics adapters",
+      "from": "full",
+      "path": [
+        "drawing",
+        "adapters",
+        "discrete"
+      ],
+      "value": 17,
+      "error": "adapters.discrete"
+    },
+    {
+      "name": "graphics adapters by name",
+      "from": "full",
+      "path": [
+        "drawing",
+        "adapters"
+      ],
+      "value": [
+        "NVIDIA GeForce GTX 1050"
+      ],
+      "error": "drawing.adapters"
     }
   ]
 }

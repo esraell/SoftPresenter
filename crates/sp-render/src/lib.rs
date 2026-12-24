@@ -9,6 +9,7 @@ mod edit;
 mod fade_blend;
 mod fonts;
 mod gpu;
+mod lost;
 mod picture;
 mod pictures;
 mod scene;
@@ -24,8 +25,9 @@ pub use fade_blend::{FadeBlend, Weights, blend_weights};
 pub use fonts::{Fonts, bundled_regular, copy_large_fonts_into_caches};
 pub use gpu::{
     CachedSide, MovingPicture, OverContent, PaintError, Painter, Pixels, early_stages_on_processor,
-    moving_textures_made, read_pixels, read_pixels_gently, target_texture, target_texture_for,
+    forget_frame_textures, moving_textures_made, read_pixels, read_pixels_gently, target_texture, target_texture_for,
 };
+pub use lost::{device_lost, drawing, panic_is_the_loss, set_device_lost, unless_lost};
 pub use picture::{Picture, PixelOrder};
 pub use pictures::{MIRROR_SOURCE, forget_mirror, keep_mirror, mirror_quiet, set_mirror_receiving, show_mirror};
 pub use pictures::{
@@ -34,9 +36,9 @@ pub use pictures::{
     with_capture_pictures,
 };
 pub use pictures::{
-    draw_kept_only, forget_picture, is_value_key, is_web_key, keep_value_pictures, lock_waits, read_ahead,
-    set_picture_loader, set_small_picture_loader, set_window_picture_waker, show_picture, show_picture_if_gone,
-    shown_picture, value_key, web_key, with_async_pictures,
+    draw_kept_only, forget_picture, is_value_key, is_web_key, keep_pictures_for, keep_value_pictures, lock_waits,
+    read_ahead, read_it_later, set_picture_loader, set_small_picture_loader, set_window_picture_waker, show_picture,
+    show_picture_if_gone, shown_picture, value_key, web_key, with_async_pictures,
 };
 pub use scene::{
     Built, EditorBackdrop, Layers, MarkLeftOut, Parts, ScreenPicture, UnderOf, build_layer_parts, build_layers,

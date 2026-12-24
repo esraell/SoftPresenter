@@ -148,8 +148,11 @@ that can't be undone and that the window has a question for (deleting a song, a 
 media playlist or a screen; removing a Bible or a songbook; disconnecting VoxLive, Canva Sync or
 TimelyChurch; reading a song again from its file over SoftPresenter's version, or keeping
 SoftPresenter's) is let through under Full control only to wait on the person's yes in the window;
-any other stays at the computer. Each change to the screens while Live lock is on waits the same
-way. Once every other check has let it by (the level, the never-list, Hold, the rate):
+any other stays at the computer. So is one that everyone watching sees at once, or that can't be
+made good: starting or stopping the ATEM's stream, running one of its macros (which can do
+either) and stopping its recording, each time, whatever `atem allow` lets by. Each change to the screens while Live lock is on waits the same
+way. Where there is no window to ask in (`--screens-only`, a Room box) it is refused, and says so.
+Once every other check has let it by (the level, the never-list, Hold, the rate):
 
 - The app answers `needs_confirmation`, with `data.confirm: {token, question}`. The question is
   worded from what the command names now, with who asks: “Claude Code” asks: Delete “Old Hymn”?
@@ -173,7 +176,9 @@ way. Once every other check has let it by (the level, the never-list, Hold, the 
   what would be asked; nobody is asked.
 
 A command the window has no question for (removing a live value's source or a data output,
-recalling a sound desk scene, clearing a Stream Deck's keys) stays refused.
+clearing a Stream Deck's keys, detaching a room, which takes somebody
+at the box to attach again) stays refused. A room let go with `room release` is taken back with
+`room take`, with nobody at the box, so both are open.
 
 **Undo one session's changes** (`sp agents undo SESSION`, at the computer; `sp agents status`
 lists the sessions): takes back what that session changed, newest first, until a change someone

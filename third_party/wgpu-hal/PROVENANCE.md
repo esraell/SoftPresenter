@@ -26,7 +26,8 @@ here.
 ## What was changed
 
 Marked `SoftPresenter:` in the source: in the Metal layer (`src/metal`), for the reason above,
-and in the OpenGL layer (`src/gles`), under its own heading below. Removed from the published
+in the OpenGL layer (`src/gles`), and in how long a window's next picture is waited for,
+each under its own heading below. Removed from the published
 crate: `Cargo.lock`, `Cargo.toml.orig` and `.cargo-ok`. One file of the published
 crate has Windows line endings (`src/vulkan/descriptor.rs`); git keeps it with Unix ones, as the
 repository's settings say, and it is otherwise unchanged.
@@ -107,6 +108,45 @@ the changes add none.
   with `SOFTPRESENTER_DATA` set), read once, and does nothing otherwise. SoftPresenter's
   end-to-end tests of a slow OpenGL driver use it (`crates/sp-app/tests/e2e.rs`). It goes with
   this copy.
+
+## The wait for a window's next picture
+
+- **`src/patience.rs` (new), `src/dx12/mod.rs`, `src/vulkan/swapchain/native.rs`:** wgpu-core
+  gives every surface a second to come with its next picture, and nothing above it can say less.
+  SoftPresenter's window is drawn on the thread that takes the keys, so each late picture kept
+  them, and with them the change of the audience's screens, for up to that second. A thread can
+  now say how long it can wait (`patience::with`), for its own askings only. Vulkan then waits
+  that long for its two waits together, and its "not ready", said when it was not to wait at all,
+  is a wait that ran out and not a surface to set up again. DirectX 12, whose published layer
+  goes on with the next picture when its wait runs out, gives up instead unless told to go on.
+  Either way nothing has been taken when the wait runs out, and the surface can be asked again.
+  On Windows the Vulkan layer takes the picture first and then waits for its fence. When that
+  wait ran out, the published crate called it an unexpected error, after which wgpu-core counts
+  the whole graphics device as lost: one picture over a second late ended all drawing, in every
+  window. Now the picture taken is kept, the asking ends with a timeout, and the next one waits
+  for the same picture. This holds for every thread.
+- **`src/vulkan/instance.rs`, `src/vulkan/swapchain/mod.rs`, `src/vulkan/swapchain/native.rs`:**
+  such a picture has its fence, its semaphore and its swapchain in use by the window system, and
+  Vulkan allows none of them to be destroyed then; the published crate destroyed them (after the
+  device was lost, as above). A surface set up again meanwhile now looks for the fence for 50 ms at
+  most (`picture_came`), and otherwise answers with a timeout and changes nothing: SoftPresenter
+  sets it up again a little later. A surface let go for good waits a second, and if the picture
+  still hasn't come, leaves the swapchain, what belongs to it, the surface and the device
+  undestroyed until the program ends, and says so (`patience::tell_left_behind`, which
+  SoftPresenter writes in its log). A lost device has nothing in use, so all of it goes then.
+- Otherwise a thread that says nothing waits as with the published crate, but that DirectX 12 and
+  Vulkan look at one thread-local value. OpenGL doesn't wait here, but as a picture is shown, and
+  is left as it was.
+- **A testing aid:** `patience::next_picture_late` has the next picture a thread takes through
+  Vulkan on Windows or DirectX 12 be ready so much later, for SoftPresenter's
+  `SOFTPRESENTER_LATE_FENCE`. It only sleeps; nothing else calls it.
+
+## A testing aid: the device removed (DirectX 12)
+
+- `src/dx12/mod.rs`: `remove_device_at_next_submit` has the next submission ask the system to
+  remove the device (`ID3D12Device5::RemoveDevice`), for the app's `SOFTPRESENTER_LOSE_GPU`.
+  Nothing else calls it, and it is only in a build with the feature `remove-device`, which no
+  released build has.
 
 ## Checked
 

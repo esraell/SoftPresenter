@@ -215,7 +215,7 @@ impl Against {
                 state.map_or(Against::Nothing, |state| Against::MediaPlaylists(state.media_playlists.clone()))
             }
             Against::Bin(_) => Against::Bin(seen.bin.to_vec()),
-            Against::Shown(..) => Against::Shown(seen.bin.iter().map(|item| item.id).collect(), seen.live),
+            Against::Shown(..) => Against::Shown(seen.bin.iter().map(|item| item.id).collect(), seen.asked_last()),
             Against::Video(layer, _) => Against::Video(*layer, seen.videos.on(*layer).id),
         }
     }
@@ -258,6 +258,8 @@ pub(crate) struct Seen<'a> {
     themes: &'a [sp_model::Theme],
     bin: &'a [MediaItem],
     live: Option<usize>,
+    /// The picture asked for that is still being read (`HomeState::asked_picture`).
+    waited: Option<usize>,
     /// The player's own state (`Player::playing`), not the tab's copy, which is brought up to
     /// date only each tick: a second `audio pause on` sent at once is told "already".
     playing: Playing,
@@ -326,10 +328,16 @@ impl<'a> Seen<'a> {
             themes: &app.themes,
             bin: app.show.media(),
             live: app.show.live_media(),
+            waited: app.asked_picture_at(),
             playing: app.player.playing(),
             here: app.only_at_the_computer(crate::remote::policy::AtComputer::FollowFolder),
             videos: Videos::of(app),
         }
+    }
+
+    /// The picture or video asked for last: one still being read, or else the one that shows.
+    fn asked_last(&self) -> Option<usize> {
+        self.waited.or(self.live)
     }
 
     fn ready(&self) -> Result<&'a HomeState, String> {
@@ -1126,21 +1134,30 @@ fn follow_plan(seen: &Seen, name: &str, folder: &str) -> Result<Planned, String>
 }
 
 /// `media next|previous`: the next or previous picture or video in the media bin behind the
-/// words.
+/// words. One that can't be shown now (missing, not readable, an input that isn't there) is passed
+/// over; with no other to show, it is refused as `media show` refuses the first passed over.
 fn step_plan(seen: &Seen, forward: bool) -> Result<Planned, String> {
     let count = seen.bin.len();
     if count == 0 {
         return Err("The media bin is empty.".to_owned());
     }
-    let to = match seen.live {
+    let first = match seen.asked_last() {
         Some(at) if forward => (at + 1) % count,
         Some(at) => (at + count - 1) % count,
         None => 0,
     };
+    let refusal = |at: usize| seen.state.and_then(|state| state.media_refusal(&seen.bin[at]));
+    let to = match refusal(first) {
+        None => first,
+        Some(why) => (1..count)
+            .map(|on| if forward { (first + on) % count } else { (first + count - on) % count })
+            .find(|at| seen.asked_last() != Some(*at) && refusal(*at).is_none())
+            .ok_or(why)?,
+    };
     let name = &seen.bin[to].name;
     Ok(planned(
         Change::StepBin { to, said: format!("Showing {name} behind the words.") },
-        Against::Shown(seen.bin.iter().map(|item| item.id).collect(), seen.live),
+        Against::Shown(seen.bin.iter().map(|item| item.id).collect(), seen.asked_last()),
         tf("control.plan.media.show", "Show {item} behind the words.", &[("item", name)]),
         json!({ "does": "show", "item": item_json(seen.bin, to) }),
     ))
@@ -1429,7 +1446,7 @@ fn video_plan(seen: &Seen, args: &[String]) -> Result<Planned, String> {
         } else {
             t("control.plan.media.ndi_unmute", "Let the NDI item's sound be heard.")
         };
-        let against = Against::Shown(seen.bin.iter().map(|item| item.id).collect(), seen.live);
+        let against = Against::Shown(seen.bin.iter().map(|item| item.id).collect(), seen.asked_last());
         let data = json!({ "does": "mute", "id": id, "muted": muted });
         return Ok(planned(Change::NdiMute { id, muted }, against, words.to_owned(), data));
     }
@@ -1616,12 +1633,24 @@ impl crate::App {
                 Ok(Reply::done(format!("Deleted the media playlist {name}.")))
             }
             Change::StopMediaPlaylist => {
-                self.stop_media_playlist();
+                self.stop_media_playlist_as_asked();
                 Ok(Reply::done("Stopped the media playlist."))
             }
             Change::StepBin { to, said } => {
+                // As `media show`: an NDI source asked for while NDI is being made ready is kept,
+                // and shown once it is; one that can't be shown any more is refused.
+                let state = self.running.as_ref().map(|running| &running.home_state);
+                let asked = state.zip(self.show.media().get(to));
+                if let Some(why) = asked.and_then(|(state, item)| state.media_refusal(item)) {
+                    return Err(why);
+                }
+                let kept = asked.is_some_and(|(state, item)| state.ndi.keeps_show_of(item));
                 self.apply(vec![sp_engine::Command::ShowMedia(to)]);
-                Ok(Reply::done(said))
+                Ok(if kept {
+                    Reply::with(crate::ndi_in::getting_ready_words(), json!({"ndi": "getting_ready"}))
+                } else {
+                    Reply::done(said)
+                })
             }
             Change::Look { at, fit, looping, said } => {
                 let changes = self.show.set_media_look(at, fit, looping);
@@ -1661,7 +1690,18 @@ impl crate::App {
                 self.with_state(|state| state.media_request = Some(MediaRequest::Delete(places.clone())));
                 self.handle_media_request();
                 let gone = files.iter().filter(|path| std::fs::symlink_metadata(path).is_err()).count();
+                let later = files.iter().filter(|path| self.deletes_later(path)).count();
                 let mut reply = Reply::done(match names.as_slice() {
+                    [one] if later > 0 => tf(
+                        "remote.media.deleted_file_later",
+                        "Deleted {name} from the media bin. Its file can\u{2019}t be deleted from this computer just now: SoftPresenter tries again for a minute.",
+                        &[("name", one)],
+                    ),
+                    many if later > 0 => format!(
+                        "Deleted {} items from the media bin: {}. Files of {later} of them, sent from a page, can\u{2019}t be deleted from this computer just now: SoftPresenter tries again for a minute.",
+                        many.len(),
+                        many.join(", ")
+                    ),
                     [one] if gone > 0 => tf(
                         "remote.media.deleted_file",
                         "Deleted {name} from the media bin, and its file from this computer.",
@@ -1784,6 +1824,17 @@ mod tests {
         typed.iter().map(|word| (*word).to_owned()).collect()
     }
 
+    /// Next goes on from a picture still being read, not from the one that still shows.
+    #[test]
+    fn next_goes_on_from_a_picture_still_being_read() {
+        let mut bench = Bench::new();
+        bench.live = Some(2);
+        let words = words(&["media", "next"]);
+        let said = |seen: Seen<'_>| plan_words(&seen, &words).expect("a media row on plan and apply").unwrap().words;
+        assert_eq!(said(bench.seen()), "Show Olive.png behind the words.");
+        assert_eq!(said(Seen { waited: Some(0), ..bench.seen() }), "Show Sky.png behind the words.");
+    }
+
     /// A window's state with an audio playlist of two tracks and one more playlist, a media
     /// playlist, and a bin of two pictures and an input tile.
     struct Bench {
@@ -1855,6 +1906,7 @@ mod tests {
                 themes: &[],
                 bin: &self.bin,
                 live: self.live,
+                waited: None,
                 playing: self.playing,
                 here: self.here.clone(),
                 videos: Videos {
@@ -1898,6 +1950,39 @@ mod tests {
                 other => panic!("not carried out on the bench: {other:?}"),
             }
         }
+    }
+
+    /// `media next` and `previous` pass over what can't be shown now, and are refused, as `media
+    /// show` is, when nothing else in the bin can be: never "Showing" a thing the screens don't.
+    #[test]
+    fn a_step_through_the_bin_passes_over_what_cannot_be_shown() {
+        let mut bench = Bench::new();
+        // (A picture in place of the bench's NDI source, which no file is read for.)
+        bench.bin[2] = MediaItem::new("Ivy.png".to_owned(), PathBuf::from("/pictures/Ivy.png"));
+        let item = |bench: &Bench, step: &str| {
+            bench.plan(&["media", step]).map(|planned| planned.data()["item"]["number"].as_u64())
+        };
+        bench.live = Some(0);
+        bench.state.files.no_picture(&bench.bin[1].path, crate::media::Unavailable::Missing);
+        assert_eq!(item(&bench, "next"), Ok(Some(3)), "past the second, which is missing");
+        bench.live = Some(2);
+        assert_eq!(item(&bench, "previous"), Ok(Some(1)));
+        // Only the one up can be shown: refused, in the words for the next one.
+        bench.live = Some(0);
+        bench.state.files.no_picture(&bench.bin[2].path, crate::media::Unavailable::Unreadable);
+        assert_eq!(item(&bench, "next"), Err(crate::media::Unavailable::Missing.refusal("Sky.png")));
+        assert_eq!(item(&bench, "previous"), Err(crate::media::Unavailable::Unreadable.refusal("Ivy.png")));
+        // Nothing up: the first that can be shown.
+        bench.live = None;
+        assert_eq!(item(&bench, "next"), Ok(Some(1)));
+        bench.state.files.has_picture(&bench.bin[1].path);
+        bench.state.files.no_picture(&bench.bin[0].path, crate::media::Unavailable::Missing);
+        assert_eq!(item(&bench, "next"), Ok(Some(2)));
+        // One item, up already: shown again, as before.
+        bench.bin.truncate(1);
+        bench.state.files = crate::file_facts::FileFacts::default();
+        bench.live = Some(0);
+        assert_eq!(item(&bench, "next"), Ok(Some(1)));
     }
 
     /// Each row's plan changes nothing and says what it would do; carried out, it changes just

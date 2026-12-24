@@ -75,6 +75,12 @@ pub fn sentence(path: &Path, error: &std::io::Error) -> String {
     tf("notices.open.failed", "{name} couldn't be opened: {error}", &[("name", &name), ("error", &error.to_string())])
 }
 
+/// The sentence for a file the app may not open, when the system's own words for it aren't at hand.
+pub fn not_permitted(name: &str) -> String {
+    let error = std::io::Error::from(std::io::ErrorKind::PermissionDenied).to_string();
+    tf("notices.open.failed", "{name} couldn't be opened: {error}", &[("name", name), ("error", &error)])
+}
+
 /// The sentence for a file in another program's folder that macOS wouldn't let the app open.
 pub fn in_another_apps_folder(name: &str) -> String {
     tf(
@@ -163,9 +169,7 @@ pub struct Sorted {
     /// Those to take in now, in the drop's order. One the drag named by another path that
     /// opens is here under that path.
     pub open: Vec<PathBuf>,
-    /// Those of `open` the system refused at first and let in once the drag had been read:
-    /// what each is has to be looked at again (it couldn't be read while it was held over
-    /// the window).
+    /// Those of `open` the system refused at first and let in once the drag had been read.
     pub let_in: Vec<PathBuf>,
     /// Those still refused, with the system's number, to ask for with the Open window.
     pub refused: Vec<(PathBuf, i32)>,

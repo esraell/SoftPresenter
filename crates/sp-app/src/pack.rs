@@ -310,12 +310,22 @@ impl Export {
         self.videos_left_out.append(&mut self.videos);
     }
 
-    /// Writes the pack to `to` (beside it first, then moved into place), and says what is in it.
+    /// Writes the pack to `to` (beside it first, flushed to the disk, then moved into place), and
+    /// says what is in it: once it says Saved, the stick can be taken out.
     pub fn write(&self, to: &Path) -> Result<String, String> {
+        crate::bringing::window_reads("a song pack written");
         let partial = to.with_extension(format!("{ENDING}.part"));
         let result = self.write_to(&partial);
-        match result.and_then(|()| std::fs::rename(&partial, to).map_err(|e| e.to_string())) {
-            Ok(()) => Ok(self.summary(to)),
+        let moved = result.and_then(|()| {
+            crate::whole_file::rename_into_place(&partial, to).map_err(|e| crate::notices::write_problem(&e))
+        });
+        match moved {
+            Ok(()) => {
+                if let Some(folder) = to.parent() {
+                    crate::whole_file::flush_folder(folder);
+                }
+                Ok(self.summary(to))
+            }
             Err(e) => {
                 let _ = std::fs::remove_file(&partial);
                 Err(tf("notices.pack.not_written", "The song pack could not be written: {error}", &[("error", &e)]))
@@ -366,7 +376,8 @@ impl Export {
                 std::io::copy(&mut from, &mut zip).map_err(|e| e.to_string())?;
             }
         }
-        zip.finish().map_err(|e| e.to_string())?.flush().map_err(|e| e.to_string())
+        let file = zip.finish().map_err(|e| e.to_string())?.into_inner().map_err(|e| e.to_string())?;
+        crate::whole_file::flush(&file).map_err(|e| crate::notices::write_problem(&e))
     }
 
     /// What the pack holds, in words.
@@ -497,6 +508,8 @@ pub(crate) fn shown(name: &str) -> String {
 
 /// A pack read and checked, its pictures and videos put in a folder of the app's own.
 pub struct Opened {
+    /// The pack's file, as it is called.
+    pub name: String,
     pub songs: Vec<Presentation>,
     pub themes: HashMap<Uuid, Theme>,
     /// Each picture and video by its name in the pack, and where it was put.
@@ -514,6 +527,17 @@ pub struct Opened {
     pub staging: PathBuf,
 }
 
+/// Whether a file starts as a pack written here does: a zip whose first entry is the manifest, or
+/// what is left of one (nothing at all, or the room made for a copy that was never filled in).
+fn starts_as_a_pack(file: &mut (impl Read + std::io::Seek)) -> bool {
+    let mut head = Vec::new();
+    let read = file.by_ref().take(43).read_to_end(&mut head).and_then(|_| file.rewind());
+    let name = b"manifest.json";
+    let magic = head.get(..4).unwrap_or(&head);
+    let zipped = b"PK\x03\x04".starts_with(magic) && head.get(30..).is_none_or(|have| name.starts_with(have));
+    read.is_ok() && (zipped || head.iter().all(|byte| *byte == 0))
+}
+
 /// Reads a pack into `staging` (a new folder of the app's), checking everything as the module's
 /// notes say. The error is a sentence for the operator.
 pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
@@ -526,7 +550,18 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
             &[("name", &name), ("error", &e.to_string())],
         )
     })?;
-    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|_| not_a_pack())?;
+    let mut from = std::io::BufReader::new(file);
+    // A pack's list of what it holds is at its end, so one that starts as a pack and has no list
+    // was cut short on its way here.
+    let cut_short = starts_as_a_pack(&mut from);
+    let not_whole = || {
+        tf(
+            "notices.pack.cut_short",
+            "{name} is not complete: only part of it was copied or downloaded. Copy it here again.",
+            &[("name", &name)],
+        )
+    };
+    let mut zip = zip::ZipArchive::new(from).map_err(|_| if cut_short { not_whole() } else { not_a_pack() })?;
     if zip.len() > MOST_ENTRIES {
         return Err(tf(
             "notices.pack.too_many_files",
@@ -588,6 +623,7 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
         media_playlists: Vec::new(),
         ignored,
         staging: staging.to_path_buf(),
+        name: name.clone(),
     };
     let mut written: u64 = 0;
     let mut words_read: u64 = 0;
@@ -760,17 +796,154 @@ pub fn three_way(result: rfd::MessageDialogResult, words: [&str; 3]) -> Option<u
 
 /// The pictures and videos brought into the library from a pack: what each name in the pack
 /// became, and how many files were copied in or found there already.
+///
+/// Files are put there by a thread, and what shows them is made on the window's: the thread goes
+/// through all that will show them first ([`Brought::ahead`]), noting where each file went, and the
+/// window's thread then goes the same way ([`Brought::settle`]) with no file looked at any more.
+/// What it comes to is kept; a file made for something that didn't come after all goes again.
 #[derive(Default)]
 pub struct Brought {
+    step: Going,
+    /// Where each file went, by where it was and the folder it went into.
+    placed: HashMap<(PathBuf, PathBuf), Placed>,
+    /// Whether each picture opens on this computer.
+    opens: HashMap<PathBuf, bool>,
     names: HashMap<String, Option<String>>,
     pub pictures: usize,
     pub videos: usize,
     pub already: usize,
-    /// How much more may be copied, in bytes, when there is a most (`bundle::place_file`): an
-    /// import's copies are made on the window's thread.
+    /// How much more may be copied, in bytes, when there is a most (`bundle::place_file`).
     pub copy_left: Option<u64>,
     /// Set when a file wasn't copied because the most had been reached.
     pub over_the_total: bool,
+}
+
+/// How far bringing files in is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Going {
+    /// In one go, on one thread: each file is kept as it is put.
+    #[default]
+    AtOnce,
+    /// The files are being put, before what shows them.
+    Ahead,
+    /// They have been: only what was noted counts.
+    Settled,
+}
+
+/// What became of a file to be put in the library.
+#[derive(Clone, Debug)]
+pub(crate) enum Placed {
+    /// The library had it.
+    There(PathBuf),
+    Made(std::sync::Arc<crate::images::Made>),
+    /// The most that may be copied had been reached.
+    OverTheTotal,
+    /// It couldn't be, or may not.
+    Not,
+}
+
+impl Brought {
+    /// For a thread, that puts the files before what shows them is made.
+    pub(crate) fn ahead() -> Brought {
+        Brought { step: Going::Ahead, ..Brought::default() }
+    }
+
+    /// The files are put: from now on, on the window's thread, only what was noted counts, and
+    /// what is asked for is kept.
+    pub(crate) fn settle(&mut self) {
+        self.step = Going::Settled;
+        self.names.clear();
+        (self.pictures, self.videos, self.already, self.over_the_total) = (0, 0, 0, false);
+    }
+
+    /// What was noted so far, to be settled, while this goes on with the files after them: a file
+    /// put already isn't put again.
+    pub(crate) fn hand_over(&mut self) -> Brought {
+        let mut now = Brought { placed: self.placed.clone(), opens: self.opens.clone(), ..Brought::ahead() };
+        now.settle();
+        now
+    }
+
+    /// What became of a file that was put in `dir` already; `None` when it is still to be put.
+    pub(crate) fn placed(&mut self, from: &Path, dir: &Path) -> Option<Option<PathBuf>> {
+        let settled = self.step == Going::Settled;
+        match self.placed.get(&(from.to_owned(), dir.to_owned())) {
+            Some(Placed::There(path)) => {
+                self.already += usize::from(settled);
+                Some(Some(path.clone()))
+            }
+            Some(Placed::Made(made)) => {
+                if settled && made.keep() {
+                    let count = if crate::media::is_video(made.path()) { &mut self.videos } else { &mut self.pictures };
+                    *count += 1;
+                }
+                Some(Some(made.path().to_owned()))
+            }
+            Some(Placed::OverTheTotal) => {
+                self.over_the_total = true;
+                Some(None)
+            }
+            Some(Placed::Not) => Some(None),
+            None => settled.then(|| {
+                crate::applog::problem("import", &format!("{} wasn't put in the library ahead", from.display()));
+                None
+            }),
+        }
+    }
+
+    /// Notes what became of a file; gives where it is.
+    pub(crate) fn note(&mut self, from: &Path, dir: &Path, placed: Placed) -> Option<PathBuf> {
+        let at = match &placed {
+            Placed::There(path) => Some(path.clone()),
+            Placed::Made(made) => {
+                if self.step == Going::AtOnce {
+                    made.keep();
+                }
+                Some(made.path().to_owned())
+            }
+            Placed::OverTheTotal | Placed::Not => None,
+        };
+        // (In one go nothing is noted: a file put again is found there by its contents.)
+        if self.step != Going::AtOnce {
+            self.placed.insert((from.to_owned(), dir.to_owned()), placed);
+        }
+        at
+    }
+
+    /// The file with the same contents that was put in `dir` for this already, which nobody else
+    /// finds there until it is kept ([`same_file_in`]).
+    pub(crate) fn same_of_ours(&self, from: &Path, dir: &Path) -> Option<Placed> {
+        let size = |file: &Path| std::fs::metadata(file).ok().map(|meta| meta.len());
+        let ours = self.placed.iter().find(|((_, into), placed)| match placed {
+            Placed::Made(made) => into == dir && size(made.path()) == size(from) && same_contents(made.path(), from),
+            _ => false,
+        });
+        ours.map(|(_, placed)| placed.clone())
+    }
+
+    /// Where a file to be put is now, if it was moved into another folder of the library already.
+    fn moved(&self, from: &Path) -> Option<PathBuf> {
+        self.placed.iter().find_map(|((was, _), placed)| match placed {
+            Placed::Made(made) if was == from => Some(made.path().to_owned()),
+            _ => None,
+        })
+    }
+
+    /// A file turned out not to be one that can be shown; `made` now, it goes again.
+    pub(crate) fn take_back(&mut self, from: &Path, dir: &Path, made: Option<&Path>) {
+        self.placed.insert((from.to_owned(), dir.to_owned()), Placed::Not);
+        if let Some(made) = made {
+            let _ = std::fs::remove_file(made);
+        }
+    }
+
+    /// Whether a picture put in the library opens on this computer.
+    pub(crate) fn picture_opens(&mut self, path: &Path) -> bool {
+        match self.step {
+            Going::Settled => self.opens.get(path).copied().unwrap_or(false),
+            _ => *self.opens.entry(path.to_owned()).or_insert_with(|| crate::media::picture_opens_here(path)),
+        }
+    }
 }
 
 /// Where a song or theme from a pack points at a picture or video: only at one the pack itself
@@ -802,37 +975,61 @@ pub fn bring_file(file: &str, opened: &Opened, library: &Path, brought: &mut Bro
 /// Puts a picture or video from the pack in `dir`: the file there with the same contents if
 /// there is one, else a copy under a new name. Returns its name there.
 pub(crate) fn place(from: &Path, label: &str, dir: &Path, brought: &mut Brought, video: bool) -> Option<String> {
+    let named = |path: PathBuf| path.file_name().map(|name| name.to_string_lossy().into_owned());
+    if let Some(done) = brought.placed(from, dir) {
+        return done.and_then(named);
+    }
+    crate::bringing::window_reads("a song pack's file put in the library");
+    let placed = place_now(from, label, dir, brought, video);
+    brought.note(from, dir, placed).and_then(named)
+}
+
+fn place_now(from: &Path, label: &str, dir: &Path, brought: &mut Brought, video: bool) -> Placed {
+    let moved = brought.moved(from).filter(|_| !from.exists());
+    let from = moved.as_deref().unwrap_or(from);
+    if let Some(ours) = brought.same_of_ours(from, dir) {
+        return ours;
+    }
     if let Some(same) = same_file_in(dir, from) {
         brought.already += 1;
-        return Some(same);
+        return Placed::There(dir.join(same));
     }
     // The ending is the pack's name's (checked to be a picture's or a video's when it was read).
     let ending =
         Path::new(label).extension().map_or_else(String::new, |e| format!(".{}", e.to_string_lossy().to_lowercase()));
-    let name = format!("{}{ending}", Uuid::new_v4());
-    let to = dir.join(&name);
-    std::fs::create_dir_all(dir)
-        .and_then(|()| std::fs::rename(from, &to).or_else(|_| std::fs::copy(from, &to).map(|_| ())))
-        .ok()?;
+    let made = crate::images::Made::new(dir.join(format!("{}{ending}", Uuid::new_v4())));
+    let to = made.path();
+    let copied = || std::fs::copy(from, to).map(|_| ());
+    let put = std::fs::create_dir_all(dir)
+        .and_then(|()| if moved.is_some() { copied() } else { std::fs::rename(from, to).or_else(|_| copied()) });
+    if put.is_err() {
+        return Placed::Not;
+    }
     if video {
         brought.videos += 1;
     } else {
         brought.pictures += 1;
     }
-    Some(name)
+    Placed::Made(made)
 }
 
-/// The name of a file directly in `dir` with the same contents as `file`, if there is one.
+/// The name of a file directly in `dir` with the same contents as `file`, if there is one. (Not
+/// a copy that nothing shows yet, which may be deleted again.)
+#[track_caller]
 pub(crate) fn same_file_in(dir: &Path, file: &Path) -> Option<String> {
+    crate::bringing::window_reads("a file looked for in the library by its contents");
     let size = std::fs::metadata(file).ok()?.len();
     std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
         let meta = entry.metadata().ok()?;
-        (meta.is_file() && meta.len() == size && same_contents(&entry.path(), file))
-            .then(|| entry.file_name().to_string_lossy().into_owned())
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let kept = meta.is_file() && meta.len() == size && !crate::images::is_not_kept_yet(&entry.path());
+        (kept && same_contents(&entry.path(), file)).then_some(name)
     })
 }
 
+#[track_caller]
 pub(crate) fn same_contents(a: &Path, b: &Path) -> bool {
+    crate::bringing::window_reads("two files compared");
     let (Ok(a), Ok(b)) = (std::fs::File::open(a), std::fs::File::open(b)) else { return false };
     let (mut a, mut b) = (std::io::BufReader::new(a), std::io::BufReader::new(b));
     let (mut left, mut right) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
@@ -924,6 +1121,42 @@ pub enum Same {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Files are put in the library ahead of what shows them: what something comes to show is kept,
+    /// two that are the same are one, and the rest goes again.
+    #[test]
+    fn what_is_put_ahead_stays_only_once_something_shows_it() {
+        let dir = std::env::temp_dir().join(format!("sp-pack-ahead-{}", Uuid::new_v4()));
+        let media = dir.join("Media");
+        std::fs::create_dir_all(&media).unwrap();
+        let file = |name: &str, holds: &str| {
+            std::fs::write(dir.join(name), holds).unwrap();
+            dir.join(name)
+        };
+        let (sky, same, sea) = (file("Sky.png", "sky"), file("Again.png", "sky"), file("Sea.png", "sea"));
+        let copy = |from: &Path, brought: &mut Brought| {
+            let name = from.file_name().unwrap().to_string_lossy().into_owned();
+            crate::bundle::place_file(from, &name, false, &media, brought, crate::bundle::Placing::Copy)
+        };
+        let mut brought = Brought::ahead();
+        for from in [&sky, &same, &sea] {
+            copy(from, &mut brought).unwrap();
+        }
+        assert_eq!(std::fs::read_dir(&media).unwrap().count(), 2);
+        assert!(same_file_in(&media, &sky).is_none(), "nobody else takes one that may go again");
+        let mut settled = brought.hand_over();
+        drop(brought);
+        // The sources needn't be there any more.
+        std::fs::remove_file(&sky).unwrap();
+        let first = copy(&sky, &mut settled);
+        assert_eq!(first, Some(media.join("Sky.png")));
+        assert_eq!(copy(&same, &mut settled), first);
+        assert_eq!((settled.pictures, copy(&dir.join("Never.png"), &mut settled)), (1, None));
+        drop(settled);
+        assert_eq!(std::fs::read_dir(&media).unwrap().count(), 1, "the sea was never shown");
+        assert!(same_file_in(&media, &same).is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn packs_omit_voxlive_displays_from_songs_and_themes() {
@@ -1052,6 +1285,7 @@ mod tests {
         std::fs::write(staging.join("p"), [1u8]).unwrap();
         std::fs::write(staging.join("v"), [2u8]).unwrap();
         let opened = Opened {
+            name: "Test.sppack".to_owned(),
             songs: Vec::new(),
             themes: HashMap::new(),
             pictures: HashMap::from([("a.png".to_owned(), staging.join("p"))]),
@@ -1061,6 +1295,7 @@ mod tests {
             media_playlists: Vec::new(),
             ignored: Vec::new(),
             staging: staging.clone(),
+            name: String::new(),
         };
         let mut brought = Brought::default();
         let picture = bring_file("a.png", &opened, &library, &mut brought).unwrap();
@@ -1095,6 +1330,7 @@ mod tests {
         std::fs::create_dir_all(&staging).unwrap();
         std::fs::write(staging.join("p"), &picture).unwrap();
         let opened = Opened {
+            name: "Test.sppack".to_owned(),
             songs: Vec::new(),
             themes: HashMap::new(),
             pictures: HashMap::from([("x.png".to_owned(), staging.join("p"))]),
@@ -1184,6 +1420,47 @@ mod tests {
                 && dir.join("library").join("Media").join(&files[1][MEDIA_PREFIX.len()..]).is_file()
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pack_copied_in_part_is_told_as_that_and_another_file_as_no_pack() {
+        use crate::i18n::{Language, with_language};
+        let folder = crate::whole_file::tests::TestDir::new("pack-cut");
+        let dir = &folder.0;
+        let export = Export {
+            songs: vec![sp_model::parse_song_text("River Song", "Light rises\n\nEvening falls\n")],
+            themes: Vec::new(),
+            pictures: Vec::new(),
+            videos: Vec::new(),
+            videos_left_out: Vec::new(),
+            voxlive_left_out: 0,
+            playlist: None,
+            media_items: Vec::new(),
+            media_playlists: Vec::new(),
+            missing: 0,
+        };
+        let pack = dir.join("Sunday.sppack");
+        export.write(&pack).unwrap();
+        assert!(!dir.join("Sunday.sppack.part").exists());
+        let whole = std::fs::read(&pack).unwrap();
+        let said = |bytes: &[u8]| {
+            let file = dir.join("Copied.sppack");
+            std::fs::write(&file, bytes).unwrap();
+            with_language(Language::English, || open(&file, &dir.join("staging"))).map(|_| ()).unwrap_err()
+        };
+        let part = "Copied.sppack is not complete: only part of it was copied or downloaded. Copy it here again.";
+        for end in [0, 3, 20, 35, 200, whole.len() / 2, whole.len() - 30] {
+            assert_eq!(said(&whole[..end]), part, "the first {end} bytes");
+        }
+        // The room for it made, and only its start filled in, or nothing.
+        let mut half = whole.clone();
+        half[whole.len() / 2..].fill(0);
+        assert_eq!(said(&half), part);
+        assert_eq!(said(&vec![0; whole.len()]), part);
+        let none = "Copied.sppack isn't a SoftPresenter song pack.";
+        assert_eq!(said(b"a letter somebody named so"), none);
+        assert_eq!(said(b"PK\x03\x04 and then the start of another zip altogether"), none);
+        assert!(open(&pack, &dir.join("staging")).is_ok());
     }
 
     #[test]

@@ -234,6 +234,7 @@ function remoteApply(all, changed = []) {
   if (has('bin')) {
     REMOTE.mediaById = !!(P.bin || {}).by_id;
     DOC.media = ((P.bin || {}).items || []).filter(b => okId(b.id)).map(b => ({ id: b.id, num: b.number, name: b.name, bg: '#151515', poster: b.poster || null, video: b.kind === 'video', length: 0, loop: !!b.loop, scaling: b.fit === 'fit' ? 'Scale to Fit' : 'Scale to Fill',
+      refused: typeof b.refused === 'string' ? b.refused : '',      /* why it can't be shown now, in the app's words */
       sent: b.sent === true,      /* sent from a page: its file goes with it when it is deleted (16 December) */
       ...(b.input && okId(b.input.id) ? { input: b.input.id, inputName: String(b.input.name || b.name || ''), inputFrom: String(b.input.computer || ''), bg: NDI_BG[0] } : {}) }));      /* a video input: the app's page id for its source (16 December) */
     DOC.mediaPlaylists = ((P.bin || {}).playlists || []).filter(p => okId(p.id)).map(p => ({ id: p.id, name: p.name, items: (Array.isArray(p.items) ? p.items : []).map(x => x && typeof x === 'object' ? x.id : x).filter(okId), follow: null }));      // the app sends each playlist's items (15 December)

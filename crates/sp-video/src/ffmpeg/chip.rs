@@ -108,6 +108,10 @@ pub(super) struct ChipRun {
     pub(super) heard_after: Option<Duration>,
     pub(super) sound_drives: bool,
     pub(super) from: f64,
+    /// It begins later than the video's start (its start point).
+    pub(super) later: bool,
+    /// How long after its beginning the video's pictures end, where the file says.
+    pub(super) left: Option<f64>,
     /// The file's own time of its start (ffprobe's `start_time`).
     pub(super) start: f64,
     pub(super) limit: Option<f64>,
@@ -135,6 +139,7 @@ pub(super) fn spawn(out: ChildStdout, then: Option<ChildStdout>, run: ChipRun, t
     // The access units, as FFmpeg gives them; ends at FFmpeg's end (or its pipe closed).
     threads.push(std::thread::spawn(move || {
         let mut flv = Units::new(out, own);
+        flv.near(origin.saturating_add(from));
         // The latest picture's time so far, and what is added to a unit's time.
         let (mut latest, mut added) = (None::<i64>, 0);
         let mut starts = Starts::default();
@@ -155,6 +160,7 @@ pub(super) fn spawn(out: ChildStdout, then: Option<ChildStdout>, run: ChipRun, t
                     let Some(then) = then.take() else { return };
                     added = joined_times(latest, origin, from, apart);
                     flv = Units::new(then, own);
+                    flv.near(origin);
                     starts.joins();
                 }
                 Ok(None) => return,
@@ -180,6 +186,14 @@ impl<R: std::io::Read> Units<R> {
         match own {
             Own::H264 => Units::Flv(Flv::new(from)),
             Own::Hevc => Units::Ts(Ts::new(from, hevc::is_key)),
+        }
+    }
+
+    /// Says about when the first unit is shown, in milliseconds.
+    fn near(&mut self, millis: i64) {
+        match self {
+            Units::Flv(flv) => flv.near(millis),
+            Units::Ts(ts) => ts.near(millis),
         }
     }
 
@@ -310,6 +324,8 @@ struct Pictures {
 enum End {
     /// The stream ended: after `shown` pictures.
     Stream(u64),
+    /// The stream ended, and every picture of it was before the place asked for.
+    Past,
     /// The decoder couldn't go on, after `shown` pictures.
     Failed(u64, String),
     /// The decoder had no place for the video.
@@ -323,7 +339,7 @@ impl Pictures {
         let end = self.pictures(&units, &mut decoder);
         // The decoder is left for the video's next run (a seek, or its going round), unless
         // it failed or the pictures changed their layout on the way (`pictures`).
-        if matches!(end, End::Stream(_) | End::Stopped)
+        if matches!(end, End::Stream(_) | End::Past | End::Stopped)
             && let Ok(mut kept) = self.run.kept.lock()
         {
             *kept = decoder.take();
@@ -331,12 +347,28 @@ impl Pictures {
         drop(decoder);
         // The reader stops at its next unit, and FFmpeg once its pipe is closed.
         drop(units);
-        let ChipRun { hardware_failed, refused, stop, ended, ran_out, clock, limit, looping, own, .. } = self.run;
+        let ChipRun { hardware_failed, refused, stop, ended, ran_out, clock, limit, looping, own, later, left, .. } =
+            self.run;
+        let begun_past = matches!(end, End::Past);
         if stop.load(Ordering::Relaxed) {
             return;
         }
         let shown = match end {
             End::Stopped => return,
+            // Begun past its last picture, or in it, it is at its end, as if it had played there:
+            // what is left of its sound, and its time, go on.
+            End::Past if later && !looping => {
+                self.run.picture_out.store(true, Ordering::Release);
+                if !self.run.sound_drives {
+                    clock.start();
+                }
+                1
+            }
+            End::Past if later => {
+                ran_out.store(true, Ordering::Relaxed);
+                return;
+            }
+            End::Past => 0,
             End::Stream(shown) => shown,
             End::Refused(why) => {
                 if tracing() {
@@ -359,21 +391,27 @@ impl Pictures {
             }
         };
         if shown == 0 {
-            // Not one picture to show (FFmpeg stopped at once, or the place asked for is past
-            // the last): FFmpeg's own decoder is asked, and says what's wrong, if anything is.
+            // Not one picture to show (FFmpeg stopped at once): FFmpeg's own decoder is asked, and
+            // says what's wrong, if anything is.
             hardware_failed.store(true, Ordering::Relaxed);
             return;
         }
-        if let Some(limit) = limit {
-            // The clock (and the sound) can still have part of the last picture left.
-            while !stop.load(Ordering::Relaxed) && clock.elapsed().is_none_or(|elapsed| elapsed < limit) {
-                let ms = if clock.paused() { 30 } else { 2 };
-                std::thread::sleep(Duration::from_millis(ms));
-            }
+        // The clock (and the sound) can still have part of the last picture left. And a video
+        // paused on its last picture, or moved there paused, has ended only once it plays on.
+        let limit = if begun_past { left } else { limit };
+        while !stop.load(Ordering::Relaxed)
+            && (clock.paused() || limit.is_some_and(|limit| clock.elapsed().is_none_or(|elapsed| elapsed < limit)))
+        {
+            let ms = if clock.paused() { 30 } else { 2 };
+            std::thread::sleep(Duration::from_millis(ms));
+        }
+        // (Stopped to start it elsewhere or decoded otherwise: that is no end of the video.)
+        if stop.load(Ordering::Relaxed) {
+            return;
         }
         if !looping {
             ended.store(true, Ordering::Relaxed);
-        } else if !stop.load(Ordering::Relaxed) {
+        } else {
             ran_out.store(true, Ordering::Relaxed);
         }
     }
@@ -414,7 +452,7 @@ impl Pictures {
         let decoder = holder.insert(opened);
         let mut changed = false;
         let end = self.decode(units, decoder, &mut changed);
-        if changed || !matches!(end, End::Stream(_) | End::Stopped) {
+        if changed || !matches!(end, End::Stream(_) | End::Past | End::Stopped) {
             *holder = None;
         }
         end
@@ -432,6 +470,8 @@ impl Pictures {
         let half = 0.5 / run.fps.max(1.0);
         let mut shown: u64 = 0;
         let mut decoded = false;
+        // The time of the last picture the decoder gave, in milliseconds.
+        let mut last = None;
         let mut second = Second::default();
         let feed = run.slot.lock().map_or(0, |slot| slot.feed);
         loop {
@@ -465,7 +505,18 @@ impl Pictures {
                     }
                     continue;
                 }
-                Ok(None) if decoder.ended() => return End::Stream(shown),
+                // It ended by itself, with the stream still going on: whatever it took last, the
+                // video isn't over.
+                Ok(None) if decoder.ended() && !feeder.finished => {
+                    return End::Failed(shown, "it ended before the video did".to_owned());
+                }
+                Ok(None) if decoder.ended() => {
+                    return match feeder.stopped_short(last) {
+                        Some(why) => End::Failed(shown, why),
+                        None if shown == 0 && last.is_some() => End::Past,
+                        None => End::Stream(shown),
+                    };
+                }
                 Ok(None) if !decoded && feeder.first_fed.is_some_and(|fed| fed.elapsed() > FIRST_PICTURE_WITHIN) => {
                     return End::Failed(shown, format!("no picture came in {} s", FIRST_PICTURE_WITHIN.as_secs()));
                 }
@@ -480,6 +531,7 @@ impl Pictures {
                 Err(e) => return End::Failed(shown, e.to_string()),
             };
             decoded = true;
+            last = Some(picture.micros / 1000);
             second.came += 1;
             // Its place in the video, and how long after the run's start it is due.
             let place = picture.micros as f64 / 1e6 - OFFSET - run.start;
@@ -638,6 +690,8 @@ struct Feeder {
     changes: bool,
     /// Which units the decoder is not given, while its pictures come after their times.
     keeps_up: KeepsUp,
+    /// The latest time of the units the decoder took, in milliseconds.
+    latest_fed: Option<i64>,
 }
 
 /// Pictures this far behind their times, in a stream with no unit that can be left out by
@@ -817,7 +871,17 @@ impl Feeder {
             sequence: None,
             changes: false,
             keeps_up: KeepsUp::default(),
+            latest_fed: None,
         }
+    }
+
+    /// Why a decoder that has ended, its last picture of the time `last`, stopped in the middle
+    /// of what it was given: its pictures end a second or more before the units it took do.
+    /// `None` where they end together, as for a file cut short, which has only ended.
+    fn stopped_short(&self, last: Option<i64>) -> Option<String> {
+        let (last, fed) = (last? as f64 / 1000.0, self.latest_fed? as f64 / 1000.0);
+        super::stopped_in_the_middle(last, Some(fed))
+            .then(|| format!("it gave no pictures of the last {:.1} s it was handed", fed - last))
     }
 
     /// How the run ends after `feed` failed, saying `why`.
@@ -899,6 +963,7 @@ impl Feeder {
             match decoder.feed(&unit.bytes, unit.millis * 1000) {
                 Ok(true) => {
                     self.first_fed.get_or_insert_with(Instant::now);
+                    self.latest_fed = self.latest_fed.max(Some(unit.millis));
                 }
                 Ok(false) => {
                     self.pending = Some(unit);
@@ -1161,6 +1226,47 @@ mod tests {
         let added = joined_times(Some(origin + 19_983), origin, 13_000, 17);
         assert_eq!(origin + added, origin + 20_000);
         assert_eq!(joined_times(None, origin, 13_000, 17), 13_000, "after no picture: from the place asked for");
+    }
+
+    /// FFmpeg itself, asked as a run asks it but with the times 14 s before each container's
+    /// clock starts again (as a background that has gone round for a day, or for weeks): the
+    /// 30 s video's pictures come one after another, none back at 0.
+    #[test]
+    fn ffmpegs_times_go_on_past_the_end_of_each_containers_clock() {
+        let Some(ffmpeg) = super::super::tool("ffmpeg") else {
+            crate::skipped("FFmpeg isn't on this computer: its times past a container's clock weren't read");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("softpresenter-long-times-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (own, codec, offset) in [(Own::Hevc, "libx265", 95_430), (Own::H264, "libx264", 2_147_470)] {
+            let clip = dir.join(format!("{codec}.mp4"));
+            let made = Command::new(&ffmpeg)
+                .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=30"])
+                .args(["-c:v", codec, "-preset", "ultrafast", "-bf", "2", "-pix_fmt", "yuv420p"])
+                .arg(&clip)
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success());
+            if !made {
+                crate::skipped(&format!("this FFmpeg has no {codec}: its times past the clock weren't read"));
+                continue;
+            }
+            let asked = command(&ffmpeg, &clip, 0.0, false, None, own);
+            let mut args: Vec<std::ffi::OsString> = asked.get_args().map(Into::into).collect();
+            let at = args.iter().position(|arg| arg == "-output_ts_offset").expect("an offset");
+            args[at + 1] = offset.to_string().into();
+            let said = Command::new(&ffmpeg).args(&args).stdin(Stdio::null()).output().expect("FFmpeg runs");
+            assert!(said.status.success(), "{}", String::from_utf8_lossy(&said.stderr));
+            let mut units = Units::new(&said.stdout[..], own);
+            let mut millis: Vec<i64> =
+                std::iter::from_fn(|| units.next_unit().expect("read")).map(|unit| unit.millis).collect();
+            millis.sort_unstable();
+            assert_eq!(millis.len(), 900, "{codec}");
+            assert_eq!(millis[0], offset * 1000, "{codec}");
+            assert!(millis.windows(2).all(|two| (32..=35).contains(&(two[1] - two[0]))), "{codec}: {millis:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

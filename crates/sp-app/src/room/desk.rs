@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use super::link::{Address, Attaching, typed_check};
+use super::link::{Address, Attaching, Taking, typed_check};
 use crate::commands::codes::Code;
 use crate::control::Reply;
 use crate::i18n::{t, tf};
@@ -58,7 +58,7 @@ impl crate::App {
             ["take", which @ ..] if !which.is_empty() => {
                 let which = which.join(" ");
                 match self.rooms.take(&which) {
-                    Ok(Some(room)) => {
+                    Ok((room, Taking::Again)) => {
                         crate::applog::event("room", &format!("Took control of the room at {} again.", room.address));
                         self.room_tee_on();
                         Reply::with(
@@ -70,11 +70,20 @@ impl crate::App {
                             json!({ "name": room.name, "address": room.address, "let_go": false }),
                         )
                     }
-                    Ok(None) => Reply::failed(tf(
+                    Ok((_, Taking::Connected)) => Reply::failed(tf(
                         "room.take.already",
-                        "This computer is in control of {which} already, while it is connected.",
+                        "This computer is in control of {which} already.",
                         &[("which", &which)],
                     )),
+                    // Not in control yet, and nothing to start: said with why.
+                    Ok((room, Taking::Trying(problem))) => Reply::failed(
+                        tf(
+                            "room.take.trying",
+                            "{name} isn't connected: this computer keeps trying, and takes control as soon as it is. {problem}",
+                            &[("name", &room.name), ("problem", problem.as_deref().unwrap_or(""))],
+                        )
+                        .trim_end(),
+                    ),
                     Err(problem) => Reply::failed(problem),
                 }
             }

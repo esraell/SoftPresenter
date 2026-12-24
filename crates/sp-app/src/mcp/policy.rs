@@ -768,6 +768,15 @@ mod tests {
         }
         assert!(tools_shapes > 20, "the tools' own shapes were looked at too: {tools_shapes}");
         assert!(refused_tools_shapes.is_empty(), "no tool sends these any more: {refused_tools_shapes:#?}");
+        // A room detached takes somebody at the box to attach again; one let go is taken back from
+        // here.
+        assert_eq!(
+            decide_full(&words(&["room", "detach", "Hall"])),
+            Err((crate::commands::codes::Code::RefusedHere, NOT_UNDOABLE.to_owned()))
+        );
+        for line in [&["room", "release", "Hall"][..], &["room", "take", "Hall"]] {
+            assert!(decide_full(&words(line)).is_ok(), "{line:?}");
+        }
         // With `--yes` or without, and whatever the case of the words: the same question.
         for line in [&["song", "delete", "River", "--yes"][..], &["Song", "Delete", "River"]] {
             assert!(decide_full(&words(line)).is_ok(), "{line:?}");

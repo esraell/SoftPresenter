@@ -186,7 +186,8 @@ impl Shared {
 
     /// Said by the sound card's thread when a stream it plays had too few frames for a block.
     pub fn ran_dry(&self) {
-        if self.start_level > 0 && !self.dry.swap(true, Ordering::Relaxed) {
+        // Sound that was missed is let go at once, which empties it: no packet came late.
+        if self.start_level > 0 && !self.dry.swap(true, Ordering::Relaxed) && !sp_video::sound::unheard() {
             self.dry_runs.fetch_add(1, Ordering::Relaxed);
         }
     }

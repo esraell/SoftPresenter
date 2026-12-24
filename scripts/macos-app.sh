@@ -122,6 +122,10 @@ if scripts/build-ffmpeg.sh >/dev/null; then
     cp target/ffmpeg/bin/ffmpeg target/ffmpeg/bin/ffprobe "$app/Contents/MacOS/"
     mkdir -p "$app/Contents/Resources/FFmpeg"
     cp target/ffmpeg/COPYING.LGPLv2.1 target/ffmpeg/LICENSE.md target/ffmpeg/SOURCE.txt "$app/Contents/Resources/FFmpeg/"
+elif [ -n "${SOFTPRESENTER_RELEASE_VERSION:-}" ]; then
+    # A release without it would leave those videos black on nearly every Mac.
+    echo "error: FFmpeg couldn't be built (scripts/build-ffmpeg.sh, above), and a release carries it" >&2
+    exit 1
 else
     echo "note: FFmpeg isn't in this build (scripts/build-ffmpeg.sh failed); MP4 and MOV still play"
 fi

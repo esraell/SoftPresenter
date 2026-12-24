@@ -252,7 +252,7 @@ pub(crate) fn computer_name() -> Option<String> {
 }
 
 /// The name devices see when none was written: "SoftPresenter — Front Mac".
-fn default_name() -> &'static str {
+pub(crate) fn default_name() -> &'static str {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| match computer_name() {
         Some(computer) => clean_name(&format!("SoftPresenter \u{2014} {computer}")),

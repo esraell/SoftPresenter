@@ -6,11 +6,13 @@
 //! so one Undo takes it all away (and one Redo puts it back with the same ids).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use sp_model::{ImageFit, MediaItem, Uuid};
 
 use crate::backgrounds;
 use crate::i18n::{t, tf};
+use crate::images::Made;
 use crate::media::Playlist;
 
 /// The name of the media playlist that gathers them, until a church renames it.
@@ -69,64 +71,63 @@ pub struct Added {
     pub shown_before: Option<Uuid>,
 }
 
-/// Adds the missing sample backgrounds: copies each into `media` (the library's Media folder),
-/// lists the items to put in the bin, puts them in the sample playlist (made here if it isn't
-/// there) and shows that playlist. `again` is an earlier add being redone: its ids are kept. On
-/// an error nothing is left changed.
-pub fn add(
-    media: &Path,
-    bin: &[MediaItem],
-    playlists: &mut Vec<Playlist>,
-    shown: &mut Option<Uuid>,
-    again: Option<&Added>,
-) -> Result<Added, String> {
-    add_unless(media, bin, playlists, shown, again, &cannot_play)
+/// The samples an add brings, or why there are none: all but those `skip` names (the video, where
+/// FFmpeg isn't).
+fn to_add(bin: &[MediaItem], skip: &dyn Fn(&str) -> bool) -> Result<Vec<&'static str>, String> {
+    let wanted = missing_unless(bin, skip);
+    if !wanted.is_empty() {
+        return Ok(wanted);
+    }
+    let video = needing_ffmpeg(bin);
+    Err(if video.is_empty() {
+        t("media.samples.all_in", "The sample backgrounds are all in the media bin already.").to_owned()
+    } else {
+        tf(
+            "media.samples.need_ffmpeg",
+            "The sample pictures are in the media bin already. {videos} needs FFmpeg, which isn't on this computer. {advice}",
+            &[("videos", &video.join(", ")), ("advice", &crate::media::ffmpeg_advice())],
+        )
+    })
 }
 
-/// As [`add`], leaving out the samples `skip` names (the video, where FFmpeg isn't).
-fn add_unless(
-    media: &Path,
-    bin: &[MediaItem],
-    playlists: &mut Vec<Playlist>,
-    shown: &mut Option<Uuid>,
-    again: Option<&Added>,
-    skip: &dyn Fn(&str) -> bool,
-) -> Result<Added, String> {
-    let wanted = missing_unless(bin, skip);
-    if wanted.is_empty() {
-        let video = needing_ffmpeg(bin);
-        return Err(if video.is_empty() {
-            t("media.samples.all_in", "The sample backgrounds are all in the media bin already.").to_owned()
-        } else {
-            tf(
-                "media.samples.need_ffmpeg",
-                "The sample pictures are in the media bin already. {videos} needs FFmpeg, which isn't on this computer. {advice}",
-                &[("videos", &video.join(", ")), ("advice", &crate::media::ffmpeg_advice())],
-            )
-        });
-    }
+/// A sample in the library's Media folder: where, and the copy made of it now, which goes again
+/// unless it is kept.
+#[derive(Debug)]
+struct Placed {
+    name: &'static str,
+    path: PathBuf,
+    made: Option<Arc<Made>>,
+}
+
+/// Copies samples into `media` (the library's Media folder), on a thread; `in_bin` are the files
+/// the bin has. When one can't be, none stays.
+fn copy(media: &Path, wanted: &[&'static str], in_bin: &[PathBuf]) -> Result<Vec<Placed>, String> {
     std::fs::create_dir_all(media).map_err(|e| {
         tf("media.samples.no_folder", "Could not make the Media folder: {error}", &[("error", &e.to_string())])
     })?;
-    let in_bin = |path: &Path| bin.iter().any(|item| item.path == path);
+    let find = |name: &str| {
+        backgrounds::find(name).ok_or_else(|| {
+            t("media.samples.missing", "The sample backgrounds didn't come with this copy of SoftPresenter.").to_owned()
+        })
+    };
+    wanted.iter().map(|&name| place(&find(name)?, media, name, in_bin)).collect()
+}
+
+/// Adds the samples copied that the bin still hasn't got: keeps their files, lists the items to put
+/// in the bin, puts them in the sample playlist (made here if it isn't there) and shows that
+/// playlist. `again` is an earlier add being redone: its ids are kept.
+fn add(
+    placed: Vec<Placed>,
+    bin: &[MediaItem],
+    playlists: &mut Vec<Playlist>,
+    shown: &mut Option<Uuid>,
+    again: Option<&Added>,
+) -> Added {
     let (mut items, mut copied) = (Vec::new(), Vec::new());
-    for name in wanted {
-        let placed = backgrounds::find(name)
-            .ok_or_else(|| {
-                t("media.samples.missing", "The sample backgrounds didn't come with this copy of SoftPresenter.")
-                    .to_owned()
-            })
-            .and_then(|from| place(&from, media, name, &in_bin));
-        let (path, fresh) = match placed {
-            Ok(placed) => placed,
-            Err(problem) => {
-                for file in &copied {
-                    let _ = std::fs::remove_file(file);
-                }
-                return Err(problem);
-            }
-        };
-        if fresh {
+    let wanted = not_in_bin(bin);
+    for Placed { name, path, made } in placed.into_iter().filter(|placed| wanted.contains(&placed.name)) {
+        if let Some(made) = made {
+            made.keep();
             copied.push(path.clone());
         }
         let id = again.and_then(|before| before.items.iter().find(|item| item.sample.as_deref() == Some(name)));
@@ -166,7 +167,7 @@ fn add_unless(
     }
     let added = Added { items, copied, playlist: playlist.id, made, joined, shown_before: *shown };
     *shown = Some(added.playlist);
-    Ok(added)
+    added
 }
 
 impl Added {
@@ -201,8 +202,8 @@ fn unused_name(playlists: &[Playlist]) -> String {
 
 /// Puts a sample in `media` under its own name; "Olive 2.jpg" when a different file has that
 /// name, or the bin has the file. A copy left by an earlier add is used as it is, never written
-/// over. Returns where it is, and whether it was copied now.
-fn place(from: &Path, media: &Path, name: &str, in_bin: &dyn Fn(&Path) -> bool) -> Result<(PathBuf, bool), String> {
+/// over.
+fn place(from: &Path, media: &Path, name: &'static str, in_bin: &[PathBuf]) -> Result<Placed, String> {
     let (stem, ending) = match name.rsplit_once('.') {
         Some((stem, ending)) => (stem, format!(".{ending}")),
         None => (name, String::new()),
@@ -210,41 +211,86 @@ fn place(from: &Path, media: &Path, name: &str, in_bin: &dyn Fn(&Path) -> bool) 
     for n in 1..1000 {
         let file = if n == 1 { name.to_owned() } else { format!("{stem} {n}{ending}") };
         let path = media.join(&file);
-        if in_bin(&path) {
+        // (Nor one that another add, still under way, has made.)
+        if in_bin.contains(&path) || crate::images::is_not_kept_yet(&path) {
             continue;
         }
         if !path.exists() {
+            let made = Made::new(path.clone());
             crate::images::copy_into(from, media, &file)?;
-            return Ok((path, true));
+            return Ok(Placed { name, path, made: Some(made) });
         }
         if crate::pack::same_contents(&path, from) {
-            return Ok((path, false));
+            return Ok(Placed { name, path, made: None });
         }
     }
     Err(tf("media.samples.no_name", "Could not find a name for {name} in the Media folder.", &[("name", name)]))
 }
 
 impl crate::App {
-    /// Adds the sample backgrounds the bin hasn't got (see [`add`]), shows the playlist that
-    /// gathers them, and keeps the add as one step for Undo.
-    pub(crate) fn add_sample_backgrounds(&mut self) -> Result<Added, String> {
+    /// Adds the sample backgrounds the bin hasn't got (see [`add`]), once a thread has copied them:
+    /// shows the playlist that gathers them, and keeps the add as one step for Undo. `then` has
+    /// what was added. Gives the work's number.
+    pub(crate) fn add_sample_backgrounds(
+        &mut self,
+        then: impl FnOnce(&mut crate::App, u64, Added) + 'static,
+    ) -> Result<u64, String> {
+        self.copy_samples(None, move |app, job, added| {
+            crate::applog::event(
+                "media",
+                &format!("added {} sample backgrounds in the playlist {}", added.items.len(), PLAYLIST_NAME),
+            );
+            // Anything deleted just before is in the history first, so Undo takes the steps in order.
+            app.keep_removed();
+            app.history.remember_removed(crate::removed::Removed::Samples(Box::new(added.clone())));
+            then(app, job, added);
+        })
+    }
+
+    /// Copies the samples the bin hasn't got, on a thread, and puts them in the bin.
+    fn copy_samples(
+        &mut self,
+        again: Option<Added>,
+        then: impl FnOnce(&mut crate::App, u64, Added) + 'static,
+    ) -> Result<u64, String> {
         let media = crate::bible_store::data_dir().map(|dir| dir.join("Media")).ok_or_else(|| {
             t("media.samples.no_place", "Could not find where to keep pictures on this computer.").to_owned()
         })?;
-        let bin = self.show.media().to_vec();
-        let running = self.running.as_mut().ok_or_else(|| "The window isn't open.".to_owned())?;
-        let state = &mut running.home_state;
-        let added = add(&media, &bin, &mut state.media_playlists, &mut state.media_playlist_shown, None)?;
-        state.media_playlists_changed = true;
-        crate::applog::event(
-            "media",
-            &format!("added {} sample backgrounds in the playlist {}", added.items.len(), PLAYLIST_NAME),
-        );
-        self.bring_in(&added);
-        // Anything deleted just before is in the history first, so Undo takes the steps in order.
-        self.keep_removed();
-        self.history.remember_removed(crate::removed::Removed::Samples(Box::new(added.clone())));
-        Ok(added)
+        if self.running.is_none() {
+            return Err("The window isn't open.".to_owned());
+        }
+        let wanted = to_add(self.show.media(), &cannot_play)?;
+        let in_bin: Vec<PathBuf> = self.show.media().iter().map(|item| item.path.clone()).collect();
+        let (by, turn) = (self.history.by.clone(), self.samples_turn);
+        let names = vec![t("media.samples.playlist", "Sample Backgrounds").to_owned()];
+        Ok(self.bringing.start(
+            names,
+            move || copy(&media, &wanted, &in_bin),
+            move |app, job, placed| {
+                let placed = match placed {
+                    Ok(placed) => placed,
+                    Err(problem) => return app.answer_brought(job, Err(problem)),
+                };
+                // Put back by Redo, and taken away again since.
+                if again.is_some() && app.samples_turn != turn {
+                    return;
+                }
+                // (Another add may have been quicker.)
+                if let Err(problem) = to_add(app.show.media(), &cannot_play) {
+                    return app.answer_brought(job, Err(problem));
+                }
+                app.changed_by(by, |app| {
+                    let bin = app.show.media().to_vec();
+                    let Some(running) = app.running.as_mut() else { return };
+                    let state = &mut running.home_state;
+                    let (playlists, shown) = (&mut state.media_playlists, &mut state.media_playlist_shown);
+                    let added = add(placed, &bin, playlists, shown, again.as_ref());
+                    state.media_playlists_changed = true;
+                    app.bring_in(&added);
+                    then(app, job, added);
+                });
+            },
+        ))
     }
 
     /// Puts the items of an add in the bin; their pictures are read on the readers' threads, as
@@ -263,23 +309,12 @@ impl crate::App {
     /// Undo and Redo of an add: takes it away again (`put_back` false) or puts it back with the
     /// same ids. False, changing nothing, when what it needs has changed so much that it can't be.
     pub(crate) fn redo_samples(&mut self, added: &Added, put_back: bool) -> bool {
+        self.samples_turn += 1;
+        if put_back {
+            return self.copy_samples(Some(added.clone()), |_, _, _| {}).is_ok();
+        }
         let Some(running) = self.running.as_mut() else { return false };
         let state = &mut running.home_state;
-        if put_back {
-            let bin = self.show.media().to_vec();
-            let Ok(again) = add(
-                &crate::bible_store::data_dir().unwrap_or_default().join("Media"),
-                &bin,
-                &mut state.media_playlists,
-                &mut state.media_playlist_shown,
-                Some(added),
-            ) else {
-                return false;
-            };
-            state.media_playlists_changed = true;
-            self.bring_in(&again);
-            return true;
-        }
         let ids = added.take_back(&mut state.media_playlists, &mut state.media_playlist_shown);
         state.media_playlists_changed = true;
         if self.media_cycle.as_ref().is_some_and(|cycle| cycle.playlist == added.playlist) {
@@ -327,6 +362,20 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(self.0.parent().unwrap_or(&self.0));
         }
+    }
+
+    /// An add from beginning to end, without the samples `skip` names.
+    fn add_unless(
+        media: &Path,
+        bin: &[MediaItem],
+        playlists: &mut Vec<Playlist>,
+        shown: &mut Option<Uuid>,
+        again: Option<&Added>,
+        skip: &dyn Fn(&str) -> bool,
+    ) -> Result<Added, String> {
+        let in_bin: Vec<PathBuf> = bin.iter().map(|item| item.path.clone()).collect();
+        let placed = copy(media, &to_add(bin, skip)?, &in_bin)?;
+        Ok(add(placed, bin, playlists, shown, again))
     }
 
     /// Every sample, whether or not this computer could play the video.

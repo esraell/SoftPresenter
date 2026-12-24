@@ -4,7 +4,7 @@
 //! site, over HTTPS only, and it is installed only when it is byte for byte the file this version
 //! expects (its size and SHA-256 are built in below, measured on 25 November 2026). Its songs then
 //! come in through the songbook import File › Import uses (`load::import_songbook`, and
-//! `App::take_songs`): one library for the songbook, each song keeping its number before its title.
+//! `coming_in`): one library for the songbook, each song keeping its number before its title.
 //!
 //! Each song brought in is marked with where it came from (`Presentation::catalog`, source
 //! [`SOURCE`], key `<songbook>/<number>`), as the song catalog and TimelyChurch mark theirs, so the

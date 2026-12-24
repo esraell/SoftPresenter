@@ -31,6 +31,7 @@ use super::resolve::Parsed;
 use crate::control::{Reply, find_media, no_such_slide};
 use crate::home::HomeState;
 use crate::i18n::{tf, tn};
+use crate::put_song::{Change as SongChange, Kind, Who};
 use crate::service_cli::{
     parse_transition, several_slides, show_web_page, slide_web_address, slide_web_refused, slides_copied,
     slides_deleted, slides_moved, slides_moving, transition_words,
@@ -58,12 +59,13 @@ pub(crate) trait Desk {
     /// (`App::find_song`): whether it was read again.
     fn read_again(&mut self, at: usize) -> bool;
     /// A song whose slides changed put in its place as the window's own change to them is
-    /// (`App::change_song`): undone in one step, saved, and on the screens at once.
-    fn put(&mut self, at: usize, song: Presentation);
+    /// (`put_song::Kind::Slides`): undone in one step, saved, and on the screens at once. Refused
+    /// when it would take away what is being edited at the computer.
+    fn put(&mut self, at: usize, song: Presentation) -> Result<(), String>;
     /// A song whose slides' objects changed put in its place as the Edit view puts its changes
-    /// (`App::put_song_as_edited`): a slide of it on screen changes there only with Live Edit
-    /// on. Whether the screens show the change now.
-    fn put_edited(&mut self, at: usize, song: Presentation) -> bool;
+    /// (`put_song::Kind::Objects`): a slide of it on screen changes there only with Live Edit
+    /// on. Whether the screens show the change now. Refused as `put` is.
+    fn put_edited(&mut self, at: usize, song: Presentation) -> Result<bool, String>;
     /// Edit Words opened on the song at `at`, its words as song text being `text`.
     fn open_words(&mut self, at: usize, text: String);
 }
@@ -89,12 +91,12 @@ impl Desk for crate::App {
         self.freshen(at, false)
     }
 
-    fn put(&mut self, at: usize, song: Presentation) {
-        self.change_song(at, song);
+    fn put(&mut self, at: usize, song: Presentation) -> Result<(), String> {
+        self.put_song(&SongChange::new(at, song, Kind::Slides), Who::Command).map(drop)
     }
 
-    fn put_edited(&mut self, at: usize, song: Presentation) -> bool {
-        self.put_song_as_edited(at, song)
+    fn put_edited(&mut self, at: usize, song: Presentation) -> Result<bool, String> {
+        self.put_song(&SongChange::new(at, song, Kind::Objects), Who::Command)
     }
 
     fn open_words(&mut self, at: usize, text: String) {
@@ -344,8 +346,8 @@ impl Planned {
     /// `data.changed`: each slide deleted, copied or moved, then the song changed with the
     /// revision it would have. A slide or group it makes gets its id only as it is made, so a
     /// slide copied is named without its id, and its song without the revision, which only the
-    /// real call knows. A change that puts nothing names nothing (slides moved to where they
-    /// are), nor does Edit Words opened. A slide's change leaves its song's title as it is, so no
+    /// real call knows. A change that leaves the song as it is doesn't name it (slides moved to
+    /// where they are), nor does Edit Words opened. A slide's change leaves its song's title as it is, so no
     /// playlist changes.
     pub(crate) fn changed(&self) -> Vec<Value> {
         let Change::Slides { built, .. } = &self.change else { return Vec::new() };
@@ -363,6 +365,9 @@ impl Planned {
                 thing
             })
             .collect();
+        if **after == *self.song {
+            return changed;
+        }
         let mut song = json!({"kind": "song", "id": after.id.to_string(), "title": after.title});
         if !mints(&self.song, after) {
             song["rev"] = json!(crate::control::song_rev(after));
@@ -406,7 +411,15 @@ pub(crate) fn plan_on(desk: &impl Desk, parsed: &Parsed) -> Result<Planned, Stri
     let (at, edit) = edit_of(desk, parsed.spec.id, words)?;
     let song = desk.show().presentations().get(at).cloned().ok_or("That song is gone.")?;
     let built = Box::new(build(desk, at, &song, &edit)?);
+    leaves_open_slide(desk, at, &song, &built)?;
     Ok(Planned { change: Change::Slides { edit, built }, at, song })
+}
+
+/// Refuses a change that would take away the slide open in the editor
+/// (`HomeState::leaves_open_slide`).
+fn leaves_open_slide(desk: &impl Desk, at: usize, now: &Presentation, built: &Built) -> Result<(), String> {
+    let (Some(state), Some(after)) = (desk.state(), &built.after) else { return Ok(()) };
+    state.leaves_open_slide(at, now, Some(after))
 }
 
 /// `view words [SONG]`: the song named, or the one shown in the window, and the words Edit
@@ -1098,7 +1111,7 @@ fn edited(after: Presentation, touched: Vec<usize>, words: String, data: Value, 
 /// change to the objects of the slide on screen shows at once with Live Edit on, and else when
 /// it is next shown; any other change to the song shows at once, the slide on screen staying
 /// there wherever in the song it now is, but it comes off when the song hasn't it any more
-/// (`App::change_song`), and one kept on screen as it was, since a change made with Live Edit
+/// (`put_song::Kind::Slides`), and one kept on screen as it was, since a change made with Live Edit
 /// off, stays so until next shown.
 fn screens(desk: &impl Desk, at: usize, built: &Built) -> Option<Screens> {
     let after = built.after.as_ref()?;
@@ -1114,7 +1127,7 @@ fn screens(desk: &impl Desk, at: usize, built: &Built) -> Option<Screens> {
     screens_of_a_song(desk.show(), at, after)
 }
 
-/// What the screens do once the whole song at `at` is put as `after` (`App::change_song`), while
+/// What the screens do once the whole song at `at` is put as `after` (`put_song::Kind::Slides`), while
 /// a slide of it is on screen: see [`screens`].
 pub(crate) fn screens_of_a_song(show: &Show, at: usize, after: &Presentation) -> Option<Screens> {
     let live = show.live().filter(|live| live.presentation == at)?;
@@ -1123,7 +1136,7 @@ pub(crate) fn screens_of_a_song(show: &Show, at: usize, after: &Presentation) ->
         _ => false,
     };
     let now = show.presentations().get(at)?;
-    let stays = if crate::slide_cli::share_slides(now, after) {
+    let stays = if now.shares_slides(after) {
         now.slide(live.slide).is_some_and(|(_, up)| after.slides().any(|(_, slide)| slide.id == up.id))
     } else {
         live.slide < after.slide_count()
@@ -1138,7 +1151,7 @@ pub(crate) fn screens_of_a_song(show: &Show, at: usize, after: &Presentation) ->
 }
 
 /// What the screens do once the song at `at` has the words of `after`, as Edit Words puts them
-/// (`App::put_song_as_edited`: its slides kept by place), while a slide of it is on screen.
+/// (`put_song::Kind::Words`: its slides kept by place), while a slide of it is on screen.
 pub(crate) fn screens_of_new_words(show: &Show, at: usize, after: &Presentation, live_edit: bool) -> Option<Screens> {
     let live = show.live().filter(|live| live.presentation == at)?;
     Some(match (live.slide < after.slide_count(), live_edit) {
@@ -1571,13 +1584,13 @@ pub(crate) fn apply_on(desk: &mut impl Desk, planned: Planned, command: &str) ->
     if built.edited {
         let on_screen =
             desk.show().live().is_some_and(|live| live.presentation == at && built.touched.contains(&live.slide));
-        let shown = desk.put_edited(at, after);
+        let shown = desk.put_edited(at, after).map_err(refused)?;
         if on_screen && !shown {
             reply.text.push(' ');
             reply.text.push_str(crate::object_cli::HELD_OFF_SCREENS);
         }
     } else {
-        desk.put(at, after);
+        desk.put(at, after).map_err(refused)?;
     }
     Ok(reply)
 }
@@ -1659,14 +1672,18 @@ mod tests {
             true
         }
 
-        fn put(&mut self, at: usize, song: Presentation) {
+        fn put(&mut self, at: usize, song: Presentation) -> Result<(), String> {
+            let change = SongChange::new(at, song, Kind::Slides);
+            crate::put_song::put_by_a_command(&mut self.show, &mut self.state, &change)?;
             self.put.push(at);
-            crate::slide_cli::put_following(&mut self.show, at, song);
+            Ok(())
         }
 
-        fn put_edited(&mut self, at: usize, song: Presentation) -> bool {
+        fn put_edited(&mut self, at: usize, song: Presentation) -> Result<bool, String> {
+            let change = SongChange::new(at, song, Kind::Objects);
+            let shown = crate::put_song::put_by_a_command(&mut self.show, &mut self.state, &change)?;
             self.edited.push(at);
-            self.show.edit_presentation(at, Arc::new(song), self.state.live_edit).slides
+            Ok(shown)
         }
 
         fn open_words(&mut self, at: usize, text: String) {
@@ -1732,6 +1749,36 @@ mod tests {
 
     fn slide(bench: &Bench, number: usize) -> &Slide {
         river(bench).slide(number - 1).map(|(_, slide)| slide).unwrap_or_else(|| panic!("no slide {number}"))
+    }
+
+    /// The slide open in the editor is never taken away by a command: refused before anything is
+    /// changed, in the plan, and when it was opened there after the plan was made.
+    #[test]
+    fn the_slide_open_in_the_editor_is_not_deleted_by_a_command() {
+        let why = "Slide 2 of River is open in the editor at the computer, so nothing was changed. Close it there, then try again.";
+        let open = |bench: &mut Bench| {
+            let at = sp_engine::SlideRef { presentation: RIVER, slide: 1 };
+            bench.state.editing = crate::editor::EditDraft::of(&bench.show, at);
+        };
+        for words in [&["slide", "delete", "River", "2"][..], &["slide", "delete", "River", "1,2"]] {
+            let mut bench = a_bench();
+            let early = plan_on(&bench, &parsed(words)).expect("nothing is open yet");
+            open(&mut bench);
+            let before = seen(&bench);
+            assert_eq!(plan_on(&bench, &parsed(words)).err().as_deref(), Some(why), "{words:?}");
+            let Refusal(refused) = apply_on(&mut bench, early, "slide").expect_err("refused");
+            assert_eq!((refused.text.as_str(), refused.code.as_deref()), (why, Some("editing_at_computer")));
+            let mut after = seen(&bench);
+            after["read_again"] = before["read_again"].clone();
+            assert_eq!(after, before, "{words:?}: nothing changed");
+        }
+        // Any other slide goes, and the open one's own settings change.
+        for words in [&["slide", "delete", "River", "1"][..], &["slide", "label", "River", "2", "End"]] {
+            let mut bench = a_bench();
+            open(&mut bench);
+            let planned = plan_on(&bench, &parsed(words)).unwrap_or_else(|why| panic!("{words:?}: {why}"));
+            assert!(apply_on(&mut bench, planned, "slide").is_ok(), "{words:?}");
+        }
     }
 
     /// Whether `said` is `expected`, where each … in `expected` stands for any words.

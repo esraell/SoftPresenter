@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::time::{Duration, Instant, SystemTime};
 
-use super::deck::{Controls, Deck, Order};
+use super::deck::{Controls, Deck, Keeps, Order};
 use super::resample::{Frame, Resampler, fold};
 use super::ring::EDGE;
 use super::stream::{AHEAD_KEEP, LIVE_KEEP, Shared};
@@ -33,7 +33,7 @@ impl LiveDeck {
     fn new(rate: u32) -> (Self, Deck) {
         let (orders, receive) = sync_channel(32);
         let (returned_out, returned) = sync_channel(64);
-        let deck = Deck::new(rate, receive, returned_out, Arc::new(Controls::default()));
+        let deck = Deck::new(rate, Keeps::Now, receive, returned_out, Arc::new(Controls::default()));
         (Self { rate, heard_after: None, orders, returned }, deck)
     }
 }
@@ -754,6 +754,69 @@ mod tests {
 
     /// 10 ms at 48 kHz, as many senders send.
     const PACKET: usize = 480;
+
+    /// The sound output goes for a second, and live sound goes by unheard as it comes: heard on
+    /// the next output, it is no further behind what comes than it was before.
+    #[test]
+    fn live_sound_is_no_older_after_a_second_with_no_sound_output() {
+        let (mut live, mut deck) = rig(48_000);
+        let mut writer = live.start().unwrap().expect("open");
+        // Each packet is a little louder than the one before, which tells which is heard.
+        let mut packet = 0;
+        let mut step = |heard: bool| {
+            packet += 1;
+            writer.push(48_000, std::iter::once(&[packet as f32 / 1000.0; PACKET][..]), Instant::now(), None, None);
+            let mut taken = || take(&mut deck, PACKET);
+            let frames = if heard { taken() } else { sp_video::sound::while_unheard(taken) };
+            packet - (frames[PACKET - 1][0] * 1000.0).round() as i32
+        };
+        let before = (0..50).map(|_| step(true)).last().unwrap();
+        assert!((0..10).contains(&before), "{before} packets behind to begin with");
+        for _ in 0..100 {
+            step(false);
+        }
+        // Past the fade it may come in with.
+        let after = (0..5).map(|_| step(true)).last().unwrap();
+        assert!(after <= before, "{after} packets behind after it, {before} before");
+    }
+
+    /// The sound output takes nothing for a while and goes on by itself, and what was missed is let
+    /// go of at once: the sound is as far behind what comes as it was before, and has no gap.
+    #[test]
+    fn live_sound_is_as_old_as_before_once_what_a_stopped_output_missed_is_let_go() {
+        // How many packets of 10 ms wait at first, and how many come while it is stopped.
+        for (waiting, stopped) in [(0, 15), (0, 100), (8, 15), (8, 100)] {
+            let (mut live, mut deck) = rig(48_000);
+            let mut writer = live.start().unwrap().expect("open");
+            let mut packet = 0;
+            let mut comes = || {
+                packet += 1;
+                writer.push(48_000, std::iter::once(&[packet as f32 / 1000.0; PACKET][..]), Instant::now(), None, None);
+                packet
+            };
+            let mut behind = |packet: i32| packet - (take(&mut deck, PACKET)[PACKET - 1][0] * 1000.0).round() as i32;
+            for _ in 0..waiting {
+                comes();
+            }
+            let before = (0..50).map(|_| behind(comes())).last().unwrap();
+            assert!((0..12).contains(&before), "{before} packets behind to begin with");
+            for _ in 0..stopped {
+                comes();
+            }
+            sp_video::sound::while_unheard(|| {
+                sp_video::sound::while_catching_up(|| (0..stopped).for_each(|_| _ = behind(0)));
+            });
+            // The first fades in.
+            behind(comes());
+            for _ in 0..50 {
+                let after = behind(comes());
+                assert!(
+                    (before - 1..=before).contains(&after),
+                    "{after} packets behind after {stopped} missed, {before} before"
+                );
+            }
+        }
+    }
 
     /// Plays `steps` of 10 ms: before each, the packets due then arrive (`due` says how many),
     /// each 10 ms of a steady 0.5; then the card plays 10 ms. Returns what it played.

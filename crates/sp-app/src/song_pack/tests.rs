@@ -1,5 +1,6 @@
 use super::*;
-use crate::load::{SONG_EXTENSION, load_library};
+use crate::load::SONG_EXTENSION;
+use crate::load::tests::load_library;
 use sp_model::{Presentation, parse_song_text, to_json};
 
 const SONGS: usize = FEWEST + 44;
@@ -59,17 +60,20 @@ impl Library {
         let listed = listing(&self.songs()).unwrap();
         let pack = Pack::read(&self.place(), &folder_key(&self.songs())).ok();
         let packed = listed.iter().filter(|file| read_one(file, pack.as_ref()).is_ok_and(|read| read.packed)).count();
-        let start = load(&self.songs(), Some(&self.place()));
+        let start = SongFiles::at(&self.songs(), Some(&self.place())).songs();
         let paths: Vec<PathBuf> = listed.into_iter().map(|file| file.path).collect();
         let (songs, unreadable) = load_library(&paths);
         let told = |songs: &[Loaded]| -> Vec<_> {
-            songs.iter().map(|s| (s.path.clone(), to_json(&s.song), s.stamp, s.repaired_lyrics)).collect()
+            songs.iter().map(|s| (s.path.clone(), to_json(&s.song), s.repaired_lyrics)).collect()
         };
         let (got, wanted) = (told(&start.songs), told(&songs));
         for (got, wanted) in got.iter().zip(&wanted) {
             assert!(got == wanted, "{}: not as its file is", wanted.0.display());
         }
         assert_eq!(got.len(), wanted.len());
+        for (got, wanted) in start.songs.iter().zip(&songs) {
+            assert!(crate::outside::same(got.stamp, wanted.stamp), "{}: another stamp", wanted.path.display());
+        }
         assert_eq!(start.unreadable, unreadable);
         (packed, start.next)
     }
@@ -83,6 +87,14 @@ impl Library {
         let copy = std::fs::read(self.place()).unwrap_or_default();
         copy.windows(words.len()).any(|part| part == words.as_bytes())
     }
+}
+
+/// The song files of a folder, each asked for its look.
+fn listing(songs: &Path) -> io::Result<Vec<Listed>> {
+    let (mut files, failed) = song_files(songs);
+    failed.map_or(Ok(()), Err)?;
+    ask_looks(songs, &mut files)?;
+    Ok(files)
 }
 
 impl Drop for Library {
@@ -249,6 +261,98 @@ fn a_file_changed_as_the_copy_is_made_does_not_join_it() {
     assert!(!library.place().exists());
 }
 
+/// Texts read to settle the songs' ids come from the copy too, and join the next one from there; a
+/// file written since is read as it is now. Many are read by several threads.
+#[test]
+fn a_text_read_before_the_songs_is_not_read_again() {
+    use crate::load::opened;
+    let library = Library::new("before");
+    library.save(20, "in the evening");
+    opened::take(&library.songs());
+    let mut start = SongFiles::at(&library.songs(), Some(&library.place()));
+    let seen = start.read_each(&[20, 21, 22], |_, text| text.is_ok_and(|(text, _)| text.contains("in the evening")));
+    assert_eq!(seen, [true, false, false]);
+    assert_eq!(opened::take(&library.songs()), 1, "the others came from the copy");
+    let all: Vec<usize> = (0..SONGS).collect();
+    let threads: HashSet<_> = start.read_each(&all, |_, _| std::thread::current().id()).into_iter().collect();
+    assert!(threads.len() > 1, "{} threads", threads.len());
+    library.save(22, "at noon");
+    start.written(22);
+    let start = start.songs();
+    assert_eq!(opened::take(&library.songs()), 1);
+    let of = |n: usize| to_json(&start.songs.iter().find(|loaded| loaded.path == library.file(n)).unwrap().song);
+    assert!(of(20).contains("in the evening") && of(22).contains("at noon"));
+    start.next.unwrap().write(later()).unwrap();
+    assert!(library.copy_has("Field 0020 in the evening") && library.copy_has("Field 0022 at noon"));
+    library.assert_all_packed();
+}
+
+/// A file a sync program deletes or renames between the listing and its reading isn't said to be one
+/// that can't be read; a broken one is, and so is each while the whole folder is away.
+#[test]
+fn a_file_gone_since_the_listing_is_not_told_as_unreadable() {
+    let library = Library::uncopied("gone");
+    let mut start = SongFiles::at(&library.songs(), Some(&library.place()));
+    // Whether or not it was read before.
+    start.read_each(&[2], |_, text| assert!(text.is_ok()));
+    for n in [2, 3] {
+        std::fs::remove_file(library.file(n)).unwrap();
+    }
+    std::fs::rename(library.file(4), library.songs().join(format!("renamed.{SONG_EXTENSION}"))).unwrap();
+    std::fs::write(library.file(5), "{broken").unwrap();
+    let start = start.songs();
+    let told: Vec<_> = start.unreadable.iter().map(|file| file.path.clone()).collect();
+    assert_eq!(told, [library.file(5)]);
+    assert_eq!(start.songs.len(), SONGS - 3);
+
+    let start = SongFiles::at(&library.songs(), Some(&library.place()));
+    let listed = start.files.len();
+    std::fs::rename(library.songs(), library.0.join("away")).unwrap();
+    let start = start.songs();
+    assert_eq!((start.songs.len(), start.unreadable.len()), (0, listed));
+}
+
+/// Files changed or added after a start has listed them, while a packed copy has their old words:
+/// the index never says the old song of the new file, a copy of a song given an id of its own isn't
+/// put back to its old words, and the index has no song the start doesn't.
+#[test]
+fn a_file_changed_after_the_listing_is_never_indexed_or_written_as_it_was() {
+    let library = Library::uncopied("raced");
+    let double = library.songs().join(format!("double.{SONG_EXTENSION}"));
+    let doubled = |words: &str| std::fs::write(&double, to_json(&song(1, words))).unwrap();
+    doubled("in the morning");
+    library.start();
+    assert!(library.place().exists());
+
+    let mut files = SongFiles::at(&library.songs(), Some(&library.place()));
+    let other = song(5000, "in the long evening");
+    std::fs::write(library.file(5), to_json(&other)).unwrap();
+    doubled("in the long evening");
+    let added = format!("added.{SONG_EXTENSION}");
+    std::fs::write(library.songs().join(&added), to_json(&song(5001, "at noon"))).unwrap();
+    crate::song_ids::settle(&library.0, true, &mut files);
+    let index = || -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(library.0.join("song-ids-index.json")).unwrap()).unwrap()
+    };
+    let changed = library.file(5).file_name().unwrap().to_string_lossy().into_owned();
+    let said = index()["songs"][&changed]["song"]["id"].clone();
+    assert!(said.is_null() || said == other.id.to_string(), "the old id {said} for the new file");
+    let words = std::fs::read_to_string(&double).unwrap();
+    assert!(words.contains("in the long evening"), "the double's old words over its new ones");
+    let start = files.songs();
+    let has = start.songs.iter().any(|loaded| loaded.path.ends_with(&added));
+    assert_eq!(!index()["songs"][&added].is_null(), has, "in the index, and in the library");
+
+    // The next start has all of it, each song with an id of its own.
+    let mut files = SongFiles::at(&library.songs(), Some(&library.place()));
+    crate::song_ids::settle(&library.0, true, &mut files);
+    let ids: HashSet<_> = files.songs().songs.iter().map(|loaded| loaded.song.id).collect();
+    assert_eq!(ids.len(), SONGS + 2);
+    assert!(ids.contains(&other.id));
+    assert_eq!(index()["songs"][&changed]["song"]["id"], other.id.to_string());
+    assert!(std::fs::read_to_string(&double).unwrap().contains("in the long evening"));
+}
+
 /// Windows' own listing of the folder doesn't tell of this one.
 #[test]
 fn a_file_another_program_has_written_and_still_holds_open_is_read_from_its_file() {
@@ -324,7 +428,7 @@ fn a_small_library_has_no_copy_and_leaves_none_behind() {
     }
     let partial = library.place().with_extension("part");
     std::fs::write(&partial, "half-written when the app ended").unwrap();
-    let start = load(&library.songs(), Some(&library.place()));
+    let start = SongFiles::at(&library.songs(), Some(&library.place())).songs();
     assert_eq!((start.songs.len(), start.next.is_none()), (FEWEST - 1, true));
     assert!(!library.place().exists() && !partial.exists());
 }

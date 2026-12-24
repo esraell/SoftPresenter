@@ -589,15 +589,6 @@ impl crate::App {
                     ),
                 })
             }
-            "atem.macro-run" => {
-                let known = self.gear.atem.known().filter(|known| known.status == crate::atem::Status::Connected)?;
-                let (number, name) = crate::atem::Action::macro_named(parsed.rest(), &known.state)?;
-                Some(tf(
-                    "mcp.confirm.atem_macro",
-                    "Run the ATEM's macro {number}, {macro}.",
-                    &[("number", &number.to_string()), ("macro", &quoted(&name))],
-                ))
-            }
             _ => None,
         }
     }

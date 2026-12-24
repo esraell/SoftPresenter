@@ -75,7 +75,8 @@ pub(crate) fn why_words(why: Why) -> &'static str {
         Why::NotConnected => t("inputs.badge.not_connected", "Not connected"),
         Why::NoSignal => t("inputs.no_signal", "No signal"),
         Why::InUse => t("inputs.badge.in_use", "In use elsewhere"),
-        Why::Refused => t("inputs.badge.refused", "Not allowed"),
+        Why::Refused | Why::Restricted => t("inputs.badge.refused", "Not allowed"),
+        Why::Asking => t("inputs.badge.asking", "Not allowed yet"),
         Why::Failed => t("inputs.badge.failed", "Can\u{2019}t be opened"),
     }
 }
@@ -95,6 +96,8 @@ fn why_hint(why: Why) -> &'static str {
             "inputs.tile.in_use",
             "Another program is using it. Close it there, and the tile shows its picture by itself.",
         ),
+        Why::Restricted => crate::camera_access::restricted(),
+        Why::Asking => crate::camera_access::asking(),
         Why::Refused if cfg!(target_os = "macos") => t(
             "inputs.tile.refused.mac",
             "SoftPresenter isn\u{2019}t allowed to use the camera. Allow it in System Settings, under Privacy & Security, Camera; the tile then shows its picture by itself.",
@@ -542,9 +545,17 @@ fn window_body(
     }
     let sources: Vec<String> = state.ndi.inputs().cloned().collect();
     let not_installed = state.ndi.not_installed();
-    let line_tall = if not_installed { 44.0 + PART_GAP } else { 0.0 };
+    let camera = state.camera.says().is_some();
+    let line_tall = if not_installed { 44.0 + PART_GAP } else { 0.0 }
+        + if camera { crate::camera_access::LINE_HIGH + PART_GAP } else { 0.0 };
+    let mut camera_key = None;
     let mut picked = None;
-    if sources.is_empty() {
+    if sources.is_empty() && camera {
+        // No camera can be used, which is likely why nothing is here: that, and its key.
+        let middle = Rect::from_min_size(pos2(room.min.x, top), vec2(room.width(), EMPTY_TALL));
+        camera_key = crate::camera_access::middle(ui, &state.camera, middle);
+        top = middle.max.y + PART_GAP;
+    } else if sources.is_empty() {
         let middle = Rect::from_min_size(pos2(room.min.x, top), vec2(room.width(), EMPTY_TALL));
         let head = if not_installed || state.ndi.looked || state.ndi.finder_failure.is_some() {
             t("inputs.window.none", "No video inputs yet")
@@ -588,6 +599,7 @@ fn window_body(
                         in_use: now == Some(source.as_str()),
                         in_strip: item.is_none() && in_strip.contains(&source.as_str()),
                         no_signal: state.ndi.is_stopped(source),
+                        not_allowed: state.ndi.why(source).filter(|why| why.is_permission()),
                         changing: item.is_some(),
                     };
                     let texture = if ui.is_rect_visible(rect) {
@@ -605,6 +617,17 @@ fn window_body(
             },
         );
         top = grid.max.y + PART_GAP;
+        if camera {
+            let high = crate::camera_access::LINE_HIGH;
+            let line = Rect::from_min_size(pos2(room.min.x, top), vec2(room.width(), high));
+            quiet_plate(ui.painter(), line);
+            camera_key = crate::camera_access::line(ui, &state.camera, line);
+            top = line.max.y + PART_GAP;
+        }
+    }
+    if let Some(act) = camera_key {
+        state.camera.press(act, &mut state.clear_all_asked);
+        ui.ctx().request_repaint();
     }
     if not_installed {
         let line = Rect::from_min_size(pos2(room.min.x, top.min(room.max.y - 44.0 - 4.0)), vec2(room.width(), 44.0));
@@ -648,6 +671,8 @@ struct CardLook {
     in_strip: bool,
     /// It has stopped sending: dark, with NO SIGNAL.
     no_signal: bool,
+    /// It is a camera, and this app may not use it (yet): dark, saying that.
+    not_allowed: Option<Why>,
     /// The window chooses for a tile (the hover says so).
     changing: bool,
 }
@@ -669,8 +694,9 @@ fn card(ui: &mut egui::Ui, rect: Rect, source: &str, texture: Option<egui::Textu
         Some(texture) => {
             egui::Image::from_texture((texture, picture.size())).corner_radius(6.0).paint_at(ui, picture);
         }
-        None if look.no_signal => {
-            let words = t("inputs.card.no_signal", "No signal").to_uppercase();
+        None if look.no_signal || look.not_allowed.is_some() => {
+            let words = look.not_allowed.map_or_else(|| t("inputs.card.no_signal", "No signal"), why_words);
+            let words = words.to_uppercase();
             paint_spaced(ui, picture.center(), Align2::CENTER_CENTER, &words, fixed(10.0), TEXT_FAINT, 0.7);
         }
         None => {}
@@ -1116,6 +1142,39 @@ mod tests {
                 drawn.words
             );
             assert!(drawn.words.iter().any(|words| words.starts_with(": it isn\u{2019}t sending now.")));
+        });
+    }
+
+    /// Cameras refused: the window says so with a key, under the cards or where they would be, in
+    /// the same room; a refused camera's card says that too, not that it sends no signal.
+    #[test]
+    fn a_refused_camera_is_said_in_the_window_with_the_key_to_its_settings() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let ctx = egui::Context::default();
+            crate::studio::apply_style(&ctx);
+            let show = Show::new(Vec::new());
+            let usb = sp_model::capture_source("usb", "Desk Camera", "0x1");
+            let with_camera = |mut view: NdiView| {
+                view.devices = vec![usb.clone()];
+                view.devices_looked = true;
+                view.troubled = vec![(usb.clone(), Why::Refused)];
+                view
+            };
+            for (what, view, card) in [
+                ("a camera", with_camera(NdiView::default()), true),
+                ("and NDI isn't installed", with_camera(not_installed()), true),
+                ("nothing found", found(&[]), false),
+            ] {
+                let mut state = open(view, None);
+                let before = settled(&ctx, &show, &mut state).frame.map(|frame| frame.size());
+                state.camera = crate::camera_access::Help::refused();
+                let drawn = settled(&ctx, &show, &mut state);
+                assert_eq!(drawn.frame.map(|frame| frame.size()), before, "{what}");
+                let said = |wanted: &str| drawn.words.iter().any(|words| words.contains(wanted));
+                assert!(said("Open Camera Settings") && !said("NO SIGNAL"), "{what}: {:?}", drawn.words);
+                assert_eq!(said("NOT ALLOWED"), card, "{what}: {:?}", drawn.words);
+                assert!(!state.camera.opens(), "{what}: only a press opens them");
+            }
         });
     }
 

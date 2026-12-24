@@ -41,6 +41,7 @@ pub fn is_presentation_file(path: &Path) -> bool {
 /// The pictures directly inside a folder, in the order people number them (Slide2 before
 /// Slide10), or `None` when there are none or the folder holds songs, which go in as songs.
 pub fn pictures_in(folder: &Path) -> Option<Vec<PathBuf>> {
+    crate::bringing::window_reads("a folder looked through for pictures");
     let mut pictures = Vec::new();
     for entry in std::fs::read_dir(folder).ok()?.flatten() {
         let path = entry.path();
@@ -57,6 +58,34 @@ pub fn pictures_in(folder: &Path) -> Option<Vec<PathBuf>> {
     }
     pictures.sort_by(|a, b| natural_order(&a.to_string_lossy(), &b.to_string_lossy()));
     (!pictures.is_empty()).then_some(pictures)
+}
+
+/// A file or folder of an import, and whether slides are made of it (else songs are read from it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Found {
+    pub(crate) path: PathBuf,
+    pub(crate) slides: bool,
+}
+
+/// Which of an import's files slides are made of, when their names tell: `None` when one may be a
+/// folder, which [`look_at`] looks into.
+pub(crate) fn told_by_names(paths: &[PathBuf]) -> Option<Vec<Found>> {
+    let told = |path: &PathBuf| {
+        let slides = is_presentation_file(path) || is_pdf(path);
+        (!crate::file_drop::may_be_a_folder(path)).then(|| Found { path: path.clone(), slides })
+    };
+    paths.iter().map(told).collect()
+}
+
+/// Which of an import's files and folders slides are made of: a folder of pictures too. It looks
+/// through the folders: on a thread.
+pub(crate) fn look_at(paths: Vec<PathBuf>) -> Vec<Found> {
+    let look = |path: PathBuf| {
+        let folder = crate::file_drop::may_be_a_folder(&path);
+        let slides = is_presentation_file(&path) || is_pdf(&path) || (folder && pictures_in(&path).is_some());
+        Found { path, slides }
+    };
+    paths.into_iter().map(look).collect()
 }
 
 /// Compares names the way people number things: runs of digits by their value, so "Slide2"
@@ -591,19 +620,25 @@ fn keep_picture(
         "png" | "jpg" | "gif" | "bmp" | "webp" => ending,
         _ => return Err("not a picture format the app reads".to_owned()),
     };
-    let reader =
-        image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
-    let (width, height) = reader.into_dimensions().map_err(|e| e.to_string())?;
-    if u64::from(width) * u64::from(height) > MOST_PIXELS {
-        return Err("too many pixels".to_owned());
-    }
+    use crate::picture_reading::{Bounds, Refused, Way, pixels, stored_size};
+    let bounds = Bounds { pixels: MOST_PIXELS, ..Bounds::default() };
+    let why = |refused| {
+        match refused {
+            Refused::TooLarge { .. } => "too many pixels",
+            Refused::NoMemory { .. } => "too little memory free on this computer",
+            _ => "it can't be read",
+        }
+        .to_owned()
+    };
+    let (width, height) = stored_size(std::io::Cursor::new(bytes), &bounds).map_err(why)?;
     let id = Uuid::new_v4();
     let Some([left, top, right, bottom]) = crop else {
         let file = format!("{id}.{ending}");
         std::fs::write(folder.join(&file), bytes).map_err(|e| e.to_string())?;
         return Ok((file, width, height));
     };
-    let picture = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+    // (The part is given in the picture's own measures, as it lies in its file.)
+    let picture = pixels(std::io::Cursor::new(bytes), 0, Way::Stored, &bounds).map_err(why)?;
     let (x, y) = ((left * width as f32) as u32, (top * height as f32) as u32);
     let (w, h) = (
         (((1.0 - left - right) * width as f32) as u32).max(1).min(width - x.min(width - 1)),

@@ -140,28 +140,29 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   typed. A box in Edit without a name of its own is listed by its first line of words and is
   renamed from its own name. Return or a click elsewhere keeps it; Escape puts the old name back.
 - **Songs and themes changed outside the app** (in a text editor, by a script or an agent, by a
-  synced folder) come in by themselves within a few seconds, and so do song and theme files added
-  to the library's folders; a song also comes in at once when it is opened or named in an `sp`
-  command. The folders are looked at every two seconds on a thread of their own (`outside/look.rs`),
-  less often on a slow disk, and a file is taken once it has stayed the same for a second and reads
-  properly; one that can't be read changes nothing. A song whose file is deleted stays in the
-  library and in every playlist until SoftPresenter starts again: a few gone are asked about (Keep
-  mine writes the file again), and when more go at once, or the whole folder does, a disk or synced
-  folder is taken to be away and nothing is asked. A song file renamed is still the same song,
-  also when a sync tool adds the new name before it deletes the old one: a new file of a song already
-  here waits ten seconds before it comes in as a copy, with an id of its own. The app never saves over a song or theme file changed since it read it: it asks,
-  with **Reload** (the file's version) or **Keep mine** (SoftPresenter's written over it), as a
-  question in the notices (the NOTICES key's lamp turns amber, with "?"; the list never opens by
-  itself), and for a song also in an amber-tinted strip under its title bar in the Service view:
-  "This song was changed outside SoftPresenter. Read it again from its file, or keep
-  SoftPresenter's version?". A song on screen, being edited, or holding changes not saved is
-  never swapped unasked, nor is a theme drawing one of those; the question offers it instead. Answered in either place, it goes,
-  and the answer is noted in the list. File › Reload Songs from Their Files (`sp song reload`) reads
-  every changed song and theme again and adds song files put in the Songs folder (a copy of one
-  already there gets an id of its own). `sp song reload SONG [--now]` and `sp song keep SONG` do
-  the same for one song, and `sp songs` marks a song whose file changed. Quitting with a change
-  that couldn't be saved keeps SoftPresenter's version in the library's "Not saved" folder, so
-  neither version is lost.
+  synced folder) come in by themselves within some seconds, and so do song and theme files added to
+  the library's folders; a song also comes in at once when it is opened or named in an `sp` command.
+  The folders are looked at every two seconds on a thread of their own (`outside/look.rs`), less
+  often with thousands of songs (up to ten seconds apart) or on a slow disk, and a file is taken
+  once it has stayed the same for a second and reads properly; one that can't be read changes
+  nothing. A song whose file is deleted stays in the library and in every playlist until
+  SoftPresenter starts again: a few gone are asked about (Keep mine writes the file again), and when
+  more go at once, or the whole folder does, a disk or synced folder is taken to be away and nothing
+  is asked. A song file renamed is still the same song, also when a sync tool adds the new name
+  before it deletes the old one: a new file of a song already here waits ten seconds before it comes
+  in as a copy, with an id of its own. The app never saves over a song or theme file changed since
+  it read it: it asks, with **Reload** (the file's version) or **Keep mine** (SoftPresenter's
+  written over it), as a question in the notices (the NOTICES key's lamp turns amber, with "?"; the
+  list never opens by itself), and for a song also in an amber-tinted strip under its title bar in
+  the Service view: "This song was changed outside SoftPresenter. Read it again from its file, or
+  keep SoftPresenter's version?". A song on screen, being edited, or holding changes not saved is
+  never swapped unasked, nor is a theme drawing one of those; the question offers it instead.
+  Answered in either place, it goes, and the answer is noted in the list. File › Reload Songs from
+  Their Files (`sp song reload`) reads every changed song and theme again and adds song files put in
+  the Songs folder (a copy of one already there gets an id of its own). `sp song reload SONG
+  [--now]` and `sp song keep SONG` do the same for one song, and `sp songs` marks a song whose file
+  changed. Quitting with a change that couldn't be saved keeps SoftPresenter's version in the
+  library's "Not saved" folder, so neither version is lost.
 - **A save that fails is tried again** (`writer::Retries`). When a file can't be written
   (another program holds it for a moment: a virus scanner, a sync tool, the search indexer),
   whether a song, a theme, a settings file, the playlists, the libraries, the media bin or the
@@ -219,8 +220,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   is left out (the built-in theme takes its place for the run), said in the log, and never saved
   over until the app starts again.
 - **Song packs** (`.sppack`), to carry songs prepared at home to the church computer by
-  AirDrop, email or a USB stick. File › Export Songs… (the songs picked out, or the one shown),
-  a song's or playlist's right-click Export…, or `sp song export SONG… [--playlist NAME] --to
+  AirDrop, email or a USB stick. A song's (or the songs picked out) or a playlist's right-click
+  Export…, or `sp song export SONG… [--playlist NAME] --to
   FILE.sppack [--no-videos]` makes one: the songs (or a playlist with its songs), the themes
   they set for themselves, and their pictures and videos (offered with their size, and left out
   on request). The export leaves out VoxLive live display boxes and says how many were left out.
@@ -233,8 +234,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   computer has already is used as it is; such a pack is version 2, which an older SoftPresenter
   asks to be updated to open). A song
   already here (the same id) is replaced, kept beside as a copy, or skipped (the window asks once;
-  `--replace`, `--keep-both`, `--skip`, skipped by default). A slide action that points at a
-  message, prop, timer or media item this computer doesn't have is kept and counted. A pack is
+  `--replace`, `--keep-both`, `--skip`, skipped by default). Before any is replaced, each one's file
+  is copied as it was into a new folder of the library's, "Backup before replacing" and the date,
+  which the notice names (the song waiting on Reload or Keep mine too), with the song as
+  SoftPresenter has it where the file isn't that. The copies are made and written to the disk
+  while the window and the screens go on, and the notices say so; only then do the pack's songs
+  come in. A song changed meanwhile is copied again first; one that can't be copied isn't
+  replaced, and the notice names it. Quitting before the copies are made replaces nothing. A song on screen, open in the editor or with a change not in
+  its file yet (one whose save failed too) waits on Reload or Keep mine; one of these whose file
+  can't be written stays as it is, and the notice names it. A slide action that points at a
+  message, prop, timer or media item this computer doesn't have is kept and counted. A pack
+  is said to be saved once it is on the disk or stick itself, not only on its way there, and one
+  copied only in part is told as that. A pack is
   untrusted: only its own kinds of entry with plain names are read, within size limits and the
   free disk space; a picture or video a song names must be one the pack holds; the app names every
   file it writes; anything else is left out and named. A pack is the same on every system
@@ -862,8 +873,33 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   items can't be shown, and is changed or taken back as that changes. A missing file is looked
   for every five seconds, on a thread of its own, and the item comes back by itself once the
   file is there again (a drive plugged back in); one that can't be read is read again when
-  FFmpeg is ready. A video added this run whose picture can't be read still leaves the bin,
-  saying so, as such a file was never let in.
+  FFmpeg is ready. A picture added this run that can't be read, or a video whose file is gone,
+  leaves the bin, saying so; a video that is there and can't be played stays, marked.
+- **Videos are checked as they are added** (`media_check.rs`, with `sp_video::check`), whichever
+  way they come in: the bin, a followed folder, a song pack or bundle, `sp media add`, or a box
+  on a slide, theme, prop or stage layout. A thread of its own decodes a first picture, and the
+  start of the sound, the way the video would be played. One that can't be played on this
+  computer is told of at once in the notices, by name and with why, and its tile says **Can't
+  play here** (or **Needs FFmpeg**, **No picture in it**, or **Not allowed** for a file the app may
+  not open) with Locate… in its ⋯ menu. Asked for again, a picture or video that is refused is looked at
+  again, as another may have been saved under its name. Its file and its place in the bin are
+  kept, as another computer may play it. One whose sound can't be
+  played here says **No sound here**, with a notice. While nothing is on the screens it is also
+  measured how fast the video decodes, with the decoder playing would use: only when two readings
+  half a minute apart are both slower than it plays, with the computer otherwise calm, does its
+  tile say **May stutter**, and no notice is given. On Windows, which doesn't say how busy it is,
+  nothing is said of speed. A video that did fall behind while it was shown is marked **May stutter** too,
+  until it is shown again and keeps up. Both can still be shown. A file that is away or still being
+  copied is never told of as one that can't play; it is looked at again. Nor is one that FFmpeg says
+  nothing against: a check that failed or took too long is made once more later, and at the next
+  start. A video that plays for a while loses the mark of one that can't. While a video plays on the
+  screens or an NDI source is up, videos just added wait to be checked, all but one that someone
+  tries to show, and a playing video isn't said to fall behind for the time others are checked. The library's own videos
+  are checked a few seconds after the start, one at a time, with rests, and only while nothing is
+  on the screens; several bad ones make one notice with how many. What was found is kept on this
+  computer only (`video-checks.json`, beside the log on a Mac), never with the library, and is
+  found anew after the app, its FFmpeg or the graphics change; the same thing is never told twice
+  of the same file. `sp media` says it beside the name.
 - While the left column lists a playlist, the middle shows **the whole playlist as one scroll**,
   item after item, each under a bar with its name that stays at the top while its slides
   scroll under it. Under the last item there is room, as tall as the view less that item, so
@@ -1014,10 +1050,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   systems the full-size pixels are let go the moment the smaller copy is made. Photos are turned
   the way the camera held them. Videos play with their sound and loop: MP4, MOV and M4V
   (including HEVC and ProRes) through macOS's own player, and everything else (MKV, WebM, AVI,
-  WMV, FLV, MPEG, TS and others, or an MP4 the Mac's player can't decode) through FFmpeg,
+  WMV, FLV, MPEG, TS and others, or an MP4 or MOV whose pictures or sound the Mac's player can't decode) through FFmpeg,
   played as it is, never converted first. FFmpeg comes inside the app (an LGPL build of FFmpeg
   9.0.2, with its licence and source in the app's Resources), so nothing needs installing; AV1
-  plays on Macs whose video hardware decodes it (M3 and later; no Intel Mac). On Windows every video plays
+  is decoded by the video hardware where it can (Macs from M3 on), and otherwise on the processor
+  by dav1d, which is built into the Mac app's FFmpeg. A video nothing on the
+  computer can decode says so in the notices, and one the screens steadily fall behind on (for
+  twenty seconds, fewer than two thirds of its pictures, or of 30 a second) is named there once, with what to do. On Windows every video plays
   through FFmpeg, whose LGPL build (`ffmpeg.exe`, `ffprobe.exe`) sits beside the program in the
   zip `scripts/windows-package.sh` makes. Its home, though, is the user's own
   `%LOCALAPPDATA%\SoftPresenter\ffmpeg`, so it never matters where `SoftPresenter.exe` is (a
@@ -1088,12 +1127,41 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   back at the pass after, still in step. A sound twice as long as the pictures or more, or less
   than half as long, goes round by itself. Silence played after
   a video's sound has started because FFmpeg's sound hadn't come is made up for: as much of what
-  comes after is skipped, so the sound is back in step with the pictures. A sound decoded from
+  comes after is skipped, so the sound is back in step with the pictures.
+  The app never holds, slows or stretches the sound for the pictures. A picture that comes
+  late is still shown: the one before it would stand in its place, further yet from the
+  sound. Pictures 40 ms late or more (at under 25 a second, one picture's time) are behind;
+  less is not seen. Only once they have been behind for a second are those left out, but for
+  five a second. Pictures that stay behind for a second are started again where the sound will be
+  two seconds on, by a second FFmpeg that runs beside the first and takes over when its
+  first picture is ready. Until then the screens show the first FFmpeg's pictures, five a
+  second and up to a second behind the sound. If the pictures came no faster than they
+  play, the decoder can't keep up, and the second FFmpeg skips the pictures no other
+  picture is made from. A computer too slow for a video then shows fewer of its pictures,
+  each at its time. Skipping more than that was tried and taken out: FFmpeg then gave
+  pictures in bursts, and a looping video fell half a second behind its sound every time
+  round. On a 2014 Mac mini a 4K HEVC video's pictures were 13 s behind its sound after
+  40 s. Now, the first time such a video plays on a computer, the screens show five
+  pictures a second, up to a second behind, for two to three seconds near the start, and
+  from three to six seconds in the pictures are within a tenth of a second of the sound.
+  The app then writes that kind of video (the decoder, the codec, the size, and whether
+  it has more than 30 pictures a second) to `video-decoding.txt` beside its log (on Windows,
+  in the local app data folder), a place of this computer's own that a synced library or
+  a network account doesn't carry to another computer. The
+  next video of the kind is decoded lighter from its first picture. Played again on that
+  Mac, the same video's pictures were within 0.06 s of the sound from its first second,
+  and the longest the screens stood was 0.19 s. A computer that decodes a kind whole in
+  time gets no line for it. A video decoded lighter whose pictures have all come early
+  for ten seconds is tried whole again by a second FFmpeg beside the first. If that one
+  gives pictures at least 1.5 times as fast as they play, it takes over, and the line is
+  taken out. A 1080p video given such a line by hand went back to full decoding 12 s in
+  on that Mac. The log says each change. A sound decoded from
   its file's start keeps its first packet: in Matroska and WebM files, AAC and Opus sound came
   20 to 23 ms ahead of the pictures, its first packet (timed before 0) dropped. Its time goes
   round where its pictures do. The last picture's stand while such a pass is started counts as
-  repeated pictures in the log's `[video]` line, as a stand inside FFmpeg's own loop does (the
-  stand as a video with a start point goes round to it doesn't yet).
+  repeated pictures in the log's `[video]` line, as a stand inside FFmpeg's own loop does, and
+  as the one does while a Mac's own player goes back to a looping video's start (the stand as a
+  video with a start point goes round to it doesn't yet).
   A video FFmpeg plays behind the words, in a slide box or on the Announcements layer can come
   as planes (brightness, and colour at a quarter of the pixels). When FFmpeg is asked to decode
   on the graphics chip it hands over two planes (NV12). When it runs without the chip's decoder,
@@ -1121,7 +1189,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   both go by starts with that picture put out for the screens, so the pictures after it each wait
   for their time instead of going out together, most of them never shown. FFmpeg decodes
   the sound at the sound output's own sample rate, so it keeps in step with the pictures
-  on computers whose sound output runs at 44.1 kHz or another rate. Until the first
+  on computers whose sound output runs at 44.1 kHz or another rate. What plays through the app's
+  own sound output (audio, live NDI sound, and the videos FFmpeg plays) follows the computer's:
+  when another is chosen, or the one in use goes away, the sound goes on through the present one
+  (`Keeper` in `sound.rs`), a video's still with its pictures. Until the first
   picture of a video behind the words
   has come, the screens keep what they showed, the video that played before still playing; then
   they go to the new one by the media's transition. They keep it for ten seconds at most: a
@@ -1295,12 +1366,30 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     program holds it), Not allowed (the hover says where to allow the camera: System Settings,
     Privacy & Security, Camera on a Mac; Settings, Privacy & security, Camera on Windows), or
     Can't be opened. For a device on the Media layer, the operator gets a notice with the reason
-    and `sp media show` reports an opening failure. The device stays selected and is tried again
+    and `sp media show` reports an opening failure. Cameras not allowed have one notice for all of them
+    (below). The device stays selected and is tried again
     every second while it is needed. The notice goes away when the picture arrives or the device
     is no longer needed on the Media layer. A device taken out and plugged into another socket is still
     the tile's, by its name, unless two with that name are connected.
-  - **On a Mac** the system asks once whether SoftPresenter may use the camera, the first time
-    a device is opened; the app says why in its Info.plist.
+  - **On a Mac** the system asks once whether SoftPresenter may use the camera: the first time
+    a device is opened (a camera's card in Add Video Input opens it) or added, never at start.
+    The app says why in its Info.plist.
+  - **Cameras not allowed.** Once refused, no app can bring the Mac's question up again; only the
+    system's settings change the answer. So Add Video Input says it with an **Open Camera
+    Settings** key, under the cards or, with none found, in their place, and one notice says the
+    same with the same key: when a camera's tile is clicked, one is added, or a camera on the
+    screens is refused. There is one notice however many cameras there are; cleared, it comes
+    back only when a person tries a camera again. The refused camera's card says NOT ALLOWED.
+    The key opens Privacy & Security, Camera on a Mac, and Privacy & security, Camera on Windows
+    (where "Let desktop apps access your camera" decides). The answer is looked at again when the
+    window comes to the front; allowed, the notice goes and the picture comes by itself, within
+    about a second. macOS may want the app quit and opened again first: still refused after a
+    visit to the settings, **Restart SoftPresenter** stands beside the key. With something on
+    screen it names what is up and asks once (Clear and Restart, or Cancel). Nothing restarts by
+    itself. Where whoever manages the Mac doesn't allow it, that is said, with no key; Windows
+    gives the same error for both, so there the key is offered and its page says who decides. A
+    page or an assistant is told to do it at the computer. Linux has no such question for
+    SoftPresenter, and no cameras yet.
   - **The delay is measured.** While a device is on the Media layer the log has two lines every
     ten seconds, under "capture": how long its pictures took from the driver's stamp to the
     program and to be made ready, and how long from being taken to being handed to the screens'
@@ -1381,8 +1470,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   (its still, or nothing), the next item goes on, and the notices name it and the playlist,
   once however many rounds it doesn't play (taken back once it plays on a later turn). After a
   whole round in which nothing played, the playlist stops going round, on the last item, and a
-  notice says none of its videos would play. Known, to be fixed: a media playlist on the
-  Announcements layer still waits for good on a video of it that never starts or can't play.
+  notice says none of its videos would play. A media playlist on the Announcements layer does
+  the same, and there goes round again by itself once one of its files has been put right. On
+  either layer a video that failed says so on its tile while it is up, and asking for it again
+  has it tried anew (on the Announcements layer at once; the Media layer says first why it failed).
 - **Announcements layer**: anything that loops can play on it, over the slides and media and
   under props and messages, until it is cleared. **Play on Announcements Layer** is in the
   right-click (and ⋯) menu of a song, a picture or video in the media bin, a picture, video or
@@ -1471,6 +1562,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   is being typed in.
   A song's menu has Loop to First Slide, for a loop of announcements (`sp song loop SONG on|off`). Undo and Redo (Command-Z, Shift-Command-Z) step back through
   these changes in the Service view and on the Bible page, and the audience stays on the same slide;
+  a group renamed and a slide added with Add Slide are steps too;
   what was deleted takes its turn in the same order.
 - **Greyed, not refused:** a control that can't do anything now is greyed, and its hover says why, so
   there is nothing to refuse. Undo and Redo (the buttons under the slides, in the stage layout editor and the
@@ -1660,6 +1752,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   A jump is heard within about 50 ms. Each minute something plays, the log says how many 5 ms
   blocks went short because decoding fell behind (0 is right) and the least sound that was
   ready ahead (`[audio] last minute: …`).
+  While the computer has no sound output at all (the TV or the mixer is off), a track waits where
+  it is, a notice says so after two seconds, and once there is one the track goes on from there
+  and the notice goes. The log's `[sound]` lines name each output as it is opened.
 - **Stage**: Edit layouts… sits at the right of the heading. With more than one stage screen,
   the chooser starts on All stage screens and can be set to one screen. Layouts are shown two
   across, each with its name, a lamp and a picture of what the stage would show now. The layout
@@ -1756,8 +1851,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   shown. As space runs out, the count goes first, and the
   minus sign stays visible on a timer that has run over. Point at the timer with Quick Help on,
   or when the readout is cut short, to see every running timer and its time. Beside it is the
-  clock in a black window (12- or 24-hour as the computer is set, with no AM or PM), the
-  NOTICES key, the AUDIENCE and STAGE keys (each a lamp, the name and ON or OFF: on, the lamp
+  clock in a black window (hours and minutes, 12- or 24-hour as the computer is set, with no
+  AM or PM), the NOTICES key, the AUDIENCE and STAGE keys (each a lamp, the name and ON or OFF: on, the lamp
   and ON are green and the key's face has a green tint), a `?` (Quick Help, the lighter grey
   while it is on; its own hint says how to switch it on, or, while it is on, off) and Settings.
   Every piece of the bar is 32 points tall on one line: the views are a slider whose chosen
@@ -3344,8 +3439,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   frame in a fifth to a quarter of the time it took, and one scaled to a card's other size
   (720p, a 4K mode) in about a third.
 - **The operator's window is drawn only when what it shows changes.** With nothing moving it is
-  drawn once a second, as the clock turns; the displays are looked at again a second after the
-  window last looked, without drawing it, and it is drawn then only if they changed. A playing
+  drawn once a minute, as the clock in the top bar turns, and once a second while a timer
+  runs; the displays are looked at every second (on a Mac, which says itself when they change,
+  every five) without drawing it, and it is drawn then only if they changed. A playing
   video's new pictures draw it for the Program preview, but not in the Edit view, which has no
   preview.
 - **How smoothly a video plays is in the log.** As a video behind the words opens, the log says
@@ -4246,6 +4342,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   folder holds only files sent from pages, and deleting one's item from the media bin (from the
   page, the room's phone, the window or `sp`) deletes the file too, so a box run from a phone
   doesn't fill up. A file anywhere else stays where it is when its item is deleted.
+  Deleted from the bin, an item leaves the media playlists it was put in too, so another file sent
+  later under the same name isn't in them until somebody puts it there.
 - **NDI sources from the phone.** Add Video Input on the page lists the NDI sources on the
   network, by name, and adds the one chosen to the media bin, as the window's list does. A
   camera or capture card on the computer is added at the computer.
@@ -4335,8 +4433,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   playlist's item on screen; `"role": "control"` there lets keys do what a page with editing
   may, but never set up the outputs). The first-generation decks (the first Stream Deck, the Mini) are not spoken to. An
   account that isn't root needs the udev rule in `packaging/linux/udev/`. A test copy and a
-  quiet run open no real deck. Not yet: the `deck` commands from `sp`, a page editor in the
+  quiet run open no real deck. `sp deck` lists the decks and sets a key, the page and the
+  brightness ([cli.md](cli.md#a-stream-deck)); Settings shows the decks and their keys, with
+  the brightness, a switch for each deck and Reset. Not yet: a page editor in the
   window, a key lit by a live value, and the Neo's and the +'s other controls.
+- **Overlay pages for a streaming program.** The app serves web pages with a clear background for a
+  browser source: the slide's words, the song's title and credits, what is next, a timer, a live
+  value, the message, a corner mark, or several of them in one page. **Settings › Phone remote ›
+  Overlays › On this computer** (or `sp remote overlays on`) serves them to programs on this
+  computer only, with no password, and is off until switched on. A browser source on another
+  computer uses Remote Control's address and is paired once with a code. A church's own pages go
+  in the `overlays` folder in the data folder
+  ([remote-api.md](remote-api.md#overlay-pages)).
 
 ## AI assistants (MCP)
 
@@ -4382,7 +4490,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   never their words. Two skills (preparing a service; running the screens safely) come with it,
   for assistants that load skills from a server, and a Bible download is a task for those that
   take tasks. With Full control, a deletion or a disconnection that can't be undone and that the
-  window has a question for waits on the person's yes in the notices (“Claude Code” asks: Delete
+  window has a question for, and starting or stopping the ATEM's stream, running one of its macros
+  or stopping its recording, waits on the person's yes in the notices (“Claude Code” asks: Delete
   “Old Hymn”? …, with Allow and Don't Allow), never on the assistant's `--yes`; `sp agents
   live-lock on` makes each change Hold would stop wait the same way. What an assistant reads says
   which of its facts are the library's or people's words (`_untrusted`), to treat as data. Full
@@ -4429,6 +4538,25 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `trouble`, with a reason code) and whether VoxLive, TimelyChurch and Canva are connected and
   syncing; a screen's health changing is said as an event
   ([remote-api.md](remote-api.md#the-state-part-by-part)). A room phone isn't sent either.
+
+## A sound desk and a video switcher
+
+- **An ATEM.** Settings › Integrations › ATEM connects to a Blackmagic ATEM switcher by its
+  address. Its page shows the model, the video standard, whether its keyer suits SoftPresenter's
+  fill and key, and whether the graphics are on air; `sp atem` also says what is on program and
+  preview. The switcher is only read until a kind of action (a cut, a keyer, a macro, the stream)
+  is allowed there or with `sp atem allow`.
+- **An Allen & Heath CQ.** Settings › Integrations › Mixer holds the desk's one control
+  connection, so no other program can use it meanwhile, and shows the channels' mutes and levels.
+  Nothing is sent until its kind is allowed, and never a level above the ceiling (0 dB unless
+  changed).
+- **Mics follow the camera.** With both connected, a cut to a camera can open its mics and close
+  the others. Connecting, or switching the rule on, sends nothing until the next cut, and a mute
+  changed on the desk in the last ten seconds is left alone, also afterwards, until the next cut
+  that names it.
+- Both are off until given an address. On another computer with the same library they stay off
+  until somebody connects there. See
+  [the command line guide](cli.md#a-sound-desk-and-a-video-switcher).
 
 ## From the command line
 - Preparing a service from the command line, as the window does it: `playlist new|rename|delete|

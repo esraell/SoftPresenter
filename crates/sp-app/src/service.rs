@@ -691,15 +691,24 @@ impl Services {
     /// now is (`sp playlist header … at N`). Returns where it went, or `None` when there is no such
     /// playlist.
     pub fn place_in(&mut self, playlist: usize, slot: usize, item: Item) -> Option<usize> {
-        let at = self.list.get_mut(playlist)?.insert_item(slot, item);
+        Some(self.place_all_in(playlist, slot, vec![item])?.start)
+    }
+
+    /// The same for several, one after another in their order. Returns the places they went to.
+    pub fn place_all_in(&mut self, playlist: usize, slot: usize, items: Vec<Item>) -> Option<Range<usize>> {
+        let list = self.list.get_mut(playlist)?;
+        let (first, count) = (slot.min(list.items.len()), items.len());
+        list.edit(|have| {
+            have.splice(first..first, items.into_iter().map(|item| (item, Uuid::new_v4())));
+        });
         self.changed = true;
         if playlist == self.front_at()
             && let Some(open) = self.chosen.as_mut()
-            && *open >= at
+            && *open >= first
         {
-            *open += 1;
+            *open += count;
         }
-        Some(at)
+        Some(first..first + count)
     }
 
     /// Moves the item at `from` of a playlist (by its place among the playlists) to the place
@@ -1238,6 +1247,13 @@ pub struct Prefs {
     /// and in one whose backdrop was removed, which then says nothing of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backdrop: Option<crate::backdrop::Backdrop>,
+    /// The pictures still being copied when the app quit, by name: said at the next start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures_lost: Vec<String>,
+    /// The free songbooks whose songs were still coming in when the app ended, by id: Install brings
+    /// the rest of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub songbooks_part_in: Vec<String>,
 }
 
 /// When a song's copyright line is shown.
@@ -1316,6 +1332,8 @@ impl Default for Prefs {
             recent_fonts: Vec::new(),
             own_songs: Vec::new(),
             backdrop: None,
+            pictures_lost: Vec::new(),
+            songbooks_part_in: Vec::new(),
         }
     }
 }

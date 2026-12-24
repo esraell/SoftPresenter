@@ -33,6 +33,26 @@ pub struct OutputCounts {
     pub decklink: u32,
 }
 
+/// Of the screens that are on, how many fill a display and how many are in an ordinary window:
+/// where each really is now, whatever it is set to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct WindowsOn {
+    pub full: u32,
+    pub window: u32,
+}
+
+impl WindowsOn {
+    /// Counts a screen that is on, by where its window is; one with no window (hidden, NDI, a
+    /// DeckLink card) is in neither.
+    pub fn count(&mut self, window: Option<&crate::screens::Placed>) {
+        match window {
+            Some(crate::screens::Placed::Fullscreen(_)) => self.full += 1,
+            Some(crate::screens::Placed::Window) => self.window += 1,
+            _ => {}
+        }
+    }
+}
+
 /// Everything the window knows that a report says.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
@@ -40,6 +60,7 @@ pub struct Facts {
     pub view: &'static str,
     pub displays: Vec<DisplayFact>,
     pub outputs: OutputCounts,
+    pub windows_on: WindowsOn,
     pub ndi: bool,
     pub decklink: bool,
     /// The app's language: `en`, `ru`, `uk`, `es`, `de`.
