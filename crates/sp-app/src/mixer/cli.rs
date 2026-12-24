@@ -21,10 +21,10 @@ pub fn command(mixer: &mut Connection, args: &[String]) -> Result<Reply, String>
     command_from(mixer, args, false)
 }
 
-/// Runs `mixer …`. `outside`: it came from a page, a paired device or an assistant, which mute
-/// and unmute channels only (never Main LR, an output, a mute group or a DCA, whatever name it
-/// was given), and aren't told the desk's address. Which of the other commands they may send at
-/// all is the policies' to say.
+/// Runs `mixer …`. `outside`: it came from a page, a paired device or an assistant, which change
+/// channels only (never Main LR, an output, a mute group or a DCA, whatever name it was given;
+/// nor by a soft key or a scene, which may do that at the desk), and aren't told the desk's
+/// address. Which of the other commands they may send at all is the policies' to say.
 pub fn command_from(mixer: &mut Connection, args: &[String], outside: bool) -> Result<Reply, String> {
     let word = args.get(1).map(|word| word.to_lowercase());
     let rest = &args[args.len().min(2)..];
@@ -40,10 +40,7 @@ pub fn command_from(mixer: &mut Connection, args: &[String], outside: bool) -> R
             for typed in rest {
                 let strip = strip_of(mixer, typed)?;
                 if outside && !strip.is_channel() {
-                    return Err(format!(
-                        "Only a channel is muted or unmuted from a page or a paired device, not {}: that is done at the computer.",
-                        strip.key()
-                    ));
+                    return Err(only_channels(&strip.key()));
                 }
                 // The second of a stereo-linked pair is its first, on the desk.
                 let strip = mixer.controlling(strip);
@@ -63,6 +60,9 @@ pub fn command_from(mixer: &mut Connection, args: &[String], outside: bool) -> R
         Some("toggle") => {
             let [strip] = rest else { return Err(USAGE.to_owned()) };
             let strip = strip_of(mixer, strip)?;
+            if outside && !strip.is_channel() {
+                return Err(only_channels(&strip.key()));
+            }
             send(mixer, Action::ToggleMute(strip))
         }
         Some("level") => {
@@ -74,6 +74,10 @@ pub fn command_from(mixer: &mut Connection, args: &[String], outside: bool) -> R
             let fader = Fader::parse(strip, to).ok_or_else(|| {
                 format!("No such level: {strip}{}", to.map(|to| format!(" {to}")).unwrap_or_default())
             })?;
+            // A channel's level is its send to a mix; a master's own is the computer's.
+            if outside && !matches!(fader, Fader::Send { .. }) {
+                return Err(only_channels(&fader.key()));
+            }
             let to = match amount.to_lowercase().trim_end_matches("db") {
                 "up" | "+" => LevelTo::Up,
                 "down" | "-" => LevelTo::Down,
@@ -103,6 +107,12 @@ pub fn command_from(mixer: &mut Connection, args: &[String], outside: bool) -> R
             };
             send(mixer, Action::Pan { fader, to })
         }
+        // What a soft key does is set at the desk, and a scene brings its own mutes and levels:
+        // either may change Main LR.
+        Some(word @ ("softkey" | "scene")) if outside => Err(format!(
+            "A {} may change Main LR, so it is only sent at the computer.",
+            if word == "scene" { "scene" } else { "soft key" }
+        )),
         Some("softkey") => {
             let (key, press) = match rest {
                 [key] => (key, Key::Tap),
@@ -135,6 +145,13 @@ pub fn command_from(mixer: &mut Connection, args: &[String], outside: bool) -> R
         Some("link") if rest.is_empty() => Ok(links(mixer)),
         _ => change_of(mixer, args).and_then(|change| carry_out(mixer, change)),
     }
+}
+
+/// Why a page, a paired device or an assistant can't change `what`, a strip that isn't a channel.
+fn only_channels(what: &str) -> String {
+    format!(
+        "Only a channel is changed from a page, a paired device or an assistant, not {what}: that is done at the computer."
+    )
 }
 
 /// A change to what is kept about the mixer, or to its connection, found: nothing a step does to

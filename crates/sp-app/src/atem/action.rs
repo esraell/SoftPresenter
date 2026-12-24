@@ -192,10 +192,18 @@ impl Switch {
     }
 }
 
-/// The switches that are on. None, as it comes.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The switches that are on. None, as it comes. Read, a word this version has no switch for (a
+/// later one's) is left out: it allows nothing, and the rest of the file is read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct Switches(BTreeSet<Switch>);
+
+impl<'de> Deserialize<'de> for Switches {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Switches, D::Error> {
+        let words = Vec::<serde_json::Value>::deserialize(from)?;
+        Ok(Switches(words.into_iter().filter_map(|word| serde_json::from_value(word).ok()).collect()))
+    }
+}
 
 impl Switches {
     pub fn has(&self, switch: Switch) -> bool {

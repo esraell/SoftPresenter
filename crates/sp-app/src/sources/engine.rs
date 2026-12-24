@@ -18,6 +18,7 @@ pub struct Sources {
     limits: Limits,
     inner: Mutex<Inner>,
     saver: Saver,
+    unread: Mutex<Option<crate::whole_file::Unread>>,
 }
 
 struct Inner {
@@ -45,6 +46,7 @@ impl Sources {
             limits,
             inner: Mutex::new(Inner { configs: Vec::new(), gates: HashMap::new() }),
             saver: Saver::new(folder),
+            unread: Mutex::new(loaded.unread),
         };
         {
             let mut inner = sources.lock();
@@ -58,6 +60,11 @@ impl Sources {
             }
         }
         sources
+    }
+
+    /// The settings file, if it was there and couldn't be read: for the notices, once.
+    pub fn take_unread(&self) -> Option<crate::whole_file::Unread> {
+        self.unread.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -268,6 +275,10 @@ impl ValueSink for Tracker {
         }
         self.out.source_state(source, state);
     }
+
+    fn still_good(&self, source: &str, paths: &super::Paths, at: std::time::SystemTime) {
+        self.out.still_good(source, paths, at);
+    }
 }
 
 /// Writes the settings on a thread of its own: the latest asked for, after the one being
@@ -289,6 +300,9 @@ impl Saver {
     }
 
     fn save(&self, bytes: Vec<u8>) {
+        if crate::whole_file::save_refused(&config::path_in(&self.folder), crate::whole_file::What::Sources) {
+            return;
+        }
         let (lock, _) = &*self.shared;
         let mut pending = lock.lock().unwrap_or_else(PoisonError::into_inner);
         pending.bytes = Some(bytes);

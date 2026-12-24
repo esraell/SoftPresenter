@@ -2281,7 +2281,7 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Hold the desk's control connection, now and at each start.")
         .ex(&["mixer connect 192.168.1.20", "mixer connect"]),
-    row("mixer.disconnect", Settings, &["mixer", "disconnect"], Configure, Admin)
+    row("mixer.disconnect", Settings, &["mixer", "disconnect"], Configure, Computer)
         .runs(&SETTINGS_ROWS)
         .params(&[YES])
         .touches(&[])
@@ -2426,8 +2426,8 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Connect to the switcher, now and at each start; it is only read until an action is allowed.")
         .ex(&["atem connect 192.168.1.240"]),
-    // To the address kept.
-    row("atem.switch", Settings, &["atem"], Configure, Admin)
+    // To the address kept. Whether this computer holds the link is a person's choice at it.
+    row("atem.switch", Settings, &["atem"], Configure, Computer)
         .runs(&SETTINGS_ROWS)
         .params(&[ON_OFF])
         .touches(&[])
@@ -2435,7 +2435,7 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Connect to nothing, keeping its address, or connect again.")
         .ex(&["atem off", "atem on"]).seen(Seen::Never),
-    row("atem.disconnect", Settings, &["atem", "disconnect"], Configure, Admin)
+    row("atem.disconnect", Settings, &["atem", "disconnect"], Configure, Computer)
         .runs(&SETTINGS_ROWS)
         .touches(&[])
         .since(UNRELEASED)

@@ -93,6 +93,9 @@ pub struct Desk {
     /// How long a value sent takes to be taken. A get before then is answered with the value it
     /// had: the studio's desk answered a get sent right after a set with the old value.
     pub takes: Duration,
+    /// What each scene, by its program number, sets its values to as it is recalled: silently,
+    /// as the studio's desk may.
+    pub scenes: HashMap<u8, Vec<((u8, u8), (u8, u8))>>,
     /// Sets heard and not yet taken.
     waiting: Vec<Waiting>,
     /// Answers in the shortest form MIDI allows: running status (no `B0` after the first), and a
@@ -128,6 +131,7 @@ impl Fake {
             kick: false,
             never_answers: Vec::new(),
             takes: Duration::from_millis(40),
+            scenes: HashMap::new(),
             waiting: Vec::new(),
             compact: false,
             late: Vec::new(),
@@ -285,6 +289,10 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
                         }
                         None => reply.extend(said.nrpn(msb, lsb, coarse, fine, compact)),
                     }
+                }
+                Heard::Scene { program } => {
+                    let brings = desk.scenes.get(&program).cloned().unwrap_or_default();
+                    desk.values.extend(brings);
                 }
                 _ => {}
             }

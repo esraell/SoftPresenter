@@ -278,6 +278,8 @@ pub struct Outputs {
     runners: Vec<Runner>,
     hub: Arc<Hub>,
     saver: Saver,
+    /// The settings file, if it was there and couldn't be read: for the notices, once.
+    pub unread: Option<crate::whole_file::Unread>,
     /// Where webhooks' secrets are kept: the system's store, or a test copy's own.
     secrets: crate::secrets::Store,
     /// Stopped for the quit: nothing starts again.
@@ -322,6 +324,7 @@ impl Outputs {
         let hub = Arc::new(Hub::new(Box::new(wake)));
         let mut outputs = Outputs {
             saver: Saver::new(folder),
+            unread: loaded.unread,
             configs: loaded.outputs,
             runners: Vec::new(),
             hub,
@@ -632,6 +635,9 @@ impl Saver {
     }
 
     fn save(&self, bytes: Vec<u8>) {
+        if crate::whole_file::save_refused(&config::path_in(&self.folder), crate::whole_file::What::Outputs) {
+            return;
+        }
         let (lock, _) = &*self.shared;
         let mut pending = lock.lock().unwrap_or_else(PoisonError::into_inner);
         pending.bytes = Some(bytes);

@@ -54,7 +54,9 @@ pub use client::{Known, Log, Status};
 pub use state::{AtemState, Event, MixOption};
 pub use triggers::Trigger;
 
+use crate::gear::here::{self, Here};
 use crate::i18n::t;
+use crate::whole_file::{self, Unread, What};
 
 /// The port a switcher listens on.
 pub const PORT: u16 = 9910;
@@ -78,8 +80,14 @@ pub struct Config {
     /// The switcher's address; empty while none is set up, and then nothing is ever sent.
     pub address: String,
     /// Connects to the address as the app starts. Off keeps the address and connects to nothing
-    /// (`atem off`), until it is turned on again.
+    /// (`atem off`), until it is turned on again. Of this computer alone, and not in this file
+    /// (`gear::here`).
+    #[serde(skip)]
     pub connect: bool,
+    /// A switcher is set up, but nobody has switched it on or off at this computer: said once in
+    /// the notices.
+    #[serde(skip)]
+    pub elsewhere: bool,
     /// The inputs our fill and key go into, the downstream keyer that shows them (from 0), and
     /// whether the fill is premultiplied.
     pub fill: u16,
@@ -94,7 +102,8 @@ impl Default for Config {
     fn default() -> Config {
         Config {
             address: String::new(),
-            connect: true,
+            connect: false,
+            elsewhere: false,
             fill: 7,
             key: 8,
             keyer: 0,
@@ -110,22 +119,27 @@ pub fn file() -> Option<PathBuf> {
 }
 
 /// What was kept; nothing kept (or a file that can't be read) is no switcher, every switch off.
-pub fn load(path: Option<&Path>) -> Config {
-    path.and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+/// Whether it connects is what was switched on at `computer` (`gear::here`).
+/// A file that can't be read is kept beside itself, and is the second given, for the operator to
+/// be told (`whole_file`).
+pub fn load(path: Option<&Path>, computer: Option<&str>) -> (Config, Option<Unread>) {
+    let Some(path) = path else { return (Config::default(), None) };
+    let (mut config, unread) = whole_file::read_or_default(path, What::Atem, |text| {
+        serde_json::from_str::<Config>(text).map_err(|error| error.to_string())
+    });
+    let here = here::load(path, computer);
+    config.elsewhere = here.is_none() && !config.address.is_empty();
+    config.connect = here.unwrap_or_default().connect;
+    (config, unread)
 }
 
-/// Keeps it. The error is a sentence.
-pub fn save(path: Option<&Path>, config: &Config) -> Result<(), String> {
+/// Keeps it, and whether it is on at `computer`. The error is a sentence.
+pub fn save(path: Option<&Path>, config: &Config, computer: Option<&str>) -> Result<(), String> {
     let Some(path) = path else { return Ok(()) };
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| crate::notices::write_problem(&e))?;
-    }
-    let partial = path.with_extension("json.part");
-    std::fs::write(&partial, serde_json::to_string_pretty(config).unwrap_or_default())
-        .and_then(|()| std::fs::rename(&partial, path))
-        .map_err(|e| crate::notices::write_problem(&e))
+    let json = serde_json::to_string_pretty(config).unwrap_or_default();
+    let saved = whole_file::save_now(path, What::Atem, json.as_bytes());
+    let here = Here { connect: config.connect, automations: false };
+    saved.and(here::keep(path, What::Atem, computer, here))
 }
 
 /// The switcher's address from what was typed: an IP address, with a port after a colon if it
@@ -153,6 +167,10 @@ fn not_connected() -> String {
 /// The switcher, as the app holds it: what is kept, and the one connection.
 pub struct Atem {
     path: Option<PathBuf>,
+    /// This computer, by which what is switched on here is kept (`gear::here`).
+    computer: Option<String>,
+    /// The settings file, if it was there and couldn't be read: for the notices, once.
+    pub unread: Option<Unread>,
     config: Config,
     client: Option<client::Client>,
     timing: session::Timing,
@@ -162,8 +180,14 @@ pub struct Atem {
 impl Atem {
     /// Reads what was kept. Connects to nothing: [`Atem::start`] does.
     pub fn new(path: Option<PathBuf>, log: Log) -> Atem {
-        let config = load(path.as_deref());
-        Atem { path, config, client: None, timing: session::Timing::default(), log }
+        let computer = path.as_ref().and_then(|_| crate::mcp::this_computer());
+        Atem::at(path, log, computer)
+    }
+
+    /// [`Atem::new`], at the computer named.
+    pub(crate) fn at(path: Option<PathBuf>, log: Log, computer: Option<String>) -> Atem {
+        let (config, unread) = load(path.as_deref(), computer.as_deref());
+        Atem { path, computer, unread, config, client: None, timing: session::Timing::default(), log }
     }
 
     /// For the app: its data folder's file, and its log.
@@ -175,7 +199,20 @@ impl Atem {
         &self.config
     }
 
-    /// Connects to the address kept, if there is one and it wasn't switched off.
+    /// Whether a switcher is set up but was never switched on or off at this computer: said the
+    /// first time only, as from then on it is kept as off here.
+    pub fn take_elsewhere(&mut self) -> bool {
+        let elsewhere = std::mem::take(&mut self.config.elsewhere);
+        if elsewhere && let Some(path) = &self.path {
+            let kept = here::keep(path, What::Atem, self.computer.as_deref(), Here::default());
+            if let Err(problem) = kept {
+                (self.log)(&problem);
+            }
+        }
+        elsewhere
+    }
+
+    /// Connects to the address kept, if there is one and it is on at this computer.
     pub fn start(&mut self) -> Result<(), String> {
         if self.config.address.is_empty() || !self.config.connect || self.client.is_some() {
             return Ok(());
@@ -199,8 +236,10 @@ impl Atem {
         let to = address(typed)?;
         self.config.address = to.to_string();
         self.config.connect = true;
-        save(self.path.as_deref(), &self.config)?;
+        // Connected first: a file that can't be saved now leaves it connected until SoftPresenter
+        // quits.
         self.open(to)?;
+        save(self.path.as_deref(), &self.config, self.computer.as_deref())?;
         Ok(to)
     }
 
@@ -210,18 +249,21 @@ impl Atem {
         if !on {
             self.client = None;
         }
-        if self.config.connect != on {
-            self.config.connect = on;
-            save(self.path.as_deref(), &self.config)?;
+        let changed = self.config.connect != on;
+        self.config.connect = on;
+        let saved = if changed { save(self.path.as_deref(), &self.config, self.computer.as_deref()) } else { Ok(()) };
+        // Connected even when it couldn't be saved: it holds until SoftPresenter quits.
+        if on {
+            self.start()?;
         }
-        if on { self.start() } else { Ok(()) }
+        saved
     }
 
     /// Says goodbye and forgets the address, so nothing connects at the next start.
     pub fn disconnect(&mut self) -> Result<(), String> {
         self.client = None;
         self.config.address.clear();
-        save(self.path.as_deref(), &self.config)
+        save(self.path.as_deref(), &self.config, self.computer.as_deref())
     }
 
     /// How the connection stands and what the switcher last said; `None` with no connection.
@@ -248,7 +290,7 @@ impl Atem {
         if let Some(client) = &self.client {
             client.set_switches(self.config.allowed.clone());
         }
-        save(self.path.as_deref(), &self.config)
+        save(self.path.as_deref(), &self.config, self.computer.as_deref())
     }
 
     /// Where the fill and key go, and the keyer that shows them.
@@ -257,7 +299,7 @@ impl Atem {
         self.config.fill = wanted.fill;
         self.config.key = wanted.key;
         self.config.premultiplied = wanted.premultiplied;
-        save(self.path.as_deref(), &self.config)
+        save(self.path.as_deref(), &self.config, self.computer.as_deref())
     }
 
     /// Does something on the switcher, without waiting for it: refused, with the reason, when

@@ -51,6 +51,10 @@ pub enum What {
     StageLayouts,
     BiblePage,
     BibleHistory,
+    Mixer,
+    Atem,
+    Sources,
+    Outputs,
 }
 
 impl What {
@@ -76,12 +80,16 @@ impl What {
                 tf("notices.save.bible_page", "Could not save the Bible page's settings: {error}", &error)
             }
             What::BibleHistory => tf("notices.save.bible_history", "Could not save the Bible history: {error}", &error),
+            What::Mixer => tf("notices.save.mixer", "Could not save the mixer's settings: {error}", &error),
+            What::Atem => tf("notices.save.atem", "Could not save the ATEM's settings: {error}", &error),
+            What::Sources => tf("notices.save.sources", "Could not save the live values' sources: {error}", &error),
+            What::Outputs => tf("notices.save.outputs", "Could not save the outputs: {error}", &error),
         }
     }
 }
 
 /// A settings file that was there but couldn't be read, and where it was kept.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Unread {
     pub what: What,
     /// The copy kept, or why none could be kept (a plain sentence).
@@ -138,6 +146,22 @@ impl Unread {
             What::BibleHistory => t(
                 "notices.unread.bible_history",
                 "SoftPresenter couldn't read the Bible passages looked up before, so the history starts empty.",
+            ),
+            What::Mixer => t(
+                "notices.unread.mixer",
+                "SoftPresenter couldn't read its mixer settings, so no mixer is set up and nothing is sent to it.",
+            ),
+            What::Atem => t(
+                "notices.unread.atem",
+                "SoftPresenter couldn't read its ATEM settings, so no ATEM is set up and nothing is sent to it.",
+            ),
+            What::Sources => t(
+                "notices.unread.sources",
+                "SoftPresenter couldn't read the sources of its live values, so it started with none.",
+            ),
+            What::Outputs => t(
+                "notices.unread.outputs",
+                "SoftPresenter couldn't read where it sends what is on screen, so it started with no outputs.",
             ),
         };
         let then = match &self.kept {
@@ -261,13 +285,50 @@ pub fn refusal(path: &Path) -> Option<String> {
     let mut left = not_read();
     let left = left.iter_mut().find(|left| left.path == path && !left.told)?;
     left.told = true;
-    Some(
-        t(
-            "notices.reason.not_read",
-            "the file couldn't be read when SoftPresenter started, so it won't be saved over until SoftPresenter is started again",
-        )
-        .to_owned(),
+    Some(not_read_reason().to_owned())
+}
+
+fn not_read_reason() -> &'static str {
+    t(
+        "notices.reason.not_read",
+        "the file couldn't be read when SoftPresenter started, so it won't be saved over until SoftPresenter is started again",
     )
+}
+
+/// What the operator is still to be told of saves refused outside the library's writer
+/// ([`save_refused`]).
+static UNSAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// For the settings files the library's writer doesn't save (the mixer's, the ATEM's, the
+/// sources' and the outputs'): whether a save of `path` is refused this run ([`refuses`]). The
+/// first one refused of a file not told at the start is kept for the notices ([`take_unsaid`]).
+pub fn save_refused(path: &Path, what: What) -> bool {
+    if !refuses(path) {
+        return false;
+    }
+    if let Some(reason) = refusal(path) {
+        let said = what.not_saved(&std::io::Error::other(reason));
+        UNSAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(said);
+    }
+    true
+}
+
+/// What [`save_refused`] kept for the notices, once.
+pub fn take_unsaid() -> Vec<String> {
+    std::mem::take(&mut *UNSAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+}
+
+/// Saves a small settings file whole, at once: for the mixer's and the ATEM's, which are saved
+/// only when somebody changes a setting of theirs. Never over a file the start could neither read
+/// nor keep aside. The error is a sentence.
+pub fn save_now(path: &Path, what: What, bytes: &[u8]) -> Result<(), String> {
+    if save_refused(path, what) {
+        return Err(what.not_saved(&std::io::Error::other(not_read_reason())));
+    }
+    path.parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| replace_note(path, bytes))
+        .map_err(|error| what.not_saved(&error))
 }
 
 /// [`read`], with the usual value when there is no file or it was kept aside.
@@ -768,6 +829,49 @@ pub mod tests {
                 &saved(settings_save(path.clone(), What::Screens, b"{}".to_vec())),
                 What::Screens
             ));
+        });
+    }
+
+    /// The files the library's writer doesn't save are left alone the same way: a mixer's or an
+    /// ATEM's file the app was kept out of at the start keeps its names and address, and the first
+    /// save refused is kept for the notices.
+    #[cfg(unix)]
+    #[test]
+    fn the_studios_files_the_app_was_kept_out_of_are_not_saved_over() {
+        use std::os::unix::fs::PermissionsExt;
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let dir = TestDir::new("studio-shut");
+            let folder = dir.0.join("shut");
+            std::fs::create_dir_all(&folder).unwrap();
+            let files = [What::Mixer, What::Atem].map(|what| (what, folder.join(format!("{what:?}.json"))));
+            for (_, path) in &files {
+                std::fs::write(path, r#"{"address": "192.168.1.20"}"#).unwrap();
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            }
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+            // The system's administrator is let in everywhere: nothing to check then.
+            let shut = std::fs::read(&files[0].1).is_err();
+            let mixer = shut.then(|| crate::mixer::store::load(Some(&files[0].1), None));
+            let atem = shut.then(|| crate::atem::load(Some(&files[1].1), None));
+            // The app is let in.
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+            for (_, path) in &files {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+            let (Some((mixer, no_mixer_told)), Some((atem, no_atem_told))) = (mixer, atem) else { return };
+            assert!(mixer.address.is_empty() && atem.address.is_empty());
+            assert_eq!((no_mixer_told, no_atem_told), (None, None), "said only in the log so far");
+            let refused = [
+                crate::mixer::store::save(Some(&files[0].1), &mixer, None).expect_err("refused"),
+                crate::atem::save(Some(&files[1].1), &atem, None).expect_err("refused"),
+            ];
+            let unsaid = take_unsaid();
+            for ((what, path), said) in files.iter().zip(&refused) {
+                assert_eq!(std::fs::read(path).unwrap(), br#"{"address": "192.168.1.20"}"#, "{what:?}: as it was");
+                assert!(said.contains("won't be saved over until SoftPresenter is started again"), "{said}");
+                assert!(unsaid.contains(said), "{what:?}: for the notices");
+                assert!(save_refused(path, *what), "{what:?}: for the rest of the run");
+            }
         });
     }
 

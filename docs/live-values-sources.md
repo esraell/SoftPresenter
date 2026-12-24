@@ -79,7 +79,9 @@ With `--map FROM=TO`, each rule sets one value:
 - `TO` is the value it sets (`fundraiser.raised`): letters, digits, `-` and `_`, with dots
   between parts.
 
-A field that isn't there sets nothing, and `source test` lists it as not found. Only the
+A field that isn't there sets nothing, and its value keeps what it had; `source test` lists it as
+not found, and for a fetched document or a file `status` says how many weren't there
+(`fields_missing`), while the rest goes on. Only the
 source's own settings name the values it sets, never the document, so a server can't write
 over values another source or the operator set.
 

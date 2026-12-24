@@ -23,6 +23,8 @@ const PATIENCE: Duration = Duration::from_secs(20);
 enum Seen {
     Values(Vec<(String, Value)>),
     State(String, SourceState),
+    /// What it set at these paths still holds.
+    Good(Vec<String>),
 }
 
 /// A sink that hands on everything it is given.
@@ -36,6 +38,9 @@ impl ValueSink for Recorder {
     }
     fn source_state(&self, source: &str, state: SourceState) {
         let _ = self.to.lock().expect("the recorder").send(Seen::State(source.to_owned(), state));
+    }
+    fn still_good(&self, _source: &str, paths: &super::Paths, _at: SystemTime) {
+        let _ = self.to.lock().expect("the recorder").send(Seen::Good(paths.to_vec()));
     }
 }
 
@@ -51,9 +56,15 @@ fn all(seen: &Receiver<Seen>) -> (Vec<Vec<(String, Value)>>, Vec<SourceState>) {
         match seen {
             Seen::Values(batch) => values.push(batch),
             Seen::State(_, state) => states.push(state),
+            Seen::Good(_) => {}
         }
     }
     (values, states)
+}
+
+/// The paths each word that values still hold named, in order (as [`all`]).
+fn held(seen: &Receiver<Seen>) -> Vec<Vec<String>> {
+    seen.try_iter().filter_map(|seen| if let Seen::Good(paths) = seen { Some(paths) } else { None }).collect()
 }
 
 /// The next values, waiting for them.
@@ -63,7 +74,7 @@ fn next_values(seen: &Receiver<Seen>) -> Vec<(String, Value)> {
         let left = until.saturating_duration_since(Instant::now());
         match seen.recv_timeout(left).expect("values in time") {
             Seen::Values(batch) => return batch,
-            Seen::State(..) => {}
+            Seen::State(..) | Seen::Good(_) => {}
         }
     }
 }
@@ -99,8 +110,9 @@ impl TestClock {
 }
 
 impl Clock for TestClock {
+    /// With the waits it didn't sleep.
     fn now(&self) -> Instant {
-        Instant::now()
+        Instant::now() + self.waits().iter().sum::<Duration>()
     }
     fn wall(&self) -> SystemTime {
         SystemTime::now()
@@ -212,6 +224,65 @@ fn a_fetch_sends_back_its_etag_and_an_unchanged_document_sets_nothing() {
     );
     assert_eq!(states.last().map(|state| state.phase), Some(Phase::Live));
     assert_eq!(clock.waits(), [Duration::from_secs(5); 2], "the interval between fetches");
+}
+
+/// A source that answers, with nothing new to say, keeps its values from going stale: the same
+/// document again and "not modified" both say so. One that fails doesn't.
+#[test]
+fn the_same_answer_again_says_that_the_values_still_hold() {
+    let total = || http("200 OK", &[("ETag", "\"v1\"")], br#"{"total": 1520}"#);
+    let run = |answers: Vec<Vec<u8>>| {
+        let (port, _heads) = serve(answers.clone());
+        let mut config = SourceConfig::new("fund", Kind::Fetch, &format!("http://127.0.0.1:{port}/"));
+        config.map = vec![rule("total", "fund.raised")];
+        held(&run_here(config, TestClock::stopping_after(answers.len()), Limits::USUAL))
+    };
+    let raised = || vec!["fund.raised".to_owned()];
+    assert_eq!(run(vec![total(), total(), total()]), [raised(), raised(), raised()]);
+    assert_eq!(run(vec![total(), http("304 Not Modified", &[], b"")]), [raised(), raised()]);
+    let failing = http("500 Internal Server Error", &[], b"oops");
+    assert_eq!(run(vec![total(), failing.clone(), failing]), [raised()], "nothing is said for a failure");
+    // The part it no longer has is no longer said to hold.
+    let renamed = http("200 OK", &[], br#"{"sum": 1520}"#);
+    assert_eq!(run(vec![total(), renamed]), [raised()]);
+}
+
+/// A field its document no longer has is said, while the rest goes on: its value stays as it
+/// was, and "not modified" doesn't take the trouble back. A document that has it again does.
+#[test]
+fn a_field_no_longer_sent_is_said_and_the_rest_goes_on() {
+    let both = |raised: u32| {
+        http("200 OK", &[("ETag", "\"v1\"")], format!(r#"{{"raised": {raised}, "goal": 5000}}"#).as_bytes())
+    };
+    let renamed = http("200 OK", &[("ETag", "\"v2\"")], br#"{"total": 30, "goal": 6000}"#);
+    let answers = vec![both(10), renamed, http("304 Not Modified", &[], b""), both(40)];
+    let (port, _heads) = serve(answers);
+    let mut config = SourceConfig::new("fund", Kind::Fetch, &format!("http://127.0.0.1:{port}/"));
+    config.map = vec![rule("raised", "fund.raised"), rule("goal", "fund.goal")];
+    let (values, states) = all(&run_here(config, TestClock::stopping_after(4), Limits::USUAL));
+    let raised = |n: u32| ("fund.raised".to_owned(), json!(n));
+    let goal = |n: u32| ("fund.goal".to_owned(), json!(n));
+    assert_eq!(values, [vec![raised(10), goal(5000)], vec![goal(6000)], vec![raised(40), goal(5000)]]);
+    let said: Vec<_> = states.iter().map(|state| (state.phase, state.error)).collect();
+    assert_eq!(
+        said,
+        [(Phase::Connecting, None), (Phase::Live, None), (Phase::Live, Some(Trouble::Missing(1))), (Phase::Live, None)]
+    );
+    assert_eq!(Trouble::Missing(1).code(), "fields_missing");
+}
+
+/// A file nobody writes to still holds.
+#[test]
+fn an_unchanged_file_says_that_its_values_still_hold() {
+    let folder = temp_folder("file-holds");
+    let path = folder.join("score.json");
+    std::fs::write(&path, br#"{"home": 1}"#).expect("written");
+    let mut config = SourceConfig::new("score", Kind::File, path.to_str().expect("a path"));
+    config.map = vec![rule("home", "score.home")];
+    let limits = Limits { poll: Duration::from_secs(1), ..Limits::USUAL };
+    let said = held(&run_here(config, TestClock::stopping_after(3), limits));
+    assert_eq!(said, vec![vec!["score.home".to_owned()]; 3]);
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 #[test]

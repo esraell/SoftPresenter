@@ -7466,6 +7466,9 @@ impl App {
             };
             self.with_state(|state| state.notices.trouble(said));
         }
+        for said in whole_file::take_unsaid() {
+            self.with_state(|state| state.notices.trouble(said));
+        }
         tick.again
     }
 
@@ -18452,7 +18455,16 @@ impl App {
     /// event loop, so it runs even with the window hidden.
     fn tick_live_values(&mut self, now: Instant) -> Option<Instant> {
         let running = self.running.as_mut()?;
-        let refresh = running.home_state.live_values.refresh(now, live_values::now_ms(), i18n::current());
+        let values = &mut running.home_state.live_values;
+        // Before any is taken for stale: what the sources say still holds.
+        for (paths, at) in self.live_feed.as_mut().map(live_feed::LiveFeed::take_holding).unwrap_or_default() {
+            values.still_holds(&paths, at);
+        }
+        let now_ms = live_values::now_ms();
+        let refresh = values.refresh(now, now_ms, i18n::current());
+        if let Some(feed) = &self.live_feed {
+            feed.note_stale(values.any_stale(now_ms));
+        }
         if refresh.status {
             self.remote.stir();
         }
@@ -19279,6 +19291,7 @@ impl App {
                             }
                         }),
                     );
+                    self.unread.extend(feed.take_unread());
                     running.home_state.live_values.set_pictures(feed.pictures.clone());
                     self.live_feed = Some(feed);
                 }
@@ -19286,12 +19299,15 @@ impl App {
                 // feeds them.
                 if let (Some(folder), Some(waker)) = (bible_store::data_dir(), self.waker.clone()) {
                     let waker = std::sync::Mutex::new(waker);
-                    self.outputs = Some(outputs::Outputs::start(folder, move || {
+                    let mut outputs = outputs::Outputs::start(folder, move || {
                         if let Ok(waker) = waker.lock() {
                             let _ = waker.send_event(AppEvent::Outputs);
                         }
-                    }));
+                    });
+                    self.unread.extend(outputs.unread.take());
+                    self.outputs = Some(outputs);
                 }
+                self.unread.extend(self.gear.take_unread());
                 let (messages, unread) = messages::load();
                 self.unread.extend(unread);
                 running.home_state.messages = messages;
@@ -19314,6 +19330,10 @@ impl App {
                 // A settings file that couldn't be read was kept aside and the start went on with
                 // the usual settings: said once, in the language just set.
                 whole_file::tell(&mut running.home_state.notices, self.unread.drain(..));
+                // The studio's gear of a library synced from another computer is off here.
+                for said in self.gear.take_elsewhere() {
+                    running.home_state.notices.info(said);
+                }
                 // Song files that couldn't be read: listed, marked, and said once.
                 running.home_state.unreadable_songs = std::mem::take(&mut self.unreadable_songs);
                 if let Some(told) = load::unreadable_told(&running.home_state.unreadable_songs) {
@@ -21392,6 +21412,7 @@ fn main() -> ExitCode {
     // A run that only saves a picture, or is asked to stay out of the way, never announces
     // itself to phones (the same test as `App::quiet`, made before `options` is given away).
     let quiet_run = options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
+    let gear = if options.list_displays { gear::Gear::none() } else { gear::Gear::for_app() };
     let mut app = App {
         options,
         waker: Some(waker.clone()),
@@ -21515,7 +21536,7 @@ fn main() -> ExitCode {
         ndi_drawn: None,
         voxlive,
         canva,
-        gear: gear::Gear::for_app(),
+        gear,
         catalog: catalog_cli::CatalogState::default(),
         free_songbooks: free_songbooks_cli::Installs::default(),
         finding: find_songs_cli::Finding::default(),

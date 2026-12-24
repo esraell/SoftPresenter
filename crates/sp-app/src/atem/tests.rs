@@ -333,11 +333,38 @@ fn every_action_reaches_the_switcher_once_its_switch_is_on_even_through_a_lost_p
     assert_eq!(fake.inner().received.len(), actions.len() + 1);
 }
 
+/// The address and the switches aren't lost to one start that couldn't read them.
+#[test]
+fn a_damaged_file_is_kept_aside_told_and_never_saved_over() {
+    let mut config = Config { address: "192.168.10.240".to_owned(), ..Config::default() };
+    config.allowed.set(Switch::Cut, true);
+    let good = serde_json::to_vec_pretty(&config).unwrap();
+    crate::whole_file::tests::check_loader(
+        FILE,
+        crate::whole_file::What::Atem,
+        &good,
+        |path| load(Some(path), None).1,
+        |path| save(Some(path), &Config::default(), None).unwrap(),
+    );
+}
+
+/// A later version's file, read after going back to this one: a switch this one doesn't know
+/// allows nothing, and the address and the other switches are kept.
+#[test]
+fn a_switch_this_version_doesnt_know_leaves_the_rest_as_it_was() {
+    let dir = crate::whole_file::tests::TestDir::new("atem-later");
+    let path = dir.0.join(FILE);
+    std::fs::write(&path, r#"{"address": "192.168.10.240:9910", "allowed": ["cut", "later"]}"#).unwrap();
+    let (config, unread) = load(Some(&path), None);
+    assert_eq!((config.address.as_str(), unread), ("192.168.10.240:9910", None));
+    assert_eq!(config.allowed.on().collect::<Vec<_>>(), [Switch::Cut]);
+}
+
 /// An `Atem` with its file in a folder of the test's own, and short waits.
 fn atem(name: &str, log: Log) -> (Atem, std::path::PathBuf) {
     let folder = std::env::temp_dir().join(format!("sp-atem-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
-    let mut atem = Atem::new(Some(folder.join(FILE)), log);
+    let mut atem = Atem::at(Some(folder.join(FILE)), log, Some("here".to_owned()));
     atem.timing = quick();
     (atem, folder)
 }
@@ -405,7 +432,7 @@ fn one_connection_at_a_time_with_a_goodbye_before_the_next_and_at_the_end() {
     wait("the connection", || atem.known().is_some_and(|known| known.status == Status::Connected));
     assert_eq!(fake.inner().sessions(), 1);
     // The address is kept, so the next start connects by itself.
-    assert_eq!(load(Some(&folder.join(FILE))).address, to);
+    assert_eq!(load(Some(&folder.join(FILE)), None).0.address, to);
     drop(atem);
     wait("the goodbye", || {
         let inner = fake.inner();
@@ -413,13 +440,13 @@ fn one_connection_at_a_time_with_a_goodbye_before_the_next_and_at_the_end() {
     });
     assert_eq!(fake.inner().goodbyes, 6);
 
-    let mut again = Atem::new(Some(folder.join(FILE)), quiet());
+    let mut again = Atem::at(Some(folder.join(FILE)), quiet(), Some("here".to_owned()));
     again.timing = quick();
     again.start().unwrap();
     wait("the connection", || again.known().is_some_and(|known| known.status == Status::Connected));
     again.disconnect().unwrap();
     assert!(again.known().is_none());
-    assert_eq!(load(Some(&folder.join(FILE))).address, "");
+    assert_eq!(load(Some(&folder.join(FILE)), None).0.address, "");
     let _ = std::fs::remove_dir_all(folder);
 }
 
@@ -477,13 +504,13 @@ fn the_commands_do_only_what_is_switched_on() {
         assert!(check.text.contains("Pre Multiplied Key is off on downstream keyer 2."));
 
         // The switches are kept, and can be taken away again.
-        let kept = load(Some(&folder.join(FILE)));
+        let kept = load(Some(&folder.join(FILE)), None).0;
         assert!(
             kept.allowed.has(Switch::Preview) && kept.allowed.has(Switch::DskOnAir) && !kept.allowed.has(Switch::Cut)
         );
         assert_eq!((kept.keyer, kept.fill, kept.key, kept.premultiplied), (1, 7, 8, true));
         cli::command(&mut atem, &args("atem forbid all")).unwrap();
-        assert!(load(Some(&folder.join(FILE))).allowed.read_only());
+        assert!(load(Some(&folder.join(FILE)), None).0.allowed.read_only());
         assert!(cli::command(&mut atem, &args("atem dsk off")).is_err());
         let _ = std::fs::remove_dir_all(folder);
     });
@@ -591,7 +618,7 @@ fn an_inputs_sound_is_set_only_with_its_switch_on_and_read_back() {
         assert!(cli::command(&mut atem, &args("atem audio 7 off")).unwrap_err().contains("switch (audio) is off"));
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(fake.inner().received.len(), 4);
-        assert!(load(Some(&folder.join(FILE))).allowed.read_only());
+        assert!(load(Some(&folder.join(FILE)), None).0.allowed.read_only());
         let _ = std::fs::remove_dir_all(folder);
     });
 }
@@ -785,7 +812,7 @@ fn probe_audio() {
     let folder = std::env::temp_dir().join(format!("sp-atem-probe-audio-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     let log: Log = Arc::new(move |line: &str| println!("[{:7.3}] log: {line}", began.elapsed().as_secs_f64()));
-    let mut atem = Atem::new(Some(folder.join(FILE)), log);
+    let mut atem = Atem::at(Some(folder.join(FILE)), log, Some("here".to_owned()));
     let say = |atem: &mut Atem, words: &str| {
         let reply = cli::command(atem, &args(words));
         match &reply {

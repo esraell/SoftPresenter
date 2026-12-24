@@ -14,6 +14,8 @@ use super::{
 use crate::mixer::Channel;
 
 /// Quick read-backs: the pretend desk takes a step 40 ms after it hears it.
+/// How soon the pretend desk is asked for everything again after a scene.
+pub(crate) const QUICK_SCENE: &[Duration] = &[Duration::from_millis(100)];
 pub(crate) const QUICK_CONFIRM: &[Duration] =
     &[Duration::from_millis(100), Duration::from_millis(200), Duration::from_millis(400)];
 
@@ -29,6 +31,7 @@ fn quick() -> Timing {
         deadline: Duration::from_secs(1),
         check: Duration::from_millis(400),
         confirm: QUICK_CONFIRM,
+        scene: QUICK_SCENE,
         heartbeat: None,
         silent: None,
     }
@@ -297,7 +300,7 @@ fn the_follow_rule_shows_what_it_sent_after_each_cut() {
     mixer.settings.follow = vec![Row::program(1, &[mic(16)], &[mic(15)]), Row::program(2, &[mic(15)], &[mic(16)])];
     mixer.arm(true);
     for (cut, program) in [1u16, 2, 1, 2].into_iter().enumerate() {
-        assert!(mixer.follow(program).iter().all(|(_, result)| result.is_ok()), "cut {cut}");
+        assert!(mixer.follow(program).expect("room").iter().all(|(_, result)| result.is_ok()), "cut {cut}");
         let (on, off) = if program == 1 { (16, 15) } else { (15, 16) };
         let after = |mixer: &Connection| {
             shown_muted(mixer, on) == serde_json::json!(false) && shown_muted(mixer, off) == serde_json::json!(true)
@@ -741,13 +744,13 @@ fn the_follow_rule_against_the_desk() {
         Row::program(3, &[mic(3)], &[mic(1), mic(2)]),
     ];
     // Off until mixer automations are on.
-    assert!(mixer.follow(2).iter().all(|(_, result)| *result == Err(Refused::NotArmed)));
+    assert!(mixer.follow(2).expect("room").iter().all(|(_, result)| *result == Err(Refused::NotArmed)));
     mixer.arm(true);
-    assert!(mixer.follow(2).iter().all(|(_, result)| result.is_ok()));
+    assert!(mixer.follow(2).expect("room").iter().all(|(_, result)| result.is_ok()));
     assert!(soon(|| fake.changes().len() == 3));
     assert_eq!(fake.changes(), vec![set(0x00, 0x01, false), set(0x00, 0x00, true), set(0x00, 0x02, true)]);
     assert!(until(&mut mixer, &mut seen, |mixer| mixer.state.muted(ch(2)) == Some(false)));
-    assert!(mixer.follow(4).is_empty(), "the wide shot changes nothing");
+    assert!(mixer.follow(4).expect("room").is_empty(), "the wide shot changes nothing");
 }
 
 #[test]
@@ -775,6 +778,67 @@ fn the_guards_against_the_desk() {
     assert!(
         !fake.desk().heard.iter().any(|heard| matches!(heard, fake::Heard::Up { .. } | fake::Heard::Down { .. })),
         "no toggle ever reached the desk"
+    );
+}
+
+/// "Up" pressed again and again stops at the ceiling: each press is a level the desk is sent and
+/// asked for again, counted from the one before it, however fast they come.
+#[test]
+fn steps_up_never_pass_the_ceiling() {
+    let fake = Fake::start(Mode::Answer);
+    let raw = super::cq::level_value(-3.0);
+    fake.set(0x40, 0x00, (raw >> 7) as u8, (raw & 0x7F) as u8);
+    let (mut mixer, mut seen) = connected(&fake);
+    mixer.settings.allow.levels = true;
+    let fader = Fader::of(ch(1));
+    let up = Action::Level { fader, to: super::LevelTo::Up };
+    let sent: Vec<_> = (0..20).map(|_| mixer.act(up, Origin::Person)).collect();
+    let at = |db| Ok(Action::Level { fader, to: super::LevelTo::Db(db) });
+    assert_eq!(sent[..3], [at(-2.0), at(-1.0), at(0.0)]);
+    assert!(sent[3..].iter().all(|step| *step == Err(Refused::Ceiling { db: 0.0 })), "{sent:?}");
+    assert!(until(&mut mixer, &mut seen, |mixer| mixer.state.level(fader) == Some(0.0)));
+    assert!(soon(|| fake.changes().len() == 3));
+    assert!(fake.changes().iter().all(|heard| matches!(heard, fake::Heard::Set { msb: 0x40, lsb: 0x00, .. })));
+    // The engineer's own move is what the next press counts from.
+    let raw = super::cq::level_value(-20.0);
+    fake.change(0x40, 0x00, (raw >> 7) as u8, (raw & 0x7F) as u8);
+    assert!(until(&mut mixer, &mut seen, |mixer| mixer.state.level(fader) == Some(-20.0)));
+    assert_eq!(mixer.act(up, Origin::Person), at(-19.0));
+}
+
+/// A scene brings its own mutes, and the desk says none of them: they are read again, so that
+/// what is shown, and what a toggle turns round, is what the desk has.
+#[test]
+fn after_a_scene_the_mutes_are_read_again() {
+    let fake = Fake::start(Mode::Answer);
+    fake.set(0x00, 0x00, 0x00, 0x01); // ch1 muted
+    fake.desk().scenes.insert(2, vec![((0x00, 0x00), (0x00, 0x00)), ((0x00, 0x01), (0x00, 0x01))]);
+    let (mut mixer, mut seen) = connected(&fake);
+    mixer.settings.allow.scenes = true;
+    mixer.settings.allow.levels = true;
+    assert_eq!((mixer.muted(ch(1)), mixer.muted(ch(2))), (Some(true), Some(false)));
+    mixer.act(Action::Mute { strip: ch(3), on: true }, Origin::Person).expect("a mute just before it");
+    mixer.act(Action::Scene(3), Origin::Person).expect("the scene");
+    // Until they are read, a toggle could only turn round what was before the scene.
+    assert_eq!(mixer.act(Action::ToggleMute(ch(1)), Origin::Person), Err(Refused::AfterScene));
+    assert_eq!(
+        mixer.act(Action::Level { fader: Fader::of(ch(1)), to: super::LevelTo::Up }, Origin::Person),
+        Err(Refused::AfterScene)
+    );
+    assert!(
+        until(&mut mixer, &mut seen, |mixer| (mixer.muted(ch(1)), mixer.muted(ch(2))) == (Some(false), Some(true))),
+        "as the scene has them: {:?}",
+        (mixer.muted(ch(1)), mixer.muted(ch(2)))
+    );
+    assert_eq!(
+        fake.changes(),
+        vec![set(0x00, 0x02, true), fake::Heard::Scene { program: 2 }],
+        "only asked, nothing sent back"
+    );
+    assert_eq!(
+        mixer.act(Action::ToggleMute(ch(1)), Origin::Person),
+        Ok(Action::Mute { strip: ch(1), on: true }),
+        "a toggle turns round what the desk has"
     );
 }
 
@@ -952,7 +1016,7 @@ fn the_follow_rule_is_set_by_commands_and_kept() {
     let dir = std::env::temp_dir().join(format!("sp-mixer-follow-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let file = dir.join(super::store::FILE);
-    let mut mixer = Connection::with(Some(file.clone()), quick());
+    let mut mixer = Connection::at(Some(file.clone()), quick(), Some("here".to_owned()));
     assert!(!mixer.armed && mixer.settings.follow.is_empty(), "off until set");
     let none = command(&mut mixer, &words("mixer follow")).expect("follow");
     assert!(none.text.contains("no cameras") && none.text.contains("automations are off"), "{}", none.text);
@@ -987,13 +1051,13 @@ fn the_follow_rule_is_set_by_commands_and_kept() {
     assert!(shown.text.contains("Input 1 on program unmutes ch1 and mutes ch2, ch3."), "{}", shown.text);
     assert!(shown.text.contains("mutes aren't allowed"), "{}", shown.text);
     // Kept: the rows and the switch come back with the app; nothing else was turned on.
-    let again = Connection::with(Some(file.clone()), quick());
+    let again = Connection::at(Some(file.clone()), quick(), Some("here".to_owned()));
     assert_eq!(again.settings.follow.len(), 2);
     assert!(again.armed, "automations come back as they were left");
     assert!(!again.settings.allow.mutes && !again.settings.connect);
     command(&mut mixer, &words("mixer automation off")).expect("off");
     command(&mut mixer, &words("mixer follow clear")).expect("clear");
-    let again = Connection::with(Some(file), quick());
+    let again = Connection::at(Some(file), quick(), Some("here".to_owned()));
     assert!(!again.armed && again.settings.follow.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }

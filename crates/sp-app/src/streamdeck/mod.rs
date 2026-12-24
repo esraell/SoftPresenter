@@ -82,6 +82,8 @@ pub(crate) enum Event {
     Plugged(Vec<sp_streamdeck::Found>, Held),
     /// A key went down or came up; `read` is when its report was read.
     Key { deck: u32, key: usize, down: bool, read: Instant },
+    /// The picture of a face couldn't be made, so the key still has the one from before.
+    NotShown { deck: u32, key: usize, face: u64 },
     /// A deck stopped answering (unplugged).
     Gone { deck: u32 },
 }
@@ -300,10 +302,23 @@ fn read_pretend(folder: PathBuf, id: u32, proxy: LoopWaker, let_go: Arc<AtomicBo
     }
 }
 
+/// How many times in a row a face's picture is tried.
+const MOST_TRIES: u8 = 20;
+
 /// Sends a deck what it is asked to show until the deck is gone or the app lets it go. A face
-/// comes drawn once; its JPEG is kept, so showing it again is only the writing.
-fn paint(mut link: Link, model: &'static sp_streamdeck::Model, asked: Receiver<Paint>, gone: impl Fn()) {
+/// comes drawn once; its JPEG is kept, so showing it again is only the writing. A key whose
+/// picture couldn't be made (the graphics card busy, or reset) is told to `not_shown`, to be drawn
+/// again: it does the new face's action already. After [`MOST_TRIES`] in a row the face is given
+/// up.
+fn paint(
+    mut link: Link,
+    model: &'static sp_streamdeck::Model,
+    asked: Receiver<Paint>,
+    not_shown: impl Fn(usize, u64),
+    gone: impl Fn(),
+) {
     let mut pictures: HashMap<u64, Vec<u8>> = HashMap::new();
+    let mut failed: HashMap<u64, u8> = HashMap::new();
     for paint in asked {
         let written = match paint {
             Paint::Brightness(percent) => link.set_brightness(percent),
@@ -315,14 +330,25 @@ fn paint(mut link: Link, model: &'static sp_streamdeck::Model, asked: Receiver<P
                         );
                     match jpeg {
                         Some(jpeg) => {
+                            failed.remove(&face);
                             pictures.insert(face, jpeg);
                         }
                         None => {
+                            let tries = failed.entry(face).or_default();
+                            *tries = tries.saturating_add(1);
                             applog::problem("streamdeck", &format!("key {}: its picture couldn't be made", key + 1))
                         }
                     }
                 }
-                pictures.get(&face).map_or(Ok(()), |jpeg| link.set_key(key, jpeg))
+                match pictures.get(&face) {
+                    Some(jpeg) => link.set_key(key, jpeg),
+                    None => {
+                        if failed.get(&face).is_none_or(|tries| *tries < MOST_TRIES) {
+                            not_shown(key, face);
+                        }
+                        Ok(())
+                    }
+                }
             }
         };
         if written.is_err() {
@@ -352,6 +378,17 @@ impl Plugged {
             brightness: None,
             to_painter,
             let_go,
+        }
+    }
+
+    /// Takes a key for not shown yet, and its face for one the painter hasn't, so that the next
+    /// look draws it again. Not if the key was sent another face since.
+    fn not_shown(&mut self, key: usize, face: u64) {
+        self.sent.remove(&face);
+        if let Some(shown) = self.shown.get_mut(key)
+            && *shown == Some(face)
+        {
+            *shown = None;
         }
     }
 }
@@ -856,9 +893,13 @@ impl App {
         let (to_painter, asked) = channel();
         let let_go = Arc::new(AtomicBool::new(false));
         let (keys, stop) = (folder.clone(), Arc::clone(&let_go));
+        let again = proxy.clone();
+        let not_shown = move |key, face| {
+            let _ = again.send_event(AppEvent::StreamDeck(Event::NotShown { deck: id, key, face }));
+        };
         std::thread::Builder::new()
             .name("streamdeck-paint".to_owned())
-            .spawn(move || paint(Link::Folder(folder), model, asked, || {}))?;
+            .spawn(move || paint(Link::Folder(folder), model, asked, not_shown, || {}))?;
         std::thread::Builder::new()
             .name("streamdeck-keys".to_owned())
             .spawn(move || read_pretend(keys, id, proxy, stop))?;
@@ -877,6 +918,11 @@ impl App {
                     // If it is there still, or again (pulled out and put straight back), the
                     // next look opens it anew.
                     self.streamdeck.look_again.store(true, Ordering::Release);
+                }
+            }
+            Event::NotShown { deck, key, face } => {
+                if let Some(plugged) = self.streamdeck.decks.iter_mut().find(|plugged| plugged.id == deck) {
+                    plugged.not_shown(key, face);
                 }
             }
             Event::Key { deck, key, down: true, read } => self.streamdeck_press(el, deck, key, read),
@@ -926,11 +972,14 @@ impl App {
                 opened.and_then(|(reader, deck)| {
                     let model = deck.model;
                     let (to_painter, asked) = channel();
-                    let (keys, gone) = (proxy.clone(), proxy.clone());
+                    let (keys, gone, again) = (proxy.clone(), proxy.clone(), proxy.clone());
+                    let not_shown = move |key, face| {
+                        let _ = again.send_event(AppEvent::StreamDeck(Event::NotShown { deck: id, key, face }));
+                    };
                     let let_go = Arc::new(AtomicBool::new(false));
                     let stop = Arc::clone(&let_go);
                     std::thread::Builder::new().name("streamdeck-paint".to_owned()).spawn(move || {
-                        paint(Link::Usb(deck), model, asked, move || {
+                        paint(Link::Usb(deck), model, asked, not_shown, move || {
                             let _ = gone.send_event(AppEvent::StreamDeck(Event::Gone { deck: id }));
                         })
                     })?;
@@ -1473,6 +1522,21 @@ mod tests {
         assert_eq!(decks.layout.brightness, 40);
     }
 
+    /// A key whose picture couldn't be made is taken for not shown, and its face for one still to
+    /// be drawn; not a key that was given another face since.
+    #[test]
+    fn a_key_whose_picture_failed_is_drawn_again() {
+        let (mut decks, _asked) = with_an_xl();
+        let deck = &mut decks.decks[0];
+        deck.sent.extend([7, 8]);
+        (deck.shown[0], deck.shown[1], deck.shown[2]) = (Some(7), Some(8), Some(7));
+        deck.not_shown(0, 7);
+        assert_eq!((deck.shown[0], deck.shown[1], deck.shown[2]), (None, Some(8), Some(7)));
+        assert!(!deck.sent.contains(&7) && deck.sent.contains(&8));
+        deck.not_shown(1, 7);
+        assert_eq!(deck.shown[1], Some(8), "it has another face by now");
+    }
+
     #[test]
     fn the_painter_keeps_a_face_it_was_sent_and_stops_when_the_deck_is_gone() {
         let folder = std::env::temp_dir().join(format!("sp-streamdeck-paint-{}", std::process::id()));
@@ -1484,14 +1548,20 @@ mod tests {
         link.set_brightness(55).expect("written");
         assert_eq!(std::fs::read(folder.join("key-03.jpg")).expect("the key's file"), b"picture");
         assert_eq!(std::fs::read_to_string(folder.join("brightness")).expect("its file"), "55");
-        // A face never sent is not written; once the folder is gone the painter says so and ends.
+        // A face it has no picture of is not written, and said, so that it is drawn again; once
+        // the folder is gone the painter says so and ends.
         let (to_painter, asked) = channel();
-        to_painter.send(Paint::Key { key: 0, face: 1, drawn: None }).expect("asked");
+        for key in 0..32 {
+            to_painter.send(Paint::Key { key, face: 1, drawn: None }).expect("asked");
+        }
         to_painter.send(Paint::Brightness(10)).expect("asked");
         std::fs::remove_dir_all(&folder).expect("removed");
         to_painter.send(Paint::Brightness(20)).expect("asked");
         let gone = std::sync::atomic::AtomicBool::new(false);
-        paint(link, model, asked, || gone.store(true, std::sync::atomic::Ordering::Release));
+        let again = std::cell::RefCell::new(Vec::new());
+        let not_shown = |key, face| again.borrow_mut().push((key, face));
+        paint(link, model, asked, not_shown, || gone.store(true, std::sync::atomic::Ordering::Release));
+        assert_eq!(*again.borrow(), (0..32).map(|key| (key, 1)).collect::<Vec<_>>(), "every key with that face");
         assert!(gone.load(std::sync::atomic::Ordering::Acquire));
         assert!(!folder.exists());
     }

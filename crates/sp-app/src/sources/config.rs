@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::whole_file::{Unread, What};
+
 use super::net::{HIDDEN, Url, UrlProblem, secret_name};
 use crate::i18n::{t, tf};
 
@@ -389,6 +391,8 @@ pub struct Loaded {
     /// Some in the file were left out: the file was kept beside itself, and `sources` are to be
     /// saved in its place.
     pub left_out: bool,
+    /// The file was there and couldn't be read at all: for the operator to be told.
+    pub unread: Option<Unread>,
 }
 
 /// The sources saved in `folder`. None saved is none. A file that can't be read is kept beside
@@ -400,46 +404,40 @@ pub struct Loaded {
 /// how many: a name in the file may be an address typed in the wrong place.
 pub fn load(folder: &Path) -> Loaded {
     let path = path_in(folder);
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::default(),
-        Err(e) => {
-            crate::applog::event("sources", &format!("{FILE_NAME} couldn't be read: {}", e.kind()));
-            return Loaded::default();
-        }
-    };
     keep_private(&path);
-    match serde_json::from_slice::<Saved>(&bytes) {
-        Ok(saved) => {
-            let listed = saved.sources.len();
-            let mut sources: Vec<SourceConfig> = Vec::new();
-            for source in saved.sources {
-                if sources.len() < MOST_SOURCES
-                    && source.check().is_ok()
-                    && !sources.iter().any(|other| other.name.eq_ignore_ascii_case(&source.name))
-                {
-                    sources.push(source);
-                }
-            }
-            let left_out = sources.len() < listed;
-            if left_out {
-                let why = format!(
-                    "{FILE_NAME} has {} of its {listed} sources that can't be used, or one too many; they were left out.",
-                    listed - sources.len()
-                );
-                if crate::whole_file::set_aside(&path, Some(&bytes), &why).is_err() {
-                    // Not kept: the file stays as it is until the next change saves over it.
-                    return Loaded { sources, left_out: false };
-                }
-            }
-            Loaded { sources, left_out }
-        }
-        Err(e) => {
-            let why = format!("{FILE_NAME} couldn't be read as settings (line {}, column {}).", e.line(), e.column());
-            let _ = crate::whole_file::set_aside(&path, Some(&bytes), &why);
-            Loaded::default()
+    // What is wrong is said by its place only: the text beside it may be a key.
+    let read = crate::whole_file::read(&path, What::Sources, |text| {
+        serde_json::from_str::<Saved>(text)
+            .map(|saved| (saved, text.to_owned()))
+            .map_err(|e| format!("it couldn't be read as settings (line {}, column {})", e.line(), e.column()))
+    });
+    let (saved, text) = match read {
+        Ok(Some(read)) => read,
+        Ok(None) => return Loaded::default(),
+        Err(unread) => return Loaded { unread: Some(unread), ..Loaded::default() },
+    };
+    let listed = saved.sources.len();
+    let mut sources: Vec<SourceConfig> = Vec::new();
+    for source in saved.sources {
+        if sources.len() < MOST_SOURCES
+            && source.check().is_ok()
+            && !sources.iter().any(|other| other.name.eq_ignore_ascii_case(&source.name))
+        {
+            sources.push(source);
         }
     }
+    let left_out = sources.len() < listed;
+    if left_out {
+        let why = format!(
+            "{FILE_NAME} has {} of its {listed} sources that can't be used, or one too many; they were left out.",
+            listed - sources.len()
+        );
+        if crate::whole_file::set_aside(&path, Some(text.as_bytes()), &why).is_err() {
+            // Not kept: the file stays as it is until the next change saves over it.
+            return Loaded { sources, left_out: false, unread: None };
+        }
+    }
+    Loaded { sources, left_out, unread: None }
 }
 
 /// The settings file's bytes for `sources`.
@@ -588,7 +586,7 @@ mod tests {
         source.headers.push(Header::parse("Authorization: Bearer abc", false).expect("a header"));
         write(&folder, &to_bytes(std::slice::from_ref(&source))).expect("written");
         write(&folder, &to_bytes(std::slice::from_ref(&source))).expect("written again");
-        assert_eq!(load(&folder), Loaded { sources: vec![source], left_out: false });
+        assert_eq!(load(&folder), Loaded { sources: vec![source], left_out: false, unread: None });
         let names: Vec<String> = std::fs::read_dir(&folder)
             .expect("the folder")
             .map(|entry| entry.expect("an entry").file_name().to_string_lossy().into_owned())
@@ -609,12 +607,26 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_cant_be_read_is_kept_aside_and_told() {
+        let good = to_bytes(&[SourceConfig::new("fund", Kind::Fetch, "https://example.org/total.json")]);
+        crate::whole_file::tests::check_loader(
+            FILE_NAME,
+            What::Sources,
+            &good,
+            |path| load(path.parent().expect("a folder")).unread,
+            |path| write(path.parent().expect("a folder"), &to_bytes(&[])).expect("written"),
+        );
+    }
+
+    #[test]
     fn a_damaged_settings_file_is_kept_aside_not_saved_over() {
         let folder = std::env::temp_dir().join(format!("sp-sources-damaged-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).expect("a folder");
         std::fs::write(path_in(&folder), b"{ not json").expect("written");
-        assert_eq!(load(&folder), Loaded::default());
+        let loaded = load(&folder);
+        assert!(loaded.sources.is_empty() && !loaded.left_out);
+        assert!(loaded.unread.is_some_and(|unread| unread.kept.is_ok()), "told");
         assert!(!path_in(&folder).exists(), "moved aside");
         assert_eq!(std::fs::read_dir(&folder).expect("the folder").count(), 1, "kept beside it");
         let _ = std::fs::remove_dir_all(&folder);

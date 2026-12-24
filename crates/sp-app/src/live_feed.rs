@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::control::Reply;
 use crate::pictures::remote::RemotePictures;
-use crate::sources::{SourceState, Sources, ValueSink};
+use crate::sources::{Paths, SourceState, Sources, ValueSink};
 
 /// Batches waiting for the app's thread at most, by count...
 const MOST_WAITING: usize = 256;
@@ -38,12 +38,21 @@ type TestReply = (u64, Reply);
 pub struct Wake {
     waiting: AtomicBool,
     pictures: AtomicBool,
+    /// A value is stale, so a source's word that its values still hold wakes the app: it may
+    /// bring one back. Otherwise the word waits until the app looks, as it does before it takes
+    /// a value for stale.
+    stale: AtomicBool,
     send: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Wake {
     pub fn new(send: impl Fn() + Send + Sync + 'static) -> Wake {
-        Wake { waiting: AtomicBool::new(false), pictures: AtomicBool::new(false), send: Box::new(send) }
+        Wake {
+            waiting: AtomicBool::new(false),
+            pictures: AtomicBool::new(false),
+            stale: AtomicBool::new(false),
+            send: Box::new(send),
+        }
     }
 
     fn nudge(&self) {
@@ -124,9 +133,14 @@ fn lock(waiting: &Mutex<Waiting>) -> MutexGuard<'_, Waiting> {
     waiting.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Each source's values that still hold, and when it was last heard from (milliseconds since
+/// 1970), until the app looks.
+type Holding = Arc<Mutex<HashMap<String, (Paths, u64)>>>;
+
 /// Where the sources' values go: in line for the app's thread.
 struct Sink {
     waiting: Arc<Mutex<Waiting>>,
+    holding: Holding,
     wake: Arc<Wake>,
 }
 
@@ -143,6 +157,16 @@ impl ValueSink for Sink {
     fn source_state(&self, _source: &str, _state: SourceState) {
         self.wake.nudge();
     }
+
+    fn still_good(&self, source: &str, paths: &Paths, at: std::time::SystemTime) {
+        let at = at.duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+        let mut holding = self.holding.lock().unwrap_or_else(PoisonError::into_inner);
+        holding.insert(source.to_owned(), (paths.clone(), at));
+        drop(holding);
+        if self.wake.stale.load(Ordering::Acquire) {
+            self.wake.nudge();
+        }
+    }
 }
 
 /// A `source test` waiting for its thread.
@@ -157,6 +181,7 @@ pub struct LiveFeed {
     pub pictures: Arc<RemotePictures>,
     wake: Arc<Wake>,
     waiting: Arc<Mutex<Waiting>>,
+    holding: Holding,
     /// Each source's last batch that couldn't be set, tried again until it can be or a newer
     /// one comes.
     unset: HashMap<String, Values>,
@@ -181,7 +206,8 @@ impl LiveFeed {
     pub fn start(folder: std::path::PathBuf, wake: Wake) -> LiveFeed {
         let wake = Arc::new(wake);
         let waiting = Arc::new(Mutex::new(Waiting::default()));
-        let sink = Sink { waiting: waiting.clone(), wake: wake.clone() };
+        let holding = Holding::default();
+        let sink = Sink { waiting: waiting.clone(), holding: holding.clone(), wake: wake.clone() };
         let pictures_wake = wake.clone();
         let pictures = Arc::new(RemotePictures::new(move || pictures_wake.picture_came()));
         LiveFeed {
@@ -189,12 +215,18 @@ impl LiveFeed {
             pictures,
             wake,
             waiting,
+            holding,
             unset: HashMap::new(),
             test_replies: std::sync::mpsc::channel(),
             held: Vec::new(),
             tests_made: 0,
             set_errors: HashMap::new(),
         }
+    }
+
+    /// The sources' settings file, if it was there and couldn't be read: for the notices, once.
+    pub fn take_unread(&self) -> Option<crate::whole_file::Unread> {
+        self.sources.take_unread()
     }
 
     /// What came since the last look, after the batches that couldn't be set yet (to try
@@ -213,6 +245,18 @@ impl LiveFeed {
             }
         }
         Taken { batches, pictures }
+    }
+
+    /// The values the sources say still hold, each with when it was heard. Not those of a source
+    /// whose last values couldn't be set: what the screens show isn't what it sent.
+    pub fn take_holding(&mut self) -> Vec<(Paths, u64)> {
+        let mut holding = self.holding.lock().unwrap_or_else(PoisonError::into_inner);
+        holding.drain().filter(|(source, _)| !self.unset.contains_key(source)).map(|(_, held)| held).collect()
+    }
+
+    /// Whether a value is stale now ([`Wake::stale`]).
+    pub fn note_stale(&self, stale: bool) {
+        self.wake.stale.store(stale, Ordering::Release);
     }
 
     /// Notes how setting a source's values went, for `status`.
@@ -393,6 +437,28 @@ mod tests {
         }
     }
 
+    /// A source's word that its values still hold waits for the app without waking it, unless a
+    /// value is stale and may come back by it.
+    #[test]
+    fn word_that_values_still_hold_wakes_the_app_only_while_one_is_stale() {
+        let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wake = Arc::new(Wake::new({
+            let woken = woken.clone();
+            move || {
+                woken.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
+        let sink = Sink { waiting: Arc::default(), holding: Holding::default(), wake: wake.clone() };
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1500);
+        sink.still_good("giving", &Arc::new(vec!["fund.raised".to_owned()]), at);
+        assert_eq!(woken.load(Ordering::SeqCst), 0);
+        let held = sink.holding.lock().unwrap()["giving"].clone();
+        assert_eq!((held.0.as_slice(), held.1), (&["fund.raised".to_owned()][..], 1500));
+        wake.stale.store(true, Ordering::SeqCst);
+        sink.still_good("giving", &held.0, at);
+        assert_eq!(woken.load(Ordering::SeqCst), 1);
+    }
+
     /// One source sending as fast as it can while the app's thread takes what came: no batch is
     /// ever taken after a newer one from its source, and its newest is taken last. (With a queue
     /// for the line and another for what found it full, a newer batch could slip into the
@@ -401,7 +467,7 @@ mod tests {
     fn a_batch_is_never_taken_after_a_newer_one_from_its_source() {
         const SENT: u64 = 100_000;
         let waiting = Arc::new(Mutex::new(Waiting::default()));
-        let sink = Sink { waiting: waiting.clone(), wake: Arc::new(Wake::new(|| {})) };
+        let sink = Sink { waiting: waiting.clone(), holding: Holding::default(), wake: Arc::new(Wake::new(|| {})) };
         let sending = std::thread::spawn(move || {
             for n in 0..SENT {
                 sink.set_many("fast", numbered("fast", n).1);
