@@ -12,6 +12,8 @@ use sp_model::{
 
 mod reasons;
 pub use reasons::{Why, words as reason_words};
+#[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
+pub mod marked_song;
 pub mod openlyrics;
 pub mod song_pair;
 

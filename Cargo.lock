@@ -4512,6 +4512,7 @@ version = "1.0.1"
 dependencies = [
  "flate2",
  "icu_normalizer",
+ "roxmltree",
  "serde",
  "serde_json",
  "uuid",

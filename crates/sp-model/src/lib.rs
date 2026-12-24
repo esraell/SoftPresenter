@@ -10,8 +10,10 @@ mod format;
 mod html_references;
 mod import;
 mod link;
+mod marked_song;
 mod names;
 mod pro_file;
+mod reading;
 mod reason;
 mod rtf;
 mod softprojector;
@@ -36,6 +38,7 @@ pub use import::{
     year_and_publisher,
 };
 pub use link::{ClockFormat, ClockHours, FillLink, TextLink, TimerFormat, ValueLinks};
+pub use marked_song::{begins_as_marked_song, read_marked_song};
 pub use names::{repair_garbled, zip_entry_name};
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]
@@ -44,6 +47,7 @@ pub use pro_file::{
     LARGEST_PRO_FILE, ProBox, ProCheck, ProDocument, ProFolder, ProKind, ProLeftOut, ProMedia, ProShows,
     read_pro_document, read_pro_file,
 };
+pub use reading::PartNames;
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]
 pub use reason::one_of_each as reasons_one_of_each;
