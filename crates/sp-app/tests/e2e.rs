@@ -25114,6 +25114,45 @@ fn a_picture_goes_where_it_was_asked_for_whatever_is_open_when_it_comes() {
     slow.quit();
 }
 
+/// A box of a prop typed in while the picture that was to be all the prop shows is still being
+/// copied: the command is refused then, with the code of what is being edited at the computer,
+/// the prop stays as it was, and no copy is left.
+#[test]
+fn a_props_picture_is_refused_with_its_code_when_a_box_is_typed_in_while_it_is_copied() {
+    let name = "a_props_picture_is_refused_with_its_code_when_a_box_is_typed_in_while_it_is_copied";
+    let Some(run) = Run::new(name) else { return };
+    let red = run.file("Red.png");
+    write_png(&red, [220, 20, 20]);
+    let asked = run.file("Put this");
+    let copy = run.start(&[
+        ("SOFTPRESENTER_SLOW_FILES", "2000"),
+        ("SOFTPRESENTER_PUT_WHEN", &asked.to_string_lossy()),
+        ("SOFTPRESENTER_TYPING_IN", "Typed"),
+    ]);
+    let slow = SlowFiles { copy, asked };
+    let copy = &slow.copy;
+    copy.ok(&["media", "add", &red.to_string_lossy()]);
+    copy.ok(&["prop", "new", "Logo"]);
+    copy.ok(&["object", "add", "prop", "Logo", "text", "Words being typed", "name=Typed"]);
+    let objects = || copy.ok(&["object", "list", "prop", "Logo"]).data["objects"].clone();
+    let before = objects();
+    let images = run.data.join("Images");
+    assert!(!images.exists(), "it is made as the first picture is copied");
+    let refused = std::thread::scope(|scope| {
+        let set = scope.spawn(|| run.sp(&["prop", "set", "Logo", "picture=Red.png"]));
+        // The folder is made just before the copy: the command was taken, with nothing held then.
+        wait_until(&run, "the copy to begin", Duration::from_secs(30), || images.exists() || set.is_finished());
+        slow.hand(&["prop", "Logo"]);
+        set.join().expect("its reply")
+    });
+    assert!(run.log().contains("typing in Typed"), "never typed in{}", run.context());
+    assert!(!refused.ok && refused.text.contains("Typed is being edited at the computer"), "{}", refused.text);
+    assert_eq!(refused.code.as_deref(), Some("editing_at_computer"), "{}", refused.text);
+    assert_eq!(objects(), before, "nothing of the prop changed");
+    assert_eq!(std::fs::read_dir(&images).map_or(0, Iterator::count), 0, "no copy is left");
+    slow.quit();
+}
+
 /// What a picture was for is gone when its file is there: nothing is added, that is said once,
 /// and no copy is left. Quitting in mid-copy is said at the next start.
 #[test]

@@ -273,7 +273,8 @@ impl App {
                 }
                 (held.send)(reply);
             }
-            (Some(held), Err(why)) => (held.send)(Reply::failed(why)),
+            // With its code, when the refusal noted one.
+            (Some(held), Err(why)) => (held.send)(crate::control::refusal_of(why, "")),
             (None, Ok(_)) => {}
             (None, Err(why)) => self.say_trouble(why),
         }
