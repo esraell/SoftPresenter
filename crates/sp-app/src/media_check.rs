@@ -741,9 +741,16 @@ impl Worker {
 
     /// Has the window tell what is still to be told, several together, once no file waits to be
     /// looked at (but for those a playing video holds up). It counts as told only then, so one the
-    /// app was quit before is told at the next start.
+    /// app was quit before is told at the next start. One of the library's own that may still be being
+    /// copied is waited for too, for as long as its looks are [`SETTLE`] apart: those copied in just
+    /// before the start would each be told of alone.
     fn tell(&mut self, library: bool) {
-        let waiting = if library { !self.library.is_empty() } else { self.next_new().is_some() };
+        let settles = |job: &Job| job.library && job.was.is_some() && job.tries < SETTLES;
+        let waiting = if library {
+            !self.library.is_empty() || self.later.iter().any(|(_, job)| settles(job))
+        } else {
+            self.next_new().is_some()
+        };
         let of = &mut self.untold[usize::from(library)];
         if waiting || of.is_empty() {
             return;
@@ -1832,6 +1839,26 @@ mod tests {
                 ["11 videos can't be played on this computer. Point at their tiles in the media bin to see why."]
             );
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Those copied in just before the start are looked at twice, as they may not be whole yet, each in
+    /// its turn: they are told of together all the same.
+    #[test]
+    fn the_librarys_bad_videos_just_copied_in_are_told_of_together_too() {
+        let dir = folder("many-fresh");
+        let videos: Vec<PathBuf> = (0..4).map(|n| old_file(&dir, &format!("{n}.mp4"))).collect();
+        let check = |_: &Path, _: &AtomicBool| {
+            // (So that their second looks come one after the other.)
+            std::thread::sleep(Duration::from_millis(100));
+            cant(Why::Unreadable)
+        };
+        let run = Run::new(tools(check, 9.0), None);
+        run.asks.send(Ask::Library(videos)).expect("asked");
+        let found = run.all(SETTLE + QUIET);
+        assert_eq!(told(&found).len(), 4, "{found:?}");
+        assert_eq!(found.iter().filter(|found| matches!(found, Found::Tell(_))).count(), 1, "{found:?}");
+        run.end();
         let _ = std::fs::remove_dir_all(dir);
     }
 

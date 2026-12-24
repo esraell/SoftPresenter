@@ -359,6 +359,7 @@ impl App {
                 none
             };
             waiting.brought = Some(put.ok().flatten().unwrap_or_else(none));
+            waiting.going.look_for_copies(&waiting.opened, waiting.same);
         };
         if self.running.is_none() {
             put(&mut waiting, &AtomicBool::new(false));

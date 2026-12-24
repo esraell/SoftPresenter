@@ -66,7 +66,7 @@
   "notices.images.place_gone": "{name}: не добавлено, потому что того, для чего это было, больше нет.",
   "notices.images.being_edited": "{name}: не вставлено, потому что накладка, для которой это было, сейчас редактируется.",
   "notices.images.coming": "Добавляется {name}…",
-  "notices.images.quit_before": "SoftPresenter закрылся раньше, чем это скопировалось, поэтому не добавлено: {names}",
+  "notices.images.quit_before": "SoftPresenter закрылся раньше, чем всё это добавилось полностью: {names}",
   "notices.images.item_gone": "{name}: не добавлено на слайд, потому что этого больше нет в медиатеке.",
   "notices.find.bible_tag": "БИБЛИЯ",
   "notices.find.bible_tag.from": "БИБЛИЯ · {bible}",

@@ -336,7 +336,8 @@ impl crate::App {
         // Its songs here already (a quit cut it short), by their places in the songbook: one corrected
         // since is still that song.
         let marked = self.songbook_songs();
-        let marked = marked.iter().filter_map(|(at, song)| Some((song.catalog.as_ref()?.key.as_str(), *at)));
+        // (The first, should two say they are the same one: a copy comes after its original.)
+        let marked = marked.iter().rev().filter_map(|(at, song)| Some((song.catalog.as_ref()?.key.as_str(), *at)));
         let here: HashMap<&str, usize> = marked.collect();
         let here: Vec<(Presentation, usize)> = songs
             .iter()
@@ -577,7 +578,7 @@ impl crate::App {
             let id = book.id;
             let (tx, waker) = (self.free_songbooks.stayed_tx.clone(), self.waker.clone());
             let files = moving.iter().map(|(path, _)| path.clone()).collect();
-            self.writer.then_checking(files, move |left| {
+            self.stamps.delete(&self.writer, files, move |left| {
                 if let Err(e) = std::fs::create_dir_all(&folder) {
                     crate::applog::problem("songbooks", &format!("could not move removed songs to the Trash: {e}"));
                     return Ok(());

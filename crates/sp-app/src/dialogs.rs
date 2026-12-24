@@ -282,6 +282,16 @@ impl<P: Purpose> Dialogs<P> {
     }
 }
 
+/// Testing aid: SOFTPRESENTER_DIALOGS_UNSEEN=1 shows no file window or question, and never answers
+/// one, so a test can do something else, or quit, while the app waits for the answer.
+pub struct Unseen;
+
+impl Shows for Unseen {
+    fn show(&mut self, _window: Window, _parent: Option<&dyn Parent>, _done: Box<dyn FnOnce(Answer) + Send>) {
+        applog::event("dialog", "it isn't shown, nor answered (a test)");
+    }
+}
+
 /// The system's own windows, through rfd.
 #[derive(Default)]
 pub struct System {
