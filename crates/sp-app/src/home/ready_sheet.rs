@@ -130,7 +130,8 @@ impl ReadySheet {
 }
 
 /// Testing aid: `SOFTPRESENTER_READY_SHOW=<state>` opens the window as a test copy starts, with a
-/// made-up report that nothing on the computer has to be broken for: `good`, `good-but` (some
+/// made-up report that nothing on the computer has to be broken for: `good`, `good-untold` (a
+/// sound output that doesn't tell its level), `good-but` (some
 /// things couldn't be checked), `few`, `many`, `changed` (the few, taken back), `checking` or
 /// `stopped`.
 fn shown_by_an_aid(state: &mut HomeState) {
@@ -356,6 +357,16 @@ fn go(ui: &Ui, show: &Show, state: &mut HomeState, commands: &mut Vec<Command>, 
             state.live_tab = 5;
         }
         Goto::Notices => crate::notices::open_list(ui.ctx()),
+        Goto::Theme(id) => {
+            state.preferences_open = false;
+            if let Some(edit) = state.theme_edit.as_mut() {
+                // Another theme's editor is open: it closes first, as Edit closes it, with its own words
+                // for what isn't saved.
+                edit.leave |= edit.theme.id != id;
+            } else if let Some(at) = state.theme_ids.iter().position(|have| *have == id) {
+                state.theme_request = Some(crate::home::ThemeRequest::Edit(at));
+            }
+        }
         Goto::CameraSettings => {
             state.camera.press(crate::camera_access::Act::Settings, &mut state.clear_all_asked);
         }
@@ -407,6 +418,7 @@ fn go(ui: &Ui, show: &Show, state: &mut HomeState, commands: &mut Vec<Command>, 
 mod tests {
     use super::*;
     use crate::i18n::{Language, with_language};
+    use sp_model::Theme;
 
     fn drawn(state: &mut HomeState, size: egui::Vec2, events: Vec<egui::Event>) -> (egui::FullOutput, Vec<Command>) {
         let ctx = crate::studio::tests::styled();
@@ -517,6 +529,31 @@ mod tests {
         assert!(state.spotlight.is_none() && state.notices.refused().is_some());
     }
 
+    /// Go to It for a theme's picture opens that theme in the Theme Editor, and closes another that is
+    /// open there first.
+    #[test]
+    fn go_to_it_opens_the_theme() {
+        use crate::home::ThemeRequest;
+        let themes = [Theme::builtin(), Theme { id: sp_model::Uuid::new_v4(), ..Theme::builtin() }];
+        let songs = Show::new(Vec::new());
+        let press = |state: &mut HomeState| {
+            let mut commands = Vec::new();
+            egui::Context::default()
+                .run_ui(egui::RawInput::default(), |ui| go(ui, &songs, state, &mut commands, Goto::Theme(themes[1].id)))
+                .drop_without_applying_deltas();
+            assert!(commands.is_empty(), "nothing for the screens: {commands:?}");
+        };
+        let mut state = HomeState::listing_themes(&themes);
+        state.preferences_open = true;
+        press(&mut state);
+        assert!(matches!(state.theme_request, Some(ThemeRequest::Edit(1))) && !state.preferences_open);
+
+        let mut state = HomeState::listing_themes(&themes);
+        state.theme_edit = Some(crate::home::ThemeEdit::of(0, themes[0].clone()));
+        press(&mut state);
+        assert!(state.theme_request.is_none() && state.theme_edit.as_ref().is_some_and(|edit| edit.leave));
+    }
+
     /// Go to It for a control of the window itself rings that control for a moment, and it alone,
     /// and presses nothing. Under a video the test pattern has no line at the right: there it
     /// goes to the page of Settings that takes it off.
@@ -616,7 +653,8 @@ mod tests {
     #[test]
     fn it_fits_a_small_window_in_every_language() {
         for (size, word) in [vec2(1100.0, 700.0), vec2(920.0, 428.0)].into_iter().flat_map(|size| {
-            ["many", "few", "good", "good-but", "changed", "checking", "stopped"].map(|word| (size, word))
+            ["many", "few", "good", "good-untold", "good-but", "changed", "checking", "stopped"]
+                .map(|word| (size, word))
         }) {
             for language in Language::ALL {
                 with_language(language, || {

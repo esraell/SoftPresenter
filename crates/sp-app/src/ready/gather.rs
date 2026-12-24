@@ -1,5 +1,6 @@
 //! The app's own state, taken in for a check on the window's thread: quick, and only read.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use super::{
 };
 use crate::file_facts::FileFacts;
 use crate::home::{HomeState, Pane};
-use crate::i18n::{quoted, tf, tk};
+use crate::i18n::{quoted, tf, tk, tn};
 use crate::media::{self, Unavailable};
 use crate::ndi_in::Why;
 use crate::notices::Kind as Notice;
@@ -40,17 +41,75 @@ pub(super) fn needs_ffmpeg(name: &str) -> String {
     tf("ready.video_cant_play", "This computer can't play {name}. {why}", &[("name", &name), ("why", &why)])
 }
 
+/// The media bin and the library, each gone through once for a look, however much of it the playlist
+/// names: this is done on the window's thread, and every second while the answer is on show.
+#[derive(Default)]
+struct Library<'a> {
+    by_path: OnceCell<HashMap<&'a Path, &'a MediaItem>>,
+    by_id: OnceCell<HashMap<Uuid, &'a MediaItem>>,
+    songs: OnceCell<HashMap<&'a str, usize>>,
+    /// How many times one of them was gone through.
+    #[cfg(test)]
+    walks: std::cell::Cell<usize>,
+}
+
+impl<'a> Library<'a> {
+    fn walked(&self) {
+        #[cfg(test)]
+        self.walks.set(self.walks.get() + 1);
+    }
+
+    fn at_path(&self, show: &'a sp_engine::Show, path: &Path) -> Option<&'a MediaItem> {
+        let bin = self.by_path.get_or_init(|| {
+            self.walked();
+            show.media().iter().rev().map(|item| (item.path.as_path(), item)).collect()
+        });
+        bin.get(path).copied()
+    }
+
+    fn item(&self, show: &'a sp_engine::Show, id: Uuid) -> Option<&'a MediaItem> {
+        let bin = self.by_id.get_or_init(|| {
+            self.walked();
+            show.media().iter().rev().map(|item| (item.id, item)).collect()
+        });
+        bin.get(&id).copied()
+    }
+
+    /// A song by what a playlist or a slide calls it, as [`crate::studio::playlist_song`] finds it, which
+    /// is asked for the few that aren't there by their key.
+    fn song(&self, show: &sp_engine::Show, state: &'a HomeState, key: &str) -> Option<usize> {
+        let songs = self.songs.get_or_init(|| {
+            self.walked();
+            state.song_keys.iter().enumerate().rev().map(|(at, key)| (key.as_str(), at)).collect()
+        });
+        let found = songs.get(key).copied().filter(|at| crate::studio::playlist_may_name(state, *at));
+        found.or_else(|| crate::studio::playlist_song(show, state, key))
+    }
+}
+
+/// How many receive an NDI screen, as far as it matters here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Receivers {
+    None,
+    Some,
+    /// NDI doesn't say.
+    Unknown,
+}
+
 /// The facts as they are put together.
 struct Gather<'a> {
+    library: Library<'a>,
+    /// Who receives each screen sent over NDI; one that isn't here is unknown.
+    receivers: HashMap<Uuid, Receivers>,
     show: &'a sp_engine::Show,
     state: &'a HomeState,
     themes: Themes<'a>,
     facts: Facts,
-    /// Whether a video with this ending needs FFmpeg that isn't here.
-    needs_ffmpeg: HashMap<String, bool>,
     /// The inputs asked about already.
     inputs: HashSet<String>,
     themes_seen: HashSet<Uuid>,
+    /// The layouts of a theme looked at already, by the theme's id and their own.
+    layouts_seen: HashSet<(Uuid, Uuid)>,
     /// The songs, props and messages looked at already: a slide may start the song it is in.
     songs_seen: HashSet<usize>,
     layers_seen: HashSet<Uuid>,
@@ -65,9 +124,11 @@ impl<'a> Gather<'a> {
             state,
             themes,
             facts: Facts { timers: state.timers.clone(), ..Facts::default() },
-            needs_ffmpeg: HashMap::new(),
+            library: Library::default(),
+            receivers: HashMap::new(),
             inputs: HashSet::new(),
             themes_seen: HashSet::new(),
+            layouts_seen: HashSet::new(),
             songs_seen: HashSet::new(),
             layers_seen: HashSet::new(),
             web_pages: 0,
@@ -85,29 +146,25 @@ impl<'a> Gather<'a> {
 
     fn file(&mut self, path: PathBuf, name: String, goto: Goto) {
         let files = &self.state.files;
-        // (A video whose check hasn't answered yet isn't known to be bad.)
-        let unreadable = files.unavailable(&path) == Some(Unavailable::Unreadable) && !files.unchecked(&path);
         let video = media::is_video(&path);
         self.videos |= video;
-        let known = if video {
-            let ending = path.extension().map(|ext| ext.to_string_lossy().to_lowercase()).unwrap_or_default();
-            let plays = plays(files, &path, &name);
-            if matches!(plays, Plays::No(_) | Plays::Poorly(_)) {
-                Known::Video(plays)
-            } else if *self.needs_ffmpeg.entry(ending).or_insert_with(|| media::needs_missing_ffmpeg(&path)) {
-                Known::Video(Plays::No(needs_ffmpeg(&name)))
-            } else if unreadable {
-                Known::Unreadable
-            } else {
-                Known::Video(plays)
+        let known = match files.unavailable(&path) {
+            Some(Unavailable::Missing) => Known::Missing,
+            Some(Unavailable::Copying) => Known::Copying,
+            unavailable => {
+                // (A video whose check hasn't answered yet isn't known to be bad.)
+                let unreadable = unavailable == Some(Unavailable::Unreadable) && !files.unchecked(&path);
+                let plays = video.then(|| plays(files, &path, &name));
+                match plays {
+                    Some(plays @ (Plays::No(_) | Plays::Poorly(_))) => Known::Video(plays),
+                    _ if unreadable => Known::Unreadable,
+                    Some(plays) => Known::Video(plays),
+                    None => Known::Nothing,
+                }
             }
-        } else if unreadable {
-            Known::Unreadable
-        } else {
-            Known::Nothing
         };
         let kind = if video { FileKind::Video } else { FileKind::Picture };
-        self.facts.files.push(FileUse { path, name, kind, known, goto });
+        self.facts.files.push(FileUse { path, name, kind, known, goto, list: None });
     }
 
     /// A media bin item: its file, or the input it shows.
@@ -139,7 +196,9 @@ impl<'a> Gather<'a> {
         if matches!(why, Some(Why::Refused | Why::Restricted | Why::Asking)) {
             return;
         }
-        if ndi.gone(source) || ndi.unavailable_for(source) || why.is_some() {
+        if ndi.unavailable_for(source) && !ndi.getting_ready() {
+            self.found(Fault::NdiMissing { name }, goto);
+        } else if ndi.gone(source) || why.is_some() {
             self.found(Fault::InputGone { name }, goto);
         } else if ndi.found(source) {
             self.unchecked(Unchecked::InputPicture { name });
@@ -157,7 +216,7 @@ impl<'a> Gather<'a> {
         let mut any = false;
         for path in list.files_on() {
             any = true;
-            match self.show.media().iter().find(|item| item.path == *path) {
+            match self.library.at_path(self.show, path) {
                 Some(item) => self.media(item, goto),
                 None => {
                     let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
@@ -188,7 +247,7 @@ impl<'a> Gather<'a> {
             ShowAction::Prop { id, .. } => match state.props.iter().find(|prop| prop.id == *id) {
                 Some(prop) => {
                     if self.layer(*id, &prop.name, Deck::Prop(Box::new(prop.slide.clone())), goto) {
-                        self.objects(prop.slide.objects.iter(), goto);
+                        self.objects(prop.slide.objects.iter(), None, goto);
                     }
                     true
                 }
@@ -196,7 +255,7 @@ impl<'a> Gather<'a> {
             },
             ShowAction::Timer { id, .. } => state.timers.iter().any(|timer| timer.id == *id),
             ShowAction::Song { key } | ShowAction::Announce { what: Announced::Song { key } } => {
-                match crate::studio::playlist_song(show, state, key) {
+                match self.library.song(show, state, key) {
                     Some(index) => {
                         if !self.songs_seen.contains(&index) {
                             self.song(index, None, goto, None);
@@ -207,7 +266,7 @@ impl<'a> Gather<'a> {
                 }
             }
             ShowAction::Media { id } | ShowAction::Announce { what: Announced::Media { id } } => {
-                match show.media().iter().find(|item| item.id == *id) {
+                match self.library.item(show, *id) {
                     Some(item) => {
                         self.media(item, goto);
                         true
@@ -244,14 +303,16 @@ impl<'a> Gather<'a> {
         true
     }
 
-    /// What a slide's objects show: pictures, videos, inputs and web pages.
-    fn objects<'o>(&mut self, objects: impl Iterator<Item = &'o sp_model::Object>, goto: Goto) {
+    /// What a slide's objects show: pictures, videos, inputs and web pages. Those of a layout are named
+    /// with its `theme`.
+    fn objects<'o>(&mut self, objects: impl Iterator<Item = &'o sp_model::Object>, theme: Option<&str>, goto: Goto) {
         for object in objects.filter(|object| !object.hidden) {
             match &object.kind {
                 ObjectKind::Image { file, .. } if !file.is_empty() => {
                     let named = |path: &Path| path.file_name().map(|name| name.to_string_lossy().into_owned());
                     let Some(path) = crate::images::resolve(file) else { continue };
                     let name = object_file_name(object).or_else(|| named(&path)).unwrap_or_default();
+                    let name = theme.map_or_else(|| name.clone(), |theme| in_theme(&name, theme));
                     self.file(path, name, goto);
                 }
                 ObjectKind::Ndi { source, .. } if !source.is_empty() => self.input(source, "", goto),
@@ -263,7 +324,7 @@ impl<'a> Gather<'a> {
 
     /// One slide's own things; says whether everything it starts is there.
     fn slide(&mut self, slide: &Slide, goto: Goto) -> bool {
-        self.objects(slide.objects.iter(), goto);
+        self.objects(slide.objects.iter(), None, goto);
         let state = self.state;
         let mut there = true;
         for action in &slide.actions {
@@ -282,19 +343,58 @@ impl<'a> Gather<'a> {
         there
     }
 
-    /// A theme's own pictures, once for each theme.
-    fn theme(&mut self, theme: &Theme, goto: Goto) {
+    /// The picture behind every slide of a theme, once for each theme. It is put right in the theme.
+    fn theme(&mut self, theme: &Theme) {
         if !self.themes_seen.insert(theme.id) {
             return;
         }
         if let Some(path) = theme.background_picture.as_deref().and_then(crate::images::resolve) {
-            let name = theme.background_picture_name.clone().unwrap_or_else(|| theme.name.clone());
-            self.file(path, name, goto);
-        }
-        for template in theme.all_templates() {
-            self.objects(template.objects.iter(), goto);
+            let file = || path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = in_theme(&theme.background_picture_name.clone().unwrap_or_else(file), &theme.name);
+            self.file(path, name, Goto::Theme(theme.id));
         }
     }
+
+    /// What the theme's layouts show that slides of this deck are drawn with, each once: a layout no
+    /// slide uses is nobody's trouble.
+    fn layouts(&mut self, deck: &Deck, theme: &Theme, version: Option<Uuid>) {
+        if theme.all_templates().all(|template| template.objects.is_empty()) {
+            return;
+        }
+        let used: Vec<&sp_model::ThemeTemplate> = match deck {
+            Deck::Song(song) => shown_slides(song)
+                .filter_map(|(_, slide)| {
+                    let versioned = version.and_then(|version| theme.version_template_for(slide, version));
+                    versioned.or_else(|| theme.template_for(slide))
+                })
+                .collect(),
+            // Its slides are made on the check's thread, and all of them for the Bible's layout.
+            Deck::Passage(_) => {
+                let own = version.and_then(|version| theme.versions.iter().find(|have| have.id == version));
+                let own = own.and_then(|version| version.templates.iter().find(|template| template.bible));
+                own.or_else(|| theme.templates.get(theme.bible_template_index())).into_iter().collect()
+            }
+            Deck::Prop(_) | Deck::Message { .. } => return,
+        };
+        for template in used {
+            if self.layouts_seen.insert((theme.id, template.id)) {
+                self.objects(template.objects.iter(), Some(&theme.name), Goto::Theme(theme.id));
+            }
+        }
+    }
+}
+
+/// A file by its name and the theme that shows it.
+fn in_theme(file: &str, theme: &str) -> String {
+    tf("ready.in_theme", "{file} in the theme {theme}", &[("file", file), ("theme", theme)])
+}
+
+/// A song's slides that are shown, each once, with their places.
+fn shown_slides(song: &sp_model::Presentation) -> impl Iterator<Item = (usize, &Slide)> {
+    let mut order = song.order();
+    order.sort_unstable();
+    order.dedup();
+    order.into_iter().filter_map(|at| Some((at, song.slide(at)?.1))).filter(|(_, slide)| slide.enabled)
 }
 
 fn object_file_name(object: &sp_model::Object) -> Option<String> {
@@ -319,14 +419,14 @@ impl Gather<'_> {
         match item {
             Item::Header { .. } => {}
             Item::Placeholder { name } => self.found(Fault::PlaceLeft { name: name.clone() }, goto),
-            Item::Media { id, name } => match show.media().iter().find(|media| media.id == *id) {
+            Item::Media { id, name } => match self.library.item(show, *id) {
                 Some(media) => self.media(media, goto),
                 None => self.found(Fault::MediaGone { name: name.clone() }, goto),
             },
             Item::MediaPlaylist { id, name } => self.media_playlist(*id, name, goto),
             Item::Passage(saved) => {
                 let theme = self.themes.bible;
-                self.theme(theme, goto);
+                self.theme(theme);
                 self.deck(DeckUse {
                     goto,
                     own: true,
@@ -337,7 +437,7 @@ impl Gather<'_> {
                     screen: None,
                 });
             }
-            Item::Song { key, title, show_with } => match crate::studio::playlist_song(show, state, key) {
+            Item::Song { key, title, show_with } => match self.library.song(show, state, key) {
                 Some(_) if key == crate::voxlive::ITEM_KEY => self.unchecked(Unchecked::Captions),
                 Some(index) => self.song(index, show_with.map(|with| with.version), goto, Some(at)),
                 None => self.found(Fault::SongGone { name: title.clone() }, goto),
@@ -348,27 +448,23 @@ impl Gather<'_> {
     /// A song's slides, and what they show and start: an item's (`item`, its place), or one that
     /// a slide starts.
     fn song(&mut self, index: usize, version: Option<Uuid>, goto: Goto, item: Option<usize>) {
-        self.songs_seen.insert(index);
+        // The same song again in the playlist has the same faults: each is told of once.
+        let first = self.songs_seen.insert(index);
         let (show, state) = (self.show, self.state);
         let Some(song) = show.presentations().get(index) else { return };
         if state.voxlive_slot == Some(index) {
             self.unchecked(Unchecked::Captions);
             return;
         }
-        let mut order = song.order();
-        order.sort_unstable();
-        order.dedup();
         let (mut any, mut broken) = (false, None);
-        for place in order {
-            if let Some((_, slide)) = song.slide(place).filter(|(_, slide)| slide.enabled) {
-                any = true;
-                let slide_goto = item.map_or(goto, |at| Goto::Item(at, Some(place)));
-                if !self.slide(slide, slide_goto) {
-                    broken = broken.or(Some(slide_goto));
-                }
+        for (place, slide) in shown_slides(song) {
+            any = true;
+            let slide_goto = item.map_or(goto, |at| Goto::Item(at, Some(place)));
+            if first && !self.slide(slide, slide_goto) {
+                broken = broken.or(Some(slide_goto));
             }
         }
-        if !any {
+        if first && !any {
             self.found(Fault::NothingToShow { name: song.title.clone() }, goto);
         }
         if let Some(broken) = broken {
@@ -376,10 +472,10 @@ impl Gather<'_> {
         }
         let themes = self.themes;
         let theme = crate::theme_store::presentation_theme(song.theme, themes.main, themes.others);
-        if song.theme.is_some_and(|own| own != theme.id) {
+        if first && song.theme.is_some_and(|own| own != theme.id) {
             self.found(Fault::ThemeGone { name: song.title.clone() }, goto);
         }
-        self.theme(theme, goto);
+        self.theme(theme);
         self.deck(DeckUse {
             goto,
             own: item.is_some(),
@@ -403,6 +499,7 @@ impl Gather<'_> {
                     Deck::Passage(passage) => Deck::Passage(Box::new(self.state.bible.passage_to_make(&passage.saved))),
                     Deck::Prop(_) | Deck::Message { .. } => continue,
                 };
+                self.layouts(&again, theme, deck.version);
                 self.facts.decks.push(DeckUse {
                     deck: again,
                     theme: theme.clone(),
@@ -412,6 +509,8 @@ impl Gather<'_> {
                 });
             }
         }
+        let theme = deck.theme.clone();
+        self.layouts(&deck.deck, &theme, deck.version);
         self.facts.decks.push(deck);
     }
 
@@ -438,6 +537,8 @@ impl Gather<'_> {
         // why it mayn't.
         let (mut going_out, mut said) = (false, false);
         let mut only_windows = Vec::new();
+        // One that somebody is sure to see, and those switched off or sent nowhere.
+        let (mut seen_out, mut put_off) = (false, Vec::new());
         for screen in &state.screens {
             let name = screen.name.clone();
             let audience = screen.kind == Kind::Audience;
@@ -466,7 +567,21 @@ impl Gather<'_> {
                             tf("ready.seen.window", "{screen} in a window here", &[("screen", &quoted(&name))])
                         }
                         Output::Display(display) => named(tk("ready.seen.display", "{screen} on {place}"), display),
-                        Output::Ndi(sent) => named(tk("ready.seen.ndi", "{screen} over NDI, as {place}"), sent),
+                        Output::Ndi(sent) => match self.receivers.get(&screen.id).copied() {
+                            Some(Receivers::Some) => named(tk("ready.seen.ndi", "{screen} over NDI, as {place}"), sent),
+                            Some(Receivers::None) => {
+                                said |= audience;
+                                self.found(Fault::NobodyReceives { name }, settings);
+                                self.screen_theme(screen);
+                                continue;
+                            }
+                            None | Some(Receivers::Unknown) => {
+                                said |= audience;
+                                self.unchecked(Unchecked::Receivers { name });
+                                self.screen_theme(screen);
+                                continue;
+                            }
+                        },
                         Output::DeckLink(out) => named(tk("ready.seen.display", "{screen} on {place}"), &out.device),
                         // Good, and yet nowhere: never taken for a screen that shows.
                         Output::Off => {
@@ -475,6 +590,7 @@ impl Gather<'_> {
                         }
                     };
                     going_out |= audience && screen.look.slides && screen.output != Output::Window;
+                    seen_out |= going_out;
                     self.facts.report.checked.push((Area::Screens, seen));
                 }
                 (HealthState::Starting, _) => {
@@ -497,17 +613,22 @@ impl Gather<'_> {
                         self.found(Fault::Screen { name, reason: "display_disconnected" }, settings);
                     }
                 }
+                (_, "switched_off" | "no_output" | "sending_black") => put_off.push((name, reason)),
                 _ => {
                     let fault = Fault::Screen { name, reason };
                     said |= audience && fault.level() == super::Level::Fix;
                     self.found(fault, settings);
                 }
             }
-            if audience
-                && let Some(own) = screen.theme
-                && !self.themes.others.iter().any(|theme| theme.id == own)
-            {
-                self.found(Fault::ScreenThemeGone { name: screen.name.clone() }, settings);
+            self.screen_theme(screen);
+        }
+        // Switched off while the congregation has another: as somebody set it, and no fault each week.
+        for (name, reason) in put_off {
+            if seen_out {
+                let words = tf("ready.seen.off", "{screen} is switched off", &[("screen", &quoted(&name))]);
+                self.facts.report.checked.push((Area::Screens, words));
+            } else {
+                self.found(Fault::Screen { name, reason }, settings);
             }
         }
         if !going_out && !said && !audience_off {
@@ -540,6 +661,18 @@ impl Gather<'_> {
         self.stages();
     }
 
+    /// An audience screen's own theme: that it is there, and the picture behind its slides.
+    fn screen_theme(&mut self, screen: &crate::screens::Screen) {
+        let Some(own) = screen.theme.filter(|_| screen.kind == Kind::Audience) else { return };
+        match self.themes.others.iter().find(|theme| theme.id == own) {
+            Some(theme) if !screen.is_off() => self.theme(theme),
+            Some(_) => {}
+            None => {
+                self.found(Fault::ScreenThemeGone { name: screen.name.clone() }, Goto::Settings(Pane::Screens));
+            }
+        }
+    }
+
     /// The stage screens' layouts: what they show besides the words, and the words measured in
     /// them with the slides.
     fn stages(&mut self) {
@@ -548,7 +681,7 @@ impl Gather<'_> {
             return;
         }
         let goto = Goto::Settings(Pane::Screens);
-        self.objects(crate::stage::shown_objects(state).iter(), goto);
+        self.objects(crate::stage::shown_objects(state).iter(), None, goto);
         let mut seen = HashSet::new();
         for screen in state.screens.iter().filter(|screen| screen.kind == Kind::Stage && !screen.is_off()) {
             let layout = crate::stage::layout_for(&state.stage_layouts, screen.stage_layout);
@@ -576,7 +709,8 @@ impl Gather<'_> {
         }
     }
 
-    /// SoftPresenter's own levels, and the music of the audio playlist shown. After the items,
+    /// SoftPresenter's own levels, and the music: the audio playlist shown is tried, and the files of
+    /// the others are looked for. After the items,
     /// which say whether there is a video.
     fn sound(&mut self) {
         let state = self.state;
@@ -593,18 +727,31 @@ impl Gather<'_> {
             let words = tf("ready.seen.music", "The audio playlist {name}", &[("name", &quoted(&shown.name))]);
             self.facts.report.checked.push((Area::Files, words));
         }
-        let others = state.audio.playlists.iter().enumerate();
-        if others.filter(|(at, _)| *at != state.audio.current).any(|(_, list)| !list.tracks.is_empty()) {
-            let shown = shown.map_or_else(String::new, |list| list.name.clone());
-            self.unchecked(Unchecked::OtherMusic { shown });
+        let others = state.audio.playlists.iter().enumerate().filter(|(at, _)| *at != state.audio.current);
+        let others: Vec<_> = others.map(|(_, list)| list).filter(|list| !list.tracks.is_empty()).collect();
+        if !others.is_empty() {
+            let words = tn(
+                "ready.seen.other_music",
+                others.len() as u64,
+                "The files of {n} other audio playlist",
+                "The files of {n} other audio playlists",
+                &[],
+            );
+            self.facts.report.checked.push((Area::Files, words));
         }
-        self.facts.files.extend(tracks.iter().map(|track| FileUse {
+        let track = |track: &crate::audio::Track, list: Option<&str>| FileUse {
             path: track.path.clone(),
             name: track.name.clone(),
-            kind: FileKind::Sound,
+            kind: if list.is_some() { FileKind::OtherSound } else { FileKind::Sound },
             known: Known::Nothing,
             goto: Goto::Audio,
-        }));
+            list: list.map(str::to_owned),
+        };
+        // Those shown first: a file in both is tried.
+        self.facts.files.extend(tracks.iter().map(|one| track(one, None)));
+        for list in others {
+            self.facts.files.extend(list.tracks.iter().map(|one| track(one, Some(&list.name))));
+        }
     }
 
     /// The sound desk and the switcher, by what their connections last said (`gear`'s own
@@ -652,6 +799,17 @@ impl crate::App {
         gather.facts.live = !up.is_empty() || state.test_pattern.is_some();
         gather.facts.fonts = state.fonts.clone();
         gather.facts.access = state.camera.access();
+        // Only whether anybody does: how many is no change to the answer.
+        if let Some(output) = self.running.as_ref().and_then(|running| running.output.as_ref()) {
+            for screen in state.screens.iter().filter(|screen| matches!(screen.output, Output::Ndi(_))) {
+                let receivers = match output.ndi_status(screen.id) {
+                    crate::output::NdiStatus::On(_, Some(0)) => Receivers::None,
+                    crate::output::NdiStatus::On(_, Some(_)) => Receivers::Some,
+                    _ => Receivers::Unknown,
+                };
+                gather.receivers.insert(screen.id, receivers);
+            }
+        }
         gather.screens(&self.screen_health, up);
         gather.rooms(self.rooms.links.iter().map(|link| (link.room.name.as_str(), link.status())));
         gather.items(&playlist.items);

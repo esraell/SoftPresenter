@@ -4697,9 +4697,9 @@ struct App {
     /// Set while `output test` runs (the output's id, and who asked), for `run_control` to hold
     /// its reply until the test's thread is done.
     output_test_due: Option<(String, outputs::Asked)>,
-    /// The playlist `ready` asked about, by its place, and whether a page asked: its reply comes
+    /// The playlist `ready` asked about, by its place, and who reads the reply, which comes
     /// when the check is done.
-    ready_reply_due: Option<(usize, bool)>,
+    ready_reply_due: Option<(usize, ready::Reader)>,
     ready_checks: ready::Checks,
     /// Where what is on screen is sent as it changes (OSC, a folder of files, webhooks), once the
     /// app is running (see `outputs`).

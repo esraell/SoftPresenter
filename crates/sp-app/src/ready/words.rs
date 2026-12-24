@@ -41,6 +41,10 @@ pub enum Fault {
         name: String,
         automatic: bool,
     },
+    /// An NDI screen that is sent, and that nobody receives.
+    NobodyReceives {
+        name: String,
+    },
     /// An audience screen whose own theme was deleted.
     ScreenThemeGone {
         name: String,
@@ -139,7 +143,16 @@ pub enum Fault {
     SoundCantPlay {
         name: String,
     },
+    /// A track of an audio playlist that isn't the one shown: it is gone or can't be opened.
+    OtherMusic {
+        name: String,
+        list: String,
+    },
     InputGone {
+        name: String,
+    },
+    /// An NDI source, on a computer where NDI doesn't work.
+    NdiMissing {
         name: String,
     },
     /// The computer doesn't let the app use its cameras, which this one needs.
@@ -183,9 +196,39 @@ pub enum Fault {
     },
     DeskOff,
     SwitcherOff,
+    /// For an AI assistant, in place of a fault of something it isn't told of ([`Reader`]).
+    AtTheComputer,
+}
+
+/// Who a command's reply goes to, and so what it is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reader {
+    /// `sp`, at the computer.
+    Computer,
+    /// A page, or a program that has its rights: `room` is closed to it, and so are the rooms' names.
+    Page,
+    /// An AI assistant: `room`, `atem` and `inputs` are closed to it.
+    Assistant,
 }
 
 impl Fault {
+    /// The fault as this reader is told of it. One it isn't told of is still a fault: never "All good".
+    pub fn told_to(self, reader: Reader) -> Fault {
+        match (reader, self) {
+            (Reader::Page, Fault::RoomNotConnected { .. }) => Fault::RoomNotConnected { name: String::new() },
+            (Reader::Page, Fault::RoomLacks { .. }) => Fault::RoomLacks { name: String::new() },
+            (Reader::Assistant, Fault::RoomNotConnected { .. } | Fault::RoomLacks { .. } | Fault::SwitcherOff) => {
+                Fault::AtTheComputer
+            }
+            (Reader::Assistant, Fault::InputGone { .. }) => Fault::InputGone { name: an_input() },
+            (Reader::Assistant, Fault::NdiMissing { .. }) => Fault::NdiMissing { name: an_input() },
+            (Reader::Assistant, Fault::CameraRefused { .. }) => Fault::CameraRefused { name: an_input() },
+            (Reader::Assistant, Fault::CameraRestricted { .. }) => Fault::CameraRestricted { name: an_input() },
+            (Reader::Assistant, Fault::CameraNotAsked { .. }) => Fault::CameraNotAsked { name: an_input() },
+            (_, fault) => fault,
+        }
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             Fault::NoScreens => "no_screens",
@@ -194,6 +237,7 @@ impl Fault {
             Fault::Screen { .. } => "screen",
             Fault::NoAudience => "no_audience_screen",
             Fault::OnlyInWindow { .. } => "only_in_window",
+            Fault::NobodyReceives { .. } => "ndi_nobody_receives",
             Fault::ScreenThemeGone { .. } => "screen_theme_gone",
             Fault::RoomNotConnected { .. } => "room_not_connected",
             Fault::RoomLacks { .. } => "room_lacks_files",
@@ -224,7 +268,9 @@ impl Fault {
             Fault::VideoCantPlay { .. } => "video_cant_play",
             Fault::VideoPoor { .. } => "video_poor",
             Fault::SoundCantPlay { .. } => "sound_cant_play",
+            Fault::OtherMusic { .. } => "other_music",
             Fault::InputGone { .. } => "input_gone",
+            Fault::NdiMissing { .. } => "ndi_missing",
             Fault::CameraRefused { .. } => "camera_refused",
             Fault::CameraRestricted { .. } => "camera_restricted",
             Fault::CameraNotAsked { .. } => "camera_not_asked",
@@ -238,6 +284,7 @@ impl Fault {
             Fault::Notices { .. } => "notices",
             Fault::DeskOff => "sound_desk_off",
             Fault::SwitcherOff => "switcher_off",
+            Fault::AtTheComputer => "at_the_computer",
         }
     }
 
@@ -260,12 +307,14 @@ impl Fault {
             | Fault::StageOff
             | Fault::Screen { .. }
             | Fault::OnlyInWindow { .. }
+            | Fault::NobodyReceives { .. }
             | Fault::ScreenThemeGone { .. }
             | Fault::RoomNotConnected { .. }
             | Fault::RoomLacks { .. }
             | Fault::StillOn { .. }
             | Fault::TestPattern { .. }
             | Fault::Identify
+            | Fault::AtTheComputer
             | Fault::SwitcherOff => Area::Screens,
             Fault::NoSound
             | Fault::SoundMuted { .. }
@@ -281,7 +330,9 @@ impl Fault {
             | Fault::VideoCantPlay { .. }
             | Fault::VideoPoor { .. }
             | Fault::SoundCantPlay { .. }
+            | Fault::OtherMusic { .. }
             | Fault::InputGone { .. }
+            | Fault::NdiMissing { .. }
             | Fault::CameraRefused { .. }
             | Fault::CameraRestricted { .. }
             | Fault::CameraNotAsked { .. } => Area::Files,
@@ -304,6 +355,8 @@ impl Fault {
             | Fault::StartsGone { .. }
             | Fault::VideoPoor { .. }
             | Fault::PictureCut { .. }
+            | Fault::NobodyReceives { .. }
+            | Fault::OtherMusic { .. }
             | Fault::ScreenThemeGone { .. }
             | Fault::RoomLacks { .. }
             | Fault::SoundLow { .. }
@@ -314,6 +367,7 @@ impl Fault {
             | Fault::DiskLow { .. }
             | Fault::Notices { .. }
             | Fault::DeskOff
+            | Fault::AtTheComputer
             | Fault::SwitcherOff => Level::Look,
             _ => Level::Fix,
         }
@@ -347,6 +401,13 @@ impl Fault {
                 tk("ready.only_in_window", "{name} shows only in a window here. Choose its display in Settings."),
                 name,
             ),
+            Fault::NobodyReceives { name } => named(
+                tk(
+                    "ready.nobody_receives",
+                    "Nobody is receiving {name} over NDI yet. Check that the other computer is on.",
+                ),
+                name,
+            ),
             Fault::ScreenThemeGone { name } => named(
                 tk(
                     "ready.screen_theme_gone",
@@ -354,6 +415,11 @@ impl Fault {
                 ),
                 name,
             ),
+            Fault::RoomLacks { name } if name.is_empty() => t(
+                "ready.room_lacks_unnamed",
+                "A box in another room doesn't have everything yet. Wait a moment, then check again.",
+            )
+            .to_owned(),
             Fault::RoomLacks { name } => named(
                 tk(
                     "ready.room_lacks",
@@ -361,6 +427,9 @@ impl Fault {
                 ),
                 name,
             ),
+            Fault::RoomNotConnected { name } if name.is_empty() => {
+                t("ready.room_off_unnamed", "A box in another room isn't connected. Check that it is on.").to_owned()
+            }
             Fault::RoomNotConnected { name } => named(
                 tk("ready.room_off", "{name}, the box in the other room, isn't connected. Check that it is on."),
                 name,
@@ -504,6 +573,18 @@ impl Fault {
                 ),
                 name,
             ),
+            Fault::OtherMusic { name, list } => tf(
+                "ready.other_music",
+                "{name}, in the audio playlist {list}, isn't there or can't be opened. Add it again, or take it out.",
+                &[("name", &quoted(name)), ("list", &quoted(list))],
+            ),
+            Fault::NdiMissing { name } => named(
+                tk(
+                    "ready.ndi_missing",
+                    "{name} comes over NDI, which doesn't work on this computer. Settings › Integrations says why.",
+                ),
+                name,
+            ),
             Fault::InputGone { name } => {
                 named(tk("ready.input_gone", "{name} gives no picture. Check that it is on, and its cable."), name)
             }
@@ -576,6 +657,11 @@ impl Fault {
             Fault::SwitcherOff => t(
                 "ready.switcher_off",
                 "The video switcher isn't connected. Check that it is on and on the same network.",
+            )
+            .to_owned(),
+            Fault::AtTheComputer => t(
+                "ready.at_the_computer",
+                "Something else connected to this computer needs a look. The check at the computer says what.",
             )
             .to_owned(),
         }
@@ -704,6 +790,13 @@ impl Fault {
                 "This computer can't play {n} sound files, {name} first.",
                 &[("name", &quoted(name))],
             )),
+            Fault::OtherMusic { name, .. } => Some(tn(
+                "ready.many.other_music",
+                n,
+                "{n} track of another audio playlist isn't there or can't be opened: {name}.",
+                "{n} tracks of other audio playlists aren't there or can't be opened, {name} first.",
+                &[("name", &quoted(name))],
+            )),
             Fault::FontMissing { font, .. } => Some(tn(
                 "ready.many.font_missing",
                 n,
@@ -714,6 +807,11 @@ impl Fault {
             _ => None,
         }
     }
+}
+
+/// What an AI assistant is told in place of a camera's or an input's name.
+fn an_input() -> String {
+    t("ready.an_input", "a camera or input").to_owned()
 }
 
 /// A screen that can't show, by its health's reason.
@@ -760,20 +858,16 @@ pub enum Unchecked {
     ScreenStarting {
         name: String,
     },
+    /// A screen on NDI that can't count who receives it.
+    Receivers {
+        name: String,
+    },
     /// A test copy sends nothing over NDI or a DeckLink.
     QuietCopy {
         name: String,
     },
     Sound {
         why: String,
-    },
-    /// The output is there and doesn't tell its level.
-    SoundUntold {
-        output: Option<String>,
-    },
-    /// Audio playlists besides the one shown, which alone is looked at.
-    OtherMusic {
-        shown: String,
     },
     /// How much room is left on the disk.
     Room,
@@ -796,6 +890,11 @@ pub enum Unchecked {
     FileSlow {
         name: String,
     },
+    /// Files that change just now: how many, and the first.
+    Copying {
+        name: String,
+        count: u64,
+    },
     /// Files not asked about, as an earlier check still waits for a drive.
     FilesWaiting,
     InputNotLooked {
@@ -816,9 +915,25 @@ pub enum Unchecked {
     NotLooked {
         area: Area,
     },
+    /// For an AI assistant, in place of something it isn't told of.
+    AtTheComputer,
 }
 
 impl Unchecked {
+    /// What this reader is told of it, as [`Fault::told_to`].
+    pub fn told_to(self, reader: Reader) -> Unchecked {
+        match (reader, self) {
+            (Reader::Page, Unchecked::RoomDisplay { .. }) => Unchecked::RoomDisplay { name: String::new() },
+            (Reader::Page, Unchecked::RoomLetGo { .. }) => Unchecked::RoomLetGo { name: String::new() },
+            (Reader::Assistant, Unchecked::RoomDisplay { .. } | Unchecked::RoomLetGo { .. }) => {
+                Unchecked::AtTheComputer
+            }
+            (Reader::Assistant, Unchecked::InputNotLooked { .. }) => Unchecked::InputNotLooked { name: an_input() },
+            (Reader::Assistant, Unchecked::InputPicture { .. }) => Unchecked::InputPicture { name: an_input() },
+            (_, unchecked) => unchecked,
+        }
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             Unchecked::ScreenStarting { .. } => "screen_starting",
@@ -831,8 +946,9 @@ impl Unchecked {
             Unchecked::WebPages { .. } => "web_pages",
             Unchecked::Captions => "captions",
             Unchecked::TooLong { .. } => "too_long",
-            Unchecked::SoundUntold { .. } => "sound_level",
-            Unchecked::OtherMusic { .. } => "other_audio_playlists",
+            Unchecked::Receivers { .. } => "ndi_receivers",
+            Unchecked::Copying { .. } => "copying",
+            Unchecked::AtTheComputer => "at_the_computer",
             Unchecked::Room => "disk_room",
             Unchecked::RoomDisplay { .. } => "room_display",
             Unchecked::RoomLetGo { .. } => "room_let_go",
@@ -849,11 +965,14 @@ impl Unchecked {
         match self {
             Unchecked::ScreenStarting { .. }
             | Unchecked::QuietCopy { .. }
+            | Unchecked::Receivers { .. }
+            | Unchecked::AtTheComputer
             | Unchecked::RoomDisplay { .. }
             | Unchecked::RoomLetGo { .. } => Area::Screens,
-            Unchecked::Sound { .. } | Unchecked::SoundUntold { .. } | Unchecked::OtherMusic { .. } => Area::Sound,
+            Unchecked::Sound { .. } => Area::Sound,
             Unchecked::Videos { .. }
             | Unchecked::FileSlow { .. }
+            | Unchecked::Copying { .. }
             | Unchecked::FilesWaiting
             | Unchecked::InputNotLooked { .. }
             | Unchecked::InputPicture { .. }
@@ -879,26 +998,33 @@ impl Unchecked {
             Unchecked::Sound { why } => {
                 tf("ready.unchecked.sound", "The sound: this computer didn't say ({why})", &[("why", why)])
             }
-            Unchecked::SoundUntold { output: Some(output) } => named(
-                tk("ready.unchecked.sound_level_named", "Whether {name} is heard: it doesn't tell its level"),
-                output,
+            Unchecked::Receivers { name } => named(
+                tk("ready.unchecked.receivers", "Whether anybody receives {name}: NDI doesn't say on this computer"),
+                name,
             ),
-            Unchecked::SoundUntold { output: None } => {
-                t("ready.unchecked.sound_level", "Whether the sound is heard: the output doesn't tell its level")
-                    .to_owned()
-            }
-            Unchecked::OtherMusic { shown } => named(
-                tk(
-                    "ready.unchecked.other_music",
-                    "The other audio playlists: only {name}, the one shown in the Audio tab, was looked at",
-                ),
-                shown,
+            Unchecked::Copying { name, count } => tn(
+                "ready.unchecked.copying",
+                *count,
+                "{n} file is still being copied, or has just changed: {name}. Check again when it is done.",
+                "{n} files are still being copied, or have just changed, {name} first. Check again when they are done.",
+                &[("name", &quoted(name))],
             ),
+            Unchecked::AtTheComputer => t(
+                "ready.unchecked.at_the_computer",
+                "Something else connected to this computer: the check at the computer says what",
+            )
+            .to_owned(),
             Unchecked::Room => {
                 t("ready.unchecked.disk_room", "The room on the disk: this computer didn't say").to_owned()
             }
+            Unchecked::RoomDisplay { name } if name.is_empty() => {
+                t("ready.unchecked.room_display_unnamed", "What the box in another room really shows").to_owned()
+            }
             Unchecked::RoomDisplay { name } => {
                 named(tk("ready.unchecked.room_display", "What {name}, the box in the other room, really shows"), name)
+            }
+            Unchecked::RoomLetGo { name } if name.is_empty() => {
+                t("ready.unchecked.room_let_go_unnamed", "A box in another room: this computer let go of it").to_owned()
             }
             Unchecked::RoomLetGo { name } => named(
                 tk("ready.unchecked.room_let_go", "{name}, the box in the other room: this computer let go of it"),

@@ -4943,14 +4943,16 @@ pub(crate) fn refresh_playlist_song_titles(show: &Show, state: &mut HomeState) -
     updated
 }
 
+/// Whether a playlist may name the song at this place: never a Bible passage or a catalog song being
+/// looked at (the VoxLive item has a key of its own, which playlists name), nor one taken out.
+pub fn playlist_may_name(state: &HomeState, index: usize) -> bool {
+    !state.bible.places().contains(&index) && !state.catalog.holds(index) && !state.removed_songs.contains(&index)
+}
+
 /// The song a playlist names, among the open songs: found by the name its file gave it, or by
 /// its title for one saved before it had a file. `None` when it isn't open (or is hidden).
 pub fn playlist_song(show: &Show, state: &HomeState, key: &str) -> Option<usize> {
-    // Never a Bible passage or a catalog song being looked at (the VoxLive item has a key of its
-    // own, which playlists name).
-    let hidden = state.bible.places();
-    let listed =
-        |index: usize| !hidden.contains(&index) && !state.catalog.holds(index) && !state.removed_songs.contains(&index);
+    let listed = |index: usize| playlist_may_name(state, index);
     let by_title = key.strip_prefix("title:");
     // An id finds its song even where the song is known by another key (the built-in sample,
     // which has no file, is known by its title).

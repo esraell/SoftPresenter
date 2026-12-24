@@ -59,14 +59,19 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   to be good; with nothing wrong but something it couldn't tell, it says **Nothing wrong found** and
   what that is. It checks:
   - the screens: that one shows the slides to the congregation (a window on this computer isn't
-    that, as when the projector is unplugged), displays connected, NDI and DeckLink going out, the
-    audience and stage screens on, nothing left on them, and the boxes in other rooms;
+    that, as when the projector is unplugged), displays connected, NDI and DeckLink going out, that
+    somebody receives each NDI screen, the audience and stage screens on, nothing left on them, and
+    the boxes in other rooms. A screen switched off while another shows is only named;
   - the sound: that the computer has an output (named) that isn't muted or turned down, and
-    SoftPresenter's own music and video levels;
+    SoftPresenter's own music and video levels. An output that never tells its level, as over HDMI,
+    is named with the words to listen. On Windows it can't see whether SoftPresenter alone is turned
+    down in the computer's own volume mixer;
   - the playlist: that every item is still in the library or the media bin, with its theme and its
     Bibles, and what its slides start: songs, props, messages, media;
-  - the files: that each picture and sound file is there and can be read, what the media bin found of
-    each video, and the tracks of the audio playlist shown; and the cameras and NDI sources, by what
+  - the files: that each picture and sound file is there and can be read, those of the themes the slides
+    and screens use too, what the media bin found of each video, the tracks of the audio playlist
+    shown (their beginning is tried), and that those of the other audio playlists are there. One that
+    is still being copied is neither good nor bad: it says to check again; and the cameras and NDI sources, by what
     the app already hears from them. A camera the computer hasn't asked about yet is said now, with
     **Ask Now**, so the question doesn't come during the service;
   - the words: that they fit on every slide, in the look of each audience screen with a theme of its
@@ -77,7 +82,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   window beside it; Escape only closes it.
 
   What it can't tell (a video not looked at yet, whether a source that is there gives a picture, a
-  web page, live captions, an output that keeps its level to itself, a drive that doesn't answer) is
+  web page, live captions, an NDI screen where NDI can't count who receives it, a drive that doesn't answer) is
   listed under Couldn't be checked. It changes nothing on the screens and plays nothing. It takes a
   few seconds at most, on a thread of its own, resting half the time while something is on the
   screens; Stop ends it. The window says when it checked, and once the screens, the sound or the

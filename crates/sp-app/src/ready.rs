@@ -31,9 +31,10 @@ use sp_model::{Presentation, Theme, Uuid};
 
 use crate::control::Reply;
 use crate::i18n::{Language, english_of, t, tf, tn, with_language};
+use crate::media_check::Stamp;
 use crate::picture_reading::Wanted;
 pub use sound::Sound;
-pub use words::{Fault, Level, Unchecked};
+pub use words::{Fault, Level, Reader, Unchecked};
 
 /// How long a check may take, and with something on the screens, when it rests half the time:
 /// less than a command waits for its answer.
@@ -116,6 +117,8 @@ pub enum Goto {
     Settings(crate::home::Pane),
     Audio,
     Notices,
+    /// A theme, in the Theme Editor.
+    Theme(Uuid),
     /// The computer's own settings of who may use the camera.
     CameraSettings,
     /// The computer asks the person about the camera, now.
@@ -163,6 +166,7 @@ impl Goto {
             | Goto::Settings(_)
             | Goto::Audio
             | Goto::Notices
+            | Goto::Theme(_)
             | Goto::CameraSettings
             | Goto::Playlist
             | Goto::Window(_) => (
@@ -277,16 +281,34 @@ impl Report {
     }
 
     /// The report as a command's reply. For `sp` its data is in English whatever the app speaks,
-    /// as every command's is (the text is put back into English as it is written); a `page` has
-    /// it in the app's language.
-    pub fn reply(&self, page: bool) -> Reply {
-        let text = self.reply_text();
-        let data = if page {
-            self.data(&|text| text)
+    /// as every command's is (the text is put back into English as it is written); a page has
+    /// it in the app's language. It says nothing that the reader's other commands are kept from.
+    pub fn reply(&self, reader: Reader) -> Reply {
+        let told = self.told_to(reader);
+        let text = told.reply_text();
+        let data = if reader == Reader::Page {
+            told.data(&|text| text)
         } else {
-            with_language(Language::English, || self.data(&|text| english_of(&text)))
+            with_language(Language::English, || told.data(&|text| english_of(&text)))
         };
         Reply::with(text, data)
+    }
+
+    /// The report as this reader is told it: as many areas wrong or not checked, with no name or
+    /// state it may not ask for itself. What an assistant isn't told of is one line, however much
+    /// it is.
+    fn told_to(&self, reader: Reader) -> Report {
+        let mut told = self.clone();
+        for finding in &mut told.findings {
+            finding.fault = finding.fault.clone().told_to(reader);
+        }
+        told.unchecked = told.unchecked.into_iter().map(|one| one.told_to(reader)).collect();
+        let mut first = true;
+        told.findings.retain(|one| one.fault != Fault::AtTheComputer || std::mem::take(&mut first));
+        first = true;
+        told.unchecked.retain(|one| *one != Unchecked::AtTheComputer || std::mem::take(&mut first));
+        told.sort();
+        told
     }
 
     fn reply_text(&self) -> String {
@@ -370,6 +392,10 @@ pub enum Known {
     Nothing,
     /// The media bin read it and couldn't.
     Unreadable,
+    /// The media bin last found it gone. (The check looks for itself; this tells of the change.)
+    Missing,
+    /// It is still being copied, as the media bin's look at it says.
+    Copying,
     /// A video: whether this computer can play it.
     Video(Plays),
 }
@@ -392,6 +418,8 @@ pub enum FileKind {
     Picture,
     Video,
     Sound,
+    /// A track of an audio playlist that isn't shown: only that it is there and can be opened.
+    OtherSound,
 }
 
 /// A file the playlist uses.
@@ -402,6 +430,8 @@ pub struct FileUse {
     pub kind: FileKind,
     pub known: Known,
     pub goto: Goto,
+    /// The audio playlist it is in, of one that isn't shown.
+    pub list: Option<String>,
 }
 
 /// How a file is, looked at without playing or showing it.
@@ -532,6 +562,11 @@ impl PartialEq for Basis {
 pub struct Tools {
     /// How a file is; reading a picture ends once it is no longer wanted.
     pub file: Box<dyn Fn(&Path, FileKind, &Wanted) -> FileState + Send>,
+    /// Whether a file may still be being copied: it changed a moment ago, or another program has
+    /// it to itself. The media bin's own rule (`media_check`).
+    pub copying: Box<dyn Fn(&Path) -> bool + Send>,
+    /// Whether a video needs FFmpeg that isn't here. It looks for it on the disk.
+    pub needs_ffmpeg: Box<dyn Fn(&Path) -> bool + Send>,
     pub sound: Box<dyn Fn() -> Sound + Send>,
     /// Free room where the library is.
     pub free: Box<dyn Fn() -> Option<u64> + Send>,
@@ -545,6 +580,8 @@ impl Tools {
     fn real() -> Tools {
         Tools {
             file: Box::new(look_at_file),
+            copying: Box::new(crate::media_check::may_be_copied),
+            needs_ffmpeg: Box::new(crate::media::needs_missing_ffmpeg),
             sound: Box::new(sound::look),
             free: Box::new(|| crate::pack::free_space(&crate::bible_store::data_dir()?)),
             save: Box::new(|| crate::room_in_not_saved().map_err(|error| crate::notices::write_problem(&error))),
@@ -713,10 +750,20 @@ fn look_at_sound(look: &Look, tools: &Tools) {
             look.found(Fault::SoundLow { output, percent }, Goto::SoundSettings);
             None
         }
-        Sound::Untold { output } => {
-            look.unchecked(Unchecked::SoundUntold { output });
-            None
-        }
+        // Such an output never tells it, this week or the next, and so it doesn't keep the rest
+        // from being good: said with what was seen, for somebody to listen.
+        Sound::Untold { output: Some(output) } => Some(tf(
+            "ready.checked.sound_untold_named",
+            "The sound goes to {name}, which doesn't tell how loud it is: play something and listen",
+            &[("name", &crate::i18n::quoted(&output))],
+        )),
+        Sound::Untold { output: None } => Some(
+            t(
+                "ready.checked.sound_untold",
+                "There is a sound output, which doesn't tell how loud it is: play something and listen",
+            )
+            .to_owned(),
+        ),
         Sound::Unknown(why) => {
             look.unchecked(Unchecked::Sound { why });
             None
@@ -833,7 +880,13 @@ fn look_at_words(look: &mut Look, tools: &Tools, facts: &Facts) -> bool {
         let go = |first: usize| {
             if let (true, Goto::Item(item, _)) = (own, goto) { Goto::Item(*item, Some(first)) } else { *goto }
         };
-        let numbered = |long: &[usize]| long.iter().map(|at| at + 1).collect::<Vec<_>>();
+        // As on the tiles: in the order sung, under an arrangement.
+        let sung = made.sung().map(|(sung, _)| sung);
+        let number = |at: usize| {
+            let step = sung.as_ref().and_then(|sung| sung.iter().find(|one| one.slide == at)).map(|one| one.step);
+            step.unwrap_or(at) + 1
+        };
+        let numbered = |long: &[usize]| long.iter().map(|at| number(*at)).collect::<Vec<_>>();
         let on = |screen: &String, long: &[usize]| Fault::WordsTooLongOn {
             name: name.clone(),
             screen: screen.clone(),
@@ -864,7 +917,14 @@ fn look_at_words(look: &mut Look, tools: &Tools, facts: &Facts) -> bool {
 
 fn look_at_files(look: &mut Look, tools: &Tools, files: &[FileUse]) {
     let mut seen = HashSet::new();
-    let mut unknown = 0;
+    let (mut unknown, mut sounding) = (0, 0);
+    let mut needs_ffmpeg: HashMap<String, bool> = HashMap::new();
+    let mut needs = |path: &Path| {
+        let ending = path.extension().map(|ext| ext.to_string_lossy().to_lowercase()).unwrap_or_default();
+        *needs_ffmpeg.entry(ending).or_insert_with(|| (tools.needs_ffmpeg)(path))
+    };
+    // Those that change while they are looked at, and how the others were before.
+    let (mut copying, mut stamps) = (Vec::new(), Vec::new());
     for file in files {
         if !seen.insert(&file.path) {
             continue;
@@ -874,34 +934,81 @@ fn look_at_files(look: &mut Look, tools: &Tools, files: &[FileUse]) {
         }
         lock(&look.shared).file = Some(file.name.clone());
         let name = file.name.clone();
+        let stamp = Stamp::of(&file.path);
         let state = (tools.file)(&file.path, file.kind, &look.wanted);
+        // One only in the cloud isn't opened, not even to see whether another program has it.
+        let changing = !matches!(state, FileState::Missing | FileState::InCloud)
+            && (file.known == Known::Copying || (tools.copying)(&file.path));
         // Its reading may have ended because nobody waits for it any more: that says nothing of it.
         if !look.wanted.still() {
             return;
         }
+        // What is said of half a file is said of no whole one: neither good nor "add a good copy".
+        if changing {
+            lock(&look.shared).file = None;
+            copying.push(name);
+            continue;
+        }
+        stamps.push((file, stamp));
+        let video = file.kind == FileKind::Video;
         let fault = match (state, &file.known) {
+            (FileState::Missing | FileState::Broken | FileState::InCloud, _) if file.kind == FileKind::OtherSound => {
+                Some(Fault::OtherMusic { name, list: file.list.clone().unwrap_or_default() })
+            }
             (FileState::Missing, _) => Some(Fault::FileMissing { name }),
             (FileState::InCloud, _) => Some(Fault::FileInCloud { name }),
             (FileState::Broken, _) if file.kind == FileKind::Sound => Some(Fault::SoundCantPlay { name }),
-            (FileState::Broken, _) | (FileState::Good | FileState::Cut, Known::Unreadable) => {
-                Some(Fault::FileBroken { name })
-            }
-            (FileState::Cut, _) => Some(Fault::PictureCut { name }),
+            (FileState::Broken, _) => Some(Fault::FileBroken { name }),
             (FileState::Good, Known::Video(Plays::No(said))) => Some(Fault::VideoCantPlay { name, said: said.clone() }),
             (FileState::Good, Known::Video(Plays::Poorly(said))) => Some(Fault::VideoPoor { name, said: said.clone() }),
-            (FileState::Good, Known::Video(Plays::Unknown)) => {
+            // Before what the media bin couldn't read: without FFmpeg it couldn't read a good one.
+            (FileState::Good, _) if video && needs(&file.path) => {
+                Some(Fault::VideoCantPlay { said: gather::needs_ffmpeg(&name), name })
+            }
+            (FileState::Good | FileState::Cut, Known::Unreadable) => Some(Fault::FileBroken { name }),
+            (FileState::Cut, _) => Some(Fault::PictureCut { name }),
+            // One the media bin had lost and that is back has not been looked at again either.
+            (FileState::Good, Known::Video(Plays::Unknown) | Known::Missing) if video => {
                 unknown += 1;
                 None
             }
-            (FileState::Good, Known::Nothing | Known::Video(Plays::Yes)) => None,
+            (FileState::Good, _) => {
+                sounding += u64::from(file.kind == FileKind::Sound);
+                None
+            }
         };
         lock(&look.shared).file = None;
         if let Some(fault) = fault {
             look.found(fault, file.goto);
         }
     }
+    // One that another program went on writing meanwhile was looked at before it was whole.
+    for (file, stamp) in stamps {
+        if !look.on() {
+            return;
+        }
+        lock(&look.shared).file = Some(file.name.clone());
+        if Stamp::of(&file.path) != stamp {
+            copying.push(file.name.clone());
+        }
+        lock(&look.shared).file = None;
+    }
+    if let Some(name) = copying.first() {
+        look.unchecked(Unchecked::Copying { name: name.clone(), count: copying.len() as u64 });
+    }
     if unknown > 0 {
         look.unchecked(Unchecked::Videos { count: unknown });
+    }
+    if sounding > 0 {
+        // Its end may be missing for good, which only playing it all would tell.
+        let words = tn(
+            "ready.checked.sounds",
+            sounding,
+            "The beginning of {n} sound file, which plays",
+            "The beginnings of {n} sound files, which play",
+            &[],
+        );
+        lock(&look.shared).report.checked.push((Area::Files, words));
     }
     let n = seen.len() as u64;
     let words = if n == 0 {
@@ -940,7 +1047,7 @@ fn look_at_file(path: &Path, kind: FileKind, wanted: &Wanted) -> FileState {
     let Ok(last) = ends() else { return FileState::Broken };
     match kind {
         FileKind::Picture => {}
-        FileKind::Video => return FileState::Good,
+        FileKind::Video | FileKind::OtherSound => return FileState::Good,
         FileKind::Sound if crate::audio::sounds(path) => return FileState::Good,
         FileKind::Sound => return FileState::Broken,
     }
@@ -968,8 +1075,8 @@ fn look_at_file(path: &Path, kind: FileKind, wanted: &Wanted) -> FileState {
 /// Who asked for a check.
 enum Asker {
     Window,
-    /// Its reply, and whether it goes to a page.
-    Command(Box<dyn FnOnce(Reply)>, bool),
+    /// Its reply, and who reads it.
+    Command(Box<dyn FnOnce(Reply)>, Reader),
 }
 
 struct Running {
@@ -991,9 +1098,9 @@ struct Place {
 }
 
 /// How often what a report in the window stands on is compared with what is so now, and how
-/// often the computer is asked about its sound for that.
+/// often the computer is asked about its sound for that. (On Linux each time starts four programs.)
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
-const LISTEN_AGAIN: Duration = Duration::from_secs(3);
+const LISTEN_AGAIN: Duration = Duration::from_secs(if cfg!(target_os = "linux") { 15 } else { 3 });
 
 /// The report the window shows, watched until something it stands on changes.
 struct Watch {
@@ -1102,19 +1209,24 @@ impl crate::App {
     pub(crate) fn ctl_ready(&mut self, args: &[String]) -> Result<Reply, String> {
         let typed = args.join(" ");
         let list = (!typed.trim().is_empty()).then_some(typed.as_str());
-        self.ready_reply_due = Some((self.playlist_at_for_cli(list)?, self.remote_call));
+        let reader = match (self.mcp_call, self.remote_call) {
+            (true, _) => Reader::Assistant,
+            (_, true) => Reader::Page,
+            _ => Reader::Computer,
+        };
+        self.ready_reply_due = Some((self.playlist_at_for_cli(list)?, reader));
         Ok(Reply::done(""))
     }
 
     /// Holds a command's reply until the check it asked for is done.
-    pub(crate) fn hold_ready_reply(&mut self, (list, page): (usize, bool), send: impl FnOnce(Reply) + 'static) {
+    pub(crate) fn hold_ready_reply(&mut self, (list, reader): (usize, Reader), send: impl FnOnce(Reply) + 'static) {
         if self.ready_checks.waiting.len() >= MOST_WAITING {
             let busy = t("ready.busy", "Other checks are waiting already. Ask again in a moment.");
             send(Reply::refused(crate::commands::codes::Code::Busy, busy).retry_after(Duration::from_secs(2)));
             return;
         }
         match self.ready_place(list) {
-            Some(place) => self.ready_checks.waiting.push_back((place, Asker::Command(Box::new(send), page))),
+            Some(place) => self.ready_checks.waiting.push_back((place, Asker::Command(Box::new(send), reader))),
             None => send(not_ready()),
         }
         self.next_ready();
@@ -1265,7 +1377,7 @@ impl crate::App {
                     ),
                 );
                 match asker {
-                    Asker::Command(send, page) => send(report.reply(page)),
+                    Asker::Command(send, reader) => send(report.reply(reader)),
                     Asker::Window => {
                         if let Some((at, basis)) = self.ready_checks.basis.take() {
                             let now = Instant::now();
@@ -1344,6 +1456,18 @@ pub fn made_up(word: &str) -> Option<Report> {
     let mut report = Report { playlist: named("Sunday"), items: 12, checked, ..Report::default() };
     match word {
         "good" => {}
+        "good-untold" => {
+            let untold = tf(
+                "ready.checked.sound_untold_named",
+                "The sound goes to {name}, which doesn't tell how loud it is: play something and listen",
+                &[("name", &crate::i18n::quoted("HDMI"))],
+            );
+            for (area, words) in &mut report.checked {
+                if *area == Area::Sound {
+                    words.clone_from(&untold);
+                }
+            }
+        }
         "good-but" => report.unchecked = vec![Unchecked::Videos { count: 2 }, Unchecked::WebPages { count: 1 }],
         "few" | "changed" => report.findings = few,
         "many" => {

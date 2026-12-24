@@ -21,6 +21,8 @@ fn with<T>(others: &[Arc<Theme>], work: impl FnOnce(Themes) -> T) -> T {
 fn part(show: &Show, state: &HomeState, gather: impl FnOnce(&mut Gather)) -> Facts {
     with(&[], |themes| {
         let mut all = Gather::new(show, state, themes);
+        // Somebody receives every screen, unless the test says otherwise.
+        all.receivers = state.screens.iter().map(|screen| (screen.id, Receivers::Some)).collect();
         gather(&mut all);
         all.facts
     })
@@ -262,6 +264,51 @@ fn slides_that_show_only_in_a_window_are_found() {
     assert_eq!(facts.report.verdict(Area::Screens), super::super::Verdict::Good);
 }
 
+/// An NDI screen is good only while somebody receives it: with nobody, or where NDI can't count,
+/// that is said. How many they are is nothing to the answer.
+#[test]
+fn an_ndi_screen_is_good_only_when_somebody_receives_it() {
+    let show = Show::new(Vec::new());
+    let stream = Screen::new("Stream".to_owned(), Output::Ndi("Stream".to_owned()));
+    let state = HomeState { screens: vec![stream.clone()], ..HomeState::default() };
+    let said = |receivers: Option<Receivers>| {
+        part(&show, &state, |gather| {
+            gather.receivers = receivers.map(|some| (stream.id, some)).into_iter().collect();
+            gather.screens(&[good(&stream)], crate::on_screen::OnScreen::NOTHING);
+        })
+    };
+    let facts = said(Some(Receivers::Some));
+    assert_eq!((codes(&facts), unchecked(&facts)), (vec![], vec![]));
+    assert_eq!(facts.report.verdict(Area::Screens), super::super::Verdict::Good);
+    let facts = said(Some(Receivers::None));
+    assert_eq!((codes(&facts), unchecked(&facts)), (vec!["ndi_nobody_receives"], vec![]));
+    never_good(&facts, Area::Screens, "an NDI screen nobody receives");
+    for unknown in [Some(Receivers::Unknown), None] {
+        let facts = said(unknown);
+        assert_eq!((codes(&facts), unchecked(&facts)), (vec![], vec!["ndi_receivers"]));
+        never_good(&facts, Area::Screens, "an NDI screen whose receivers aren't known");
+    }
+}
+
+/// A screen switched off is a fault only while the congregation has no other.
+#[test]
+fn a_screen_switched_off_beside_one_that_shows_is_no_fault() {
+    let show = Show::new(Vec::new());
+    let main = Screen::new("Main".to_owned(), Output::Display("Projector".to_owned()));
+    let side = Screen::new("Side".to_owned(), Output::Off);
+    let off = (side.id, Health { state: HealthState::Off, reason: Some("switched_off") });
+    let said = |screens: Vec<Screen>, health: &[(Uuid, Health)]| {
+        let state = HomeState { screens, ..HomeState::default() };
+        part(&show, &state, |gather| gather.screens(health, crate::on_screen::OnScreen::NOTHING))
+    };
+    let facts = said(vec![side.clone(), main.clone()], &[off, good(&main)]);
+    assert_eq!(codes(&facts), [""; 0]);
+    assert!(facts.report.checked.iter().any(|(_, words)| words == "“Side” is switched off"));
+    let far = (main.id, Health { state: HealthState::Trouble, reason: Some("display_disconnected") });
+    let facts = said(vec![side, main], &[off, far]);
+    assert_eq!(codes(&facts), ["screen", "screen"], "with nothing going out it is said");
+}
+
 #[test]
 fn a_stage_screen_alone_is_not_enough() {
     let show = Show::new(Vec::new());
@@ -294,6 +341,8 @@ fn an_input_that_is_there_is_not_said_to_give_a_picture() {
     never_good(&facts, Area::Files, "an NDI source that is only listed");
     state.ndi.sources.clear();
     assert_eq!(codes(&of_items(&show, &state, &items)), ["input_gone"]);
+    state.ndi.not_installed = true;
+    assert_eq!(codes(&of_items(&show, &state, &items)), ["ndi_missing"], "nothing to do with its cable");
 
     let camera = sp_model::capture_source("builtin", "FaceTime HD Camera", "0x1");
     let (show, mut state, items) = with_song(|slide| slide.objects.push(sp_model::Object::ndi(camera.clone())));
@@ -347,6 +396,90 @@ fn the_words_are_measured_in_each_screens_own_look() {
     assert_eq!(stages, ["Stage"]);
 }
 
+fn picture_object(file: &str) -> sp_model::Object {
+    let kind = ObjectKind::image(file.to_owned(), None, sp_model::ImageFit::default());
+    sp_model::Object { kind, ..sp_model::Object::web(String::new()) }
+}
+
+/// The pictures of a screen's own theme are looked at like those of the songs' theme, and each is
+/// put right in the theme that shows it.
+#[test]
+fn the_pictures_of_a_screens_own_theme_are_looked_at() {
+    let (show, mut state, items) = with_song(|_| {});
+    let mut own = Theme { id: Uuid::new_v4(), name: "Lower third".to_owned(), ..Theme::builtin() };
+    own.background_picture = Some("/nowhere/back.png".to_owned());
+    let used = own.template_for(&a_song(|_| {}).groups[0].slides[0]).expect("a layout").id;
+    for template in &mut own.templates {
+        template.objects.push(picture_object(if template.id == used {
+            "/nowhere/logo.png"
+        } else {
+            "/nowhere/no.png"
+        }));
+    }
+    assert!(own.templates.len() > 1, "one that no slide uses");
+    let own = Arc::new(own);
+    let mut stream = Screen::new("Stream".to_owned(), Output::Ndi("Stream".to_owned()));
+    stream.theme = Some(own.id);
+    let health = [good(&stream)];
+    state.screens = vec![stream];
+    let looked_at = |state: &HomeState| {
+        with(std::slice::from_ref(&own), |themes| {
+            let mut gather = Gather::new(&show, state, themes);
+            gather.screens(&health, crate::on_screen::OnScreen::NOTHING);
+            gather.items(&items);
+            gather.facts.files.into_iter().map(|file| (file.name, file.goto)).collect::<Vec<_>>()
+        })
+    };
+    let goto = Goto::Theme(own.id);
+    let named = |file: &str| (format!("{file} in the theme Lower third"), goto);
+    assert_eq!(looked_at(&state), [named("back.png"), named("logo.png")], "and not the layout nobody uses");
+    state.screens[0].output = Output::Off;
+    assert_eq!(looked_at(&state), [], "a screen that is off shows none of them");
+}
+
+/// The same song twice has its faults once.
+#[test]
+fn a_song_twice_in_the_playlist_is_told_of_once() {
+    let (show, state, items) = with_song(|slide| slide.macros.push(Uuid::new_v4()));
+    let twice = [items[0].clone(), items[0].clone()];
+    assert_eq!(codes(&of_items(&show, &state, &twice)), ["action_gone"]);
+    let (show, state, items) = with_song(|slide| slide.enabled = false);
+    assert_eq!(codes(&of_items(&show, &state, &[items[0].clone(), items[0].clone()])), ["nothing_to_show"]);
+}
+
+/// Done every second on the window's thread while the answer is on show: the media bin and the
+/// library are each gone through once, however many of their files and songs the playlist names.
+#[test]
+fn the_bin_and_the_library_are_gone_through_once_for_a_look() {
+    let count = 5000;
+    let song = Arc::new(a_song(|_| {}));
+    let mut show = Show::new(vec![song; count]);
+    for at in 0..2000 {
+        show.add_media(MediaItem::new(at.to_string(), format!("/nowhere/a folder of the bin/{at}.png").into()));
+    }
+    let keys: Vec<String> = (0..count).map(|at| format!("{at}.json")).collect();
+    let files = show.media().iter().rev().take(300).map(|item| item.path.clone()).collect();
+    let list = crate::media::Playlist { files, ..crate::media::Playlist::new("Walk-in".to_owned()) };
+    let mut items = vec![Item::MediaPlaylist { id: list.id, name: list.name.clone() }];
+    items.extend(keys.iter().rev().take(30).map(|key| Item::song(key.clone(), "Hymn")));
+    items.extend(show.media().iter().rev().take(30).map(|item| Item::Media { id: item.id, name: item.name.clone() }));
+    let state = HomeState { song_keys: keys, media_playlists: vec![list], ..HomeState::default() };
+    with(&[], |themes| {
+        let began = std::time::Instant::now();
+        let mut gather = Gather::new(&show, &state, themes);
+        gather.items(&items);
+        eprintln!("a look at 300 files of a bin of 2000, and 30 songs of {count}: {:?}", began.elapsed());
+        assert_eq!(gather.facts.files.len(), 330);
+        assert_eq!(gather.facts.decks.len(), 30);
+        assert_eq!(gather.library.walks.get(), 3, "by path, by id, and the songs");
+    });
+    // And nothing here goes through them, or asks the disk for FFmpeg, by another way.
+    let source = include_str!("../gather.rs");
+    assert_eq!(source.matches(".media().iter()").count(), 2);
+    assert_eq!(source.matches("studio::playlist_song(").count(), 1);
+    assert!(!source.contains("needs_missing_ffmpeg"));
+}
+
 #[test]
 fn a_box_in_another_room_is_never_taken_for_good() {
     let (show, state) = (Show::new(Vec::new()), HomeState::default());
@@ -396,23 +529,23 @@ fn what_a_slide_starts_is_looked_at_too() {
     assert_eq!(facts.report.findings[0].goto, Goto::Item(0, Some(0)), "at the slide that starts it");
 }
 
-/// Only the audio playlist shown is looked at: it is named, and the others are said not to be.
+/// The audio playlist shown is tried, and the files of the others are looked for: a second one that
+/// is whole doesn't keep a church from "All good".
 #[test]
-fn other_audio_playlists_are_said_not_to_be_looked_at() {
+fn the_files_of_every_audio_playlist_are_looked_for() {
     let (show, mut state, items) = with_song(|_| {});
     let list = |name: &str| crate::audio::Playlist {
-        tracks: vec![crate::audio::Track::of("/nowhere/a.mp3".into())],
+        tracks: vec![crate::audio::Track::of(format!("/nowhere/{name}.mp3").into())],
         ..crate::audio::Playlist::new(name.to_owned())
     };
-    state.audio.playlists = vec![list("Before")];
-    state.audio.current = 0;
+    state.audio.playlists = vec![list("After"), list("Before")];
+    state.audio.current = 1;
     let facts = of_items(&show, &state, &items);
-    assert_eq!(unchecked(&facts), [""; 0]);
-    assert!(facts.report.checked.iter().any(|(_, words)| words.contains("Before")));
-    state.audio.playlists.push(list("After"));
-    let facts = of_items(&show, &state, &items);
-    assert_eq!(unchecked(&facts), ["other_audio_playlists"]);
-    never_good(&facts, Area::Sound, "another audio playlist");
+    assert_eq!((codes(&facts), unchecked(&facts)), (vec![], vec![]));
+    let files: Vec<_> = facts.files.iter().map(|file| (file.kind, file.list.as_deref())).collect();
+    assert_eq!(files, [(FileKind::Sound, None), (FileKind::OtherSound, Some("After"))]);
+    let seen: Vec<&str> = facts.report.checked.iter().map(|(_, words)| words.as_str()).collect();
+    assert!(seen.contains(&"The audio playlist “Before”") && seen.contains(&"The files of 1 other audio playlist"));
 }
 
 /// A video is good only once it was looked at and nothing was wrong.
@@ -447,12 +580,15 @@ fn a_video_still_being_checked_is_neither_broken_nor_good() {
         facts.files[0].known.clone()
     };
     state.files.no_picture(&video, Unavailable::Unreadable);
-    // (Without FFmpeg this computer can't play it, whatever its check would say.)
-    if !media::needs_missing_ffmpeg(&video) {
-        assert_eq!(known(&state, &video), Known::Video(Plays::Unknown));
-        state.files.check_gave_up(&video);
-        assert_eq!(known(&state, &video), Known::Unreadable);
-    }
+    assert_eq!(known(&state, &video), Known::Video(Plays::Unknown));
+    state.files.check_gave_up(&video);
+    assert_eq!(known(&state, &video), Known::Unreadable);
+    // One being copied, and one that has gone since, are each a change of what the report stands on.
+    state.files.being_copied(&video);
+    assert_eq!(known(&state, &video), Known::Copying);
+    assert_eq!(known(&state, &picture), Known::Nothing);
+    state.files.no_picture(&picture, Unavailable::Missing);
+    assert_eq!(known(&state, &picture), Known::Missing);
     state.files.no_picture(&picture, Unavailable::Unreadable);
     assert_eq!(known(&state, &picture), Known::Unreadable);
 }

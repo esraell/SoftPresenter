@@ -152,7 +152,9 @@ checked (`Unchecked`), and one nothing was said of is not checked. A new check i
 `ready/words.rs`, found in one of those two places with where it is put right (`Goto`, which gives its
 line a key); what it can't tell is an `Unchecked`. While the
 report is on the window, `App::watch_ready` takes it back once what it stands on (`Basis`, and the
-sound output) has changed. The sheet (`kit::sheet_beside`) holds nothing up: the show's keys and the
+sound output) has changed. Taking that in is on the window's thread, each second: the media bin and
+the library are gone through once for it (`Library`), and nothing there asks the disk. What a command
+is told depends on who reads it (`Reader`). The sheet (`kit::sheet_beside`) holds nothing up: the show's keys and the
 window beside it work while it is open, and only the keys of the lists behind it wait
 (`HomeState::list_covered`).
 

@@ -6,6 +6,8 @@ use super::*;
 fn well() -> Tools {
     Tools {
         file: Box::new(|_, _, _| FileState::Good),
+        copying: Box::new(|_| false),
+        needs_ffmpeg: Box::new(|_| false),
         sound: Box::new(|| Sound::On { output: Some("Speakers".to_owned()) }),
         free: Box::new(|| Some(200 << 30)),
         save: Box::new(|| Ok(())),
@@ -51,6 +53,7 @@ fn file(name: &str, kind: FileKind, known: Known) -> FileUse {
         kind,
         known,
         goto: Goto::Item(0, None),
+        list: None,
     }
 }
 
@@ -131,16 +134,14 @@ fn an_area_is_good_only_with_something_seen_and_nothing_left_open() {
     not_good(&Report::default(), "nothing at all");
 }
 
-/// What the computer keeps to itself is said, and never good: a sound output with no level, no
+/// What the computer keeps to itself is said, and never good: no
 /// word of the sound, no word of the room on the disk, no list of the fonts, and a camera it
 /// doesn't tell of, or asks about just now.
 #[test]
 fn what_the_computer_does_not_say_is_never_good() {
     let camera = || Some(("Camera 1".to_owned(), Goto::Item(0, None)));
     let short = || deck(0, &song("Short", "Verse 1\nAmazing grace"));
-    let untold = Tools { sound: Box::new(|| Sound::Untold { output: Some("HDMI".to_owned()) }), ..well() };
     let cases: Vec<(&str, Facts, Tools)> = vec![
-        ("sound_level", seen(), untold),
         ("sound", seen(), Tools { sound: Box::new(|| Sound::Unknown("busy".to_owned())), ..well() }),
         ("disk_room", seen(), Tools { free: Box::new(|| None), ..well() }),
         ("fonts", Facts { fonts: Arc::default(), decks: vec![short()], ..seen() }, well()),
@@ -245,6 +246,159 @@ fn each_fault_of_a_file_is_found_and_a_video_nobody_looked_at_is_said_unchecked(
     assert_eq!(said(FileState::Good, Video, Known::Video(Plays::Poorly(why()))), (vec!["video_poor"], vec![]));
     // Missing goes first: what was known of the video no longer matters.
     assert_eq!(said(FileState::Missing, Video, Known::Video(Plays::No(why()))), (vec!["file_missing"], vec![]));
+}
+
+/// An output that never tells its level is there: a church with one still hears "All good", with
+/// the words to listen.
+#[test]
+fn a_sound_output_that_never_tells_its_level_is_named_and_leaves_all_good() {
+    for output in [Some("HDMI".to_owned()), None] {
+        let report =
+            checked(seen(), Tools { sound: Box::new(move || Sound::Untold { output: output.clone() }), ..well() });
+        assert_eq!(report.headline(), "All good");
+        assert!(report.checked.iter().any(|(area, words)| *area == Area::Sound && words.ends_with("and listen")));
+    }
+}
+
+/// A file that is still being copied is never good, nor said to be bad, whichever kind it is: one
+/// that changed a moment ago, one the media bin knows of, and one that grows while the check runs.
+#[test]
+fn a_file_still_being_copied_is_never_good() {
+    let folder = std::env::temp_dir().join(format!("sp-ready-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&folder).unwrap();
+    for kind in [FileKind::Picture, FileKind::Video, FileKind::Sound, FileKind::OtherSound] {
+        for (known, lately, grows) in
+            [(Known::Nothing, true, false), (Known::Copying, false, false), (Known::Nothing, false, true)]
+        {
+            let path = folder.join(format!("{kind:?}"));
+            std::fs::write(&path, b"half").unwrap();
+            let known =
+                if known == Known::Nothing && kind == FileKind::Video { Known::Video(Plays::Yes) } else { known };
+            let what = format!("{kind:?}, {known:?}, lately {lately}, grows {grows}");
+            let tools = Tools {
+                file: Box::new(move |path, _, _| {
+                    if grows {
+                        std::fs::write(path, b"half and the rest").unwrap();
+                        return FileState::Good;
+                    }
+                    FileState::Broken
+                }),
+                copying: Box::new(move |_| lately),
+                ..well()
+            };
+            let file = FileUse { path, ..file("a", kind, known) };
+            let report = checked(Facts { files: vec![file], ..seen() }, tools);
+            assert_eq!(codes(&report), [""; 0], "{what}");
+            assert_eq!(report.unchecked, [Unchecked::Copying { name: "a".to_owned(), count: 1 }], "{what}");
+            not_good(&report, &what);
+        }
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Without FFmpeg a video is said to need it, whatever the media bin made of it, and it is looked
+/// for once for each kind of video; one lost and back is looked at anew.
+#[test]
+fn a_video_that_needs_ffmpeg_is_known_on_the_checks_own_thread() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let tools = Tools {
+        needs_ffmpeg: Box::new(move |path| {
+            count.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(std::thread::current().name(), Some("ready check"));
+            path.extension().is_some_and(|ending| ending == "mkv")
+        }),
+        ..well()
+    };
+    let files = vec![
+        file("a.mkv", FileKind::Video, Known::Unreadable),
+        file("b.mkv", FileKind::Video, Known::Video(Plays::Unknown)),
+        file("c.mp4", FileKind::Video, Known::Missing),
+    ];
+    let report = checked(Facts { files, ..seen() }, tools);
+    assert_eq!(codes(&report), ["video_cant_play", "video_cant_play"]);
+    assert_eq!(report.unchecked, [Unchecked::Videos { count: 1 }]);
+    assert_eq!(asked.load(Ordering::SeqCst), 2, "once for each kind");
+}
+
+/// A track of an audio playlist that isn't shown is looked for, and one that is gone is no more
+/// than a thing to look at.
+#[test]
+fn a_track_gone_from_another_audio_playlist_is_told_with_its_playlist() {
+    for state in [FileState::Missing, FileState::Broken] {
+        let track =
+            FileUse { list: Some("Christmas".to_owned()), ..file("a.mp3", FileKind::OtherSound, Known::Nothing) };
+        let report =
+            checked(Facts { files: vec![track], ..seen() }, Tools { file: Box::new(move |_, _, _| state), ..well() });
+        assert_eq!(codes(&report), ["other_music"]);
+        assert_eq!(report.headline(), "1 thing to look at");
+        assert!(report.findings[0].fault.text().contains("“Christmas”"));
+    }
+}
+
+/// `ready` tells nobody what their other commands are kept from: an assistant no name of a room, a
+/// camera or an input, nor that there is a switcher; a page no name of a room. Nor is anything
+/// left out as if it were good.
+#[test]
+fn a_reply_tells_no_more_than_its_reader_may_ask_for() {
+    let named = |name: &str| name.to_owned();
+    let input = |fault| Finding { fault, goto: Goto::Item(0, None) };
+    let gear = |fault| Finding { fault, goto: Goto::Again };
+    let report = |findings: Vec<Finding>, unchecked: Vec<Unchecked>| Report { findings, unchecked, ..seen().report };
+    let all = report(
+        vec![
+            gear(Fault::RoomNotConnected { name: named("Overflow") }),
+            gear(Fault::RoomLacks { name: named("Overflow") }),
+            gear(Fault::SwitcherOff),
+            input(Fault::InputGone { name: named("Pulpit") }),
+            input(Fault::NdiMissing { name: named("Pulpit") }),
+            input(Fault::CameraRefused { name: named("Pulpit") }),
+            input(Fault::CameraRestricted { name: named("Pulpit") }),
+            input(Fault::CameraNotAsked { name: named("Pulpit") }),
+        ],
+        vec![
+            Unchecked::RoomDisplay { name: named("Overflow") },
+            Unchecked::RoomLetGo { name: named("Overflow") },
+            Unchecked::InputNotLooked { name: named("Pulpit") },
+            Unchecked::InputPicture { name: named("Pulpit") },
+        ],
+    );
+    let told = |report: &Report, reader| {
+        let reply = report.reply(reader);
+        format!("{}{}", reply.text, reply.data).to_lowercase()
+    };
+    let everything = told(&all, Reader::Computer);
+    assert!(["overflow", "pulpit", "switcher"].iter().all(|word| everything.contains(word)));
+    let page = told(&all, Reader::Page);
+    assert!(!page.contains("overflow") && page.contains("pulpit") && page.contains("switcher"), "{page}");
+    let assistant = told(&all, Reader::Assistant);
+    for word in ["overflow", "pulpit", "switcher", "room"] {
+        assert!(!assistant.replace("disk_room", "").contains(word), "{word}: {assistant}");
+    }
+    // The switcher off, or a room: an assistant can't tell which, and doesn't hear that all is good.
+    let one = |fault| report(vec![gear(fault)], vec![]);
+    let switcher = one(Fault::SwitcherOff);
+    let room = one(Fault::RoomNotConnected { name: named("Overflow") });
+    assert_eq!(told(&switcher, Reader::Assistant), told(&room, Reader::Assistant));
+    not_good(&switcher.told_to(Reader::Assistant), "a switcher that is off");
+}
+
+/// A slide is called by the number its tile has: its place in the order sung.
+#[test]
+fn a_slide_is_named_by_the_number_on_its_tile() {
+    let mut song = sp_model::parse_song_text(
+        "Hymn",
+        &format!("Verse 1\nOne\n\nVerse 2\nTwo\n\nChorus\n{}", "Long words\n".repeat(60)),
+    );
+    let chorus = song.slide_count() - 1;
+    let order: Vec<_> = [0, 2, 1].map(|at| song.groups[at].id).to_vec();
+    let arrangement = sp_model::Arrangement { id: Uuid::new_v4(), name: "Sung".to_owned(), groups: order, auto: false };
+    song.arrangement = Some(arrangement.id);
+    song.arrangements.push(arrangement);
+    let report = checked(Facts { decks: vec![deck(0, &Arc::new(song))], ..seen() }, well());
+    let Fault::WordsTooLong { slides, .. } = &report.findings[0].fault else { panic!("{:?}", report.findings) };
+    assert_eq!(slides[0], 2, "the second tile");
+    assert!(matches!(report.findings[0].goto, Goto::Item(0, Some(at)) if at <= chorus && at >= 2), "that very slide");
 }
 
 #[test]
@@ -387,7 +541,7 @@ fn stop_ends_the_windows_check_at_its_next_step_and_leaves_a_commands() {
     assert!(!checks.drive.load(Ordering::Acquire), "the files are free for the next check");
     assert_eq!(looked.load(Ordering::SeqCst), 1, "the files after it weren't looked at");
 
-    checks.begin(seen(), well(), Asker::Command(Box::new(|_| {}), false), || {});
+    checks.begin(seen(), well(), Asker::Command(Box::new(|_| {}), Reader::Computer), || {});
     checks.stop_window();
     assert!(checks.running.is_some(), "closing the window leaves a command its answer");
 }
@@ -419,7 +573,7 @@ fn the_data_is_in_english_for_sp_and_in_the_apps_language_for_a_page() {
     with_language(Language::Russian, || {
         let report = made_up("few").unwrap();
         let text = |page| {
-            let reply = serde_json::to_value(report.reply(page)).unwrap();
+            let reply = serde_json::to_value(report.reply(if page { Reader::Page } else { Reader::Computer })).unwrap();
             reply["data"]["findings"][0]["text"].as_str().unwrap().to_owned()
         };
         assert!(text(false).starts_with("The display for"), "{}", text(false));
@@ -448,6 +602,7 @@ fn a_playlist_of_200_items_takes_a_few_seconds_at_most() {
                     kind: FileKind::Picture,
                     known: Known::Nothing,
                     goto: Goto::Item(at, None),
+                    list: None,
                 }
             })
             .collect(),
