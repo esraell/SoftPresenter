@@ -55,6 +55,8 @@ fn shown_name(path: &Path) -> String {
 }
 
 fn file_url(path: &Path) -> Result<Retained<NSURL>, String> {
+    #[cfg(test)]
+    tests::leave_one_in_the_pool();
     Ok(NSURL::fileURLWithPath(&NSString::from_str(file_text(path)?)))
 }
 
@@ -1614,6 +1616,39 @@ pub fn display_names() -> Vec<(u32, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// The object [`file_url`] last left in this thread's pool.
+        static LEFT: RefCell<Option<Weak<objc2::runtime::NSObject>>> = const { RefCell::new(None) };
+    }
+
+    /// Leaves an object that nothing else holds in the thread's autorelease pool, as the system does
+    /// with what it makes to read a file.
+    pub(super) fn leave_one_in_the_pool() {
+        let made = objc2::runtime::NSObject::new();
+        LEFT.set(Some(Weak::from_retained(&made)));
+        let _ = Retained::autorelease_ptr(made);
+    }
+
+    /// The threads that read stills and pictures live as long as the app, and macOS empties such a
+    /// thread's own pool only as it ends. (No file is needed: each asks for its address first, where
+    /// the object is left. What the system itself leaves can't be seen from here.)
+    #[test]
+    fn reading_a_still_or_a_picture_leaves_nothing_in_the_threads_pool() {
+        let missing = Path::new("/nowhere/no such file.mov");
+        let reads: [(&str, fn(&Path)); 5] = [
+            ("still", |path| assert!(still(path, 64, 0.0).is_err())),
+            ("length", |path| assert!(length(path).is_none())),
+            ("picture_size", |path| assert!(picture_size(path).is_err())),
+            ("picture_depth", |path| assert!(picture_depth(path).is_none())),
+            ("picture", |path| assert!(picture(path, 64).is_err())),
+        ];
+        for (name, read) in reads {
+            read(missing);
+            let left = LEFT.take().unwrap_or_else(|| panic!("{name} asked for no address"));
+            assert!(left.load().is_none(), "what {name} was handed is still in memory");
+        }
+    }
 
     fn code(four: &[u8; 4]) -> u32 {
         u32::from_be_bytes(*four)
