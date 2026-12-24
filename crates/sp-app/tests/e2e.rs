@@ -4578,6 +4578,46 @@ fn an_upright_video_shown_before_the_bin_has_read_it_is_whole_from_its_first_pic
     copy.quit().assert_clean(&run);
 }
 
+/// An upright video put on the Announcements layer before the bin has read it is shown whole there once
+/// it has, without being started again.
+#[test]
+fn an_upright_video_announced_before_the_bin_has_read_it_is_whole_once_it_has() {
+    let name = "an_upright_video_announced_before_the_bin_has_read_it_is_whole_once_it_has";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_shape(&run, name, "Slow tall.mp4", "scale=180:320", "0") else { return };
+    let on_screen = run.file("on-screen.png");
+    // Testing aids: SOFTPRESENTER_SLOW_PICTURES has the bin take 4 s over the video, and
+    // SOFTPRESENTER_CAPTURE_OUTPUT saves the first screen's picture 15 s after the screens first drew.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_SLOW_PICTURES", "4000:Slow"),
+        ("SOFTPRESENTER_CAPTURE_OUTPUT", &on_screen.to_string_lossy()),
+        ("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER", "15"),
+    ]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["announce", "media", "slow tall"]);
+    wait_until(&run, "it to be read", Duration::from_secs(40), || saved_fit(&run, "/Slow tall.mp4") == "fit");
+    // (Time for the screens to go over to it.)
+    std::thread::sleep(Duration::from_secs(2));
+    let taken_too_soon = on_screen.exists();
+    wait_until(&run, "the picture of the screen", Duration::from_secs(40), || on_screen.exists());
+    std::thread::sleep(Duration::from_millis(300));
+    if taken_too_soon {
+        say_skipped(name, "this computer was too slow for the screen's picture to be taken at the right moment");
+    } else {
+        let picture = image::open(&on_screen).expect("the picture of the screen").to_rgb8();
+        let red = |x: u32| picture.get_pixel(x, picture.height() / 2).0[0];
+        assert!(
+            red(picture.width() / 2) > 150 && red(picture.width() / 8) < 40 && red(picture.width() * 7 / 8) < 40,
+            "the middle red, the sides black{}",
+            run.context()
+        );
+    }
+    let started = run.log().matches("playing the video Slow tall.mp4").count();
+    assert_eq!(started, 1, "it plays on{}", run.context());
+    copy.ok(&["clear", "announcements"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// A video that can't be played on this computer is told of as it is added, by name and with why,
 /// before anyone shows it. It stays in the bin, marked, its file is left alone, and it is never put on
 /// the screens. It isn't told of again at the next start. A good one is never told of.

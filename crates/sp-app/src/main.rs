@@ -9818,7 +9818,8 @@ impl App {
     }
 
     /// A new video's size is known, from its still or its player, whichever says it first: its fit is
-    /// chosen (`Show::fit_media_by_shape`). True when that changes what is on the Media layer.
+    /// chosen (`Show::fit_media_by_shape`), also where the Announcements layer shows it. True when that
+    /// changes what is on the Media layer.
     fn fit_new_video(&mut self, id: Uuid, size: (u32, u32)) -> bool {
         if !self.show.media().iter().any(|item| item.id == id && item.fit_by_shape && media::is_video(&item.path)) {
             return false;
@@ -9827,6 +9828,7 @@ impl App {
         if let Some(item) = self.show.media().iter().find(|item| item.id == id && item.fit == sp_model::ImageFit::Fit) {
             applog::event("media", &format!("{} is taller than it is wide: shown whole", file_name(&item.path)));
         }
+        self.refit_on_layer(id);
         self.forget_thumbs_showing(id);
         self.save_media_list();
         self.remote_bin_changed();
