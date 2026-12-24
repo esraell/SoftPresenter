@@ -686,8 +686,10 @@ mod tests {
         // wrote them is told from their files, on a thread of its own.
         (Area::Import, 9),
         // `update check` and `update install`: what a check finds, and whether the version ready
-        // can go in, are known only once they are tried.
-        (Area::Updates, 2),
+        // can go in, are known only once they are tried. `update put-back` and `update go-back`
+        // put files back and start the app again: whether the copy or the version before is
+        // whole is known only once it is read.
+        (Area::Updates, 4),
         // `remote on|off`, `port`, `listen` and `certificate new`, `overlays on|off` and `overlays
         // port`: whether the port opens is known only once it is tried, and `certificate new`
         // makes a key. `overlays logo` and `overlays custom example` read and write files, and
