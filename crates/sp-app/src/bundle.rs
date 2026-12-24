@@ -381,7 +381,8 @@ fn take_out(
             Some(opened.files.len() - 1)
         }
         Err(why) => {
-            refuse(opened, &why);
+            crate::applog::problem("import", &format!("{} left out of a song bundle: {}", shown(&file), why.log));
+            refuse(opened, &why.said);
             None
         }
     }

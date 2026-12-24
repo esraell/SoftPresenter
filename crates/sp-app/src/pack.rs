@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sp_model::{MediaItem, Object, ObjectKind, Presentation, ShowAction, Theme, Uuid, VideoEnd, VideoSettings};
 
-use crate::i18n::{t, tf, tn};
+use crate::i18n::{quoted, t, tf, tn};
 use crate::media;
 use crate::pack_look::Thing;
 use crate::service::Item;
@@ -800,6 +800,95 @@ pub(crate) fn shown(name: &str) -> String {
     if clean.is_empty() { t("notices.pack.no_name", "(an entry with no name)").to_owned() } else { clean }
 }
 
+/// Why something couldn't be read: in words for the person, and as the log has it.
+#[derive(Debug)]
+pub(crate) struct NotRead {
+    pub(crate) said: String,
+    pub(crate) log: String,
+}
+
+impl NotRead {
+    /// Read, and it isn't what it should be: `log` says how.
+    fn damaged(log: String) -> NotRead {
+        NotRead { said: t("notices.bundle.damaged", "damaged").to_owned(), log }
+    }
+}
+
+impl From<String> for NotRead {
+    fn from(said: String) -> NotRead {
+        NotRead { log: said.clone(), said }
+    }
+}
+
+impl From<std::io::Error> for NotRead {
+    fn from(error: std::io::Error) -> NotRead {
+        use std::io::ErrorKind::{InvalidData, InvalidInput, UnexpectedEof};
+        // What a zip's reader says of bytes that aren't the ones that were written.
+        let said = match error.kind() {
+            InvalidData | InvalidInput | UnexpectedEof => t("notices.pack.not_whole", "wasn't copied whole").to_owned(),
+            _ => crate::notices::write_problem(&error),
+        };
+        NotRead { said, log: error.to_string() }
+    }
+}
+
+/// An entry of a pack that isn't taken.
+struct Refused {
+    /// What it is called in the pack, for the log: a made-up name, for all that was written here.
+    raw: String,
+    kind: Option<Entry>,
+    why: Why,
+}
+
+enum Why {
+    /// It is nothing a pack holds.
+    Unknown,
+    Twice,
+    /// The song of this title is in the pack already.
+    SecondCopyOf(String),
+    /// It couldn't be read, for this reason.
+    NotRead(String),
+}
+
+impl Refused {
+    fn new(raw: &str, kind: Option<Entry>, why: Why) -> Refused {
+        Refused { raw: shown(raw), kind, why }
+    }
+
+    /// One that couldn't be read: the log says which file it is and what was wrong with it.
+    fn not_read(pack: &str, raw: &str, kind: Entry, why: NotRead) -> Refused {
+        crate::applog::problem("pack", &format!("{pack}: {} left out: {}", shown(raw), why.log));
+        Refused::new(raw, Some(kind), Why::NotRead(why.said))
+    }
+
+    /// The entry as the person knows it, and why it was left out: a picture or video by its name in the
+    /// media bin, or on the slide that shows it.
+    fn said(&self, opened: &Opened) -> String {
+        let named = |file: &str, unnamed: &str| {
+            opened.called(&self.raw, file).map_or_else(|| unnamed.to_owned(), |name| quoted(&shown(name)))
+        };
+        if let (Some(Entry::Playlist), Why::NotRead(why)) = (&self.kind, &self.why) {
+            return tf("notices.pack.bad_playlist", "the playlist ({error})", &[("error", why)]);
+        }
+        let name = match &self.kind {
+            Some(Entry::Picture(file)) => named(file, t("notices.pack.a_picture", "a picture")),
+            Some(Entry::Video(file)) => named(&format!("{MEDIA_PREFIX}{file}"), t("notices.pack.a_video", "a video")),
+            Some(Entry::Song) => t("notices.pack.a_song", "a song").to_owned(),
+            Some(Entry::Theme) => t("notices.pack.a_theme", "a theme").to_owned(),
+            Some(Entry::Playlist | Entry::Manifest) | None => self.raw.clone(),
+        };
+        match &self.why {
+            Why::Unknown => name,
+            Why::Twice => tf("notices.pack.twice", "{name} (twice)", &[("name", &name)]),
+            Why::SecondCopyOf(title) => {
+                let title = quoted(&shown(title));
+                tf("notices.pack.second_copy", "{name} (a second copy of a song)", &[("name", &title)])
+            }
+            Why::NotRead(why) => format!("{name} ({why})"),
+        }
+    }
+}
+
 /// A pack read and checked, its pictures and videos put in a folder of the app's own.
 #[derive(Default)]
 pub struct Opened {
@@ -816,7 +905,7 @@ pub struct Opened {
     pub media_items: Vec<MediaEntry>,
     /// The media playlists in the playlist, as the manifest lists them.
     pub media_playlists: Vec<MediaPlaylistEntry>,
-    /// What was left out, and why.
+    /// What was left out, and why, in words for the person ([`Refused::said`]).
     pub ignored: Vec<String>,
     /// The videos its makers left out, by the names its slides have for them, with their sizes.
     pub left_out: HashMap<String, u64>,
@@ -824,6 +913,22 @@ pub struct Opened {
     pub names: HashMap<Uuid, String>,
     /// The folder the pictures and videos were put in, removed once the pack is in.
     pub staging: PathBuf,
+}
+
+impl Opened {
+    /// What people call the picture or video that is `entry` in the pack and `file` on its slides: its
+    /// name in the media bin at home, or the one a slide has for it.
+    fn called(&self, entry: &str, file: &str) -> Option<&str> {
+        let in_bin = self.media_items.iter().find(|item| item.file == entry).map(|item| item.name.as_str());
+        let on_a_slide = || {
+            let mut objects = self.songs.iter().flat_map(Presentation::slides).flat_map(|(_, slide)| &slide.objects);
+            objects.find_map(|object| match &object.kind {
+                ObjectKind::Image { file: shows, file_name, .. } if shows == file => file_name.as_deref(),
+                _ => None,
+            })
+        };
+        in_bin.or_else(on_a_slide).filter(|name| !name.trim().is_empty())
+    }
 }
 
 /// Whether a file starts as a pack written here does: a zip whose first entry is the manifest, or
@@ -870,7 +975,7 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
     }
     // First, what each entry is, and the room the pictures and videos say they need.
     let mut kinds = Vec::new();
-    let mut ignored = Vec::new();
+    let mut refused = Vec::new();
     let mut seen = HashSet::new();
     let mut said_size: u64 = 0;
     for at in 0..zip.len() {
@@ -883,12 +988,12 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
         let kind = if entry.is_symlink() || entry.encrypted() { None } else { classify(&raw) };
         let kind = match kind {
             Some(kind) if seen.insert(raw.to_lowercase()) => Some(kind),
-            Some(_) => {
-                ignored.push(tf("notices.pack.twice", "{name} (twice)", &[("name", &shown(&raw))]));
+            Some(kind) => {
+                refused.push(Refused::new(&raw, Some(kind), Why::Twice));
                 None
             }
             None => {
-                ignored.push(shown(&raw));
+                refused.push(Refused::new(&raw, None, Why::Unknown));
                 None
             }
         };
@@ -920,7 +1025,7 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
         playlist: None,
         media_items: Vec::new(),
         media_playlists: Vec::new(),
-        ignored,
+        ignored: Vec::new(),
         left_out: HashMap::new(),
         names: HashMap::new(),
         staging: staging.to_path_buf(),
@@ -943,45 +1048,42 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
                 ));
             }
         }
+        let mut refuse = |kind: Entry, why: NotRead| refused.push(Refused::not_read(&name, &raw, kind, why));
         match kind {
-            Entry::Manifest => manifest = Some(read_words(&mut entry).map_err(|why| format!("{name}: {why}"))?),
+            Entry::Manifest => manifest = Some(read_words(&mut entry).map_err(|why| format!("{name}: {}", why.said))?),
             Entry::Playlist => {
-                match read_words(&mut entry).and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string())) {
+                let read = read_words(&mut entry);
+                match read.and_then(|text| serde_json::from_str(&text).map_err(|why| NotRead::damaged(why.to_string())))
+                {
                     Ok(playlist) => opened.playlist = Some(playlist),
-                    Err(why) => opened.ignored.push(tf(
-                        "notices.pack.bad_playlist",
-                        "the playlist ({error})",
-                        &[("error", &why)],
-                    )),
+                    Err(why) => refuse(kind, why),
                 }
             }
             Entry::Song => match read_words(&mut entry)
-                .and_then(|text| sp_model::from_json(&text).map_err(|why| crate::load::reason_words(&why)))
+                .and_then(|text| sp_model::from_json(&text).map_err(|why| crate::load::reason_words(&why).into()))
             {
                 Ok(song) if opened.songs.iter().any(|have| have.id == song.id) => {
-                    opened.ignored.push(tf(
-                        "notices.pack.second_copy",
-                        "{name} (a second copy of a song)",
-                        &[("name", &shown(&raw))],
-                    ));
+                    refused.push(Refused::new(&raw, Some(kind), Why::SecondCopyOf(song.title)));
                 }
                 Ok(song) => opened.songs.push(song),
-                Err(why) => opened.ignored.push(format!("{} ({why})", shown(&raw))),
+                Err(why) => refuse(kind, why),
             },
-            Entry::Theme => match read_words(&mut entry).and_then(|text| Theme::from_json(&text)) {
-                Ok(theme) => {
-                    opened.themes.insert(theme.id, theme);
+            Entry::Theme => {
+                match read_words(&mut entry).and_then(|text| Theme::from_json(&text).map_err(NotRead::damaged)) {
+                    Ok(theme) => {
+                        opened.themes.insert(theme.id, theme);
+                    }
+                    Err(why) => refuse(kind, why),
                 }
-                Err(why) => opened.ignored.push(format!("{} ({why})", shown(&raw))),
-            },
-            Entry::Picture(label) | Entry::Video(label) => {
-                let video = crate::media::is_video(Path::new(&label));
+            }
+            Entry::Picture(ref label) | Entry::Video(ref label) => {
+                let video = crate::media::is_video(Path::new(label));
                 let cap = if video {
                     room.saturating_sub(written)
                 } else {
                     LARGEST_PICTURE.min(room.saturating_sub(written))
                 };
-                let ending = Path::new(&label)
+                let ending = Path::new(label)
                     .extension()
                     .map_or_else(String::new, |e| format!(".{}", e.to_string_lossy().to_lowercase()));
                 let into = staging.join(format!("{}{ending}", Uuid::new_v4()));
@@ -989,9 +1091,9 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
                     Ok(size) => {
                         written += size;
                         let list = if video { &mut opened.videos } else { &mut opened.pictures };
-                        list.insert(label, into);
+                        list.insert(label.clone(), into);
                     }
-                    Err(why) => opened.ignored.push(format!("{} ({why})", shown(&raw))),
+                    Err(why) => refuse(kind, why),
                 }
             }
         }
@@ -1020,33 +1122,34 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
     opened.left_out =
         manifest.get("videos_left_out").and_then(|sizes| HashMap::deserialize(sizes).ok()).unwrap_or_default();
     opened.names = manifest.get("names").and_then(|names| HashMap::deserialize(names).ok()).unwrap_or_default();
+    opened.ignored = refused.iter().map(|entry| entry.said(&opened)).collect();
     Ok(opened)
 }
 
 /// Reads a song, theme, manifest or playlist: at most `LARGEST_TEXT`, whatever the entry says.
-fn read_words(entry: &mut impl Read) -> Result<String, String> {
+fn read_words(entry: &mut impl Read) -> Result<String, NotRead> {
     let mut bytes = Vec::new();
-    entry.take(LARGEST_TEXT + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    entry.take(LARGEST_TEXT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > LARGEST_TEXT {
-        return Err(t("notices.pack.too_large", "too large").to_owned());
+        return Err(t("notices.pack.too_large", "too large").to_owned().into());
     }
-    String::from_utf8(bytes).map_err(|_| t("notices.pack.not_text", "not text").to_owned())
+    String::from_utf8(bytes).map_err(|_| t("notices.pack.not_text", "not text").to_owned().into())
 }
 
 /// Copies a picture or video out of the pack into `into`: at most `cap` bytes, whatever the
 /// entry says. Returns its size.
-pub(crate) fn put_file(entry: &mut impl Read, into: &Path, cap: u64) -> Result<u64, String> {
-    let mut out = std::fs::File::create(into).map_err(|e| e.to_string())?;
+pub(crate) fn put_file(entry: &mut impl Read, into: &Path, cap: u64) -> Result<u64, NotRead> {
+    let mut out = std::fs::File::create(into)?;
     let copied = std::io::copy(&mut entry.take(cap.saturating_add(1)), &mut out);
     match copied {
         Ok(size) if size <= cap => Ok(size),
         Ok(_) => {
             let _ = std::fs::remove_file(into);
-            Err(t("notices.pack.too_large", "too large").to_owned())
+            Err(t("notices.pack.too_large", "too large").to_owned().into())
         }
         Err(e) => {
             let _ = std::fs::remove_file(into);
-            Err(e.to_string())
+            Err(e.into())
         }
     }
 }
@@ -1946,6 +2049,49 @@ mod tests {
         assert!(read_back_into_place(&partial, &to, entries + 1).is_err());
         read_back_into_place(&partial, &to, entries).unwrap();
         assert!(!partial.exists() && open(&to, &dir.join("staging")).is_ok());
+    }
+
+    /// A picture whose bytes changed on the way is named as the media bin has it, else as its slide
+    /// does; the pack's own name for it and what the zip's reader says are for the log.
+    #[test]
+    fn what_was_damaged_on_the_way_is_said_by_the_names_people_know() {
+        use crate::i18n::{Language, with_language};
+        let folder = crate::whole_file::tests::TestDir::new("pack-damaged");
+        let dir = &folder.0;
+        let (sunrise, clip) = (dir.join("Sunrise.png"), dir.join("Clip.mp4"));
+        std::fs::write(&sunrise, vec![5u8; 4000]).unwrap();
+        std::fs::write(&clip, vec![7u8; 4000]).unwrap();
+        let item = MediaItem::new("Sunrise over the hills.png".to_owned(), sunrise.clone());
+        let mut song = sp_model::parse_song_text("River Song", "Light rises\n\nEvening falls\n");
+        song.groups[0].slides[0].actions = vec![ShowAction::Media { id: item.id }];
+        let mut video = Object::image(clip.to_string_lossy().into_owned(), "Video".to_owned(), 4, 3);
+        if let ObjectKind::Image { file_name, .. } = &mut video.kind {
+            *file_name = Some("Waves.mp4".to_owned());
+        }
+        song.groups[0].slides[1].objects.push(video);
+        let bin = |id: Uuid| (id == item.id).then(|| item.clone());
+        let pack = dir.join("Sunday.sppack");
+        let export = Export::plan(vec![song], &[], None, |_| None, &bin, |_| None);
+        export.write(&pack).unwrap();
+        let mut bytes = std::fs::read(&pack).unwrap();
+        for of in [5u8, 7] {
+            let at =
+                bytes.windows(100).position(|part| part.iter().all(|byte| *byte == of)).expect("the file, as it is");
+            bytes[at + 50] ^= 0x5a;
+        }
+        std::fs::write(&pack, bytes).unwrap();
+        let ignored = |language| with_language(language, || open(&pack, &dir.join("staging"))).unwrap().ignored;
+        assert_eq!(
+            ignored(Language::English),
+            [
+                "\u{201c}Sunrise over the hills.png\u{201d} (wasn't copied whole)",
+                "\u{201c}Waves.mp4\u{201d} (wasn't copied whole)"
+            ]
+        );
+        assert_eq!(
+            ignored(Language::German)[0],
+            "\u{201e}Sunrise over the hills.png\u{201c} (nicht vollständig kopiert)"
+        );
     }
 
     #[test]
