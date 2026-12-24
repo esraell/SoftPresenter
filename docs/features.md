@@ -64,7 +64,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     the boxes in other rooms. A test picture on one screen is named with that screen. A screen
     switched off while another in the room shows is only named. The first audience screen in the list
     is the room's own: switched off it is always something to look at, and so is any display while
-    only an NDI stream goes out. A screen that uses a part of its display is only named too, unless
+    only an NDI stream goes out. Screens drawn with no graphics card or chip, and so slowly, are
+    something to look at, once for all of them. A screen that uses a part of its display is only named too, unless
     the part doesn't fit there;
   - the sound: that the computer has an output (named) that isn't muted or turned down, and
     SoftPresenter's own music and video levels. An output that never tells its level, as over HDMI,
@@ -3508,7 +3509,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   only as often as that), and the log's `[gpu]` line says so. A slide change and a clear are
   cuts there, on every output, whatever transition is set (Linux's software graphics too): the
   steps of a fade were handed over faster than they were drawn, and the old picture stayed up
-  meanwhile. The setting is kept, and the log says so once. A slide heavier
+  meanwhile. The setting is kept, and the log says so once. The operator is told, never
+  over the show: once per start by an amber notice, with **Open Settings** and **Don't Show
+  Again**; in amber at the top of Settings › Screens; and by **Ready for the service?** as a
+  thing to look at (`drawn_in_software`). The last two say what to install. Closed with Don't
+  Show Again or Clear All, the notice stays away on that computer until other graphics draw. A
+  copy that only runs its screens (a Room box) and a quiet one don't give it. A slide heavier
   than the renderer's fixed working memory allows there (a 4K screen full of small outlined
   text) is refused as too much to draw, as a slide too heavy for a graphics card is.
 - **An Intel Mac.** Its graphics (an AMD Radeon, or Intel's own) are left only the filling in

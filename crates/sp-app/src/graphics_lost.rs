@@ -418,7 +418,8 @@ impl App {
         self.refresh_preview(false);
         crate::tell_of_gpu(&info);
         self.media_check.graphics.clone_from(&info.name);
-        if let Some(running) = self.running.as_ref() {
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.drawn_in_software = crate::no_graphics::software_drawing(software);
             running.home_window.request_redraw();
         }
         let drawn_with = format!("{} ({:?}, driver {} {})", info.name, info.backend, info.driver, info.driver_info);

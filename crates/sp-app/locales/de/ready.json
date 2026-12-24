@@ -60,6 +60,8 @@
   "ready.notices": ["{n} Hinweis wartet. Lies ihn vor dem Gottesdienst.", "{n} Hinweise warten. Lies sie vor dem Gottesdienst."],
   "ready.desk_off": "Das Mischpult ist nicht verbunden. Prüfe, ob es eingeschaltet und im selben Netzwerk ist.",
   "ready.switcher_off": "Der Bildmischer ist nicht verbunden. Prüfe, ob er eingeschaltet und im selben Netzwerk ist.",
+  "ready.software_windows": "SoftPresenter nutzt die Grafik dieses Computers nicht, deshalb sind die Bildschirme langsam: Videos ruckeln, das Ausblenden eines Videos kann Sekunden dauern, und Folien wechseln ohne Überblendung. Installiere den Grafiktreiber vom Hersteller des Computers und starte den Computer neu.",
+  "ready.software_linux": "SoftPresenter nutzt die Grafik dieses Computers nicht, deshalb sind die Bildschirme langsam: Videos ruckeln, das Ausblenden eines Videos kann Sekunden dauern, und Folien wechseln ohne Überblendung. Installiere den Grafiktreiber (Mesa oder den des Grafikherstellers) und starte den Computer neu.",
   "ready.many.gone": ["{n} Eintrag wurde gelöscht: {name}. Füge ihn wieder hinzu oder nimm ihn aus dem Ablauf.", "{n} Einträge wurden gelöscht, zuerst {name}. Füge sie wieder hinzu oder nimm sie aus dem Ablauf."],
   "ready.many.nothing_to_show": ["{n} Lied hat keine Folie zum Zeigen: {name}.", "{n} Lieder haben keine Folie zum Zeigen, zuerst {name}."],
   "ready.many.place_left": ["{n} Platzhalter ist noch leer: {name}.", "{n} Platzhalter sind noch leer, zuerst {name}."],

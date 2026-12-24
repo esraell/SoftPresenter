@@ -60,6 +60,8 @@
   "ready.notices": ["{n} aviso sin leer. Léelo antes del servicio.", "{n} avisos sin leer. Léelos antes del servicio."],
   "ready.desk_off": "La mesa de sonido no está conectada. Comprueba que está encendida y en la misma red.",
   "ready.switcher_off": "El mezclador de vídeo no está conectado. Comprueba que está encendido y en la misma red.",
+  "ready.software_windows": "SoftPresenter no está usando la gráfica de este ordenador, así que las pantallas van lentas: los vídeos van a tirones, quitar un vídeo puede tardar segundos y las diapositivas cambian sin fundido. Instala el controlador gráfico del fabricante del ordenador y reinicia el ordenador.",
+  "ready.software_linux": "SoftPresenter no está usando la gráfica de este ordenador, así que las pantallas van lentas: los vídeos van a tirones, quitar un vídeo puede tardar segundos y las diapositivas cambian sin fundido. Instala el controlador gráfico (Mesa o el del fabricante de la gráfica) y reinicia el ordenador.",
   "ready.many.gone": ["{n} elemento se ha eliminado: {name}. Añádelo otra vez o quítalo de la lista.", "{n} elementos se han eliminado, el primero {name}. Añádelos otra vez o quítalos de la lista."],
   "ready.many.nothing_to_show": ["{n} canción no tiene diapositivas que mostrar: {name}.", "{n} canciones no tienen diapositivas que mostrar, la primera {name}."],
   "ready.many.place_left": ["{n} hueco sigue vacío: {name}.", "{n} huecos siguen vacíos, el primero {name}."],

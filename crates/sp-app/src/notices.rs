@@ -84,6 +84,11 @@ pub const TAKE_BACK: &str = "import:undo";
 /// The notice that a song pack was saved: the file, in the computer's own file window.
 pub const SHOW_FILE: &str = "file:show";
 
+/// The notice that the screens are drawn in software (`slow_screens`): Settings › Screens, which
+/// says what to install, and closed on this computer until other graphics draw.
+pub const SCREENS_SETTINGS: &str = "slow-screens:settings";
+pub const NOT_AGAIN: &str = "slow-screens:not-again";
+
 /// What kind of entry a notice is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -760,6 +765,26 @@ impl Notices {
         }
     }
 
+    /// Says that the screens are drawn in software, with the way to what to do about it. A page
+    /// is told without the keys, which are for whoever is at the computer.
+    pub(crate) fn slow_screens(&mut self) {
+        let text = t(
+            "notices.slow_screens",
+            "Slides may come up late: SoftPresenter isn't using this computer's graphics. Update its graphics driver. Settings › Screens says how.",
+        );
+        let settings = t("notices.slow_screens.settings", "Open Settings");
+        let not_again = t("notices.slow_screens.not_again", "Don\u{2019}t Show Again");
+        let actions = vec![
+            Action { id: SCREENS_SETTINGS.to_owned(), label: settings.to_owned() },
+            Action { id: NOT_AGAIN.to_owned(), label: not_again.to_owned() },
+        ];
+        let about = Waiting::SlowScreens;
+        self.push(Kind::Warning, text.to_owned(), Some(about), actions);
+        if let Some(notice) = self.list.iter_mut().find(|notice| notice.about == Some(about)) {
+            notice.away = Some(text.to_owned());
+        }
+    }
+
     /// The one notice that no camera can be used: its words and buttons as they are now, put in
     /// the list when `raise` (seen before, it is new again), else only kept up to date. `away`
     /// is what a page is told in their place.
@@ -820,6 +845,7 @@ impl Notices {
                 || action == SEE_SONGS
                 || action == TAKE_BACK
                 || action == SHOW_FILE
+                || action == SCREENS_SETTINGS
                 || action == LOOK
                 || action == AGENT_ALLOW,
         ))
@@ -1006,7 +1032,8 @@ impl Notices {
         );
         let mut kept = 0;
         self.list.retain(|notice| {
-            if notice.kind == Kind::Question {
+            // (That the screens are slow stays too: gone from the list, it counts as closed.)
+            if notice.kind == Kind::Question || notice.about == Some(Waiting::SlowScreens) {
                 return true;
             }
             kept += 1;
@@ -1367,7 +1394,7 @@ fn list(ui: &mut egui::Ui, state: &mut crate::home::HomeState, form: &crate::clo
 /// left column): the list then closes, as it would be in front of it. Every other key is answered in the
 /// list, which stays for the next.
 fn leads_away(action: &str) -> bool {
-    action == LOOK || action == GO_TO || action == SEE_SONGS
+    action == LOOK || action == GO_TO || action == SEE_SONGS || action == SCREENS_SETTINGS
 }
 
 /// The keys of an import that is in: its songs, and all of it taken back.

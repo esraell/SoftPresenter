@@ -1264,6 +1264,10 @@ pub struct Prefs {
     /// The folder the last song pack was saved in from the window: the next one is offered there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pack_folder: Option<std::path::PathBuf>,
+    /// The software graphics the notice that the screens are slow was closed for, by name: it
+    /// stays away until others draw (`slow_screens`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slow_screens_closed: Option<String>,
 }
 
 /// A song pack not all of whose songs are in the library yet.
@@ -1356,6 +1360,7 @@ impl Default for Prefs {
             songbooks_part_in: Vec::new(),
             packs_part_in: Vec::new(),
             pack_folder: None,
+            slow_screens_closed: None,
         }
     }
 }

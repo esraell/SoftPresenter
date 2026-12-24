@@ -741,6 +741,13 @@ pub struct HomeState {
     /// True when the backdrop's own copy is gone or can't be read: the screens are black, and
     /// its card says so.
     pub backdrop_missing: bool,
+    /// The screens are drawn in software, with no graphics card or chip, and this is the system
+    /// to give the advice for (`no_graphics::software_drawing`).
+    pub drawn_in_software: Option<crate::no_graphics::System>,
+    /// The notice that they are: what was said of it in this run, and the graphics it was closed
+    /// for (`Prefs::slow_screens_closed`).
+    pub slow_screens: crate::slow_screens::Said,
+    pub slow_screens_closed: Option<String>,
     /// A change of the backdrop's picture asked for.
     pub backdrop_request: Option<crate::backdrop::Request>,
     /// The Choose a Backdrop window, while it is open (`home/backdrop_sheet.rs`).
@@ -3311,6 +3318,9 @@ impl Default for HomeState {
             media_request: None,
             backdrop: None,
             backdrop_missing: false,
+            drawn_in_software: None,
+            slow_screens: crate::slow_screens::Said::default(),
+            slow_screens_closed: None,
             backdrop_request: None,
             backdrop_choosing: None,
             packs_to_bring: std::collections::VecDeque::new(),
@@ -5266,6 +5276,7 @@ impl HomeState {
             songbooks_part_in: self.songbooks_part_in.clone(),
             packs_part_in: self.packs_part_in.clone(),
             pack_folder: self.pack_folder.clone(),
+            slow_screens_closed: self.slow_screens_closed.clone(),
             ..crate::service::Prefs::default()
         }
     }
@@ -5338,6 +5349,7 @@ impl HomeState {
         self.songbooks_part_in.clone_from(&prefs.songbooks_part_in);
         self.packs_part_in.clone_from(&prefs.packs_part_in);
         self.pack_folder.clone_from(&prefs.pack_folder);
+        self.slow_screens_closed.clone_from(&prefs.slow_screens_closed);
         self.backdrop_missing = false;
     }
 

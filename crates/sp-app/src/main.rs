@@ -58,6 +58,7 @@ mod followed;
 mod free_songbooks;
 mod free_songbooks_cli;
 mod gear;
+mod gpu_finish;
 mod graphics_lost;
 mod home;
 mod host;
@@ -157,6 +158,7 @@ mod setup;
 mod show_cli;
 mod showstate;
 mod slide_cli;
+mod slow_screens;
 mod small_window;
 mod song_ids;
 mod song_pack;
@@ -4001,6 +4003,7 @@ fn primary_of(el: &dyn Host) -> Option<winit::monitor::MonitorHandle> {
 /// Tells the reports and the videos which graphics draw.
 fn tell_of_gpu(chosen: &wgpu::AdapterInfo) {
     reports::gpu_chosen(chosen);
+    gpu_finish::chosen(surface_setup::software_graphics(&chosen.name, chosen.device_type));
     // On Linux, FFmpeg decodes videos with the decoder of the graphics that draw, where it pays
     // (`sp_video::set_drawing_gpu`): the log says which, and for which videos.
     let drawing = sp_video::DrawingGpu {
@@ -4523,6 +4526,7 @@ fn draw_ui(
         lap(&mut times.submit);
         gpu.queue.present(frame);
         lap(&mut times.present);
+        gpu_finish::handed(&gpu.device, &gpu.queue, "the operator's window");
         repaints::presented();
         start_steps::first_frame();
         surface_setup::race_aid_drew(screen.size_in_pixels);
@@ -6077,6 +6081,7 @@ impl App {
             stage_preview_at: Instant::now(),
             home_state: HomeState {
                 clock,
+                drawn_in_software: no_graphics::software_drawing(drawn_in_software),
                 fonts: Arc::new(sp_render::Fonts::new().family_names()),
                 theme_for_songs: self.songs_theme,
                 theme_layouts: self.theme_layouts(),
@@ -13639,6 +13644,7 @@ impl App {
             | outside::Waiting::TakeBack(_)
             | outside::Waiting::SavedFile(_)
             | outside::Waiting::Camera
+            | outside::Waiting::SlowScreens
             | outside::Waiting::Agent(_) => return,
             outside::Waiting::Song(index) => self.show.presentations().get(index).map_or_else(
                 || crate::i18n::t("notices.ask.a_song", "A song").to_owned(),
@@ -14098,6 +14104,18 @@ impl App {
             });
             return;
         }
+        // The screens drawn in software: Open Settings, or Don't Show Again (`slow_screens`).
+        if what == outside::Waiting::SlowScreens {
+            if let Some(running) = self.running.as_mut() {
+                if reload {
+                    running.home_state.open_settings_at(home::Pane::Screens);
+                } else {
+                    running.home_state.notices.settle(what);
+                }
+                running.home_window.request_redraw();
+            }
+            return;
+        }
         // An AI assistant's command waiting on the person's yes: Allow or Don't Allow.
         if let outside::Waiting::Agent(number) = what {
             self.agent_answered(number, reload);
@@ -14122,6 +14140,7 @@ impl App {
                 | outside::Waiting::TakeBack(_)
                 | outside::Waiting::SavedFile(_)
                 | outside::Waiting::Camera
+                | outside::Waiting::SlowScreens
                 | outside::Waiting::Agent(_),
                 _,
             ) => return,
@@ -22101,6 +22120,7 @@ impl App {
         let _busy = reports::stats::BusyGuard::new(reports::stats::Who::Ui);
         let _stall = stall::busy();
         self.reports_tick();
+        self.slow_screens_tick();
         self.report_request_tick();
         // Testing aid: SOFTPRESENTER_TERMINATE_AFTER=<seconds> has macOS terminate the app that
         // many seconds after it started, the way the Dock's Quit, a log-out, a restart and a

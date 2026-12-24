@@ -496,6 +496,7 @@ impl Thumbs {
         // try again, and ask to be drawn again, on every frame.
         let painting = Instant::now();
         let drawn = self.painter.paint(&gpu.device, &gpu.queue, &built.scene, &view, w, h);
+        crate::gpu_finish::handed(&gpu.device, &gpu.queue, "a thumbnail");
         if let Some(words) = slow_thumbnail_words(laid_out, painting.elapsed()) {
             crate::applog::event("window", &words);
         }
@@ -568,7 +569,9 @@ impl Thumbs {
         }
         let texture = target_texture(&gpu.device, THUMB_W, THUMB_H);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        Ok(self.painter.paint(&gpu.device, &gpu.queue, &built.scene, &view, THUMB_W, THUMB_H).ok().map(|()| texture))
+        let drawn = self.painter.paint(&gpu.device, &gpu.queue, &built.scene, &view, THUMB_W, THUMB_H);
+        crate::gpu_finish::handed(&gpu.device, &gpu.queue, "a thumbnail");
+        Ok(drawn.ok().map(|()| texture))
     }
 
     /// Has the thumbnails drawn without this picture drawn again. Returns whether the window's preview,
@@ -659,6 +662,7 @@ impl Thumbs {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let id = *id;
         let drawn = self.painter.paint(&gpu.device, &gpu.queue, &built.scene, &view, W, H);
+        crate::gpu_finish::handed(&gpu.device, &gpu.queue, "a thumbnail");
         self.note_drawn(Kind::Canvas, &drawn);
         Some(id)
     }
@@ -699,6 +703,7 @@ impl Thumbs {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let id = *id;
         let drawn = self.painter.paint(&gpu.device, &gpu.queue, &built.scene, &view, w, h);
+        crate::gpu_finish::handed(&gpu.device, &gpu.queue, "a thumbnail");
         self.note_drawn(Kind::Preview, &drawn);
         self.preview_front = back;
         (Some(id), before)

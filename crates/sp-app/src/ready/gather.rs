@@ -733,6 +733,10 @@ impl Gather<'_> {
         if !up.is_empty() {
             self.found(Fault::StillOn { what: up.words() }, Goto::Window(super::Control::ClearAll));
         }
+        // Once, however many screens there are: all of them are drawn by the same graphics.
+        if let Some(system) = state.drawn_in_software {
+            self.found(Fault::DrawnInSoftware { system }, settings);
+        }
         self.stages();
     }
 
@@ -861,7 +865,9 @@ impl Gather<'_> {
             Notice::Trouble | Notice::Warning => !notice.seen,
             Notice::Info | Notice::Update => false,
         };
-        let count = self.state.notices.entries().filter(waits).count() as u64;
+        // (That the screens are slow is a line of its own: `Fault::DrawnInSoftware`.)
+        let own = |notice: &&crate::notices::Notice| notice.about == Some(crate::outside::Waiting::SlowScreens);
+        let count = self.state.notices.entries().filter(|notice| waits(notice) && !own(notice)).count() as u64;
         if unsaved {
             self.found(Fault::NotSaved, Goto::Notices);
         }

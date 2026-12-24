@@ -9626,6 +9626,7 @@ impl Output {
             self.preview_debts[usize::from(stage)].hear(Err(Why::of(&e)), pace, Instant::now());
             return false;
         }
+        crate::gpu_finish::handed(&self.device, &self.queue, "the operator's preview");
         self.preview_debts[usize::from(stage)].hear(Ok(()), pace, Instant::now());
         let (_, wake) = self.live_preview.painted(back, stage, stage == self.previews_stage());
         // Whatever moved (a video, a build, scrolling words, a timer), the window that shows
@@ -10464,6 +10465,7 @@ impl Output {
             }
             if let Some(shown) = shown {
                 held.add(Part::VideoCopy, For::Nothing, copying);
+                crate::gpu_finish::handed(device, queue, "a video's picture");
                 self.video_picture = shown;
                 self.video_pictures += 1;
                 new |= self.video_picture.is_some();
@@ -11856,6 +11858,9 @@ impl Output {
                 noted(self.paint(to.scene(), &view, w, h, see_through.is_some(), For::Window(id)))
             }
         };
+        if painted.is_ok() && !shown_already {
+            crate::gpu_finish::handed(&self.device, &self.queue, "a screen's picture");
+        }
         let until = self.windows_until();
         // Testing aid: SOFTPRESENTER_OUTPUT_PANIC's `present` (see `PretendPanic`).
         if painted.is_ok() && self.panic_due(PanicPlace::Present) {
@@ -12444,6 +12449,7 @@ fn show_in_window_timed(
                 queue.present(frame);
                 target.picture_in_hand = false;
                 held.since(Part::Present, window, presenting);
+                crate::gpu_finish::handed(device, queue, "a screen's picture put into its window");
                 // Said once each time the X comes, so a test of it can see it reached the window.
                 if target.close_shown.is_none() && target.close.is_some() {
                     crate::applog::event(

@@ -1138,6 +1138,7 @@ fn all_filled() -> Vec<(&'static str, Value)> {
     let prefs: crate::service::Prefs = serde_json::from_value(json!({
         "language": "ru", "room_name": "Hall", "pictures_lost": ["speaker.jpg"], "songbooks_part_in": ["ru"],
         "packs_part_in": [{"pack": id(7), "new": [id(8)]}], "pack_folder": "/sticks/church",
+        "slow_screens_closed": "Microsoft Basic Render Driver",
     }))
     .unwrap();
     let timer: crate::timers::Timer = serde_json::from_value(json!({
