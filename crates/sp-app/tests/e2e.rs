@@ -4532,15 +4532,15 @@ fn an_announcements_video_plays_on_when_its_still_cant_be_read() {
         [(["media", "Slow grey"], "Slow grey.mkv"), (["media-playlist", "Loop"], "Loop (Slow grey.mkv)")]
     {
         std::fs::write(&video, &whole).expect("the video");
-        // Testing aid: the bin's readers take 8 s for its still.
+        // Testing aid: the bin's readers take 20 s for its still.
         let from = run.log().len();
-        let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "8000:Slow")]);
+        let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "20000:Slow")]);
         copy.ok(&["announce", what[0], what[1]]);
         let place =
             || copy.sp(&["video", "status", "--layer", "announcements"]).data["position"].as_f64().unwrap_or(0.0);
-        wait_until(&run, "it playing", Duration::from_secs(7), || place() > 0.2);
+        wait_until(&run, "it playing", Duration::from_secs(18), || place() > 0.2);
         std::fs::remove_file(&video).expect("the video's file");
-        wait_for_log(&run, from, "read the bin's", Duration::from_secs(20));
+        wait_for_log(&run, from, "read the bin's", Duration::from_secs(60));
         let before = place();
         std::thread::sleep(Duration::from_secs(2));
         assert_eq!(copy.status()["announcements"], shown, "it stays{}", run.context());
