@@ -17350,7 +17350,9 @@ impl App {
                 running.home_state.editing.is_none() || running.canvas_for.is_some(),
                 faded,
             );
-            if running.frames == GO_LIVE_AT {
+            // (A version goes in at quit only with the screens clear.)
+            let clear = safety_copy::app::window_shown().is_some_and(|shown| shown.quitting);
+            if running.frames == GO_LIVE_AT && !clear {
                 commands.push(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 2 }));
                 // Testing aid: SOFTPRESENTER_CAPTURE_MEDIA=N puts the media bin's Nth item on
                 // screen instead of the first (a video, to see its controls).

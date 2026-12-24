@@ -194,6 +194,8 @@ pub struct Shown {
     pub up: OnScreen,
     /// The notices of a copy put back, and of one made as the app quits, are said.
     pub said: bool,
+    /// The app is as while a quit waits for the copy, though it doesn't quit.
+    pub quitting: bool,
 }
 
 /// What is on the screens, as the window over About goes by it.
@@ -204,8 +206,10 @@ pub fn on_screen() -> OnScreen {
 /// Testing aid: SOFTPRESENTER_SAFETY_SHOW=<state> shows made-up copies in a test copy (one with
 /// `SOFTPRESENTER_DATA`) only, for pictures: `some` (three copies, and 1.1.0 before this version),
 /// `live` (a song on the screens), `none`, `downloading`, `copying`, `not-copied`, `failed`,
-/// `system` (Linux's command), `page` (a copy that can't replace itself), and `said` (the notices
-/// after a copy was put back, and while one is made at quit). The keys then do nothing.
+/// `system` (Linux's command), `page` (a copy that can't replace itself), `said` (the notices
+/// after a copy was put back, and while one is made at quit), and `quitting` (as while a quit waits
+/// for the copy, until Quit is chosen: that notice alone, and nothing can be changed). The keys then
+/// do nothing.
 pub fn window_shown() -> Option<&'static Shown> {
     static SHOWN: std::sync::OnceLock<Option<Shown>> = std::sync::OnceLock::new();
     SHOWN.get_or_init(|| made_up(&crate::testing_aids::var("SOFTPRESENTER_SAFETY_SHOW")?)).as_ref()
@@ -213,7 +217,7 @@ pub fn window_shown() -> Option<&'static Shown> {
 
 pub(super) fn made_up(word: &str) -> Option<Shown> {
     let doing = match word {
-        "some" | "live" | "none" | "system" | "page" | "said" => Doing::Nothing,
+        "some" | "live" | "none" | "system" | "page" | "said" | "quitting" => Doing::Nothing,
         "downloading" => Doing::Downloading { done: 41_000_000, total: 105_000_000 },
         "copying" => Doing::Copying,
         "not-copied" => Doing::NotCopied(Problem::Full),
@@ -263,7 +267,7 @@ pub(super) fn made_up(word: &str) -> Option<Shown> {
         Info { copies, before: Some((before, way)), kept, room: 11_900_000 }
     };
     let up = if word == "live" { OnScreen::NOTHING.with(crate::on_screen::Up::Song) } else { OnScreen::NOTHING };
-    Some(Shown { info: Arc::new(info), doing, up, said: word == "said" })
+    Some(Shown { info: Arc::new(info), doing, up, said: word == "said", quitting: word == "quitting" })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -549,6 +553,10 @@ impl crate::App {
                 let made = |at: usize| shown.info.copies.get(at).map_or(0, |copy| copy.record.made);
                 said.push(Said::PutBack { made: made(2), before: made(0) });
                 self.say_copying_before_quit(VERSION);
+            }
+            if window_shown().is_some_and(|shown| shown.quitting) {
+                self.say_copying_before_quit(VERSION);
+                self.safety.at_quit = AtQuit::Making(Instant::now(), Arc::default(), channel().1);
             }
             self.safety_said(said);
         }
@@ -1030,6 +1038,8 @@ mod tests {
         assert!(closing_refuses(&["slide".to_owned(), "text".to_owned()]));
         assert!(!closing_refuses(&["status".to_owned()]) && !closing_refuses(&["menu".to_owned(), "Quit".to_owned()]));
         assert_eq!(quit_step(None, Duration::from_secs(34)), QuitStep::Without(Problem::TooLong));
+        // (That moment made up, for a picture.)
+        assert!(made_up("quitting").unwrap().quitting && !made_up("said").unwrap().quitting);
         let copy = made_up("some").unwrap().info.copies[0].clone();
         assert_eq!(quit_step(Some(Ok(copy)), Duration::from_secs(34)), QuitStep::GoesIn);
         // The copy's thread ended without a word.
