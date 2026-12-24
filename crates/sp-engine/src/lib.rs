@@ -616,8 +616,10 @@ impl Show {
 
     /// Puts a whole new version of a presentation in place, keeping what is live and the cursor
     /// on the same slides (found by their ids) wherever they now are. A live slide the new
-    /// version doesn't have is taken off the screen. Reports a slide change when the
-    /// presentation was the live one.
+    /// version doesn't have is taken off the screen, and Next then goes on to the slide after it:
+    /// the cursor is on the nearest slide played before it that is still there. (With none there,
+    /// as in a passage made anew, it is let go.) Reports a slide change when the presentation was
+    /// the live one.
     pub fn replace_presentation_following(&mut self, index: usize, presentation: Arc<Presentation>) -> Changes {
         let Some(old) = self.presentations.get(index).cloned() else { return Changes::default() };
         let id_at = |place: Option<SlideRef>| {
@@ -628,7 +630,10 @@ impl Show {
         let (live_id, cursor_id) = (id_at(self.live), id_at(self.cursor));
         let place_of = |(id, was): (sp_model::Uuid, usize)| presentation.place_of_slide(id, was);
         let (live_at, cursor_at) = (live_id.map(place_of), cursor_id.map(place_of));
-        let was = self.cursor_occurrence(index);
+        let (cursor_at, was) = match (cursor_at, self.cursor) {
+            (Some(None), Some(gone)) => self.kept_before(gone, &old, &presentation).unzip(),
+            (found, _) => (found.flatten(), self.cursor_occurrence(index)),
+        };
         let words_hidden = self.words_hidden;
         let held_live = self.held_live.clone();
         let changes = self.replace_presentation(index, presentation);
@@ -647,10 +652,8 @@ impl Show {
             }
             None => {}
         }
-        match cursor_at {
-            Some(Some(slide)) => self.cursor = Some(SlideRef { presentation: index, slide }),
-            Some(None) => self.cursor = None,
-            None => {}
+        if cursor_id.is_some() {
+            self.cursor = cursor_at.map(|slide| SlideRef { presentation: index, slide });
         }
         // The cursor's place in the play order, worked out again only when the cursor was in
         // this presentation: one in another (a song on its second chorus while a Bible passage is
@@ -660,6 +663,21 @@ impl Show {
             self.step = self.cursor.filter(|c| c.presentation == index).and_then(|cursor| self.nth_place(cursor, was));
         }
         changes
+    }
+
+    /// The nearest slide played before the one at `gone` that `new`, the next version of its
+    /// presentation `old`, still has: its place there, and which time it is played (from 0).
+    fn kept_before(&self, gone: SlideRef, old: &Presentation, new: &Presentation) -> Option<(usize, usize)> {
+        let order = self.order(gone.presentation);
+        // A slide the arrangement leaves out has those written before it.
+        let before = match self.cursor_step(gone, &order) {
+            Some(step) => order[..step].to_vec(),
+            None => (0..gone.slide).collect(),
+        };
+        before.iter().enumerate().rev().find_map(|(step, was)| {
+            let slide = new.place_of_slide(old.slide(*was)?.1.id, *was)?;
+            Some((slide, before[..step].iter().filter(|played| *played == was).count()))
+        })
     }
 
     /// Which time the cursor's slide is played, counting from 0, in a presentation's play
