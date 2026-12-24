@@ -2251,7 +2251,7 @@ for a test on a real desk.
 | `mixer follow` | The follow rule's rows, and whether anything would be sent |
 | `mixer follow INPUT unmute CHANNEL… [mute CHANNEL…]` | When the switcher's INPUT goes on program, unmute these channels and mute those. Replaces that input's row |
 | `mixer follow INPUT off`, `mixer follow clear` | Takes one camera's row away, or all of them |
-| `mixer name STRIP [NAME]` | A strip's name, as buttons and pages show it (the desk's own names can't be read) |
+| `mixer name STRIP [NAME]` | A strip's name, as buttons and pages show it (the desk's own names can't be read). It can't be a number, a strip's own word (`ch3`, `main`) or another strip's name |
 | `mixer link`, `mixer link STRIP [off]` | The stereo-linked pairs, set to match the desk (it can't be asked): `mixer link 7` for ch7+8, `mixer link out1` for out1+2. The desk answers and takes steps only for a pair's first, so a step for ch8 is sent to ch7, and status shows the pair as `ch7+8` |
 | `atem`, `atem status` | The switcher: its model and video standard, what is on program and preview, its keyers, streaming and recording, and its sound mixer |
 | `atem connect ADDRESS` | Connects to it, now and at each start on this computer. It is only read unless a kind of action is allowed |

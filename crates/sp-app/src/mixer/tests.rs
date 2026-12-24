@@ -1161,6 +1161,35 @@ fn the_commands() {
     assert!(!mixer.holds());
 }
 
+/// A name that means another strip in a command is refused, with the reason: the number or the
+/// strip's own word would win, and of two alike only one could be reached.
+#[test]
+fn a_name_never_means_another_strip() {
+    let mut mixer = mixer();
+    command(&mut mixer, &words("mixer name 1 Pastor")).expect("name");
+    for taken in
+        ["3", "03", "120", "ch3", "CH3", "in2", "main", "LR", "usb", "bluetooth", "out1", "mg2", "dca1", "fxin1"]
+    {
+        let said = command(&mut mixer, &words(&format!("mixer name 1 {taken}"))).expect_err(taken);
+        assert!(said.starts_with(&format!("{taken} can't be a name")), "{said}");
+    }
+    let said = command(&mut mixer, &words("mixer name 2 pastor")).expect_err("another's name");
+    assert!(said.starts_with("ch1 is called Pastor already"), "{said}");
+    assert_eq!(
+        mixer.settings.names,
+        std::collections::BTreeMap::from([(ch(1), "Pastor".to_owned())]),
+        "a name refused changes nothing"
+    );
+    // Its own again, in other letters, and names that only look alike.
+    for (strip, name) in [("1", "PASTOR"), ("2", "Pastor 2"), ("3", "Main vocal"), ("4", "Channel4"), ("main", "House")]
+    {
+        command(&mut mixer, &words(&format!("mixer name {strip} {name}"))).expect(name);
+    }
+    // Taken off, the name is free.
+    command(&mut mixer, &words("mixer name 1")).expect("off");
+    command(&mut mixer, &words("mixer name 5 Pastor")).expect("free");
+}
+
 fn words(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_owned).collect()
 }

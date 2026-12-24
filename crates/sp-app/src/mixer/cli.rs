@@ -240,6 +240,7 @@ pub(crate) fn change_of(mixer: &Connection, args: &[String]) -> Result<Change, S
             if name.chars().count() > 40 {
                 return Err("A name is at most 40 letters.".to_owned());
             }
+            not_taken(mixer, strip, &name)?;
             Ok(Change::Name { strip, name })
         }
         _ => Err(USAGE.to_owned()),
@@ -454,6 +455,26 @@ fn follow_rows(mixer: &Connection) -> Reply {
             "mutes_allowed": mixer.settings.allow.mutes,
         }),
     )
+}
+
+/// Refuses a name that means another strip in a command: a number, a strip's own word (`ch3`,
+/// `main`, `fxin1`), which always win over a name given ([`strip_of`], [`fader_of`]), or the name
+/// another strip has.
+fn not_taken(mixer: &Connection, strip: Strip, name: &str) -> Result<(), String> {
+    let unit = name.to_ascii_lowercase().strip_prefix("fxin").is_some_and(|n| n.parse::<u8>().is_ok());
+    if unit || name.parse::<u32>().is_ok() || Strip::parse(name).is_some() {
+        return Err(format!(
+            "{name} can't be a name: in a command it always means the mixer's own {name}, not the strip it was given to. Use a word, such as Pastor."
+        ));
+    }
+    match mixer.settings.names.iter().find(|(other, kept)| **other != strip && kept.eq_ignore_ascii_case(name)) {
+        Some((other, kept)) => Err(format!(
+            "{} is called {kept} already, so a command couldn't tell the two apart. Use another name, or take that one off with sp mixer name {}.",
+            other.key(),
+            other.key()
+        )),
+        None => Ok(()),
+    }
 }
 
 /// A strip by its key (`ch1`), by an input's number alone (`1` is `ch1`: what a paired device
