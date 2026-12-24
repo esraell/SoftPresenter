@@ -207,17 +207,22 @@ mod tests {
         dir
     }
 
-    /// Makes a file with FFmpeg; `false`, said, where it can't be made.
+    /// Makes a file with FFmpeg; `false`, said, where there is none, or none with the encoder.
     fn made(what: &str, file: &Path, args: &[&str]) -> bool {
-        let made = crate::ffmpeg_program().is_some_and(|ffmpeg| {
-            let mut command = std::process::Command::new(ffmpeg);
-            command.args(["-v", "error", "-y"]).args(args).arg(file).stdin(std::process::Stdio::null());
-            command.status().is_ok_and(|status| status.success())
-        });
-        if !made {
-            println!("SKIPPED: {what}: FFmpeg isn't here, or can't make the video");
+        let Some(ffmpeg) = crate::ffmpeg_program() else {
+            crate::skipped(&format!("FFmpeg isn't on this computer: {what} wasn't checked"));
+            return false;
+        };
+        let mut command = std::process::Command::new(ffmpeg);
+        command.args(["-v", "error", "-y"]).args(args).arg(file).stdin(std::process::Stdio::null());
+        let made = command.output().expect("FFmpeg runs");
+        let said = String::from_utf8_lossy(&made.stderr);
+        if said.contains("Unknown encoder") {
+            crate::skipped_in_part(&format!("this computer's FFmpeg can't make {}: {what}", file.display()));
+            return false;
         }
-        made
+        assert!(made.status.success(), "{}: {said}", file.display());
+        true
     }
 
     const BARS: [&str; 4] = ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=3"];

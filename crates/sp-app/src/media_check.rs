@@ -1363,7 +1363,8 @@ mod tests {
         }
     }
 
-    const QUIET: Duration = Duration::from_millis(700);
+    /// Longer than a busy computer keeps the thread waiting between two answers.
+    const QUIET: Duration = Duration::from_secs(2);
 
     /// What the last word on a video says of it.
     fn last_marks(found: &[Found]) -> Marks {

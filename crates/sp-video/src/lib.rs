@@ -1716,14 +1716,21 @@ fn smaller_than_wide(width: f64, height: f64, most: f64) -> Option<(u32, u32)> {
 /// on GitHub it is also a notice on the run.
 #[cfg(test)]
 pub(crate) fn skipped(what: &str) {
-    use std::io::Write;
     let on_github = std::env::var_os("GITHUB_ACTIONS").is_some();
     assert!(
         !(on_github && cfg!(target_os = "linux")),
         "{what}: the Linux job installs FFmpeg, so a test is not skipped there"
     );
+    skipped_in_part(what);
+}
+
+/// The same for a part of a test that the computer itself doesn't allow (its graphics chip, how busy
+/// it is), which is no failure anywhere.
+#[cfg(test)]
+pub(crate) fn skipped_in_part(what: &str) {
+    use std::io::Write;
     let _ = writeln!(std::io::stderr(), "sp-video: skipped: {what}");
-    if on_github {
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
         let _ = writeln!(std::io::stdout(), "::notice title=Video test skipped::{what}");
     }
 }

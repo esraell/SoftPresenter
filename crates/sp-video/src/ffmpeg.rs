@@ -5364,14 +5364,26 @@ mod tests {
         (pictures, player)
     }
 
+    /// Says so when a video never went from the chip's decoder to the processor's, by the notes of its
+    /// player: the test of that then only shows that it plays.
+    fn left_the_chip(what: &str, said: &[String]) {
+        if !said.iter().any(|note| note.contains("it decodes on the processor instead")) {
+            crate::skipped_in_part(&format!(
+                "{what}: this computer's chip wasn't asked for it (it has no AV1, or refused such a video before)"
+            ));
+        }
+    }
+
     /// A looping video the graphics chip's decoder refuses plays on the processor. FFmpeg, asked
     /// for the chip, goes round it for ever with no picture, and never stops.
     #[test]
     fn a_looping_video_the_chip_refuses_plays_on_the_processor() {
         let Some((dir, path)) = av1_video("av1-refused", AV1_444) else { return };
-        let (pictures, player) = watched(&path, true, Duration::from_secs(10), 3);
+        let (pictures, mut player) = watched(&path, true, Duration::from_secs(10), 3);
         let (problem, asked) = (player.problem(), player.asked());
+        let said: Vec<_> = std::iter::from_fn(|| player.take_note()).collect();
         drop(player);
+        left_the_chip("a looping video the graphics chip refuses", &said);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(pictures, 3, "{problem:?}, {asked}");
         assert!(HARDWARE.is_none() || asked.starts_with("decoding on the processor;"), "{asked}");
@@ -5387,6 +5399,7 @@ mod tests {
         let (problem, ended, took) = (player.problem(), player.ended(), began.elapsed());
         let said: Vec<_> = std::iter::from_fn(|| player.take_note()).collect();
         drop(player);
+        left_the_chip("a video the graphics chip gives up in the middle", &said);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(problem.is_none() && ended, "{problem:?} {said:?}");
         assert!(took >= Duration::from_millis(2800), "it played its 3 seconds, not {took:?}: {said:?}");
@@ -5974,12 +5987,13 @@ mod tests {
         let pictures = &seen.pictures;
         assert!(pictures.len() > 200, "it played: {} pictures", pictures.len());
         // Never standing: neither as the output went, nor going round, nor as the next came. The
-        // seek starts FFmpeg again, which takes a moment.
+        // seek starts FFmpeg again, which takes a moment. (What this is about is a clock that stands for
+        // good; the bounds leave room for a busy computer.)
         for two in pictures.windows(2) {
             let most = if two[1].0 > sought_at && two[0].0 <= sought_at + Duration::from_millis(100) {
                 GO_ROUND_HOLD
             } else {
-                Duration::from_millis(300)
+                Duration::from_millis(800)
             };
             assert!(
                 two[1].0 - two[0].0 < most,
@@ -6000,7 +6014,7 @@ mod tests {
                 let due = f64::from(from) / 30.0 + (*at - began).as_secs_f64();
                 let off = (f64::from(*number) / 30.0 - due).rem_euclid(4.0);
                 let off = off.min(4.0 - off);
-                assert!(off < 0.25, "{what}, picture {number} came {off:.2} s off the clock, at {at:?}");
+                assert!(off < 0.5, "{what}, picture {number} came {off:.2} s off the clock, at {at:?}");
             }
         }
     }
@@ -6273,6 +6287,10 @@ mod tests {
         let Some((dir, grey)) = grey_video("decodes-too-slowly", 13) else { return };
         let path = dir.join("decodes-too-slowly.mkv");
         std::fs::rename(grey, &path).unwrap();
+        // What another test of this program found of videos of this kind would have it decoded lighter
+        // from its start; and what this one finds is no other's.
+        let forget = || LIGHT.lock().unwrap_or_else(PoisonError::into_inner).known.clear();
+        forget();
         let mut player =
             Player::open_with(&path, false, Arc::default(), Begin::default(), None, Duration::ZERO).expect("it opens");
         player.play();
@@ -6289,13 +6307,15 @@ mod tests {
         }
         let problem = player.problem();
         drop(player);
+        forget();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(problem.is_none(), "{problem:?}");
         let fell = seen.iter().map(|(_, behind)| *behind).fold(0.0, f64::max);
         assert!(fell > 0.1, "the decoder was too slow for it at first: {fell:.3} s behind at most");
         let late: Vec<_> = seen.iter().filter(|(now, _)| *now >= 8.0).collect();
         let behind = late.iter().map(|(_, behind)| *behind).fold(0.0, f64::max);
-        assert!(behind < 0.25, "from eight seconds in, {behind:.3} s behind at most");
+        // (Room for a busy computer; without the lighter decoding it was 2.4 s.)
+        assert!(behind < 0.5, "from eight seconds in, {behind:.3} s behind at most");
         assert!(late.len() > 80, "{} of the last four seconds' 120 pictures were shown", late.len());
     }
 

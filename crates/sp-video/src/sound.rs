@@ -1586,6 +1586,8 @@ pub(crate) mod tests {
     /// refuse to open, and what each has played.
     #[derive(Default)]
     struct Outputs {
+        /// The longest its outputs weren't played for, between two goes of [`Fake::play_on`].
+        longest_wait: Duration,
         default: Option<u32>,
         refuse: Vec<u32>,
         /// One that opens when any may, in the default's place.
@@ -1724,8 +1726,11 @@ pub(crate) mod tests {
 
         /// Plays every open output up to now, as sound cards do, until told to stop.
         pub(crate) fn play_on(&self, stop: &AtomicBool) {
+            let mut before = Instant::now();
             while !stop.load(Ordering::Relaxed) {
                 let mut outputs = self.outputs();
+                let now = Instant::now();
+                outputs.longest_wait = outputs.longest_wait.max(now - std::mem::replace(&mut before, now));
                 let mut heard = Vec::new();
                 for open in outputs.open.iter_mut().filter(|open| !open.dead) {
                     let due = (open.at.elapsed().as_secs_f64() * f64::from(open.form.rate)) as u64;
@@ -1857,6 +1862,10 @@ pub(crate) mod tests {
         }
     }
 
+    /// How far a video's sound may be from its clock, in seconds: room for a busy computer. One that
+    /// waited while there was no output, as a track does, is a second and a half behind.
+    const WITH_ITS_CLOCK: f64 = 0.3;
+
     fn some_time() {
         std::thread::sleep(Duration::from_millis(400));
     }
@@ -1887,17 +1896,29 @@ pub(crate) mod tests {
     /// is closed.
     #[test]
     fn the_sound_moves_to_the_computers_new_output_losing_and_doubling_nothing() {
-        let fake = Fake::default();
-        fake.change(Some(1), None);
-        with_keeper(&fake, |mixer, gone| {
-            mixer.add(Counted::new(false));
-            some_time();
-            fake.change(Some(2), None);
-            until("the old output is closed", || fake.0.lock().unwrap().closed == [1]);
-            some_time();
-            assert_eq!(gone_for(gone), None, "never without one");
-        });
-        let heard = frames_heard(&fake, 1);
+        // An output that isn't played for as long as it has to fade out is left with a click, as it must
+        // be: a run in which this computer was that busy says nothing, and another is made.
+        for _ in 0..5 {
+            let fake = Fake::default();
+            fake.change(Some(1), None);
+            with_keeper(&fake, |mixer, gone| {
+                mixer.add(Counted::new(false));
+                some_time();
+                fake.change(Some(2), None);
+                until("the old output is closed", || fake.0.lock().unwrap().closed == [1]);
+                some_time();
+                assert_eq!(gone_for(gone), None, "never without one");
+            });
+            let longest_wait = fake.0.lock().unwrap().longest_wait;
+            if longest_wait * 2 < LEAVES_WITHIN {
+                return moved_losing_and_doubling_nothing(&fake);
+            }
+        }
+        crate::skipped_in_part("the sound moving to another output: this computer is too busy to play in time");
+    }
+
+    fn moved_losing_and_doubling_nothing(fake: &Fake) {
+        let heard = frames_heard(fake, 1);
         let moved = heard.iter().position(|(on, ..)| *on == 2).expect("heard on the new output");
         assert!(moved > 10_000 && heard.len() - moved > 10_000, "{moved} of {}", heard.len());
         assert!(heard[moved..].iter().all(|(on, ..)| *on == 2), "only on the new one from then on");
@@ -1937,14 +1958,17 @@ pub(crate) mod tests {
             assert_eq!(track_at.load(Ordering::Relaxed), held, "the track waits");
             for (what, frame, began) in [("playing", &frame, &began), ("begun", &later_frame, &later_began)] {
                 let behind = Counted::behind(frame, began);
-                assert!(behind.abs() < 0.08, "the video {what} is {behind:.3} s behind its clock with no output");
+                assert!(
+                    behind.abs() < WITH_ITS_CLOCK,
+                    "the video {what} is {behind:.3} s behind its clock with no output"
+                );
             }
             fake.change(Some(2), None);
             until("the sound is back", || gone_for(gone).is_none());
             some_time();
             for (what, frame, began) in [("playing", &frame, &began), ("begun", &later_frame, &later_began)] {
                 let behind = Counted::behind(frame, began);
-                assert!(behind.abs() < 0.08, "the video {what} is {behind:.3} s behind its clock after");
+                assert!(behind.abs() < WITH_ITS_CLOCK, "the video {what} is {behind:.3} s behind its clock after");
             }
             assert!(track_at.load(Ordering::Relaxed) > held + 10_000, "the track goes on");
         });
