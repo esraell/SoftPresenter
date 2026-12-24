@@ -287,7 +287,7 @@ A.newSong = () => { const taken = n => DOC.songs.some(x => x.title === n); let t
     return newSongMake({ title, start: p.start, theme: p.theme, template: p.template, words: p.start === 'words' ? $('npWords').value : '', author: $('npAuthor').value.trim(), ccli: $('npCcli').value.trim() });
   };
   openSheet({ title: 'New Presentation', cls: 'dk-sheet np-sheet',
-    body: html`<div class="np-rows"><label class="cap" for="npName">Name</label><span class="np-names"><input class="field" id="npName" data-np="words blank" value="${title}" title="The new presentation’s name."><input class="field" id="npFile" data-np="files" hidden placeholder="The file’s name, unless you type one here" title="A name for the presentation made from the files; without one it takes the file’s name."></span></div>
+    body: html`<div class="np-rows"><label class="cap" for="npName">Name</label><span class="np-names"><input class="field" id="npName" data-np="words blank" value="${title}" title="The new presentation’s name.">${onApp() ? '' : html`<input class="field" id="npFile" data-np="files" hidden placeholder="The file’s name, unless you type one here" title="A name for the presentation made from the files; without one it takes the file’s name.">`}</span></div>
       <span class="cap np-sw">Start with</span>
       <div class="np-cards ${onApp() ? 'two' : ''}">${NP_STARTS.filter(([k]) => k !== 'files' || !onApp()).map(([k, t, line, hint]) => html`<button class="np-card ${k === 'words' ? 'on' : ''}" data-a="npStart:${k}" aria-pressed="${k === 'words'}" title="${hint}"><b><i class="lamp"></i>${t}</b><span>${line}</span></button>`)}</div>
       <div class="np-under">
@@ -296,10 +296,10 @@ A.newSong = () => { const taken = n => DOC.songs.some(x => x.title === n); let t
           <div class="np-rows">${npThemeRow('W')}<label class="cap" for="npAuthor" data-nw hidden>Author</label><input class="field" id="npAuthor" data-nw hidden title="Who wrote the song, for its copyright line."><label class="cap" for="npCcli" data-nw hidden>CCLI song number</label><input class="field" id="npCcli" data-nw hidden inputmode="numeric" title="The song’s number in the CCLI catalogue, for its copyright line."></div></div>
         <div data-np="blank" hidden><div class="np-rows">${npThemeRow('B')}</div><div class="np-rows" id="npTplRow">${npTemplateRow()}</div>
           <p class="np-note">It starts with one slide. Add more, and what goes on them, in the Edit view.</p></div>
-        <div data-np="files" hidden><div class="np-rows">${npThemeRow('F')}</div>
+        ${onApp() ? '' : html`<div data-np="files" hidden><div class="np-rows">${npThemeRow('F')}</div>
           <div class="np-cards two"><button class="np-card" data-a="npFiles:pictures" title="Choose pictures: together they become one presentation."><b>Pictures as slides</b><span>Pictures chosen together become one presentation, a slide each, in the order their names number them</span></button>
             <button class="np-card" data-a="npFiles:presentation" title="Choose a presentation file or a PDF to make slides from."><b>A presentation</b><span>A .pptx, .ppsx, .key, .odp, .ppt or .pps file, or a PDF</span></button></div>
-          <p class="np-note">Either opens a window to choose the files in. A name typed above is used when one presentation is made.</p></div>
+          <p class="np-note">Either opens a window to choose the files in. A name typed above is used when one presentation is made.</p></div>`}
       </div>`,
     buttons: [{ t: 'Cancel' }, { t: 'Create', primary: true, f: make }] });
   const sh = $('sheet'), t = $('npName'), create = [...sh.querySelectorAll('.ui-sf .btn')].pop(); create.id = 'npCreate'; create.title = 'Make the presentation and open its slides.'; t.select();
