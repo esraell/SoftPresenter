@@ -1190,7 +1190,8 @@ mod tests {
     fn going_on_is_refused_unless_a_slide_is_on_screen() {
         let read = |show: &Show, word: &str, rest: &[&str]| {
             let rest: Vec<String> = rest.iter().map(|word| (*word).to_owned()).collect();
-            step_words(show, word, &rest, false).map_err(|Refusal(reply)| (reply.code.unwrap_or_default(), reply.text))
+            step_words(show, word, &rest, false)
+                .map_err(|Refusal(reply)| (reply.code.as_deref().unwrap_or_default().to_owned(), reply.text))
         };
         let nothing = "Nothing is on screen to go on from, so nothing was put on screen.";
         let refused = Err(("nothing_done".to_owned(), nothing.to_owned()));
