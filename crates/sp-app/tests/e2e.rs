@@ -14722,7 +14722,7 @@ fn a_picture_whose_file_never_answers_is_waited_for_only_so_long() {
 }
 
 /// A copy that starts with these in its media bin, each a small blue picture, read as `aids` say.
-fn with_pictures_in_the_bin(run: &Run, names: &[&str], aids: &[(&str, &str)]) -> Copy {
+fn with_pictures_in_the_bin<'a>(run: &'a Run, names: &[&str], aids: &[(&str, &str)]) -> Copy<'a> {
     let files: Vec<String> = names
         .iter()
         .map(|name| {
